@@ -45,25 +45,29 @@ impl Fx {
 
 const RECIPE: &str = "version: 1\ntargets:\n  groups: [web]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /tmp/sinter-progress-s3/a\n      content: x\n";
 
+/// The terminal run's bytes as the binary wrote them.
+///
+/// [`on_a_terminal`] turns the pty's output newline translation (`ONLCR`) off,
+/// so no byte here was added by the terminal: every CR is one the binary wrote
+/// (the transient line's `CR ESC[2K`), and a CR the binary wrote before a
+/// newline stays and fails the comparison with the piped run. Stripping CRLF
+/// back to LF instead is not exact on macOS: when a translated newline's CR
+/// falls on the last byte of a 1024-byte output chunk (observed) the tty emits
+/// it twice (`CR CR LF`), so whether an extra CR appears depends on the output
+/// length (the temporary directory's path is part of the output).
 fn normalized(bytes: Vec<u8>) -> String {
-    // A pty turns every newline into CRLF.
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
-            i += 1;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let text = String::from_utf8_lossy(&out).into_owned();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     // macOS `script` echoes the EOF it sends on its closed stdin as "^D" plus
     // two backspaces; it is the harness, not the binary.
     text.strip_prefix("^D\u{8}\u{8}")
         .map(str::to_string)
         .unwrap_or(text)
 }
+
+/// Run by the shell inside the pty before the binary: output translation off,
+/// so the terminal adds no CR (see [`normalized`]). If `stty` fails the binary
+/// never runs and the comparison fails; it never passes unchecked.
+const RAW_NEWLINES: &str = "stty -onlcr || exit 125";
 
 /// The binary under a pty (stdout and stderr are the terminal), plain output.
 fn on_a_terminal(args: &[&str], term: &str) -> Option<String> {
@@ -75,11 +79,17 @@ fn on_a_terminal(args: &[&str], term: &str) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" ");
         let mut c = Command::new("script");
-        c.args(["-qec", &line, "/dev/null"]);
+        c.args(["-qec", &format!("{RAW_NEWLINES}; exec {line}"), "/dev/null"]);
         c
     } else {
         let mut c = Command::new("script");
-        c.arg("-q").arg("/dev/null").arg(bin()).args(args);
+        c.arg("-q")
+            .arg("/dev/null")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg(format!("{RAW_NEWLINES}; exec \"$0\" \"$@\""))
+            .arg(bin())
+            .args(args);
         c
     };
     c.env("TERM", term)
