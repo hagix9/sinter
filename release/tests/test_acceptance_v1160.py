@@ -1137,6 +1137,8 @@ if me == "apt-cache":
 if me in ("apt-get", "dnf"):
     s = S(); q = [x for x in a if not x.startswith("-")]
     if q[:2] == ["module", "list"]:
+        if "-C" in a and s.get("module_list_no_cache"):   # the cache-only read fails; the harness refreshes once
+            print("Error: Cache-only enabled but no cache for 'baseos'"); sys.exit(1)
         out = s.get("module_list")
         if out is None:
             sys.exit(0)
@@ -1470,7 +1472,7 @@ def run_section(label, defect="", table=TABLE_PATH, keep=None, grab="", budget=N
             with open(clock, "w") as f:
                 f.write("100000")
             assert body.count('V6CLOCK=""   #') == 1
-            body = body.replace('V6CLOCK=""   #', "V6CLOCK='%s'   #" % clock)
+            body = body.replace('V6CLOCK=""   #', "V6CLOCK='%s'   #" % (clock + ".missing" if over.pop("clock_bad", False) else clock))
         env = dict(os.environ, FAKE_ROOT=root, FAKE_STATE=sp, FAKE_DEFECT=defect, FAKE_GRAB=grab, PATH=b + os.pathsep + os.environ["PATH"],
                    FAKE_CLOCK=clock, FAKE_COSTS=json.dumps(costs or {}))
         p = subprocess.run(["bash", "-c", prelude + body + '\necho "== section end passed=$PASS failed=$FAIL na=$NA"\n'],
@@ -1759,6 +1761,7 @@ class TimeBudget(unittest.TestCase):
 BLOCKS = ["setup", "bundle", "bundle-carry", "directory-parents", "template-undefined-var", "skip-resource-backup", "writable",
           "file-merge", "dnf-repository", "dnf-module", "crypto-policy", "sysctl", "hostname", "timezone", "locale",
           "kernel-module", "tuned", "pg", "secrets-keygen", "no-residue"]
+BLOCKS = [("host-name" if b == "hostname" else b) for b in BLOCKS]
 
 
 def timing(out):
@@ -1845,7 +1848,7 @@ class TimeWindows(unittest.TestCase):
             clk = os.path.join(d, "c")
             def left(now, t0, gt0, gw, hard):
                 open(clk, "w").write(str(now))
-                sh = "V6CLOCK='%s'\n%s\nV6_T0=%d; V6_GT0=%d; V6_GW=%d; V6_HARD=%d; v6left" % (clk, fns, t0, gt0, gw, hard)
+                sh = "V6CLOCK='%s'; V6_CLK=stand-in; V6='%s'; V6_BAD=99999999999\n%s\nV6_T0=%d; V6_GT0=%d; V6_GW=%d; V6_HARD=%d; v6left" % (clk, d, fns, t0, gt0, gw, hard)
                 return int(subprocess.run(["bash", "-c", sh], capture_output=True, text=True, check=True).stdout)
             self.assertEqual(left(1000, 0, 0, 900, 2340), 890)          # the window first
             self.assertEqual(left(234000, 0, 200000, 900, 2340), 0)     # the ceiling reached inside a window: nothing more runs
@@ -1865,13 +1868,60 @@ class TimeWindows(unittest.TestCase):
         cs = lambda v: round(float(v.strip("+s")) * 100)
         self.assertEqual(int(t["tuned"]["left_end"][:-1]), (120000 - cs(t["tuned"]["at"]) - cs(t["tuned"]["elapsed"])) // 100, t["tuned"])
         self.assertEqual(int(t["pg"]["left_end"][:-1]), (90000 - cs(t["pg"]["elapsed"])) // 100, t["pg"])
-        self.assertRegex(r.out, r"(?m)^== timing v116 section elapsed=\S+ ceiling=2340s windows=base:1200s,pg:900s,tail:240s pg_need=540s blocks=20 commands=\d+ clock=stand-in$")
+        self.assertRegex(r.out, r"(?m)^== timing v116 section elapsed=\S+ ceiling=2340s windows=base:1200s,pg:900s,tail:240s pg_need=540s blocks=20 commands=\d+ clock=stand-in clock_ok=yes$")
         lines = re.findall(r"^== timing .*$", r.out, re.M)
         self.assertGreater(len([l for l in lines if l.startswith("== timing v116-cmd")]), 10)
         for l in lines:
             self.assertNotIn("/", l.split(" tool=")[-1].split()[0] if " tool=" in l else "", l)
-            self.assertNotRegex(l, r"AGE-SECRET|age1[0-9a-z]{10}|PRIVATE|BEGIN PGP|%s" % re.escape(r.state.get("hostname", {}).get("static", "x") + "x"))
+            # no key, no host name (the original one and the one the section sets), no path of the run
+            self.assertNotRegex(l, r"AGE-SECRET|age1[0-9a-z]{10}|PRIVATE|BEGIN PGP|fixture-vm|sinter-acc-rhel9|%s" % re.escape(r.state["hostname"]["static"]))
             self.assertNotIn(tempfile.gettempdir(), l)
+        self.assertEqual(t["host-name"]["checks"], "ok:1,fail:0,na:0", t["host-name"])
+        self.assertEqual(t["pg"]["checks"], "ok:4,fail:0,na:0", t["pg"])
+
+    def v6tool(self, *argv):
+        src = section()
+        fn = re.search(r"^v6tool\(\) \{.*?\}\n", src, re.S | re.M).group(0)
+        sh = 'EXE=/opt/x/sinter\n%s\nv6tool "$@"' % fn
+        return subprocess.run(["bash", "-c", sh, "v6tool"] + list(argv), capture_output=True, text=True, check=True).stdout
+
+    def test_the_tool_record_never_holds_an_argument_value(self):
+        self.assertEqual(self.v6tool("tool", "-p", "hunter-two"), "other")
+        self.assertEqual(self.v6tool("sudo", "-u", "postgres", "psql", "-c", "x"), "other")
+        self.assertEqual(self.v6tool("/usr/bin/age-keygen", "-o", "k"), "other")
+        self.assertEqual(self.v6tool("dnf", "mysecretwordabcdefghijk"), "dnf")
+        self.assertEqual(self.v6tool("ssh", "-i", "/k/id", "-o", "BatchMode=yes", "user@host", "true"), "ssh")
+        self.assertEqual(self.v6tool("sudo", "dnf", "-q", "-C", "module", "list"), "dnf:module")
+        self.assertEqual(self.v6tool("/opt/x/sinter", "apply", "/r/site.yaml", "--sudo"), "sinter:apply")
+        self.assertEqual(self.v6tool("/opt/x/sinter", "secrets", "encrypt", "-r", "age1qqqq"), "sinter:secrets")
+        self.assertEqual(self.v6tool("env", "LC_ALL=C", "update-crypto-policies", "--set", "DEFAULT:NO-SHA1"), "update-crypto-policies")
+
+    def test_commands_run_inside_command_substitution_are_recorded(self):
+        # hostnamectl runs through v6t only inside $( ) (and once as an if condition): its records survive the subshell
+        r = run_section("rhel9", costs={"hostnamectl": 150})
+        n = len(re.findall(r"(?m)^== timing v116-cmd block=host-name tool=hostnamectl ", r.out))
+        self.assertGreaterEqual(n, 4, r.out)
+
+    def test_a_bad_clock_spends_every_window(self):
+        # a clock that cannot be read fails closed: nothing more starts, the checks fail, the restores still run
+        r = run_section("rocky9", costs={}, clock_bad=True)
+        self.assertTrue(set(r.ok) <= {"v116-no-residue"}, r.out)   # only the residue check, which reads without v6t, can pass
+        self.assertIn("v116-pg-plan", r.bad)
+        self.assertRegex(r.out, r"(?m)^== timing v116 section .* clock=stand-in clock_ok=no$")
+        self.assertEqual(r.state["hostname"]["static"], "fixture-vm")
+        self.assertEqual(r.root_left, [], r.out)
+
+    def test_restores_retries_and_not_applicable_blocks_are_recorded(self):
+        r = run_section("rocky9", costs={"dnf": 200}, module_list_no_cache=True)
+        t = timing(r.out)
+        self.assertEqual(t["dnf-module"]["retries"], "1", t["dnf-module"])
+        self.assertIn("v116-dnf-module", r.ok)
+        self.assertGreater(int(t["pg"]["restores"]), 0, t["pg"])   # the bundle's restore (dnf remove, module reset) is timed
+        self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=restore:dnf:remove ")
+        u = timing(run_section("ubuntu2404", costs={}).out)
+        self.assertEqual((u["pg"]["ran"], u["pg"].get("why"), u["pg"]["checks"]), ("no", "not-applicable", "ok:0,fail:0,na:4"), u["pg"])
+        s = timing(run_section("rocky9", budget=0, costs={}).out)
+        self.assertEqual((s["sysctl"]["ran"], s["sysctl"].get("why")), ("no", "budget"), s["sysctl"])
 
     def test_the_runner_waits_long_enough_for_the_worst_case(self):
         text = open(TARGET, encoding="utf-8").read()

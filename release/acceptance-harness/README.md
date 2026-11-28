@@ -152,8 +152,11 @@ needed to see why were not recorded. The section now runs in three windows:
 | tail | `V6_TAIL_WINDOW` | 240 | secrets keygen and the residue check |
 | ceiling | `V6_HARD` | 2340 | the sum: strict ceiling of the whole section |
 
-A window starts when its first block starts and no block can use the time of
-a later one. Every command of the section runs under `timeout` with
+A window starts when its first block starts and no block can use the budgeted
+command time of a later one. Restore steps and the reads that run without the
+budget do not use a window; they delay the next window's start, and the
+ceiling, counted from the section's start, then takes that time from the last
+window (tail) first; each command may also run 5 s past its cap (`timeout -k 5`). Every command of the section runs under `timeout` with
 min(its own cap, what is left of its window, what is left of the ceiling) and
 nothing new starts once either is spent (its checks fail; caps: `sinter`
 300 s, the PostgreSQL apply 900 s and re-apply 600 s, the TuneD install 600 s,
@@ -172,13 +175,23 @@ waits: a healthy run takes the same time as before.
 Diagnostics: each block ends with one line
 `== timing v116 block=<id> window=<w> start=<UTC> end=<UTC> at=+<s> elapsed=<s>
 left_start=<s> left_end=<s> cmds=<n> cmd_time=<s> timeouts=<n> refused=<n>
-nonzero=<n> slowest=<tool>:<s> ran=yes|no [why=budget|existing-postgresql]`,
-and before it one `== timing v116-cmd block=<id> tool=<tool>[:<word>] cap=<s>
-granted=<s> rc=<rc> elapsed=<s> timeout=yes|no|refused` for every command of
-the block that took 1 s or more or did not exit 0; the section ends with
-`== timing v116 section ...` (windows, ceiling, clocks). A tool is its base
-name and at most one plain subcommand word: no argument, path, key or value
-is logged. `ran=no why=budget` marks checks that failed because the bundle
+nonzero=<n> slowest=<tool>:<s> restores=<n> restore_time=<s> retries=<n>
+checks=ok:<n>,fail:<n>,na:<n> ran=yes|no [why=budget|existing-postgresql|not-applicable]`
+(`ran=no why=budget` also when every budgeted command of the block was
+refused; `why=not-applicable` when the block gave only NOT_APPLICABLE checks;
+`retries` counts the one fallback the section has, the `dnf module list` cache
+read followed by a refresh), and before it one `== timing v116-cmd block=<id>
+tool=<tool>[:<word>] cap=<s> granted=<s> rc=<rc> elapsed=<s>
+timeout=yes|no|refused` for every command of the block, restores included
+(`tool=restore:<tool>`), that took 1 s or more or did not exit 0; the section
+ends with `== timing v116 section ...` (windows, ceiling, clock source and
+`clock_ok`). The tool and the subcommand word come from fixed lists (any
+other tool is `other`, any other word is left out): no argument, path, key,
+name or value is logged. The clock source is chosen once; a reading that is
+not a number marks the clock bad and every window counts as spent from then on
+(fail closed). Commands that do not run through `v6t`/`v6r` (local reads such
+as `stat`, `rpm -q`, `getent`) are not timed one by one; their time is the
+block's `elapsed` minus `cmd_time` and `restore_time`. `ran=no why=budget` marks checks that failed because the bundle
 was not started (nothing of the product was judged) apart from checks whose
 product run failed; both stay FAIL (raw-verdict.py reads only `== check` and
 the fixed `== observe` lines, so the timing lines change no verdict).

@@ -1062,21 +1062,31 @@ V6_TAIL_WINDOW=240   # seconds, window tail; the stand-in tests replace this lin
 V6_PG_NEED=540   # seconds the PostgreSQL block needs left to start (its plan, audit and first apply)
 V6_HARD=$(( V6_BUDGET + V6_PG_WINDOW + V6_TAIL_WINDOW ))
 V6CLOCK=""   # stand-in tests only: a file holding the clock in centiseconds; the stand-in tests replace this line only
-v6now() { # centiseconds of the section's clock
-  local u
-  if [ -n "$V6CLOCK" ]; then cat "$V6CLOCK"; return; fi
-  if [ -r /proc/uptime ] && read -r u _ < /proc/uptime && [[ "$u" =~ ^[0-9]+\.[0-9][0-9]$ ]]; then u=${u/./}; echo $(( 10#$u )); return; fi
-  echo $(( $(date +%s) * 100 )); }
+# The clock source is chosen once, here; a reading that is not a number marks
+# the clock bad ($V6/clock.bad, also from a subshell) and from then on every
+# window counts as spent (fail closed): nothing more starts under v6t.
 V6_CLK=$([ -n "$V6CLOCK" ] && echo stand-in || { [ -r /proc/uptime ] && echo uptime || echo date; })
+v6now() { # centiseconds of the section's clock (V6_BAD after a failed reading)
+  local u=""
+  case "$V6_CLK" in
+    stand-in) u=$(cat "$V6CLOCK" 2> /dev/null) ;;
+    uptime) [ -r /proc/uptime ] && read -r u _ < /proc/uptime; [[ "$u" =~ ^[0-9]+\.[0-9][0-9]$ ]] && u=${u/./} ;;
+    *) u=$(date +%s 2> /dev/null); [[ "$u" =~ ^[0-9]+$ ]] && u=$(( u * 100 )) ;;
+  esac
+  if [[ "$u" =~ ^[0-9]+$ ]]; then echo $(( 10#$u )); else : > "$V6/clock.bad"; echo "$V6_BAD"; fi; }
+V6_BAD=99999999999
 V6_T0=$(v6now); V6_G=base; V6_GT0=$V6_T0; V6_GW=$V6_BUDGET
-v6left() { # whole seconds left: min(the window, the section ceiling); 0 or less = spent
-  local n g h; n=$(v6now); g=$(( V6_GT0 + V6_GW * 100 - n )); h=$(( V6_T0 + V6_HARD * 100 - n ))
+v6left() { # whole seconds left: min(the window, the section ceiling); 0 or less, or a bad clock = spent
+  local n g h; n=$(v6now); if [ -e "$V6/clock.bad" ]; then echo 0; return; fi
+  g=$(( V6_GT0 + V6_GW * 100 - n )); h=$(( V6_T0 + V6_HARD * 100 - n ))
   [ "$h" -lt "$g" ] && g=$h; [ "$g" -le 0 ] && echo 0 || echo $(( g / 100 )); }
 v6s() { printf '%d.%02ds' $(( $1 / 100 )) $(( $1 % 100 )); }   # centiseconds -> 12.34s
-v6tool() { # the tool of a command line and at most one plain subcommand word; no argument value
+v6tool() { # the tool of a command line and at most one subcommand word, both from fixed lists; no argument value
   while [ $# -gt 0 ]; do case "$1" in sudo|-n|env|*=*) shift ;; *) break ;; esac; done
-  local t=${1:-none} w="" a; [ "$t" = "${EXE:-}" ] && t=sinter || t=${t##*/}; shift
-  for a in "$@"; do case "$a" in -*) continue ;; esac; [[ "$a" =~ ^[a-z][a-z-]{0,23}$ ]] && w=$a; break; done
+  local t=${1:-none} w="" a; [ "$t" = "${EXE:-}" ] && t=sinter || t=${t##*/}; [ $# -gt 0 ] && shift
+  case "$t" in sinter|dnf|dnf-3|apt-cache|apt-get|systemctl|systemd-analyze|hostnamectl|timedatectl|tuned-adm|modprobe|locale|ssh|update-crypto-policies|userdel|groupdel|rpm|true|false) ;; *) t=other ;; esac
+  for a in "$@"; do case "$a" in -*) continue ;; esac
+    case "$a" in validate|plan|apply|audit|secrets|module|list|repolist|cat-config|verify|recommend|is-active|is-enabled|disable|enable|remove|reset|install) w=$a ;; esac; break; done
   printf '%s%s' "$t" "${w:+:$w}"; }
 V6TIM="$V6/timing.tsv"; : > "$V6TIM"
 v6t() { local c=$1 l t0 r; shift; V6_CAP=$c; l=$(v6left)
@@ -1086,18 +1096,27 @@ v6t() { local c=$1 l t0 r; shift; V6_CAP=$c; l=$(v6left)
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V6_BSEQ" "$(v6tool "$@")" "$V6_CAP" "$c" "$r" "$(( $(v6now) - t0 ))" "$([ "$r" = 124 ] || [ "$r" = 137 ] && echo yes || echo no)" >> "$V6TIM"
   return $r; }
 v6_window() { V6_G=$1; V6_GW=$2; V6_GT0=$(v6now); }   # v6_window <name> <seconds>: the next blocks' window starts now
-V6_BSEQ=0; V6_BLK=setup; V6_BG=base; V6_BT0=$V6_T0; V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$V6_BUDGET; V6_BRAN=yes; V6_BWHY=""
+V6_BSEQ=0; V6_BLK=setup; V6_BG=base; V6_BT0=$V6_T0; V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$V6_BUDGET; V6_BRAN=yes; V6_BWHY=""; V6_BRT=0
+V6_BC0="${PASS:-0} ${FAIL:-0} ${NA:-0}"
 v6_tline() { # the timing lines of the block that ends now: its slow, failed or refused commands and its summary
   local n; n=$(v6now)
   awk -F'\t' -v q="$V6_BSEQ" -v b="$V6_BLK" '$1 == q && ($6 >= 100 || $5 != 0) {
       printf "== timing v116-cmd block=%s tool=%s cap=%ss granted=%ss rc=%s elapsed=%d.%02ds timeout=%s\n", b, $2, $3, $4, $5, $6 / 100, $6 % 100, $7 }' "$V6TIM"
-  awk -F'\t' -v q="$V6_BSEQ" '$1 == q { n++; t += $6; if ($7 == "yes") o++; if ($7 == "refused") r++; if ($5 != 0) z++; if ($6 >= m) { m = $6; s = $2 } }
-      END { printf "cmds=%d cmd_time=%d.%02ds timeouts=%d refused=%d nonzero=%d slowest=%s:%d.%02ds", n, t / 100, t % 100, o, r, z, (s == "" ? "-" : s), m / 100, m % 100 }' "$V6TIM" > "$V6/timing.sum"
-  echo "== timing v116 block=$V6_BLK window=$V6_BG start=$V6_BW0 end=$(date -u +%H:%M:%SZ) at=+$(v6s $(( V6_BT0 - V6_T0 ))) elapsed=$(v6s $(( n - V6_BT0 ))) left_start=${V6_BL0}s left_end=$(v6left)s $(cat "$V6/timing.sum") ran=$V6_BRAN${V6_BWHY:+ why=$V6_BWHY}"; }
+  awk -F'\t' -v q="$V6_BSEQ" '$1 == q && $2 ~ /^restore:/ { rn++; rt += $6; next }
+      $1 == q { n++; t += $6; if ($7 == "yes") o++; if ($7 == "refused") r++; if ($5 != 0) z++; if ($6 >= m) { m = $6; s = $2 } }
+      END { printf "cmds=%d cmd_time=%d.%02ds timeouts=%d refused=%d nonzero=%d slowest=%s:%d.%02ds restores=%d restore_time=%d.%02ds\n%s\n", n, t / 100, t % 100, o, r, z, (s == "" ? "-" : s), m / 100, m % 100, rn, rt / 100, rt % 100, (n > 0 && r == n ? "all-refused" : "-") }' "$V6TIM" > "$V6/timing.sum"
+  local p0 f0 a0; read -r p0 f0 a0 <<< "$V6_BC0"
+  # ran=no: the PostgreSQL block's own reasons (set by it), every budgeted command refused (budget), or only NOT_APPLICABLE checks
+  if [ "$V6_BRAN" = yes ] && [ "$(sed -n 2p "$V6/timing.sum")" = all-refused ]; then V6_BRAN=no; V6_BWHY=budget; fi
+  if [ "$V6_BRAN" = yes ] && [ "${PASS:-0}" = "$p0" ] && [ "${FAIL:-0}" = "$f0" ] && [ "${NA:-0}" -gt "$a0" ]; then V6_BRAN=no; V6_BWHY=not-applicable; fi
+  echo "== timing v116 block=$V6_BLK window=$V6_BG start=$V6_BW0 end=$(date -u +%H:%M:%SZ) at=+$(v6s $(( V6_BT0 - V6_T0 ))) elapsed=$(v6s $(( n - V6_BT0 ))) left_start=${V6_BL0}s left_end=$(v6left)s $(sed -n 1p "$V6/timing.sum") retries=$V6_BRT checks=ok:$(( ${PASS:-0} - p0 )),fail:$(( ${FAIL:-0} - f0 )),na:$(( ${NA:-0} - a0 )) ran=$V6_BRAN${V6_BWHY:+ why=$V6_BWHY}"; }
 v6_block() { # v6_block <id> [<window> <seconds>]: the block before ends (and is timed in its own window), then
   # the window changes if one is named, then <id> starts
-  v6_tline; [ $# -ge 3 ] && v6_window "$2" "$3"; V6_BSEQ=$(( V6_BSEQ + 1 )); V6_BLK=$1; V6_BG=$V6_G; V6_BT0=$(v6now); V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$(v6left); V6_BRAN=yes; V6_BWHY=""; }
-v6r() { local c=$1; shift; timeout -k 5 "$c" "$@"; }
+  v6_tline; [ $# -ge 3 ] && v6_window "$2" "$3"; V6_BSEQ=$(( V6_BSEQ + 1 )); V6_BLK=$1; V6_BG=$V6_G; V6_BT0=$(v6now); V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$(v6left); V6_BRAN=yes; V6_BWHY=""; V6_BRT=0; V6_BC0="${PASS:-0} ${FAIL:-0} ${NA:-0}"; }
+v6r() { # a restore step: its own cap, run also after the budget; recorded as restore:<tool>
+  local c=$1 t0 r; shift; t0=$(v6now); timeout -k 5 "$c" "$@"; r=$?
+  [ -d "$V6" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V6_BSEQ" "restore:$(v6tool "$@")" "$c" "$c" "$r" "$(( $(v6now) - t0 ))" "$([ "$r" = 124 ] || [ "$r" = 137 ] && echo yes || echo no)" >> "$V6TIM"
+  return $r; }
 v6h() { printf '%s' "$V6ROOT$1"; }   # a host path as the harness itself reaches it
 v6j() { # v6j <json file> <python expression over d> -> the value or ERR:<type>
   python3 -I -c 'import json, sys
@@ -1468,7 +1487,7 @@ if [ "$V6RH" = yes ]; then
   MDD=$(v6h /etc/dnf/modules.d)
   if [ ! -d "$MDD" ]; then MDS=absent; elif [ -z "$(ls -A "$MDD" 2> /dev/null)" ]; then MDS=empty; else MDS=nonempty; fi
   MLS=cache; ML=$(v6t 120 sudo dnf -q -C module list 2>&1); MLR=$?
-  if [ "$MLR" -ne 0 ] && printf '%s' "$ML" | grep -qi 'cache'; then MLS=refresh; ML=$(v6t 180 sudo dnf -q module list 2>&1); MLR=$?; fi
+  if [ "$MLR" -ne 0 ] && printf '%s' "$ML" | grep -qi 'cache'; then MLS=refresh; V6_BRT=$(( V6_BRT + 1 )); ML=$(v6t 180 sudo dnf -q module list 2>&1); MLR=$?; fi
   MROWS=$(printf '%s\n' "$ML" | awk '/^Name[ \t]+Stream/ {h = 1; next} /^$/ {h = 0} h && NF >= 2 {n++} END {print n + 0}')
   if [ "$MROWS" -gt 0 ]; then MLIST=rows; elif [ "$MLR" -eq 0 ] || printf '%s' "$ML" | grep -q 'No matching Modules to list'; then MLIST=empty; else MLIST=error; fi
   echo "V116_DNF_MODULE_LIST rc=$MLR<<"; printf '%s\n' "$ML" | head -60; echo ">>"
@@ -1602,7 +1621,7 @@ if [ "$YS" = "plan=0:['changed'] apply=0:value=$SV:file=exact:root:root:644 reap
   check v116-sysctl ok "$SK set and persisted, compliant, boot drift from a later file, file removed by absent (running value kept), original value restored"
 else check v116-sysctl FAIL "$YS $(v6e sy2)"; fi
 
-v6_block hostname
+v6_block host-name
 # ---- hostname (§55): sinter-acc-<label> as the static name, unchanged on
 # re-apply, compliant; the static, transient and pretty names, /etc/hostname
 # and /etc/hosts as before afterwards. While the test name is set, /etc/hosts
@@ -2212,7 +2231,7 @@ if [ "$NRB" = ok ] && ! printf '%s' "$NRS" | grep -qE '=(left|DIFF)|/left' && [ 
   check v116-no-residue ok "disposable directories removed; files, names, values, accounts and packages as before the section"
 else check v116-no-residue FAIL "$NRS"; fi
 v6_tline
-echo "== timing v116 section elapsed=$(v6s $(( $(v6now) - V6_T0 ))) ceiling=${V6_HARD}s windows=base:${V6_BUDGET}s,pg:${V6_PG_WINDOW}s,tail:${V6_TAIL_WINDOW}s pg_need=${V6_PG_NEED}s blocks=$(( V6_BSEQ + 1 )) commands=$(wc -l < "$V6TIM" | tr -d ' ') clock=$V6_CLK"
+echo "== timing v116 section elapsed=$(v6s $(( $(v6now) - V6_T0 ))) ceiling=${V6_HARD}s windows=base:${V6_BUDGET}s,pg:${V6_PG_WINDOW}s,tail:${V6_TAIL_WINDOW}s pg_need=${V6_PG_NEED}s blocks=$(( V6_BSEQ + 1 )) commands=$(wc -l < "$V6TIM" | tr -d ' ') clock=$V6_CLK clock_ok=$([ -e "$V6/clock.bad" ] && echo no || echo yes)"
 rm -rf "$V6"
 # END v1160-checks
 
