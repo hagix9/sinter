@@ -137,36 +137,68 @@ findings again; it covers no other file, category or value (tested). The
 published logs must pass the scan without any exception (tested: every
 label's stand-in log after `sanitize.py`).
 
-### Time budget (v1.16.0)
+### Time budget (v1.16.0; revised after RC 3 p5 round 2)
 
-The `v1160-checks` section's checks share `V6_BUDGET=1200` s from its start:
-every command of the section runs under `timeout` with min(its own cap, the
-budget left) and nothing new starts once the budget is spent (its checks
-fail; caps: `sinter` 300 s, the PostgreSQL apply 900 s and re-apply 600 s, the
-TuneD install 600 s, `dnf module list` 120/180 s, other `dnf`/`apt` reads
-60-120 s, local tools 30-60 s). The PostgreSQL block, the last one, starts
-only with at least 540 s left, so the blocks before it have 660 s. Restore
-steps have their own caps (30-120 s) and run also after the budget.
+RC 3 p5 round 2: on rhel9 the blocks before PostgreSQL took about 664 s of a
+budget of 1200 s that all blocks shared, so the PostgreSQL block, which starts
+only with 540 s left, found 536 s and its four checks failed without the
+bundle running. One block's slowness took the time of another; the timings
+needed to see why were not recorded. The section now runs in three windows:
 
-The budget is above the expected section time on a healthy target (Ubuntu
-4-7 min, EL 9 9-15 min, EL 10 7-13 min; estimates, not measured) with a
-5 min margin over the EL 9 upper value: 840 s (audit G re-check, B-3) was
-below it and could fail the PostgreSQL checks of a healthy host.
+| window | variable | seconds | blocks |
+|---|---|---|---|
+| base | `V6_BUDGET` | 1200 | every block before PostgreSQL |
+| pg | `V6_PG_WINDOW` | 900 | the PostgreSQL bundle (starts with at least `V6_PG_NEED=540` s left) |
+| tail | `V6_TAIL_WINDOW` | 240 | secrets keygen and the residue check |
+| ceiling | `V6_HARD` | 2340 | the sum: strict ceiling of the whole section |
 
-Worst case of the section: the budget 1200 s + the restore of the one block in
+A window starts when its first block starts and no block can use the time of
+a later one. Every command of the section runs under `timeout` with
+min(its own cap, what is left of its window, what is left of the ceiling) and
+nothing new starts once either is spent (its checks fail; caps: `sinter`
+300 s, the PostgreSQL apply 900 s and re-apply 600 s, the TuneD install 600 s,
+`dnf module list` 120/180 s, other `dnf`/`apt` reads 60-120 s, local tools
+30-60 s). Restore steps have their own caps (30-120 s) and run also after the
+budget. Time is read from `/proc/uptime` (monotonic; a time or timezone change
+does not move it), `date +%s` only where it is missing.
+
+Why these values: the base window is 1.8 times the longest base part measured
+(rhel9 round 2, at least 664 s; the whole section incl. PostgreSQL was
+499-1004 s on EL, 105-205 s on Ubuntu, RC 3 rounds 1-2); the PostgreSQL window
+is 900 s, its old minimum 540 s plus 360 s for the re-apply and the audit,
+which before had only what the earlier blocks left. These are bounds, not
+waits: a healthy run takes the same time as before.
+
+Diagnostics: each block ends with one line
+`== timing v116 block=<id> window=<w> start=<UTC> end=<UTC> at=+<s> elapsed=<s>
+left_start=<s> left_end=<s> cmds=<n> cmd_time=<s> timeouts=<n> refused=<n>
+nonzero=<n> slowest=<tool>:<s> ran=yes|no [why=budget|existing-postgresql]`,
+and before it one `== timing v116-cmd block=<id> tool=<tool>[:<word>] cap=<s>
+granted=<s> rc=<rc> elapsed=<s> timeout=yes|no|refused` for every command of
+the block that took 1 s or more or did not exit 0; the section ends with
+`== timing v116 section ...` (windows, ceiling, clocks). A tool is its base
+name and at most one plain subcommand word: no argument, path, key or value
+is logged. `ran=no why=budget` marks checks that failed because the bundle
+was not started (nothing of the product was judged) apart from checks whose
+product run failed; both stay FAIL (raw-verdict.py reads only `== check` and
+the fixed `== observe` lines, so the timing lines change no verdict).
+
+Worst case of the section: the ceiling 2340 s + the restore of the one block in
 progress (largest: TuneD or PostgreSQL, 420 s) + the reads that also run after
 the budget, because restores and the final comparison need the original
 state (hostname 45 s, TuneD 30 s, locale manager environment 60 s, crypto
-policy 30 s: 165 s) + the final residue reads (about 90 s) = 1875 s, about
-31.3 min.
+policy 30 s: 165 s) + the final residue reads (about 90 s) = 3015 s, about
+50.3 min.
 
 Per target (worst): the base checks 23 min (v1.15.0 p5 measured 12-23 min,
-rhel10 the longest) + 31.3 min = 54.3 min on the target. The runner waits
-`POLL_TRIES=200` polls of `POLL_INT=15` s plus a 4-5 s ssh each, about
-65 min (10.7 min margin; it was 175, about 57 min). The R8 kit's
-`TMO_TARGET` must cover start, upload, preparation (measured 3-4 min),
-the 54.3 min and fetch and stop (about 2 min): about 60.3 min; the kit for
-v1.16.0 sets 4200 s (70 min, 9.7 min margin; 3600 s would be too short).
+rhel10 the longest) + 50.3 min = 73.3 min on the target. The runner waits
+`POLL_TRIES=280` polls of `POLL_INT=15` s plus a 4-5 s ssh each, about
+89 min (15.4 min margin; it was 200, about 65 min, a test keeps the margin at
+10 min or more). The R8 kit's `TMO_TARGET` must cover start, upload,
+preparation (measured 1-14 min in RC 3), the 73.3 min and fetch and stop
+(about 2 min): about 90 min; the kit for the next RC must set at least
+5700 s (95 min; 4200 s, the RC 3 kit's value, is too short for the new
+worst case).
 Not covered: a preparation that waits its full
 `SINTER_PREP_QUIET_SECONDS` for a running package manager together with the
 worst case above; such a run ends as `TIMEOUT` (non-PASS, no change to the

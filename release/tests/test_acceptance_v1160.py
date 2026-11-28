@@ -1243,6 +1243,19 @@ if me == "timeout":   # timeout [-k N] DURATION CMD...: the stand-ins never hang
     i = 0
     while a[i].startswith("-"):
         i += 2 if a[i] == "-k" else 1
+    clk = os.environ.get("FAKE_CLOCK", "")
+    if clk:   # the controllable clock (centiseconds): the command costs FAKE_COSTS[tool:verb] or [tool]; over its cap it times out
+        cmd = a[i + 1:]; j = 0
+        while j < len(cmd) - 1 and (cmd[j] in ("sudo", "-n", "env") or "=" in cmd[j]):
+            j += 1
+        tool = os.path.basename(cmd[j]); verb = next((x for x in cmd[j + 1:] if not x.startswith("-")), "")
+        costs = json.loads(os.environ.get("FAKE_COSTS", "{}"))
+        cost = costs.get(tool + ":" + verb, costs.get(tool, 0)); cap = int(float(a[i]) * 100)
+        now = int(open(clk).read())
+        with open(clk, "w") as f:
+            f.write(str(now + min(cost, cap)))
+        if cost > cap:
+            sys.exit(124)
     os.execvp(a[i + 1], a[i + 1:])
 
 if me == "sudo":   # reached through timeout (the shell function covers direct calls)
@@ -1412,7 +1425,7 @@ class Run:
 PG_EXAMPLE = os.path.join(REPO, "examples", "bundles", "postgresql-pgdg17")
 
 
-def run_section(label, defect="", table=TABLE_PATH, keep=None, grab="", budget=None, **over):
+def run_section(label, defect="", table=TABLE_PATH, keep=None, grab="", budget=None, windows=None, costs=None, **over):
     with tempfile.TemporaryDirectory(prefix="v1160-") as d:
         os.chmod(d, 0o700)
         b = os.path.join(d, "bin"); os.mkdir(b)
@@ -1447,7 +1460,19 @@ def run_section(label, defect="", table=TABLE_PATH, keep=None, grab="", budget=N
         body = body.replace('V6ROOT=""   #', "V6ROOT='%s'   #" % root)
         if budget is not None:
             body = body.replace("V6_BUDGET=1200   #", "V6_BUDGET=%d   #" % budget)
-        env = dict(os.environ, FAKE_ROOT=root, FAKE_STATE=sp, FAKE_DEFECT=defect, FAKE_GRAB=grab, PATH=b + os.pathsep + os.environ["PATH"])
+        for k, v in (windows or {}).items():   # V6_PG_WINDOW / V6_TAIL_WINDOW: the same one-line replacement as V6_BUDGET
+            line = {"pg": "V6_PG_WINDOW=900   #", "tail": "V6_TAIL_WINDOW=240   #"}[k]
+            assert body.count(line) == 1
+            body = body.replace(line, line.replace(line.split("=")[1].split()[0], str(v)))
+        clock = ""
+        if costs is not None:   # a controllable clock: it moves only by what the commands cost (centiseconds)
+            clock = os.path.join(d, "clock")
+            with open(clock, "w") as f:
+                f.write("100000")
+            assert body.count('V6CLOCK=""   #') == 1
+            body = body.replace('V6CLOCK=""   #', "V6CLOCK='%s'   #" % clock)
+        env = dict(os.environ, FAKE_ROOT=root, FAKE_STATE=sp, FAKE_DEFECT=defect, FAKE_GRAB=grab, PATH=b + os.pathsep + os.environ["PATH"],
+                   FAKE_CLOCK=clock, FAKE_COSTS=json.dumps(costs or {}))
         p = subprocess.run(["bash", "-c", prelude + body + '\necho "== section end passed=$PASS failed=$FAIL na=$NA"\n'],
                            capture_output=True, text=True, env=env, timeout=900, cwd=d)
         out = p.stdout + p.stderr
@@ -1697,7 +1722,7 @@ class TimeBudget(unittest.TestCase):
         return run_section("rocky9", budget=budget, **over)
 
     def test_a_spent_budget_fails_the_rest_and_still_restores(self):
-        r = run_section("rocky9", budget=0)
+        r = run_section("rocky9", budget=0, windows={"pg": 0, "tail": 0})   # every window spent
         self.assertEqual(r.ok, ["v116-no-residue"], r.out)   # nothing else runs once the budget is spent ...
         self.assertIn("v116-pg-plan", r.bad)
         self.assertIn("budget left", r.out)
@@ -1708,8 +1733,14 @@ class TimeBudget(unittest.TestCase):
 
     def test_the_postgresql_block_needs_its_share_of_the_budget(self):
         text = section()
-        self.assertIn('[ "$PGLEFT" -ge 540 ]', text)
+        self.assertIn('[ "$PGLEFT" -ge "$V6_PG_NEED" ]', text)
+        self.assertIn("V6_PG_NEED=540   #", text)
         self.assertIn("V6_BUDGET=1200   #", text)
+        self.assertIn("V6_PG_WINDOW=900   #", text)
+        self.assertIn("V6_TAIL_WINDOW=240   #", text)
+        self.assertIn("V6_HARD=$(( V6_BUDGET + V6_PG_WINDOW + V6_TAIL_WINDOW ))", text)
+        self.assertIn('v6_block pg pg "$V6_PG_WINDOW"', text)
+        self.assertIn('v6_block secrets-keygen tail "$V6_TAIL_WINDOW"', text)
 
     def test_every_command_of_the_section_is_bounded(self):
         code = "\n".join(l for l in section().splitlines() if not l.lstrip().startswith("#"))
@@ -1723,6 +1754,134 @@ class TimeBudget(unittest.TestCase):
         self.assertGreater(seen, 60)
         self.assertNotIn("V6TMO_PG", code)
         self.assertIn('v6t 300 "$EXE" "$c" "$f" --sudo --format json', code)
+
+
+BLOCKS = ["setup", "bundle", "bundle-carry", "directory-parents", "template-undefined-var", "skip-resource-backup", "writable",
+          "file-merge", "dnf-repository", "dnf-module", "crypto-policy", "sysctl", "hostname", "timezone", "locale",
+          "kernel-module", "tuned", "pg", "secrets-keygen", "no-residue"]
+
+
+def timing(out):
+    """block -> its fields, from the `== timing v116 block=` lines"""
+    r = {}
+    for l in re.findall(r"^== timing v116 block=.*$", out, re.M):
+        f = dict(x.split("=", 1) for x in l.split()[3:])
+        assert f["block"] not in r, l
+        r[f["block"]] = f
+    return r
+
+
+class TimeWindows(unittest.TestCase):
+    """The section's three windows (base, pg, tail) and the ceiling, on a controllable clock (revision after RC 3 p5 round 2)."""
+
+    def pg_left(self, left, **kw):
+        # every command costs nothing: the PostgreSQL block starts with exactly its window left
+        return run_section("rhel9", windows={"pg": left}, costs={}, **kw)
+
+    def test_539_seconds_left_do_not_start_the_bundle(self):
+        r = self.pg_left(539)
+        self.assertEqual(sorted(r.bad), sorted(PG), r.out)
+        self.assertIn("not started: budget left 539s of the 540 s the bundle needs", r.out)
+        t = timing(r.out)["pg"]
+        self.assertEqual((t["ran"], t.get("why"), t["left_start"]), ("no", "budget", "539s"), r.out)
+        self.assertNotIn("V116_PG_PLAN", r.out)   # the product was not run, so nothing of it was judged
+        self.assertEqual(r.root_left, [], r.out)
+
+    def test_540_and_541_seconds_left_start_it(self):
+        for left in (540, 541):
+            r = self.pg_left(left)
+            self.assertEqual(r.bad, [], r.out)
+            self.assertTrue(set(PG) <= set(r.ok), r.out)
+            self.assertEqual((timing(r.out)["pg"]["ran"], timing(r.out)["pg"]["left_start"]), ("yes", "%ds" % left), r.out)
+
+    def test_round_2_reproduced_536_seconds_left(self):
+        r = self.pg_left(536)
+        self.assertEqual(sorted(r.bad), sorted(PG), r.out)
+        self.assertIn("budget left 536s of the 540 s", r.out)
+        self.assertIn("v116-secrets-keygen", r.ok)   # the blocks after it still run in their own window
+        self.assertIn("v116-no-residue", r.ok)
+
+    def test_slow_blocks_before_postgresql_no_longer_take_its_time(self):
+        # round 2 on rhel9: the blocks before PostgreSQL took about 664 s; here every dnf, rpm and sinter
+        # command of them is slow enough that the base window ends far beyond the old 660 s share
+        r = run_section("rhel9", costs={"dnf": 1500, "sinter:validate": 300, "sinter:plan": 1200, "sinter:apply": 1200, "sinter:audit": 900})
+        t = timing(r.out)
+        base = sum(float(t[b]["elapsed"][:-1]) for b in BLOCKS[:BLOCKS.index("pg")])
+        self.assertGreater(base, 660, r.out)
+        self.assertLess(base, 1200, r.out)
+        self.assertEqual(r.bad, [], r.out)
+        self.assertEqual(t["pg"]["left_start"], "900s", r.out)
+
+    def test_a_spent_base_window_fails_its_checks_only_and_restores(self):
+        r = run_section("rocky9", budget=0, costs={})
+        before = [c for c in V116 if c not in PG and c not in ("v116-secrets-keygen", "v116-no-residue")]
+        self.assertTrue(set(before) <= set(r.bad), r.out)
+        self.assertTrue(set(PG) | {"v116-secrets-keygen", "v116-no-residue"} <= set(r.ok), r.out)
+        self.assertGreater(int(timing(r.out)["dnf-module"]["refused"]), 0, r.out)
+        self.assertEqual(r.state["hostname"]["static"], "fixture-vm")
+        self.assertEqual(r.root_left, [], r.out)
+
+    def test_a_postgresql_apply_that_fails_is_a_product_failure_not_a_time_one(self):
+        r = run_section("rocky9", defect="pg-apply-fail", costs={})
+        self.assertIn("v116-pg-apply", r.bad)
+        self.assertEqual(timing(r.out)["pg"]["ran"], "yes", r.out)
+        self.assertNotIn("not started", r.out)
+        self.assertEqual(r.root_left, [], r.out)
+
+    def test_a_postgresql_apply_that_times_out_is_recorded_and_restored(self):
+        r = run_section("rocky9", costs={"sinter:apply": 100000})   # every apply runs into its cap
+        self.assertIn("v116-pg-apply", r.bad)
+        self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=sinter:apply cap=900s granted=\d+s rc=124 elapsed=\S+ timeout=yes$")
+        self.assertEqual(timing(r.out)["pg"]["ran"], "yes", r.out)
+        self.assertGreater(int(timing(r.out)["pg"]["timeouts"]), 0, r.out)
+        self.assertEqual(r.state["packages"], ["tuned"], r.out)   # the restore ran
+        self.assertEqual(r.root_left, [], r.out)
+
+    def test_the_ceiling_bounds_every_window(self):
+        # v6left alone: the window and the ceiling, whichever ends first
+        src = section()
+        fns = "\n".join(re.search(r"^%s\(\) \{.*?\}\n" % n, src, re.S | re.M).group(0) for n in ("v6now", "v6left"))
+        with tempfile.TemporaryDirectory(prefix="v1160-") as d:
+            clk = os.path.join(d, "c")
+            def left(now, t0, gt0, gw, hard):
+                open(clk, "w").write(str(now))
+                sh = "V6CLOCK='%s'\n%s\nV6_T0=%d; V6_GT0=%d; V6_GW=%d; V6_HARD=%d; v6left" % (clk, fns, t0, gt0, gw, hard)
+                return int(subprocess.run(["bash", "-c", sh], capture_output=True, text=True, check=True).stdout)
+            self.assertEqual(left(1000, 0, 0, 900, 2340), 890)          # the window first
+            self.assertEqual(left(234000, 0, 200000, 900, 2340), 0)     # the ceiling reached inside a window: nothing more runs
+            self.assertEqual(left(233950, 0, 200000, 900, 2340), 0)     # half a second: whole seconds only, spent
+            self.assertEqual(left(130000, 0, 125000, 900, 2340), 850)
+
+    def test_every_block_is_timed_once_and_the_lines_hold_no_value(self):
+        r = run_section("rhel9", costs={"dnf": 150})
+        t = timing(r.out)
+        self.assertEqual(sorted(t), sorted(BLOCKS), r.out)
+        for b, f in t.items():
+            for k in ("window", "start", "end", "at", "elapsed", "left_start", "left_end", "cmds", "cmd_time", "timeouts", "refused", "nonzero", "slowest", "ran"):
+                self.assertIn(k, f, (b, f))
+        self.assertEqual(t["pg"]["window"], "pg"); self.assertEqual(t["secrets-keygen"]["window"], "tail"); self.assertEqual(t["tuned"]["window"], "base")
+        for b, f in t.items():   # each block is timed in its own window: what is left only goes down inside it
+            self.assertLessEqual(int(f["left_end"][:-1]), int(f["left_start"][:-1]), (b, f))
+        cs = lambda v: round(float(v.strip("+s")) * 100)
+        self.assertEqual(int(t["tuned"]["left_end"][:-1]), (120000 - cs(t["tuned"]["at"]) - cs(t["tuned"]["elapsed"])) // 100, t["tuned"])
+        self.assertEqual(int(t["pg"]["left_end"][:-1]), (90000 - cs(t["pg"]["elapsed"])) // 100, t["pg"])
+        self.assertRegex(r.out, r"(?m)^== timing v116 section elapsed=\S+ ceiling=2340s windows=base:1200s,pg:900s,tail:240s pg_need=540s blocks=20 commands=\d+ clock=stand-in$")
+        lines = re.findall(r"^== timing .*$", r.out, re.M)
+        self.assertGreater(len([l for l in lines if l.startswith("== timing v116-cmd")]), 10)
+        for l in lines:
+            self.assertNotIn("/", l.split(" tool=")[-1].split()[0] if " tool=" in l else "", l)
+            self.assertNotRegex(l, r"AGE-SECRET|age1[0-9a-z]{10}|PRIVATE|BEGIN PGP|%s" % re.escape(r.state.get("hostname", {}).get("static", "x") + "x"))
+            self.assertNotIn(tempfile.gettempdir(), l)
+
+    def test_the_runner_waits_long_enough_for_the_worst_case(self):
+        text = open(TARGET, encoding="utf-8").read()
+        g = lambda n: int(re.search(r"^%s=(\d+)   #" % n, text, re.M).group(1))
+        hard = g("V6_BUDGET") + g("V6_PG_WINDOW") + g("V6_TAIL_WINDOW")
+        worst = 23 * 60 + hard + 420 + 165 + 90      # README "Time budget": base checks + section + restores + reads after it
+        run = open(os.path.join(HARNESS, "run-target.sh"), encoding="utf-8").read()
+        tries = int(re.search(r"POLL_TRIES=\$\{SINTER_ACCEPT_POLL_TRIES:-(\d+)\}", run).group(1))
+        intv = int(re.search(r"POLL_INT=\$\{SINTER_ACCEPT_POLL_INTERVAL:-(\d+)\}", run).group(1))
+        self.assertGreaterEqual(tries * (intv + 4) - worst, 600, (tries, intv, worst))   # at least 10 min margin
 
 
 class ShortCircuits(unittest.TestCase):

@@ -1040,14 +1040,63 @@ sudo rm -rf "$DD"; rm -rf "$S/disc"
 V6ROOT=""   # the host's root directory; the stand-in tests replace this line only
 V6="$S/v116"; rm -rf "$V6"; mkdir -m 700 "$V6"
 V6B=/opt/sinter-acc-v116; V6W=/opt/sinter-acc-writable; V6E=/etc/sinter-acc
-# Time (README "Time budget"): the section's checks share V6_BUDGET seconds from
-# here. v6t gives one command min(its cap, what is left) and runs nothing once
-# the budget is spent (exit 124, the check fails); v6r is a restore step with
-# its own cap, run also after the budget so that what was changed is put back.
-V6_BUDGET=1200   # seconds; the stand-in tests replace this line only
-V6_T0=$(date +%s)
-v6left() { echo $(( V6_T0 + V6_BUDGET - $(date +%s) )); }
-v6t() { local c=$1 l; shift; l=$(v6left); [ "$l" -gt 0 ] || return 124; [ "$l" -lt "$c" ] && c=$l; timeout -k 5 "$c" "$@"; }
+# Time (README "Time budget"; revised after v1.16.0 RC 3 p5 round 2, where a
+# slow run of the blocks before PostgreSQL left 536 s of the 540 s that block
+# needs in a budget all blocks shared, so its checks failed without running).
+# The section runs in three windows, each with its own seconds, started when
+# its first block starts: "base" (every block before PostgreSQL, V6_BUDGET),
+# "pg" (the PostgreSQL bundle, V6_PG_WINDOW) and "tail" (secrets keygen and the
+# residue check, V6_TAIL_WINDOW); a block cannot use the time of a later one.
+# V6_HARD, their sum, is the strict ceiling of the whole section. v6t gives one
+# command min(its cap, what is left of the window, what is left of the
+# ceiling) and runs nothing once either is spent (exit 124, the check fails);
+# v6r is a restore step with its own cap, run also after the budget so that
+# what was changed is put back. Time is read from a monotonic clock
+# (/proc/uptime, which a time or timezone change does not move; date +%s only
+# where it is missing), in centiseconds. Every command run through v6t and every
+# block is recorded (== timing lines, see v6_tline): never its arguments, only
+# the tool and one plain subcommand word.
+V6_BUDGET=1200   # seconds, window base; the stand-in tests replace this line only
+V6_PG_WINDOW=900   # seconds, window pg; the stand-in tests replace this line only
+V6_TAIL_WINDOW=240   # seconds, window tail; the stand-in tests replace this line only
+V6_PG_NEED=540   # seconds the PostgreSQL block needs left to start (its plan, audit and first apply)
+V6_HARD=$(( V6_BUDGET + V6_PG_WINDOW + V6_TAIL_WINDOW ))
+V6CLOCK=""   # stand-in tests only: a file holding the clock in centiseconds; the stand-in tests replace this line only
+v6now() { # centiseconds of the section's clock
+  local u
+  if [ -n "$V6CLOCK" ]; then cat "$V6CLOCK"; return; fi
+  if [ -r /proc/uptime ] && read -r u _ < /proc/uptime && [[ "$u" =~ ^[0-9]+\.[0-9][0-9]$ ]]; then u=${u/./}; echo $(( 10#$u )); return; fi
+  echo $(( $(date +%s) * 100 )); }
+V6_CLK=$([ -n "$V6CLOCK" ] && echo stand-in || { [ -r /proc/uptime ] && echo uptime || echo date; })
+V6_T0=$(v6now); V6_G=base; V6_GT0=$V6_T0; V6_GW=$V6_BUDGET
+v6left() { # whole seconds left: min(the window, the section ceiling); 0 or less = spent
+  local n g h; n=$(v6now); g=$(( V6_GT0 + V6_GW * 100 - n )); h=$(( V6_T0 + V6_HARD * 100 - n ))
+  [ "$h" -lt "$g" ] && g=$h; [ "$g" -le 0 ] && echo 0 || echo $(( g / 100 )); }
+v6s() { printf '%d.%02ds' $(( $1 / 100 )) $(( $1 % 100 )); }   # centiseconds -> 12.34s
+v6tool() { # the tool of a command line and at most one plain subcommand word; no argument value
+  while [ $# -gt 0 ]; do case "$1" in sudo|-n|env|*=*) shift ;; *) break ;; esac; done
+  local t=${1:-none} w="" a; [ "$t" = "${EXE:-}" ] && t=sinter || t=${t##*/}; shift
+  for a in "$@"; do case "$a" in -*) continue ;; esac; [[ "$a" =~ ^[a-z][a-z-]{0,23}$ ]] && w=$a; break; done
+  printf '%s%s' "$t" "${w:+:$w}"; }
+V6TIM="$V6/timing.tsv"; : > "$V6TIM"
+v6t() { local c=$1 l t0 r; shift; V6_CAP=$c; l=$(v6left)
+  if [ "$l" -le 0 ]; then printf '%s\t%s\t%s\t0\t124\t0\trefused\n' "$V6_BSEQ" "$(v6tool "$@")" "$c" >> "$V6TIM"; return 124; fi
+  [ "$l" -lt "$c" ] && c=$l
+  t0=$(v6now); timeout -k 5 "$c" "$@"; r=$?
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V6_BSEQ" "$(v6tool "$@")" "$V6_CAP" "$c" "$r" "$(( $(v6now) - t0 ))" "$([ "$r" = 124 ] || [ "$r" = 137 ] && echo yes || echo no)" >> "$V6TIM"
+  return $r; }
+v6_window() { V6_G=$1; V6_GW=$2; V6_GT0=$(v6now); }   # v6_window <name> <seconds>: the next blocks' window starts now
+V6_BSEQ=0; V6_BLK=setup; V6_BG=base; V6_BT0=$V6_T0; V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$V6_BUDGET; V6_BRAN=yes; V6_BWHY=""
+v6_tline() { # the timing lines of the block that ends now: its slow, failed or refused commands and its summary
+  local n; n=$(v6now)
+  awk -F'\t' -v q="$V6_BSEQ" -v b="$V6_BLK" '$1 == q && ($6 >= 100 || $5 != 0) {
+      printf "== timing v116-cmd block=%s tool=%s cap=%ss granted=%ss rc=%s elapsed=%d.%02ds timeout=%s\n", b, $2, $3, $4, $5, $6 / 100, $6 % 100, $7 }' "$V6TIM"
+  awk -F'\t' -v q="$V6_BSEQ" '$1 == q { n++; t += $6; if ($7 == "yes") o++; if ($7 == "refused") r++; if ($5 != 0) z++; if ($6 >= m) { m = $6; s = $2 } }
+      END { printf "cmds=%d cmd_time=%d.%02ds timeouts=%d refused=%d nonzero=%d slowest=%s:%d.%02ds", n, t / 100, t % 100, o, r, z, (s == "" ? "-" : s), m / 100, m % 100 }' "$V6TIM" > "$V6/timing.sum"
+  echo "== timing v116 block=$V6_BLK window=$V6_BG start=$V6_BW0 end=$(date -u +%H:%M:%SZ) at=+$(v6s $(( V6_BT0 - V6_T0 ))) elapsed=$(v6s $(( n - V6_BT0 ))) left_start=${V6_BL0}s left_end=$(v6left)s $(cat "$V6/timing.sum") ran=$V6_BRAN${V6_BWHY:+ why=$V6_BWHY}"; }
+v6_block() { # v6_block <id> [<window> <seconds>]: the block before ends (and is timed in its own window), then
+  # the window changes if one is named, then <id> starts
+  v6_tline; [ $# -ge 3 ] && v6_window "$2" "$3"; V6_BSEQ=$(( V6_BSEQ + 1 )); V6_BLK=$1; V6_BG=$V6_G; V6_BT0=$(v6now); V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$(v6left); V6_BRAN=yes; V6_BWHY=""; }
 v6r() { local c=$1; shift; timeout -k 5 "$c" "$@"; }
 v6h() { printf '%s' "$V6ROOT$1"; }   # a host path as the harness itself reaches it
 v6j() { # v6j <json file> <python expression over d> -> the value or ERR:<type>
@@ -1125,6 +1174,7 @@ v6r_base() { [ "$V6B_ST" = created ] && sudo rm -rf "$(v6h "$V6B")"; }
 [ "$V6B_ST" = created ] && v6_arm v6r_base
 echo "V116_BASE $V6B=$V6B_ST"
 
+v6_block bundle
 # ---- v116-audit-fresh-drift, v116-bundle-nested: a top bundle -> os -> os/net
 # (two levels below it, DESIGN §19.3); the audit of the fresh paths first
 # (§49.4: drift, exit 7, nothing created), then validate, plan (the later
@@ -1161,6 +1211,7 @@ if [ "$V6B_ST" = created ] && [ "$NS" = "validate=0/yes plan=0 labels=['os/10_ba
   check v116-bundle-nested ok "nested bundle two levels deep: labels, plan carry across sub-bundles, apply, no change on re-apply, audit compliant"
 else check v116-bundle-nested FAIL "$NS $(v6e n2)"; v6diag n2 n3 n4 n5; fi
 
+v6_block bundle-carry
 # ---- v116-bundle-carry: a later recipe's directory owned by an account an
 # earlier recipe creates (§49.1 accounts). A group and a user resource, not a
 # package's creates_accounts: no small distribution package that creates a
@@ -1191,6 +1242,7 @@ if [ "$CS" = "plan=0 dir_unknown=True named=True apply=0 dir=$V6U:$V6U 750" ]; t
   check v116-bundle-carry ok "plan defers the directory owned by the account an earlier recipe creates; apply creates it with that owner"
 else check v116-bundle-carry FAIL "$CS $(v6e c1)"; fi
 
+v6_block directory-parents
 # ---- v116-directory-parents: parents: true creates the missing parents
 # (0755, root) top down, the declared mode on the leaf; an existing parent
 # keeps its mode and identity; plan creates nothing; re-apply changes nothing
@@ -1226,6 +1278,7 @@ if [ "$V6B_ST" = created ] && [ "$PS" = "prep=ok plan=0:[('par_new', 'changed'),
   check v116-directory-parents ok "missing parents created 0755 root, leaf as declared, existing parents untouched, plan creates nothing, re-apply unchanged"
 else check v116-directory-parents FAIL "$PS $(v6e pa2)"; fi
 
+v6_block template-undefined-var
 # ---- v116-template-undefined-var: an undeclared vars.* in a template body is
 # exit 2 at validate and before any contact (§49.5)
 mkdir -p "$V6/tpl"
@@ -1238,6 +1291,7 @@ echo "V116_TEMPLATE $TS"
 if [ "$TS" = "validate=2:yes plan=2:yes file=absent" ]; then check v116-template-undefined-var ok "undeclared template variable: exit 2 at validate and at plan, nothing written"
 else check v116-template-undefined-var FAIL "$TS"; fi
 
+v6_block skip-resource-backup
 # ---- v116-skip-resource-backup: in a partial run the backup only the
 # excluded resource needs is skipped (SKIPPED_BY_USER) and the one a running
 # resource needs is taken (§49.6); the store is below the disposable base
@@ -1252,6 +1306,7 @@ if [ "$BS" = "prep=ok apply=0 entries=[('a.conf', 'skipped', 'SKIPPED_BY_USER'),
   check v116-skip-resource-backup ok "--skip-resource: the excluded resource's backup is skipped (SKIPPED_BY_USER), the shared one is taken"
 else check v116-skip-resource-backup FAIL "$BS $(v6e b1)"; fi
 
+v6_block writable
 # ---- allow_writable_parents (§63) in a non-sticky 0777 directory of this
 # block, as root. First the raw facts of §63.4 (observations only).
 V6W_ST=$(v6_mkdir "$V6W" 0777)
@@ -1328,6 +1383,7 @@ if [ "$V6W_ST" = created ] && [ "$WR1" -eq 0 ] && [ "$WR2" -eq 0 ] && [ "$WSG" =
 else check v116-writable-staging-cleanup FAIL "dirs=$WSG notes=$WSL publish=$WR1/$WR2"; fi
 v6_restore v6r_writable
 
+v6_block file-merge
 # ---- v116-file-merge: line, block and key_value on a file of this block in
 # /etc/sinter-acc; exact bytes after the edit; unchanged on re-apply; audit
 # compliant; the original bytes again after the parts are removed
@@ -1355,6 +1411,7 @@ if [ "$V6E_ST" = created ] && [ "$FS" = "apply=0:['changed'] bytes=exact reapply
 else check v116-file-merge FAIL "etc=$V6E_ST $FS $(v6e fm1)"; fi
 v6_restore v6r_etc
 
+v6_block dnf-repository
 # ---- dnf_repository (§51): a disabled local file:/// repository in a file of
 # this block (RHEL family); the refusal on a host that is not DNF 4
 DRF=/etc/yum.repos.d/sinter-acc.repo
@@ -1398,6 +1455,7 @@ case "$V6RH:$DS" in
 if [ "$DOK" = yes ]; then check v116-dnf-repository ok "$([ "$V6RH" = yes ] && echo 'section written with gpgcheck=1, read back by dnf, unchanged, compliant, removed' || echo 'refused on a host that is not DNF 4, nothing written')"
 else check v116-dnf-repository FAIL "$DS $(v6e dr1)"; fi
 
+v6_block dnf-module
 # ---- dnf_module (§52): EL 9: enable a stream of nodejs (one the host lists),
 # disable, reset; EL 10: no module streams (NOT_APPLICABLE, proven); not DNF 4: refused
 DMF=/etc/dnf/modules.d/nodejs.module
@@ -1461,6 +1519,7 @@ elif [ "$DMDO" = refusal ]; then
   if [ "$DMR" = "refusal plan=4:yes" ]; then check v116-dnf-module ok "refused on a host that is not DNF 4"; else check v116-dnf-module FAIL "$DMR"; fi
 fi
 
+v6_block crypto-policy
 # ---- crypto_policy (§53): EL 9 DEFAULT -> DEFAULT:NO-SHA1 -> back with
 # allow_weaker; EL 10 the missing module refused and a run at the current
 # policy unchanged; no update-crypto-policies: refused. Nothing is restarted.
@@ -1506,6 +1565,7 @@ echo "V116_CRYPTO $KS"
 if [ "$KS" = "$KW" ]; then check v116-crypto-policy ok "$KS"
 else check v116-crypto-policy FAIL "$KS (want $KW) $(v6e cp1)"; fi
 
+v6_block sysctl
 # ---- sysctl (§54): vm.dirty_expire_centisecs (writeback timing only) set at
 # run time and in Sinter's file; audit `boot` compliant, then drift while a
 # later file of this block sets another value; absent removes Sinter's file;
@@ -1542,6 +1602,7 @@ if [ "$YS" = "plan=0:['changed'] apply=0:value=$SV:file=exact:root:root:644 reap
   check v116-sysctl ok "$SK set and persisted, compliant, boot drift from a later file, file removed by absent (running value kept), original value restored"
 else check v116-sysctl FAIL "$YS $(v6e sy2)"; fi
 
+v6_block hostname
 # ---- hostname (§55): sinter-acc-<label> as the static name, unchanged on
 # re-apply, compliant; the static, transient and pretty names, /etc/hostname
 # and /etc/hosts as before afterwards. While the test name is set, /etc/hosts
@@ -1577,6 +1638,7 @@ if [ "$HSS" = "plan=0:['changed'] apply=0:$HN reapply=0:['none'] audit=0:['compl
   check v116-hostname ok "static name set, unchanged, compliant; names, /etc/hostname and /etc/hosts restored"
 else check v116-hostname FAIL "$HSS restored_static=$(v6t 15 hostnamectl --static 2> /dev/null)"; fi
 
+v6_block timezone
 # ---- timezone (§60): Asia/Tokyo (Etc/UTC when the host already is in Tokyo); the
 # link /etc/localtime (and /etc/timezone where it exists) as before afterwards
 TZL0=$(sudo readlink "$(v6h /etc/localtime)" 2> /dev/null); TZ0=${TZL0##*zoneinfo/}
@@ -1600,6 +1662,7 @@ if [ "$ZS" = "plan=0:['changed'] apply=0:$TZW reapply=0:['none'] audit=0:['compl
   check v116-timezone ok "$TZW set through timedatectl, unchanged, compliant; link restored to $TZL0"
 else check v116-timezone FAIL "$ZS now=$(v6_now /etc/localtime)"; fi
 
+v6_block locale
 # ---- locale (§61): LANG=C.UTF-8 (C.utf8 when the file already says
 # C.UTF-8) in the family's file; the file's bytes as before afterwards
 case "$V6FAM" in debian) LF=/etc/default/locale ;; *) LF=/etc/locale.conf ;; esac
@@ -1639,6 +1702,7 @@ if [ "$LS" = "plan=0:['changed'] apply=0:$LW reapply=0:['none'] audit=0:['compli
   check v116-locale ok "LANG=$LW through localectl, unchanged, compliant; $LF restored byte for byte"
 else check v116-locale FAIL "$LS restored=$(v6_same locale "$LF" && v6_same localeconf /etc/locale.conf && echo yes || echo no)"; v6diag lc1 lc2 lc3 lc4; fi
 
+v6_block kernel-module
 # ---- kernel_module (§62): dummy loaded and persisted, re-apply unchanged,
 # compliant, absent removes Sinter's file. Sinter never unloads, so the module
 # stays loaded on this disposable VM; a dummy interface the load created is
@@ -1676,6 +1740,7 @@ elif [ "$KPRE" = absent ]; then
   else check v116-kernel-module FAIL "$KS $(v6e km2)"; fi
 else check v116-kernel-module FAIL "prerequisite: $KMF exists"; fi
 
+v6_block tuned
 # ---- tuned (§57): install tuned (package) and start it (service) in the same
 # recipe as the tuned resource; another vendor profile than the current one
 # with verify; off. Restored: the selection, the service state, and the package
@@ -1757,6 +1822,7 @@ else
   else check v116-tuned-off FAIL "$US3 $(v6e tu7)"; fi
 fi
 
+v6_block pg pg "$V6_PG_WINDOW"
 # ---- PostgreSQL bundle (§56.3): examples/bundles/postgresql-pgdg17, embedded
 # here byte for byte (a stand-in test compares it with the repository), on a
 # fresh RHEL-family system: plan with the deferrals, audit drift, apply (PGDG
@@ -2042,7 +2108,7 @@ if [ "$V6RH" = yes ]; then
     [ "$PGG0" = absent ] && getent group postgres > /dev/null 2>&1 && v6r 30 sudo groupdel postgres > /dev/null 2>&1
     echo "V116_PG_RESTORE packages=[$(rpm -qa --qf '%{NAME}\n' 2> /dev/null | grep '^postgresql' | sort | tr '\n' ' ')] repo=$(v6ex "$PGRF" && echo left || echo none) datadir=$(v6ex /var/lib/pgsql && echo left || echo none) service=$(v6r 15 systemctl is-active postgresql-17 2> /dev/null)"; }
   PGLEFT=$(v6left)
-  if [ "$PGPRE" = absent/absent/none ] && [ "$PGD0" = absent ] && [ "$PGLEFT" -ge 540 ]; then
+  if [ "$PGPRE" = absent/absent/none ] && [ "$PGD0" = absent ] && [ "$PGLEFT" -ge "$V6_PG_NEED" ]; then
     v6_arm v6r_pg
     v6t 300 "$EXE" plan "$PG/bundle.yaml" --sudo --format json > "$V6/pg1.json" 2> "$V6/pg1.err"; G1=$?; echo "plan bundle.yaml rc=$G1" > "$V6/pg1.rc"
     GD=$(v6j "$V6/pg1.json" '[(r["id"], r["unknown"]) for r in R(d) if r["id"] in ("pgdg_key", "pgdg_common", "pg_pkg", "pg_confd", "pg_conf", "pg_hba", "pg_service")]')
@@ -2076,12 +2142,20 @@ if [ "$V6RH" = yes ]; then
     if [ "$GU" = "$GUW" ]; then check v116-pg-audit ok "audit of the applied bundle: compliant (the initdb command not auditable, the module step not applicable on EL 10)"
     else check v116-pg-audit FAIL "$GU $(v6e pg5)"; fi
     v6_restore v6r_pg
-  else for id in $PGIDS; do check "$id" FAIL "prerequisite: existing PostgreSQL or PGDG files=$PGPRE datadir=$PGD0 (never removed); budget left ${PGLEFT}s of the 540 s the bundle needs"; done; fi
+  elif [ "$PGPRE" != absent/absent/none ] || [ "$PGD0" != absent ]; then
+    V6_BRAN=no; V6_BWHY=existing-postgresql
+    for id in $PGIDS; do check "$id" FAIL "prerequisite: existing PostgreSQL or PGDG files=$PGPRE datadir=$PGD0 (never removed); the bundle was not run"; done
+  else
+    # not started for time: the bundle did not run, so nothing of the product was judged (DIAG); the check still fails
+    V6_BRAN=no; V6_BWHY=budget
+    for id in $PGIDS; do check "$id" FAIL "not started: budget left ${PGLEFT}s of the ${V6_PG_NEED} s the bundle needs (window pg ${V6_PG_WINDOW} s, section ceiling ${V6_HARD} s); the bundle was not run"; done
+  fi
 elif [ "$V6FAM" = debian ] && [ "$V6DNF" = absent ] && na_allowed v116-pg-plan NOT_DNF_HOST && na_allowed v116-pg-apply NOT_DNF_HOST \
      && na_allowed v116-pg-reapply NOT_DNF_HOST && na_allowed v116-pg-audit NOT_DNF_HOST; then
   for id in $PGIDS; do not_applicable "$id" NOT_DNF_HOST "the bundle installs PGDG RPMs; $LABEL is not a DNF host"; done
 else for id in $PGIDS; do check "$id" FAIL "not a DNF 4 host of the RHEL family and not listed as not applicable (family=$V6FAM dnf=$V6DNF)"; done; fi
 
+v6_block secrets-keygen tail "$V6_TAIL_WINDOW"
 # ---- v116-secrets-keygen (DESIGN §65, RC 3): the frozen sinter creates an
 # age identity on the target, without a terminal and without age-keygen; the
 # file is 0600, -y prints the same public key, a file encrypted to it with -r
@@ -2118,6 +2192,7 @@ else check v116-secrets-keygen FAIL "$KS"
   for f in k1 k2 k3 k4 k5; do echo "   DIAG $f $(cat "$KG/$f.rc" 2> /dev/null) stderr=$(sed -E 's/AGE-SECRET-KEY-1[0-9A-Za-z]*/<withheld>/g' "$KG/$f.err" 2> /dev/null | head -c 400 | tr '\n' ' ')"; done; fi
 v6_restore v6r_keygen
 
+v6_block no-residue
 # ---- v116-no-residue: every restore ran, and what this section changed is as
 # it was before (files, names, values, the disposable directories, accounts)
 v6_restore_all
@@ -2131,11 +2206,13 @@ NRS="$NRS accounts=$([ "$CU0" = absent ] && getent passwd "$V6U" > /dev/null 2>&
 [ -n "${TI0:-}" ] && NRS="$NRS tuned=$([ "$(tu_inst && echo yes || echo no)" = "$TI0" ] && echo ok || echo DIFF)"
 [ "$V6RH" = yes ] && NRS="$NRS pg=$(v6ex "$PGRF" || [ "$(v6r 15 systemctl is-active postgresql-17 2> /dev/null)" = active ] && echo left || echo ok)"
 trap - EXIT TERM HUP INT
-echo "V116_NO_RESIDUE $NRS armed=[${V6_ARMED}] elapsed=$(( $(date +%s) - V6_T0 ))s budget=${V6_BUDGET}s"
+echo "V116_NO_RESIDUE $NRS armed=[${V6_ARMED}] elapsed=$(( ( $(v6now) - V6_T0 ) / 100 ))s budget=${V6_HARD}s"
 case " $NRS " in *" base=gone writable=gone etc=gone "*) NRB=ok ;; *) NRB=no ;; esac
 if [ "$NRB" = ok ] && ! printf '%s' "$NRS" | grep -qE '=(left|DIFF)|/left' && [ -z "$V6_ARMED" ]; then
   check v116-no-residue ok "disposable directories removed; files, names, values, accounts and packages as before the section"
 else check v116-no-residue FAIL "$NRS"; fi
+v6_tline
+echo "== timing v116 section elapsed=$(v6s $(( $(v6now) - V6_T0 ))) ceiling=${V6_HARD}s windows=base:${V6_BUDGET}s,pg:${V6_PG_WINDOW}s,tail:${V6_TAIL_WINDOW}s pg_need=${V6_PG_NEED}s blocks=$(( V6_BSEQ + 1 )) commands=$(wc -l < "$V6TIM" | tr -d ' ') clock=$V6_CLK"
 rm -rf "$V6"
 # END v1160-checks
 
