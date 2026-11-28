@@ -22,6 +22,7 @@ import stat
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -515,7 +516,13 @@ s = json.load(open(os.environ["FAKE_SD"])); a = sys.argv[1:]
 if not s["active"]:
     sys.exit(252)
 zones = {"public": {"ssh"}, "internal": set(), "trusted": set()}
-if a == ["--state"]: print("running"); sys.exit(0)
+if a == ["--state"]:
+    # FAKE_FW_LATE=n: the first n answers are those of a firewalld not on D-Bus yet (v1.15.0, AlmaLinux 10)
+    cf = os.environ["FAKE_FW_COUNT"]; n = int(open(cf).read()) if os.path.exists(cf) else 0
+    open(cf, "w").write(str(n + 1))
+    if n < int(os.environ.get("FAKE_FW_LATE", "0")):
+        print("Waiting on dbus connection..."); print("not running"); sys.exit(252)
+    print(os.environ.get("FAKE_FW_ANSWER", "running"), end=os.environ.get("FAKE_FW_EOL", "\n")); sys.exit(0)
 if a == ["--version"]: print("9.9.9"); sys.exit(0)
 if a == ["--get-default-zone"]: print("public"); sys.exit(0)
 if a[0].startswith("--get-zone-of-interface="):
@@ -528,6 +535,10 @@ if a[1] == "--list-all":
 if a[1] == "--query-service=ssh": print("yes" if "ssh" in zones[z] else "no"); sys.exit(0 if "ssh" in zones[z] else 1)
 if a[1] == "--query-port=22/tcp": print("no"); sys.exit(1)
 sys.exit(99)
+""",
+    "timeout": r"""#!/bin/sh
+# records the bound and runs the command (the real one would kill it after $1 seconds)
+echo "$1" >> "$FAKE_TMO_LOG"; shift; exec "$@"
 """,
     "ip": r"""#!/usr/bin/env python3
 import sys
@@ -545,7 +556,7 @@ print("LOOPBACK_SSH_OK")
 class FirewalldPrep(unittest.TestCase):
     """The firewalld block of target-prep.sh (BEGIN/END fw-prep) against fakes."""
 
-    def run_prep(self, before, devzone="", ssh_fail=False):
+    def run_prep(self, before, devzone="", ssh_fail=False, late=0, wait=None, answer=None, eol=None, counts=None):
         text = open(os.path.join(HARNESS, "target-prep.sh"), encoding="utf-8").read()
         body = re.search(r"^# BEGIN fw-prep\n(.*?)^# END fw-prep\n", text, re.S | re.M).group(1)
         with tempfile.TemporaryDirectory() as d:
@@ -556,10 +567,22 @@ class FirewalldPrep(unittest.TestCase):
                 os.chmod(os.path.join(b, n), 0o755)
             sd = os.path.join(d, "sd.json"); json.dump(before, open(sd, "w"))
             prelude = 'set -u\nID_LIKE=rhel; NAME=Rocky\nsudo() { [ "$1" = -u ] && shift 2; "$@"; }\n'
-            env = dict(os.environ, FAKE_SD=sd, FAKE_DEVZONE=devzone, PATH=b + os.pathsep + os.environ["PATH"])
+            cf = os.path.join(d, "fw-count"); tl = os.path.join(d, "tmo.log")
+            env = dict(os.environ, FAKE_SD=sd, FAKE_DEVZONE=devzone, FAKE_FW_COUNT=cf, FAKE_FW_LATE=str(late),
+                       FAKE_TMO_LOG=tl, PATH=b + os.pathsep + os.environ["PATH"])
+            env.pop("SINTER_PREP_FW_WAIT", None)
+            if wait is not None:
+                env["SINTER_PREP_FW_WAIT"] = wait
+            if answer is not None:
+                env["FAKE_FW_ANSWER"] = answer
+            if eol is not None:
+                env["FAKE_FW_EOL"] = eol
             if ssh_fail:
                 env["FAKE_SSH_FAIL"] = "1"
-            p = subprocess.run(["bash", "-c", prelude + body + "\necho PREP_FW_OK\n"], capture_output=True, text=True, env=env, timeout=60)
+            p = subprocess.run(["bash", "-c", prelude + body + "\necho PREP_FW_OK\n"], capture_output=True, text=True, env=env, timeout=120)
+            if counts is not None:
+                counts["state"] = int(open(cf).read()) if os.path.exists(cf) else 0
+                counts["bounds"] = open(tl).read().split() if os.path.exists(tl) else []
             return p.returncode, p.stdout + p.stderr, json.load(open(sd))
 
     def test_a_zone_that_allows_ssh_passes(self):
@@ -586,6 +609,49 @@ class FirewalldPrep(unittest.TestCase):
         rc, log, after = self.run_prep({"active": True, "enabled": True}, devzone="internal")
         self.assertEqual(rc, 7, log)
         self.assertEqual(after, {"active": True, "enabled": True})
+
+    # v1.16.0 RC 4: a firewalld that is not on D-Bus yet is asked again, bounded (alma10, RC 3 round 1)
+    def test_a_late_firewalld_is_asked_again_and_passes(self):
+        c = {}
+        rc, log, after = self.run_prep({"active": False, "enabled": False}, late=2, wait="9", counts=c)
+        self.assertEqual(rc, 0, log); self.assertIn("PREP_FW_OK", log)
+        self.assertEqual(c["state"], 3, log)
+        self.assertIn("tries=3", log); self.assertIn("first=[Waiting on dbus connection... not running] last=[running]", log)
+        self.assertIn("state=running", log)
+        self.assertEqual(after, {"active": True, "enabled": True})
+        self.assertTrue(c["bounds"] and set(c["bounds"]) == {"10"}, c)  # every --state call is bounded
+
+    def test_a_firewalld_that_never_answers_still_stops_and_restores(self):
+        c = {}
+        t0 = time.monotonic()
+        rc, log, after = self.run_prep({"active": False, "enabled": False}, late=10**6, wait="4", counts=c)
+        took = time.monotonic() - t0
+        self.assertEqual(rc, 7, log); self.assertNotIn("PREP_FW_OK", log)
+        self.assertIn("STOP firewalld is not running", log)
+        self.assertIn("limit=4s", log); self.assertIn("last=[Waiting on dbus connection... not running]", log)
+        self.assertGreaterEqual(c["state"], 2, log); self.assertLessEqual(c["state"], 4, log)
+        self.assertLess(took, 30, log)
+        self.assertEqual(after, {"active": False, "enabled": False})
+
+    def test_only_the_exact_answer_running_passes(self):
+        for answer in ("not running", "running?", "RUNNING", "running x", ""):
+            with self.subTest(answer=answer):
+                rc, log, after = self.run_prep({"active": False, "enabled": False}, wait="0", answer=answer)
+                self.assertEqual(rc, 7, log); self.assertIn("STOP firewalld is not running", log)
+                self.assertIn("tries=1 ", log)
+                self.assertEqual(after, {"active": False, "enabled": False})
+        rc, log, _ = self.run_prep({"active": False, "enabled": False}, wait="0", eol="\r\n")
+        self.assertEqual(rc, 0, log)  # a CR LF line end is a line end, not part of the answer
+
+    def test_the_wait_limit_is_a_bounded_number(self):
+        for wait, shown in (("abc", "60"), ("", "60"), ("-5", "60"), ("100000", "300"), ("0", "0"), ("7", "7")):
+            with self.subTest(wait=wait):
+                rc, log, _ = self.run_prep({"active": False, "enabled": False}, wait=wait)
+                self.assertEqual(rc, 0, log); self.assertIn("limit=%ss" % shown, log)
+        rc, log, _ = self.run_prep({"active": False, "enabled": False})
+        self.assertIn("limit=60s", log)
+        rc, log, _ = self.run_prep({"active": False, "enabled": False}, late=1, wait="0")
+        self.assertEqual(rc, 7, log)  # no wait at all: the first answer decides, as before RC 4
 
 
 if __name__ == "__main__":

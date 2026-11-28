@@ -134,7 +134,22 @@ if [ "$FW_PRE" = missing ]; then
   esac
 fi
 systemctl enable --now firewalld >/dev/null 2>&1
-FW_STATE=$(firewall-cmd --state 2>&1)
+# A firewalld just installed and started may not answer yet: v1.15.0 measured
+# "Waiting on dbus connection..." from the first --state on a fresh AlmaLinux 10
+# VM, and v1.16.0 RC 3 round 1 stopped here on the same OS. --state is asked
+# again, each call bounded by timeout 10, every 3 s for at most
+# SINTER_PREP_FW_WAIT seconds (default 60). Only the exact answer "running"
+# passes; whatever the last answer is otherwise still stops the preparation
+# below. Waiting changes nothing on the host.
+fw_state() { timeout 10 firewall-cmd --state 2>&1 | tr -d '\r' | tr '\n' ' ' | sed 's/ *$//' | cut -c1-120; }
+FW_WAIT=${SINTER_PREP_FW_WAIT:-60}
+case "$FW_WAIT" in ''|*[!0-9]*) FW_WAIT=60 ;; esac
+[ "$FW_WAIT" -le 300 ] || FW_WAIT=300
+FW_STATE=$(fw_state); FW_FIRST=$FW_STATE; FW_TRIES=1; FW_T0=$SECONDS
+while [ "$FW_STATE" != running ] && [ $((SECONDS - FW_T0)) -lt "$FW_WAIT" ]; do
+  sleep 3; FW_STATE=$(fw_state); FW_TRIES=$((FW_TRIES + 1))
+done
+echo "firewalld state wait: tries=$FW_TRIES waited=$((SECONDS - FW_T0))s limit=${FW_WAIT}s first=[$FW_FIRST] last=[$FW_STATE]"
 FW_DEV=$(ip -o route show default 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')
 FW_MZ=$(firewall-cmd --get-zone-of-interface="$FW_DEV" 2>/dev/null) || FW_MZ=$(firewall-cmd --get-default-zone 2>/dev/null)
 FW_SSH=$(firewall-cmd --zone="$FW_MZ" --query-service=ssh 2>/dev/null)

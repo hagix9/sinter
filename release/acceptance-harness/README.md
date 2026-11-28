@@ -99,7 +99,13 @@ request; apply refuses no approval, another change and reuse) and
 `fw03-no-residue`. `target-prep.sh` installs and starts firewalld where it is
 missing; unless the zone of the default-route interface allows ssh or 22/tcp
 and a new loopback SSH session works, it puts firewalld back as it was and
-stops. The zone configuration of the VM's management path (and of every other
+stops. A firewalld just started may not be on D-Bus yet ("Waiting on dbus
+connection...", AlmaLinux 10 in v1.15.0 and in v1.16.0 RC 3): from v1.16.0
+RC 4 `firewall-cmd --state` is asked again every 3 s, each call bounded by
+`timeout 10`, for at most `SINTER_PREP_FW_WAIT` seconds (default 60, at most
+300; not a number: 60). Only the exact answer `running` passes; the
+`firewalld state wait:` line records the tries, the time waited and the first
+and last answers. The zone configuration of the VM's management path (and of every other
 zone) is observed after every change; at the end of the checks the section
 removes what it created and compares the firewall with its state before (a
 harness killed in the middle leaves them on the disposable VM). It never
@@ -208,7 +214,8 @@ rhel10 the longest) + 50.3 min = 73.3 min on the target. The runner waits
 `POLL_TRIES=280` polls of `POLL_INT=15` s plus a 4-5 s ssh each, about
 89 min (15.4 min margin; it was 200, about 65 min, a test keeps the margin at
 10 min or more). The R8 kit's `TMO_TARGET` must cover start, upload,
-preparation (measured 1-14 min in RC 3), the 73.3 min and fetch and stop
+preparation (measured 1-14 min in RC 3; from RC 4 at most about 80 s more
+for the firewalld state wait), the 73.3 min and fetch and stop
 (about 2 min): about 90 min; the kit for the next RC must set at least
 5700 s (95 min; 4200 s, the RC 3 kit's value, is too short for the new
 worst case).
