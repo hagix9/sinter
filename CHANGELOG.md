@@ -2,10 +2,7 @@
 
 All notable changes to Sinter are documented in this file.
 
-## [Unreleased]
-
-Development after v1.15.0. Not released; nothing below has been run on real
-Linux hosts except where it says so.
+## [1.16.0] - 2026-11-28
 
 ### Added
 
