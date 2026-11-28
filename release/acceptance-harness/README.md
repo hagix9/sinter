@@ -102,8 +102,11 @@ and a new loopback SSH session works, it puts firewalld back as it was and
 stops. A firewalld just started may not be on D-Bus yet ("Waiting on dbus
 connection...", AlmaLinux 10 in v1.15.0 and in v1.16.0 RC 3): from v1.16.0
 RC 4 `firewall-cmd --state` is asked again every 3 s, each call bounded by
-`timeout 10`, for at most `SINTER_PREP_FW_WAIT` seconds (default 60, at most
-300; not a number: 60). Only the exact answer `running` passes; the
+`timeout -k 5 10`, for at most `SINTER_PREP_FW_WAIT` seconds (default 60, at
+most 300; not a number: 60; `run-target.sh` runs the script through `sudo`
+without passing it, so the driver's runs use 60, as with
+`SINTER_PREP_QUIET_SECONDS`). The answer is compared unchanged: only exactly
+`running` passes, as before RC 4; the
 `firewalld state wait:` line records the tries, the time waited and the first
 and last answers. The zone configuration of the VM's management path (and of every other
 zone) is observed after every change; at the end of the checks the section

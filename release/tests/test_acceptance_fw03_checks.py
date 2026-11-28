@@ -537,8 +537,9 @@ if a[1] == "--query-port=22/tcp": print("no"); sys.exit(1)
 sys.exit(99)
 """,
     "timeout": r"""#!/bin/sh
-# records the bound and runs the command (the real one would kill it after $1 seconds)
-echo "$1" >> "$FAKE_TMO_LOG"; shift; exec "$@"
+# records the bounds and runs the command (the real one would kill it after them)
+k=-; if [ "$1" = -k ]; then k=$2; shift 2; fi
+echo "k=$k,t=$1" >> "$FAKE_TMO_LOG"; shift; exec "$@"
 """,
     "ip": r"""#!/usr/bin/env python3
 import sys
@@ -619,7 +620,7 @@ class FirewalldPrep(unittest.TestCase):
         self.assertIn("tries=3", log); self.assertIn("first=[Waiting on dbus connection... not running] last=[running]", log)
         self.assertIn("state=running", log)
         self.assertEqual(after, {"active": True, "enabled": True})
-        self.assertTrue(c["bounds"] and set(c["bounds"]) == {"10"}, c)  # every --state call is bounded
+        self.assertTrue(c["bounds"] and set(c["bounds"]) == {"k=5,t=10"}, c)  # every --state call is bounded and then killed
 
     def test_a_firewalld_that_never_answers_still_stops_and_restores(self):
         c = {}
@@ -640,8 +641,12 @@ class FirewalldPrep(unittest.TestCase):
                 self.assertEqual(rc, 7, log); self.assertIn("STOP firewalld is not running", log)
                 self.assertIn("tries=1 ", log)
                 self.assertEqual(after, {"active": False, "enabled": False})
-        rc, log, _ = self.run_prep({"active": False, "enabled": False}, wait="0", eol="\r\n")
-        self.assertEqual(rc, 0, log)  # a CR LF line end is a line end, not part of the answer
+        for answer, eol in (("running", "\r\n"), ("running ", "\n"), ("run\rning", "\n"), ("running\nrunning", "\n")):
+            with self.subTest(answer=answer, eol=eol):  # compared unchanged, as before RC 4 (audit NB-2)
+                rc, log, _ = self.run_prep({"active": False, "enabled": False}, wait="0", answer=answer, eol=eol)
+                self.assertEqual(rc, 7, log); self.assertIn("STOP firewalld is not running", log)
+        rc, log, _ = self.run_prep({"active": False, "enabled": False}, wait="0", eol="")
+        self.assertEqual(rc, 0, log)  # no line end at all: the command substitution sees exactly running
 
     def test_the_wait_limit_is_a_bounded_number(self):
         for wait, shown in (("abc", "60"), ("", "60"), ("-5", "60"), ("100000", "300"), ("0", "0"), ("7", "7")):

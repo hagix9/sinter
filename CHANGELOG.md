@@ -122,8 +122,9 @@ Linux hosts except where it says so.
   v1.15.0 harness (`... skipped=0 not_applicable=<n>`) in every check.
 - The release acceptance harness (`release/acceptance-harness/`): the v1.16.0
   checks section runs in separate time windows (base checks, PostgreSQL, final
-  reads) under one overall ceiling, so a slow block can no longer use up the
-  time of a later one, and it records the time of every block and command;
+  reads) under one overall ceiling, so a slow base block no longer takes the
+  time the PostgreSQL checks need, and it records the time of every block and
+  of the commands it runs through its own wrappers;
   `target-prep.sh` asks a just-started firewalld for its state again, for a
   bounded time, before it stops the preparation. The pass and fail rules of
   the checks are unchanged.
