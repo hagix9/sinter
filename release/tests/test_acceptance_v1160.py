@@ -1908,6 +1908,8 @@ class TimeWindows(unittest.TestCase):
         self.assertTrue(set(r.ok) <= {"v116-no-residue"}, r.out)   # only the residue check, which reads without v6t, can pass
         self.assertIn("v116-pg-plan", r.bad)
         self.assertRegex(r.out, r"(?m)^== timing v116 section .* clock=stand-in clock_ok=no$")
+        tb = timing(r.out)
+        self.assertEqual((tb["setup"]["left_start"], tb["sysctl"]["ran"], tb["sysctl"].get("why")), ("0s", "no", "clock"), tb["sysctl"])
         self.assertEqual(r.state["hostname"]["static"], "fixture-vm")
         self.assertEqual(r.root_left, [], r.out)
 

@@ -176,7 +176,7 @@ Diagnostics: each block ends with one line
 `== timing v116 block=<id> window=<w> start=<UTC> end=<UTC> at=+<s> elapsed=<s>
 left_start=<s> left_end=<s> cmds=<n> cmd_time=<s> timeouts=<n> refused=<n>
 nonzero=<n> slowest=<tool>:<s> restores=<n> restore_time=<s> retries=<n>
-checks=ok:<n>,fail:<n>,na:<n> ran=yes|no [why=budget|existing-postgresql|not-applicable]`
+checks=ok:<n>,fail:<n>,na:<n> ran=yes|no [why=budget|clock|existing-postgresql|not-applicable]`
 (`ran=no why=budget` also when every budgeted command of the block was
 refused; `why=not-applicable` when the block gave only NOT_APPLICABLE checks;
 `retries` counts the one fallback the section has, the `dnf module list` cache

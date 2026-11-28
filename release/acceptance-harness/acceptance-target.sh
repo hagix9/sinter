@@ -1073,7 +1073,7 @@ v6now() { # centiseconds of the section's clock (V6_BAD after a failed reading)
     uptime) [ -r /proc/uptime ] && read -r u _ < /proc/uptime; [[ "$u" =~ ^[0-9]+\.[0-9][0-9]$ ]] && u=${u/./} ;;
     *) u=$(date +%s 2> /dev/null); [[ "$u" =~ ^[0-9]+$ ]] && u=$(( u * 100 )) ;;
   esac
-  if [[ "$u" =~ ^[0-9]+$ ]]; then echo $(( 10#$u )); else : > "$V6/clock.bad"; echo "$V6_BAD"; fi; }
+  if [[ "$u" =~ ^[0-9]+$ ]]; then echo $(( 10#$u )); else [ -d "$V6" ] && : > "$V6/clock.bad"; echo "$V6_BAD"; fi; }
 V6_BAD=99999999999
 V6_T0=$(v6now); V6_G=base; V6_GT0=$V6_T0; V6_GW=$V6_BUDGET
 v6left() { # whole seconds left: min(the window, the section ceiling); 0 or less, or a bad clock = spent
@@ -1096,7 +1096,7 @@ v6t() { local c=$1 l t0 r; shift; V6_CAP=$c; l=$(v6left)
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$V6_BSEQ" "$(v6tool "$@")" "$V6_CAP" "$c" "$r" "$(( $(v6now) - t0 ))" "$([ "$r" = 124 ] || [ "$r" = 137 ] && echo yes || echo no)" >> "$V6TIM"
   return $r; }
 v6_window() { V6_G=$1; V6_GW=$2; V6_GT0=$(v6now); }   # v6_window <name> <seconds>: the next blocks' window starts now
-V6_BSEQ=0; V6_BLK=setup; V6_BG=base; V6_BT0=$V6_T0; V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$V6_BUDGET; V6_BRAN=yes; V6_BWHY=""; V6_BRT=0
+V6_BSEQ=0; V6_BLK=setup; V6_BG=base; V6_BT0=$V6_T0; V6_BW0=$(date -u +%H:%M:%SZ); V6_BL0=$(v6left); V6_BRAN=yes; V6_BWHY=""; V6_BRT=0
 V6_BC0="${PASS:-0} ${FAIL:-0} ${NA:-0}"
 v6_tline() { # the timing lines of the block that ends now: its slow, failed or refused commands and its summary
   local n; n=$(v6now)
@@ -1107,7 +1107,7 @@ v6_tline() { # the timing lines of the block that ends now: its slow, failed or 
       END { printf "cmds=%d cmd_time=%d.%02ds timeouts=%d refused=%d nonzero=%d slowest=%s:%d.%02ds restores=%d restore_time=%d.%02ds\n%s\n", n, t / 100, t % 100, o, r, z, (s == "" ? "-" : s), m / 100, m % 100, rn, rt / 100, rt % 100, (n > 0 && r == n ? "all-refused" : "-") }' "$V6TIM" > "$V6/timing.sum"
   local p0 f0 a0; read -r p0 f0 a0 <<< "$V6_BC0"
   # ran=no: the PostgreSQL block's own reasons (set by it), every budgeted command refused (budget), or only NOT_APPLICABLE checks
-  if [ "$V6_BRAN" = yes ] && [ "$(sed -n 2p "$V6/timing.sum")" = all-refused ]; then V6_BRAN=no; V6_BWHY=budget; fi
+  if [ "$V6_BRAN" = yes ] && [ "$(sed -n 2p "$V6/timing.sum")" = all-refused ]; then V6_BRAN=no; V6_BWHY=$([ -e "$V6/clock.bad" ] && echo clock || echo budget); fi
   if [ "$V6_BRAN" = yes ] && [ "${PASS:-0}" = "$p0" ] && [ "${FAIL:-0}" = "$f0" ] && [ "${NA:-0}" -gt "$a0" ]; then V6_BRAN=no; V6_BWHY=not-applicable; fi
   echo "== timing v116 block=$V6_BLK window=$V6_BG start=$V6_BW0 end=$(date -u +%H:%M:%SZ) at=+$(v6s $(( V6_BT0 - V6_T0 ))) elapsed=$(v6s $(( n - V6_BT0 ))) left_start=${V6_BL0}s left_end=$(v6left)s $(sed -n 1p "$V6/timing.sum") retries=$V6_BRT checks=ok:$(( ${PASS:-0} - p0 )),fail:$(( ${FAIL:-0} - f0 )),na:$(( ${NA:-0} - a0 )) ran=$V6_BRAN${V6_BWHY:+ why=$V6_BWHY}"; }
 v6_block() { # v6_block <id> [<window> <seconds>]: the block before ends (and is timed in its own window), then
