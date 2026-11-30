@@ -88,7 +88,7 @@ release_tests() {
   return "$rc"
 }
 
-run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version'
+run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version 2>/dev/null || echo "node: not installed (tutorial steps need it)"'
 run_step fmt cargo fmt --check
 run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
 run_step test-build cargo test --locked --all-targets --all-features --no-run
