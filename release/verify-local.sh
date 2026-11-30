@@ -82,9 +82,9 @@ run_step() {
 release_tests() {
   local times=() pids=() k rc=0
   [ -f release/shard-times.json ] && times=(--times release/shard-times.json)
-  python3 release/run_unittest_shard.py --shards "$jobs" --plan "${times[@]}" || return 1
+  python3 release/run_unittest_shard.py --shards "$jobs" --plan ${times[@]+"${times[@]}"} || return 1
   for ((k = 0; k < jobs; k++)); do
-    python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" "${times[@]}" \
+    python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" ${times[@]+"${times[@]}"} \
       --record "$logdir/release-tests.shard$k.json" \
       > "$logdir/release-tests.shard$k.log" 2>&1 &
     pids+=("$!")
