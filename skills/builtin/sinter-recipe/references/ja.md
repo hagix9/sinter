@@ -1,0 +1,172 @@
+# Sinter のレシピ
+
+Sinter v1.16.0 を対象とします。各リソースタイプのフィールド一覧は
+`sinter-resource-reference`、複数レシピとインベントリは `sinter-bundle` を
+参照してください。
+
+## 骨格
+
+```yaml
+version: 1                       # 必須。値はこれのみ
+
+vars:                            # 任意
+  port: { value: 8080 }
+  token: { value: "placeholder", sensitive: true }
+
+include: [common.yaml]           # 任意。このファイルからの相対パス
+
+resources:
+  - id: motd
+    type: file
+    with:
+      path: /etc/motd
+      content: "managed by sinter\n"
+      mode: "0644"
+
+handlers: []                     # 任意
+```
+
+使えるトップレベルフィールド: `version`、`vars`、`include`、`resources`、
+`handlers`、`targets`、`backup`、`env`、`plugins`（v1.9.0+）、
+`allow_writable_parents`（v1.16.0+）。それ以外はスキーマエラー（終了コード 2）
+です。`targets`、`env`、`plugins`、`allow_writable_parents` は実行するレシピ
+にだけ書け、include されるファイルには書けません。
+
+## 変数
+
+- `value` はリテラルです。変数が他の変数を参照することはありません。
+- `sensitive: true` は値とそこから派生したものをすべての出力で伏せます。
+  レシピを暗号化する**わけではありません**: 書いた値は平文のままです。代わりに
+  暗号化シークレットを使います（`sinter-security` 参照）。
+- `required: true`（v1.10.0+）: 値は変数ファイルが与えなければなりません。
+  型は `value` が決めます。`sensitive: true` とは併用できません。
+- 変数ファイル（`--vars-file`、v1.6.0+）は、宣言済みで sensitive でない変数を
+  実行全体・グループ・ホスト単位で上書きできます（`sinter-bundle` 参照）。
+- テンプレートが使う未宣言の変数は `validate` が拒否します（v1.16.0+）。
+
+## リソースの共通フィールド
+
+| フィールド | 必須 | 補足 |
+|---|---|---|
+| `id` | はい | リソースとハンドラを通じて一意。 |
+| `type` | はい | 組み込みタイプ、または有効化したプラグインの `<plugin>.<name>`。 |
+| `with` | はい | タイプ固有。未知のフィールドはスキーマエラー。 |
+| `when` | いいえ | 真偽式（文字列）。偽ならスキップ。 |
+| `loop` | いいえ | リスト。要素ごとに 1 インスタンス、`{{ item }}`。id は `id[0]`、`id[1]`…。 |
+| `depends_on` | いいえ | 先に完了すべき id。ループのインスタンスは `id[N]` で指定。 |
+| `notify` | いいえ | このリソースが変更されたとき apply の最後に一度実行するハンドラ id。 |
+| `sensitive` | いいえ | このリソースの値を伏せる。 |
+
+リソースは宣言順に、`depends_on` に従って実行されます。最初に失敗または
+不確定になったリソースで実行は止まり（fail-fast）、残りは `blocked` です。
+
+## 条件、register、依存関係
+
+| 状況 | 結果 |
+|---|---|
+| `when` が偽 | `skipped_by_condition`。依存関係より先に評価される。 |
+| 依存先が自身の `when` でスキップされた | 依存するリソースは **blocked**（ただし自身の `when` が先に偽なら skip）。 |
+| `creates` / `removes` でスキップされた `command` | 依存側には満たされたものとして扱われ、register は `executed: false`。 |
+| スキップされた生成元の register を `when` が読む | エラー（`undefined register`）。 |
+| plan の場合 | コマンドは実行されないため、register を読む `when` は unknown。 |
+
+- `registers.<x>` を読むリソースは `x` を `depends_on` に列挙する必要があります
+  （`validate` が強制）。`x` がリリース固有なら、その条件を先頭に繰り返します:
+  `when: "facts.os.version_major < 10 && registers.x.exit_code == 1"`。
+- リリース固有の手順が済んでいればよいだけのリソースは、依存させずにその後に
+  宣言します。
+
+## 式と埋め込み
+
+- 文字列中の `{{ expression }}`。フィールド全体が 1 つのトークンなら型付きの値を
+  保ちます（整数は整数のまま）。
+- 入力: `vars.<name>`、`facts.hostname`、`facts.os.name`、`facts.os.family`、
+  `facts.os.version`、`facts.os.version_major`（v1.5.1+、整数）、`facts.arch`、
+  `registers.<name>.<field>`、`item`、`result.<field>`（`changed_when` 内）、
+  `template.<name>`（テンプレート）。
+- 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
+  短絡評価。関数も裸の識別子もありません。
+- `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness
+  はありません。unknown な値との比較は unknown であり、推測しません。
+
+## テンプレート
+
+- `template` はコントローラ側の `source` ファイルを描画します。描画されるのは
+  `{{ expression }}` だけです。Jinja のタグ（`{% ... %}`、`{# ... #}`）は検証
+  エラーです。そのようなファイルをそのまま配置するには `file` の `source` を
+  使います。
+- `with.vars` の値は `template.<name>` になり、書いたとおりに渡されます。中の
+  `{{ ... }}` は評価されません（`validate` が警告）。テンプレート本文で
+  `vars.*` / `facts.*` を使ってください。
+- `with.vars` が定義していない `{{ template.<name> }}` は `validate` で失敗します
+  （v1.16.0+）。
+
+## ハンドラ
+
+| `type` | フィールド | 動作 |
+|---|---|---|
+| `service`（既定） | `service`（systemd ユニット）、`action`（`restart` または `reload`） | ユニットの再起動または reload。 |
+| `ca_trust`（v1.8.0+） | なし | OS 固定のツールでシステムの CA ストアを更新。root が必要。 |
+| `command`（v1.8.0+） | `with: { program, args, timeout_seconds }` | 1 つのプログラム。絶対パス、静的な引数、シェルなし、1〜3600 秒。 |
+| `plugin`（v1.15.0+） | `plugin`、`op` | 有効化したプラグインのハンドラ操作 1 つ（firewalld 0.3.0 の `reload`）。信頼ファイルで許可されている必要がある。 |
+
+ハンドラは、途中で止まらなかった apply の最後に、宣言順に一度だけ、通知した
+リソースが変更された場合にのみ実行されます。plan と audit は実行しません。
+apply が失敗すると、実行されなかったハンドラへの通知は失われます。管理対象の
+ユニット入力が変わると Sinter 自身が `systemctl daemon-reload` を実行します。
+reload は再起動ではありません。
+
+## `command` リソース
+
+`command` は `program` を正確な `args` で実行します（シェルなし）。plan と
+audit は実行しません（plan では `?`、audit では `NOT_AUDITABLE`）。apply の
+たびに、ガード・偽の `when`・先行する失敗で止まらない限り再実行されます。
+
+- `creates` / `removes` は実行前に確認される実行ガードです。
+- `changed_when` はガード**ではありません**。成功した実行を changed とするか
+  どうかを分類するだけです。`changed_when: "false"` でも毎回実行されます。
+- 型付きのリソースがあればそれを優先します（`file_merge`、`sysctl`、
+  `dnf_repository` など）。Sinter がサポートしない動作を得るために `command`
+  リソースを提案してはいけません。サポートされていないと伝えます。`command`
+  リソースはレシピの所有者が明示的に判断するものであり、その効果は人間が apply
+  した後にしか分かりません。
+
+## その他のトップレベルフィールド
+
+- `env`: `package` と `command` リソースだけに渡す既定の環境変数（主にプロキシ）。
+  `PATH`、`LANG`、`LC_ALL`、`HOME` は予約済み。
+- `targets: { hosts: [...], groups: [...] }`: このレシピを実行してよい
+  インベントリのホスト。`--inventory` では必須。`--host` やローカル実行では無視。
+- `backup`: apply 前にターゲット上でコピーするパス（`sinter-backup-restore` 参照）。
+- `plugins: [{ id, version }]`: Resource Plugins を有効化
+  （`sinter-plugin-development` 参照）。
+- `allow_writable_parents: [dir, ...]`（v1.16.0+）: 他のアカウントが書き込める
+  ディレクトリを直接の親とするファイルについて、`file`・`template`・
+  `file_merge` がファイル全体を配置または削除することを root の場合に限り許可
+  します。静的パス最大 32 個。`validate` は 1 つごとに警告し、MCP は拒否します。
+  メタデータのみの変更、`validate` コマンド、ディレクトリ、リンク、バックアップは
+  そこでは引き続き拒否されます。CLI リファレンスが説明する内容をレシピ所有者が
+  受け入れる場合にのみ使います。
+
+## 厳格さ
+
+- YAML のアンカー・エイリアス・マージキー・重複キー・非有限の浮動小数点数は
+  拒否されます。TOML の日時も拒否されます。
+- 重複した id、リソース id と同じハンドラ id、同じパスを管理する 2 つの状態
+  リソースは拒否されます。
+- `mode` は引用符付きの 4 桁 8 進数文字列（`"0644"`）です。
+- パスは絶対パスです。親ディレクトリは既に存在し、信頼境界の検査に通る必要が
+  あります（例外は `directory` の `parents: true`、v1.16.0+）。
+- `package` にバージョン固定はありません。実際のパッケージ名を使います（dnf は
+  provides のみの名前をインストール前に拒否し、実際のパッケージ名を示します）。
+
+## 作成時のチェックリスト
+
+1. 最小限から始め、求められたものだけを加えます。
+2. 型付きリソースを使い、各フィールドを `sinter-resource-reference` で確認します。
+3. 本物のシークレットをレシピに書きません。タイプが受け付けるなら
+   `{ secret: <path> }` を使い、そうでなければ制限として伝えます。
+4. パッケージが作るアカウントは宣言します（`creates_accounts`、v1.16.0+、または
+   パッケージより前の `group` / `user`）。plan がそれに依存するものを保留できます。
+5. 編集のたびに検証します（`sinter validate` または `sinter_validate_manifest`）。
+   検証手段がなかった場合は、未検証であると伝えます。

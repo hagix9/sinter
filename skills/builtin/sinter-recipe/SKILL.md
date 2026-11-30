@@ -1,0 +1,179 @@
+---
+name: sinter-recipe
+description: "Write, review or fix a Sinter recipe (YAML or TOML). Covers the top-level fields, variables, includes, the common resource fields, loops, when / depends_on / register, handlers (service, ca_trust, command, plugin), templates and interpolation, expressions, env, targets, backup, plugins, allow_writable_parents and the strictness rules. Use when drafting a recipe, explaining a validation error (exit 2), or checking that a recipe uses only real Sinter syntax."
+license: Apache-2.0 OR MIT
+---
+
+# Sinter recipes
+
+Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Field lists of each resource type: `sinter-resource-reference`. Several
+recipes and inventories: `sinter-bundle`.
+
+## Skeleton
+
+```yaml
+version: 1                       # required; the only value
+
+vars:                            # optional
+  port: { value: 8080 }
+  token: { value: "placeholder", sensitive: true }
+
+include: [common.yaml]           # optional; relative to this file
+
+resources:
+  - id: motd
+    type: file
+    with:
+      path: /etc/motd
+      content: "managed by sinter\n"
+      mode: "0644"
+
+handlers: []                     # optional
+```
+
+Allowed top-level fields: `version`, `vars`, `include`, `resources`,
+`handlers`, `targets`, `backup`, `env`, `plugins` (v1.9.0+) and
+`allow_writable_parents` (v1.16.0+). Anything else is a schema error (exit 2).
+`targets`, `env`, `plugins` and `allow_writable_parents` are allowed only in
+the recipe that is run, not in an included file.
+
+## Variables
+
+- `value` is a literal; variables never reference other variables.
+- `sensitive: true` redacts the value and everything derived from it in all
+  output. It does **not** encrypt the recipe: a value written there stays
+  plaintext. Use an encrypted secret instead (see `sinter-security`).
+- `required: true` (v1.10.0+): a variables file must supply the value;
+  `value` still gives the type. Not combinable with `sensitive: true`.
+- A variables file (`--vars-file`, v1.6.0+) can override declared,
+  non-sensitive variables per run, group or host (see `sinter-bundle`).
+- An undeclared variable used by a template is refused by `validate`
+  (v1.16.0+).
+
+## Resources: common fields
+
+| Field | Required | Notes |
+|---|---|---|
+| `id` | yes | Unique across resources and handlers. |
+| `type` | yes | A built-in type or `<plugin>.<name>` from an enabled plugin. |
+| `with` | yes | Type-specific; unknown fields are schema errors. |
+| `when` | no | Boolean expression (string). False: skipped. |
+| `loop` | no | List; one instance per item, `{{ item }}`; ids `id[0]`, `id[1]`, ... |
+| `depends_on` | no | Ids that must complete first. A loop instance is named `id[N]`. |
+| `notify` | no | Handler ids, run once at the end of apply if this resource changed. |
+| `sensitive` | no | Redact this resource's values. |
+
+Resources run in declaration order, subject to `depends_on`. The first
+failed or indeterminate resource stops the run (fail-fast); the rest are
+`blocked`.
+
+## Conditions, registers and dependencies
+
+| Situation | Result |
+|---|---|
+| `when` is false | `skipped_by_condition`; evaluated before dependencies. |
+| A dependency was skipped by its `when` | The dependent is **blocked**, unless its own `when` is false first. |
+| A `command` skipped by `creates` / `removes` | Satisfied for dependents; its register says `executed: false`. |
+| `when` reads the register of a producer that was skipped | Error (`undefined register`). |
+| In plan | Commands do not run, so a `when` reading a register is unknown. |
+
+- A resource reading `registers.<x>` must list `x` in `depends_on`
+  (`validate` enforces it). If `x` is release-specific, repeat its condition
+  first: `when: "facts.os.version_major < 10 && registers.x.exit_code == 1"`.
+- A resource that only needs release-specific steps to have run should be
+  declared after them, not depend on them.
+
+## Expressions and interpolation
+
+- `{{ expression }}` inside strings. A field that is exactly one token keeps
+  the typed value (an integer stays an integer).
+- Inputs: `vars.<name>`, `facts.hostname`, `facts.os.name`,
+  `facts.os.family`, `facts.os.version`, `facts.os.version_major` (v1.5.1+,
+  integer), `facts.arch`, `registers.<name>.<field>`, `item`,
+  `result.<field>` (in `changed_when`), `template.<name>` (templates).
+- Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
+  `&&` / `||` short-circuit. No functions, no bare identifiers.
+- `when` and `changed_when` must be strings that yield a boolean; there is no
+  truthiness. A comparison with an unknown value is unknown, never guessed.
+
+## Templates
+
+- `template` renders a controller-side `source` file. Only `{{ expression }}`
+  is rendered. Jinja tags (`{% ... %}`, `{# ... #}`) are a validation error;
+  use `file` with `source` to publish such a file unchanged.
+- `with.vars` values become `template.<name>` and are passed as written: a
+  `{{ ... }}` inside them is not evaluated (`validate` warns). Use
+  `vars.*` / `facts.*` in the template body instead.
+- A `{{ template.<name> }}` that `with.vars` does not define fails
+  `validate` (v1.16.0+).
+
+## Handlers
+
+| `type` | Fields | Action |
+|---|---|---|
+| `service` (default) | `service` (systemd unit), `action` (`restart` or `reload`) | Restart or reload the unit. |
+| `ca_trust` (v1.8.0+) | none | Refresh the system CA store with the OS's fixed tool; needs root. |
+| `command` (v1.8.0+) | `with: { program, args, timeout_seconds }` | One program, absolute path, static arguments, no shell, 1–3600 s. |
+| `plugin` (v1.15.0+) | `plugin`, `op` | One handler operation of an enabled plugin (firewalld 0.3.0 `reload`); must be allowed in the trust file. |
+
+Handlers run once, at the end of an apply that did not stop, in declaration
+order, only if a notifying resource changed. Plan and audit never run them.
+A failed apply loses the notifications of handlers that did not run.
+Sinter runs `systemctl daemon-reload` itself when a managed unit input
+changed; a reload is not a restart.
+
+## The `command` resource
+
+`command` runs `program` with exact `args` (no shell). Plan and audit never
+run it (plan shows `?`, audit `NOT_AUDITABLE`); every apply runs it again
+unless a guard, a false `when` or an earlier failure stops it.
+
+- `creates` / `removes` are execution guards, checked before running.
+- `changed_when` is **not** a guard: it only classifies a successful run as
+  changed or not. `changed_when: "false"` still runs every apply.
+- Prefer a typed resource whenever one exists (`file_merge`, `sysctl`,
+  `dnf_repository`, ...). Do not propose a `command` resource to obtain
+  behaviour Sinter does not support; say the feature is not supported. A
+  `command` resource is an explicit decision of the recipe owner, and its
+  effect is known only after a human applies it.
+
+## Other top-level fields
+
+- `env`: default environment for `package` and `command` resources only
+  (typically a proxy). `PATH`, `LANG`, `LC_ALL`, `HOME` are reserved.
+- `targets: { hosts: [...], groups: [...] }`: inventory hosts this recipe may
+  run on. Required with `--inventory`; ignored with `--host` or local runs.
+- `backup`: paths copied on the target before apply (see
+  `sinter-backup-restore`).
+- `plugins: [{ id, version }]`: enables Resource Plugins (see
+  `sinter-plugin-development`).
+- `allow_writable_parents: [dir, ...]` (v1.16.0+): lets `file`, `template`
+  and `file_merge` publish or remove a whole file whose direct parent other
+  accounts can write to, as root only. At most 32 static paths; `validate`
+  warns for each; MCP refuses it. Metadata-only changes, `validate` commands,
+  directories, links and backups stay refused there. Use it only when the
+  recipe owner accepts what the CLI reference describes.
+
+## Strictness
+
+- YAML anchors, aliases, merge keys, duplicate keys and non-finite floats are
+  rejected; TOML datetimes are rejected.
+- Duplicate ids, a handler id equal to a resource id, and two stateful
+  resources on the same path are rejected.
+- `mode` is a quoted four-digit octal string (`"0644"`).
+- Paths are absolute. Parent directories must already exist and pass the
+  trust-boundary check, except `directory` with `parents: true` (v1.16.0+).
+- `package` has no version pinning; use real package names (dnf refuses
+  provides-only names before installing and names the real package).
+
+## Authoring checklist
+
+1. Start minimal; add only what was asked.
+2. Use typed resources; check each field in `sinter-resource-reference`.
+3. Never write a real secret into a recipe; use `{ secret: <path> }` where the
+   type accepts it, otherwise state the limitation.
+4. Declare accounts a package creates (`creates_accounts`, v1.16.0+) or as
+   `group` / `user` before the package, so plan can defer what depends on them.
+5. Validate after every edit (`sinter validate` or `sinter_validate_manifest`).
+   If no validator was available, say the recipe was not validated.

@@ -1,0 +1,186 @@
+{
+  "version": "1.16.0",
+  "resourceTypes": [
+    {
+      "type": "file",
+      "summary": "Manage a regular file's content and metadata.",
+      "docPath": "reference/resources/file",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute path of the managed file." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "content", "required": false, "type": "string, or { secret: <path> }", "default": null, "description": "Literal file content, or an encrypted secret reference { secret: <path> } (a path relative to the recipe, to an age file). A secret-backed file is always sensitive. Mutually exclusive with source." },
+        { "name": "source", "required": false, "type": "string", "default": null, "description": "Controller-side file copied to path. Mutually exclusive with content." },
+        { "name": "owner", "required": false, "type": "string", "default": null, "description": "File owner name." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "File group name." },
+        { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string, e.g. \"0644\"." },
+        { "name": "validate", "required": false, "type": "map", "default": null, "description": "Command run against the staged file before publication: program (absolute path), args (list; {{ staged }} places the staged path inside an argument — v1.5.1 — otherwise it is appended last), timeout_seconds (1–86400, default 300). Publishes only on exit 0; never sees the production path." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: motd\n    type: file\n    with:\n      path: /etc/motd\n      content: \"managed by sinter\\n\"\n      mode: \"0644\"\n      owner: root\n      group: root"
+    },
+    {
+      "type": "directory",
+      "summary": "Ensure a directory exists with the desired metadata.",
+      "docPath": "reference/resources/directory",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute path of the managed directory." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "owner", "required": false, "type": "string", "default": null, "description": "Directory owner name." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "Directory group name." },
+        { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string, e.g. \"0755\"." },
+        { "name": "parents", "required": false, "type": "boolean (literal)", "default": "false", "description": "Also create the missing parent directories (mode 0755, owned by the account the change runs as); existing directories are never changed. Since v1.16.0." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: appdir\n    type: directory\n    with:\n      path: /opt/myapp\n      mode: \"0755\"\n      owner: root\n      group: root"
+    },
+    {
+      "type": "link",
+      "summary": "Manage a symbolic link.",
+      "docPath": "reference/resources/link",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute path of the symlink." },
+        { "name": "target", "required": false, "type": "string", "default": null, "description": "Symlink target. Required when state is present." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: vimrc\n    type: link\n    with:\n      path: /etc/vim/vimrc.local\n      target: /opt/myapp/vimrc.local"
+    },
+    {
+      "type": "template",
+      "summary": "Render a controller-side template file to a managed path.",
+      "docPath": "reference/resources/template",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute destination path." },
+        { "name": "source", "required": true, "type": "string", "default": null, "description": "Controller-side template path, resolved relative to the recipe." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "vars", "required": false, "type": "map", "default": null, "description": "Template-local values exposed as template.<name>." },
+        { "name": "owner", "required": false, "type": "string", "default": null, "description": "File owner name." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "File group name." },
+        { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string." },
+        { "name": "validate", "required": false, "type": "map", "default": null, "description": "Command run against the staged file before publication: program (absolute path), args (list; {{ staged }} places the staged path inside an argument — v1.5.1 — otherwise it is appended last), timeout_seconds (1–86400, default 300). Publishes only on exit 0; never sees the production path." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: app_conf\n    type: template\n    with:\n      path: /etc/myapp/config.ini\n      source: templates/config.ini\n      mode: \"0640\"\n      vars:\n        listen_port: 8080"
+    },
+    {
+      "type": "command",
+      "summary": "Execute a program on the target with exact argv and a fixed environment baseline.",
+      "docPath": "reference/resources/command",
+      "parameters": [
+        { "name": "program", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute path of the executable." },
+        { "name": "args", "required": false, "type": "list of strings", "default": "[]", "description": "Exact argv; no shell evaluation." },
+        { "name": "cwd", "required": false, "type": "string (absolute path)", "default": null, "description": "Working directory." },
+        { "name": "env", "required": false, "type": "map of strings", "default": "{}", "description": "Extra environment variables. PATH, LANG, LC_ALL, HOME are reserved." },
+        { "name": "timeout_seconds", "required": false, "type": "integer 1..86400", "default": "300", "description": "Execution timeout." },
+        { "name": "success_codes", "required": false, "type": "list of integers 0..255", "default": "[0]", "description": "Exit codes treated as success." },
+        { "name": "creates", "required": false, "type": "string (absolute path)", "default": null, "description": "Guard: skip execution when this path exists. Mutually exclusive with removes." },
+        { "name": "removes", "required": false, "type": "string (absolute path)", "default": null, "description": "Guard: skip execution when this path does not exist. Mutually exclusive with creates." },
+        { "name": "changed_when", "required": false, "type": "string (expression)", "default": null, "description": "Expression over result.<field> deciding whether the run counts as changed." },
+        { "name": "register", "required": false, "type": "string (identifier)", "default": null, "description": "Name under which the structured result is stored for later expressions." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: update_index\n    type: command\n    with:\n      program: /usr/bin/touch\n      args: [\"/var/lib/myapp/indexed\"]\n      creates: /var/lib/myapp/indexed"
+    },
+    {
+      "type": "package",
+      "summary": "Install or remove a package via the target's package backend (apt or dnf).",
+      "docPath": "reference/resources/package",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Package name." },
+        { "name": "state", "required": true, "type": "string", "default": null, "description": "present or absent. Required." },
+        { "name": "env", "required": false, "type": "map of strings", "default": "{}", "description": "Environment variables for this package operation; not persistent host configuration." },
+        { "name": "creates_accounts", "required": false, "type": "map", "default": "{}", "description": "Accounts that installing this package creates: { users: [...], groups: [...] }. Lets plan defer what is owned by them while the package is planned to be installed. Since v1.16.0." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: install-tools\n    type: package\n    with:\n      name: curl\n      state: present\n      env:\n        HTTP_PROXY: \"http://proxy.example.com:3128\"\n        HTTPS_PROXY: \"http://proxy.example.com:3128\"\n        NO_PROXY: \"localhost,127.0.0.1,.example.internal\""
+    },
+    {
+      "type": "service",
+      "summary": "Manage a systemd service's run state and enablement.",
+      "docPath": "reference/resources/service",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "systemd unit name." },
+        { "name": "state", "required": false, "type": "string", "default": null, "description": "running or stopped." },
+        { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "Whether the unit is enabled. At least one of state or enabled is required." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: sshd\n    type: service\n    with:\n      name: sshd\n      state: running\n      enabled: true"
+    },
+    {
+      "type": "systemd_timer",
+      "summary": "Manage a systemd timer unit file and its enablement and run state.",
+      "docPath": "reference/resources/systemd_timer",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Timer name without .timer ([A-Za-z0-9:_.-], 1-200 bytes, not starting with . or -). The unit file is /etc/systemd/system/<name>.timer." },
+        { "name": "unit", "required": false, "type": "string", "default": null, "description": "Unit the timer activates (Unit=). Default <name>.service. Must end in a unit suffix other than .timer." },
+        { "name": "on_calendar", "required": false, "type": "string or list", "default": null, "description": "OnCalendar= expressions, checked by the target's systemd-analyze calendar. Printable ASCII without \\ or %." },
+        { "name": "on_boot_sec", "required": false, "type": "string", "default": null, "description": "OnBootSec= time span (an integer, or groups like 5min or 1h 30m)." },
+        { "name": "on_unit_active_sec", "required": false, "type": "string", "default": null, "description": "OnUnitActiveSec= time span." },
+        { "name": "persistent", "required": false, "type": "boolean", "default": null, "description": "Persistent=; requires on_calendar." },
+        { "name": "accuracy_sec", "required": false, "type": "string", "default": null, "description": "AccuracySec= time span." },
+        { "name": "randomized_delay_sec", "required": false, "type": "string", "default": null, "description": "RandomizedDelaySec= time span." },
+        { "name": "description", "required": false, "type": "string", "default": null, "description": "Description= (printable ASCII without \\ or %). Default \"Sinter timer <name>\"." },
+        { "name": "state", "required": false, "type": "string", "default": null, "description": "running, stopped or absent. absent stops, disables and removes the timer and allows only name." },
+        { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "Whether the timer is enabled (WantedBy=timers.target is always written)." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: backup-timer\n    type: systemd_timer\n    with:\n      name: backup\n      on_calendar: \"*-*-* 03:00:00\"\n      persistent: true\n      state: running\n      enabled: true"
+    },
+    {
+      "type": "group",
+      "summary": "Ensure a local Linux group exists or is absent, with an optional fixed gid.",
+      "docPath": "reference/resources/group",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Group name ([a-z_][a-z0-9_-]*, at most 32 characters)." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "gid", "required": false, "type": "integer", "default": null, "description": "Required gid (1-4294967294). An existing group with a different gid is refused, never renumbered." },
+        { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system group. Create-time only." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: app_group\n    type: group\n    with:\n      name: app\n      gid: 990\n      system: true"
+    },
+    {
+      "type": "user",
+      "summary": "Ensure a local Linux user exists or is absent, with optional uid, primary group, shell, home record and additive supplementary groups.",
+      "docPath": "reference/resources/user",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "User name ([a-z_][a-z0-9_-]*, at most 32 characters)." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent. absent runs userdel without -r or -f." },
+        { "name": "uid", "required": false, "type": "integer", "default": null, "description": "Required uid (1-4294967294). An existing user with a different uid is refused, never renumbered." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "Primary group, by name. It must exist; list the creating group resource in depends_on." },
+        { "name": "groups", "required": false, "type": "list of strings", "default": null, "description": "Supplementary groups, by name. Additive: never removes membership." },
+        { "name": "shell", "required": false, "type": "string (absolute path)", "default": null, "description": "Login shell." },
+        { "name": "home", "required": false, "type": "string (absolute path)", "default": null, "description": "Home directory record. Nothing is created or moved." },
+        { "name": "create_home", "required": false, "type": "boolean", "default": "false", "description": "Create the home directory (useradd -m). Create-time only." },
+        { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system user. Create-time only." },
+        { "name": "password_hash", "required": false, "type": "{ secret: <path> }", "default": null, "description": "Password hash (not the password) kept as an encrypted secret; one $y$ or $6$ hash. Needs --sudo. Always sensitive; set with chpasswd -e on stdin." }
+      ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: app_group\n    type: group\n    with:\n      name: app\n      gid: 990\n      system: true\n  - id: app_user\n    type: user\n    depends_on: [app_group]\n    with:\n      name: app\n      uid: 990\n      group: app\n      shell: /usr/sbin/nologin\n      home: /var/lib/app\n      system: true"
+    },
+    {
+      "type": "postgresql_role",
+      "summary": "Manage one role of a local PostgreSQL server: existence, declared attributes, and a SCRAM-SHA-256 verifier from an encrypted secret.",
+      "docPath": "reference/resources/postgresql_role",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Role name ([a-z_][a-z0-9_]*, at most 63 bytes, not pg_*)." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent (DROP ROLE without CASCADE)." },
+        { "name": "login", "required": false, "type": "boolean", "default": null, "description": "LOGIN / NOLOGIN. Unmanaged when omitted." },
+        { "name": "superuser", "required": false, "type": "boolean", "default": null, "description": "SUPERUSER / NOSUPERUSER. Never granted unless declared." },
+        { "name": "createdb", "required": false, "type": "boolean", "default": null, "description": "CREATEDB / NOCREATEDB." },
+        { "name": "createrole", "required": false, "type": "boolean", "default": null, "description": "CREATEROLE / NOCREATEROLE." },
+        { "name": "inherit", "required": false, "type": "boolean", "default": null, "description": "INHERIT / NOINHERIT." },
+        { "name": "replication", "required": false, "type": "boolean", "default": null, "description": "REPLICATION / NOREPLICATION." },
+        { "name": "bypassrls", "required": false, "type": "boolean", "default": null, "description": "BYPASSRLS / NOBYPASSRLS." },
+        { "name": "connection_limit", "required": false, "type": "integer", "default": null, "description": "-1 (no limit) or more." },
+        { "name": "password_verifier", "required": false, "type": "{ secret: <path> }", "default": null, "description": "One SCRAM-SHA-256 verifier kept as an encrypted secret; never a literal, plaintext and md5 are refused. Sent only on psql's standard input after the session's statement logging is silenced and verified. --sudo required." },
+        { "name": "os_user", "required": false, "type": "string", "default": "postgres", "description": "OS account that owns the cluster; psql runs as it (peer authentication)." },
+        { "name": "psql", "required": false, "type": "string (absolute path)", "default": "/usr/bin/psql", "description": "/usr/bin/psql or a PGDG /usr/pgsql-<major>/bin/psql; no other path (plan and audit run it)." },
+        { "name": "port", "required": false, "type": "integer", "default": null, "description": "Server port when not the default." },
+        { "name": "database", "required": false, "type": "string", "default": "postgres", "description": "Database to connect to." }
+      ],
+      "platforms": ["rocky", "rhel", "almalinux"],
+      "example": "resources:\n  - id: app_role\n    type: postgresql_role\n    depends_on: [pg_service]\n    with:\n      name: app\n      login: true\n      password_verifier: { secret: secrets/app-verifier.age }"
+    }
+  ]
+}

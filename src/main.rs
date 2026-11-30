@@ -88,6 +88,16 @@ enum Command {
     Serve(ServeArgs),
     /// Encrypt, decrypt and list secret files (standard age format).
     Secrets(SecretsArgs),
+    /// Manage the local Skills registry served by `sinter mcp --skills`.
+    ///
+    /// Skills are reference information for MCP clients (SKILL.md and
+    /// supporting files). Importing, enabling or publishing a Skill grants no
+    /// permission and approves nothing. Imports are copied into immutable,
+    /// digest-checked snapshots; a git import fetches one exact commit over
+    /// https into a quarantine without a working tree. Bundled scripts are
+    /// never run and are withheld from publication by default. A new
+    /// namespace starts disabled with scope `none`. Nothing updates itself.
+    Skills(SkillsArgs),
     /// Show, check, install and remove the Resource Plugins of this controller.
     ///
     /// `list` shows the first-party plugins this Sinter carries and what the
@@ -388,6 +398,97 @@ struct McpArgs {
     /// Omitted: host tools are registered but fail closed as unknown target.
     #[arg(long)]
     targets_file: Option<PathBuf>,
+    /// Enable the MCP Skills extension (protocol 2026-07-28 clients only) for
+    /// this audience: `local` serves built-in Skills and registry namespaces
+    /// with scope local or tunnel; `tunnel` serves built-in Skills and
+    /// namespaces with scope tunnel. Omitted: no Skills.
+    #[arg(long, value_parser = ["local", "tunnel"])]
+    skills: Option<String>,
+    /// Skills registry directory (default: $SINTER_SKILLS_REGISTRY, else
+    /// $XDG_DATA_HOME/sinter/skills or ~/.local/share/sinter/skills).
+    #[arg(long, requires = "skills")]
+    skills_registry: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct SkillsArgs {
+    #[command(subcommand)]
+    command: SkillsCommand,
+    /// Registry directory (default: $SINTER_SKILLS_REGISTRY, else
+    /// $XDG_DATA_HOME/sinter/skills or ~/.local/share/sinter/skills).
+    #[arg(long, global = true)]
+    registry: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct SkillsImportOpts {
+    /// Bundled scripts: `withhold` (default, stored but never served) or
+    /// `publish-as-text` (served as text, never executed).
+    #[arg(long, value_parser = ["withhold", "publish-as-text"])]
+    scripts: Option<String>,
+    /// Reason for importing a source that has no license file and whose
+    /// skills do not all declare a license (requires --license-expires).
+    #[arg(long)]
+    license_exception: Option<String>,
+    /// Expiry date (YYYY-MM-DD) of the license exception.
+    #[arg(long)]
+    license_expires: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+enum SkillsCommand {
+    /// List the built-in Skills and the registry namespaces.
+    List,
+    /// Show a namespace (`sinter` for the built-in Skills) and its Skills.
+    Show { namespace: String },
+    /// Import Skills: from a local directory (--dir, copied) or one exact
+    /// git commit (--git URL --rev SHA [--path SUBDIR], https only).
+    Add {
+        namespace: String,
+        #[arg(long, conflicts_with_all = ["git", "rev", "path"])]
+        dir: Option<PathBuf>,
+        #[arg(long, requires = "rev")]
+        git: Option<String>,
+        /// Full 40-character commit SHA (branch and tag names are refused).
+        #[arg(long)]
+        rev: Option<String>,
+        #[arg(long, default_value = "")]
+        path: String,
+        #[command(flatten)]
+        opts: SkillsImportOpts,
+    },
+    /// Serve a namespace (after re-verifying it).
+    Enable { namespace: String },
+    /// Stop serving a namespace.
+    Disable { namespace: String },
+    /// Set the publication scope: none, local or tunnel.
+    Scope {
+        namespace: String,
+        #[arg(value_parser = ["none", "local", "tunnel"])]
+        scope: String,
+    },
+    /// Re-hash every snapshot against its manifest.
+    Verify,
+    /// Fetch a candidate commit into quarantine and show the diff. Changes nothing.
+    CheckUpdate {
+        namespace: String,
+        #[arg(long)]
+        rev: String,
+        #[command(flatten)]
+        opts: SkillsImportOpts,
+    },
+    /// Promote a reviewed commit after typing `yes` (terminal only).
+    Update {
+        namespace: String,
+        #[arg(long)]
+        rev: String,
+        #[command(flatten)]
+        opts: SkillsImportOpts,
+    },
+    /// Remove a namespace and its snapshots (the ledger keeps the record).
+    Remove { namespace: String },
+    /// Remove abandoned quarantines and unreferenced snapshots.
+    Gc,
 }
 
 #[derive(Args, Debug)]
@@ -1116,6 +1217,7 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
             run_phase(Phase::Audit, &a.target)
         }
         Command::Secrets(a) => secrets_command(a),
+        Command::Skills(a) => skills_command(a),
         Command::Plugin(a) => plugin_command(a),
         Command::Approve(a) => approve_command(a),
         Command::Approvals(a) => approvals_command(a),
@@ -1128,9 +1230,67 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
                 Some(p) => sinter::targets::TargetRegistry::load(p)?,
                 None => sinter::targets::TargetRegistry::default(),
             };
-            sinter::mcp::serve(targets)?;
+            let skills = match &a.skills {
+                Some(aud) => Some(sinter::skills_cli::catalog_for(
+                    aud,
+                    a.skills_registry.as_deref(),
+                )?),
+                None => None,
+            };
+            sinter::mcp::serve_with(sinter::mcp::modern::ServerState { targets, skills })?;
             Ok(0)
         }
+    }
+}
+
+fn skills_command(a: SkillsArgs) -> Result<u8, SinterError> {
+    use sinter::skills_cli as sk;
+    let reg = sk::open(a.registry.as_deref())?;
+    let opts = |o: &SkillsImportOpts| {
+        sk::options(
+            o.scripts.as_deref(),
+            o.license_exception.as_deref(),
+            o.license_expires.as_deref(),
+        )
+    };
+    match a.command {
+        SkillsCommand::List => sk::list(&reg),
+        SkillsCommand::Show { namespace } => sk::show(&reg, &namespace),
+        SkillsCommand::Add {
+            namespace,
+            dir,
+            git,
+            rev,
+            path,
+            opts: o,
+        } => {
+            let o = opts(&o)?;
+            match (dir, git, rev) {
+                (Some(d), None, None) => sk::add_dir(&reg, &namespace, &d, &o),
+                (None, Some(url), Some(rev)) => {
+                    sk::add_git(&reg, &namespace, &url, &rev, &path, &o)
+                }
+                _ => Err(SinterError::schema(
+                    "skills add needs either --dir DIR or --git URL --rev SHA",
+                )),
+            }
+        }
+        SkillsCommand::Enable { namespace } => sk::set_enabled(&reg, &namespace, true),
+        SkillsCommand::Disable { namespace } => sk::set_enabled(&reg, &namespace, false),
+        SkillsCommand::Scope { namespace, scope } => sk::set_scope(&reg, &namespace, &scope),
+        SkillsCommand::Verify => sk::verify(&reg),
+        SkillsCommand::CheckUpdate {
+            namespace,
+            rev,
+            opts: o,
+        } => sk::check_update(&reg, &namespace, &rev, &opts(&o)?),
+        SkillsCommand::Update {
+            namespace,
+            rev,
+            opts: o,
+        } => sk::update(&reg, &namespace, &rev, &opts(&o)?),
+        SkillsCommand::Remove { namespace } => sk::remove(&reg, &namespace),
+        SkillsCommand::Gc => sk::gc(&reg),
     }
 }
 

@@ -155,12 +155,11 @@ from the model schemas, the AWS operation map from the provider schema):
 
 Serving rules:
 
-- Built-in Skills are embedded at build time; their manifest (per-file
-  SHA-256 and size) is computed at build time from the exact bytes served and
-  checked in tests. `en` and `ja` are separate files of one Skill
-  (`references/ja/...`) or separate Skills (`sinter-recipe-ja`) — decided in
-  Phase 1 by client behaviour; default: one Skill, language files as
-  references.
+- Built-in Skills are embedded at build time (`build.rs` from
+  `skills/builtin/`); their manifest (per-file SHA-256 and size) is computed
+  from the exact bytes served and validated with the same rules as imported
+  Skills. Each Skill has an English `SKILL.md` and a Japanese
+  `references/ja.md`.
 - `ttlMs` = long for built-in (content fixed per binary), short for site/ext;
   `cacheScope: "private"` for site/ext (organisation content), `"public"` for
   built-in.

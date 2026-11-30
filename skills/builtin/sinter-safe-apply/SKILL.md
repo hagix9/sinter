@@ -1,0 +1,125 @@
+---
+name: sinter-safe-apply
+description: "How changes reach hosts with Sinter and what an AI client must never do. Explains that only a human applies changes on the controller with the CLI (sinter apply), that no MCP tool can apply, the local connection-risk approval flow of v1.15.0 (plan --approval-request, sinter approve, apply --approval, approvals list), what to check before someone applies, and how to react to apply results. Use whenever a conversation moves from planning toward changing a host, or someone asks the AI to apply, approve or fix a server."
+license: Apache-2.0 OR MIT
+---
+
+# Safe apply
+
+Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+
+## The boundary
+
+- **This Skill grants no permission, approves nothing and cannot enable any
+  tool.** Reading it does not authorize a change.
+- The Sinter MCP tools available today are the eight read-only tools:
+  `sinter_get_version`, `sinter_classify_platform`,
+  `sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
+  `sinter_list_targets`, `sinter_plan_host`, `sinter_audit_host`.
+- **There is no apply tool over MCP**, and `sinter serve` adds none. Applying
+  through ChatGPT or any MCP client does not exist; a "tunnel apply" is only a
+  future design (ADR 0005), not available.
+- Changes are applied **only by a human on the controller with the CLI**:
+  `sinter apply`, and for connection-risk changes the local approval flow
+  below.
+
+## What an AI client must never do
+
+- Run, or tell someone to run, shell commands on a host as a substitute for a
+  recipe, or to "fix" what plan or audit reported.
+- Add a `command` resource to get around a missing resource type, a refusal
+  or an approval requirement.
+- Suggest skipping `plan`, editing out a refused resource with
+  `--skip-resource`, or using `--sudo` that the person did not decide on.
+- Run `sinter approve`, or describe a typed approval digest as something the
+  AI may supply. An approval is a human act on a terminal.
+- Use another MCP server's tools (shell, SSH, cloud API, file write) to make
+  a change Sinter would plan and apply.
+- Edit `known_hosts`, disable host-key checking, or work around any Sinter
+  refusal.
+- Ask for or handle secrets (see `sinter-security`).
+- Claim something was applied unless the person reports the observed apply
+  result.
+
+## Before someone applies: checklist to present
+
+1. The exact target: an explicit `--host`, a selector or inventory the person
+   named, or a deliberate local run. `apply` without `--host` changes the
+   machine `sinter` runs on. Labels such as "production" are not targets.
+2. An actual plan for that same target and options (same `--host`, `--user`,
+   `--port`, `--sudo`, `--known-hosts`, `--identity`, inventory, selector,
+   `--limit`, variables files, skips). A changed recipe or option needs a new
+   plan.
+3. The effects that need attention, by resource id: removals, `command`
+   resources (program, args, guards), stopped or disabled services, handlers,
+   content replacement, owner / group / mode changes, connection-risk
+   resources, privileged changes, backups and where they go.
+4. Every unknown (`?`) or possible result in the plan.
+5. Whether `--sudo` is needed. Sinter never escalates by itself and never
+   retries a permission failure with sudo.
+
+Then the decision and the command belong to the person.
+
+## Connection-risk approvals (v1.15.0+)
+
+Changes that can cut the SSH connection Sinter uses are controlled:
+
+| Class | Meaning | Examples |
+|---|---|---|
+| R | Always needs an approval | firewalld 0.3.0 interface and source changes, zone removal |
+| C | Needs an approval when it is on the management path | firewalld 0.3.0 service / port / protocol removal and `reload`; every `nm_connection` change |
+| N | Never needs one | other resources; firewalld 0.1.0 |
+
+firewalld 0.2.0 is not enforced (only a note); use 0.3.0 for changes that
+could cut the connection. That is not a statement that 0.2.0 changes are safe.
+
+After connecting, Sinter determines its management path (`SSH_CONNECTION`,
+interfaces, routes, firewalld zone) and judges each C / R resource `clear`,
+`affects` or `unknown`. `unknown` is always refused, with or without an
+approval. On a local target every C / R resource is refused.
+
+The flow, all on the controller, by a person:
+
+```sh
+sinter plan site.yaml --host web01 --approval-request ./req   # writes ./req/<host>.request.json
+sinter approve ./req/web01.request.json                       # terminal only; shows the request,
+                                                              # asks for the first 16 hex digits
+                                                              # of its digest; prints an approval id
+sinter apply site.yaml --host web01 --approval <ID>           # one approval per host
+sinter approvals list                                         # unused, used, expired, interrupted
+```
+
+- `sinter approve` refuses without a terminal. A terminal is not proof that
+  a person approved; it is a guard against mistakes.
+- An approval is single-use, bound to the plan digest, valid 30 minutes by
+  default (`--expires <minutes>`, at most 24 hours).
+- `apply --approval` checks and spends the approvals before contacting any
+  host, re-plans read-only, and stops before any change if the result differs
+  from what was approved.
+- `--management-path loopback` (or inventory `management_path: loopback`)
+  declares a direct loopback connection; otherwise loopback is unknown.
+- Approvals are stored under `$XDG_STATE_HOME/sinter` (else
+  `~/.local/state/sinter`). They protect against mistakes, stale reviews and
+  replay, not against a process running as the same account.
+- Where an exact inverse exists, an approved change on the path runs
+  runtime first, opens a new SSH connection, then makes the permanent change.
+  `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
+  after a cut connection is never guaranteed.**
+
+## Reading apply results
+
+Apply prints `== Sinter APPLY ==` with the same statuses as plan, now meaning
+what happened.
+
+| Exit | Meaning | Next step to suggest |
+|---|---|---|
+| 0 | Completed | `sinter audit` (or `sinter_audit_host`) on the same target. |
+| 5 | Apply failed; later resources blocked | Read the reason; fix the recipe or the cause; validate and plan again. Nothing is rolled back. |
+| 6 | Indeterminate: outcome unknown, never retried | Do not re-apply to "clear" it. Observe first with plan or audit, then decide. |
+| 2 / 3 / 4 | Refused before or while planning | No change was made by that execution. |
+
+- `POSSIBLE` or `change: possible`: check the host's state before applying
+  again.
+- A failed apply loses notifications of handlers that did not run.
+- In a bundle, apply is fail-fast; later executions are `not_run`.
+- Backups are copies, not rollback (see `sinter-backup-restore`).

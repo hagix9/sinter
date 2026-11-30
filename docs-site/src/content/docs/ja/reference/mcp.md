@@ -20,11 +20,48 @@ sinter mcp                          # ターゲットなし。host toolはfail c
 sinter mcp --targets-file targets.toml
 ```
 
-トランスポートはstdin/stdout上のnewline-delimited JSON-RPC 2.0です
-（プロトコルリビジョン `2025-03-26`）。stdoutはプロトコルフレームのみを
-運び、diagnosticはstderrへ出力されます。サポートするメソッド:
-`initialize`、`ping`、`tools/list`、`tools/call`、JSON-RPC batch、
-`notifications/*`。
+トランスポートはstdin/stdout上のnewline-delimited JSON-RPC 2.0です。
+stdoutはプロトコルフレームのみを運び、diagnosticはstderrへ出力されます。
+
+プロトコルリビジョン（未公開、v1.17.0 開発中）: 1つのプロセスで両方の世代に
+応答します。
+
+- **従来の `2025-03-26`**（変更なし）: `initialize`、`ping`、`tools/list`、
+  `tools/call`、JSON-RPC batch、`notifications/*`。Secure MCP Tunnel 経由の
+  ChatGPT と従来のクライアントはこの経路を使います。
+- **`2026-07-28`**: すべての要求が `_meta` の
+  `io.modelcontextprotocol/protocolVersion` と
+  `io.modelcontextprotocol/clientCapabilities` を持ちます。メソッドは
+  `server/discover`、`tools/list`、`tools/call`（結果に `resultType` と
+  `structuredContent` が加わる）と、`--skills` を指定したときの Skills
+  拡張です。この経路では `ping`、batch、logging、sampling、roots、tasks は
+  提供しません。別の版を指定した要求にはエラー `-32022`（対応版を含む）、
+  必須の `_meta` がない要求には `-32602` を返します。
+- `_meta.progressToken` を付けた `tools/call` には、開始と終了の 2 回、
+  大まかな progress 通知を送ります。要求は 1 つずつ処理するため、
+  `notifications/cancelled` は受け付けますが効果はありません。
+
+## Skills（`--skills`）
+
+```sh
+sinter mcp --skills local                 # ローカルの stdio クライアント向け
+sinter mcp --skills tunnel                # トンネルに見せてよい範囲
+sinter mcp --skills local --skills-registry /path/to/registry
+```
+
+`--skills` を指定すると、`2026-07-28` のクライアントに MCP Skills 拡張
+（`io.modelcontextprotocol/skills`、段階は **Beta**）を提供します:
+`skills/list`、`skills/get`、`resources/list`、`resources/read`、
+`resources/directory/read`。提供するのは Sinter の組み込み Skills
+（namespace `sinter`）と、管理者の registry のうち有効で scope が合う
+namespace です（`local` は scope `local` と `tunnel` を、`tunnel` は scope
+`tunnel` だけを提供）。各 Skill のエントリーには、すべてのファイルの
+SHA-256 digest とサイズが、実際に返すバイト列から計算して載ります。
+
+Skills は参照情報です。提供しても権限は与えず、何も承認せず、tool も
+有効にしません。tool は 8 つの読み取り専用 tool のままです。クライアントの
+対応状況はさまざまです（ADR を参照）。従来のクライアントには Skills は
+見えません。
 
 クライアント設定例（stdioサーバ）:
 
@@ -177,6 +214,8 @@ drift次元として報告します。
   リモートクライアントへの公開には、Sinterの外で運用する別の
   トランスポートブリッジが必要です。
 - リクエストは逐次処理。サーバは単一のstdioプロセスです。
+- Skills 拡張と `2026-07-28` の経路は未公開です（v1.17.0 開発中）。Secure MCP
+  Tunnel がこれらを中継するかは確認していません。
 - SinterはLinux x86_64アーティファクトのみを配布します。他の
   プラットフォームでの`sinter mcp`はソースビルドのcapabilityであり、
   配布物ではありません。

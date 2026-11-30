@@ -67,6 +67,8 @@ pub mod securefile;
 pub mod serve;
 #[cfg(unix)]
 pub mod serve_setup;
+pub mod skills;
+pub mod skills_cli;
 pub mod skips;
 pub mod sshconfig;
 pub mod style;

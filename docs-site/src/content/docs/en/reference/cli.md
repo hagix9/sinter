@@ -262,6 +262,55 @@ Two interactions with the commands above:
   `postgresql_role` (since v1.5.1), whose `psql` runs as the
   cluster owner through `setpriv`.
 
+## skills (unreleased, v1.17.0 development)
+
+```sh
+sinter skills [--registry <DIR>] list
+sinter skills [--registry <DIR>] show <NAMESPACE>
+sinter skills [--registry <DIR>] add <NAMESPACE> --dir <DIR> [--scripts withhold|publish-as-text]
+sinter skills [--registry <DIR>] add <NAMESPACE> --git <HTTPS-URL> --rev <COMMIT-SHA> [--path <SUBDIR>] [--scripts ...]
+sinter skills [--registry <DIR>] enable|disable <NAMESPACE>
+sinter skills [--registry <DIR>] scope <NAMESPACE> none|local|tunnel
+sinter skills [--registry <DIR>] verify
+sinter skills [--registry <DIR>] check-update <NAMESPACE> --rev <COMMIT-SHA>
+sinter skills [--registry <DIR>] update <NAMESPACE> --rev <COMMIT-SHA>
+sinter skills [--registry <DIR>] remove <NAMESPACE>
+sinter skills [--registry <DIR>] gc
+```
+
+Manages the local registry of Skills that `sinter mcp --skills` serves
+(see [Core MCP](/en/reference/mcp/)). The registry is
+`$SINTER_SKILLS_REGISTRY`, else `$XDG_DATA_HOME/sinter/skills`, else
+`~/.local/share/sinter/skills`.
+
+- `add --dir` copies a local directory into an immutable snapshot; `add
+  --git` fetches exactly one commit (a full 40-character SHA; branch and tag
+  names are refused) over `https://` into a quarantine, with an isolated git
+  configuration, no working tree, no hooks, no submodules, no credential
+  helper and time and size limits. With `--path`, the repository root's
+  LICENSE/NOTICE files are kept as `_source/…`.
+- Every file is checked: no symbolic or hard links, no special files, no
+  `..` or non-ASCII paths, size and count limits, UTF-8 text without control
+  or invisible characters (known image formats excepted), no credential-like
+  tokens, valid `SKILL.md` frontmatter. A source without a license file whose
+  skills do not all declare `license` is refused unless
+  `--license-exception <REASON> --license-expires <YYYY-MM-DD>` is given.
+- Bundled scripts (`scripts/`, `hooks/`, executable files) are never run.
+  By default they are withheld from MCP; `--scripts publish-as-text` serves
+  them as text.
+- A new namespace starts **disabled** with scope **none**. `enable`
+  re-verifies the snapshot first. `check-update` fetches a candidate commit
+  and prints the file diff without changing anything; `update` shows the
+  diff and needs `yes` typed on a terminal; the previous snapshot is kept.
+  Nothing updates itself.
+- Each served load re-hashes the files against the snapshot manifest; a
+  mismatch fails closed. Administrative actions are appended to a
+  hash-chained `skills-ledger.jsonl`.
+
+Skills are reference information: importing, enabling or publishing one
+grants no permission and approves nothing. Exit 0 on success, 2 when an
+input is refused.
+
 ## Target options
 
 Accepted by `validate`, `plan`, `apply` and `audit`; `validate` ignores them,

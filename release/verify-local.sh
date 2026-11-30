@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Shared verification script: the same checks as .github/workflows/ci.yml,
+# runnable on a developer machine, a local Linux VM, or (optionally) a
+# GitHub-hosted runner. Nothing is skipped silently: every step either runs
+# or the script stops with its name.
+#
+# Usage (from the repository root):
+#   release/verify-local.sh [--jobs N] [--only STEP[,STEP...]] [--list]
+#
+#   --jobs N   run the release unittest suite as N parallel shards
+#              (default 4; the shards together cover the whole suite, which
+#              run_unittest_shard.py --check proves before running them)
+#   --only     run only the named steps (for re-running one failed step;
+#              the summary records which steps were not run)
+#   --list     print the step names and exit
+#
+# The tested commit and the result of every step are written to
+# ${VERIFY_LOG_DIR:-target/verify-local}/<UTC time>-<short sha>/ so that the
+# evidence can be tied to the SHA (AGENTS: Test infrastructure and CI cost
+# policy, section C).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+STEPS=(env fmt clippy test-build installer release-tests gateway-fmt
+       gateway-clippy build public-tree examples-selftest examples
+       openstack-secrets tutorial-tests tutorial-commands gateway-tests)
+
+jobs=4
+only=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jobs) jobs="$2"; shift 2 ;;
+    --only) only="$2"; shift 2 ;;
+    --list) printf '%s\n' "${STEPS[@]}"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+case "$jobs" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 2 ;; esac
+[ "$jobs" -ge 1 ] || { echo "--jobs must be >= 1" >&2; exit 2; }
+
+export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+sha="$(git rev-parse HEAD)"
+dirty="$(git status --porcelain | wc -l | tr -d ' ')"
+logdir="${VERIFY_LOG_DIR:-target/verify-local}/$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
+mkdir -p "$logdir"
+summary="$logdir/SUMMARY.txt"
+{ echo "commit $sha"; echo "dirty_paths $dirty"; echo "jobs $jobs"; } > "$summary"
+
+selected() {
+  [ -z "$only" ] && return 0
+  case ",$only," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+run_step() {
+  local name="$1"; shift
+  if ! selected "$name"; then
+    echo "NOT-RUN $name" >> "$summary"
+    return 0
+  fi
+  local start=$SECONDS
+  echo "==> $name"
+  if "$@" > "$logdir/$name.log" 2>&1; then
+    echo "PASS $name $((SECONDS - start))s" >> "$summary"
+  else
+    echo "FAIL $name $((SECONDS - start))s" >> "$summary"
+    tail -n 40 "$logdir/$name.log" >&2
+    echo "step $name failed; log: $logdir/$name.log" >&2
+    exit 1
+  fi
+}
+
+release_tests() {
+  python3 release/run_unittest_shard.py --shards "$jobs" --check
+  local pids=() k rc=0
+  for ((k = 0; k < jobs; k++)); do
+    python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" \
+      > "$logdir/release-tests.shard$k.log" 2>&1 &
+    pids+=("$!")
+  done
+  for k in "${!pids[@]}"; do
+    if ! wait "${pids[$k]}"; then
+      echo "release test shard $k failed (log: $logdir/release-tests.shard$k.log)"
+      tail -n 30 "$logdir/release-tests.shard$k.log"
+      rc=1
+    fi
+  done
+  return "$rc"
+}
+
+run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version'
+run_step fmt cargo fmt --check
+run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
+run_step test-build cargo test --locked --all-targets --all-features --no-run
+run_step installer python3 tests/installer/test_install.py
+run_step release-tests release_tests
+run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
+run_step gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
+run_step build cargo build --locked --all-features
+run_step public-tree .github/scripts/check-public-tree.sh
+run_step examples-selftest .github/scripts/validate-examples.sh target/debug/sinter --self-test
+run_step examples .github/scripts/validate-examples.sh target/debug/sinter
+run_step openstack-secrets cargo test --locked --all-features --test openstack_gen_secrets
+run_step tutorial-tests node --test docs-site/scripts/check-tutorial-commands.test.mjs
+run_step tutorial-commands env SINTER_BIN="$PWD/target/debug/sinter" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
+run_step gateway-tests cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+
+echo "summary: $summary"
+cat "$summary"

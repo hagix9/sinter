@@ -4,6 +4,32 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **MCP protocol 2026-07-28 alongside 2025-03-26.** `sinter mcp` now answers
+  both eras in one process: `initialize`-based clients (including ChatGPT
+  through the Secure MCP Tunnel) see exactly the previous behaviour; requests
+  carrying the 2026-07-28 `_meta` get `server/discover`, `resultType`,
+  `structuredContent`, cache hints, the specified error codes and coarse
+  progress notifications. The tool list is unchanged: eight read-only tools.
+- **MCP Skills extension (Beta) with `sinter mcp --skills local|tunnel`.**
+  `skills/list`, `skills/get`, `resources/list`, `resources/read` and
+  `resources/directory/read` serve 13 built-in Skills (English with Japanese
+  references) and administrator registry namespaces, with per-file SHA-256
+  digests computed from the served bytes. Skills are reference information
+  and grant nothing.
+- **`sinter skills`**: a local registry of external Skills. Imports from a
+  local directory (copied) or one exact git commit over https into a
+  quarantine (isolated git, no working tree, no hooks, submodules or
+  credential helpers, time and size limits); path, link, size, text, secret
+  and license checks; bundled scripts never run and are withheld by default;
+  new namespaces start disabled with scope `none`; check-update shows a diff;
+  update needs interactive confirmation; hash-chained ledger.
+- `release/verify-local.sh` and `release/run_unittest_shard.py`: the CI
+  checks as one local script, with the release unittest suite in parallel
+  shards whose union is verified to be the whole suite.
+
+
 ### Security
 
 - An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through

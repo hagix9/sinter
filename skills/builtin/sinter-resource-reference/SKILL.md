@@ -1,0 +1,124 @@
+---
+name: sinter-resource-reference
+description: "Look up Sinter's built-in resource types and their fields. Explains how to read the bundled machine-readable reference (references/resources.json and resources.ja.json, copied from the documentation site), lists all 22 built-in types of v1.16.0 with their purpose, supported systems and MCP availability, and points to the first-party plugin types. Use when you need the exact fields, defaults or platforms of a resource type, or to check whether a type exists before using it in a recipe."
+license: Apache-2.0 OR MIT
+---
+
+# Resource reference
+
+Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+
+## Rule
+
+Use only types and fields that this reference lists. Unknown `with` fields
+are schema errors (exit 2). If a type the user asks for does not exist (for
+example a container, a generic firewall, GRUB / kernel command line, or an
+AWS resource), say that Sinter does not provide it; do not invent syntax and
+do not substitute a `command` resource.
+
+## The bundled files
+
+- [references/resources.json](references/resources.json): a verbatim copy of
+  the documentation site's `resources.json` (`"version": "1.16.0"`).
+- [references/resources.ja.json](references/resources.ja.json): its Japanese
+  text (summaries and parameter descriptions only).
+
+`resources.json` shape:
+
+```text
+{ "version": "1.16.0",
+  "resourceTypes": [
+    { "type", "summary", "docPath",
+      "parameters": [ { "name", "required", "type", "default", "description" } ],
+      "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
+      "example": "<YAML text>" } ] }
+```
+
+- `required: true` means the field must be present; `default: null` means
+  no default (the attribute is unmanaged when omitted, unless the description
+  says otherwise).
+- `type` is descriptive text (`string (absolute path)`, `integer 1..86400`,
+  `{ secret: <path> }`), not a schema language.
+- `example` is a YAML fragment that starts at `resources:`.
+- `resources.ja.json` is `{ "locale": "ja", "resourceTypes": { "<type>":
+  { "summary", "parameters": { "<name>": "<description>" } } } }`; field names,
+  types and defaults come from `resources.json`.
+
+**Coverage gap.** The JSON lists 11 types: `file`, `directory`, `link`,
+`template`, `command`, `package`, `service`, `systemd_timer`, `group`,
+`user`, `postgresql_role`. The other 11 built-in types of v1.16.0
+(`nm_connection` and the ten added in v1.16.0) are documented only on their
+reference pages (`reference/resources/<type>` on the documentation site).
+For those, the table below gives the key fields; check the page before
+relying on a detail, and say so when you could not.
+
+## All built-in types (v1.16.0)
+
+Systems: "all" = Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL, AlmaLinux 9 / 10.
+MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
+/ `sinter_audit_host` accept the type (refused types need the CLI).
+
+| Type | Since | Purpose | Key fields | Systems | MCP |
+|---|---|---|---|---|---|
+| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate` | all | yes (no `source`, no secret) |
+| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+) | all | yes |
+| `link` | v1.0.0 | Symbolic link | `path`, `target`, `state` | all | yes |
+| `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
+| `command` | v1.0.0 | Program with exact argv | `program`, `args`, `cwd`, `env`, `timeout_seconds`, `success_codes`, `creates` / `removes`, `changed_when`, `register` | all | yes (never executed) |
+| `package` | v1.0.0 | Install / remove (apt, dnf) | `name`, `state` (required), `env`, `creates_accounts` (v1.16.0+) | all | yes |
+| `service` | v1.0.0 | systemd run state and enablement | `name`, `state`, `enabled` | all | yes |
+| `group` | v1.2.0 | Local group | `name`, `state`, `gid`, `system` | all | yes |
+| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash` | all | yes (no secret) |
+| `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
+| `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
+| `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | no |
+| `file_merge` | v1.16.0 | One part of an existing text file | `path`, `merge` (`line` / `block` / `key_value`), `line` / `marker` + `content` / `key` + `value`, `state`, `create` | all | no |
+| `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` | DNF 4: RHEL family 9 / 10 | no |
+| `dnf_module` | v1.16.0 | DNF 4 module stream state | `name`, `stream`, `state` (`enabled`, `disabled`, `reset`) | DNF 4: RHEL family 9 | no |
+| `crypto_policy` | v1.16.0 | System-wide crypto policy | `policy`, `allow_weaker` | RHEL family 9 / 10 | no |
+| `sysctl` | v1.16.0 | One kernel parameter, runtime and file | `name`, `value`, `state`, `runtime`, `persist` | all | no |
+| `hostname` | v1.16.0 | Static host name | `name` | all | no |
+| `timezone` | v1.16.0 | System time zone | `name` | all | no |
+| `locale` | v1.16.0 | System default locale | `lang`, `lc` | all | no |
+| `kernel_module` | v1.16.0 | Module loaded now and at boot, or blacklisted | `name`, `state`, `runtime`, `persist` | all | no |
+| `tuned` | v1.16.0 | Selected TuneD profile | `profile` / `recommended` / `state: off`, `verify` | RHEL family 9 / 10; Ubuntu with `tuned` installed | no |
+
+"v1.0.0": present since the first stable release. Several newer types are tested against a
+scripted target only, or only partly measured on real hosts; each reference
+page states what is not yet verified. Report those limits instead of
+promising behaviour.
+
+Safety-relevant behaviour to mention when a recipe uses these types:
+
+- `nm_connection` changes are connection-risk class C (see
+  `sinter-safe-apply`).
+- `dnf_repository` never writes `gpgcheck=0` and refuses to enable a
+  repository without `gpgcheck=1`.
+- `crypto_policy` refuses silent weakening unless `allow_weaker` is declared.
+- `locale` refuses a locale that is not installed; `kernel_module` never
+  unloads a module; `timezone` never touches the clock or NTP; `tuned` never
+  installs TuneD or starts its service.
+- `package` `state: absent` removes exactly the named package and fails if
+  other packages depend on it (v1.8.0+).
+- `user` `state: absent` runs `userdel` without `-r` or `-f`.
+
+Not provided: kernel command-line arguments and boot-loader (GRUB) settings.
+
+## Plugin types
+
+Enabled with `plugins:` in the recipe; first-party `firewalld` only (see
+`sinter-plugin-development`). Never accepted over MCP.
+
+| Plugin | Types |
+|---|---|
+| `firewalld` 0.1.0 | `firewalld.service` (present only) |
+| `firewalld` 0.2.0 | `firewalld.service`, `firewalld.port`, `firewalld.port_range`, `firewalld.protocol` |
+| `firewalld` 0.3.0 (v1.15.0+) | the 0.2.0 types, `firewalld.interface`, `firewalld.source`, `firewalld.zone`; handler operation `reload` |
+
+## Shared conventions
+
+- Paths are absolute; parents must exist and pass the trust-boundary check.
+- `mode` is a quoted four-digit octal string.
+- `state` defaults to `present` for filesystem types; `package` requires it.
+- Omitted owner, group and mode of an existing file are left unchanged.
+- Every type is idempotent: a converged resource changes nothing on re-apply.

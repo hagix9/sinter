@@ -1,0 +1,113 @@
+# 安全な apply
+
+Sinter v1.16.0 を対象とします。
+
+## 境界
+
+- **この Skill は権限を与えず、何も承認せず、どのツールも有効化できません。**
+  読んだことが変更の許可になることはありません。
+- 現在利用できる Sinter の MCP ツールは 8 つの読み取り専用ツールです:
+  `sinter_get_version`、`sinter_classify_platform`、`sinter_validate_manifest`、
+  `sinter_inspect_manifest`、`sinter_plan`、`sinter_list_targets`、
+  `sinter_plan_host`、`sinter_audit_host`。
+- **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。ChatGPT や
+  他の MCP クライアントからの適用は存在しません。「tunnel apply」は将来の設計
+  （ADR 0005）にすぎず、利用できません。
+- 変更を適用するのは**コントローラ上の人間が CLI で行う場合だけ**です:
+  `sinter apply`、そして接続リスクのある変更には下記のローカル承認フロー。
+
+## AI クライアントが決してしてはいけないこと
+
+- レシピの代わりに、または plan や audit の報告を「直す」ために、ホスト上で
+  シェルコマンドを実行する・実行を勧める。
+- 存在しないリソースタイプ、拒否、承認要件を回避するために `command` リソースを
+  追加する。
+- `plan` の省略、拒否されたリソースを `--skip-resource` で外すこと、本人が決めて
+  いない `--sudo` を提案する。
+- `sinter approve` を実行する、あるいは承認ダイジェストの入力を AI が代行できる
+  ものとして説明する。承認は人間が端末で行う行為です。
+- Sinter が plan・apply するはずの変更を、他の MCP サーバのツール（シェル、SSH、
+  クラウド API、ファイル書き込み）で行う。
+- `known_hosts` を編集する、ホスト鍵検査を無効にする、Sinter の拒否を回避する。
+- シークレットを求める・扱う（`sinter-security` 参照）。
+- 本人が観測した apply 結果を報告しない限り、適用済みだと主張する。
+
+## apply の前に示すチェックリスト
+
+1. 正確なターゲット: 明示的な `--host`、本人が指定したセレクタやインベントリ、
+   または意図したローカル実行。`--host` なしの `apply` は `sinter` を実行している
+   マシンを変更します。「本番」のようなラベルはターゲットではありません。
+2. 同じターゲットとオプション（同じ `--host`、`--user`、`--port`、`--sudo`、
+   `--known-hosts`、`--identity`、インベントリ、セレクタ、`--limit`、変数ファイル、
+   除外）での実際の plan。レシピやオプションを変えたら plan をやり直します。
+3. 注意が必要な効果をリソース id 付きで: 削除、`command` リソース（program、args、
+   ガード）、停止・無効化されるサービス、ハンドラ、内容の置き換え、owner / group /
+   mode の変更、接続リスクリソース、特権が必要な変更、バックアップとその保存先。
+4. plan のすべての unknown（`?`）と possible の結果。
+5. `--sudo` が必要か。Sinter は自ら権限昇格せず、権限エラーを sudo で再試行する
+   こともありません。
+
+その後の判断とコマンドは本人のものです。
+
+## 接続リスクの承認（v1.15.0+）
+
+Sinter が使う SSH 接続を切る可能性のある変更は制御されます:
+
+| クラス | 意味 | 例 |
+|---|---|---|
+| R | 常に承認が必要 | firewalld 0.3.0 の interface と source の変更、zone の削除 |
+| C | 管理経路上なら承認が必要 | firewalld 0.3.0 の service / port / protocol の削除と `reload`、すべての `nm_connection` の変更 |
+| N | 承認不要 | その他のリソース、firewalld 0.1.0 |
+
+firewalld 0.2.0 は強制されません（注記のみ）。接続を切り得る変更には 0.3.0 を
+使います。これは 0.2.0 の変更が安全だという意味ではありません。
+
+接続後、Sinter は管理経路（`SSH_CONNECTION`、インタフェース、ルート、firewalld
+の zone）を特定し、C / R の各リソースを `clear`、`affects`、`unknown` と判定
+します。`unknown` は承認の有無にかかわらず常に拒否されます。ローカルターゲット
+では C / R のリソースはすべて拒否されます。
+
+フロー（すべてコントローラ上で人間が行う）:
+
+```sh
+sinter plan site.yaml --host web01 --approval-request ./req   # ./req/<host>.request.json を書き出す
+sinter approve ./req/web01.request.json                       # 端末のみ。リクエストを表示し、
+                                                              # ダイジェストの先頭 16 桁の 16 進を
+                                                              # 求め、承認 id を表示する
+sinter apply site.yaml --host web01 --approval <ID>           # ホストごとに承認 1 つ
+sinter approvals list                                         # 未使用、使用済み、期限切れ、中断
+```
+
+- `sinter approve` は端末がなければ拒否します。端末があることは人間が承認した
+  証明ではなく、誤操作に対する防護です。
+- 承認は一度だけ使え、plan のダイジェストに結び付き、既定で 30 分有効です
+  （`--expires <minutes>`、最大 24 時間）。
+- `apply --approval` はホストに接続する前に承認を検査・消費し、読み取り専用で
+  再 plan し、承認された内容と異なれば変更前に停止します。
+- `--management-path loopback`（またはインベントリの
+  `management_path: loopback`）はループバックでの直接接続を宣言します。宣言が
+  なければループバックは unknown です。
+- 承認は `$XDG_STATE_HOME/sinter`（なければ `~/.local/state/sinter`）に保存され
+  ます。誤操作・古いレビュー・再生からは守りますが、同じアカウントで動くプロセス
+  からは守りません。
+- 正確な逆操作がある場合、承認された管理経路上の変更はまず runtime に適用し、
+  新しい SSH 接続を開いてから permanent の変更を行います。`nm_connection` は
+  ロールバック付きの NetworkManager チェックポイントを使います。**接続が切れた後
+  の復旧は決して保証されません。**
+
+## apply 結果の読み方
+
+apply は `== Sinter APPLY ==` で始まり、plan と同じステータスを、実際に起きた
+こととして表示します。
+
+| 終了コード | 意味 | 提案する次の手順 |
+|---|---|---|
+| 0 | 完了 | 同じターゲットで `sinter audit`（または `sinter_audit_host`）。 |
+| 5 | apply 失敗。後続のリソースは blocked | 理由を読み、レシピや原因を直し、validate と plan をやり直す。何もロールバックされない。 |
+| 6 | 不確定: 結果不明、再試行されない | 「消す」ために再 apply しない。まず plan か audit で観測し、それから判断する。 |
+| 2 / 3 / 4 | plan の前または途中で拒否 | その実行では何も変更されていない。 |
+
+- `POSSIBLE` または `change: possible`: 再度 apply する前にホストの状態を確認します。
+- apply が失敗すると、実行されなかったハンドラへの通知は失われます。
+- バンドルでは apply は fail-fast で、後続の実行は `not_run` です。
+- バックアップはコピーであり、ロールバックではありません（`sinter-backup-restore` 参照）。

@@ -26,7 +26,11 @@
 //!
 //! Protocol: newline-delimited JSON-RPC 2.0 on stdin/stdout (MCP stdio
 //! transport). stdout carries protocol frames only; diagnostics go to
-//! stderr. Supported methods: initialize, ping, tools/list, tools/call.
+//! stderr. Dual-era (ADR 0004): legacy revision 2025-03-26 (initialize,
+//! ping, tools/list, tools/call) is served exactly as before; requests that
+//! carry the 2026-07-28 `_meta` are served by `mcp_modern.rs`, which adds
+//! server/discover and, when enabled, the Skills extension. The tool
+//! surface is identical on both paths.
 
 use crate::audit::run_audit;
 use crate::document::{parse_document, Document};
@@ -1123,11 +1127,68 @@ fn handle(msg: &Value, reg: &TargetRegistry) -> Option<Value> {
     }
 }
 
-/// Serve MCP over stdio until EOF. Protocol frames only on stdout.
-/// `targets` is the immutable named-target registry loaded at startup
-/// (empty when `--targets-file` was not given — host tools then fail
-/// closed as unknown target).
+/// Serve MCP over stdio until EOF with the legacy+modern protocol and no
+/// Skills. See [`serve_with`].
 pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
+    serve_with(modern::ServerState {
+        targets,
+        skills: None,
+    })
+}
+
+/// Process one decoded message (or batch) and return the frames to write:
+/// notifications emitted by the request first, then its response.
+pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
+    let mut frames = Vec::new();
+    match msg {
+        // MCP 2025-03-26: receivers MUST accept JSON-RPC batches (legacy
+        // only; a modern request inside a batch is refused).
+        Value::Array(items) => {
+            if items.is_empty() {
+                frames.push(json!({
+                    "jsonrpc": "2.0", "id": Value::Null,
+                    "error": { "code": -32600, "message": "invalid request: empty batch" }
+                }));
+            } else {
+                let mut responses = Vec::new();
+                for item in &items {
+                    if item.is_object() {
+                        if modern::is_modern(item) {
+                            if let Some(r) = modern::batch_refusal(item) {
+                                responses.push(r);
+                            }
+                        } else if let Some(r) = handle(item, &state.targets) {
+                            responses.push(r);
+                        }
+                    } else {
+                        responses.push(json!({
+                            "jsonrpc": "2.0", "id": Value::Null,
+                            "error": { "code": -32600, "message": "invalid request" }
+                        }));
+                    }
+                }
+                if !responses.is_empty() {
+                    frames.push(Value::Array(responses));
+                }
+            }
+        }
+        msg if modern::is_modern(&msg) => {
+            let mut emitted = Vec::new();
+            let reply = modern::handle(&msg, state, &mut |n| emitted.push(n));
+            frames.extend(emitted);
+            frames.extend(reply);
+        }
+        msg => frames.extend(handle(&msg, &state.targets)),
+    }
+    frames
+}
+
+/// Serve MCP over stdio until EOF. Protocol frames only on stdout.
+/// `state.targets` is the immutable named-target registry loaded at startup
+/// (empty when `--targets-file` was not given — host tools then fail
+/// closed as unknown target); `state.skills` is `Some` when the Skills
+/// extension is enabled.
+pub fn serve_with(state: modern::ServerState) -> Result<(), SinterError> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -1142,43 +1203,14 @@ pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
         if line.trim().is_empty() {
             continue;
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            // MCP 2025-03-26: receivers MUST accept JSON-RPC batches.
-            // Sequential processing; notifications produce no response.
-            Ok(Value::Array(items)) => {
-                if items.is_empty() {
-                    Some(json!({
-                        "jsonrpc": "2.0", "id": Value::Null,
-                        "error": { "code": -32600, "message": "invalid request: empty batch" }
-                    }))
-                } else {
-                    let mut responses = Vec::new();
-                    for item in &items {
-                        if item.is_object() {
-                            if let Some(r) = handle(item, &targets) {
-                                responses.push(r);
-                            }
-                        } else {
-                            responses.push(json!({
-                                "jsonrpc": "2.0", "id": Value::Null,
-                                "error": { "code": -32600, "message": "invalid request" }
-                            }));
-                        }
-                    }
-                    if responses.is_empty() {
-                        None // notification-only batch: respond with nothing
-                    } else {
-                        Some(Value::Array(responses))
-                    }
-                }
-            }
-            Ok(msg) => handle(&msg, &targets),
-            Err(_) => Some(json!({
+        let frames = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => process_frame(msg, &state),
+            Err(_) => vec![json!({
                 "jsonrpc": "2.0", "id": Value::Null,
                 "error": { "code": -32700, "message": "parse error" }
-            })),
+            })],
         };
-        if let Some(r) = reply {
+        for r in frames {
             let s = serde_json::to_string(&r)
                 .map_err(|e| SinterError::unknown(format!("json encode: {e}")))?;
             writeln!(out, "{s}").map_err(|e| SinterError::unknown(format!("stdout: {e}")))?;
@@ -1189,9 +1221,16 @@ pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
     Ok(())
 }
 
+#[path = "mcp_modern.rs"]
+pub mod modern;
+
 #[cfg(test)]
 #[path = "mcp_boundary_tests.rs"]
 mod boundary_tests;
+
+#[cfg(test)]
+#[path = "mcp_modern_tests.rs"]
+mod modern_tests;
 
 #[cfg(test)]
 mod tests {

@@ -20,10 +20,48 @@ sinter mcp                          # no targets; host tools fail closed
 sinter mcp --targets-file targets.toml
 ```
 
-Transport is newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol
-revision `2025-03-26`). stdout carries protocol frames only; diagnostics go
-to stderr. Supported methods: `initialize`, `ping`, `tools/list`,
-`tools/call`, JSON-RPC batches, and `notifications/*`.
+Transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. stdout
+carries protocol frames only; diagnostics go to stderr.
+
+Protocol revisions (unreleased, v1.17.0 development): the server answers
+both eras in one process.
+
+- **Legacy `2025-03-26`** (unchanged): `initialize`, `ping`, `tools/list`,
+  `tools/call`, JSON-RPC batches, `notifications/*`. ChatGPT through the
+  Secure MCP Tunnel and older clients use this path.
+- **`2026-07-28`**: every request carries `_meta`
+  `io.modelcontextprotocol/protocolVersion` and
+  `io.modelcontextprotocol/clientCapabilities`; methods `server/discover`,
+  `tools/list`, `tools/call` (results add `resultType` and
+  `structuredContent`), and, with `--skills`, the Skills extension. `ping`,
+  batches, logging, sampling, roots and tasks are not offered on this path.
+  A request with another version gets error `-32022` (with the supported
+  versions); a request without the required `_meta` fields gets `-32602`.
+- A `tools/call` with `_meta.progressToken` receives two coarse progress
+  notifications (started, finished). Requests are processed one at a time,
+  so `notifications/cancelled` is accepted but has no effect.
+
+## Skills (`--skills`)
+
+```sh
+sinter mcp --skills local                 # local stdio clients
+sinter mcp --skills tunnel                # what a tunnel may see
+sinter mcp --skills local --skills-registry /path/to/registry
+```
+
+With `--skills`, `2026-07-28` clients see the MCP Skills extension
+(`io.modelcontextprotocol/skills`, stage **Beta**): `skills/list`,
+`skills/get`, `resources/list`, `resources/read` and
+`resources/directory/read`. Served are Sinter's built-in Skills (namespace
+`sinter`) and the administrator's registry namespaces that are enabled and
+whose scope matches (`local` serves scope `local` and `tunnel`; `tunnel`
+serves scope `tunnel` only). Each Skill entry lists every file with its
+SHA-256 digest and size, computed from the exact bytes served.
+
+Skills are reference information. Serving one grants no permission,
+approves nothing and enables no tool: the tool list stays the eight
+read-only tools. Client support differs (see the ADR for the current state);
+legacy clients never see Skills.
 
 Client configuration example (stdio servers):
 
@@ -175,5 +213,7 @@ and the [JSON output contract](/en/reference/cli/#json-output-contract).
   to remote clients requires a separate transport bridge operated outside
   Sinter.
 - Sequential request handling; the server is a single stdio process.
+- The Skills extension and the `2026-07-28` path are unreleased (v1.17.0
+  development); whether the Secure MCP Tunnel relays them is not verified.
 - Sinter distributes Linux x86_64 artifacts only; `sinter mcp` on other
   platforms is a build-from-source capability, not a shipped artifact.

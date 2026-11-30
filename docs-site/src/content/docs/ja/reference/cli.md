@@ -228,6 +228,55 @@ sinter secrets keygen  -y <IDENTITY | ->
   （v1.5.1 から）も同じで、`psql` を `setpriv` でクラスタの所有者と
   して実行します。
 
+## skills（未公開、v1.17.0 開発中）
+
+```sh
+sinter skills [--registry <DIR>] list
+sinter skills [--registry <DIR>] show <NAMESPACE>
+sinter skills [--registry <DIR>] add <NAMESPACE> --dir <DIR> [--scripts withhold|publish-as-text]
+sinter skills [--registry <DIR>] add <NAMESPACE> --git <HTTPS-URL> --rev <COMMIT-SHA> [--path <SUBDIR>] [--scripts ...]
+sinter skills [--registry <DIR>] enable|disable <NAMESPACE>
+sinter skills [--registry <DIR>] scope <NAMESPACE> none|local|tunnel
+sinter skills [--registry <DIR>] verify
+sinter skills [--registry <DIR>] check-update <NAMESPACE> --rev <COMMIT-SHA>
+sinter skills [--registry <DIR>] update <NAMESPACE> --rev <COMMIT-SHA>
+sinter skills [--registry <DIR>] remove <NAMESPACE>
+sinter skills [--registry <DIR>] gc
+```
+
+`sinter mcp --skills` が提供する Skills のローカル registry を管理します
+（[Core MCP](/ja/reference/mcp/) を参照）。registry の場所は
+`$SINTER_SKILLS_REGISTRY`、なければ `$XDG_DATA_HOME/sinter/skills`、
+なければ `~/.local/share/sinter/skills` です。
+
+- `add --dir` はローカルのディレクトリを不変の snapshot にコピーします。
+  `add --git` は、ちょうど 1 つの commit（40 文字の SHA。branch 名や tag 名は
+  拒否）を `https://` で quarantine に取得します。git の設定は隔離し、
+  working tree、hook、submodule、credential helper は使わず、時間とサイズの
+  上限を設けます。`--path` を指定した場合、リポジトリ直下の LICENSE/NOTICE は
+  `_source/…` として保持します。
+- すべてのファイルを検査します: symbolic link・hard link・特殊ファイルの
+  拒否、`..` や非 ASCII のパスの拒否、サイズと件数の上限、制御文字や不可視
+  文字のない UTF-8 テキスト（既知の画像形式を除く）、credential に似た
+  文字列の拒否、`SKILL.md` の frontmatter の検証。license ファイルがなく、
+  すべての skill が `license` を宣言してもいない取得元は、
+  `--license-exception <理由> --license-expires <YYYY-MM-DD>` がない限り
+  拒否します。
+- 同梱の script（`scripts/`、`hooks/`、実行可能ファイル）は決して実行
+  しません。既定では MCP に出さず、`--scripts publish-as-text` を指定すると
+  テキストとして提供します。
+- 新しい namespace は**無効**、scope **none** で始まります。`enable` は
+  先に snapshot を検証し直します。`check-update` は候補の commit を取得して
+  ファイルの差分を表示するだけで、何も変えません。`update` は差分を表示し、
+  端末で `yes` の入力が必要です。前の snapshot は残します。自動では何も
+  更新されません。
+- 提供のたびに snapshot の manifest と照合してハッシュを計算し直し、
+  不一致なら fail closed です。管理操作はハッシュ連鎖の
+  `skills-ledger.jsonl` に追記されます。
+
+Skills は参照情報です。取り込み・有効化・公開のどれも、権限を与えず、
+何も承認しません。終了コードは成功で 0、入力を拒否したときは 2 です。
+
 ## ターゲットオプション
 
 `validate`、`plan`、`apply`、`audit` が受け付けます（`validate` は無視します。
