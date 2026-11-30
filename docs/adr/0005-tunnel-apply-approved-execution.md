@@ -555,3 +555,42 @@ blobs and the non-`sk` opt-in are tested); the runner on distributions other
 than Rocky Linux 10 aarch64; a runner killed in the middle of a resource on a
 real host (fault injection on the fake target only).
 
+### 12.1 Remediation after the independent audit (AUDIT-PHASE2, 2026-12-01)
+
+The audit's verdict was CONDITIONAL GO with conditions C-1..C-4. Changes:
+
+- **C-1 (H-1, cancel before claim).** The runner processes pending signed
+  cancellations at the start of each approval's handling and again
+  immediately before the claim; a cancelled approval is never claimed and no
+  host is contacted. The cancel watcher runs from the claim (not only during
+  apply): a cancellation of the running run raises its stop flag (during
+  preflight the run ends `cancelled` before any change; during apply it stops
+  before the next resource), any other cancellation is processed as for a run
+  not in progress. One authorised principal's cancellation suffices, also on
+  a `two_person` target (I-5, documented in the operations guide).
+- **C-2 (M-1).** One runner per store: `used/runner.lock` is held with
+  `flock(LOCK_EX|LOCK_NB)` for the runner's lifetime; a second runner refuses
+  to start, so it cannot sweep a run in progress.
+- **C-3 (M-2).** MCP-readable run views (`runs/<id>/public/`) never name an
+  approver principal: refusals before the claim get a fixed public reason
+  (detail in `full/`), `cancelled_by` is in `full/` only. The runner ledger
+  (sinter-runview, which includes sinter-mcp, can read it; C-6 unchanged)
+  records key fingerprints instead of principal names (I-9). Principal names
+  remain in `allowed_signers` (world-readable by design) and in the approver
+  ledger (0600).
+- **C-4 (M-3).** Tests for: a principal in `allowed_signers` that the target
+  does not list (approval and cancellation), the live `executor.toml`
+  re-check (host key, sudo), a cancellation of another run during a run, a
+  signed cancellation through the watcher during preflight and apply, and
+  refusal reasons checked in every negative test.
+- **LOW.** L-1: a stop because progress could not be recorded is not an
+  Owner cancellation (no handlers, no manager synchronization, its own
+  reason). L-2: a cancellation whose expiry precedes its issue time is
+  refused without arithmetic underflow. L-3: a cancellation whose approval or
+  signature cannot be read is refused once. L-4: `handlers_pending` of every
+  host is part of the approval body (bound by the digest; the approver
+  cannot recompute it, the runner's re-plan must reproduce it). L-5: each
+  approval and cancellation file is checked for an ACL when the runner reads
+  it; the store root's entries are checked at start only (documented). L-6
+  (skills lock contention in an unrelated test) is outside this phase.
+

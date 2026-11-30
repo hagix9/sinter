@@ -193,10 +193,43 @@ systemctl enable --now sinter-runner
 
 Run states: `claimed`, `preflight`, `applying`, then `succeeded`, `failed`,
 `indeterminate`, `cancelled_partial`; or `mismatch` (the host changed since
-the plan; nothing changed), `refused`, `expired`, `cancelled` (before it was
-claimed; never runs), `claimed_no_run` (claimed, never started; no host was
-contacted). After a restart, an unfinished run is `indeterminate` and is
-never re-executed: re-plan, request and approve again.
+the plan; nothing changed), `refused`, `expired`, `cancelled`,
+`claimed_no_run` (claimed, never started; no host was contacted). After a
+restart, an unfinished run is `indeterminate` and is never re-executed:
+re-plan, request and approve again.
+
+A signed cancellation (`sinter runs cancel --sign`) acts as follows:
+
+- approval not claimed yet: the runner looks for signed cancellations again
+  immediately before every claim, so the approval is never claimed and no
+  host is contacted (`cancelled`, "nothing ran");
+- claimed, during the preflight re-plan: the run ends `cancelled` before any
+  change ("nothing was changed");
+- applying: the run stops before the next resource (never inside one);
+  handlers of changes already applied run unless `--skip-handlers`
+  (`cancelled_partial`);
+- finished or interrupted: nothing to do (`cancel_ignored` in the ledger).
+
+One authorised principal's signed cancellation is enough to stop the work,
+also on a `two_person` target (stopping needs no second approver). A cancel
+wish sent through MCP never stops anything.
+
+Only one runner may run per store: it holds `used/runner.lock`, and a second
+`sinter runner` (for example a manual `--once` while the service runs) refuses
+to start.
+
+Who can read what: MCP (sinter-mcp) and the approver read the public run
+views, which never name an approver principal (refusal details and who
+cancelled are in `runs/<id>/full/`, runner and root only). The runner ledger
+is readable by `sinter-runview` (sinter-mcp included) and records key
+fingerprints, never principal names; `allowed_signers` itself is readable by
+every account. Principal names appear in the approver's own ledger.
+
+Store checks: the layout table is checked at every start of the runner,
+`sinter mcp --profile operate` and the approver CLI; each approval and
+cancellation file is checked again (owner, group, mode, single link, no ACL)
+when the runner reads it. A change to the store root's entries after start
+is detected at the next start.
 
 The ledger is tamper-evident only: export `sinter runs ledger-head` to the
 Owner or an off-host store regularly (ADR 0005 §11 L-6).
