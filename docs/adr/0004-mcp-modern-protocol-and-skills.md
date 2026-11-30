@@ -183,7 +183,7 @@ updates itself and never contacts the network except in an explicit `fetch`.
 
 | Command | Effect |
 |---|---|
-| `sinter skills add --git <url> --rev <commit-sha> [--path <subdir>] --namespace <ns>` | fetches into quarantine with the system `git` (no credentials, `GIT_TERMINAL_PROMPT=0`, no submodules, no LFS, no hooks), checks out the exact SHA (a branch or tag name is refused unless resolved and recorded as SHA), validates, writes an immutable snapshot |
+| `sinter skills add --git <https-url> --rev <commit-sha> [--path <subdir>] --namespace <ns>` | fetches the exact commit into quarantine under the fetch-time controls below (isolated git, no checkout), validates, writes an immutable snapshot (disabled, scope none) |
 | `sinter skills add --dir <path> --namespace <ns>` | registers a local directory (offline use, air-gapped import from a reviewed copy) |
 | `sinter skills list / show <ns>/<name>` | registry contents with source, SHA, digests, license, scope, enabled |
 | `sinter skills check-update <ns> [--rev <sha>]` | fetches the candidate into quarantine and prints the file-level diff and new manifest; changes nothing |
@@ -192,6 +192,54 @@ updates itself and never contacts the network except in an explicit `fetch`.
 | `sinter skills scope <ns>[/<name>] none\|local\|tunnel` | publication scope |
 | `sinter skills verify` | re-hashes every snapshot against its manifest; fail closed on mismatch |
 | `sinter skills remove <ns>` | removes the snapshot (registry record kept in the append-only log) |
+
+Fetch-time controls (Owner decision A-05; apply to every source, AWS
+included):
+
+- **Quarantine**: every fetch goes into a fresh directory
+  `<registry>/quarantine/<random>/` (0700) on the same filesystem as the
+  registry; nothing in quarantine is served; promotion is a rename after
+  validation and the administrator's confirmation; failed or abandoned
+  quarantines are removed by `sinter skills gc`.
+- **Resource limits during the fetch** (defaults, configurable down only):
+  wall time 120 s (process group killed at the limit), quarantine size
+  64 MiB checked every 250 ms and at the end (fetch killed and quarantine
+  removed when exceeded), object count 20,000, then the per-Skill/per-file
+  limits below on the selected subtree; free-space precheck (refuse when the
+  registry filesystem has less than 1 GiB + the limit free).
+- **Git transport and configuration isolation**: the system `git` runs with
+  `env -i` plus `PATH=/usr/bin:/bin`, `HOME=<quarantine>/home`,
+  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
+  `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=/usr/bin/false`,
+  `SSH_ASKPASS=/usr/bin/false`, `GIT_ATTR_NOSYSTEM=1`, `GIT_LFS_SKIP_SMUDGE=1`,
+  and `-c protocol.allow=never -c protocol.https.allow=always
+  -c credential.helper= -c core.hooksPath=/dev/null -c core.fsmonitor=false
+  -c submodule.recurse=false -c fetch.recurseSubmodules=false
+  -c http.followRedirects=initial -c core.symlinks=false`; only `https://`
+  URLs are accepted (no `ssh://`, `git://`, `file://`, `ext::`, local paths
+  through `--git`; local directories use `add --dir`).
+- **No checkout, no filters**: `git init --bare` + `git fetch --depth 1
+  <url> <commit-sha>` (the exact SHA; branch or tag names are refused), then
+  files are read with `git ls-tree -r -z` and `git cat-file blob` only. No
+  working tree is ever created, so no smudge/clean filters, LFS, hooks,
+  attributes or submodules run; the tree entries are validated (mode
+  100644/100755 only; 120000 symlinks and 160000 gitlinks refused) before any
+  blob is written into the snapshot through the same fd-walk writer.
+- **Pinning**: the snapshot records URL, commit SHA, tree SHA, and the
+  per-file SHA-256 manifest; `verify` re-hashes; a later fetch of the same SHA
+  must produce the same manifest or it is refused.
+- **Provenance and license**: LICENSE/NOTICE (and per-Skill `license`) copied
+  into the snapshot and served alongside; `origin_label`, URL and SHA shown by
+  `show` and carried in served metadata.
+- **Activation and updates**: a new namespace starts `enabled = false`,
+  `scope = none`; enabling and scoping are explicit administrator commands;
+  `check-update` only fetches into quarantine and prints the diff; `update`
+  requires interactive confirmation; there is no timer, daemon or automatic
+  update path.
+- Official sources (AWS Agent Toolkit) get no exception: bundled scripts are
+  withheld and never run, the Skills grant nothing, and nothing in them can
+  reach real AWS through Sinter (the AWS provider refuses non-emulator modes
+  in this development line, ADR 0006).
 
 Storage: `$XDG_DATA_HOME/sinter/skills/<ns>/<sha>/` (0700 dirs, 0400 files),
 `registry.toml` (format 1, unknown keys refused), `manifest.json` per snapshot

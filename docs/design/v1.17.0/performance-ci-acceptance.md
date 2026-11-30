@@ -1,6 +1,6 @@
 # v1.17.0 design: performance baseline, CI and formal acceptance
 
-Status: DESIGN + MEASUREMENT, 2026-11-30. Raw data:
+Status: DESIGN + MEASUREMENT, 2026-11-30 (acceptance moved to `acceptance-model.md`). Raw data:
 `audit-artifacts/v1.17.0-design-2026-11-30/perf/` (macOS arm64, 8 cores,
 rustc 1.98.1, HEAD `92f216e7`), `research/F-perf.md`, `research/E-ci-acceptance.md`.
 No optimisation is implemented yet.
@@ -111,75 +111,39 @@ downward and only with the measurement attached.
 6. One shared local verification script (`release/verify-local.sh`) that
    runs the same steps as CI so local and CI do not drift (AGENTS
    test-infrastructure policy B).
-7. Triggers: AGENTS policy says test workflows default to
-   `workflow_dispatch`; RELEASE.md step 17b currently requires CI on the work
-   branch. Changing triggers changes the runbook → Owner decision OD-10;
-   the split itself does not depend on it.
+7. Triggers (Owner decision A-06 / OD-10, AGENTS "Test infrastructure and CI
+   cost policy"): test workflows (`ci.yml` and the new suites) move to
+   `workflow_dispatch` only; ordinary pushes, work-in-progress pushes, docs
+   changes and PRs start no GitHub-hosted runner. The shared script
+   (`release/verify-local.sh`) is the primary verification, run locally or on
+   a local Linux VM, with its log and the tested SHA recorded; GitHub Actions
+   is an optional extra run of the same script.
+   - `advisories.yml`: keeps the weekly `schedule` (security monitoring of
+     unchanged dependencies; not a push trigger) and `workflow_dispatch`;
+     its push/PR triggers are removed. The local script runs the same pinned
+     osv-scanner where available.
+   - `docs.yml` (deploy) and `start.yml`: publication/environment workflows,
+     not test workflows; their triggers are reviewed separately and left as
+     they are unless the release contract changes.
+   - Release contract: RELEASE.md step 17b ("CI and Start environment pass
+     on the work branch") is rewritten to "the shared verification script
+     passed on the work-branch SHA (local or Linux VM evidence recorded), and,
+     where the Owner wants hosted evidence, a `workflow_dispatch` run of CI on
+     that SHA succeeded"; Dependency advisories on the tag/main is checked by
+     a dispatch run or the local osv-scanner before main moves. No check is
+     dropped; only who starts it changes.
+   - Billing errors: recorded once; never retried in a loop (AGENTS §D).
 
 Expected: wall time ≈ max(job) ≈ 6–9 min (release-py shards dominate)
 instead of 23–28 min; estimate, to be measured after the change.
 
 ## 3. Formal acceptance
 
-### 3.1 Reuse kit 14 as the standard
-
-Kit 14 (`audit-artifacts/v1.16.0-r8-rev14-2026-11-29/r8`, audited GO after
-the B-1 fix, AUDIT-KIT14-R1) passed 8/8 on the first attempt in v1160r4
-(≈ 5.7 h, run cost 1.010 USD; cumulative 7.219 across four runs). Its model
-becomes the standard procedure:
-
-- one VM at a time (create → instance identity check → ed25519 host-key pin
-  from serial console corroborated by a live strict-SSH proof → harness →
-  evidence + manifest → stop read-back → delete → residual check → next OS);
-- classes: PRODUCT_FAILURE stops everything; INFRA (create, harness
-  prep/cleanup, SSH path) retried on a new VM up to 3 attempts per OS; HOLD
-  (host key, identity, unverifiable stop) stops and keeps the VM; anything
-  refused before create is never retried automatically;
-- passed per-OS evidence is reusable within the same run contract (same RC,
-  same harness digest); a later failure on another OS never forces passed
-  OSes to rerun unless the failure is classified PRODUCT and its fix changes
-  the RC;
-- cost: consumed vs reserved kept separate (`cost14.py`), safe stop below the
-  cap, conservative allowance for unledgered harness time (measured to be
-  4–6× real — keep conservative but calibrate from v1160r4 data, CG-2);
-- safe continuation after a stop: per-OS state file + `round-class.env`
-  written once before the stop check (B-1 fix).
-
-Work item (Phase 8): move kit 14's ~30 scripts into `release/acceptance-kit/`
-with tests, make `cost14.py plan` the permanent feasibility check (CG-3), and
-add region + global quota checks (CG-6 remainder).
-
-### 3.2 EL representative + compatibility model (AC-1; Owner decision OD-9)
-
-Evidence (v1160r4 raw logs): Rocky, RHEL and Alma of the same EL major gave
-identical verdicts and identical observation lines; verdicts differ only
-between EL9 and EL10 (crypto-policies NO-SHA1 only on EL9; DNF module streams
-on EL9 only; PGDG module state; sysctl headers). Image differences: RHEL's
-slow DNF (metadata warm needed), interface names, alma10 firewalld default
-zone `public` and missing `/etc/hostname`. Not compared: SELinux contexts,
-subscription, tuned profiles.
-
-Proposal:
-
-| Target | Level |
-|---|---|
-| Ubuntu 24.04, Ubuntu 26.04 | full (105 checks) |
-| EL9 representative: **RHEL 9** | full |
-| EL10 representative: **RHEL 10** | full |
-| Rocky 9/10, AlmaLinux 9/10 | compatibility subset: platform detection, package manager + parsers (dnf, rpm, repos, modules), firewalld (default zone handling), hostname, crypto_policy, PGDG, SELinux context checks, tuned, network interface naming, plus the release's new types |
-
-Representative = RHEL because it is the reference for compatibility claims,
-has the slowest/most particular DNF path (most likely to expose package
-defects) and the subscription-specific behaviour; Rocky/Alma track it.
-Cost/time: RHEL is the most expensive target; the saving comes from the
-smaller subsets on four OSes (estimate −35–45 % harness time).
-
-Full 8-OS run is mandatory when: a release changes package management,
-platform detection, SELinux/crypto/firewalld/NM code, the harness core, or the
-supported-OS list; a compatibility run shows any difference from its
-representative; a new OS minor version is adopted; or every N-th (e.g. 3rd)
-minor release regardless. This changes Tier F in RELEASE.md and needs an
-independent audit; it rests on one run per OS so far.
+Moved to `acceptance-model.md` (Owner decision OD-9 changed the
+representative to Rocky Linux and added local VMs, the Mac mini plan and
+impact-based scope). The kit 14 facts recorded earlier (one VM at a time,
+INFRA/PRODUCT/HOLD classes, 3 attempts per OS, consumed vs reserved cost,
+v1160r4 8/8 first attempt) are reused there.
 
 ## 4. Verification status of this document
 

@@ -163,6 +163,30 @@ any request:
    (`--telemetry off`/`EMULATOR_TELEMETRY=off`; verified in the smoke test log).
 8. Output and evidence label every emulator result "AWS Emulator (not AWS)".
 
+Transport-level containment (Owner decision A-02). Checking the configured
+endpoint is not enough; every byte the SDK sends must be unable to reach
+anything but the allowed socket:
+
+| Path | Control |
+|---|---|
+| SDK HTTP transport | Sinter supplies its own HTTP client to the SDK (`http_client(...)`); its connector **resolves nothing**: it accepts only a target whose host is the IP literal of the allowed socket and whose port matches, and connects to exactly that `SocketAddr`; any other host/port (service-specific endpoints, `bucket.<host>` virtual-hosted S3, STS regional endpoints, redirects, retries to another node) fails at the connector with a fail-closed error before any DNS lookup or socket |
+| DNS | no resolver is used at all (IP literal only); `localhost` is refused because it resolves |
+| Loopback check | `127.0.0.0/8` and `::1` only, after parsing; IPv4-mapped IPv6 (`::ffff:127.0.0.1`) normalised; link-local, unspecified (`0.0.0.0`, `::`) and LAN addresses refused |
+| Proxies | the connector never reads `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`; proxy support is not compiled into the client |
+| Redirects | SDK-level redirects are not followed for AWS protocols; any redirect target still passes through the connector check |
+| Retries | standard retry mode with bounded attempts; every attempt goes through the same connector (same socket) |
+| Endpoint resolution | `endpoint_url` is set explicitly on every service client; S3 uses `force_path_style(true)`; S3 Control, S3 Express and other host-prefixed operations are not used (host prefix would change the authority and is refused by the connector anyway) |
+| Credentials | static credentials provider built from the emulator's per-run credentials file only; `aws_config::load_defaults`, environment, profile/config files, SSO, web identity, ECS/IMDS providers are never constructed; `AWS_*` variables present in the environment are reported and ignored |
+| STS | the preflight `GetCallerIdentity` goes to the same endpoint through the same connector; account must equal `000000000000` |
+| TLS | rustls root store containing only the emulator CA from `ca_file`; no native roots; certificate and IP-SAN verification stay on |
+| Config overrides | SDK config files and env (`AWS_ENDPOINT_URL*`, `AWS_CA_BUNDLE`, `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`) cannot influence the client because the loaders that read them are never called |
+| Logging | the connector logs each attempt's target socket (for evidence) and never logs headers or bodies |
+
+A provider build without this connector does not exist: the `aws` feature
+exposes only the constructor that installs it. The PoC that demonstrates
+these controls against the emulator is recorded in
+`audit-artifacts/v1.17.0-design-2026-11-30/aws-sdk-poc/` (see §5).
+
 The AWS Emulator itself states it is for building and testing, not for
 production workloads or security testing; IAM, bucket and KMS policies are
 not evaluated as in AWS. Sinter documentation repeats this.

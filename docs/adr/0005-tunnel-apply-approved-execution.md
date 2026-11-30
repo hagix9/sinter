@@ -92,11 +92,13 @@ MCP configuration; `serve` passes the profile only if configured).
 | `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix, expiry, and the exact human instruction for approval |
 | `sinter_get_request`, `sinter_list_requests` | none | status, digest, policy findings |
 | `sinter_get_run`, `sinter_list_runs` | none | state, progress (resources done/total, current resource id, timestamps), final result (redacted like plan output), history |
-| `sinter_request_cancel` | none directly | records a cancel request; the runner honours it between resources (§4.5) |
+| `sinter_withdraw_request` | none | withdraws a request that is **not yet approved** (§4.5); nothing else |
+| `sinter_request_cancel` | none | records a cancellation *wish* for an approved or running run; it has **no effect** until the Owner confirms it out of band (§4.5) |
 | `sinter_list_backups` | read-only | backup paths/run ids recorded by runs; content never returned |
 
 All `operate` tools have `readOnlyHint: false` only where they create a
-record (`sinter_request_apply`, `sinter_request_cancel`) so that ChatGPT and
+record (`sinter_request_apply`, `sinter_withdraw_request`,
+`sinter_request_cancel`) so that ChatGPT and
 Codex ask for confirmation — this confirmation is a UX step, **not** an
 approval.
 
@@ -116,56 +118,88 @@ policy_digest, created_at, expires_at}`
   hosts (closing §43.7's limitation): the plan lists every (host, recipe,
   resource) and the digest covers all of it. The runner refuses to execute
   any subset that is not exactly the approved set (except cancellation).
-- Approval channels (any one, configured by the administrator):
-  1. **Controller terminal**: `sinter approve <request-id>` (existing §43.4
-     flow: TTY, full rendering, type the first 16 hex of the digest), run as
-     the approver account.
-  2. **Detached signature (works when the client has no approval UI and the
-     Owner is away from the controller)**: `sinter approve --export
-     <request-id>` writes a self-contained review bundle (normalized recipes,
-     full plan, digest); the Owner reviews it on any machine with Sinter and
-     signs with `sinter approve --sign <bundle> --key <ssh-key>`, which uses
-     OpenSSH `ssh-keygen -Y sign -n sinter-approval@1` — the key can be a
-     FIDO2 security key (`ed25519-sk`), so approval requires a physical touch.
-     The signature file is returned through a channel the approver controls
-     (scp to the approvals drop directory, or pasted into `sinter approve
-     --import`). The runner verifies with `ssh-keygen -Y verify` against a
-     root-owned `allowed_signers` file listing approver principals.
-     **Signatures pasted into a chat are never accepted by the MCP side**;
-     the MCP process cannot write the approvals directory.
+- **Tunnel approvals are asymmetric signatures only (Owner decision A-01).**
+  Every approval that can authorise `sinter runner` is an OpenSSH SSH
+  signature (`ssh-keygen -Y sign -n sinter-approval@1`) over the canonical
+  approval digest file, made with an approver's private key that no
+  process reachable from the tunnel can read. The runner verifies with
+  `ssh-keygen -Y verify -f <allowed_signers> -I <principal> -n
+  sinter-approval@1` against a root-owned `allowed_signers` file. **HMAC is
+  never used to authorise a tunnel apply**; the runner does not read
+  `approval.key` and refuses any approval that is not a valid signature.
+- The existing HMAC primitive of DESIGN §43.4 (`approval.key`, `plan
+  --approval-request`, `sinter approve`, `apply --approval`) keeps its
+  current, separate purpose: **local** approval on the controller by the same
+  account that runs `sinter apply`. Its records are not accepted by the
+  runner, and runner signatures are not accepted by `apply --approval`; the
+  two stores live in different directories with different owners
+  (`$XDG_STATE_HOME/sinter` of the operator vs `/var/lib/sinter-runner`).
+- How the approver signs (both produce the same signature file):
+  1. **On the controller terminal**: `sinter approve --sign <request-id>
+     --key <ssh-key>` run as the approver account renders the full
+     normalized recipes, the full plan (every host, resource, change and
+     class), the targets with host key fingerprints, the operation kind and
+     the expiry, asks for the first 16 hex of the digest, then invokes
+     `ssh-keygen -Y sign` (so a FIDO2 key prompts for a touch).
+  2. **Detached (client has no approval UI, Owner away from the
+     controller)**: `sinter approve --export <request-id>` writes a
+     self-contained review bundle (normalized recipes, full plan, targets,
+     digest, expiry); the Owner reviews it on any machine with Sinter
+     (`sinter approve --review <bundle>` renders exactly what channel 1
+     renders and recomputes the digest from the bundle contents) and signs
+     there. The signature is delivered by a path the approver controls (scp
+     to the approvals drop directory owned by the approver group, or `sinter
+     approve --import` on the controller). **Signatures pasted into a chat are
+     never accepted by the MCP side**; the MCP process cannot write the
+     approvals directory.
   3. Future (not v1.17.0): a second-device approval page served by the
      Gateway lane — out of scope while the Gateway is frozen.
+- An AI or MCP client cannot create or forge an approval: it has no approver
+  key, cannot write `allowed_signers`, the approvals directory or the run
+  store, and the digest covers everything executed.
+- Key policy (`approval-policy` section of `operate-policy.toml`):
+  `allowed_signers` principals per target; `require_sk = ["high"]` (FIDO2
+  `sk-ssh-ed25519` / `sk-ecdsa` keys required for the high-risk class;
+  verified from the signature's key type); optional `require_verify_required
+  = true` (the `-sk` key must have been created with `verify-required`, i.e.
+  PIN + touch); `two_person = true` per target (two signatures from different
+  principals over the same digest).
 - MCP elicitation, a chat message, a tool confirmation dialog or a Skill are
   never approvals (client-controlled; ADR 0004 §2.2).
 - Expiry: default 30 minutes, max configurable (≤ 24 h); high-risk classes
   default 10 minutes.
-- High-risk extra control (connection-risk classes of DESIGN §43, any
-  resource outside the per-target low-risk allow-list, `user`/`group`
-  privilege changes, `sysctl`, `kernel_module`, `crypto_policy`, plugin
-  mutate ops): require channel 1 or 2 with a security key, and a second
-  approver if `two_person = true` for the target; channel 2 without `-sk`
-  key is refused for these classes.
+- High-risk class (connection-risk classes of DESIGN §43, any resource
+  outside the per-target low-risk allow-list, `user`/`group` privilege
+  changes, `sysctl`, `kernel_module`, `crypto_policy`, deletes, plugin mutate
+  ops): signature from a FIDO2 key when `require_sk` covers `high` (default
+  on), a second principal when `two_person = true`; a non-`sk` signature is
+  refused for these classes.
 
 ### 4.3 Claim, preflight and execution (runner)
 
-1. Runner sees an approval; verifies the signature (channel 2) or HMAC
-   record (channel 1, created by the approver account whose key the runner
-   can verify but `sinter-mcp` cannot read).
+1. Runner sees an approval; recomputes the canonical digest from the
+   stored request (never from the approval file's own claims) and verifies
+   the SSH signature(s) over it against `allowed_signers` (principal,
+   namespace, key type per policy). Anything else (HMAC record, unsigned
+   file, wrong namespace, unknown principal) → `refused`.
 2. Checks expiry; claims single use by exclusive creation of
    `used/<digest>` **before any contact** (existing §43.4 semantics) and
    appends `claimed` to the ledger.
 3. Re-runs the proposal policy against the approved content (server-side
    enforcement; a request that passed policy at request time but violates a
    policy changed since is refused).
-4. Connects with the write identity; verifies host key equals the approved
+4. Re-checks, immediately before contact, that the approver principal is
+   still in `allowed_signers` and the target still in the policy (a revoked
+   key or target → `refused`).
+5. Connects with the write identity; verifies host key equals the approved
    `host_key_sha256`; re-plans read-only; compares the full content digest;
    any difference → state `mismatch`, no mutation, the Owner must re-request
    (drift detection after plan).
-5. Applies with the existing engine; each change re-checks its change digest
+6. Applies with the existing engine; each change re-checks its change digest
    at its turn (existing). Progress events are appended to
    `runs/<run-id>/events.jsonl` (fsync per event) and `state.json` is
    replaced atomically.
-6. Final result written to `result.json` (redacted exactly like plan/apply
+7. Final result written to `result.json` (redacted exactly like plan/apply
    JSON output; no secret values; diff of sensitive resources withheld);
    ledger `applied|failed|indeterminate`.
 
@@ -188,16 +222,31 @@ policy_digest, created_at, expires_at}`
   `indeterminate` and the report says which management path was affected
   (answers ADR 0003 §8.2 last row).
 
-### 4.5 Cancellation
+### 4.5 Withdrawal, cancellation, stop and disconnect (Owner decision A-04)
 
-`sinter_request_cancel` (or `sinter runs cancel` on the controller) writes a
-cancel marker. The runner checks it before each resource; it never
-interrupts a resource in progress or a §43.6 guarded procedure. Result:
-`cancelled_partial` with the list of applied and skipped resources. Handlers
-of already-applied resources run only if the cancel arrived after their
-notifying resource and the handler is in the approved plan (configurable:
-`cancel_runs_pending_handlers = true` default, because skipping a reload can
-leave a service with a changed but unloaded config).
+The tunnel carries no trustworthy caller identity, so nothing a tunnel
+caller does may stop or alter someone else's approved work.
+
+| Situation | Who can do it | Effect |
+|---|---|---|
+| Withdraw a request **not yet approved** | tunnel (`sinter_withdraw_request`) or controller | request marked `withdrawn`; nothing ran; worst case for abuse is a re-request (no change to any host) |
+| Cancel a request **approved but not yet claimed** | **Owner only**: a signed cancellation (`sinter runs cancel --sign <id>`, same signature rules as approvals, namespace `sinter-cancel@1`) or the controller terminal as the approver | approval marked `cancelled` and its `used` marker created, so it can never run |
+| Interrupt a **running** apply | **Owner only** (signed cancellation or controller terminal); a tunnel `sinter_request_cancel` only records a wish and notifies the Owner through the run record | runner stops before the next resource; never inside a resource or a §43.6 guarded procedure; result `cancelled_partial` |
+| Owner force stop | Owner on the controller (`systemctl stop sinter-runner` / `sinter runs kill`) | current resource interrupted → run `indeterminate`; startup sweep never resumes it |
+| Tunnel / MCP disconnect | — | **no effect** on any run; never treated as a cancellation, never a reason to re-run |
+| Runner crash / host reboot | — | run `indeterminate` (§4.4); no re-execution |
+
+Handlers after a cancellation: handlers whose notifying resource was applied
+and that are in the approved plan run unless the signed cancellation says
+`--skip-handlers` (default runs them, because skipping a reload can leave a
+service with a changed but unloaded configuration).
+
+After any interruption (`cancelled_partial`, `indeterminate`): the run record
+lists applied, skipped and unknown resources; the ledger records who stopped
+it and how; recovery is always **re-plan → new request → new approval** from
+the current host state; nothing is assumed applied or not applied without
+observation; for connection-risk resources the report names the affected
+management path and the guarded-procedure state.
 
 ### 4.6 Backups and rollback
 
@@ -249,6 +298,8 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 
 | Topic | Decision |
 |---|---|
+| Approval mechanism | asymmetric SSH signatures only for tunnel applies; HMAC stays local-only (§4.2) |
+| Cancellation rights | withdraw unapproved: tunnel; cancel/interrupt approved work: Owner signature only (§4.5) |
 | Proposal process configuration | `sinter mcp --profile operate` + `[operate]` section; disabled by default |
 | Remote execution of an approved apply | `sinter runner`, separate account, write identity + targets file, systemd |
 | Binding for bundles / several hosts | one request = one approved set; exact-set execution |

@@ -1,6 +1,6 @@
 # v1.17.0 (working name) — next development: overall design and roadmap
 
-Status: **DESIGN, 2026-11-30 — READY_FOR_NEXT_DEVELOPMENT_DESIGN_AUDIT.**
+Status: **DESIGN, 2026-11-30 — approved with corrections (A-01..A-06); Phase 1 starts after the corrected design passes independent audit.**
 Base: `origin/main` `92f216e7` (v1.16.0 + RUSTSEC-2026-0620 exception),
 branch `work/v1.17.0` (local only). No feature implementation has started;
 real AWS, GCE, paid APIs, push, tag and Release are not approved for this
@@ -16,7 +16,8 @@ step.
 | Provider architecture, AWS safety boundary | `docs/adr/0006-provider-architecture-aws.md` |
 | AWS Emulator status table, AWS resource plan, emulator integration scenario | `aws-provider-and-emulator.md` |
 | Resource Plugin foundation, 4 proof plugins, Squid extensibility test | `resource-plugin-foundation.md` |
-| Performance baseline and candidates; CI and formal acceptance improvement | `performance-ci-acceptance.md` |
+| Performance baseline and candidates; CI improvement | `performance-ci-acceptance.md` |
+| Formal acceptance model (Rocky representative, local VMs, Mac mini, impact-based scope, GCE conditions) | `acceptance-model.md` |
 | Inventory of every unimplemented/future item and the v1.17.0 decision | `inventory.md` |
 | Research evidence (read-only, not in the repository) | `audit-artifacts/v1.17.0-design-2026-11-30/` (project records) |
 
@@ -108,21 +109,26 @@ Skills relay of AWS MCP Server (iii), Gateway lane (frozen).
 | R11 | Scope too large for one release | MEDIUM | release cut §3 (OD-1) |
 | R12 | Single-user controllers cannot separate accounts | LOW | W1-only mode documented |
 
-## 8. Owner decisions needed (one request)
+## 8. Owner decisions (recorded 2026-11-30, Owner instruction "次期開発設計の承認・限定是正・独立監査・Phase 1開始")
 
-| ID | Decision | Recommendation |
+The direct audit of `340929a6` (ChatGPT/WebCodex) was CONDITIONAL GO,
+BLOCKER 0, HIGH 3 (A-01..A-03), MEDIUM 3 (A-04..A-06). The decisions below
+match the earlier decision table in meaning except OD-9, which the Owner
+changed (RHEL → Rocky representative, local VMs, impact-based acceptance).
+
+| ID | Decision | Condition / where reflected |
 |---|---|---|
-| OD-1 | Release cut (§3) | three releases v1.17.0 / v1.18.0 / v1.19.0 (AWS experimental) |
-| OD-2 | Approve ADR 0005 direction (W2 with out-of-band signed approvals, separate `sinter-runner` account) for implementation after independent review | approve |
-| OD-3 | Approval channel 2 (detached `ssh-keygen -Y` signatures; FIDO2 keys required for high-risk classes) | approve |
-| OD-4 | Skills: built-in set (13), registry with git import by pinned SHA, scripts withheld by default, AWS Skills import option (ii) as default, no relay (iii) in v1.17.0 | approve |
-| OD-5 | MCP modern protocol: dual-era in `sinter mcp`; Skills/operate opt-in | approve |
-| OD-6 | AWS: emulator-only provider in a default-off `aws` build; pinned emulator 1.0.888.1 (or newer pin at Phase 5 start) via Lima VM / Linux job; no `aws-emulator-embedded` | approve |
-| OD-7 | Plugin foundation: third-party catalogs allowed through trust-file attestation (still no generic exec) | approve |
-| OD-8 | Inventory decisions (`inventory.md` §13), incl. FR-001 only, package names/version, parallel read-only plan/audit | approve |
-| OD-9 | Acceptance model change: EL representative full + compat for other EL (performance-ci-acceptance.md §3) from the next release | approve with the conditions there |
-| OD-10 | CI: split jobs + cache; keep workflows as they are triggered today, or move test workflows to `workflow_dispatch` per AGENTS Test-infrastructure policy | split now; trigger change as a separate Owner choice |
-| OD-11 | Status refresh: FR-040/041 (GCE deleted), FR-075..078 (D-9) | Owner |
+| OD-1 | **Approved**: three releases v1.17.0 / v1.18.0 / v1.19.0 (§3); release units do not serialise development | §3, §4 |
+| OD-2 | **Approved**: tunnel apply with independent `sinter runner` | A-01, A-04 corrected in ADR 0005 §4.2, §4.3, §4.5 |
+| OD-3 | **Approved**: SSH signatures (`ssh-keygen -Y`), FIDO2 keys, strong-key policy for high risk | ADR 0005 §4.2 |
+| OD-4 | **Approved**: external Skills registry and AWS official Skills | A-05 corrected in ADR 0004 §3.3 |
+| OD-5 | **Approved**: dual-era MCP | ADR 0004 §3.1 |
+| OD-6 | **Approved**: emulator-only AWS provider | A-02 corrected in ADR 0006 §3.5; SDK PoC |
+| OD-7 | **Approved**: third-party Resource Plugin foundation | A-03 corrected in resource-plugin-foundation.md §2.1 |
+| OD-8 | **Approved**: inventory decisions (`inventory.md` §13) | — |
+| OD-9 | **Changed by the Owner**: Rocky Linux is the EL representative (EL9 and EL10 separately); AlmaLinux and RHEL get difference-focused compatibility tests; local VMs (MacBook Air Lima, Mac mini after a separate build approval) are formal acceptance environments when eligible; acceptance scope is chosen by change impact; GCE only when required | `acceptance-model.md` |
+| OD-10 | **Approved**: CI split, cache, `workflow_dispatch` default | A-06 in performance-ci-acceptance.md §2 |
+| OD-11 | **Approved with condition**: status refresh of old pending items (FR-040/041, FR-075..078) only after checking implementation and evidence | register §17; done item by item when evidence exists |
 
 ## 9. Next phase to start
 
