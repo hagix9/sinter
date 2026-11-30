@@ -62,6 +62,12 @@ def select(tests, shards, index):
 
 
 def main(argv=None):
+    # Shards run concurrently in one checkout. No process may write
+    # __pycache__ into the tree (tests check that the harness directory holds
+    # exactly its listed files), so bytecode writing is off for this
+    # interpreter and every Python it starts.
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--index", type=int)
