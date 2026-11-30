@@ -356,6 +356,10 @@ fn e2e_request_approve_run_result() {
     let run = e.call(&st2, "sinter_get_run", json!({"run_id": &d[..32]}));
     assert_eq!(run["run"]["state"], "succeeded");
     assert!(!run["_raw"].as_str().unwrap().contains(MARKER));
+    assert!(
+        !run["_raw"].as_str().unwrap().contains("\"owner\""),
+        "approver principal not in MCP views"
+    );
     let g = e.call(&st2, "sinter_get_request", json!({"request_id": id}));
     assert_eq!(g["status"], "succeeded");
     // Public views and ledger never carry the content; the full view does.
@@ -1010,11 +1014,16 @@ fn failure_to_record_progress_stops_before_the_next_resource() {
     let mut r = e.runner();
     r.faults.events_fail_after = Some(1);
     let out = r.process_once().unwrap();
-    assert!(outcome_state(&out, &d).contains("progress could not be recorded"), "{:?}", out);
+    assert!(
+        outcome_state(&out, &d).contains("progress could not be recorded"),
+        "{:?}",
+        out
+    );
     let s = e.state(&d);
     assert_eq!(s["state"], "indeterminate");
     // Only the first resource's start was recorded; the second never ran.
-    let ev = std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32]))).unwrap();
+    let ev =
+        std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32]))).unwrap();
     assert_eq!(ev.lines().count(), 1);
 }
 

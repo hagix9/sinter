@@ -350,8 +350,15 @@ impl Runner {
                     if e.message.contains("injected:") {
                         return Err(e);
                     }
-                    eprintln!("sinter runner: approval {}: {}", &d[..16], redact_line(&e.message));
-                    out.push((d.to_string(), Outcome::State(format!("error: {}", e.message))));
+                    eprintln!(
+                        "sinter runner: approval {}: {}",
+                        &d[..16],
+                        redact_line(&e.message)
+                    );
+                    out.push((
+                        d.to_string(),
+                        Outcome::State(format!("error: {}", e.message)),
+                    ));
                 }
             }
         }
@@ -505,7 +512,6 @@ impl Runner {
                 "state": "claimed",
                 "targets": req.targets,
                 "recipe": req.recipe.name,
-                "principals": verified.iter().map(|v| v.principal.clone()).collect::<Vec<_>>(),
                 "claimed_at": now,
                 "hosts": req.targets.iter().map(|t| json!({"name": t, "state": "pending"})).collect::<Vec<_>>(),
             }),
@@ -778,8 +784,10 @@ impl Runner {
             .iter()
             .map(|v| v.principal.clone())
             .collect::<Vec<_>>();
-        let pubr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": public, "approved_by": principal_note});
-        let fullr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": full});
+        // Who approved is in the full view and the ledger, not in the
+        // public (MCP-readable) view.
+        let pubr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": public});
+        let fullr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": full, "approved_by": principal_note});
         w.results(&pubr, &fullr)?;
         let event = state.clone();
         w.set(json!({"state": state, "finished_at": self.now()}))?;
