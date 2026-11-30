@@ -38,13 +38,9 @@ Sinter v1.16.0 を対象とします。
   { "summary", "parameters": { "<name>": "<説明>" } } } }` です。フィールド名・
   型・既定値は `resources.json` から取ります。
 
-**収録範囲の欠け。** JSON に載っているのは 11 タイプです: `file`、`directory`、
-`link`、`template`、`command`、`package`、`service`、`systemd_timer`、`group`、
-`user`、`postgresql_role`。v1.16.0 の残り 11 の組み込みタイプ（`nm_connection`
-と v1.16.0 で追加された 10 タイプ）は、それぞれのリファレンスページ（ドキュメント
-サイトの `reference/resources/<type>`）にのみ記載されています。それらについては
-下表の主要フィールドを参照し、細部に頼る前にページを確認してください。確認できな
-かった場合はその旨を伝えます。
+**収録範囲。** JSON には組み込みの 22 タイプがすべて載っています。主なフィールドと
+MCP での扱いは下の表に、詳細は各タイプのリファレンスページ
+（ドキュメントサイトの `reference/resources/<type>`）にあります。
 
 ## すべての組み込みタイプ（v1.16.0）
 
@@ -65,15 +61,15 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `user` | v1.2.0 | ローカルユーザ | `name`、`state`、`uid`、`group`、`groups`、`shell`、`home`、`create_home`、`system`、`password_hash` | 全 | 可（シークレットは不可） |
 | `postgresql_role` | v1.5.1 | ローカル PostgreSQL サーバのロール | `name`、`state`、ロール属性、`connection_limit`、`password_verifier`、`os_user`、`psql`、`port`、`database` | RHEL 系 | 可（シークレットは不可） |
 | `systemd_timer` | v1.15.0 | タイマーユニットファイル、有効化、実行状態 | `name`、`unit`、`on_calendar`、`on_boot_sec`、`persistent`、`state`、`enabled` | 全 | 不可 |
-| `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 不可 |
+| `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 可（v1.17.0 以降、読み取りのみ） |
 | `file_merge` | v1.16.0 | 既存テキストファイルの一部 | `path`、`merge`（`line` / `block` / `key_value`）、`line` / `marker` + `content` / `key` + `value`、`state`、`create` | 全 | 不可 |
-| `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state` | DNF 4: RHEL 系 9 / 10 | 不可 |
-| `dnf_module` | v1.16.0 | DNF 4 モジュールストリームの状態 | `name`、`stream`、`state`（`enabled`、`disabled`、`reset`） | DNF 4: RHEL 系 9 | 不可 |
+| `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state` | DNF 4: RHEL 系 9 / 10 | 可（v1.17.0 以降、読み取りのみ） |
+| `dnf_module` | v1.16.0 | DNF 4 モジュールストリームの状態 | `name`、`stream`、`state`（`enabled`、`disabled`、`reset`） | DNF 4: RHEL 系 9 | 可（v1.17.0 以降、読み取りのみ） |
 | `crypto_policy` | v1.16.0 | システム全体の暗号ポリシー | `policy`、`allow_weaker` | RHEL 系 9 / 10 | 不可 |
-| `sysctl` | v1.16.0 | カーネルパラメータ 1 つ（実行時値とファイル） | `name`、`value`、`state`、`runtime`、`persist` | 全 | 不可 |
+| `sysctl` | v1.16.0 | カーネルパラメータ 1 つ（実行時値とファイル） | `name`、`value`、`state`、`runtime`、`persist` | 全 | 可（v1.17.0 以降、読み取りのみ） |
 | `hostname` | v1.16.0 | 静的ホスト名 | `name` | 全 | 不可 |
-| `timezone` | v1.16.0 | システムのタイムゾーン | `name` | 全 | 不可 |
-| `locale` | v1.16.0 | システムの既定ロケール | `lang`、`lc` | 全 | 不可 |
+| `timezone` | v1.16.0 | システムのタイムゾーン | `name` | 全 | 可（v1.17.0 以降、読み取りのみ） |
+| `locale` | v1.16.0 | システムの既定ロケール | `lang`、`lc` | 全 | 可（v1.17.0 以降、読み取りのみ） |
 | `kernel_module` | v1.16.0 | 今すぐ・起動時に読み込むモジュール、またはブラックリスト | `name`、`state`、`runtime`、`persist` | 全 | 不可 |
 | `tuned` | v1.16.0 | 選択する TuneD プロファイル | `profile` / `recommended` / `state: off`、`verify` | RHEL 系 9 / 10、`tuned` 導入済みの Ubuntu | 不可 |
 

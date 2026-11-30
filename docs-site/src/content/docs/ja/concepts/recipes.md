@@ -15,9 +15,15 @@ description: レシピの構造 — version、vars、includes、resources、hand
 | `vars` | map | 省略可能な `sensitive` フラグを持つ名前付きリテラル値。 |
 | `include` | list | このレシピにマージされる他のレシピファイル。 |
 | `resources` | list | 目的の状態を表すリソース。順番に評価される。 |
-| `handlers` | list | 遅延実行される `restart`/`reload` サービスアクション。 |
+| `handlers` | list | 変更されたリソースから通知されたとき、apply の最後に実行されるアクション。 |
+| `targets` | map | レシピを実行するインベントリのホストとグループ（v1.1.0 から）。 |
+| `backup` | map | apply が何かを変更する前にターゲット上でコピーするパス（v1.1.0 から）。 |
+| `env` | map | `package` と `command` リソースの既定の環境変数。 |
+| `plugins` | list | レシピで有効にする [Resource Plugins](/ja/reference/resource-plugins/)（v1.9.0 から。トップレベルのレシピのみ）。 |
+| `allow_writable_parents` | list | 他のアカウントが書き込めるディレクトリのうち、このレシピがファイル全体を配置してよいもの（トップレベルのレシピのみ）。 |
 
-これ以外のトップレベルフィールドは許可されません。
+これ以外のトップレベルフィールドは許可されません。各フィールドの詳細は
+[レシピフォーマット](/ja/reference/recipe-format/)を参照してください。
 
 ## 変数
 
@@ -86,8 +92,10 @@ handlers:
 
 ハンドラには `type: service` を付けられます。付けなければサービスハンドラなので、
 既存のレシピは変わりません。このバージョンで実装されているハンドラ種別は
-`service`、`ca_trust`、`command`（下記）の 3 つです。それ以外の種別を使うレシピは、
-無視されずに検証で拒否されます。
+`service`、`ca_trust`、`command`（下記）と、v1.15.0 で加わった `plugin` の 4 つです。
+`plugin` は有効にした Resource Plugin のハンドラ操作を 1 つ実行します
+（[firewalld 0.3.0](/ja/reference/resource-plugins/#firewalld-030) を参照）。
+それ以外の種別を使うレシピは、無視されずに検証で拒否されます。
 
 `service` は**ターゲット上の systemd ユニット名**です。Sinter のリソース id
 から解決されることはありません。ハンドラは apply の最後に 1 回だけ実行され

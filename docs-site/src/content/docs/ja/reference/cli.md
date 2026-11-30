@@ -1,25 +1,34 @@
 ---
 title: CLI リファレンス
-description: sinter validate、plan、apply、audit、mcp、secrets — フラグと終了コード。
+description: sinter validate、plan、apply、audit、mcp、serve、secrets、skills、plugin、approve、approvals、discover — フラグと終了コード。
 ---
 
 ```text
-sinter <COMMAND>
+Usage: sinter <COMMAND>
 
 Commands:
-  validate  Validate a recipe or bundle without connecting to a target
-  plan      Preview changes against a target without mutating it
-  apply     Apply a recipe to a target
-  audit     Audit whether a target already satisfies a recipe. Read-only.
-  mcp       Serve a read-only MCP (Model Context Protocol) endpoint on stdio
-  secrets   Encrypt, decrypt and list secret files (standard age format).
-  plugin    Show, check, install and remove the Resource Plugins of this controller
+  validate   Validate a recipe or bundle without connecting to a target
+  plan       Preview changes against a target without mutating it
+  apply      Apply a recipe to a target
+  audit      Audit whether a target already satisfies a recipe. Read-only
+  mcp        Run a read-only MCP (Model Context Protocol) endpoint on stdio
+  serve      Connect read-only MCP to ChatGPT via the official Secure MCP Tunnel client
+  secrets    Encrypt, decrypt and list secret files (standard age format)
+  skills     Manage the local Skills registry served by `sinter mcp --skills`
+  plugin     Show, check, install and remove the Resource Plugins of this controller
+  approve    Approve an approval request on this terminal (DESIGN §43.4)
+  approvals  List approvals of this controller account and their state
+  discover   Read one host's state into a candidate recipe (DESIGN §46). Read-only
+  help       Print this message or the help of the given subcommand(s)
 ```
 
 `mcp`サブコマンドと`--targets-file`については[Core MCP](/ja/reference/mcp/)を、
 `secrets`サブコマンドについては[sinter secrets](/ja/reference/secrets/)を、
 `sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）については
 [Resource Plugins](/ja/reference/resource-plugins/#プラグインをインストールする)を参照してください。
+`sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で説明します。
+`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（未公開）は
+このページの下の各節で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
 `sinter --version` はバージョンを表示します（例: `sinter 1.16.0`）。
 
@@ -1558,10 +1567,11 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 handler オブジェクトのフィールド:
 - `id`（string）
 - `service`（string。`service` ハンドラのユニット。ユニットを持たない他の種別では `""`）
-- `action`（string。`restart`/`reload`。`ca_trust` では `refresh`、`command` では `run`）
-- `type`（string。追加フィールド。`"service"`、`"ca_trust"`、`"command"`）
+- `action`（string。`restart`/`reload`。`ca_trust` では `refresh`、`command` と `plugin` では `run`）
+- `type`（string。追加フィールド。`"service"`、`"ca_trust"`、`"command"`、v1.15.0 からは `"plugin"`）
 - `state`（string: `NotRun`、`Succeeded`、`Failed`、`Indeterminate`。大文字・小文字も表記どおり）
 - `reason`（string または null）
+- `provenance`（string。実行された `plugin` ハンドラのみ。プラグイン、カタログ、操作とその SHA-256。他の種別にはこのキーはありません）
 
 マネージャ reload オブジェクト（`plan` と `apply`）:
 

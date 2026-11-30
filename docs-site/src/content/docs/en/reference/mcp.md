@@ -155,6 +155,42 @@ reload as an independent `manager_reload` drift dimension. See
 [service](/en/reference/resources/service/#automatic-manager-synchronization)
 and the [JSON output contract](/en/reference/cli/#json-output-contract).
 
+## Resource-type coverage
+
+Every built-in resource type is either offered to all five manifest tools
+(`sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
+`sinter_plan_host`, `sinter_audit_host`) or refused by all five before
+anything is loaded or contacted. A type is offered when its plan and audit
+send observation commands only and disclose nothing beyond what the plan
+output already redacts; the boundary tests check each offered type on the
+commands actually sent (against a scripted target, not a real host).
+
+| Type | validate / inspect / plan / plan_host / audit_host | Observation on a host, or reason for refusal |
+| --- | --- | --- |
+| `file`, `template` | offered | `stat`, file reads, hashes; `source:` and `content: { secret: … }` refused; host-plan text diffs redacted |
+| `directory`, `link` | offered | `stat`, `readlink` |
+| `package` | offered | `dpkg-query` / `rpm -q` |
+| `service` | offered | `systemctl show` |
+| `command` | offered | never executed; audit reports `NOT_AUDITABLE` |
+| `user`, `group` | offered | `getent` (never `shadow`); `password_hash: { secret: … }` refused |
+| `postgresql_role` | offered | one fixed `SELECT` from `pg_authid`; `password_verifier: { secret: … }` refused |
+| `dnf_repository` | offered (v1.17.0) | reads only the `.repo` file directly in `/etc/yum.repos.d/` and the `/usr/bin/dnf` link; never runs `dnf`; a file with credentials makes the resource sensitive (values redacted) |
+| `dnf_module` | offered (v1.17.0) | reads only `/etc/dnf/modules.d/<name>.module`; never runs `dnf` (no metadata refresh) |
+| `sysctl` | offered (v1.17.0) | `sysctl -n -- <name>`, `systemd-analyze cat-config sysctl.d`, its own file in `/etc/sysctl.d` |
+| `timezone` | offered (v1.17.0) | `stat` / `readlink` of `/etc/localtime` and the zone file |
+| `locale` | offered (v1.17.0) | reads the locale file; plan also runs `locale -a`; `localectl` only in apply |
+| `nm_connection` | offered (v1.17.0) | `nmcli -t -e yes -f … connection show` / `device` and NetworkManager's read-only D-Bus calls (introspection, `GetPermissions`, `GetDeviceByIpIface`); no secret settings are read; NetworkManager must already be running |
+| `systemd_timer` | refused | `systemd-analyze calendar` is not yet confirmed read-only (DESIGN §42.4) |
+| `file_merge` | refused | plan and audit would disclose the current value of a key, or whether an exact line is present, in any file the target account can read |
+| `crypto_policy` | refused | `update-crypto-policies --show` is not yet confirmed read-only on real hosts |
+| `hostname` | refused | `hostnamectl` asks systemd-hostnamed over D-Bus, which can start that service (bus activation) |
+| `kernel_module` | refused | that `modprobe -n` changes nothing is not proven on every supported OS |
+| `tuned` | refused | `tuned-adm` talks to the TuneD daemon and `tuned-adm verify` (audit) is not measured to be free of side effects |
+| Resource Plugin types | refused | `plugins:` is refused; MCP has no plugin root |
+
+The offered types are not yet measured through MCP on real hosts; the
+evidence is the scripted-target boundary tests.
+
 ## Security model
 
 - **Read-only tools, enforced at run time.** The tool surface has no

@@ -27,7 +27,7 @@
 use crate::error::SinterError;
 use crate::secrets_cli::Prompter;
 use crate::serve::{
-    check_client, client_env, load_config, mcp_command, parse_config, preflight, ServeConfig,
+    check_client, client_env, load_config, mcp_command_for, parse_config, preflight, ServeConfig,
 };
 use serde::Serialize;
 use std::ffi::OsString;
@@ -160,7 +160,7 @@ pub fn render_unit(
         return Err(invalid("--service-user is not a plausible user name"));
     }
     // Validates the paths placed into --mcp.command as `serve` does.
-    mcp_command(sinter_exe, cfg.targets_file.as_deref())?;
+    mcp_command_for(sinter_exe, cfg)?;
     for (what, p) in [
         ("tunnel.api_key_file", &cfg.api_key_file),
         ("tunnel.client", &cfg.client),
@@ -640,13 +640,15 @@ pub fn init(
         tunnel_id,
         api_key_file: key_file.clone(),
         client,
+        skills: false,
+        skills_registry: None,
         targets_file: opts.targets_file.clone(),
     };
     if let Some(t) = &cfg.targets_file {
         crate::targets::TargetRegistry::load(t)
             .map_err(|e| invalid(format!("--targets-file: {}", e.message)))?;
     }
-    mcp_command(sinter_exe, cfg.targets_file.as_deref())?;
+    mcp_command_for(sinter_exe, &cfg)?;
     let config_text = render_config(&cfg)?;
     let unit = if opts.systemd {
         Some(render_unit(&cfg, sinter_exe, &opts.service_user)?)
@@ -1209,6 +1211,8 @@ mod tests {
             tunnel_id: ID.into(),
             api_key_file: "/k/runtime-key".into(),
             client: "/c".into(),
+            skills: false,
+            skills_registry: None,
             targets_file: None,
         };
         let a: Vec<String> = online_args(&cfg)
@@ -1240,6 +1244,8 @@ mod tests {
             tunnel_id: ID.into(),
             api_key_file: "/etc/sinter/tunnel/runtime-key".into(),
             client: "/opt/tunnel-client/tunnel-client".into(),
+            skills: false,
+            skills_registry: None,
             targets_file: Some("/etc/sinter/targets.toml".into()),
         };
         let u = render_unit(&cfg, Path::new(EXE), "sinter-tunnel").unwrap();
@@ -1254,6 +1260,8 @@ mod tests {
             "no [Install] section"
         );
         let cfg2 = ServeConfig {
+            skills: false,
+            skills_registry: None,
             targets_file: None,
             ..cfg.clone()
         };

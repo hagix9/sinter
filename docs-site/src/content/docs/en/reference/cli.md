@@ -1,25 +1,36 @@
 ---
 title: CLI Reference
-description: sinter validate, plan, apply, audit, mcp, secrets — flags and exit codes.
+description: sinter validate, plan, apply, audit, mcp, serve, secrets, skills, plugin, approve, approvals, discover — flags and exit codes.
 ---
 
 ```text
-sinter <COMMAND>
+Usage: sinter <COMMAND>
 
 Commands:
-  validate  Validate a recipe or bundle without connecting to a target
-  plan      Preview changes against a target without mutating it
-  apply     Apply a recipe to a target
-  audit     Audit whether a target already satisfies a recipe. Read-only.
-  mcp       Serve a read-only MCP (Model Context Protocol) endpoint on stdio
-  secrets   Encrypt, decrypt and list secret files (standard age format).
-  plugin    Show, check, install and remove the Resource Plugins of this controller
+  validate   Validate a recipe or bundle without connecting to a target
+  plan       Preview changes against a target without mutating it
+  apply      Apply a recipe to a target
+  audit      Audit whether a target already satisfies a recipe. Read-only
+  mcp        Run a read-only MCP (Model Context Protocol) endpoint on stdio
+  serve      Connect read-only MCP to ChatGPT via the official Secure MCP Tunnel client
+  secrets    Encrypt, decrypt and list secret files (standard age format)
+  skills     Manage the local Skills registry served by `sinter mcp --skills`
+  plugin     Show, check, install and remove the Resource Plugins of this controller
+  approve    Approve an approval request on this terminal (DESIGN §43.4)
+  approvals  List approvals of this controller account and their state
+  discover   Read one host's state into a candidate recipe (DESIGN §46). Read-only
+  help       Print this message or the help of the given subcommand(s)
 ```
 
 See [Core MCP](/en/reference/mcp/) for the `mcp` subcommand and `--targets-file`,
 [sinter secrets](/en/reference/secrets/) for the `secrets`
 subcommand, and [Resource Plugins](/en/reference/resource-plugins/#install-a-plugin) for
 `sinter plugin list`, `verify`, `install` and `remove` (from v1.12.0).
+`sinter serve` (from v1.14.0) is described in
+[ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/); `approve` and
+`approvals` (from v1.15.0), `discover` (from v1.15.0) and `skills` (unreleased)
+have their own sections below. `help` prints the list above or the help of a
+subcommand.
 
 `sinter --version` prints the version (e.g. `sinter 1.16.0`).
 
@@ -1671,11 +1682,13 @@ Resource object (`plan` and `apply`):
 A resource is identified by `id` together with `loop_index`.
 
 Handler object: `id` (string), `type` (string, additive; `"service"`,
-`"ca_trust"` or `"command"`), `service` (string; the unit of a `service`
-handler, `""` for the other types, which have no unit), `action` (string;
-`restart`/`reload`, `refresh` for `ca_trust`, `run` for `command`),
-`state` (string: `NotRun`, `Succeeded`, `Failed`, or `Indeterminate`,
-capitalized exactly as shown), and `reason` (string or null).
+`"ca_trust"`, `"command"` or, from v1.15.0, `"plugin"`), `service` (string; the
+unit of a `service` handler, `""` for the other types, which have no unit),
+`action` (string; `restart`/`reload`, `refresh` for `ca_trust`, `run` for
+`command` and `plugin`), `state` (string: `NotRun`, `Succeeded`, `Failed`, or
+`Indeterminate`, capitalized exactly as shown), and `reason` (string or null).
+A `plugin` handler that was run also carries `provenance` (string: the plugin,
+catalog and operation with their SHA-256); the other types have no such key.
 
 Manager reload object (`plan` and `apply`):
 

@@ -88,8 +88,10 @@ fn validate_url_with(url: &str, allow_file: bool) -> Result<(), SkillError> {
             "source URL must name a host and must not contain user information",
         ));
     }
-    if rest.split('/').count() < 2 || url.contains("::") {
-        return Err(err("source URL must name a repository path"));
+    if rest.split('/').count() < 2 || url.contains("::") || url.contains(['?', '#']) {
+        return Err(err(
+            "source URL must name a repository path (no query or fragment)",
+        ));
     }
     Ok(())
 }

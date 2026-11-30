@@ -15,9 +15,15 @@ equivalent behavior.
 | `vars` | map | Named literal values with an optional `sensitive` flag. |
 | `include` | list | Other recipe files merged into this one. |
 | `resources` | list | Desired-state resources, evaluated in order. |
-| `handlers` | list | Delayed `restart`/`reload` service actions. |
+| `handlers` | list | Actions run at the end of an apply when a changed resource notified them. |
+| `targets` | map | Hosts and groups of an inventory the recipe runs on (from v1.1.0). |
+| `backup` | map | Paths copied on the target before apply changes anything (from v1.1.0). |
+| `env` | map | Default environment for `package` and `command` resources. |
+| `plugins` | list | [Resource Plugins](/en/reference/resource-plugins/) the recipe enables (from v1.9.0; top-level recipe only). |
+| `allow_writable_parents` | list | Directories other accounts can write to in which this recipe may publish whole files (top-level recipe only). |
 
-No other top-level fields are allowed.
+No other top-level fields are allowed. See the
+[Recipe Format](/en/reference/recipe-format/) for each field.
 
 ## Variables
 
@@ -86,9 +92,11 @@ handlers:
 ```
 
 A handler may carry `type: service`; without it the handler is a service
-handler, so existing recipes are unchanged. This version implements three
-handler types: `service`, `ca_trust` and `command` (below). A recipe that uses
-any other type is rejected at validation instead of being ignored.
+handler, so existing recipes are unchanged. This version implements four
+handler types: `service`, `ca_trust` and `command` (below), and, from v1.15.0,
+`plugin`, which runs one handler operation of an enabled Resource Plugin (see
+[firewalld 0.3.0](/en/reference/resource-plugins/#firewalld-030)). A recipe that
+uses any other type is rejected at validation instead of being ignored.
 
 `service` is the **systemd unit name on the target** — it is not resolved from
 a Sinter resource id. Handlers run once at the end of an apply, only when

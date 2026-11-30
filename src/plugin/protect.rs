@@ -27,6 +27,8 @@ use std::path::Path;
 pub(crate) struct Loaded {
     pub bytes: Vec<u8>,
     pub sha256: String,
+    /// Permission bits of the file as checked on its descriptor.
+    pub mode: u32,
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -223,6 +225,23 @@ mod imp {
             limit: usize,
             after_open: &mut dyn FnMut(),
         ) -> Result<Loaded> {
+            self.read_file_inner(name, limit, after_open, false)
+        }
+
+        /// Like [`Self::read_file_with`], and also refuses a file with more
+        /// than one hard link (used by the Skills registry, whose snapshot
+        /// files are never linked).
+        pub(crate) fn read_file_nolink(&self, name: &str, limit: usize) -> Result<Loaded> {
+            self.read_file_inner(name, limit, &mut || {}, true)
+        }
+
+        fn read_file_inner(
+            &self,
+            name: &str,
+            limit: usize,
+            after_open: &mut dyn FnMut(),
+            refuse_links: bool,
+        ) -> Result<Loaded> {
             let shown = format!("{}/{}", self.shown, name);
             if !name_ok(name) {
                 return Err(refuse(format!("{}: invalid name", shown)));
@@ -247,6 +266,9 @@ mod imp {
             }
             if !owner_ok(&before) {
                 return Err(refuse(format!("{}: owned by another user", shown)));
+            }
+            if refuse_links && before.nlink() != 1 {
+                return Err(refuse(format!("{}: has more than one hard link", shown)));
             }
             if before.mode() & 0o022 != 0 {
                 return Err(refuse(format!(
@@ -292,11 +314,64 @@ mod imp {
                 )));
             }
             let sha256 = sha256_hex(&bytes);
-            Ok(Loaded { bytes, sha256 })
+            Ok(Loaded {
+                bytes,
+                sha256,
+                mode: before.mode() & 0o7777,
+            })
         }
 
         pub(crate) fn shown(&self) -> &str {
             &self.shown
+        }
+
+        /// The entries of this directory (without `.` and `..`), read from
+        /// its descriptor, each classified without following links. Sorted
+        /// by name. A name that is not UTF-8 is refused.
+        pub(crate) fn list(&self) -> Result<Vec<(String, Entry)>> {
+            let dup = self
+                .fd
+                .try_clone()
+                .map_err(|e| refuse(format!("{}: {}", self.shown, e.kind())))?;
+            let raw = std::os::fd::IntoRawFd::into_raw_fd(dup);
+            // SAFETY: `raw` is a valid directory descriptor we own; on success
+            // fdopendir takes ownership and closedir closes it.
+            let dir = unsafe { libc::fdopendir(raw) };
+            if dir.is_null() {
+                // SAFETY: fdopendir failed, so `raw` is still ours to close.
+                unsafe { libc::close(raw) };
+                return Err(refuse(format!("{}: cannot list", self.shown)));
+            }
+            // SAFETY: `dir` is a valid DIR*; rewinding is defined.
+            unsafe { libc::rewinddir(dir) };
+            let mut names = Vec::new();
+            let mut bad = false;
+            loop {
+                // SAFETY: `dir` is valid until closedir below.
+                let ent = unsafe { libc::readdir(dir) };
+                if ent.is_null() {
+                    break;
+                }
+                // SAFETY: d_name is a NUL-terminated array inside *ent.
+                let cname = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+                match cname.to_str() {
+                    Ok(".") | Ok("..") => {}
+                    Ok(n) => names.push(n.to_string()),
+                    Err(_) => bad = true,
+                }
+            }
+            // SAFETY: `dir` came from fdopendir and is closed once.
+            unsafe { libc::closedir(dir) };
+            if bad {
+                return Err(refuse(format!("{}: contains a non-UTF-8 name", self.shown)));
+            }
+            names.sort();
+            let mut out = Vec::with_capacity(names.len());
+            for n in names {
+                let e = self.entry(&n)?;
+                out.push((n, e));
+            }
+            Ok(out)
         }
 
         // -------------------------------------------------------------
@@ -986,7 +1061,8 @@ mod imp {
 pub(crate) use imp::hooks;
 #[cfg(unix)]
 pub(crate) use imp::{
-    create_missing_dirs, create_missing_dirs_plan, open_dir_relaxed, Ancestors, Entry, TrustedDir,
+    create_missing_dirs, create_missing_dirs_plan, open_dir_relaxed, Ancestors, DirLock, Entry,
+    TrustedDir,
 };
 
 #[cfg(not(unix))]

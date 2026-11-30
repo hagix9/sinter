@@ -95,7 +95,8 @@ if (resources) {
 // 6.1b resources.json parameters match the recipe schema ---------------------
 // Every resource type's parameter names must equal the `with` fields the
 // loader accepts (`*_FIELDS` in src/model.rs, `PGROLE_FIELDS` in
-// src/pgrole.rs), so a new field cannot be left out of the WebMCP data again.
+// src/pgrole.rs, `NM_FIELDS` in src/nm.rs and `FIELDS` in the module of each
+// v1.16.0 type), so a new field cannot be left out of the WebMCP data again.
 
 {
   const FIELD_CONSTS = {
@@ -110,6 +111,17 @@ if (resources) {
     group: ['src/model.rs', 'GROUP_FIELDS'],
     user: ['src/model.rs', 'USER_FIELDS'],
     postgresql_role: ['src/pgrole.rs', 'PGROLE_FIELDS'],
+    nm_connection: ['src/nm.rs', 'NM_FIELDS'],
+    file_merge: ['src/filemerge.rs', 'FIELDS'],
+    dnf_repository: ['src/dnf_repository.rs', 'FIELDS'],
+    dnf_module: ['src/dnfmod.rs', 'FIELDS'],
+    crypto_policy: ['src/cryptopol.rs', 'FIELDS'],
+    sysctl: ['src/sysctl.rs', 'FIELDS'],
+    hostname: ['src/hostname.rs', 'FIELDS'],
+    tuned: ['src/tuned.rs', 'FIELDS'],
+    timezone: ['src/timezone.rs', 'FIELDS'],
+    locale: ['src/locale.rs', 'FIELDS'],
+    kernel_module: ['src/kmod.rs', 'FIELDS'],
   };
   const fieldsOf = (file, name) => {
     const text = readFileSync(join(root, '..', file), 'utf8');

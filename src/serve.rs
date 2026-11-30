@@ -78,6 +78,13 @@ pub struct ServeConfig {
     pub api_key_file: PathBuf,
     pub client: PathBuf,
     pub targets_file: Option<PathBuf>,
+    /// `[mcp] skills = "tunnel"`: serve the MCP Skills extension with the
+    /// tunnel audience (built-in Skills and registry namespaces whose scope is
+    /// `tunnel`). Off unless set; `local` scope can never reach the tunnel.
+    pub skills: bool,
+    /// `[mcp] skills_registry`: registry directory (absolute), default as
+    /// for `sinter skills`.
+    pub skills_registry: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +107,8 @@ struct TunnelSection {
 #[serde(deny_unknown_fields)]
 struct McpSection {
     targets_file: Option<PathBuf>,
+    skills: Option<String>,
+    skills_registry: Option<PathBuf>,
 }
 
 fn invalid(msg: impl Into<String>) -> SinterError {
@@ -256,11 +265,30 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, String> {
             return Err("mcp.targets_file must be an absolute path".into());
         }
     }
+    let skills = match raw.mcp.skills.as_deref() {
+        None | Some("none") => false,
+        Some("tunnel") => true,
+        Some(_) => {
+            return Err(
+                "mcp.skills must be \"tunnel\" or \"none\" (local scope is never served through the tunnel)".into(),
+            )
+        }
+    };
+    if let Some(p) = &raw.mcp.skills_registry {
+        if !p.is_absolute() {
+            return Err("mcp.skills_registry must be an absolute path".into());
+        }
+        if !skills {
+            return Err("mcp.skills_registry needs mcp.skills = \"tunnel\"".into());
+        }
+    }
     Ok(ServeConfig {
         tunnel_id: t.id,
         api_key_file: t.api_key_file,
         client: t.client,
         targets_file: raw.mcp.targets_file,
+        skills,
+        skills_registry: raw.mcp.skills_registry,
     })
 }
 
@@ -282,9 +310,9 @@ fn describe_toml_error(text: &str, e: &toml::de::Error) -> String {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if plausible {
-            format!("unknown key \"{field}\" (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file)")
+            format!("unknown key \"{field}\" (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry)")
         } else {
-            "unknown key (its name is not shown) (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file)".to_string()
+            "unknown key (its name is not shown) (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry)".to_string()
         }
     } else if let Some(rest) = msg.strip_prefix("missing field `") {
         let field: String = rest.chars().take_while(|c| *c != '`').collect();
@@ -462,7 +490,33 @@ pub fn preflight(cfg: &ServeConfig, sinter_exe: &Path) -> Result<String, SinterE
             .map_err(|e| invalid(format!("mcp.targets_file: {}", e.message)))?;
     }
     check_client(&cfg.client)?;
-    mcp_command(sinter_exe, cfg.targets_file.as_deref())
+    if cfg.skills {
+        // Fail closed before the tunnel starts: a broken registry or a
+        // built-in Skill that does not validate stops `serve` here.
+        crate::skills_cli::catalog_for("tunnel", cfg.skills_registry.as_deref())
+            .map_err(|e| invalid(format!("mcp.skills: {}", e.message)))?;
+    }
+    mcp_command_for(sinter_exe, cfg)
+}
+
+/// The `--mcp.command` value for a configuration: [`mcp_command`] plus
+/// `--skills tunnel [--skills-registry <dir>]` when `[mcp] skills = "tunnel"`.
+pub fn mcp_command_for(sinter_exe: &Path, cfg: &ServeConfig) -> Result<String, SinterError> {
+    let mut cmd = mcp_command(sinter_exe, cfg.targets_file.as_deref())?;
+    if cfg.skills {
+        cmd.push_str(" --skills tunnel");
+        if let Some(r) = &cfg.skills_registry {
+            if !path_is_command_safe(r) {
+                return Err(invalid(format!(
+                    "mcp.skills_registry {} contains characters that cannot be passed safely in --mcp.command (allowed: A-Z a-z 0-9 / . _ - + , @ = :)",
+                    r.display()
+                )));
+            }
+            cmd.push_str(" --skills-registry ");
+            cmd.push_str(&r.display().to_string());
+        }
+    }
+    Ok(cmd)
 }
 
 /// Why `serve` ended.
@@ -709,6 +763,41 @@ pub fn serve(config_path: &Path, max: Option<Duration>) -> Result<u8, SinterErro
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn skills_setting_is_tunnel_only_and_explicit() {
+        let base = "[tunnel]\nid = \"tunnel_abc\"\napi_key_file = \"/k\"\nclient = \"/c\"\n";
+        let c = parse_config(base).unwrap();
+        assert!(!c.skills, "off by default");
+        let c = parse_config(&format!("{base}[mcp]\nskills = \"tunnel\"\n")).unwrap();
+        assert!(c.skills);
+        assert!(parse_config(&format!("{base}[mcp]\nskills = \"none\"\n"))
+            .map(|c| !c.skills)
+            .unwrap());
+        let e = parse_config(&format!("{base}[mcp]\nskills = \"local\"\n")).unwrap_err();
+        assert!(e.contains("never served through the tunnel"), "{e}");
+        assert!(parse_config(&format!(
+            "{base}[mcp]\nskills = \"tunnel\"\nskills_registry = \"rel\"\n"
+        ))
+        .is_err());
+        assert!(
+            parse_config(&format!("{base}[mcp]\nskills_registry = \"/r\"\n")).is_err(),
+            "registry needs skills"
+        );
+        let c = parse_config(&format!(
+            "{base}[mcp]\nskills = \"tunnel\"\nskills_registry = \"/srv/skills\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            mcp_command_for(Path::new("/usr/local/bin/sinter"), &c).unwrap(),
+            "/usr/local/bin/sinter mcp --skills tunnel --skills-registry /srv/skills"
+        );
+        let bad = ServeConfig {
+            skills_registry: Some(PathBuf::from("/a b")),
+            ..c
+        };
+        assert!(mcp_command_for(Path::new("/usr/local/bin/sinter"), &bad).is_err());
+    }
     use super::*;
 
     const ID: &str = "tunnel_0123456789abcdefghijklmnopqrstuv";
@@ -1066,12 +1155,16 @@ mod tests {
                 api_key_file: key.clone(),
                 client: tc.clone(),
                 targets_file: Some(bad),
+                skills: false,
+                skills_registry: None,
             };
             let e = preflight(&cfg, Path::new("/usr/local/bin/sinter")).unwrap_err();
             assert_eq!(e.kind.exit_code(), 2);
             assert!(e.message.contains("mcp.targets_file"), "{}", e.message);
             let missing = ServeConfig {
                 targets_file: Some(d.path().join("none.toml")),
+                skills: false,
+                skills_registry: None,
                 ..cfg.clone()
             };
             assert_eq!(
@@ -1083,6 +1176,8 @@ mod tests {
             );
             let none = ServeConfig {
                 targets_file: None,
+                skills: false,
+                skills_registry: None,
                 ..cfg
             };
             assert_eq!(

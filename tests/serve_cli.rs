@@ -56,6 +56,23 @@ case "$mode" in
       | $cmd > "$d/mcp-out" 2> "$d/mcp-err"
     echo "MCP_RC $?" >> "$d/mcp-out"
     exit 0 ;;
+  mcp-modern)
+    cmd=""
+    take=0
+    for a in "$@"; do
+      if [ "$take" = 1 ]; then cmd="$a"; take=0; fi
+      if [ "$a" = "--mcp.command" ]; then take=1; fi
+    done
+    m='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+    printf '%s\n' \
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"stand-in","version":"0"}}}' \
+      "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server/discover\",\"params\":{$m}}" \
+      "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"skills/list\",\"params\":{$m}}" \
+      "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{$m}}" \
+      | $cmd > "$d/mcp-out" 2> "$d/mcp-err"
+    echo "MCP_RC $?" >> "$d/mcp-out"
+    echo "CMD $cmd" >> "$d/mcp-out"
+    exit 0 ;;
 esac
 "#;
 
@@ -100,6 +117,13 @@ impl Env {
                 "[mcp]\ntargets_file = \"{}\"\n",
                 self.p("targets.toml").display()
             ));
+            if self.p("skills-on").exists() {
+                // A registry that does not exist: built-in Skills only.
+                t.push_str(&format!(
+                    "skills = \"tunnel\"\nskills_registry = \"{}\"\n",
+                    self.p("registry").display()
+                ));
+            }
         }
         self.file("serve.toml", &t, 0o644)
     }
@@ -626,6 +650,56 @@ mod linux {
         assert!(
             wait_for(|| !alive(pid), 5),
             "no orphaned tunnel-client may remain (pid {pid})"
+        );
+    }
+
+    #[test]
+    fn skills_through_serve_are_tunnel_scope_and_grant_no_tool() {
+        let e = Env::new("mcp-modern");
+        e.file("skills-on", "", 0o644);
+        let c = spawn(&e, &[], &[]);
+        let (code, out) = finish(c);
+        assert_eq!(code, Some(3), "{out}");
+        let mcp = e.read("mcp-out");
+        assert!(mcp.contains("MCP_RC 0"), "{mcp}\n{}", e.read("mcp-err"));
+        assert!(mcp.contains(" --skills tunnel --skills-registry "), "{mcp}");
+        let frames: Vec<serde_json::Value> = mcp
+            .lines()
+            .filter(|l| l.starts_with('{'))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let by = |id: i64| {
+            frames
+                .iter()
+                .find(|f| f["id"] == id)
+                .expect("answered")
+                .clone()
+        };
+        // Legacy clients see exactly the previous capabilities.
+        assert_eq!(
+            by(1)["result"]["capabilities"],
+            serde_json::json!({"tools": {"listChanged": false}})
+        );
+        let caps = &by(2)["result"]["capabilities"];
+        assert!(
+            caps["extensions"]["io.modelcontextprotocol/skills"].is_object(),
+            "{caps}"
+        );
+        let skills = by(3)["result"]["skills"].as_array().unwrap().clone();
+        assert!(!skills.is_empty());
+        assert!(skills
+            .iter()
+            .all(|s| s["uri"].as_str().unwrap().starts_with("skill://sinter/")));
+        let tools: Vec<String> = by(4)["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            tools.len(),
+            sinter::mcp::tool_names().len(),
+            "Skills add no tool"
         );
     }
 

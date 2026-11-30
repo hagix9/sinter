@@ -28,7 +28,20 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::plugin::protect::{Ancestors, DirLock, Entry, TrustedDir};
+
 const FORMAT: u32 = 1;
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_MANIFEST_FILES: usize = 20_000;
+const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Snapshot ids are 24 lowercase hex characters made by this registry.
+fn valid_snapshot_id(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -45,8 +58,13 @@ pub struct Namespace {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     pub snapshot: String,
+    /// SHA-256 of the current snapshot's manifest.json: binds the manifest
+    /// (and through it every file) to this registry entry.
+    pub manifest_sha256: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub previous_snapshot: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub previous_manifest_sha256: String,
     pub enabled: bool,
     pub scope: String,
     pub scripts: String,
@@ -152,105 +170,131 @@ fn random_id() -> Result<String, SkillError> {
 
 fn private_dir(p: &Path) -> Result<(), SkillError> {
     match fs::create_dir(p) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(_) => return Err(err(format!("cannot create {}", p.display()))),
+        Ok(()) => fs::set_permissions(p, fs::Permissions::from_mode(0o700))
+            .map_err(|_| err(format!("cannot set mode on {}", p.display()))),
+        // An existing directory keeps its mode; the trusted walk refuses it
+        // when it is writable by group or others (never silently fixed).
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => Err(err(format!("cannot create {}", p.display()))),
     }
-    fs::set_permissions(p, fs::Permissions::from_mode(0o700))
-        .map_err(|_| err(format!("cannot set mode on {}", p.display())))
 }
 
-/// Read a regular file without following a final symlink; refuse links,
-/// special files, hard links and oversized files.
-pub fn read_regular_nofollow(p: &Path, max: u64) -> Result<(Vec<u8>, bool), SkillError> {
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(p)
-        .map_err(|_| {
-            err(format!(
-                "cannot open {} (symbolic links are refused)",
-                p.display()
-            ))
-        })?;
-    let m = f.metadata().map_err(|_| err("stat failed"))?;
-    if !m.file_type().is_file() {
-        return Err(err(format!("{} is not a regular file", p.display())));
-    }
-    if m.nlink() > 1 {
-        return Err(err(format!("{} has more than one hard link", p.display())));
-    }
-    if m.len() > max {
-        return Err(err(format!("{} exceeds {max} bytes", p.display())));
-    }
-    let mut buf = Vec::with_capacity(m.len() as usize);
-    f.take(max + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| err("read failed"))?;
-    if buf.len() as u64 != m.len() {
-        return Err(err(format!("{} changed while reading", p.display())));
-    }
-    Ok((buf, m.mode() & 0o111 != 0))
+// ---------------------------------------------------------------------------
+// Descriptor-based reading (P1-02). Every read walks from `/` one component at
+// a time with `O_NOFOLLOW` (Core's `TrustedDir`, DESIGN §38.5): directories and
+// files are checked on their open descriptors (owner root or this user, not
+// writable by group or others), files must be regular with exactly one link,
+// and a file's identity must be the same before and after the read. A
+// symbolic link swapped into any component is refused.
+
+fn trust_err(e: crate::error::SinterError) -> SkillError {
+    err(e.to_string().replacen("plugin: ", "", 1))
 }
 
-/// Walk a local directory (no symlink following anywhere). `.git` is skipped.
+#[cfg(test)]
+thread_local! {
+    /// Tests run on a shared volume whose ancestors they do not control; they
+    /// set a boundary below which ancestors are checked (every component is
+    /// still walked with O_NOFOLLOW).
+    pub(crate) static TEST_BOUNDARY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn ancestors() -> Ancestors {
+    #[cfg(test)]
+    {
+        if let Some(b) = TEST_BOUNDARY.with(|t| t.borrow().clone()) {
+            return Ancestors::Below(b);
+        }
+    }
+    Ancestors::All
+}
+
+pub(crate) fn open_trusted(path: &Path) -> Result<TrustedDir, SkillError> {
+    TrustedDir::open_root(path, &ancestors()).map_err(trust_err)
+}
+
+/// Read `rel` (`/`-separated, already validated) below `dir` through
+/// descriptors only. Returns (bytes, executable).
+fn read_rel(dir: &TrustedDir, rel: &str, max: u64) -> Result<(Vec<u8>, bool), SkillError> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (last, dirs) = parts.split_last().ok_or_else(|| err("empty path"))?;
+    let mut owned: Option<TrustedDir> = None;
+    for d in dirs {
+        let next = match &owned {
+            Some(cur) => cur.subdir(d),
+            None => dir.subdir(d),
+        }
+        .map_err(trust_err)?;
+        owned = Some(next);
+    }
+    let cur = owned.as_ref().unwrap_or(dir);
+    let limit = usize::try_from(max).unwrap_or(usize::MAX);
+    let l = cur.read_file_nolink(last, limit).map_err(trust_err)?;
+    Ok((l.bytes, l.mode & 0o111 != 0))
+}
+
+/// Walk a local directory through descriptors (no symbolic link is ever
+/// followed). `.git` at the top is skipped.
 pub fn read_tree(src: &Path, limits: &FetchLimits) -> Result<Vec<RawFile>, SkillError> {
-    let top = fs::symlink_metadata(src).map_err(|_| err("source directory not found"))?;
-    if !top.is_dir() {
-        return Err(err(
-            "source is not a directory (symbolic links are refused)",
-        ));
-    }
+    let top = open_trusted(src)?;
     let mut out = Vec::new();
     let mut total = 0u64;
-    let mut stack = vec![(src.to_path_buf(), String::new())];
-    while let Some((dir, rel)) = stack.pop() {
-        let mut entries: Vec<_> = fs::read_dir(&dir)
-            .map_err(|_| err(format!("cannot read {}", dir.display())))?
-            .flatten()
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e
-                .file_name()
-                .into_string()
-                .map_err(|_| err("non-UTF-8 file name"))?;
-            if rel.is_empty() && name == ".git" {
-                continue;
+    walk(&top, "", 0, limits, &mut out, &mut total)?;
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(out)
+}
+
+fn walk(
+    dir: &TrustedDir,
+    rel: &str,
+    depth: usize,
+    limits: &FetchLimits,
+    out: &mut Vec<RawFile>,
+    total: &mut u64,
+) -> Result<(), SkillError> {
+    if depth > super::MAX_DEPTH {
+        return Err(err(format!("source too deep at {rel}")));
+    }
+    for (name, kind) in dir.list().map_err(trust_err)? {
+        if rel.is_empty() && name == ".git" {
+            continue;
+        }
+        let child = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        validate_rel_path(&child)?;
+        match kind {
+            Entry::Dir => {
+                let sub = dir.subdir(&name).map_err(trust_err)?;
+                walk(&sub, &child, depth + 1, limits, out, total)?;
             }
-            let child_rel = if rel.is_empty() {
-                name.clone()
-            } else {
-                format!("{rel}/{name}")
-            };
-            validate_rel_path(&child_rel)?;
-            let m = fs::symlink_metadata(e.path()).map_err(|_| err("stat failed"))?;
-            let ft = m.file_type();
-            if ft.is_symlink() {
-                return Err(err(format!("symbolic link refused: {child_rel}")));
-            } else if ft.is_dir() {
-                stack.push((e.path(), child_rel));
-            } else if ft.is_file() {
-                let (bytes, exec) = read_regular_nofollow(&e.path(), limits.per_file_bytes)?;
-                total += bytes.len() as u64;
-                if total > limits.total_bytes {
+            Entry::File => {
+                let limit = usize::try_from(limits.per_file_bytes).unwrap_or(usize::MAX);
+                let l = dir.read_file_nolink(&name, limit).map_err(trust_err)?;
+                *total += l.bytes.len() as u64;
+                if *total > limits.total_bytes {
                     return Err(err(format!("source exceeds {} bytes", limits.total_bytes)));
                 }
                 out.push(RawFile {
-                    rel: child_rel,
-                    bytes,
-                    executable: exec,
+                    rel: child,
+                    bytes: l.bytes,
+                    executable: l.mode & 0o111 != 0,
                 });
                 if out.len() > limits.files {
                     return Err(err(format!("source has more than {} files", limits.files)));
                 }
-            } else {
-                return Err(err(format!("special file refused: {child_rel}")));
             }
+            Entry::Other => {
+                return Err(err(format!(
+                    "symbolic link or special file refused: {child}"
+                )))
+            }
+            Entry::Absent => return Err(err(format!("{child} disappeared while listing"))),
         }
     }
-    out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(out)
+    Ok(())
 }
 
 fn is_license_name(rel: &str) -> bool {
@@ -282,6 +326,9 @@ impl Registry {
         for d in ["snapshots", "quarantine"] {
             private_dir(&root.join(d))?;
         }
+        // Refuse a root whose path is not safe to walk (links, ancestors
+        // writable by others): every later read walks it the same way.
+        open_trusted(root)?;
         Ok(Registry {
             root: root.to_path_buf(),
         })
@@ -291,20 +338,49 @@ impl Registry {
         &self.root
     }
 
+    /// Exclusive lock for every operation that changes the registry, so two
+    /// administrators (or an update and a gc) never interleave.
+    fn mutation_lock(&self) -> Result<DirLock, SkillError> {
+        open_trusted(&self.root)?.lock(".lock").map_err(trust_err)
+    }
+
     fn load(&self) -> Result<RegistryFile, SkillError> {
-        let p = self.root.join("registry.toml");
-        if !p.exists() {
-            return Ok(RegistryFile {
-                format: FORMAT,
-                namespace: Vec::new(),
-            });
+        let root = open_trusted(&self.root)?;
+        match root.entry("registry.toml").map_err(trust_err)? {
+            Entry::Absent => {
+                return Ok(RegistryFile {
+                    format: FORMAT,
+                    namespace: Vec::new(),
+                })
+            }
+            Entry::File => {}
+            _ => return Err(err("registry.toml is not a regular file")),
         }
-        let (bytes, _) = read_regular_nofollow(&p, 1024 * 1024)?;
+        let (bytes, _) = read_rel(&root, "registry.toml", 1024 * 1024)?;
         let text = String::from_utf8(bytes).map_err(|_| err("registry.toml is not UTF-8"))?;
         let r: RegistryFile =
             toml::from_str(&text).map_err(|e| err(format!("registry.toml: {e}")))?;
         if r.format != FORMAT {
             return Err(err("registry.toml: unsupported format"));
+        }
+        // Every value used to build a path is validated before any use.
+        for n in &r.namespace {
+            if !super::valid_namespace(&n.name)
+                || n.name == BUILTIN_NAMESPACE
+                || n.name.starts_with("sinter.")
+            {
+                return Err(err("registry.toml: invalid namespace name"));
+            }
+            if !valid_snapshot_id(&n.snapshot)
+                || (!n.previous_snapshot.is_empty() && !valid_snapshot_id(&n.previous_snapshot))
+            {
+                return Err(err(format!(
+                    "registry.toml: invalid snapshot id for {}",
+                    n.name
+                )));
+            }
+            Scope::parse(&n.scope)?;
+            ScriptsPolicy::parse(&n.scripts)?;
         }
         Ok(r)
     }
@@ -392,6 +468,19 @@ impl Registry {
         if groups.len() > MAX_SKILLS_PER_NAMESPACE {
             return Err(err(format!("more than {MAX_SKILLS_PER_NAMESPACE} skills")));
         }
+        // The skill name (last path segment) is its identity in the
+        // namespace: two skills with the same name cannot both be served.
+        let mut names: Vec<&str> = groups
+            .keys()
+            .map(|r| r.rsplit('/').next().unwrap_or(r))
+            .collect();
+        names.sort_unstable();
+        if let Some(w) = names.windows(2).find(|w| w[0] == w[1]) {
+            return Err(err(format!(
+                "two skills are named {:?}; names must be unique in a namespace",
+                w[0]
+            )));
+        }
         for f in &rest {
             validate_rel_path(&f.rel)?;
             super::screen::screen_file(&f.rel, &f.bytes)?;
@@ -433,7 +522,7 @@ impl Registry {
         ns: &str,
         files: &[RawFile],
         m: &Manifest,
-    ) -> Result<String, SkillError> {
+    ) -> Result<(String, String), SkillError> {
         let id = random_id()?;
         let nsdir = self.root.join("snapshots").join(ns);
         private_dir(&nsdir)?;
@@ -476,7 +565,8 @@ impl Registry {
             .and_then(|_| mf.sync_all())
             .map_err(|_| err("manifest write failed"))?;
         fs::rename(&quar, nsdir.join(&id)).map_err(|_| err("cannot promote snapshot"))?;
-        Ok(id)
+        let digest = sha256_hex(&mjson);
+        Ok((id, digest))
     }
 
     fn manifest_for(
@@ -520,10 +610,11 @@ impl Registry {
         files: Vec<RawFile>,
         opts: &ImportOptions,
     ) -> Result<Namespace, SkillError> {
+        let _lock = self.mutation_lock()?;
         self.check_new_name(ns)?;
         let (license_files, count) = self.validate_set(ns, &files, opts)?;
         let m = Self::manifest_for(ns, kind, source, commit, tree, path, &files);
-        let id = self.write_snapshot(ns, &files, &m)?;
+        let (id, manifest_sha256) = self.write_snapshot(ns, &files, &m)?;
         let entry = Namespace {
             name: ns.to_string(),
             source_kind: kind.to_string(),
@@ -532,7 +623,9 @@ impl Registry {
             tree: tree.to_string(),
             path: path.to_string(),
             snapshot: id.clone(),
+            manifest_sha256: manifest_sha256.clone(),
             previous_snapshot: String::new(),
+            previous_manifest_sha256: String::new(),
             enabled: false,
             scope: Scope::None.as_str().to_string(),
             scripts: opts.scripts.as_str().to_string(),
@@ -619,25 +712,59 @@ impl Registry {
         &self,
         ns: &Namespace,
         snapshot: &str,
+        manifest_sha256: &str,
     ) -> Result<(Manifest, Vec<RawFile>), SkillError> {
-        let dir = self.root.join("snapshots").join(&ns.name).join(snapshot);
-        let (mb, _) = read_regular_nofollow(&dir.join("manifest.json"), 16 * 1024 * 1024)?;
+        if !valid_snapshot_id(snapshot) || !super::valid_namespace(&ns.name) {
+            return Err(err("invalid namespace or snapshot id in registry.toml"));
+        }
+        if manifest_sha256.len() != 64 {
+            return Err(err(format!(
+                "namespace {}: no manifest digest recorded",
+                ns.name
+            )));
+        }
+        let root = open_trusted(&self.root)?;
+        let dir = root
+            .subdir("snapshots")
+            .and_then(|d| d.subdir(&ns.name))
+            .and_then(|d| d.subdir(snapshot))
+            .map_err(trust_err)?;
+        let (mb, _) = read_rel(&dir, "manifest.json", MAX_MANIFEST_BYTES)?;
+        if sha256_hex(&mb) != manifest_sha256 {
+            return Err(err(format!(
+                "namespace {}: manifest.json does not match the digest recorded in registry.toml",
+                ns.name
+            )));
+        }
         let m: Manifest =
             serde_json::from_slice(&mb).map_err(|_| err("manifest.json is invalid"))?;
         if m.format != FORMAT || m.namespace != ns.name {
             return Err(err("manifest.json does not match the registry entry"));
         }
+        if m.files.len() > MAX_MANIFEST_FILES {
+            return Err(err(format!(
+                "namespace {}: manifest lists too many files",
+                ns.name
+            )));
+        }
+        let files_dir = dir.subdir("files").map_err(trust_err)?;
+        let mut total: u64 = 0;
         let mut files = Vec::with_capacity(m.files.len());
         for mf in &m.files {
             validate_rel_path(&mf.path)?;
-            let path = dir.join("files").join(&mf.path);
-            let (bytes, _) =
-                read_regular_nofollow(&path, super::MAX_BYTES_PER_SKILL).map_err(|_| {
-                    err(format!(
-                        "namespace {}: file {} does not match its manifest (unreadable)",
-                        ns.name, mf.path
-                    ))
-                })?;
+            total = total.saturating_add(mf.size);
+            if mf.size > super::MAX_BYTES_PER_SKILL || total > MAX_SNAPSHOT_BYTES {
+                return Err(err(format!(
+                    "namespace {}: snapshot exceeds the size limits",
+                    ns.name
+                )));
+            }
+            let (bytes, _) = read_rel(&files_dir, &mf.path, mf.size).map_err(|e| {
+                err(format!(
+                    "namespace {}: file {} does not match its manifest ({e})",
+                    ns.name, mf.path
+                ))
+            })?;
             if bytes.len() as u64 != mf.size || sha256_hex(&bytes) != mf.sha256 {
                 return Err(err(format!(
                     "namespace {}: file {} does not match its manifest",
@@ -655,7 +782,7 @@ impl Registry {
 
     /// Skills of one namespace (current snapshot), re-verified.
     pub fn skills_of(&self, ns: &Namespace) -> Result<Vec<Skill>, SkillError> {
-        let (m, files) = self.load_snapshot_files(ns, &ns.snapshot)?;
+        let (m, files) = self.load_snapshot_files(ns, &ns.snapshot, &ns.manifest_sha256)?;
         let scope = Scope::parse(&ns.scope)?;
         let scripts = ScriptsPolicy::parse(&ns.scripts)?;
         let origin = if m.source_kind == "git" {
@@ -672,7 +799,20 @@ impl Registry {
         } else {
             format!("local directory import, snapshot {}", ns.snapshot)
         };
-        let (groups, _) = group_skills(files);
+        let (groups, rest) = group_skills(files);
+        // License and notice files of the source travel with every skill
+        // (Apache-2.0 §4: a redistributed work carries its license/notice).
+        let license: Vec<super::SkillFile> = rest
+            .into_iter()
+            .filter(|f| is_license_name(&f.rel))
+            .map(|f| {
+                let base = f.rel.rsplit('/').next().unwrap_or(&f.rel).to_string();
+                super::SkillFile {
+                    rel: format!("_source/{base}"),
+                    bytes: f.bytes,
+                }
+            })
+            .collect();
         groups
             .into_iter()
             .map(|(root, fs_)| {
@@ -688,6 +828,12 @@ impl Registry {
                 if !ns.license_files.is_empty() {
                     s.origin = format!("{} (license: {})", s.origin, ns.license_files.join(", "));
                 }
+                for l in &license {
+                    if s.file(&l.rel).is_none() {
+                        s.files.push(l.clone());
+                    }
+                }
+                s.files.sort_by(|a, b| a.rel.cmp(&b.rel));
                 Ok(s)
             })
             .collect()
@@ -722,6 +868,7 @@ impl Registry {
     }
 
     pub fn set_enabled(&self, ns: &str, enabled: bool) -> Result<(), SkillError> {
+        let _lock = self.mutation_lock()?;
         if enabled {
             // Refuse to enable something that does not verify.
             let n = self.namespace(ns)?;
@@ -735,6 +882,7 @@ impl Registry {
     }
 
     pub fn set_scope(&self, ns: &str, scope: Scope) -> Result<(), SkillError> {
+        let _lock = self.mutation_lock()?;
         self.modify(ns, |n| {
             n.scope = scope.as_str().to_string();
             Ok(())
@@ -744,6 +892,7 @@ impl Registry {
 
     /// Re-hash every snapshot (current and previous) of every namespace.
     pub fn verify(&self) -> Result<Vec<String>, SkillError> {
+        let _lock = self.mutation_lock()?;
         let mut report = Vec::new();
         for ns in self.load()?.namespace {
             let skills = self.skills_of(&ns)?;
@@ -754,7 +903,7 @@ impl Registry {
                 ns.snapshot
             ));
             if !ns.previous_snapshot.is_empty() {
-                self.load_snapshot_files(&ns, &ns.previous_snapshot)?;
+                self.load_snapshot_files(&ns, &ns.previous_snapshot, &ns.previous_manifest_sha256)?;
             }
         }
         self.ledger("verify", "*", json!({ "namespaces": report.len() }))?;
@@ -775,13 +924,14 @@ impl Registry {
         }
         let fetched = self.fetch(&n.source, commit, &n.path, opts)?;
         self.validate_set(ns, &fetched.files, opts)?;
-        let (_, cur) = self.load_snapshot_files(&n, &n.snapshot)?;
+        let (_, cur) = self.load_snapshot_files(&n, &n.snapshot, &n.manifest_sha256)?;
         Ok(diff(&cur, &fetched.files))
     }
 
     /// Promote a new revision (the caller has shown the diff and obtained the
     /// administrator's confirmation). The previous snapshot is kept.
     pub fn update(&self, ns: &str, commit: &str, opts: &ImportOptions) -> Result<Diff, SkillError> {
+        let _lock = self.mutation_lock()?;
         let n = self.namespace(ns)?;
         if n.source_kind != "git" {
             return Err(err(
@@ -790,7 +940,7 @@ impl Registry {
         }
         let fetched = self.fetch(&n.source, commit, &n.path, opts)?;
         let (license_files, count) = self.validate_set(ns, &fetched.files, opts)?;
-        let (_, cur) = self.load_snapshot_files(&n, &n.snapshot)?;
+        let (_, cur) = self.load_snapshot_files(&n, &n.snapshot, &n.manifest_sha256)?;
         let d = diff(&cur, &fetched.files);
         let m = Self::manifest_for(
             ns,
@@ -801,10 +951,12 @@ impl Registry {
             &n.path,
             &fetched.files,
         );
-        let id = self.write_snapshot(ns, &fetched.files, &m)?;
+        let (id, manifest_sha256) = self.write_snapshot(ns, &fetched.files, &m)?;
         self.modify(ns, |e| {
             e.previous_snapshot = std::mem::take(&mut e.snapshot);
+            e.previous_manifest_sha256 = std::mem::take(&mut e.manifest_sha256);
             e.snapshot = id.clone();
+            e.manifest_sha256 = manifest_sha256.clone();
             e.commit = fetched.commit.clone();
             e.tree = fetched.tree.clone();
             e.license_files = license_files;
@@ -821,6 +973,7 @@ impl Registry {
 
     /// Remove a namespace and its snapshots (the ledger keeps the record).
     pub fn remove(&self, ns: &str) -> Result<(), SkillError> {
+        let _lock = self.mutation_lock()?;
         let mut r = self.load()?;
         let before = r.namespace.len();
         r.namespace.retain(|n| n.name != ns);
@@ -834,6 +987,7 @@ impl Registry {
 
     /// Remove abandoned quarantine directories and unreferenced snapshots.
     pub fn gc(&self) -> Result<usize, SkillError> {
+        let _lock = self.mutation_lock()?;
         let mut removed = 0;
         for e in fs::read_dir(self.root.join("quarantine"))
             .map_err(|_| err("cannot read quarantine"))?

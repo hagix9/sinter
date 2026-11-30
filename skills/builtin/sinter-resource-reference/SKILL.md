@@ -44,13 +44,9 @@ do not substitute a `command` resource.
   { "summary", "parameters": { "<name>": "<description>" } } } }`; field names,
   types and defaults come from `resources.json`.
 
-**Coverage gap.** The JSON lists 11 types: `file`, `directory`, `link`,
-`template`, `command`, `package`, `service`, `systemd_timer`, `group`,
-`user`, `postgresql_role`. The other 11 built-in types of v1.16.0
-(`nm_connection` and the ten added in v1.16.0) are documented only on their
-reference pages (`reference/resources/<type>` on the documentation site).
-For those, the table below gives the key fields; check the page before
-relying on a detail, and say so when you could not.
+**Coverage.** The JSON lists all 22 built-in types. The table below gives
+the key fields and MCP status; the reference page of each type
+(`reference/resources/<type>` on the documentation site) has the details.
 
 ## All built-in types (v1.16.0)
 
@@ -71,15 +67,15 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash` | all | yes (no secret) |
 | `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
-| `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | no |
+| `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | yes (v1.17.0+, read-only) |
 | `file_merge` | v1.16.0 | One part of an existing text file | `path`, `merge` (`line` / `block` / `key_value`), `line` / `marker` + `content` / `key` + `value`, `state`, `create` | all | no |
-| `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` | DNF 4: RHEL family 9 / 10 | no |
-| `dnf_module` | v1.16.0 | DNF 4 module stream state | `name`, `stream`, `state` (`enabled`, `disabled`, `reset`) | DNF 4: RHEL family 9 | no |
+| `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` | DNF 4: RHEL family 9 / 10 | yes (v1.17.0+, read-only) |
+| `dnf_module` | v1.16.0 | DNF 4 module stream state | `name`, `stream`, `state` (`enabled`, `disabled`, `reset`) | DNF 4: RHEL family 9 | yes (v1.17.0+, read-only) |
 | `crypto_policy` | v1.16.0 | System-wide crypto policy | `policy`, `allow_weaker` | RHEL family 9 / 10 | no |
-| `sysctl` | v1.16.0 | One kernel parameter, runtime and file | `name`, `value`, `state`, `runtime`, `persist` | all | no |
+| `sysctl` | v1.16.0 | One kernel parameter, runtime and file | `name`, `value`, `state`, `runtime`, `persist` | all | yes (v1.17.0+, read-only) |
 | `hostname` | v1.16.0 | Static host name | `name` | all | no |
-| `timezone` | v1.16.0 | System time zone | `name` | all | no |
-| `locale` | v1.16.0 | System default locale | `lang`, `lc` | all | no |
+| `timezone` | v1.16.0 | System time zone | `name` | all | yes (v1.17.0+, read-only) |
+| `locale` | v1.16.0 | System default locale | `lang`, `lc` | all | yes (v1.17.0+, read-only) |
 | `kernel_module` | v1.16.0 | Module loaded now and at boot, or blacklisted | `name`, `state`, `runtime`, `persist` | all | no |
 | `tuned` | v1.16.0 | Selected TuneD profile | `profile` / `recommended` / `state: off`, `verify` | RHEL family 9 / 10; Ubuntu with `tuned` installed | no |
 

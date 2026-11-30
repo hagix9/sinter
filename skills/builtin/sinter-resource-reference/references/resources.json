@@ -181,6 +181,162 @@
       ],
       "platforms": ["rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: app_role\n    type: postgresql_role\n    depends_on: [pg_service]\n    with:\n      name: app\n      login: true\n      password_verifier: { secret: secrets/app-verifier.age }"
+    },
+    {
+      "type": "nm_connection",
+      "summary": "Declare one NetworkManager Ethernet connection profile, with management-path protection and a NetworkManager checkpoint. Needs NetworkManager running on the host; not available through MCP.",
+      "docPath": "reference/resources/nm_connection",
+      "parameters": [
+        { "name": "name", "required": true, "type": "static string", "default": null, "description": "connection.id: 1-64 bytes of printable ASCII without \\, not starting with -, no leading or trailing space. Exactly one profile may have it." },
+        { "name": "type", "required": false, "type": "string", "default": "ethernet", "description": "Only ethernet." },
+        { "name": "ifname", "required": false, "type": "string", "default": null, "description": "connection.interface-name (1-15 bytes, [A-Za-z0-9_.-])." },
+        { "name": "autoconnect", "required": false, "type": "boolean", "default": null, "description": "connection.autoconnect." },
+        { "name": "ipv4", "required": false, "type": "map", "default": null, "description": "method (auto, manual or disabled), addresses (list with prefix, e.g. 192.0.2.10/24, order kept), gateway (\"\" for none), dns (list, order significant), dns_search (list of DNS names). Addresses or a gateway only with manual, which needs at least one address." },
+        { "name": "ipv6", "required": false, "type": "map", "default": null, "description": "method (auto, manual, ignore, disabled or link-local), addresses, gateway and dns as for ipv4, in canonical IPv6 text (RFC 5952); no dns_search." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent. absent allows only name." },
+        { "name": "active", "required": false, "type": "boolean", "default": null, "description": "Whether the profile is active. Without it, a changed active profile is not re-activated." },
+        { "name": "checkpoint_timeout", "required": false, "type": "integer 30..600", "default": "90", "description": "Rollback timeout of the NetworkManager checkpoint in seconds, used for a change that affects the management connection (which also needs an approval)." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: lan\n    type: nm_connection\n    with:\n      name: lan\n      ifname: eth1\n      autoconnect: true\n      ipv4:\n        method: manual\n        addresses: [198.51.100.10/24]\n        dns: [198.51.100.53]\n      ipv6:\n        method: ignore\n      active: true"
+    },
+    {
+      "type": "file_merge",
+      "summary": "Manage one declared part of an existing text file (one line, one marked block or one key/value) and keep every other byte.",
+      "docPath": "reference/resources/file_merge",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The file. Same rules as file.path. DNF and RPM configuration is refused." },
+        { "name": "merge", "required": true, "type": "string", "default": null, "description": "line, block or key_value." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent, of the managed part, not of the file." },
+        { "name": "create", "required": false, "type": "boolean", "default": "false", "description": "Whether a file that does not exist may be created (state: present only)." },
+        { "name": "owner", "required": false, "type": "string", "default": null, "description": "Owner name. Unset keeps an existing file's owner." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "Group name. Unset keeps an existing file's group." },
+        { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal, e.g. \"0600\". Unset keeps an existing file's mode." },
+        { "name": "line", "required": false, "type": "string", "default": null, "description": "merge: line (required there): exactly one line, not empty or only whitespace, without line feed, carriage return, NUL or the words of a marker line." },
+        { "name": "marker", "required": false, "type": "string", "default": null, "description": "merge: block (required there): name of the block, 1-64 characters of [A-Za-z0-9_.-]." },
+        { "name": "content", "required": false, "type": "string", "default": null, "description": "merge: block, required with present: the lines between the two marker lines; may be several lines or empty." },
+        { "name": "comment_prefix", "required": false, "type": "string", "default": "#", "description": "merge: block: how a marker line starts: #, ;, // or --." },
+        { "name": "key", "required": false, "type": "string", "default": null, "description": "merge: key_value (required there): 1-128 characters of [A-Za-z0-9_.-], compared case-sensitively." },
+        { "name": "value", "required": false, "type": "string", "default": null, "description": "merge: key_value, required with present: one line, may be empty, no leading or trailing space or tab. Quote numbers and booleans." },
+        { "name": "separator", "required": false, "type": "string", "default": "=", "description": "merge: key_value: what Sinter writes between key and value: =, \" = \", :, \": \" or a single space." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: hosts-block\n    type: file_merge\n    with:\n      path: /etc/hosts\n      merge: block\n      marker: app-hosts\n      content: |\n        192.0.2.10 app01.example.invalid\n        192.0.2.11 app02.example.invalid"
+    },
+    {
+      "type": "dnf_repository",
+      "summary": "Manage the declared keys of one DNF repository section in a .repo file, without weakening package signature checking. DNF 4 hosts only; not available through MCP.",
+      "docPath": "reference/resources/dnf_repository",
+      "parameters": [
+        { "name": "name", "required": true, "type": "static string", "default": null, "description": "Repository id (the section name): [A-Za-z0-9][A-Za-z0-9_.:-]{0,63}. main is refused." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "file", "required": false, "type": "static string", "default": "/etc/yum.repos.d/<name>.repo", "description": "The file that holds the section: a plain file name directly inside /etc/yum.repos.d/ that ends in .repo." },
+        { "name": "description", "required": false, "type": "string", "default": null, "description": "The section's name= key: one line, 1-256 bytes, no control, line-separator or bidirectional-control characters." },
+        { "name": "baseurl", "required": false, "type": "string or list", "default": null, "description": "baseurl=." },
+        { "name": "mirrorlist", "required": false, "type": "string", "default": null, "description": "mirrorlist=." },
+        { "name": "metalink", "required": false, "type": "string", "default": null, "description": "metalink=." },
+        { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "enabled=1 or enabled=0." },
+        { "name": "gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: gpgcheck=1." },
+        { "name": "repo_gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: repo_gpgcheck=1." },
+        { "name": "gpgkey", "required": false, "type": "string or list", "default": null, "description": "gpgkey=." }
+      ],
+      "platforms": ["rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: crb\n    type: dnf_repository\n    with:\n      name: crb\n      file: /etc/yum.repos.d/rocky.repo\n      enabled: true"
+    },
+    {
+      "type": "dnf_module",
+      "summary": "Enable a DNF module stream, disable a module or reset it to the distribution default. DNF 4 hosts only; not available through MCP.",
+      "docPath": "reference/resources/dnf_module",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Module name: [A-Za-z0-9][A-Za-z0-9_.+-]{0,63}." },
+        { "name": "stream", "required": false, "type": "string", "default": null, "description": "Stream name, same characters as name. Required when state is enabled, not allowed otherwise. Quote it in YAML (\"20\")." },
+        { "name": "state", "required": true, "type": "string", "default": null, "description": "enabled, disabled or reset." },
+        { "name": "env", "required": false, "type": "map of strings", "default": null, "description": "Environment for the dnf module command only (for example a proxy); the recipe-wide env is the base, as for package." }
+      ],
+      "platforms": ["rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: nodejs-stream\n    type: dnf_module\n    with:\n      name: nodejs\n      stream: \"20\"\n      state: enabled"
+    },
+    {
+      "type": "crypto_policy",
+      "summary": "Set the system-wide cryptographic policy of a RHEL-family host with update-crypto-policies.",
+      "docPath": "reference/resources/crypto_policy",
+      "parameters": [
+        { "name": "policy", "required": true, "type": "string", "default": null, "description": "BASE[:SUBPOLICY...]; each part [A-Z0-9][A-Z0-9_-]{0,31}, at most 8 subpolicies, none twice. Examples: DEFAULT, FUTURE, DEFAULT:NO-SHA1." },
+        { "name": "allow_weaker", "required": false, "type": "boolean", "default": "false", "description": "Must be a literal true to accept a change Sinter would otherwise refuse as possibly weakening cryptography." }
+      ],
+      "platforms": ["rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: crypto\n    type: crypto_policy\n    with:\n      policy: \"DEFAULT:NO-SHA1\""
+    },
+    {
+      "type": "sysctl",
+      "summary": "Set one kernel parameter, as the running value and as a persistent setting in a file of its own.",
+      "docPath": "reference/resources/sysctl",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "The parameter in dotted form: [a-z0-9_]+(\\.[A-Za-z0-9_-]+)+, at most 128 bytes; no / or *." },
+        { "name": "value", "required": false, "type": "string or integer", "default": null, "description": "Required with present: one line of printable ASCII, at most 1024 bytes, not empty, without {{." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent, written literally." },
+        { "name": "runtime", "required": false, "type": "boolean", "default": "true", "description": "Manage the running value (literal true or false)." },
+        { "name": "persist", "required": false, "type": "boolean", "default": "true", "description": "Manage the persistent file (literal true or false)." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: swappiness\n    type: sysctl\n    with:\n      name: vm.swappiness\n      value: 10"
+    },
+    {
+      "type": "hostname",
+      "summary": "Set the static host name of a host with hostnamectl.",
+      "docPath": "reference/resources/hostname",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Labels of a-z, 0-9 and - (1-63 bytes each, not starting or ending with -) separated by single dots; 1-64 bytes in total; lower case only." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: name\n    type: hostname\n    with:\n      name: web01.example.invalid"
+    },
+    {
+      "type": "tuned",
+      "summary": "Select the TuneD profile of a host with tuned-adm.",
+      "docPath": "reference/resources/tuned",
+      "parameters": [
+        { "name": "profile", "required": false, "type": "string", "default": null, "description": "One of profile, recommended: true or state: off. The profile to select: [A-Za-z0-9][A-Za-z0-9_.-]{0,63}." },
+        { "name": "recommended", "required": false, "type": "boolean (literal)", "default": "false", "description": "true: select the profile that tuned-adm recommend names for this host." },
+        { "name": "state", "required": false, "type": "string (literal)", "default": "active", "description": "active or off; off: no profile is selected." },
+        { "name": "verify", "required": false, "type": "boolean (literal)", "default": "false", "description": "true: also check with tuned-adm verify that the selected profile is applied (in apply after a change, and in audit)." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: profile\n    type: tuned\n    with:\n      profile: throughput-performance"
+    },
+    {
+      "type": "timezone",
+      "summary": "Set the system time zone of a host with timedatectl.",
+      "docPath": "reference/resources/timezone",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "An IANA zone name such as Asia/Tokyo or UTC: 1-3 components of A-Z, a-z, 0-9, _, + and - separated by /, no component starting with -, at most 64 bytes." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: zone\n    type: timezone\n    with:\n      name: Asia/Tokyo"
+    },
+    {
+      "type": "locale",
+      "summary": "Set the system default locale (LANG and LC_*) of a host with localectl.",
+      "docPath": "reference/resources/locale",
+      "parameters": [
+        { "name": "lang", "required": false, "type": "string", "default": null, "description": "The value of LANG." },
+        { "name": "lc", "required": false, "type": "map", "default": null, "description": "LC_* categories and their values. Keys: LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES, LC_PAPER, LC_NAME, LC_ADDRESS, LC_TELEPHONE, LC_MEASUREMENT, LC_IDENTIFICATION." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: default-locale\n    type: locale\n    with:\n      lang: en_US.UTF-8\n      lc:\n        LC_TIME: en_GB.UTF-8"
+    },
+    {
+      "type": "kernel_module",
+      "summary": "Load a kernel module now and at boot, or blacklist it, with files of Sinter's own and modprobe.",
+      "docPath": "reference/resources/kernel_module",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "The module name: A-Z, a-z, 0-9, _ and -, 1-64 bytes. - and _ name the same module; Sinter uses the form with _." },
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present, absent or blacklisted (a literal, not a variable)." },
+        { "name": "runtime", "required": false, "type": "boolean", "default": "true", "description": "With present: load the module now." },
+        { "name": "persist", "required": false, "type": "boolean", "default": "true", "description": "With present: load it at every boot (Sinter's file in /etc/modules-load.d)." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: br-netfilter\n    type: kernel_module\n    with:\n      name: br_netfilter"
     }
   ]
 }

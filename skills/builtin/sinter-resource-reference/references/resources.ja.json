@@ -136,6 +136,118 @@
         "port": "既定以外のときのサーバーのポート。",
         "database": "接続するデータベース。"
       }
+    },
+    "nm_connection": {
+      "summary": "NetworkManager の Ethernet 接続プロファイルを 1 つ宣言する。管理経路の保護と NetworkManager チェックポイントつき。ホストで NetworkManager が動いている必要がある。MCP からは使えない。",
+      "parameters": {
+        "name": "connection.id。印字可能な ASCII で 1〜64 バイト（\\ は不可）。先頭は - 不可、前後の空白不可。この名前のプロファイルはちょうど 1 つでなければならない。",
+        "type": "ethernet のみ。",
+        "ifname": "connection.interface-name（1〜15 バイト、[A-Za-z0-9_.-]）。",
+        "autoconnect": "connection.autoconnect。",
+        "ipv4": "method（auto、manual、disabled）、addresses（プレフィックスつきのリスト。例 192.0.2.10/24。順序を保つ）、gateway（なしは \"\"）、dns（リスト。順序に意味がある）、dns_search（DNS 名のリスト）。アドレスとゲートウェイは manual のときだけで、manual には少なくとも 1 つのアドレスが必要。",
+        "ipv6": "method（auto、manual、ignore、disabled、link-local）。addresses、gateway、dns は ipv4 と同じで、IPv6 の正規形（RFC 5952）。dns_search はない。",
+        "state": "present または absent。absent では name 以外を指定できない。",
+        "active": "プロファイルをアクティブにするか。指定しなければ、変更したアクティブなプロファイルを再アクティブ化しない。",
+        "checkpoint_timeout": "NetworkManager チェックポイントのロールバックタイムアウト（秒）。管理接続に影響する変更（承認も必要）で使う。"
+      }
+    },
+    "file_merge": {
+      "summary": "既存のテキストファイルのうち、宣言した一部分（1 行、マーカーで囲んだブロック 1 つ、またはキーと値 1 つ）だけを管理し、それ以外は 1 バイトも変えない。",
+      "parameters": {
+        "path": "対象のファイル。file.path と同じ規則。DNF と RPM の設定は拒否する。",
+        "merge": "line、block、key_value のいずれか。",
+        "state": "present か absent。ファイルではなく、管理する部分の状態。",
+        "create": "ファイルが無いときに作ってよいか（state: present のときだけ意味がある）。",
+        "owner": "所有者名。指定しなければ既存のファイルの所有者のまま。",
+        "group": "グループ名。指定しなければ既存のファイルのグループのまま。",
+        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。",
+        "line": "merge: line のとき必須。ちょうど 1 行。空や空白だけは不可。改行、CR、NUL、マーカー行の語句を含まない。",
+        "marker": "merge: block のとき必須。ブロックの名前。[A-Za-z0-9_.-] の 1〜64 文字。",
+        "content": "merge: block で present のとき必須。2 つのマーカー行の間に置く行。複数行でも空でもよい。",
+        "comment_prefix": "merge: block のとき、マーカー行の先頭。#、;、//、-- のいずれか。",
+        "key": "merge: key_value のとき必須。[A-Za-z0-9_.-] の 1〜128 文字。大文字と小文字を区別する。",
+        "value": "merge: key_value で present のとき必須。1 行。空でもよい。前後に空白やタブを付けない。数値や真偽値は引用符で囲む。",
+        "separator": "merge: key_value のとき、Sinter が key と value の間に書く文字列。=、\" = \"、:、\": \"、空白 1 つのいずれか。"
+      }
+    },
+    "dnf_repository": {
+      "summary": ".repo ファイルの中の DNF リポジトリ 1 つについて、宣言したキーだけを管理する。パッケージの署名検査は弱めない。DNF 4 のホストのみ。MCP からは使えない。",
+      "parameters": {
+        "name": "リポジトリ ID（セクション名）。[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}。main は拒否する。",
+        "state": "present か absent。",
+        "file": "セクションのあるファイル。/etc/yum.repos.d/ の直下にあり、.repo で終わる単純なファイル名。",
+        "description": "セクションの name= キー。1 行、1〜256 バイト。制御文字、行区切り・段落区切り、双方向制御文字は使えない。",
+        "baseurl": "baseurl=。",
+        "mirrorlist": "mirrorlist=。",
+        "metalink": "metalink=。",
+        "enabled": "enabled=1 か enabled=0。",
+        "gpgcheck": "true だけを受け付ける（gpgcheck=1）。",
+        "repo_gpgcheck": "true だけを受け付ける（repo_gpgcheck=1）。",
+        "gpgkey": "gpgkey=。"
+      }
+    },
+    "dnf_module": {
+      "summary": "DNF モジュールのストリームを有効にする、モジュールを無効にする、またはディストリビューションの既定に戻す。DNF 4 のホストのみ。MCP からは使えない。",
+      "parameters": {
+        "name": "モジュール名。[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}。",
+        "stream": "ストリーム名。使える文字は name と同じ。state が enabled のときは必須で、それ以外では指定できない。YAML では引用符で囲む（\"20\"）。",
+        "state": "enabled、disabled、reset のいずれか。",
+        "env": "dnf module コマンドだけに渡す環境変数（プロキシなど）。package と同じく、レシピ全体の env が土台になる。"
+      }
+    },
+    "crypto_policy": {
+      "summary": "RHEL 系ホストのシステム全体の暗号ポリシーを update-crypto-policies で設定する。",
+      "parameters": {
+        "policy": "BASE[:SUBPOLICY...]。各部分は [A-Z0-9][A-Z0-9_-]{0,31}。サブポリシーは 8 個まで、同じものを 2 回書けない。例: DEFAULT、FUTURE、DEFAULT:NO-SHA1。",
+        "allow_weaker": "暗号を弱めるおそれがあるとして Sinter が拒否する変更を受け入れるには、リテラルの true を書く。"
+      }
+    },
+    "sysctl": {
+      "summary": "カーネルパラメータを 1 つ、現在の値と専用ファイルの永続設定として設定する。",
+      "parameters": {
+        "name": "ドット区切りのパラメータ名。[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+、128 バイトまで。/ と * は使えない。",
+        "value": "present のとき必須。印字可能な ASCII の 1 行。1024 バイトまで。空は不可。{{ を含められない。",
+        "state": "present または absent。そのまま書く。",
+        "runtime": "現在の値を管理する（true か false をそのまま書く）。",
+        "persist": "永続設定のファイルを管理する（true か false をそのまま書く）。"
+      }
+    },
+    "hostname": {
+      "summary": "ホストの静的ホスト名を hostnamectl で設定する。",
+      "parameters": {
+        "name": "a-z、0-9、- からなるラベル（各 1〜63 バイト、先頭と末尾に - は不可）を 1 つのドットで区切る。全体で 1〜64 バイト。小文字のみ。"
+      }
+    },
+    "tuned": {
+      "summary": "ホストの TuneD プロファイルを tuned-adm で選択する。",
+      "parameters": {
+        "profile": "profile、recommended: true、state: off のうち 1 つ。選択するプロファイル。[A-Za-z0-9][A-Za-z0-9_.-]{0,63}。",
+        "recommended": "true: tuned-adm recommend がこのホストに勧めるプロファイルを選択する。",
+        "state": "active または off。off: プロファイルを選択しない。",
+        "verify": "true: 選択したプロファイルが適用されていることも tuned-adm verify で確認する（apply では変更の後、および audit）。"
+      }
+    },
+    "timezone": {
+      "summary": "ホストのシステムタイムゾーンを timedatectl で設定する。",
+      "parameters": {
+        "name": "Asia/Tokyo や UTC のような IANA ゾーン名。A-Z、a-z、0-9、_、+、- からなる 1〜3 個の要素を / で区切る。- で始まる要素は不可。64 バイト以下。"
+      }
+    },
+    "locale": {
+      "summary": "ホストのシステム既定ロケール（LANG と LC_*）を localectl で設定する。",
+      "parameters": {
+        "lang": "LANG の値。",
+        "lc": "LC_* カテゴリとその値。キーは LC_CTYPE、LC_NUMERIC、LC_TIME、LC_COLLATE、LC_MONETARY、LC_MESSAGES、LC_PAPER、LC_NAME、LC_ADDRESS、LC_TELEPHONE、LC_MEASUREMENT、LC_IDENTIFICATION。"
+      }
+    },
+    "kernel_module": {
+      "summary": "カーネルモジュールを今と起動時に読み込む、またはブラックリストに入れる。Sinter 自身のファイルと modprobe を使う。",
+      "parameters": {
+        "name": "モジュール名。A-Z、a-z、0-9、_、- からなる 1〜64 バイト。- と _ は同じモジュールを指す。Sinter は _ の形を使う。",
+        "state": "present、absent、blacklisted のいずれか（変数ではなくリテラル）。",
+        "runtime": "present のとき、今モジュールを読み込む。",
+        "persist": "present のとき、起動のたびに読み込む（/etc/modules-load.d の Sinter のファイル）。"
+      }
     }
   }
 }

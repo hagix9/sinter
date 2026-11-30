@@ -156,6 +156,42 @@ drift次元として報告します。
 [service](/ja/reference/resources/service/#マネージャの自動同期)と
 [JSON出力の契約](/ja/reference/cli/#json-出力の契約)を参照してください。
 
+## resource typeの対応状況
+
+各組み込みresource typeは、5つのmanifestツール（`sinter_validate_manifest`、
+`sinter_inspect_manifest`、`sinter_plan`、`sinter_plan_host`、
+`sinter_audit_host`）のすべてで受け付けられるか、すべてで何かを読み込む・
+接続する前に拒否されるかのどちらかです。planとauditが観測コマンドだけを
+送り、planの出力が既に伏せているもの以上を開示しないtypeを受け付けます。
+受け付ける各typeは、実際に送られたコマンドをboundary testで確認しています
+（実ホストではなくscripted targetに対して）。
+
+| type | validate / inspect / plan / plan_host / audit_host | ホストでの観測、または拒否の理由 |
+| --- | --- | --- |
+| `file`、`template` | 受け付ける | `stat`、ファイルの読み取り、ハッシュ。`source:`と`content: { secret: … }`は拒否。host planのテキスト差分は伏せる |
+| `directory`、`link` | 受け付ける | `stat`、`readlink` |
+| `package` | 受け付ける | `dpkg-query` / `rpm -q` |
+| `service` | 受け付ける | `systemctl show` |
+| `command` | 受け付ける | 実行しない。auditは`NOT_AUDITABLE` |
+| `user`、`group` | 受け付ける | `getent`（`shadow`は読まない）。`password_hash: { secret: … }`は拒否 |
+| `postgresql_role` | 受け付ける | `pg_authid`への固定の`SELECT`1つ。`password_verifier: { secret: … }`は拒否 |
+| `dnf_repository` | 受け付ける（v1.17.0） | `/etc/yum.repos.d/`直下の`.repo`ファイルと`/usr/bin/dnf`のリンクだけを読む。`dnf`は実行しない。認証情報を含むファイルはresourceをsensitiveにする（値は伏せる） |
+| `dnf_module` | 受け付ける（v1.17.0） | `/etc/dnf/modules.d/<name>.module`だけを読む。`dnf`は実行しない（メタデータの更新なし） |
+| `sysctl` | 受け付ける（v1.17.0） | `sysctl -n -- <name>`、`systemd-analyze cat-config sysctl.d`、`/etc/sysctl.d`の自身のファイル |
+| `timezone` | 受け付ける（v1.17.0） | `/etc/localtime`とzoneファイルの`stat` / `readlink` |
+| `locale` | 受け付ける（v1.17.0） | localeファイルを読む。planは`locale -a`も実行する。`localectl`はapplyのみ |
+| `nm_connection` | 受け付ける（v1.17.0） | `nmcli -t -e yes -f … connection show` / `device`とNetworkManagerの読み取り専用D-Bus呼び出し（introspection、`GetPermissions`、`GetDeviceByIpIface`）。secretの設定は読まない。NetworkManagerが既に動作している必要がある |
+| `systemd_timer` | 拒否 | `systemd-analyze calendar`が読み取り専用であることが未確認（DESIGN §42.4） |
+| `file_merge` | 拒否 | planとauditが、ターゲットのアカウントが読める任意のファイルについて、keyの現在値や特定の行の有無を開示してしまう |
+| `crypto_policy` | 拒否 | `update-crypto-policies --show`が読み取り専用であることが実ホストで未確認 |
+| `hostname` | 拒否 | `hostnamectl`はD-Bus経由でsystemd-hostnamedに問い合わせ、そのサービスを起動しうる（bus activation） |
+| `kernel_module` | 拒否 | `modprobe -n`が何も変更しないことが、すべての対応OSで証明されていない |
+| `tuned` | 拒否 | `tuned-adm`はTuneDデーモンと通信し、`tuned-adm verify`（audit）に副作用がないことが未測定 |
+| Resource Pluginのtype | 拒否 | `plugins:`は拒否。MCPにはplugin rootがない |
+
+受け付けるtypeのMCP経由での実ホスト測定はまだ行っていません。根拠は
+scripted targetに対するboundary testです。
+
 ## セキュリティモデル
 
 - **ツールは読み取り専用で、実行時の検査が変更を防ぎます。** 変更系の

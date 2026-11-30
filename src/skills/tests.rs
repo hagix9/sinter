@@ -344,6 +344,12 @@ fn builtin_skills_are_valid() {
 // ---------------------------------------------------------------------------
 // Registry
 
+/// Check ancestors only below `p` (the shared test volume is not under the
+/// tests' control); every component is still walked with O_NOFOLLOW.
+fn set_boundary(p: &Path) {
+    super::registry::TEST_BOUNDARY.with(|b| *b.borrow_mut() = Some(p.to_path_buf()));
+}
+
 fn write(p: &Path, body: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, body).unwrap();
@@ -359,6 +365,7 @@ fn source_tree(dir: &Path) {
 
 fn registry() -> (tempfile::TempDir, Registry) {
     let t = tempfile::tempdir().unwrap();
+    set_boundary(t.path());
     let r = Registry::open(&t.path().join("reg")).unwrap();
     (t, r)
 }
@@ -510,14 +517,17 @@ fn registry_detects_tampering_and_refuses_enable() {
 #[test]
 fn registry_root_must_be_private() {
     let t = tempfile::tempdir().unwrap();
+    set_boundary(t.path());
     let root = t.path().join("reg");
     std::fs::create_dir(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
-    // open() resets the mode it creates; an existing world-writable root is
-    // corrected to 0700 before use.
-    let r = Registry::open(&root).unwrap();
-    let mode = std::fs::metadata(r.root()).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+    // A root writable by others is refused, not silently corrected.
+    let e = Registry::open(&root).err().expect("refused");
+    assert!(e.0.contains("writable by group or others"), "{e}");
+    assert_eq!(
+        std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+        0o777
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -646,4 +656,226 @@ fn git_fetch_exact_commit_without_checkout() {
         &limits
     )
     .is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 audit fixes (H-1 descriptor walk and manifest binding, H-2 broader
+// credential screening, M-1 duplicate names, M-2 license files, M-5 reference
+// drift, M-8 URL query).
+
+fn snapshot_dir(reg: &Registry, ns: &str) -> std::path::PathBuf {
+    let n = reg.namespace(ns).unwrap();
+    reg.root().join("snapshots").join(ns).join(&n.snapshot)
+}
+
+#[test]
+fn h1_symlink_swapped_into_snapshot_path_is_refused() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    reg.add_dir("site", &src, &ImportOptions::default())
+        .unwrap();
+    let snap = snapshot_dir(&reg, "site");
+    // Replace files/one (a directory) with a symlink to an attacker copy.
+    let evil = t.path().join("evil");
+    std::fs::create_dir_all(evil.join("references")).unwrap();
+    std::fs::write(evil.join("SKILL.md"), skill_md("one")).unwrap();
+    std::fs::write(evil.join("references/r.md"), "ref\n").unwrap();
+    let one = snap.join("files/one");
+    std::fs::set_permissions(&one, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::rename(&one, t.path().join("moved-away")).unwrap();
+    std::os::unix::fs::symlink(&evil, &one).unwrap();
+    let e = reg.set_enabled("site", true).unwrap_err().0;
+    assert!(
+        e.contains("symbolic link") || e.contains("does not match"),
+        "{e}"
+    );
+    assert!(reg.verify().is_err());
+}
+
+#[test]
+fn h1_manifest_and_file_tampered_together_is_refused() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    reg.add_dir("site", &src, &ImportOptions::default())
+        .unwrap();
+    let snap = snapshot_dir(&reg, "site");
+    let f = snap.join("files/one/references/r.md");
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&f, "tampered\n").unwrap();
+    // Rewrite the manifest consistently with the tampered file.
+    let mp = snap.join("manifest.json");
+    std::fs::set_permissions(&mp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(&mp).unwrap()).unwrap();
+    for e in m["files"].as_array_mut().unwrap() {
+        if e["path"] == "one/references/r.md" {
+            e["sha256"] = serde_json::json!(sha256_hex(b"tampered\n"));
+            e["size"] = serde_json::json!(9);
+        }
+    }
+    std::fs::write(&mp, serde_json::to_vec_pretty(&m).unwrap()).unwrap();
+    let e = reg.set_enabled("site", true).unwrap_err().0;
+    assert!(e.contains("digest recorded in registry.toml"), "{e}");
+}
+
+#[test]
+fn h1_registry_toml_values_are_validated_before_use() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    reg.add_dir("site", &src, &ImportOptions::default())
+        .unwrap();
+    let toml_path = reg.root().join("registry.toml");
+    let text = std::fs::read_to_string(&toml_path).unwrap();
+    let n = reg.namespace("site").unwrap();
+    for (from, to) in [
+        (
+            format!("snapshot = \"{}\"", n.snapshot),
+            "snapshot = \"../../../elsewhere\"".to_string(),
+        ),
+        ("name = \"site\"".to_string(), "name = \"..\"".to_string()),
+    ] {
+        std::fs::write(&toml_path, text.replace(&from, &to)).unwrap();
+        assert!(reg.verify().is_err(), "accepted {to}");
+        if to.contains("..\"") {
+            assert!(
+                reg.remove("..").is_err(),
+                "remove of an invalid namespace name must be refused"
+            );
+            assert!(reg.root().exists());
+        }
+    }
+    std::fs::write(&toml_path, &text).unwrap();
+    assert!(reg.verify().is_ok());
+}
+
+#[test]
+fn h1_hard_link_in_snapshot_is_refused() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    reg.add_dir("site", &src, &ImportOptions::default())
+        .unwrap();
+    let snap = snapshot_dir(&reg, "site");
+    std::fs::hard_link(
+        snap.join("files/one/references/r.md"),
+        t.path().join("extra-link"),
+    )
+    .unwrap();
+    let e = reg.set_enabled("site", true).unwrap_err().0;
+    assert!(e.contains("hard link"), "{e}");
+}
+
+#[test]
+fn h2_broader_credential_screening() {
+    use screen::credential_class;
+    let jwt = format!(
+        "{}.{}.{}",
+        "eyJhbGciOiJIUzI1NiJ9",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+    );
+    let samples = [
+        format!("token: {jwt}"),
+        format!("{}-{}", "glpat", "abcdefghij0123456789"),
+        format!("key = {}{}", "sk_live_", "4eC39HqLyjWDarjtT1zdp7dc"),
+        "password: Tr0ub4dor&3xyz".to_string(),
+        format!(
+            "https://{}/services/{}",
+            "hooks.slack.com", "T00000000/B00000000/XXXXXXXX"
+        ),
+        format!("Authorization: Bearer {}", "abc123def456ghi789jkl"),
+        // base64 of a fake access key id
+        format!(
+            "data: {}",
+            base64(format!("id={}{}", "AK", "IA1234567890ABCDEF").as_bytes())
+        ),
+    ];
+    for s in &samples {
+        assert!(credential_class(s).is_some(), "missed: {}", s.len());
+    }
+    let clean = [
+        "password: <your-password>",
+        "password: ${DB_PASSWORD}",
+        "api_key = os.environ.get(\"API_KEY\")",
+        "\"authorization\": authorization",
+        "token: example-token-value",
+        "\"Resource\": f\"arn:aws:secretsmanager:{region}:{account}:secret:name-*\"",
+        "session_id = resp[\"session\"][\"id\"]",
+        "the secret is stored in AWS Secrets Manager",
+    ];
+    for s in clean {
+        assert!(credential_class(s).is_none(), "false positive: {s}");
+    }
+    // Three levels of encoding are refused as unclassifiable.
+    let lvl3 =
+        base64(base64(base64(b"just some harmless padding text here").as_bytes()).as_bytes());
+    assert_eq!(
+        credential_class(&format!("blob {lvl3}")),
+        Some("nested encoding")
+    );
+}
+
+#[test]
+fn m1_duplicate_skill_names_refused_at_import() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    write(&src.join("LICENSE"), "MIT\n");
+    write(&src.join("a/foo/SKILL.md"), &skill_md("foo"));
+    write(&src.join("b/foo/SKILL.md"), &skill_md("foo"));
+    let e = reg
+        .add_dir("site", &src, &ImportOptions::default())
+        .unwrap_err()
+        .0;
+    assert!(e.contains("names must be unique"), "{e}");
+}
+
+#[test]
+fn m2_license_files_are_served_with_each_skill() {
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    write(&src.join("NOTICE"), "notice\n");
+    reg.add_dir("site", &src, &ImportOptions::default())
+        .unwrap();
+    reg.set_enabled("site", true).unwrap();
+    reg.set_scope("site", Scope::Local).unwrap();
+    for s in reg.served(Scope::Local).unwrap() {
+        assert_eq!(
+            s.file("_source/LICENSE").unwrap().bytes,
+            b"MIT License\n",
+            "{}",
+            s.name
+        );
+        assert_eq!(s.file("_source/NOTICE").unwrap().bytes, b"notice\n");
+        assert!(s.entry()["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"].as_str().unwrap().ends_with("/_source/LICENSE")));
+    }
+}
+
+#[test]
+fn m5_builtin_resource_reference_matches_docs_data() {
+    assert_eq!(
+        include_bytes!("../../skills/builtin/sinter-resource-reference/references/resources.json")
+            .as_slice(),
+        include_bytes!("../../docs-site/src/data/resources.json").as_slice(),
+        "skills/builtin resources.json drifted from docs-site/src/data/resources.json"
+    );
+    assert_eq!(
+        include_bytes!(
+            "../../skills/builtin/sinter-resource-reference/references/resources.ja.json"
+        )
+        .as_slice(),
+        include_bytes!("../../docs-site/src/data/resources.ja.json").as_slice(),
+    );
+}
+
+#[test]
+fn m8_source_url_with_query_or_fragment_refused() {
+    assert!(git::validate_url("https://github.com/a/b?access_token=x").is_err());
+    assert!(git::validate_url("https://github.com/a/b#frag").is_err());
 }

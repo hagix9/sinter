@@ -524,7 +524,8 @@ fn systemd_timer_is_refused_by_every_manifest_tool() {
 
 #[test]
 fn file_merge_is_refused_by_every_manifest_tool() {
-    // The MCP boundary does not widen with the new resource type.
+    // Plan and audit would disclose the current value of a key (or whether
+    // an exact line is present) in any file the target account can read.
     let mut m = Mcp::start();
     init(&mut m);
     let manifest = "version: 1\nresources:\n  - id: m\n    type: file_merge\n    with: { path: /etc/hosts, merge: line, line: \"192.0.2.1 a.example.invalid\" }\n";
@@ -553,102 +554,9 @@ fn file_merge_is_refused_by_every_manifest_tool() {
 }
 
 #[test]
-fn nm_connection_is_refused_by_every_manifest_tool() {
-    // DESIGN §45.10: NetworkManager observations are not measured on real
-    // hosts; MCP does not offer the type (and stays read-only either way).
-    let mut m = Mcp::start();
-    init(&mut m);
-    let manifest = "version: 1\nresources:\n  - id: n\n    type: nm_connection\n    with: { name: lan, ifname: eth1 }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
-        (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
-        ),
-        (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-    ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted an nm_connection manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("nm_connection"), "{tool}: {msg}");
-    }
-}
-
-#[test]
-fn dnf_module_is_refused_by_every_manifest_tool() {
-    // The DNF module state observation is not measured on real hosts; MCP
-    // does not offer the type (and stays read-only either way).
-    let mut m = Mcp::start();
-    init(&mut m);
-    let manifest = "version: 1\nresources:\n  - id: n\n    type: dnf_module\n    with: { name: nodejs, stream: \"20\", state: enabled }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
-        (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
-        ),
-        (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-    ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted a dnf_module manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("dnf_module"), "{tool}: {msg}");
-    }
-}
-
-#[test]
-fn sysctl_is_refused_by_every_manifest_tool() {
-    // `sysctl -n` is not measured on real hosts; MCP does not offer the
-    // type (and stays read-only either way).
-    let mut m = Mcp::start();
-    init(&mut m);
-    let manifest = "version: 1\nresources:\n  - id: n\n    type: sysctl\n    with: { name: vm.swappiness, value: 10 }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
-        (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
-        ),
-        (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-    ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted a sysctl manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("sysctl"), "{tool}: {msg}");
-    }
-}
-
-#[test]
 fn tuned_is_refused_by_every_manifest_tool() {
-    // No TuneD observation is measured on real hosts; MCP does not offer
-    // the type (and stays read-only either way).
+    // `tuned-adm` talks to the TuneD daemon and `tuned-adm verify` is not
+    // measured to be free of side effects; MCP does not offer the type.
     let mut m = Mcp::start();
     init(&mut m);
     let manifest =
@@ -679,8 +587,8 @@ fn tuned_is_refused_by_every_manifest_tool() {
 
 #[test]
 fn hostname_is_refused_by_every_manifest_tool() {
-    // `hostnamectl` is not measured on real hosts; MCP does not offer the
-    // type (and stays read-only either way).
+    // `hostnamectl` asks systemd-hostnamed over D-Bus, which starts the
+    // service by bus activation: not free of side effects, so not offered.
     let mut m = Mcp::start();
     init(&mut m);
     let manifest =
@@ -742,70 +650,6 @@ fn kernel_module_is_refused_by_every_manifest_tool() {
 }
 
 #[test]
-fn timezone_is_refused_by_every_manifest_tool() {
-    // The timezone observation is not measured on every supported OS; MCP
-    // does not offer the type (and stays read-only either way).
-    let mut m = Mcp::start();
-    init(&mut m);
-    let manifest =
-        "version: 1\nresources:\n  - id: n\n    type: timezone\n    with: { name: Asia/Tokyo }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
-        (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
-        ),
-        (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-    ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted a timezone manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("timezone"), "{tool}: {msg}");
-    }
-}
-
-#[test]
-fn locale_is_refused_by_every_manifest_tool() {
-    // The locale observation is not measured on every supported OS; MCP
-    // does not offer the type (and stays read-only either way).
-    let mut m = Mcp::start();
-    init(&mut m);
-    let manifest =
-        "version: 1\nresources:\n  - id: n\n    type: locale\n    with: { lang: en_US.UTF-8 }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
-        (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
-        ),
-        (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-    ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted a locale manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("locale"), "{tool}: {msg}");
-    }
-}
-
-#[test]
 fn crypto_policy_is_refused_by_every_manifest_tool() {
     // `update-crypto-policies --show` is not confirmed read-only on real
     // hosts; MCP does not offer the type (and stays read-only either way).
@@ -837,33 +681,64 @@ fn crypto_policy_is_refused_by_every_manifest_tool() {
 }
 
 #[test]
-fn dnf_repository_is_refused_by_every_manifest_tool() {
-    // The repository file handling is not measured on real hosts; MCP does
-    // not offer the type (and stays read-only either way).
+fn read_only_types_are_accepted_by_every_manifest_tool() {
+    // v1.17.0 Phase 1b: these types plan and audit with observation commands
+    // only (the boundary tests in src/mcp_boundary_tests.rs check the
+    // commands sent), so every manifest tool accepts them. The host tools
+    // then refuse only the unknown target: the policy check passed first.
     let mut m = Mcp::start();
     init(&mut m);
-    let manifest = "version: 1\nresources:\n  - id: r\n    type: dnf_repository\n    with: { name: crb, file: /etc/yum.repos.d/rocky.repo, enabled: true }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
+    let cases = [
         (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
+            "dnf_repository",
+            "name: crb, file: /etc/yum.repos.d/rocky.repo, enabled: true, gpgcheck: true",
         ),
+        ("dnf_module", "name: nodejs, stream: \"20\", state: enabled"),
+        ("sysctl", "name: vm.swappiness, value: 10"),
+        ("timezone", "name: Asia/Tokyo"),
+        ("locale", "lang: en_US.UTF-8"),
         (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
-        ),
-        (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
+            "nm_connection",
+            "name: lan, ifname: eth1, ipv4: { method: manual, addresses: [192.0.2.10/24] }",
         ),
     ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted a dnf_repository manifest: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("dnf_repository"), "{tool}: {msg}");
+    let mut id = 10;
+    for (ty, with) in cases {
+        let manifest =
+            format!("version: 1\nresources:\n  - id: r\n    type: {ty}\n    with: {{ {with} }}\n");
+        id += 1;
+        let (is_err, v) = Mcp::payload(&m.tool(
+            id,
+            "sinter_validate_manifest",
+            json!({"manifest": manifest}),
+        ));
+        assert!(!is_err, "{ty}: {v}");
+        assert_eq!(v["valid"], true, "{ty}: {v}");
+        assert_eq!(v["resources"], 1, "{ty}: {v}");
+        id += 1;
+        let (is_err, v) =
+            Mcp::payload(&m.tool(id, "sinter_inspect_manifest", json!({"manifest": manifest})));
+        assert!(!is_err, "{ty}: {v}");
+        assert_eq!(v["resources"][0]["type"], ty, "{ty}: {v}");
+        assert_eq!(v["resources"][0]["id"], "r", "{ty}: {v}");
+        // The canned targets do not model every host detail: a plan may end
+        // in plan_error, but never in the MCP policy refusal.
+        id += 1;
+        let (_, v) = Mcp::payload(&m.tool(
+            id,
+            "sinter_plan",
+            json!({"manifest": manifest, "target": "rocky9"}),
+        ));
+        assert!(!v.to_string().contains("may not use"), "{ty}: {v}");
+        for tool in ["sinter_plan_host", "sinter_audit_host"] {
+            id += 1;
+            let (is_err, v) =
+                Mcp::payload(&m.tool(id, tool, json!({"manifest": manifest, "target": "web01"})));
+            assert!(is_err, "{tool} {ty}: {v}");
+            let msg = v["error"]["message"].as_str().unwrap_or_default();
+            assert!(!msg.contains("may not use"), "{tool} {ty}: {msg}");
+            assert!(msg.contains("web01"), "{tool} {ty}: {msg}");
+        }
     }
 }
 

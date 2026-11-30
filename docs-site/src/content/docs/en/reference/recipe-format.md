@@ -279,7 +279,7 @@ a path read-only (see [audit](/en/reference/cli/)).
 | Field | Required | Type | Notes |
 |-------|----------|------|-------|
 | `id` | yes | string | Unique; also used by `depends_on`, `notify`, `registers`. |
-| `type` | yes | string | `file`, `directory`, `link`, `template`, `command`, `package`, `service`, [`group`](/en/reference/resources/group/) and [`user`](/en/reference/resources/user/), or a `<plugin>.<name>` type from an enabled [Resource Plugin](/en/reference/resource-plugins/) (from v1.9.0). |
+| `type` | yes | string | One of the 22 built-in types — [`file`](/en/reference/resources/file/), [`directory`](/en/reference/resources/directory/), [`link`](/en/reference/resources/link/), [`template`](/en/reference/resources/template/), [`command`](/en/reference/resources/command/), [`package`](/en/reference/resources/package/), [`service`](/en/reference/resources/service/), [`systemd_timer`](/en/reference/resources/systemd_timer/), [`nm_connection`](/en/reference/resources/nm_connection/), [`group`](/en/reference/resources/group/), [`user`](/en/reference/resources/user/), [`postgresql_role`](/en/reference/resources/postgresql_role/), [`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/) — or a `<plugin>.<name>` type from an enabled [Resource Plugin](/en/reference/resource-plugins/) (from v1.9.0). |
 | `with` | yes | map | Type-specific parameters (see each resource page). |
 | `when` | no | string | Boolean expression gating this resource and dependents. |
 | `loop` | no | list | Expand once per item; `{{ item }}` in fields. |
@@ -292,10 +292,12 @@ a path read-only (see [audit](/en/reference/cli/)).
 | Field | Required | Notes |
 |-------|----------|-------|
 | `id` | yes | Unique across resources and handlers. |
-| `type` | no | Handler type; default `service`. `service`, `ca_trust` and `command` are implemented; any other value is rejected at validation. |
+| `type` | no | Handler type; default `service`. `service`, `ca_trust`, `command` and (from v1.15.0) `plugin` are implemented; any other value is rejected at validation. |
 | `service` | yes (type `service`) | Target service. Not allowed on the other types. |
 | `action` | yes (type `service`) | `restart` or `reload`. Not allowed on the other types. |
 | `with` | yes (type `command`) | `program` (absolute path), `args` (list of strings) and `timeout_seconds` (1–3600). Not allowed on the other types. |
+| `plugin` | yes (type `plugin`) | Id of an enabled [Resource Plugin](/en/reference/resource-plugins/#firewalld-030) (`[a-z0-9_-]`, 1–64 bytes). Not allowed on the other types. |
+| `op` | yes (type `plugin`) | A handler operation of that plugin's catalog, allowed in the trust file (same characters). Not allowed on the other types. |
 | `sensitive` | no | Redact handler details. |
 
 Handlers run once at apply end, only when a changed resource notified them.

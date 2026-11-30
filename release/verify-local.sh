@@ -21,9 +21,9 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-STEPS=(env fmt clippy test-build installer release-tests gateway-fmt
+STEPS=(env fmt clippy test-build unit-tests installer release-tests gateway-fmt
        gateway-clippy build public-tree examples-selftest examples
-       openstack-secrets tutorial-tests tutorial-commands gateway-tests)
+       openstack-secrets tutorial-tests tutorial-commands gateway-tests advisories)
 
 jobs=4
 only=""
@@ -74,11 +74,18 @@ run_step() {
   fi
 }
 
+# The release unittest suite in parallel shards. Each shard records the
+# tests it actually ran; the union is then checked against the discovered
+# suite (every test exactly once, none failed). Every command is checked
+# explicitly: this function runs inside `if` in run_step, where `set -e` does
+# not apply.
 release_tests() {
-  python3 release/run_unittest_shard.py --shards "$jobs" --check
-  local pids=() k rc=0
+  local times=() pids=() k rc=0
+  [ -f release/shard-times.json ] && times=(--times release/shard-times.json)
+  python3 release/run_unittest_shard.py --shards "$jobs" --plan "${times[@]}" || return 1
   for ((k = 0; k < jobs; k++)); do
-    python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" \
+    python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" "${times[@]}" \
+      --record "$logdir/release-tests.shard$k.json" \
       > "$logdir/release-tests.shard$k.log" 2>&1 &
     pids+=("$!")
   done
@@ -89,13 +96,41 @@ release_tests() {
       rc=1
     fi
   done
+  local records=()
+  for ((k = 0; k < jobs; k++)); do
+    [ -f "$logdir/release-tests.shard$k.json" ] || { echo "shard $k left no record"; return 1; }
+    records+=("$logdir/release-tests.shard$k.json")
+  done
+  python3 release/run_unittest_shard.py --verify-records "${records[@]}" || return 1
   return "$rc"
+}
+
+# Rust tests that do not change the host (unit tests against the scripted
+# target and the MCP and PTY integration tests). The root integration suite
+# that changes the host stays in the release gate (RELEASE.md step 4).
+unit_tests() {
+  cargo test --locked --all-features --lib --bins || return 1
+  cargo test --locked --all-features --test mcp --test progress_cli_output || return 1
+}
+
+# Dependency advisories with the same pinned osv-scanner as advisories.yml,
+# when it is available on this machine; otherwise the step fails with a
+# reason (never a silent pass).
+advisories() {
+  local want="2.6.0" bin="${OSV_SCANNER:-$(command -v osv-scanner || true)}"
+  if [ -z "$bin" ]; then
+    echo "osv-scanner $want not found (set OSV_SCANNER=/path, or dispatch advisories.yml)"
+    return 1
+  fi
+  "$bin" --version 2>&1 | grep -q "$want" || { echo "osv-scanner is not version $want"; return 1; }
+  "$bin" scan source --lockfile Cargo.lock --lockfile gateway/Cargo.lock
 }
 
 run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version 2>/dev/null || echo "node: not installed (tutorial steps need it)"'
 run_step fmt cargo fmt --check
 run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
 run_step test-build cargo test --locked --all-targets --all-features --no-run
+run_step unit-tests unit_tests
 run_step installer python3 tests/installer/test_install.py
 run_step release-tests release_tests
 run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
@@ -108,6 +143,7 @@ run_step openstack-secrets cargo test --locked --all-features --test openstack_g
 run_step tutorial-tests node --test docs-site/scripts/check-tutorial-commands.test.mjs
 run_step tutorial-commands env SINTER_BIN="$bin" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
 run_step gateway-tests env SINTER_BIN="$bin" cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+run_step advisories advisories
 
 echo "summary: $summary"
 cat "$summary"

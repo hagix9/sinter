@@ -269,7 +269,7 @@ allow_writable_parents = ["/opt/myapp/drop"]
 | フィールド | 必須 | 型 | 補足 |
 |-----------|------|-----|------|
 | `id` | はい | string | 一意。`depends_on`、`notify`、`registers` でも使われる。 |
-| `type` | はい | string | `file`、`directory`、`link`、`template`、`command`、`package`、`service`、[`group`](/ja/reference/resources/group/) と [`user`](/ja/reference/resources/user/)、または有効にした [Resource Plugin](/ja/reference/resource-plugins/) の `<plugin>.<name>` タイプ（v1.9.0 から）。 |
+| `type` | はい | string | 22 の組み込みタイプ（[`file`](/ja/reference/resources/file/)、[`directory`](/ja/reference/resources/directory/)、[`link`](/ja/reference/resources/link/)、[`template`](/ja/reference/resources/template/)、[`command`](/ja/reference/resources/command/)、[`package`](/ja/reference/resources/package/)、[`service`](/ja/reference/resources/service/)、[`systemd_timer`](/ja/reference/resources/systemd_timer/)、[`nm_connection`](/ja/reference/resources/nm_connection/)、[`group`](/ja/reference/resources/group/)、[`user`](/ja/reference/resources/user/)、[`postgresql_role`](/ja/reference/resources/postgresql_role/)、[`file_merge`](/ja/reference/resources/file_merge/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/)）のいずれか、または有効にした [Resource Plugin](/ja/reference/resource-plugins/) の `<plugin>.<name>` タイプ（v1.9.0 から）。 |
 | `with` | はい | map | タイプ固有のパラメータ（各リソースページを参照）。 |
 | `when` | いいえ | string | このリソースと依存先をゲートする boolean 式。 |
 | `loop` | いいえ | list | アイテムごとに 1 回展開。フィールド内で `{{ item }}`。 |
@@ -282,10 +282,12 @@ allow_writable_parents = ["/opt/myapp/drop"]
 | フィールド | 必須 | 補足 |
 |-----------|------|------|
 | `id` | はい | リソースとハンドラをまたいで一意。 |
-| `type` | いいえ | ハンドラの種別。既定は `service`。`service`、`ca_trust`、`command` が実装されています。それ以外の値は検証で拒否されます。 |
+| `type` | いいえ | ハンドラの種別。既定は `service`。`service`、`ca_trust`、`command` と（v1.15.0 から）`plugin` が実装されています。それ以外の値は検証で拒否されます。 |
 | `service` | はい（種別 `service`） | 対象サービス。他の種別では指定できません。 |
 | `action` | はい（種別 `service`） | `restart` または `reload`。他の種別では指定できません。 |
 | `with` | はい（種別 `command`） | `program`（絶対パス）、`args`（文字列のリスト）、`timeout_seconds`（1〜3600）。他の種別では指定できません。 |
+| `plugin` | はい（種別 `plugin`） | 有効にした [Resource Plugin](/ja/reference/resource-plugins/#firewalld-030) の id（`[a-z0-9_-]`、1〜64 バイト）。他の種別では指定できません。 |
+| `op` | はい（種別 `plugin`） | そのプラグインのカタログにあり、トラストファイルで許可されたハンドラ操作（同じ文字種）。他の種別では指定できません。 |
 | `sensitive` | いいえ | ハンドラの詳細をマスクする。 |
 
 ハンドラは apply の最後に 1 回だけ実行されます。変更されたリソースが

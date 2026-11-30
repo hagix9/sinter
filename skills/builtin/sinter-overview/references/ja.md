@@ -78,10 +78,10 @@ MCP が意図的にできないこと:
 - シークレットの復号: `{ secret: ... }` を含むマニフェストは拒否。
 - プラグインの読み込み: `plugins` を宣言したマニフェストは拒否。
 - `allow_writable_parents` の使用。
-- タイプ `systemd_timer`、`nm_connection`、`file_merge`、`dnf_repository`、
-  `dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`timezone`、`locale`、
-  `kernel_module`、`tuned` の使用（v1.16.0 では、観測が実ホストで測定または
-  読み取り専用と確認されるまで拒否）。
+- タイプ `systemd_timer`、`file_merge`、`crypto_policy`、`hostname`、
+  `kernel_module`、`tuned` の使用（観測が実ホストで読み取り専用と確認される
+  まで拒否。`nm_connection`、`dnf_repository`、`dnf_module`、`sysctl`、
+  `timezone`、`locale` は v1.17.0 から読み取り専用で受け付ける）。
 - リモートのファイル本文を返すこと: 内容の差分は伏せられる。
 
 マニフェストはインライン文字列のみで、最大 4 MiB です。拒否される機能を使う

@@ -334,6 +334,65 @@ fn redact_bounded(text: &str, needle: &str) -> String {
     out
 }
 
+/// Built-in resource types that MCP manifests may not use, each with the
+/// reason (v1.17.0 Phase 1b). Every other built-in type is offered because
+/// its plan and audit send only observation commands: mutation needs a
+/// permit a `Mode::Plan` engine cannot produce, and the observations of the
+/// offered types are fixed-argv reads (`stat`, `readlink`, file reads,
+/// `systemctl show`, `sysctl -n`, `locale -a`, the `nmcli ... connection
+/// show` / `device` queries and NetworkManager's read-only D-Bus calls).
+/// The boundary tests in `mcp_boundary_tests.rs` check each offered type on
+/// the commands actually sent. A type stays here while its observation is
+/// not provably free of side effects or would disclose more than the plan
+/// output redacts.
+const MCP_REFUSED_TYPES: &[(&str, &str)] = &[
+    // DESIGN §42.4: `systemd-analyze calendar` must be confirmed read-only
+    // from the systemd source and on every supported target first.
+    (
+        "systemd_timer",
+        "its target-side calendar check is not confirmed read-only (DESIGN §42.4)",
+    ),
+    // Audit reports the current value of a managed key (and whether an exact
+    // line is present) in any file the profile's account can read; MCP does
+    // not redact audit details, so it would disclose file content.
+    (
+        "file_merge",
+        "its plan and audit disclose the current content of a key or line in any \
+         file the target account can read",
+    ),
+    // `update-crypto-policies --show` is not confirmed read-only (DESIGN §53).
+    (
+        "crypto_policy",
+        "its update-crypto-policies observation is not confirmed read-only on real hosts",
+    ),
+    // `hostnamectl` asks systemd-hostnamed over D-Bus, which starts that
+    // service by bus activation when it is not running.
+    (
+        "hostname",
+        "its hostnamectl observation can start systemd-hostnamed (D-Bus activation), \
+         so it is not free of side effects",
+    ),
+    // DESIGN §62: that `modprobe -n` changes nothing on every OS is NOT PROVEN.
+    (
+        "kernel_module",
+        "its modprobe dry run is not proven read-only on every supported OS",
+    ),
+    // DESIGN §57: `tuned-adm` talks to the TuneD daemon, and `tuned-adm verify`
+    // (run by audit when requested) is not measured to be free of side effects.
+    (
+        "tuned",
+        "its tuned-adm observation is not proven free of side effects",
+    ),
+];
+
+/// The reason a built-in resource type is not offered over MCP, if it is not.
+fn mcp_refused_type(type_: &str) -> Option<&'static str> {
+    MCP_REFUSED_TYPES
+        .iter()
+        .find(|(t, _)| *t == type_)
+        .map(|(_, why)| *why)
+}
+
 /// R2/R3: structural manifest-authority boundary for ALL MCP manifest
 /// tools. Operates on the parsed `Document` produced by the same production
 /// parser the CLI uses, so every spelling the grammar accepts — plain,
@@ -381,146 +440,14 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
         });
     }
     for r in &doc.resources {
-        // `systemd_timer` checks every OnCalendar expression with the
-        // target's `systemd-analyze`. Until that command is confirmed
-        // read-only on every supported target (DESIGN §42.4), MCP does not
-        // offer the type, so no MCP tool can make a host run it.
-        // `nm_connection` reads and changes NetworkManager through forms
-        // that are not measured on real hosts yet (DESIGN §45.10); MCP does
-        // not offer it (MCP stays read-only either way).
-        if r.type_ == "nm_connection" {
+        if let Some(why) = mcp_refused_type(&r.type_) {
             return Err(ToolError {
                 category: "invalid_manifest",
                 kind: Some("schema"),
-                message: "MCP manifests may not use the nm_connection resource type \
-                          yet — its NetworkManager observations are not measured on \
-                          real hosts (DESIGN §45.10)"
-                    .to_string(),
-            });
-        }
-        // `file_merge` is not offered over MCP in this release: the MCP
-        // boundary does not widen with a new resource type.
-        if r.type_ == "file_merge" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the file_merge resource type \
-                          yet — it is not offered over MCP in this release"
-                    .to_string(),
-            });
-        }
-        // `dnf_repository` decides from a repository file whose reading by
-        // DNF is not measured on real hosts yet; MCP does not offer it.
-        if r.type_ == "dnf_repository" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the dnf_repository resource type \
-                          yet — its repository file handling is not measured on real \
-                          hosts"
-                    .to_string(),
-            });
-        }
-        // `dnf_module` reads DNF's module state file and runs `dnf module`;
-        // neither is measured on real hosts yet, so MCP does not offer it.
-        if r.type_ == "dnf_module" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the dnf_module resource type \
-                          yet — its DNF module state observation is not measured on \
-                          real hosts"
-                    .to_string(),
-            });
-        }
-        // `crypto_policy` runs `update-crypto-policies --show` on the
-        // target; until that is confirmed read-only on real hosts, MCP does
-        // not offer the type.
-        if r.type_ == "crypto_policy" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the crypto_policy resource type \
-                          yet — its update-crypto-policies observation is not \
-                          confirmed read-only on real hosts"
-                    .to_string(),
-            });
-        }
-        // `sysctl` runs `sysctl -n` on the target; until that is measured on
-        // real hosts, MCP does not offer the type.
-        if r.type_ == "sysctl" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the sysctl resource type yet — \
-                          its kernel parameter observation is not measured on real \
-                          hosts"
-                    .to_string(),
-            });
-        }
-        // `hostname` runs `hostnamectl` on the target; until that is
-        // measured on real hosts, MCP does not offer the type.
-        if r.type_ == "hostname" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the hostname resource type yet — \
-                          its hostnamectl observation is not measured on real hosts"
-                    .to_string(),
-            });
-        }
-        // `timezone` reads `/etc/localtime` and its zone files; until that
-        // is measured on every supported OS, MCP does not offer the type.
-        if r.type_ == "timezone" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the timezone resource type yet — \
-                          its observation is not measured on every supported OS"
-                    .to_string(),
-            });
-        }
-        // `locale` reads the locale file and runs `locale -a`; until that
-        // is measured on every supported OS, MCP does not offer the type.
-        if r.type_ == "locale" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the locale resource type yet — \
-                          its observation is not measured on every supported OS"
-                    .to_string(),
-            });
-        }
-        // `kernel_module` runs `modprobe -n`, whose freedom from side effects
-        // is not proven on every OS; MCP does not offer the type.
-        if r.type_ == "kernel_module" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the kernel_module resource type yet — \
-                          its modprobe dry run is not proven read-only on every supported OS"
-                    .to_string(),
-            });
-        }
-        // `tuned` reads TuneD's state and runs `tuned-adm`; no form of it
-        // is measured on real hosts, so MCP does not offer the type.
-        if r.type_ == "tuned" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the tuned resource type yet — \
-                          its TuneD observation is not measured on real hosts"
-                    .to_string(),
-            });
-        }
-        if r.type_ == "systemd_timer" {
-            return Err(ToolError {
-                category: "invalid_manifest",
-                kind: Some("schema"),
-                message: "MCP manifests may not use the systemd_timer resource type \
-                          yet — its target-side calendar check is not confirmed \
-                          read-only (DESIGN §42.4)"
-                    .to_string(),
+                message: format!(
+                    "MCP manifests may not use the {} resource type yet — {}",
+                    r.type_, why
+                ),
             });
         }
         if r.with.contains_key("source") {
@@ -1188,13 +1115,93 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
 /// (empty when `--targets-file` was not given — host tools then fail
 /// closed as unknown target); `state.skills` is `Some` when the Skills
 /// extension is enabled.
+/// Upper bound on one JSON-RPC message (one stdio line). Larger lines are
+/// discarded up to their newline and answered with -32600; memory use stays
+/// bounded whatever the client sends.
+pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// One line read with [`read_bounded_line`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum BoundedLine {
+    Line(String),
+    TooLarge,
+    /// Not UTF-8: treated like the previous `lines()` error (stop serving).
+    NotUtf8,
+}
+
+/// Read one `\n`-terminated line of at most `cap` bytes; `None` at EOF.
+pub fn read_bounded_line<R: BufRead>(
+    r: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<BoundedLine>> {
+    let mut buf = Vec::new();
+    let mut too_large = false;
+    let mut saw_any = false;
+    loop {
+        let chunk = r.fill_buf()?;
+        if chunk.is_empty() {
+            if !saw_any {
+                return Ok(None);
+            }
+            break;
+        }
+        saw_any = true;
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !too_large {
+            if buf.len() + take > cap.saturating_add(1) {
+                too_large = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        r.consume(take);
+        if done {
+            break;
+        }
+    }
+    if too_large {
+        return Ok(Some(BoundedLine::TooLarge));
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    Ok(Some(match String::from_utf8(buf) {
+        Ok(s) => BoundedLine::Line(s),
+        Err(_) => BoundedLine::NotUtf8,
+    }))
+}
+
 pub fn serve_with(state: modern::ServerState) -> Result<(), SinterError> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
+    let mut input = stdin.lock();
+    loop {
+        let line = match read_bounded_line(&mut input, MAX_MESSAGE_BYTES) {
+            Ok(None) => break,
+            Ok(Some(BoundedLine::Line(l))) => l,
+            Ok(Some(BoundedLine::TooLarge)) => {
+                let s = serde_json::to_string(&json!({
+                    "jsonrpc": "2.0", "id": Value::Null,
+                    "error": { "code": -32600, "message": "invalid request: message too large" }
+                }))
+                .map_err(|e| SinterError::unknown(format!("json encode: {e}")))?;
+                writeln!(out, "{s}").map_err(|e| SinterError::unknown(format!("stdout: {e}")))?;
+                out.flush()
+                    .map_err(|e| SinterError::unknown(format!("stdout: {e}")))?;
+                continue;
+            }
+            Ok(Some(BoundedLine::NotUtf8)) => {
+                eprintln!("sinter-mcp: stdin error: stream did not contain valid UTF-8");
+                break;
+            }
             Err(e) => {
                 eprintln!("sinter-mcp: stdin error: {e}");
                 break;

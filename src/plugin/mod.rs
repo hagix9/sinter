@@ -24,7 +24,7 @@ pub mod format;
 #[cfg(unix)]
 pub mod install;
 pub mod manage;
-mod protect;
+pub(crate) mod protect;
 pub(crate) mod run;
 pub mod verify;
 

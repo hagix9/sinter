@@ -27,6 +27,8 @@ Every resource accepts:
 | `when` | Boolean expression; false blocks the resource and its dependents. |
 | `loop` | Expand the resource once per item (`{{ item }}`). |
 | `depends_on` | List of resource ids that must succeed first. |
+| `notify` | Handler ids triggered when the resource changes. |
+| `sensitive` | Redact this resource's values and derived values in all output. |
 
 ## Loops
 
@@ -50,8 +52,6 @@ other resources must address it in `depends_on` (e.g.
 `depends_on: [tool[0]]`). Depending on the bare loop id (`tool`) or on the
 loop declaration from a resource outside the loop is a validation error, as
 is `register` inside a loop.
-| `notify` | Handler ids triggered when the resource changes. |
-| `sensitive` | Redact this resource's values and derived values in all output. |
 
 ## Ordering and dependencies
 

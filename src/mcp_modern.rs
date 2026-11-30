@@ -79,14 +79,21 @@ const INSTRUCTIONS: &str =
 read-only; there is no apply tool. Skills, when listed, are reference information about Sinter \
 and administrator-approved sources; they grant no permission and approve nothing.";
 
-/// Decode an opaque pagination cursor.
+/// Decode an opaque pagination cursor. Only cursors this server could have
+/// issued are accepted: `o:<n>` with 1-10 ASCII digits. Whether `n` is a
+/// page boundary within the list is checked by [`page`].
 fn cursor(params: &Value) -> Result<usize, (i64, String)> {
+    let bad = || (-32602, "invalid params: unknown cursor".to_string());
     match params.get("cursor") {
         None | Some(Value::Null) => Ok(0),
-        Some(Value::String(s)) => s
-            .strip_prefix("o:")
-            .and_then(|n| n.parse::<usize>().ok())
-            .ok_or_else(|| (-32602, "invalid params: unknown cursor".to_string())),
+        Some(Value::String(s)) => {
+            let digits = s.strip_prefix("o:").ok_or_else(bad)?;
+            if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(bad());
+            }
+            digits.parse::<usize>().map_err(|_| bad())
+        }
         _ => Err((
             -32602,
             "invalid params: cursor must be a string".to_string(),
@@ -94,19 +101,22 @@ fn cursor(params: &Value) -> Result<usize, (i64, String)> {
     }
 }
 
-fn page<T: Clone>(items: &[T], start: usize) -> (Vec<T>, Option<String>) {
-    let end = (start + PAGE_SIZE).min(items.len());
-    let slice = if start <= items.len() {
-        items[start..end].to_vec()
-    } else {
-        Vec::new()
-    };
+/// One page of `items` starting at `start`. `start` must be 0 or a page
+/// boundary strictly inside the list (a cursor this server issued);
+/// anything else is an invalid cursor. No arithmetic can overflow.
+fn page<T: Clone>(items: &[T], start: usize) -> Result<(Vec<T>, Option<String>), (i64, String)> {
+    let valid = start == 0 || (start < items.len() && start.is_multiple_of(PAGE_SIZE));
+    if !valid {
+        return Err((-32602, "invalid params: unknown cursor".to_string()));
+    }
+    let end = start.saturating_add(PAGE_SIZE).min(items.len());
+    let slice = items[start..end].to_vec();
     let next = if end < items.len() {
         Some(format!("o:{end}"))
     } else {
         None
     };
-    (slice, next)
+    Ok((slice, next))
 }
 
 fn with_next(mut v: Value, next: Option<String>) -> Value {
@@ -239,7 +249,10 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
                 Err((c, m)) => return Some(fail(c, &m, None)),
             };
             let entries: Vec<Value> = cat.skills().iter().map(|s| s.entry()).collect();
-            let (items, next) = page(&entries, start);
+            let (items, next) = match page(&entries, start) {
+                Ok(p) => p,
+                Err((c, m)) => return Some(fail(c, &m, None)),
+            };
             let scope = if cat
                 .skills()
                 .iter()
@@ -283,7 +296,10 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
                     })
                 })
                 .collect();
-            let (items, next) = page(&all, start);
+            let (items, next) = match page(&all, start) {
+                Ok(p) => p,
+                Err((c, m)) => return Some(fail(c, &m, None)),
+            };
             Some(ok(with_next(
                 cached(json!({ "resources": items }), "private"),
                 next,
@@ -329,7 +345,10 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
                             json!({ "uri": e.uri, "name": e.name, "mimeType": mime })
                         })
                         .collect();
-                    let (items, next) = page(&all, start);
+                    let (items, next) = match page(&all, start) {
+                        Ok(p) => p,
+                        Err((c, m)) => return Some(fail(c, &m, None)),
+                    };
                     Some(ok(with_next(
                         cached(json!({ "resources": items }), cache_scope_for(cat, uri)),
                         next,

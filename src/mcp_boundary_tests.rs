@@ -122,20 +122,76 @@ fn mutation(c: &CommandRecord) -> Option<&'static str> {
         "sh" | "bash" | "dash" | "env" | "sudo" | "setpriv" | "psql" | "curl" | "wget" => {
             Some("command execution")
         }
+        "sysctl"
+            if has("-w")
+                || has("-p")
+                || has("--system")
+                || has("--load")
+                || c.args.iter().any(|a| a.contains('=')) =>
+        {
+            Some("kernel parameter change")
+        }
+        "localectl" | "hostnamectl" | "timedatectl"
+            if c.args.iter().any(|a| a.starts_with("set-")) =>
+        {
+            Some("systemd setting change")
+        }
+        "modprobe" | "insmod" | "rmmod" if !has("-n") => Some("kernel module change"),
+        "tuned-adm" if has("profile") || has("off") || has("auto_profile") => Some("TuneD change"),
+        "update-crypto-policies" if has("--set") => Some("crypto policy change"),
+        "busctl" if c.args.iter().any(|a| a == "call") && !nm_read_call(c) => {
+            Some("D-Bus method call")
+        }
         _ => None,
     }
+}
+
+/// NetworkManager's read-only D-Bus calls `nm_connection` makes (exact
+/// argv: introspection, `GetPermissions`, `GetDeviceByIpIface <ifname>`).
+fn nm_read_call(c: &CommandRecord) -> bool {
+    let a = &c.args;
+    *a == crate::nm::introspect_argv()
+        || *a == crate::nm::call_argv("GetPermissions", &[])
+        || (a.len() == 8
+            && a[..6] == crate::nm::call_argv("GetDeviceByIpIface", &[])[..]
+            && a[6] == "s")
 }
 
 /// The observation forms a host tool may send.
 fn observation(c: &CommandRecord) -> bool {
     let prog = c.program.rsplit('/').next().unwrap_or(&c.program);
     let first = c.args.first().map(|s| s.as_str()).unwrap_or("");
+    let a: Vec<&str> = c.args.iter().map(|s| s.as_str()).collect();
     match prog {
         "test" | "cat" | "stat" | "uname" | "hostname" | "id" | "readlink" | "sha256sum"
         | "getfattr" | "getfacl" | "dpkg-query" => true,
         "getent" => !c.args.iter().any(|a| a == "shadow" || a == "gshadow"),
         "systemctl" => first == "show",
         "rpm" => first == "-q",
+        // `sysctl -n -- <name>`: prints one running value.
+        "sysctl" => matches!(a.as_slice(), ["-n", "--", n] if !n.contains('=')),
+        // `systemd-analyze cat-config sysctl.d`: prints the config files.
+        "systemd-analyze" => a == ["cat-config", "sysctl.d"],
+        // `locale -a`: lists the installed locales.
+        "locale" => a == ["-a"],
+        // The terse `nmcli` queries Sinter makes, with exactly its field
+        // lists (no secret setting is among them): the device list, the
+        // profile list, the active profiles and one profile by UUID.
+        "nmcli" => {
+            let profile = crate::nm::PROFILE_FIELDS.join(",");
+            match a.as_slice() {
+                ["-t", "-e", "yes", "-f", "DEVICE,TYPE", "device"]
+                | ["-t", "-e", "yes", "-f", "NAME,UUID,TYPE", "connection", "show"]
+                | ["-t", "-e", "yes", "-f", "NAME,UUID,DEVICE,STATE", "connection", "show", "--active"] => {
+                    true
+                }
+                ["-t", "-e", "yes", "-f", f, "connection", "show", "uuid", u] => {
+                    *f == profile && crate::nm::valid_uuid(u)
+                }
+                _ => false,
+            }
+        }
+        "busctl" => nm_read_call(c),
         _ => false,
     }
 }
@@ -197,6 +253,26 @@ fn the_mutation_detector_knows_the_mutating_commands() {
         ("/usr/sbin/useradd", vec!["appu"]),
         ("/bin/sh", vec!["-c", "x"]),
         ("/usr/bin/touch", vec!["/etc/marker"]),
+        ("/usr/sbin/sysctl", vec!["-w", "vm.swappiness=10"]),
+        ("/usr/sbin/sysctl", vec!["--system"]),
+        ("/usr/bin/localectl", vec!["set-locale", "LANG=C.UTF-8"]),
+        ("/usr/bin/timedatectl", vec!["set-timezone", "UTC"]),
+        ("/usr/bin/hostnamectl", vec!["set-hostname", "web01"]),
+        ("/usr/sbin/modprobe", vec!["--", "dummy"]),
+        ("/usr/sbin/tuned-adm", vec!["profile", "balanced"]),
+        ("/usr/bin/update-crypto-policies", vec!["--set", "FUTURE"]),
+        (
+            "/usr/bin/busctl",
+            vec![
+                "--system",
+                "call",
+                "org.freedesktop.NetworkManager",
+                "/org/freedesktop/NetworkManager",
+                "org.freedesktop.NetworkManager",
+                "CheckpointCreate",
+            ],
+        ),
+        ("/usr/bin/dnf", vec!["-q", "module", "list"]),
     ] {
         let c = rec(p, &a);
         assert!(mutation(&c).is_some(), "{p} {a:?}");
@@ -231,7 +307,8 @@ fn fake() -> FakeTarget {
     t
 }
 
-/// Every resource type MCP accepts, each wanting a change, and a command.
+/// The core resource types MCP accepts, each wanting a change, and a command
+/// (the types added later are checked one by one below).
 const CHANGING: &str = "version: 1
 resources:
   - id: f
@@ -400,16 +477,10 @@ fn refused_manifests() -> Vec<(&'static str, String)> {
         ("unknown type", r("bogus", "name: x")),
         ("firewalld type without plugin", r("firewalld.service", "zone: public, service: http")),
         ("systemd_timer", r("systemd_timer", "name: backup, on_calendar: daily")),
-        ("nm_connection", r("nm_connection", "name: lan, ifname: eth1")),
         ("file_merge", r("file_merge", "path: /etc/x, merge: line, line: x")),
-        ("dnf_repository", r("dnf_repository", "name: crb, file: /etc/yum.repos.d/rocky.repo, enabled: true")),
-        ("dnf_module", r("dnf_module", "name: nodejs, stream: \"20\", state: enabled")),
         ("crypto_policy", r("crypto_policy", "policy: FUTURE")),
-        ("sysctl", r("sysctl", "name: vm.swappiness, value: 10")),
         ("hostname", r("hostname", "name: web01")),
         ("tuned", r("tuned", "profile: balanced")),
-        ("timezone", r("timezone", "name: Asia/Tokyo")),
-        ("locale", r("locale", "lang: en_US.UTF-8")),
         ("kernel_module", r("kernel_module", "name: dummy")),
         ("malformed", "version: 1\nresources: [\n".to_string()),
         ("not a mapping", "- just\n- a list\n".to_string()),
@@ -437,16 +508,10 @@ fn refused_manifests_never_reach_the_host() {
                 "content secret" | "password_hash secret" | "password_verifier secret" => "decrypt",
                 "unknown type" | "firewalld type without plugin" => "unknown resource type",
                 "systemd_timer" => "systemd_timer",
-                "nm_connection" => "nm_connection",
                 "file_merge" => "file_merge",
-                "dnf_repository" => "dnf_repository",
-                "dnf_module" => "dnf_module",
                 "crypto_policy" => "crypto_policy",
-                "sysctl" => "sysctl",
                 "hostname" => "hostname",
                 "tuned" => "tuned",
-                "timezone" => "timezone",
-                "locale" => "locale",
                 "kernel_module" => "kernel_module",
                 _ => "",
             };
@@ -576,5 +641,303 @@ fn the_other_tools_keep_ignoring_unknown_arguments() {
         reset(None);
         let r = call(&reg, tool, args);
         assert!(!is_error(&r), "{tool}: {r}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1.17.0 Phase 1b: resource types offered read-only over MCP
+// ---------------------------------------------------------------------------
+
+/// The built-in types MCP refuses, and only those: every other built-in type
+/// is offered (so a new built-in type is offered only after it is added to
+/// one of the two lists here, with its own boundary test below).
+#[test]
+fn the_refused_types_are_exactly_the_listed_ones() {
+    const REFUSED: &[&str] = &[
+        "systemd_timer",
+        "file_merge",
+        "crypto_policy",
+        "hostname",
+        "kernel_module",
+        "tuned",
+    ];
+    const OFFERED: &[&str] = &[
+        "file",
+        "directory",
+        "link",
+        "template",
+        "command",
+        "package",
+        "service",
+        "nm_connection",
+        "dnf_repository",
+        "dnf_module",
+        "sysctl",
+        "timezone",
+        "locale",
+        "postgresql_role",
+        "user",
+        "group",
+    ];
+    for t in crate::plugin::BUILTIN_RESOURCE_TYPES {
+        let refused = mcp_refused_type(t).is_some();
+        assert_eq!(refused, REFUSED.contains(t), "{t}");
+        assert!(REFUSED.contains(t) ^ OFFERED.contains(t), "{t} unlisted");
+    }
+    assert_eq!(
+        REFUSED.len() + OFFERED.len(),
+        crate::plugin::BUILTIN_RESOURCE_TYPES.len()
+    );
+}
+
+/// A synthetic value placed in what the target holds; it must never appear
+/// in what a host tool returns.
+const REPO_SECRET: &str = "SYNTHETIC-REPO-SECRET-0001";
+
+/// One offered type: a manifest that wants a change on `target`, the
+/// program whose observation must have run, and the id of the resource.
+struct Case {
+    ty: &'static str,
+    manifest: String,
+    target: fn() -> FakeTarget,
+    /// The program plan's observation must have run, then audit's.
+    observed: [&'static str; 2],
+}
+
+fn dnf_rocky9() -> FakeTarget {
+    let mut t = FakeTarget::rocky9()
+        .as_root()
+        .with_fake_fs()
+        .with_fs_dir("/usr/bin")
+        .with_fs_dir("/etc/yum.repos.d")
+        .with_fs_dir("/etc/dnf")
+        .with_fs_dir("/etc/dnf/modules.d");
+    t.fs.as_mut()
+        .unwrap()
+        .put_symlink("/usr/bin/dnf", "dnf-3", 0, 0);
+    t
+}
+
+fn offered_cases() -> Vec<Case> {
+    let m = |ty: &str, with: &str| {
+        format!("version: 1\nresources:\n  - id: x\n    type: {ty}\n    with: {{ {with} }}\n")
+    };
+    vec![
+        Case {
+            ty: "dnf_repository",
+            manifest: m(
+                "dnf_repository",
+                "name: crb, file: /etc/yum.repos.d/rocky.repo, enabled: true",
+            ),
+            target: || {
+                dnf_rocky9().with_fs_file(
+                    "/etc/yum.repos.d/rocky.repo",
+                    &format!(
+                        "[crb]\nname=CRB\nbaseurl=https://repo.example.invalid/crb/\ngpgcheck=1\nenabled=0\n\n[private]\nname=P\nbaseurl=https://repo.example.invalid/p/\nusername=synthetic\npassword={REPO_SECRET}\n"
+                    ),
+                )
+            },
+            observed: ["cat", "cat"],
+        },
+        Case {
+            ty: "dnf_module",
+            manifest: m("dnf_module", "name: nodejs, stream: \"20\", state: enabled"),
+            target: dnf_rocky9,
+            observed: ["stat", "stat"],
+        },
+        Case {
+            ty: "sysctl",
+            manifest: m("sysctl", "name: vm.swappiness, value: 10"),
+            target: || {
+                FakeTarget::ubuntu2404()
+                    .as_root()
+                    .with_fake_fs()
+                    .with_sysctl(&[("vm.swappiness", "60")])
+            },
+            observed: ["sysctl", "sysctl"],
+        },
+        Case {
+            ty: "timezone",
+            manifest: m("timezone", "name: Asia/Tokyo"),
+            target: || {
+                FakeTarget::rocky9()
+                    .as_root()
+                    .with_fake_fs()
+                    .with_timezones(&["UTC", "Asia/Tokyo"], Some("UTC"))
+            },
+            observed: ["readlink", "readlink"],
+        },
+        Case {
+            ty: "locale",
+            manifest: m("locale", "lang: en_US.UTF-8"),
+            target: || {
+                FakeTarget::rocky9()
+                    .as_root()
+                    .with_fake_fs()
+                    .with_locales(&["C", "C.utf8", "en_US.utf8"], Some("LANG=C.UTF-8\n"))
+            },
+            observed: ["locale", "cat"],
+        },
+        Case {
+            ty: "nm_connection",
+            manifest: m(
+                "nm_connection",
+                "name: lan, ifname: eth1, ipv4: { method: manual, addresses: [192.0.2.10/24] }",
+            ),
+            target: || {
+                let mut n = crate::fakesys::FakeNm::default();
+                n.add(crate::fakesys::FakeNm::profile("lan", "eth1"));
+                FakeTarget::ubuntu2404()
+                    .as_root()
+                    .with_nm(std::sync::Arc::new(std::sync::Mutex::new(n)))
+            },
+            observed: ["nmcli", "nmcli"],
+        },
+    ]
+}
+
+/// A modern-era server state over the same registry file.
+fn modern_state(dir: &Path) -> modern::ServerState {
+    modern::ServerState {
+        targets: registry(dir),
+        skills: None,
+    }
+}
+
+/// The same call through the 2026-07-28 path (`_meta`): both eras share
+/// `call_tool`, so the payload is the same.
+fn call_modern(state: &modern::ServerState, tool: &str, args: Value) -> Value {
+    let msg = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": args,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": modern::MODERN_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" }
+            }
+        },
+    });
+    let mut frames = process_frame(msg, state);
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    frames.remove(0)
+}
+
+#[test]
+fn offered_types_plan_and_audit_on_a_host_with_observations_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    let state = modern_state(dir.path());
+    for case in offered_cases() {
+        let ty = case.ty;
+        for tool in ["sinter_plan_host", "sinter_audit_host"] {
+            reset(Some((case.target)()));
+            let args = json!({"manifest": case.manifest, "target": "web01"});
+            let r = call(&reg, tool, args.clone());
+            assert!(!is_error(&r), "{tool} {ty}: {r}");
+            assert_eq!(engines(), [(Mode::Plan, false)], "{tool} {ty}");
+            let b = body(&r);
+            let res = &b["resources"][0];
+            assert_eq!(res["type"], ty, "{tool}: {b}");
+            // The observation ran and saw the host differ from the manifest.
+            if tool == "sinter_plan_host" {
+                assert_eq!(res["change"], "changed", "{tool} {ty}: {b}");
+                // F-02: no textual content crosses the host boundary.
+                for x in b["resources"].as_array().unwrap() {
+                    assert_ne!(x["diff"]["kind"], "text", "{tool} {ty}: {b}");
+                }
+            } else {
+                assert_eq!(res["status"], "DRIFT", "{tool} {ty}: {b}");
+            }
+            let cs = commands();
+            assert_observation_only(&cs);
+            let want = case.observed[usize::from(tool == "sinter_audit_host")];
+            assert!(
+                cs.iter()
+                    .any(|c| c.program.rsplit('/').next() == Some(want)),
+                "{tool} {ty}: {want} not observed: {cs:?}"
+            );
+            let raw = r.to_string();
+            assert!(!raw.contains(REPO_SECRET), "{tool} {ty} leaked: {raw}");
+            // Both protocol eras give the same payload for the same call.
+            reset(Some((case.target)()));
+            let rm = call_modern(&state, tool, args);
+            assert_eq!(rm["result"]["isError"], json!(false), "{tool} {ty}: {rm}");
+            assert_eq!(
+                rm["result"]["content"][0]["text"], r["result"]["content"][0]["text"],
+                "{tool} {ty}: legacy and modern payloads differ"
+            );
+            assert_observation_only(&commands());
+        }
+    }
+}
+
+#[test]
+fn a_repository_file_with_credentials_is_redacted_in_plan_and_audit() {
+    // The declared section is fine, but the file holds credentials: the
+    // whole resource is sensitive, so neither the old nor the new value of a
+    // key is shown, and the synthetic password never is.
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    let manifest = "version: 1\nresources:\n  - id: x\n    type: dnf_repository\n    with: { name: private, file: /etc/yum.repos.d/rocky.repo, enabled: false }\n";
+    let content = format!(
+        "[private]\nname=P\nbaseurl=https://repo.example.invalid/p/\nusername=synthetic\npassword={REPO_SECRET}\nenabled=1\n"
+    );
+    for tool in ["sinter_plan_host", "sinter_audit_host"] {
+        reset(Some(
+            dnf_rocky9().with_fs_file("/etc/yum.repos.d/rocky.repo", &content),
+        ));
+        let r = call(&reg, tool, json!({"manifest": manifest, "target": "web01"}));
+        assert!(!is_error(&r), "{tool}: {r}");
+        let b = body(&r);
+        let res = &b["resources"][0];
+        assert_eq!(res["sensitive"], true, "{tool}: {b}");
+        if tool == "sinter_plan_host" {
+            assert_eq!(res["change"], "changed", "{b}");
+            assert_eq!(res["diff"]["kind"], "redacted", "{b}");
+        } else {
+            assert_eq!(res["status"], "DRIFT", "{b}");
+            for d in res["details"].as_array().unwrap() {
+                assert_eq!(d["observed"], "[redacted]", "{b}");
+            }
+        }
+        assert!(!r.to_string().contains(REPO_SECRET), "{tool}: {r}");
+        assert_observation_only(&commands());
+    }
+}
+
+#[test]
+fn refused_types_are_refused_on_both_protocol_eras() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    let state = modern_state(dir.path());
+    for (ty, _) in MCP_REFUSED_TYPES {
+        let m =
+            format!("version: 1\nresources:\n  - id: x\n    type: {ty}\n    with: {{ name: x }}\n");
+        for tool in [
+            "sinter_validate_manifest",
+            "sinter_inspect_manifest",
+            "sinter_plan_host",
+            "sinter_audit_host",
+        ] {
+            reset(Some(fake()));
+            let r = call_modern(&state, tool, json!({"manifest": m, "target": "web01"}));
+            let legacy = call(&reg, tool, json!({"manifest": m, "target": "web01"}));
+            assert!(is_error(&legacy), "{tool} {ty}: {legacy}");
+            assert_eq!(
+                legacy["result"]["content"][0]["text"], r["result"]["content"][0]["text"],
+                "{tool} {ty}: legacy and modern refusals differ"
+            );
+            let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert_eq!(r["result"]["isError"], json!(true), "{tool} {ty}: {r}");
+            assert!(
+                text.contains(&format!("may not use the {ty} resource type")),
+                "{tool} {ty}: {text}"
+            );
+            assert!(fake_left() && engines().is_empty(), "{tool} {ty} connected");
+        }
     }
 }

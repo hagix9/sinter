@@ -419,3 +419,120 @@ fn skills_get_read_and_directories() {
 fn tool_surface_is_still_eight_read_only_tools() {
     assert_eq!(super::tool_names().len(), 8);
 }
+
+// ---------------------------------------------------------------------------
+// P1-01: hostile pagination cursors and message size limits.
+
+#[test]
+fn hostile_cursors_are_rejected_without_overflow() {
+    let s = state(Some(catalog(60)));
+    let max = usize::MAX.to_string();
+    let near = (usize::MAX - 10).to_string();
+    for c in [
+        format!("o:{max}"),
+        format!("o:{near}"),
+        "o:9999999999".to_string(),
+        "o:18446744073709551615".to_string(),
+        "o:49".to_string(),  // not a page boundary
+        "o:60".to_string(),  // == len
+        "o:100".to_string(), // beyond len
+        "o:+50".to_string(),
+        "o:".to_string(),
+        "o:-1".to_string(),
+        "o:5 0".to_string(),
+        "50".to_string(),
+    ] {
+        for m in ["skills/list", "resources/list"] {
+            let r = one(process_frame(modern(1, m, json!({ "cursor": c })), &s));
+            assert_eq!(r["error"]["code"], -32602, "{m} cursor {c:?}");
+        }
+        let r = one(process_frame(
+            modern(
+                1,
+                "resources/directory/read",
+                json!({ "uri": "skill://site/s000", "cursor": c }),
+            ),
+            &s,
+        ));
+        assert_eq!(r["error"]["code"], -32602, "directory cursor {c:?}");
+    }
+    // Valid boundary still works, and the server keeps answering afterwards.
+    let ok = one(process_frame(
+        modern(2, "skills/list", json!({ "cursor": "o:50" })),
+        &s,
+    ));
+    assert_eq!(ok["result"]["skills"].as_array().unwrap().len(), 10);
+    let r = one(process_frame(
+        modern(3, "skills/list", json!({ "cursor": 5 })),
+        &s,
+    ));
+    assert_eq!(r["error"]["code"], -32602);
+}
+
+#[test]
+fn empty_catalog_and_exact_page_boundaries() {
+    let empty = state(Some(Catalog::new(Vec::new()).unwrap()));
+    let r = one(process_frame(modern(1, "skills/list", json!({})), &empty));
+    assert_eq!(r["result"]["skills"], json!([]));
+    assert!(r["result"].get("nextCursor").is_none());
+    let r = one(process_frame(
+        modern(2, "skills/list", json!({ "cursor": "o:0" })),
+        &empty,
+    ));
+    assert_eq!(r["result"]["skills"], json!([]));
+    let fifty = state(Some(catalog(50)));
+    let r = one(process_frame(modern(3, "skills/list", json!({})), &fifty));
+    assert_eq!(r["result"]["skills"].as_array().unwrap().len(), 50);
+    assert!(
+        r["result"].get("nextCursor").is_none(),
+        "exactly one full page has no next cursor"
+    );
+    let r = one(process_frame(
+        modern(4, "skills/list", json!({ "cursor": "o:50" })),
+        &fifty,
+    ));
+    assert_eq!(r["error"]["code"], -32602);
+}
+
+#[test]
+fn bounded_line_reader() {
+    use super::{read_bounded_line, BoundedLine};
+    use std::io::Cursor;
+    let mut r = Cursor::new(b"abc\n{\"a\":1}\r\n".to_vec());
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::Line("abc".into()))
+    );
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::Line("{\"a\":1}".into()))
+    );
+    assert_eq!(read_bounded_line(&mut r, 16).unwrap(), None);
+    // Too large: discarded up to the newline; the next line is still read.
+    let mut big = vec![b'x'; 100];
+    big.extend_from_slice(b"\nok\n");
+    let mut r = Cursor::new(big);
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::TooLarge)
+    );
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::Line("ok".into()))
+    );
+    // Exactly at the cap is accepted; last line without newline is accepted.
+    let mut r = Cursor::new(b"0123456789abcdef\nlast".to_vec());
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::Line("0123456789abcdef".into()))
+    );
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::Line("last".into()))
+    );
+    let mut r = Cursor::new(vec![0xff, b'\n']);
+    assert_eq!(
+        read_bounded_line(&mut r, 16).unwrap(),
+        Some(BoundedLine::NotUtf8)
+    );
+}

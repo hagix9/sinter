@@ -85,10 +85,10 @@ MCP deliberately cannot:
 - decrypt secrets: a manifest with `{ secret: ... }` is refused;
 - load plugins: a manifest that declares `plugins` is refused;
 - use `allow_writable_parents`;
-- use the types `systemd_timer`, `nm_connection`, `file_merge`,
-  `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`,
-  `timezone`, `locale`, `kernel_module` or `tuned` (refused in v1.16.0 until
-  their observations are measured or confirmed read-only on real hosts);
+- use the types `systemd_timer`, `file_merge`, `crypto_policy`, `hostname`,
+  `kernel_module` or `tuned` (refused until their observations are confirmed
+  read-only on real hosts; `nm_connection`, `dnf_repository`, `dnf_module`,
+  `sysctl`, `timezone` and `locale` are accepted read-only from v1.17.0);
 - return remote file bodies: content diffs are redacted.
 
 Manifests are inline text, at most 4 MiB. Recipes that need any of the
