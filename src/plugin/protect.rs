@@ -821,6 +821,21 @@ mod imp {
         _fd: OwnedFd,
     }
 
+    impl Drop for DirLock {
+        /// Release the lock explicitly before the descriptor closes. A child
+        /// that another thread forks holds a copy of every descriptor until
+        /// its `exec` (O_CLOEXEC closes it only then), and a `flock` lives as
+        /// long as any copy of the open file description: without this, the
+        /// lock could outlive its holder for that window, and the next lock on
+        /// the root would be refused as "running".
+        fn drop(&mut self) {
+            // SAFETY: the descriptor is owned and still open.
+            unsafe {
+                libc::flock(self._fd.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+
     fn cname(name: &str, shown: &str) -> Result<CString> {
         if !name_ok(name) {
             return Err(refuse(format!("{}: invalid name", shown)));
