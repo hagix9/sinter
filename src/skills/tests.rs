@@ -787,6 +787,11 @@ fn h2_broader_credential_screening() {
         ),
         format!("Authorization: Bearer {}", "abc123def456ghi789jkl"),
         format!("Cookie: theme=dark; sessionid={}", "8f3a9c2e7b1d4f60a5e9"),
+        // re-audit R-1b: a random part next to a naming word
+        format!("api_key: {}-{}", "key", "3f9a1c7e5b2d8f4a6c0e9b1d7f3a5c2e"),
+        format!("password = {}_{}", "prod_key", "Zq81Lr0pXw2mN7vBk4Hd"),
+        format!("token: {}-{}", "test", "a8F3k9Q2m7Z1x6V4c0B5"),
+        format!("secret: {}-{}", "user", "0f1e2d3c4b5a69788796a5b4c3d2e1f0"),
         format!("document.cookie = 'sid={}'", "Zq81Lr0pXw2mN7vB"),
         // base64 of a fake access key id
         format!(

@@ -430,6 +430,16 @@ fn names_a_value(v: &str) -> bool {
         .split(['_', '-', '.'])
         .map(str::to_ascii_lowercase)
         .collect();
+    // A long word that mixes letters and digits is random material, not a
+    // name, whatever words surround it (`key-<32 hex>`, `prod_key_<random>`;
+    // re-audit R-1b).
+    if words.iter().any(|w| {
+        w.len() >= 16
+            && w.bytes().any(|c| c.is_ascii_alphabetic())
+            && w.bytes().any(|c| c.is_ascii_digit())
+    }) {
+        return false;
+    }
     words.len() >= 2
         && words.iter().any(|w| {
             matches!(
