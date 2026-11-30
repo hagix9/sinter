@@ -9586,10 +9586,23 @@ Repo-baseurl       : https://mirror.example/pub/rocky/10.3/extras/aarch64/os/\n\
 Repo-filename      : /etc/yum.repos.d/rocky-extras.repo\n\
 Total packages: 6069\n";
         let repos = parse_dnf_enabled_repos(text).expect("dnf 4.20 output parses");
-        assert_eq!(repos, vec![("appstream".to_string(), true), ("extras".to_string(), false)]);
+        assert_eq!(
+            repos,
+            vec![
+                ("appstream".to_string(), true),
+                ("extras".to_string(), false)
+            ]
+        );
         // Still once per block, and still an unknown field is refused.
-        assert!(parse_dnf_enabled_repos(&text.replace("Repo-unique-NEVRAs : 28\n", "Repo-unique-NEVRAs : 28\nRepo-unique-NEVRAs : 28\n")).is_none());
-        assert!(parse_dnf_enabled_repos(&text.replace("Repo-unique-NEVRAs : 28", "Repo-invented-field : 28")).is_none());
+        assert!(parse_dnf_enabled_repos(&text.replace(
+            "Repo-unique-NEVRAs : 28\n",
+            "Repo-unique-NEVRAs : 28\nRepo-unique-NEVRAs : 28\n"
+        ))
+        .is_none());
+        assert!(parse_dnf_enabled_repos(
+            &text.replace("Repo-unique-NEVRAs : 28", "Repo-invented-field : 28")
+        )
+        .is_none());
     }
 
     #[test]
