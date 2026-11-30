@@ -39,6 +39,8 @@ case "$jobs" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 
 [ "$jobs" -ge 1 ] || { echo "--jobs must be >= 1" >&2; exit 2; }
 
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
+# The built binary, wherever CARGO_TARGET_DIR puts it.
+bin="$(cd "${CARGO_TARGET_DIR:-target}" 2>/dev/null && pwd || echo "$PWD/target")/debug/sinter"
 sha="$(git rev-parse HEAD)"
 dirty="$(git status --porcelain | wc -l | tr -d ' ')"
 logdir="${VERIFY_LOG_DIR:-target/verify-local}/$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
@@ -98,11 +100,11 @@ run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
 run_step gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
 run_step build cargo build --locked --all-features
 run_step public-tree .github/scripts/check-public-tree.sh
-run_step examples-selftest .github/scripts/validate-examples.sh target/debug/sinter --self-test
-run_step examples .github/scripts/validate-examples.sh target/debug/sinter
+run_step examples-selftest .github/scripts/validate-examples.sh "$bin" --self-test
+run_step examples .github/scripts/validate-examples.sh "$bin"
 run_step openstack-secrets cargo test --locked --all-features --test openstack_gen_secrets
 run_step tutorial-tests node --test docs-site/scripts/check-tutorial-commands.test.mjs
-run_step tutorial-commands env SINTER_BIN="$PWD/target/debug/sinter" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
+run_step tutorial-commands env SINTER_BIN="$bin" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
 run_step gateway-tests cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
 
 echo "summary: $summary"
