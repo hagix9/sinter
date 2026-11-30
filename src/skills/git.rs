@@ -93,6 +93,13 @@ fn validate_url_with(url: &str, allow_file: bool) -> Result<(), SkillError> {
             "source URL must name a repository path (no query or fragment)",
         ));
     }
+    // The URL is stored and served as origin metadata: a token in a path
+    // segment must not get there (re-audit L-f). The value is not echoed.
+    if let Some(class) = super::screen::credential_class(url) {
+        return Err(err(format!(
+            "source URL looks like it contains a credential ({class})"
+        )));
+    }
     Ok(())
 }
 
@@ -317,6 +324,11 @@ fn fetch_inner(
     validate_commit(commit)?;
     if !subpath.is_empty() {
         validate_rel_path(subpath)?;
+        if let Some(class) = super::screen::credential_class(subpath) {
+            return Err(err(format!(
+                "source path looks like it contains a credential ({class})"
+            )));
+        }
     }
     if !Path::new(GIT).is_file() {
         return Err(err(format!("{GIT} not found")));

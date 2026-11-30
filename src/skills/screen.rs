@@ -60,6 +60,11 @@ fn is_known_binary(bytes: &[u8]) -> bool {
 /// Binary files are accepted only for known image formats, and are still
 /// scanned for credential-like ASCII tokens.
 pub fn screen_file(rel: &str, bytes: &[u8]) -> Result<(), SkillError> {
+    if let Some(class) = credential_store_name(rel) {
+        return Err(err(format!(
+            "{rel}: file name of a credential store ({class})"
+        )));
+    }
     if is_known_binary(bytes) {
         return scan_lines(rel, &String::from_utf8_lossy(bytes), true);
     }
@@ -82,6 +87,30 @@ pub fn screen_file(rel: &str, bytes: &[u8]) -> Result<(), SkillError> {
         }
     }
     scan_lines(rel, text, false)
+}
+
+/// Files whose name says they hold credentials (or a private key) are
+/// refused whatever their content: their formats (`.netrc`, `.pgpass`,
+/// `.htpasswd`, key stores) are not all covered by the line rules, and a
+/// published Skill has no reason to ship one. Public keys (`*.pub`) and
+/// `.env` files are screened by content like any other file.
+pub fn credential_store_name(rel: &str) -> Option<&'static str> {
+    let base = rel.rsplit('/').next().unwrap_or(rel).to_ascii_lowercase();
+    match base.as_str() {
+        ".netrc" | "_netrc" => return Some("netrc"),
+        ".pgpass" => return Some("PostgreSQL password file"),
+        ".git-credentials" => return Some("git credentials"),
+        ".htpasswd" => return Some("htpasswd"),
+        "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | "id_ecdsa_sk" | "id_ed25519_sk" => {
+            return Some("SSH private key")
+        }
+        _ => {}
+    }
+    let ext = base.rsplit_once('.').map(|(_, e)| e)?;
+    match ext {
+        "p12" | "pfx" | "jks" | "keystore" | "kdbx" | "ppk" => Some("key store"),
+        _ => None,
+    }
 }
 
 fn scan_lines(rel: &str, text: &str, binary: bool) -> Result<(), SkillError> {
@@ -131,6 +160,11 @@ fn classify_line(line: &str, depth: u8) -> Verdict {
     if let Some(c) = direct_class(line) {
         return Verdict::Credential(c);
     }
+    // Percent-encoding and `\uXXXX` / `\xXX` escapes: the same rules over
+    // the unescaped text (`password%3D…`, `\u0041KIA…`).
+    if let Some(c) = unescaped(line).as_deref().and_then(direct_class) {
+        return Verdict::Credential(c);
+    }
     // Base64- or hex-looking tokens: decode and scan again.
     for decoded in decoded_tokens(line) {
         let text = String::from_utf8_lossy(&decoded).to_string();
@@ -144,6 +178,51 @@ fn classify_line(line: &str, depth: u8) -> Verdict {
         }
     }
     Verdict::Clean
+}
+
+/// `line` with `%XX` (ASCII punctuation and space only), `\uXXXX` and `\xXX`
+/// escapes decoded, when it has any.
+fn unescaped(line: &str) -> Option<String> {
+    let b = line.as_bytes();
+    let hex = |s: &[u8]| -> Option<u32> {
+        if !s.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u32::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok()
+    };
+    let mut out = String::with_capacity(line.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < b.len() {
+        let decoded = match b[i] {
+            // Only ASCII punctuation and space: what URL and form encoding
+            // escapes (`%3D`, `%3A`, `%40`, `%22`). `%DB_PASSWORD%` stays a
+            // placeholder.
+            b'%' if i + 3 <= b.len() => hex(&b[i + 1..i + 3])
+                .filter(|v| *v < 0x80 && !(*v as u8).is_ascii_alphanumeric())
+                .map(|v| (v, 3)),
+            b'\\' if b.get(i + 1) == Some(&b'u') && i + 6 <= b.len() => {
+                hex(&b[i + 2..i + 6]).map(|v| (v, 6))
+            }
+            b'\\' if b.get(i + 1) == Some(&b'x') && i + 4 <= b.len() => {
+                hex(&b[i + 2..i + 4]).map(|v| (v, 4))
+            }
+            _ => None,
+        };
+        match decoded.and_then(|(v, n)| char::from_u32(v).map(|c| (c, n))) {
+            Some((c, n)) => {
+                out.push(c);
+                i += n;
+                changed = true;
+            }
+            None => {
+                let ch = line[i..].chars().next().expect("char boundary");
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    changed.then_some(out)
 }
 
 /// Printable decodings of the base64 tokens (24+ characters) and hex tokens
@@ -845,6 +924,48 @@ fn direct_class(line: &str) -> Option<&'static str> {
             }
         }
         from = at + 3;
+    }
+    // `.netrc` syntax: `machine <host> login <user> password <value>`.
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.iter().any(|w| {
+        matches!(
+            w.to_ascii_lowercase().as_str(),
+            "machine" | "login" | "default"
+        )
+    }) {
+        for (k, w) in words.iter().enumerate() {
+            if !w.eq_ignore_ascii_case("password") {
+                continue;
+            }
+            if let Some(v) = words.get(k + 1) {
+                let val = Value {
+                    text: v.trim_matches(QUOTES),
+                    quoted: true,
+                    after: "",
+                };
+                if credential_value(&val) {
+                    return Some("netrc password");
+                }
+            }
+        }
+    }
+    // `.pgpass` syntax: `host:port:database:user:password`.
+    let t = line.trim();
+    let fields: Vec<&str> = t.split(':').collect();
+    if fields.len() == 5
+        && !t.contains(char::is_whitespace)
+        && !fields[0].is_empty()
+        && (fields[1] == "*"
+            || (!fields[1].is_empty() && fields[1].bytes().all(|c| c.is_ascii_digit())))
+    {
+        let val = Value {
+            text: fields[4],
+            quoted: true,
+            after: "",
+        };
+        if credential_value(&val) {
+            return Some("pgpass password");
+        }
     }
     // `key: value` with a credential word anywhere in the key
     // (`mypassword`, `DB_PASSWORD`, `secret_key`, `db_password_prod`).

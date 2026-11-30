@@ -59,6 +59,13 @@ All notable changes to Sinter are documented in this file.
   protocol eras; before, the first got no answer and the second `-32601`.
   A 2026-07-28 request with a `null` id is `-32600`. Valid requests are
   answered exactly as before.
+- Skills import screening (unreleased feature) refuses credential-store file
+  names (`.netrc`, `.pgpass`, `.git-credentials`, `.htpasswd`, SSH private
+  key names, key stores), reads `.netrc` and `.pgpass` line syntax, applies
+  its rules again after decoding `%XX` punctuation and `\uXXXX` / `\xXX`
+  escapes, and screens the git source URL and path. The remaining
+  false-negative and false-positive boundary is documented in the Skills
+  guide.
 - ADR 0004 records how the implementation differs from the approved design
   (§6: per-request era selection, `--skills`, Phase 1b, open items).
 

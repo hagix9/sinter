@@ -1146,3 +1146,103 @@ fn r3_file_names_follow_the_reader_rule() {
         "{e}"
     );
 }
+
+/// RC review of the screening boundary: credential-store file names,
+/// `.netrc` / `.pgpass` line syntax, percent and backslash escapes, and the
+/// git source URL and path. The documented boundary (short values,
+/// placeholders) is pinned so that a change to it is deliberate.
+#[test]
+fn rc_screen_names_line_formats_escapes_and_source() {
+    use screen::{credential_class, credential_store_name, screen_file};
+    // Synthetic random-looking value, assembled at run time.
+    let rnd = format!("{}{}", "Zq81vR3m", "K2pLx7Wd");
+    let akid = fake_akid();
+
+    // Credential-store file names are refused whatever their content.
+    for name in [
+        ".netrc",
+        "_netrc",
+        "references/.pgpass",
+        "a/.git-credentials",
+        "conf/.htpasswd",
+        "keys/id_ed25519",
+        "id_rsa",
+        "assets/client.p12",
+        "assets/store.JKS",
+        "putty/key.ppk",
+    ] {
+        assert!(credential_store_name(name).is_some(), "{name}");
+        let e = screen_file(name, b"harmless\n").unwrap_err().0;
+        assert!(e.contains("credential store"), "{name}: {e}");
+    }
+    for name in [
+        ".env.example",
+        "keys/id_ed25519.pub",
+        "references/netrc.md",
+        "references/keystore-guide.md",
+        "SKILL.md",
+        ".env",
+    ] {
+        assert!(credential_store_name(name).is_none(), "{name}");
+    }
+
+    let positive = [
+        format!("machine api.example.com login bob password {rnd}"),
+        format!("default login deploy password \"{rnd}\""),
+        format!("db.internal:5432:app:appuser:{rnd}"),
+        format!("*:*:*:*:{rnd}"),
+        format!("curl -d 'user=bob&password%3D{rnd}'"),
+        format!("{{\"pass\\u0077ord\": \"{rnd}\"}}"),
+        format!("id \\u0041{}", &akid[1..]),
+        format!("id \\x41{}", &akid[1..]),
+    ];
+    for s in &positive {
+        assert!(credential_class(s).is_some(), "missed: {s}");
+    }
+    let clean = [
+        "machine api.example.com login bob password <your-password>",
+        "machine host login user password $NETRC_PASSWORD",
+        "Enter the login password twice.",
+        "login with your password manager",
+        "*:*:*:*:${PGPASSWORD}",
+        "localhost:5432:mydb:postgres:mypassword",
+        "12:30:45:00:99",
+        "50%25 of hosts",
+        "%E3%81%82 is a Japanese character",
+        "caf\\u00e9 and \\x41BC",
+        "see https://example.com/a%20b/c",
+        "password: %DB_PASSWORD%",
+    ];
+    for s in clean {
+        assert!(credential_class(s).is_none(), "false positive: {s}");
+    }
+
+    // Documented boundary (FN by design, see the Skills user guide): values
+    // under 8 characters are never findings, and values under 12 that
+    // contain a reference character are taken as references.
+    assert!(credential_class("password: hunter2").is_none());
+    assert!(credential_class("password: p@ssw0rd").is_none());
+    // A letter or digit written as `%XX` is not decoded (only punctuation).
+    assert!(credential_class(&format!("id %41{}", &akid[1..])).is_none());
+    assert!(credential_class(&format!("password: {rnd}")).is_some());
+
+    // The git source URL and path are screened before anything is fetched;
+    // the value is never echoed.
+    assert!(git::validate_url("https://github.com/aws/agent-toolkit-for-aws").is_ok());
+    let gh = fake_gh();
+    let e = git::validate_url(&format!("https://git.example.org/org/repo/{gh}"))
+        .unwrap_err()
+        .0;
+    assert!(e.contains("credential") && !e.contains(&gh), "{e}");
+    let t = tempfile::tempdir().unwrap();
+    let e = git::fetch_allow_file(
+        "file:///nonexistent",
+        &"a".repeat(40),
+        &format!("skills/{gh}"),
+        &t.path().join("q"),
+        &git::FetchLimits::default(),
+    )
+    .unwrap_err()
+    .0;
+    assert!(e.contains("credential") && !e.contains(&gh), "{e}");
+}
