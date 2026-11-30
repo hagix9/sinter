@@ -171,11 +171,11 @@ changing any pass criterion; checks whose verdict depends on timing are
 | Item | Result |
 |---|---|
 | SSH | reachable (one transient "no route to host", retry succeeded), host key checked against the existing known_hosts, no prompt, no change |
-| Hardware | Apple Silicon, 8 cores, 16 GiB RAM, hypervisor support present (details in the local environment file) |
+| Hardware | Apple Silicon, hypervisor support present (details in the local environment file) |
 | Virtualization software | none installed (no Homebrew, QEMU, UTM, Lima, Docker) |
-| Internal SSD | 228 GiB, ~86 GiB free at check time |
-| HDD volume | HFS+ journaled, 500 GB, ~278 GiB free, USB, owners disabled |
-| New external SSD | **NTFS, mounted read-only by macOS**, USB 10 Gb/s, 1.0 TB, empty; **not usable for VM storage as is** → recommended reformat to APFS (needs explicit Owner approval; destructive) |
+| Internal SSD | enough for runtime only (sizes in the local environment file) |
+| HDD volume | HFS+ journaled, USB, owners disabled (sizes in the local environment file) |
+| New external SSD | **NTFS, mounted read-only by macOS**, USB 10 Gb/s, empty; **not usable for VM storage as is** → recommended reformat to APFS (needs explicit Owner approval; destructive) |
 | Use by others | shared with interactive use (see the local environment file) |
 
 No file was written, nothing installed or changed on the Mac mini or its
@@ -219,7 +219,7 @@ Facts that shape the design:
   images; qcow2 works on any writable FS but APFS clones help both); exFAT
   has no clones or sparse benefit; macOS's NTFS is read-only.
 
-Recommendation (16 GiB M1): **Lima** as the primary tool (vz for aarch64,
+Recommendation (for the acceptance host's memory size): **Lima** as the primary tool (vz for aarch64,
 qemu/TCG with `cpu: max` for x86_64), with a thin plain-QEMU wrapper as the
 fallback for x86_64 (overlay per run, user networking, NoCloud seed, QMP,
 watchdog). Sizing: x86_64 VM 4 vCPU / 4 GiB, **one at a time**; up to 1–2
@@ -233,7 +233,7 @@ the build approval.
 | Machine | Role |
 |---|---|
 | MacBook Air (development host) | development, unit/FakeTarget tests, Lima aarch64 acceptance VMs, AWS Emulator, artefact builds, acceptance control and evidence collection; data on its external APFS SSD |
-| Mac mini (acceptance host candidate, 16 GiB) | after a separate build approval: dedicated acceptance runner for x86_64 (emulated) and aarch64 VMs, one VM at a time; runs unattended while the Air keeps developing |
+| Mac mini (acceptance host candidate) | after a separate build approval: dedicated acceptance runner for x86_64 (emulated) and aarch64 VMs, one VM at a time; runs unattended while the Air keeps developing |
 | GCE | only §8 |
 
 ### 5.4 Storage layout (Mac mini, after approval)

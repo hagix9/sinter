@@ -7,6 +7,8 @@
   Implementation requires the Owner's approval of this record after an
   independent security review.
 - Date: 2026-11-30
+- Precedence: where §10 (hardening after audit R2) is more specific than an
+  earlier section, **§10 governs**; the earlier text is kept for history.
 - Baseline: Sinter `92f216e7`; approval primitive DESIGN §43.4 (released
   v1.15.0, `src/risk/approval.rs`).
 - Related: ADR 0002 (tunnel), ADR 0003 (threat model, W1/W2 concept, §8.2 open
@@ -49,7 +51,7 @@ irrelevant to safety; what was approved is exactly what runs.
 
 | Component | Runs as | Can read | Can write | Network |
 |---|---|---|---|---|
-| `sinter mcp --profile operate` (stdio child of `tunnel-client` or local client) | `sinter-mcp` | recipes in the published recipe roots, read-only targets file, run store (read) | request queue only (`requests/`, append-only by create-exclusive) | SSH for read-only plan/audit with the **read-only identity** |
+| `sinter mcp --profile operate` (stdio child of `tunnel-client` or local client) | `sinter-mcp` | recipes in the published recipe roots, read-only targets file, run store (read) | request queue only (`requests/`; the runner never reads it — §10 request snapshot) | SSH for read-only plan/audit with the **read-only identity** |
 | Approver CLI `sinter approve` / `sinter approve --sign` | the Owner (or a named approver) | request queue, run store | signed approvals (`approvals/`), via a setgid helper or a directory only the approver group can write | none |
 | Runner `sinter runner` (systemd service, `Type=simple`, no tunnel dependency) | `sinter-runner` | approvals, requests, write targets file, write SSH identity, secrets identity (if any) | run store (`runs/`), ledger, used markers | SSH with the **write identity** |
 | Tunnel (`sinter serve` → `tunnel-client`) | `sinter-mcp` (as today) | — | — | outbound to OpenAI |
@@ -89,7 +91,7 @@ MCP configuration; `serve` passes the profile only if configured).
 | `sinter_list_inventory` | none | names, groups, OS facts from the targets file; never addresses, users, keys |
 | `sinter_list_recipes`, `sinter_get_recipe` | none | only recipes/bundles under administrator-published roots; secrets shown as references |
 | `sinter_validate_manifest`, `sinter_plan`, `sinter_plan_host`, `sinter_audit_host` | read-only (existing) | unchanged boundary tests |
-| `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix, expiry, and the exact human instruction for approval |
+| `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix and the exact human instruction for approval (expiry is chosen by the approver, §10) |
 | `sinter_get_request`, `sinter_list_requests` | none | status, digest, policy findings |
 | `sinter_get_run`, `sinter_list_runs` | none | state, progress (resources done/total, current resource id, timestamps), final result (redacted like plan output), history |
 | `sinter_withdraw_request` | none | withdraws a request that is **not yet approved** (§4.5); nothing else |
@@ -160,10 +162,10 @@ policy_digest, created_at, expires_at}`
 - Key policy (`approval-policy` section of `operate-policy.toml`):
   `allowed_signers` principals per target; `require_sk = ["high"]` (FIDO2
   `sk-ssh-ed25519` / `sk-ecdsa` keys required for the high-risk class;
-  verified from the signature's key type); optional `require_verify_required
-  = true` (the `-sk` key must have been created with `verify-required`, i.e.
-  PIN + touch); `two_person = true` per target (two signatures from different
-  principals over the same digest).
+  checked from the signature's key type); optional `require_verify_required
+  = true` (checked from the UV/UP flags inside the SSHSIG signature, §10);
+  `two_person = true` per target (two signatures from different principals
+  **and** different keys over the same digest).
 - MCP elicitation, a chat message, a tool confirmation dialog or a Skill are
   never approvals (client-controlled; ADR 0004 §2.2).
 - Expiry: default 30 minutes, max configurable (≤ 24 h); high-risk classes
@@ -178,7 +180,8 @@ policy_digest, created_at, expires_at}`
 ### 4.3 Claim, preflight and execution (runner)
 
 1. Runner sees an approval; recomputes the canonical digest from the
-   stored request (never from the approval file's own claims) and verifies
+   approver-owned request snapshot (§10; never from the tunnel-side request or
+   the approval file's own claims) and verifies
    the SSH signature(s) over it against `allowed_signers` (principal,
    namespace, key type per policy). Anything else (HMAC record, unsigned
    file, wrong namespace, unknown principal) → `refused`.
@@ -265,11 +268,12 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Per-target allow-lists: resource types, paths (globs), packages, services,
   plugin types; operation kinds (`apply`, `cancel`); max resources per run;
   allowed time windows (optional).
-- Always refused through the tunnel: `command` resources and handlers,
-  `include`, `source` paths outside published roots, secret references unless
-  the target's policy names the secret file (then the value is decrypted only
-  by the runner, never shown), `postgresql_role`, plugin mutate ops unless
-  explicitly allow-listed per target, any path in ADR 0003 §5.3's deny list.
+- Always refused through the tunnel in v1.17.0 (ADR 0003 §5.3 unchanged,
+  §10): `command` resources and handlers, `include`, `source`, secret
+  references, `postgresql_role`, plugin mutate ops and `plugin` handlers, any
+  path in ADR 0003 §5.3's deny list. (Possible later relaxations — secrets
+  decrypted only by the runner, allow-listed plugin mutate ops — need their
+  own Owner decision.)
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
 - Inline proposals (`allow_inline_proposals`) are off by default: only
   administrator-published recipes can be requested.
@@ -390,6 +394,9 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   runner, mcp and approver are distinct and that `sinter-mcp` is in neither the
   runner nor the approver group; the request queue has a per-target quota and
   rate limit (disk-fill protection).
+- Request input hygiene (N-5): the approver CLI reads tunnel-written
+  requests with `O_NOFOLLOW`, regular-file check, 1 MiB size cap and strict
+  schema (unknown keys refused), and never echoes content in errors.
 - Naming (L-6): `sinter_list_inventory` extends the existing
   `sinter_list_targets` (same opaque names plus group and OS facts); it is not
   a second registry.

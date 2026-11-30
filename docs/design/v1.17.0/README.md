@@ -57,7 +57,7 @@ Owner wait time and independent audits.
 | **0 Restart prep** (this step, done) | environment cleanup, PTY status, inventory, baseline, design | Owner instruction 2026-11-30 | this document set audited | — | done |
 | **1 MCP modern + Skills** | dual-era dispatcher; `server/discover`; `resultType`, `structuredContent`, cache fields; progress + cancellation for read-only tools; MCP type-coverage gap closed (read-only); built-in Skills (13 candidates, en/ja, generated references); Skills extension (`skills/list|get`, `resources/read`, `resources/directory/read`) opt-in; `sinter skills` registry (local dir + pinned git), scopes, ledger, import validator | design audit GO + Owner approval | legacy/modern/probing client tests; conformance suite; registry negative tests (traversal, symlink, size, secret, license); boundary tests unchanged; independent review of dispatcher + import validator | — | 15–20 |
 | **2 Approval base, async execution, tunnel apply** | operate profile tools; request queue; approval digest v2 (bundles, multi-host, executor, policy); approval signatures (`ssh-keygen -Y`, made on the controller terminal or detached; FIDO2 policy; never HMAC); `sinter runner` (separate account, systemd), run store, progress, result, history, cancel, startup sweep; policy file; ledger extensions; backup listing; host names in progress | Phase 1 dispatcher (tools on both paths) ; ADR 0005 independent review GO; Owner approval of W2 | §9 tests of ADR 0005; fault injection; permission tests; mutation testing on approval/claim (≤5 mutants); real-host tunnel relay verification (ADR 0002 §14) | 1 (partially) | 20–28 |
-| **3 Plugin foundation** | editors (`config.ini`, `config.directive`, `config.block` Apache/Nginx), managed publication + validate hook, include-aware read, typed SQL channel, OS profiles, slot classes, format 2, third-party trust flow, `sinter plugin test` | design audit GO | fuzzed round-trip; unmanaged content preserved byte-for-byte; validator failure leaves live file; trust flow tests | — (parallel with 1/2) | 35–45 |
+| **3 Plugin foundation** | editors (`config.ini`, `config.directive`, `config.block` Apache/Nginx), managed publication + validate hook, include-aware read, typed SQL channel, OS profiles, slot classes, format 2, third-party trust flow, `sinter plugin test` | design audit GO | fuzzed round-trip; unmanaged content preserved byte-for-byte; validator failure leaves live file; trust flow tests; negative tests of resource-plugin-foundation.md §2.2 (exec-class directives, includes outside roots, wrapper-sourced files, `#!` validator, validator in plan/MCP, unit outside the list, publication paths outside roots) | — (parallel with 1/2) | 35–45 |
 | **4 Four plugins + Squid** | samba, apache, nginx, mariadb plugins with fixtures; Squid as data only | Phase 3 | fixtures green; Squid added with zero Rust diff; real-host measurement plan | 3 | 13–18 |
 | **5 Provider base + emulator** | `Provider` trait, ProviderEngine, profiles, safety constructor (ADR 0006 §3.5), STS preflight, `aws` feature crate, emulator lock + harness; one family end-to-end (S3 bucket) | design audit GO; emulator pin approved | guard negative tests (non-loopback, AWS domain, env creds present, wrong account, emulator down → no fallback); S3 plan/apply/re-apply/audit on emulator | — (parallel) | 15–20 |
 | **6 AWS resources + bridge** | first-stage resources (aws-provider-and-emulator.md §4.1), dependencies, ownership/import/delete, EC2→host bridge, operation map + `sinter-aws` Skills, integration scenario §6 | Phase 5 | scenario §6 green on emulator incl. drift and 501 handling; labelled "not AWS" | 5, 1 (Skills) | 20–28 |
@@ -129,6 +129,16 @@ changed (RHEL → Rocky representative, local VMs, impact-based acceptance).
 | OD-9 | **Changed by the Owner**: Rocky Linux is the EL representative (EL9 and EL10 separately); AlmaLinux and RHEL get difference-focused compatibility tests; local VMs (MacBook Air Lima, Mac mini after a separate build approval) are formal acceptance environments when eligible; acceptance scope is chosen by change impact; GCE only when required | `acceptance-model.md` |
 | OD-10 | **Approved**: CI split, cache, `workflow_dispatch` default | A-06 in performance-ci-acceptance.md §2 |
 | OD-11 | **Approved with condition**: status refresh of old pending items (FR-040/041, FR-075..078) only after checking implementation and evidence | register §17; done item by item when evidence exists |
+
+### Open Owner confirmations (no decision needed to start Phase 1)
+
+- Heavy-workload precedence on the MacBook Air vs "prefer local"
+  (acceptance-model.md §11; interim interpretation applied).
+- Build approval for the Mac mini acceptance host: APFS reformat of the
+  dedicated SSD, QEMU/Lima installation, base image download, pilot run
+  (acceptance-model.md §5.9).
+- RELEASE.md Tier F and step 17b changes (applied with the first release that
+  uses the new model; performance-ci-acceptance.md §2, acceptance-model.md §10).
 
 ## 9. Next phase to start
 

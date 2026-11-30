@@ -233,8 +233,9 @@ included):
 - **Pinning**: the snapshot records URL, commit SHA, tree SHA, and the
   per-file SHA-256 manifest; `verify` re-hashes; a later fetch of the same SHA
   must produce the same manifest or it is refused.
-- **Provenance and license**: LICENSE/NOTICE (and per-Skill `license`) copied
-  into the snapshot and served alongside; `origin_label`, URL and SHA shown by
+- **Provenance and license**: LICENSE/NOTICE (and per-Skill `license`) kept
+  in the snapshot, listed by `show` and named in each served Skill's origin
+  metadata; `origin_label`, URL and SHA shown by
   `show` and carried in served metadata.
 - **Activation and updates**: a new namespace starts `enabled = false`,
   `scope = none`; enabling and scoping are explicit administrator commands;

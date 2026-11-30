@@ -40,7 +40,7 @@ remains data (TOML, verified, trusted by the Owner) and never supplies code.
 | `config.directive` editor | line-based `directive args…` files with repeated directives and include lines (Squid, Postfix-style, Samba includes) | `file_merge key_value` semantics, extended |
 | `config.block` editor | hierarchical blocks: Apache `<Tag arg>…</Tag>` and Nginx `name args { … }` dialects; addresses a block by path (`VirtualHost *:443 / ServerName=example`), edits directives inside, preserves everything unmanaged byte-for-byte | new parser/serializer pair per dialect, fuzz-tested round-trip |
 | managed-file publication | all editors write through the existing `file` staging → **validate hook** → atomic publish → backup path (`partial_observe`/`partial_publish`, resources.rs:440/530) | existing `file` engine |
-| validate hook | a catalog op of new role `validator` receives the **staged candidate path** through a new Core-generated slot class `staged_path` (never user-supplied) and runs e.g. `testparm -s {staged}`, `apachectl -t -f {staged}`, `nginx -t -c {staged}`; publish only on its success exit; failure leaves the live file untouched | catalog op model |
+| validate hook | a catalog op of new role `validator` receives the **staged candidate path** through a new Core-generated slot class `staged_path` (never user-supplied) and runs e.g. `testparm -s {staged}`, `apache2 -t -f {staged}` / `httpd -t -f {staged}`, `nginx -t -c {staged}`; publish only on its success exit; failure leaves the live file untouched | catalog op model |
 | include-aware read | editors resolve `include`/`Include`/`conf.d/*.conf` read-only to report which file defines a directive; Sinter edits only files the recipe names; editing a directive defined in another file is refused with a pointer | new |
 | typed SQL channel (MySQL/MariaDB dialect) | fixed statement templates (`CREATE DATABASE`, `CREATE USER`, `ALTER USER … IDENTIFIED VIA`, `GRANT … ON db.* TO`, `REVOKE`), identifier and literal escaping in Rust, values from typed fields, secrets via stdin from age, connection through unix socket as the DB admin account via `setpriv`, server-side statement logging checked before changes (like `postgresql_role`) | `src/pgrole.rs` pattern |
 | OS profiles in catalogs | `[os.<family>]` tables: package names, service units, config paths, validator programs per OS family/version, selected by facts | facts module |
@@ -125,9 +125,14 @@ reloaded daemon interpret the configuration Core writes. Several directives in
 every proof product are `command`-equivalent (load code, spawn processes, open
 arbitrary paths). Rules:
 
-1. **Closed directive schemas in Core.** Every editable directive/key is
-   listed in a Core per-dialect directive schema (Rust code, like slot types)
-   with a typed value (`path_under(root_id)`, `int(range)`, `enum`, `name`,
+1. **Closed directive schemas.** Every editable directive/key is listed in a
+   per-dialect directive schema with a typed value. Schemas are **data** in
+   the first-party registry (embedded, digest-pinned, verified by Core), so a
+   fifth product needs no `src/` change; the value types and the exec-capable
+   classification rules are Core code: Core carries a built-in list of
+   exec-capable directive names per dialect and refuses any schema that
+   offers one of them as a plain directive; third-party schema additions are
+   Owner-attested and can never add an exec-class directive. Values are typed (`path_under(root_id)`, `int(range)`, `enum`, `name`,
    `size`, `bool`). Unknown directives are refused; plugins cannot extend the
    schema. There are no free-form `apache.directive`, `nginx.directive`,
    `samba.global` or `mariadb.server` keys: those types accept only schema
@@ -146,9 +151,12 @@ arbitrary paths). Rules:
    `LoadModule` only for a module file of the OS package's module directory;
    log paths only under the product's log root), and only with an explicit
    high-risk Owner capability `exec-directive`.
-3. **Share/DB semantics that grant access** (Samba `path = /` with
+3. **Share/DB/web semantics that grant access** (Samba `path = /` with
    `force user = root`, writable; MariaDB grants on `*.*` or to users not owned
-   by the recipe) are high-risk class with their own lint (path must be under
+   by the recipe; web server publication paths — Apache `DocumentRoot`,
+   `Alias`, `<Directory>` options such as `Options Indexes`/`FollowSymLinks`,
+   Nginx `root`, `alias`, `autoindex` — which must stay under declared
+   document roots) are high-risk class with their own lint (path must be under
    declared share roots; `force user` must not be root; global grants refused
    for third-party plugins and the tunnel).
 4. **Includes.** Editors write include directives only to targets inside the
@@ -207,17 +215,18 @@ golden config files (round-trip, idempotency, unmanaged-content preservation,
 validator failure, OS-profile selection). First-party plugins ship fixtures;
 CI runs them in a separate job.
 
-MCP: plugin types become plan/audit-capable on MCP (read-only) once the
-foundation lands (closing §38.12 for observe); plugin mutate ops through the
-tunnel only per ADR 0005 §5 allow-lists.
+MCP: plugin types become plan/audit-capable on MCP (read-only, validators
+never run there, §2.2 rule 7) once the foundation lands (closing §38.12 for
+observe); plugin mutate ops and plugin handlers stay refused through the
+tunnel (ADR 0005 §10, ADR 0003 §5.3).
 
 ## 3. Proof plugins
 
 | Plugin | Types | Capabilities used | Validator | Handler |
 |---|---|---|---|---|
 | `samba` | `samba.global` (keys), `samba.share` (section with path, ACL keys), `samba.user`? (deferred: needs `smbpasswd` secret via stdin — design in Phase 3) | `config.ini`, OS profiles (`smb.conf` path, `smb`/`smbd` unit) | `testparm -s {staged}` | `systemctl reload smb|smbd` |
-| `apache` | `apache.vhost` (block by ServerName/port), `apache.directive` (in server or vhost scope), `apache.module` (Debian: a2enmod-equivalent via native `link`; EL: LoadModule directive file), `apache.site` enable/disable (Debian layout: `link` in sites-enabled) | `config.block` (Apache dialect), native `link`, OS profiles (`apache2` vs `httpd`) | `apachectl -t` with the candidate (`-f` for whole config; include check) | `systemctl reload apache2|httpd` |
-| `nginx` | `nginx.server` (block by server_name+listen), `nginx.location` (nested), `nginx.upstream`, `nginx.directive` | `config.block` (Nginx dialect), OS profiles | `nginx -t -c {staged-root}` (staged copy of the include tree) | `systemctl reload nginx` |
+| `apache` | `apache.vhost` (block by ServerName/port), `apache.directive` (schema directives only, §2.2, in server or vhost scope), `apache.module` (Debian: a2enmod-equivalent via native `link`; EL: LoadModule directive file), `apache.site` enable/disable (Debian layout: `link` in sites-enabled) | `config.block` (Apache dialect), native `link`, OS profiles (`apache2` vs `httpd`) | real binary `apache2 -t -f <staged root>` / `httpd -t -f <staged root>` with Core-set environment (§2.2 rule 5) | `systemctl reload apache2|httpd` |
+| `nginx` | `nginx.server` (block by server_name+listen), `nginx.location` (nested), `nginx.upstream`, `nginx.directive` | `config.block` (Nginx dialect), OS profiles | `nginx -t -c {staged_root_conf}` (staged tree built from Core's managed-file list inside declared roots, §2.2 rule 4) | `systemctl reload nginx` |
 | `mariadb` | `mariadb.server` (`[mysqld]` keys in a Sinter-owned drop-in), `mariadb.database`, `mariadb.user` (auth via unix_socket or password from age secret), `mariadb.grant` (exact privilege set on db.*) | `config.ini`, typed SQL channel, secrets via stdin | `mariadbd --validate-config`? (if available; else `my_print_defaults` sanity) | `systemctl restart mariadb` only when a restart-requiring key changed (schema flag) |
 
 Change-scope control for MariaDB: grants are managed only for users the
