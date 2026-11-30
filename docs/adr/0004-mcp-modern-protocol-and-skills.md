@@ -1,0 +1,305 @@
+# ADR 0004: MCP 2026-07-28 (dual-era), MCP Skills, and the external Skills registry
+
+- Status: **Proposed — design only (v1.17.0 development line).** Nothing in this
+  record is implemented. `sinter mcp` keeps its eight read-only tools and
+  protocol `2025-03-26` until the phases in `docs/design/v1.17.0/README.md` are
+  approved and implemented.
+- Date: 2026-11-30
+- Baseline: Sinter `92f216e7` (v1.16.0 + RUSTSEC-2026-0620 exception).
+- Related: ADR 0002 (tunnel; §19 Skills idea), ADR 0003 (tunnel apply threat
+  model), ADR 0005 (tunnel apply W1/W2), ADR 0006 (providers, AWS),
+  DESIGN §41, §43.4, §64.
+- Research evidence (read-only web research, 2026-11-30):
+  `audit-artifacts/v1.17.0-design-2026-11-30/research/A-mcp-skills.md`,
+  `G-aws-agent-toolkit.md`. Every external fact below carries the status the
+  source gives it; nothing marked Beta, Draft or Proposal is treated as final.
+
+## 1. Question
+
+1. Which MCP protocol revision should Sinter speak, without breaking the
+   clients that work today (ChatGPT through the Secure MCP Tunnel, older
+   Claude/Codex builds)?
+2. How should Sinter publish Skills (its own, administrator Skills, and
+   external Skills such as AWS's official Agent Toolkit Skills) through the
+   MCP Skills extension, so that an AI client can look up correct procedures
+   when it needs them — without Skills ever granting authority?
+
+## 2. Facts (status as stated by the sources)
+
+### 2.1 Protocol revisions
+
+| Revision | Status | Relevance |
+|---|---|---|
+| `2025-03-26` | Final (past) | What `sinter mcp` answers today (`src/mcp.rs:45`) |
+| `2025-06-18` | Final (past) | Removed JSON-RPC batching; structured tool output; OAuth resource-server profile; elicitation |
+| `2025-11-25` | Final (past); **last legacy (initialize-based) revision** | URL-mode elicitation; Tasks (experimental, in core); CIMD |
+| `2026-07-28` | **Current** | Stateless: no `initialize`, no sessions; per-request `_meta`; mandatory `server/discover`; `resultType`; MRTR replaces server-initiated requests; SSE resumability removed; Tasks moved to an extension; Sampling/Roots/Logging deprecated |
+| `draft` | Draft | Minor changes only; not adopted |
+
+### 2.2 Difference table: Sinter today vs Current
+
+| Area | Sinter today (`src/mcp.rs`) | 2026-07-28 (Current) | Plan |
+|---|---|---|---|
+| Handshake | `initialize` (no gate: requests accepted without it) | none; `server/discover` mandatory; `_meta` `io.modelcontextprotocol/protocolVersion` + `clientCapabilities` required on every request | **Dual-era**: keep legacy path byte-compatible; add modern path selected per request |
+| Batching | accepted (`:1146`) | removed since 2025-06-18 | legacy path unchanged (compat); modern path refuses batches |
+| `ping` | yes | removed | legacy only |
+| Capabilities | `tools` only | `tools`, `resources`, `extensions{...}` | modern: `tools`, `resources`, `extensions.io.modelcontextprotocol/skills` (opt-in) |
+| Results | text JSON in `content[0].text` | `resultType` required; `structuredContent` + `outputSchema` available; `ttlMs`/`cacheScope` on discover/list/read | modern: add `resultType`, `structuredContent` (same JSON), cache fields |
+| Errors | -32601/-32602 | -32602 for unknown resource (not -32002); -32020/-32021/-32022 partition | modern: follow the partition exactly |
+| Progress | none | `_meta.progressToken` + `notifications/progress` on the request's own stream | modern: progress for `sinter_plan_host`/`sinter_audit_host`; never for unrelated runs |
+| Cancellation | none | stdio `notifications/cancelled`; cooperative | modern: stop between resources of a read-only run; never interrupts a mutation (none exist on MCP) |
+| Long-running work | none (tunnel deadline 120 s, ADR 0002 §12) | `io.modelcontextprotocol/tasks` extension (**Beta**) | not adopted as the mechanism for tunnel apply; ADR 0005 uses durable run records + polling tools; Tasks may wrap them later as opt-in |
+| Resumability | n/a | removed (client re-issues) | consistent with ADR 0005: status is always re-read from the run store |
+| Elicitation | none | MRTR `InputRequiredResult` | **never an approval** (client-controlled, can be auto-answered); may be used only to collect non-secret parameters |
+| Auth | none (stdio child; ADR 0002 §8.4) | OAuth 2.1 profile for HTTP; stdio uses environment credentials | unchanged: stdio only; HTTP listener remains out of scope (FR-047 decision) |
+| Transport | stdio (via `tunnel-client` for ChatGPT) | stdio, Streamable HTTP | stdio only |
+
+### 2.3 MCP Skills extension
+
+- SEP-2640 is **Final**; the extension `io.modelcontextprotocol/skills` is at
+  stage **Beta** and requires base protocol `2026-07-28` or later. Breaking
+  changes are "expected to be rare"; Sinter pins an `ext-skills` commit and
+  records it in the release notes.
+- Server obligations: declare `resources` and
+  `extensions.io.modelcontextprotocol/skills` (`directoryRead` optional) in
+  `server/discover`; implement `skills/list` (paginated, entries atomic) and
+  `skills/get` (by SKILL.md URI, answers even for unlisted skills); serve every
+  file via `resources/read`; optional `resources/directory/read`.
+- Entry: `{uri, frontmatter (verbatim), resources: [{uri, digest:
+  "sha256:<hex>", size}] | "dynamic"}`; the file list is complete and includes
+  `SKILL.md`; limits 512 files and 16 MiB per skill; results carry
+  `resultType`, `ttlMs`, `cacheScope`. No version field: any byte change
+  changes the manifest and revokes client approval.
+- URIs: `skill://<skill-path>/SKILL.md`; the last segment equals
+  `frontmatter.name`; identity is (server, URI).
+- Client-side rules (not Sinter's to enforce): treat content as untrusted, no
+  code execution without per-skill approval, ignore `allowed-tools`, verify
+  digests, fetch lazily.
+
+### 2.4 Client support (2026-11-30)
+
+| Client | Modern protocol | Skills extension | Notes |
+|---|---|---|---|
+| Claude Code | yes (auto negotiation) | public beta (v2.1.331+); needs a 2026-07-28 server; stdio server must start within ~3 s | Tasks supported |
+| claude.ai (web) | yes | public beta (plan-dependent) | remote connectors only (Sinter has none) |
+| Claude Desktop connectors/extensions | unknown | **not supported** | |
+| ChatGPT (developer mode, Secure MCP Tunnel) | not stated | "Partial" in the matrix, but skill import was rolled back in Nov 2026 (status planned) | tunnel relay of `server/discover`/`skills/*` **unverified** |
+| OpenAI Codex | not stated | planned | stdio + HTTP |
+
+Server-side support in Sinter is therefore separate from client support: a
+Sinter release can implement the extension correctly while ChatGPT, the main
+tunnel client, cannot yet use it. Release notes must say so.
+
+## 3. Decision
+
+### 3.1 Dual-era `sinter mcp`
+
+- `sinter mcp` becomes a dual-era server in one process, as the 2026-07-28
+  versioning section allows. A request with modern `_meta` is served
+  statelessly under 2026-07-28 rules; `initialize` selects legacy semantics for
+  the rest of the stdio process, answered exactly as today (`2025-03-26`, eight
+  tools, batching accepted). A legacy session never sees `resources`, Skills or
+  new tools.
+- `server/discover` is answered; any modern request with missing/mismatched
+  `_meta` gets the specified error (-32602 / -32022). Unknown methods keep
+  -32601 so that probing clients fall back.
+- No HTTP listener, no OAuth: stdio only (unchanged boundary; ADR 0002 §8).
+- The eight read-only tools keep their names, schemas and annotations on both
+  paths; the modern path adds `structuredContent` with the same JSON.
+- MCP type coverage gap (`check_mcp_manifest_authority` refuses 12 newer
+  types, `src/mcp.rs:379–520`) is closed for read-only plan/audit in the same phase,
+  each type with a boundary test proving no mutating command is sent.
+- Tasks (Beta) and URL elicitation are not adopted in v1.17.0; recorded as
+  opt-in candidates.
+- Conformance: the official conformance suite / a scripted dual-era client
+  test (legacy client, modern client, probing client with fallback) is a phase
+  exit criterion. The OpenAI `tunnel-client` relay of modern traffic is a
+  real-host verification item (ADR 0002 §14 extended); until verified, the
+  tunnel documentation states "legacy protocol only".
+
+### 3.2 Skills served by Sinter
+
+Skills are **reference data**. They never grant a permission, select a target,
+approve a change, enable a tool or relax a policy. Every operation an AI
+performs after reading a Skill goes through the same tools, plan, approval
+(ADR 0005), apply and audit checks as without the Skill.
+
+Sources, in precedence order for display (no silent shadowing: equal names in
+different namespaces are both listed under their own namespace):
+
+| Namespace (URI authority) | Content | Origin | Who controls it |
+|---|---|---|---|
+| `sinter` | Sinter standard Skills, built into the binary | release | Sinter release process |
+| `site` | Administrator Skills (organisation policy, constraints) | protected local directory | administrator |
+| `ext.<name>` (e.g. `ext.aws`) | External Skills imported and pinned (§3.3) | registry | administrator |
+
+Standard Skills (candidate list; content is generated in part from the code so
+it cannot claim unimplemented features — the resource reference is generated
+from the model schemas, the AWS operation map from the provider schema):
+
+| Skill | Purpose |
+|---|---|
+| `sinter-overview` | what Sinter is, the safety model, which tools exist and what they cannot do |
+| `sinter-recipe` | recipe format, variables, templates, `when`, `depends_on`, handlers |
+| `sinter-bundle` | bundles, nesting, per-host planning, partial runs |
+| `sinter-resource-reference` | generated reference of every built-in type and field (en/ja) |
+| `sinter-plan` | reading a plan, change/Indeterminate semantics, exit codes |
+| `sinter-safe-apply` | the approval workflow (ADR 0005), connection-risk resources, what an AI must never do |
+| `sinter-audit` | audit modes, strict audit, drift interpretation |
+| `sinter-backup-restore` | what backups are and are not (no automatic restore), recovery procedures |
+| `sinter-troubleshooting` | exit codes, SSH/sudo errors, unknown states |
+| `sinter-security` | secrets, targets files, trust files, what never to paste into a conversation |
+| `sinter-plugin-development` | plugin/catalog format, verification limits, test harness |
+| `sinter-aws` | AWS provider resources, profiles, the AWS operation map (§3.4) |
+| `sinter-aws-emulator` | emulator mode, its guarantees and its limits (not a substitute for real AWS acceptance) |
+
+Serving rules:
+
+- Built-in Skills are embedded at build time; their manifest (per-file
+  SHA-256 and size) is computed at build time from the exact bytes served and
+  checked in tests. `en` and `ja` are separate files of one Skill
+  (`references/ja/...`) or separate Skills (`sinter-recipe-ja`) — decided in
+  Phase 1 by client behaviour; default: one Skill, language files as
+  references.
+- `ttlMs` = long for built-in (content fixed per binary), short for site/ext;
+  `cacheScope: "private"` for site/ext (organisation content), `"public"` for
+  built-in.
+- Pagination: cursor = opaque, HMAC-free index (no authority attached); page
+  size ≤ 50 entries.
+- `resources/directory/read`: supported (`directoryRead: true`) for all served
+  Skills, read from the immutable manifest only.
+- Visibility: each Skill has a `scope` set by the administrator:
+  `none | local | tunnel`. `sinter mcp` started by `serve` (tunnel) serves only
+  `scope = tunnel`; a local stdio client sees `local` and `tunnel`. Built-in
+  Skills default to `tunnel`; site and ext default to `none` until published.
+- The Skills capability is declared only when the administrator enables it
+  (`[skills] enabled = true` in the MCP configuration); default off in the
+  first release (Beta extension).
+
+### 3.3 External Skills registry (generic; AWS is the first source)
+
+A local registry managed by `sinter skills` (administrator CLI). It never
+updates itself and never contacts the network except in an explicit `fetch`.
+
+| Command | Effect |
+|---|---|
+| `sinter skills add --git <url> --rev <commit-sha> [--path <subdir>] --namespace <ns>` | fetches into quarantine with the system `git` (no credentials, `GIT_TERMINAL_PROMPT=0`, no submodules, no LFS, no hooks), checks out the exact SHA (a branch or tag name is refused unless resolved and recorded as SHA), validates, writes an immutable snapshot |
+| `sinter skills add --dir <path> --namespace <ns>` | registers a local directory (offline use, air-gapped import from a reviewed copy) |
+| `sinter skills list / show <ns>/<name>` | registry contents with source, SHA, digests, license, scope, enabled |
+| `sinter skills check-update <ns> [--rev <sha>]` | fetches the candidate into quarantine and prints the file-level diff and new manifest; changes nothing |
+| `sinter skills update <ns> --rev <sha>` | promotes a reviewed candidate (interactive `yes` by the administrator); old snapshot kept for rollback |
+| `sinter skills enable/disable <ns>[/<name>]` | serving switch |
+| `sinter skills scope <ns>[/<name>] none\|local\|tunnel` | publication scope |
+| `sinter skills verify` | re-hashes every snapshot against its manifest; fail closed on mismatch |
+| `sinter skills remove <ns>` | removes the snapshot (registry record kept in the append-only log) |
+
+Storage: `$XDG_DATA_HOME/sinter/skills/<ns>/<sha>/` (0700 dirs, 0400 files),
+`registry.toml` (format 1, unknown keys refused), `manifest.json` per snapshot
+(`uri`, `sha256`, `size` per file; source URL; commit; fetch time; license
+files; NOTICE; `origin_label`), and an append-only hash-chained
+`skills-ledger.jsonl` (add, update, enable, scope, remove).
+
+Validation at import (fail closed; a rejected Skill is not stored):
+
+- Paths: relative, UTF-8, no `..`, no absolute, no NUL/control or look-alike
+  confusables in names, max depth 8; **symlinks, hardlinks (nlink>1),
+  devices, FIFOs refused**; read with `O_NOFOLLOW` from a directory fd walk
+  (same discipline as plugin root protection, DESIGN §38.5).
+- Limits: ≤512 files and ≤16 MiB per Skill (extension limits), ≤256 KiB per
+  file, ≤ 200 Skills per namespace (configurable down).
+- Frontmatter: valid Agent Skills (`name` = directory name, `description`
+  ≤1024); unknown top-level keys (e.g. AWS's `version:`) are kept verbatim
+  (the extension requires verbatim frontmatter) and reported.
+- Secret screening: the project hygiene detector runs over every file; any
+  hit, undecodable file, nested encoding or zero-width character fails the
+  import (AGENTS hygiene item 11). Findings report file, line and format
+  class, never the value.
+- License: the snapshot must contain a license file or a `license`
+  frontmatter field; LICENSE/NOTICE are kept and served with the Skill;
+  missing license → import refused unless the administrator records an
+  explicit exception with reason and expiry.
+- Executables: files under `scripts/`, files with an executable bit, and any
+  `hooks/` or client plugin configuration are stored but **never executed by
+  Sinter**, and by default **withheld from publication** (`scripts =
+  "withhold"`); `scripts = "publish-as-text"` is an explicit per-namespace
+  administrator choice. Skills whose body requires running a bundled script
+  are flagged `requires-scripts` in `show` output.
+
+Prompt-injection stance: external Skill text is untrusted input for the model.
+Sinter cannot stop a model from following text; it limits what following
+the text can do: the MCP tools are read-only or request-only (ADR 0005), there
+is no shell tool, targets come from administrator files, and approvals are
+outside MCP. Skills are served with `origin_label` metadata
+(`_meta.io.modelcontextprotocol.skills/` prefix is reserved; Sinter uses its
+own `sinter.dev/origin` key) so clients can show the origin.
+
+### 3.4 AWS official Skills (Agent Toolkit for AWS)
+
+Facts: `aws/agent-toolkit-for-aws` (Apache-2.0) has no tags/releases — pin by
+commit SHA only; updates several times a day; Skills are Agent-Skills
+compatible (with a non-standard top-level `version`), contain literal AWS CLI
+lines and some require bundled Python scripts; AWS delivers them through
+ordinary MCP tools of the AWS MCP Server (`aws___retrieve_skill`,
+`aws___search_documentation`), not through the Skills extension.
+
+Role split:
+
+| Skills | Role |
+|---|---|
+| AWS official (`ext.aws`) | AWS semantics, recommended architectures, security and operations knowledge |
+| Sinter standard (`sinter`) | how to express a configuration as Sinter recipes/resources and run validate, plan, approval, apply, audit |
+| Administrator (`site`) | organisation policy and constraints (allowed regions, tagging, CIDR plans) |
+
+Mapping AWS recommendations to Sinter (the operation map):
+
+- `sinter-aws` contains `references/operation-map.md` (and a JSON twin),
+  **generated from the provider schema**: for each AWS operation/CLI command
+  a recommendation may contain (`aws ec2 create-vpc`, `CreateVpc`,
+  `aws s3api put-bucket-versioning`, ...) it lists the Sinter resource type and
+  field that expresses the resulting state, and a status:
+  `implemented`, `implemented-emulator-verified`, `not-implemented`,
+  `out-of-scope` (imperative, e.g. `run-instances --dry-run` checks,
+  waits), or `never` (credentials, IAM escalation patterns).
+- The Skill instructs the model: translate the recommended *end state* into
+  resources; for a `not-implemented` operation, say so and stop — never
+  substitute a shell/CLI call, a `command` resource, or another server's API
+  tool. Because the map is generated, an unimplemented resource cannot be
+  presented as implemented.
+- Verification/wait steps in AWS Skills map to Sinter's own plan/audit
+  (observe), not to executed CLI calls.
+
+Relationship to the AWS MCP Server (comparison):
+
+| Option | Description | Pros | Cons | Decision |
+|---|---|---|---|---|
+| (i) Side by side | client connects to Sinter MCP and AWS MCP Server / Knowledge MCP | zero work; always current | not reproducible; AWS API tools (`aws___run_script`) bypass Sinter's plan/approval if configured with credentials | **Documented only as knowledge-only**: Knowledge MCP (no credentials) or AMS with `--read-only` and an IAM/SCP deny on `aws:ViaAWSMCPService`; never with write credentials next to Sinter |
+| (ii) Import pinned | `sinter skills add --git https://github.com/aws/agent-toolkit-for-aws --rev <sha> --path skills --namespace aws` | reproducible, offline, auditable, served via the Skills extension with Sinter-computed digests, operation map stable against the pinned SHA | LICENSE/NOTICE handling; drift from upstream; scripts withheld | **Default** |
+| (iii) Relay | Sinter proxies allow-listed `retrieve_skill`/`search_documentation` | one entry point | new outbound network path, rate limits, no upstream digests, AWS site terms | **Not in v1.17.0**; recorded as a later opt-in. API-executing tools are never relayed. |
+
+The emulator integration scenario that uses pinned AWS Skills is in
+`docs/design/v1.17.0/aws-provider-and-emulator.md` §6.
+
+## 4. Threats specific to Skills (in addition to ADR 0003 T1–T9)
+
+| # | Threat | Control |
+|---|---|---|
+| S1 | Skill text instructs the model to run commands / bypass approval | tools offer no such path; approvals outside MCP (ADR 0005); Skill content grants nothing |
+| S2 | Malicious or compromised upstream update | pin by SHA; no auto-update; diff review; ledger; `verify` |
+| S3 | Path traversal / symlink escape at import or serve | fd-walk, `O_NOFOLLOW`, refuse links/devices; serve only manifest URIs |
+| S4 | Secret embedded in a Skill | import-time screening fail closed; site Skills screened on every `verify` |
+| S5 | Name collision / shadowing (`sinter-safe-apply` from an external namespace) | namespaces as URI authority; `sinter` namespace reserved; collisions listed, never merged |
+| S6 | Oversized/zip-bomb content | per-file and per-Skill limits; no archive extraction except git checkout into quarantine with size accounting |
+| S7 | Leakage of site policy through the tunnel | scope default `none`; tunnel serves `scope = tunnel` only |
+| S8 | Skill claims a resource is implemented | operation map and resource reference generated from code |
+| S9 | Bundled scripts executed by a client | withheld by default; `requires-scripts` flag; documentation |
+
+## 5. Consequences
+
+- Phase 1 of the roadmap implements §3.1–§3.3 (dual-era, built-in Skills,
+  registry with local-dir import; git import behind an explicit command).
+  §3.4's operation map lands with the AWS provider (Phase 6).
+- The tunnel path keeps working on the legacy protocol whatever ChatGPT does;
+  Skills become useful to Claude Code immediately and to ChatGPT when OpenAI
+  ships client support.
+- Independent review boundary: the dual-era dispatcher, the registry import
+  validator and the scope filter.

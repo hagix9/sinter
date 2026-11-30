@@ -4722,3 +4722,9 @@ A direction, not a design: nothing here is scheduled, specified or implemented, 
 66.3 Generality target. A fifth product (for example Squid) is to be added as a plugin without changing Sinter's Rust code; that is the measure of whether the platform is general.
 
 66.4 Constraints that any later design must keep. The safety of the existing plugin platform (§38: data-only plugins, fixed observation and mutation forms, the trust file) and the read-only MCP boundary (§41) are not weakened. The platform must not become a general execution mechanism: no arbitrary shell, no arbitrary SQL, no privilege escalation, no unrestricted file access. Product-specific logic is not to be embedded in Core in bulk. Any design needs its own Owner approval, independent audit and real-host acceptance.
+
+67. Next development line (v1.17.0 working name): design pointer (recorded 2026-11-30; DESIGN ONLY, NOT IMPLEMENTED)
+
+67.1 The overall design, roadmap, scope split and Owner decisions are in `docs/design/v1.17.0/README.md`. Decisions are recorded in ADR 0004 (MCP 2026-07-28 dual-era, MCP Skills, external Skills registry), ADR 0005 (tunnel apply: proposals and approved execution; refines ADR 0003 §5.2 and answers its §8.2 open items) and ADR 0006 (API providers; AWS provider with an emulator-only boundary). The Resource Plugin foundation (§66) is designed in `docs/design/v1.17.0/resource-plugin-foundation.md`.
+
+67.2 Until those phases are approved and implemented, §38, §41, §43 and §64 describe the product as it is: `sinter mcp` answers `2025-03-26` with eight read-only tools, no apply is reachable through MCP or the tunnel, plugins are limited to compiled-in catalogs, and Sinter contains no cloud provider.

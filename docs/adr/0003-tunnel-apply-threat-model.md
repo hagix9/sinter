@@ -1,6 +1,6 @@
 # ADR 0003: Changes proposed through the Secure MCP Tunnel (threat model and staged design)
 
-- Status: **Proposed — design only.** Owner decision D-5 (2026-11-19): Sinter
+- Status: **Proposed — design only.** Refined by ADR 0005 (2026-11-30), which gives W2 a concrete design and answers §8.2; the threat model (§3, §4), proposal policy (§5.3) and failure rules (§5.6) below stay in force. Owner decision D-5 (2026-11-19): Sinter
   v1.15.0 contains this design and no implementation. No write-capable MCP
   tool is added, `sinter mcp` keeps its eight read-only tools, and nothing in
   this record is available.

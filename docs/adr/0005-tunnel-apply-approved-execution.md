@@ -1,0 +1,287 @@
+# ADR 0005: Tunnel apply — proposals (W1) and approved execution (W2)
+
+- Status: **Proposed — design only (v1.17.0 development line).** Supersedes the
+  "undecided" status of ADR 0003 §5.2 (W2) with a concrete design; ADR 0003's
+  threat model (§3, §4), proposal policy (§5.3) and failure rules (§5.6) remain
+  in force and are referenced, not repeated. Nothing here is implemented.
+  Implementation requires the Owner's approval of this record after an
+  independent security review.
+- Date: 2026-11-30
+- Baseline: Sinter `92f216e7`; approval primitive DESIGN §43.4 (released
+  v1.15.0, `src/risk/approval.rs`).
+- Related: ADR 0002 (tunnel), ADR 0003 (threat model, W1/W2 concept, §8.2 open
+  items), ADR 0004 (MCP protocol, Skills), DESIGN §43.
+
+## 1. Goal and non-negotiables
+
+Goal: from ChatGPT or another MCP client connected through the tunnel (or
+local stdio), the Owner can inspect inventory, recipes and bundles, validate,
+plan, **request** an apply, have an **approved** apply executed on the
+controller, follow its progress, fetch its result and history, request
+cancellation, reconnect after a drop and fetch the result, continue safely
+where possible, and inspect backups — with no reduction of the existing
+safety properties.
+
+Non-negotiables (from the Owner's instruction; each maps to a control in §4):
+apply disabled by default; read and change permissions separated; an AI/MCP
+client can never forge an approval; explicit approval by the Owner or a
+trusted approver; approval bound to the digest of normalized recipe, concrete
+plan, target host, executor identity and operation kind; expiry; single use;
+replay/double-execution prevention; drift detection after plan; re-validation
+immediately before apply; server-side enforcement; allow-listed hosts,
+resources, paths, operations; no secret or credential exposure; extra
+controls for high-risk operations; no detour to arbitrary shell; persisted
+progress and final result; no unapproved re-execution because of a
+disconnect; safe handling of unknown end states; tamper- and leak-resistant
+audit log. Existing CLI and local apply unchanged.
+
+## 2. Key insight: authority never comes from the tunnel
+
+ADR 0003 left W2 blocked on caller identity (T6): the tunnel delivers no
+user identity to the stdio child. This design does not need it. The tunnel
+side can only create **requests**. Execution authority comes exclusively
+from an **approval signature** made with a key that no process reachable
+from the tunnel can read, by a person, after reviewing the full normalized
+recipe and plan rendered by Sinter (not by the AI). Who typed the request is
+irrelevant to safety; what was approved is exactly what runs.
+
+## 3. Components and OS accounts
+
+| Component | Runs as | Can read | Can write | Network |
+|---|---|---|---|---|
+| `sinter mcp --profile operate` (stdio child of `tunnel-client` or local client) | `sinter-mcp` | recipes in the published recipe roots, read-only targets file, run store (read) | request queue only (`requests/`, append-only by create-exclusive) | SSH for read-only plan/audit with the **read-only identity** |
+| Approver CLI `sinter approve` / `sinter approve --sign` | the Owner (or a named approver) | request queue, run store | signed approvals (`approvals/`), via a setgid helper or a directory only the approver group can write | none |
+| Runner `sinter runner` (systemd service, `Type=simple`, no tunnel dependency) | `sinter-runner` | approvals, requests, write targets file, write SSH identity, secrets identity (if any) | run store (`runs/`), ledger, used markers | SSH with the **write identity** |
+| Tunnel (`sinter serve` → `tunnel-client`) | `sinter-mcp` (as today) | — | — | outbound to OpenAI |
+
+- File permissions enforce the separation (directories owned by different
+  accounts, mode 0750/0700, no ACL widening; checked at start like plugin
+  root protection, fail closed on any deviation). A compromised `sinter-mcp`
+  can at worst write requests and read redacted run records.
+- The write SSH identity and the write targets file exist only for
+  `sinter-runner`. `sinter-mcp` keeps the read-only identity of ADR 0002 §8
+  (preferably `sudo = false` for plan/audit where possible).
+- On a single-user controller (development), the same design runs with
+  three accounts created by `sinter runner init` (documented), or the Owner
+  can keep W1 only (approve and apply on the terminal, ADR 0003 §5.1).
+
+## 4. Lifecycle
+
+```
+request (MCP)  ──►  review + approve (approver, outside MCP)  ──►  claim (runner)
+   │                         │                                         │
+   │ queued                  │ approved (signed, expires)              │ preflight: verify signature, expiry,
+   │                         │                                         │ single-use, policy, re-plan digest
+   ▼                         ▼                                         ▼
+ sinter_get_request    sinter_get_request                        applying ──► succeeded | failed |
+                                                                   │          indeterminate | cancelled_partial
+                                                                   └─► mismatch (no mutation) | expired | refused
+```
+
+### 4.1 Request (tunnel side, MCP tools)
+
+`sinter mcp --profile operate` adds request-only tools to the eight
+read-only tools. It is disabled by default (`[operate] enabled = false` in the
+MCP configuration; `serve` passes the profile only if configured).
+
+| Tool | Effect on hosts | Notes |
+|---|---|---|
+| `sinter_list_inventory` | none | names, groups, OS facts from the targets file; never addresses, users, keys |
+| `sinter_list_recipes`, `sinter_get_recipe` | none | only recipes/bundles under administrator-published roots; secrets shown as references |
+| `sinter_validate_manifest`, `sinter_plan`, `sinter_plan_host`, `sinter_audit_host` | read-only (existing) | unchanged boundary tests |
+| `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix, expiry, and the exact human instruction for approval |
+| `sinter_get_request`, `sinter_list_requests` | none | status, digest, policy findings |
+| `sinter_get_run`, `sinter_list_runs` | none | state, progress (resources done/total, current resource id, timestamps), final result (redacted like plan output), history |
+| `sinter_request_cancel` | none directly | records a cancel request; the runner honours it between resources (§4.5) |
+| `sinter_list_backups` | read-only | backup paths/run ids recorded by runs; content never returned |
+
+All `operate` tools have `readOnlyHint: false` only where they create a
+record (`sinter_request_apply`, `sinter_request_cancel`) so that ChatGPT and
+Codex ask for confirmation — this confirmation is a UX step, **not** an
+approval.
+
+### 4.2 Approval (outside MCP)
+
+The approval binds, through one canonical JSON digest (extension of the §43.4
+host content digest):
+
+`{schema, request_id, nonce, sinter_version, operation: "apply",
+recipe_set: [{name, normalized_sha256}], vars_digest, model_digest,
+targets: [{name, host_key_sha256, ssh_user, sudo}], executor:
+{account: "sinter-runner", write_identity_fingerprint},
+plan: [{host, resources: [{id, type, class, change_digest}]}],
+policy_digest, created_at, expires_at}`
+
+- Bundles and several hosts: one request may cover a bundle on a set of
+  hosts (closing §43.7's limitation): the plan lists every (host, recipe,
+  resource) and the digest covers all of it. The runner refuses to execute
+  any subset that is not exactly the approved set (except cancellation).
+- Approval channels (any one, configured by the administrator):
+  1. **Controller terminal**: `sinter approve <request-id>` (existing §43.4
+     flow: TTY, full rendering, type the first 16 hex of the digest), run as
+     the approver account.
+  2. **Detached signature (works when the client has no approval UI and the
+     Owner is away from the controller)**: `sinter approve --export
+     <request-id>` writes a self-contained review bundle (normalized recipes,
+     full plan, digest); the Owner reviews it on any machine with Sinter and
+     signs with `sinter approve --sign <bundle> --key <ssh-key>`, which uses
+     OpenSSH `ssh-keygen -Y sign -n sinter-approval@1` — the key can be a
+     FIDO2 security key (`ed25519-sk`), so approval requires a physical touch.
+     The signature file is returned through a channel the approver controls
+     (scp to the approvals drop directory, or pasted into `sinter approve
+     --import`). The runner verifies with `ssh-keygen -Y verify` against a
+     root-owned `allowed_signers` file listing approver principals.
+     **Signatures pasted into a chat are never accepted by the MCP side**;
+     the MCP process cannot write the approvals directory.
+  3. Future (not v1.17.0): a second-device approval page served by the
+     Gateway lane — out of scope while the Gateway is frozen.
+- MCP elicitation, a chat message, a tool confirmation dialog or a Skill are
+  never approvals (client-controlled; ADR 0004 §2.2).
+- Expiry: default 30 minutes, max configurable (≤ 24 h); high-risk classes
+  default 10 minutes.
+- High-risk extra control (connection-risk classes of DESIGN §43, any
+  resource outside the per-target low-risk allow-list, `user`/`group`
+  privilege changes, `sysctl`, `kernel_module`, `crypto_policy`, plugin
+  mutate ops): require channel 1 or 2 with a security key, and a second
+  approver if `two_person = true` for the target; channel 2 without `-sk`
+  key is refused for these classes.
+
+### 4.3 Claim, preflight and execution (runner)
+
+1. Runner sees an approval; verifies the signature (channel 2) or HMAC
+   record (channel 1, created by the approver account whose key the runner
+   can verify but `sinter-mcp` cannot read).
+2. Checks expiry; claims single use by exclusive creation of
+   `used/<digest>` **before any contact** (existing §43.4 semantics) and
+   appends `claimed` to the ledger.
+3. Re-runs the proposal policy against the approved content (server-side
+   enforcement; a request that passed policy at request time but violates a
+   policy changed since is refused).
+4. Connects with the write identity; verifies host key equals the approved
+   `host_key_sha256`; re-plans read-only; compares the full content digest;
+   any difference → state `mismatch`, no mutation, the Owner must re-request
+   (drift detection after plan).
+5. Applies with the existing engine; each change re-checks its change digest
+   at its turn (existing). Progress events are appended to
+   `runs/<run-id>/events.jsonl` (fsync per event) and `state.json` is
+   replaced atomically.
+6. Final result written to `result.json` (redacted exactly like plan/apply
+   JSON output; no secret values; diff of sensitive resources withheld);
+   ledger `applied|failed|indeterminate`.
+
+### 4.4 Disconnects, restarts, unknown states
+
+- The tunnel/MCP process takes no part in execution; a tunnel drop changes
+  nothing. A reconnected client calls `sinter_get_run <run-id>` or
+  `sinter_list_runs`; all state is in the run store.
+- Runner crash or host reboot during `applying`: on start the runner finds
+  runs in `claimed`/`preflight`/`applying` without a final record and marks
+  them `indeterminate` with the last completed resource; it **never
+  re-executes** (the approval is used). Same for SSH loss mid-resource:
+  `indeterminate` (existing exit-6 semantics).
+- "Continue/resume" is always a **new** request: the Owner asks for a new
+  plan from the current state (which shows only the remaining changes) and
+  approves it. `sinter_request_apply --continue-from <run-id>` only
+  pre-fills the same recipe set and targets; it carries no authority.
+- Connection-risk resources follow §43 / §43.6 guarded procedures; when the
+  result cannot be observed after the connection is lost, the run is
+  `indeterminate` and the report says which management path was affected
+  (answers ADR 0003 §8.2 last row).
+
+### 4.5 Cancellation
+
+`sinter_request_cancel` (or `sinter runs cancel` on the controller) writes a
+cancel marker. The runner checks it before each resource; it never
+interrupts a resource in progress or a §43.6 guarded procedure. Result:
+`cancelled_partial` with the list of applied and skipped resources. Handlers
+of already-applied resources run only if the cancel arrived after their
+notifying resource and the handler is in the approved plan (configurable:
+`cancel_runs_pending_handlers = true` default, because skipping a reload can
+leave a service with a changed but unloaded config).
+
+### 4.6 Backups and rollback
+
+- Runs list the backups they took (`backup.paths`, store path, run id).
+  `sinter_list_backups` returns metadata only.
+- Sinter has no automatic restore (DESIGN §36). Rollback through the tunnel
+  is a new request whose recipe restores the previous content (e.g. a
+  generated recipe from a backup manifest, `sinter backup recipe <run-id>`,
+  future), approved like any other change. A dedicated `restore` operation
+  kind, if ever added, gets its own approval kind and review.
+
+## 5. Policy (server-side, applied at request time and again at claim)
+
+Extends ADR 0003 §5.3 (unchanged refusals remain):
+
+- Per-target allow-lists: resource types, paths (globs), packages, services,
+  plugin types; operation kinds (`apply`, `cancel`); max resources per run;
+  allowed time windows (optional).
+- Always refused through the tunnel: `command` resources and handlers,
+  `include`, `source` paths outside published roots, secret references unless
+  the target's policy names the secret file (then the value is decrypted only
+  by the runner, never shown), `postgresql_role`, plugin mutate ops unless
+  explicitly allow-listed per target, any path in ADR 0003 §5.3's deny list.
+- Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
+- Inline proposals (`allow_inline_proposals`) are off by default: only
+  administrator-published recipes can be requested.
+- The request cannot name connection details, users, `--sudo`, keys or
+  targets files; these come from the runner's files.
+- Policy file: `operate-policy.toml` owned by root, read by both `sinter-mcp`
+  and `sinter-runner`; its digest is in the approval digest.
+
+## 6. Audit log
+
+- Ledger (existing §43.4 hash chain) extended with `requested`, `approved`
+  (approver principal, channel, key fingerprint), `claimed`, `preflight`,
+  `mismatch`, `cancel_requested`, `applied|failed|indeterminate|
+  cancelled_partial`, `expired`, `refused`.
+- Tamper resistance beyond tamper evidence: the ledger is owned by
+  `sinter-runner`, append-only by `chattr +a` where available (documented,
+  optional), and each record's chain head can be exported (`sinter ledger
+  head`) to the Owner or an off-host store; signed checkpoints with the
+  runner's key every N records. Retention and off-host copies stay operator
+  decisions (ADR 0003 §8.2).
+- Leakage: no secret values, no private keys, no targets-file addresses in
+  MCP-visible records; the run store has a redacted view (MCP) and a full
+  view (controller, `sinter-runner` group).
+
+## 7. Answers to ADR 0003 §8.2 open items
+
+| Topic | Decision |
+|---|---|
+| Proposal process configuration | `sinter mcp --profile operate` + `[operate]` section; disabled by default |
+| Remote execution of an approved apply | `sinter runner`, separate account, write identity + targets file, systemd |
+| Binding for bundles / several hosts | one request = one approved set; exact-set execution |
+| Caller identification | not needed for authority (§2); tunnel session metadata recorded only as information |
+| Progress | read-only run store views |
+| Results | redacted `result.json` |
+| Execution when the tunnel drops | independent; no dependency |
+| State after reconnecting | `sinter_get_run` / `sinter_list_runs` |
+| No double execution across restarts | used marker before contact + startup sweep to `indeterminate` |
+| History retention | operator decision; export of chain heads |
+| Resource Plugins | allow-listed plugin types per target; mutate ops only if listed; catalog digest in approval |
+| Changes whose result cannot be observed after connection loss | `indeterminate` + management-path note |
+| MCP protocol revision | ADR 0004: operate tools exist on both legacy and modern paths (they are ordinary tools); verification of tunnel relay of modern traffic remains open |
+
+## 8. What this does not change
+
+- `sinter apply`, `plan --approval-request`, `sinter approve`, `apply
+  --approval` keep working exactly as today.
+- `sinter mcp` without `--profile operate` keeps eight read-only tools.
+- No HTTP listener, no inbound port, no OAuth server in Sinter.
+
+## 9. Verification required before implementation is called done
+
+- Unit/property tests: digest canonicalisation, signature verification
+  (valid, wrong principal, wrong namespace, expired, replayed, altered plan),
+  exact-set execution, policy re-check at claim, startup sweep.
+- Permission tests: `sinter-mcp` cannot write approvals/runs/ledger; runner
+  refuses to start with widened permissions.
+- Fault injection on the fake target: SSH loss mid-resource, runner kill,
+  disk-full on the run store (fail closed: no mutation without the ability to
+  record), cancel timing.
+- Mutation testing only for the approval/claim boundary, within the AGENTS
+  limits (≤5 mutants, stated hypotheses).
+- Real-host: on lightweight local VMs or approved GCE later; tunnel relay
+  verification with ChatGPT (ADR 0002 §14).
+- Independent security review of this ADR and of the implementation.
