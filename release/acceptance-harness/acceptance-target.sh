@@ -2,8 +2,12 @@
 # Per-target acceptance harness for the Sinter v1.4.0 release.
 #
 # It runs the frozen release artifact (the product under test) on one real
-# supported Linux x86_64 target and walks the RELEASE.md steps 7-9 minimum
-# matrix. It contains no verification logic of its own beyond comparing the
+# supported Linux target and walks the RELEASE.md steps 7-9 minimum matrix.
+# The expected architecture is the one the artifact name states
+# (sinter-v<version>-linux-<x86_64|aarch64>.tar.gz; v1.17.0, acceptance-model.md
+# §4.3): the released artifact is x86_64; an aarch64 build of the same commit
+# is checked against aarch64 with the same rules. It contains no verification
+# logic of its own beyond comparing the
 # observed product output with the frozen values it is given: every check
 # prints exactly one "== check <id> ok|FAIL" line and a non-zero check count
 # is a FAIL for the target.
@@ -13,10 +17,17 @@ TARBALL=$2        # frozen release tarball
 EXP_ART=$3        # expected tarball sha256
 EXP_EXE=$4        # expected sinter executable sha256
 EXP_VER=$5        # expected --version output
+PROFILE_FILE=${6:-}   # optional (v1.17.0): compatibility profile file (compat-profiles.json)
+PROFILE_NAME=${7:-}   # optional (v1.17.0): the profile's name; without both every block runs
 WORK=/var/tmp/sinter-acceptance
 RCFILE=/tmp/acceptance.rc
 rm -f "$RCFILE"
-PASS=0; FAIL=0; SKIP=0; NA=0
+PASS=0; FAIL=0; SKIP=0; NA=0; NR=0
+case "$(basename "$TARBALL")" in
+  *-linux-x86_64.tar.gz) EXP_ARCH=x86_64; EXP_FILE=x86-64 ;;
+  *-linux-aarch64.tar.gz) EXP_ARCH=aarch64; EXP_FILE="ARM aarch64" ;;
+  *) EXP_ARCH=unknown; EXP_FILE="" ;;
+esac
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 check() { # check <id> <ok|FAIL> [detail]
@@ -44,6 +55,43 @@ exec > "$WORK/raw.log" 2>&1
 echo "== acceptance start $(ts) label=$LABEL"
 mkdir -p "$WORK" || { echo 89 > "$RCFILE"; exit 89; }
 
+# ------------------------------------------- compatibility profile (v1.17.0)
+# acceptance-model.md §2.2 and §3. Without a profile every block runs (Tier F,
+# as before). With one, the blocks it lists as not_run for this label do not
+# run: each check of such a block prints `== check <id> NOT_RUN <profile>` and
+# is never counted as passed (raw-verdict.py checks the set against the same
+# profile file, whose SHA-256 this line records). A block that runs keeps its
+# own prerequisites; an invalid profile stops the run (exit 93).
+ACC_SKIP=""; ACC_PROFILE=""
+if [ -n "$PROFILE_FILE$PROFILE_NAME" ]; then
+  ACC_PINFO=$(python3 -I - "$PROFILE_FILE" "$PROFILE_NAME" "$LABEL" "$WORK/profile-blocks.txt" <<'PY'
+import hashlib, json, re, sys
+path, name, label, out = sys.argv[1:5]
+raw = open(path, "rb").read()
+d = json.loads(raw)
+assert d.get("schema") == "sinter-acceptance-profiles/1"
+blocks, prof = d["blocks"], d["profiles"][name]
+assert label in prof["labels"]
+skip = prof["not_run_blocks"]
+assert all(b in blocks and re.fullmatch(r"[a-z0-9-]+", b) for b in skip)
+with open(out, "w") as fh:
+    for b in skip:
+        for c in blocks[b]:
+            assert re.fullmatch(r"[A-Za-z0-9_-]+", c)
+            fh.write("%s %s\n" % (b, c))
+print(name, d["version"], hashlib.sha256(raw).hexdigest(), " ".join(skip))
+PY
+  ) || { echo "== acceptance profile INVALID"; echo 93 > "$RCFILE"; exit 93; }
+  read -r ACC_PROFILE ACC_PVER ACC_PSHA ACC_SKIP <<< "$ACC_PINFO"
+  echo "== acceptance profile $ACC_PROFILE version=$ACC_PVER sha256=$ACC_PSHA not_run_blocks=${ACC_SKIP// /,}"
+fi
+acc_run() { # acc_run <block>: 0 = the block runs; otherwise each of its checks is NOT_RUN under the profile
+  case " $ACC_SKIP " in *" $1 "*) ;; *) return 0 ;; esac
+  local id
+  for id in $(awk -v b="$1" '$1 == b { print $2 }' "$WORK/profile-blocks.txt"); do NR=$((NR+1)); echo "== check $id NOT_RUN $ACC_PROFILE"; done
+  return 1
+}
+
 # ---------------------------------------------------------------- identity
 cd "$WORK" || { echo 90 > "$RCFILE"; exit 90; }
 ART_OBS=$(sha256sum "$TARBALL" | cut -d' ' -f1)
@@ -66,8 +114,9 @@ if [ "$VER_OBS" = "$EXP_VER" ]; then check version-output ok "$EXP_VER"
 else check version-output FAIL "expected $EXP_VER observed $VER_OBS"; fi
 
 FILE_OBS=$(file -b "$EXE")
-echo "OBSERVED_FILE=$FILE_OBS"
-case "$FILE_OBS" in *x86-64*) check artifact-arch ok "$FILE_OBS";; *) check artifact-arch FAIL "$FILE_OBS";; esac
+echo "OBSERVED_FILE=$FILE_OBS EXPECTED_ARCH=$EXP_ARCH"
+if [ -n "$EXP_FILE" ]; then case "$FILE_OBS" in *"$EXP_FILE"*) check artifact-arch ok "$FILE_OBS";; *) check artifact-arch FAIL "$FILE_OBS";; esac
+else check artifact-arch FAIL "the artifact name states no supported architecture: $(basename "$TARBALL")"; fi
 
 LDD_OBS=$(ldd "$EXE" 2>&1)
 echo "OBSERVED_LDD<<"; echo "$LDD_OBS"; echo ">>"
@@ -78,7 +127,7 @@ OSNAME=$(. /etc/os-release; echo "$NAME")
 OSVER=$(. /etc/os-release; echo "$VERSION_ID")
 ARCH=$(uname -m)
 echo "OS_NAME=$OSNAME OS_VERSION=$OSVER ARCH=$ARCH"
-if [ "$ARCH" = x86_64 ]; then check os-arch ok "$OSNAME $OSVER $ARCH"; else check os-arch FAIL "$ARCH"; fi
+if [ "$ARCH" = "$EXP_ARCH" ]; then check os-arch ok "$OSNAME $OSVER $ARCH"; else check os-arch FAIL "$ARCH (expected $EXP_ARCH)"; fi
 
 # Sinter reports the RHEL family as "redhat" and the Debian family as "debian".
 case "$LABEL" in ubuntu*) WANT_FAMILY=debian; PKGMGR=apt-get; PKGVERIFY="dpkg -s" ;; *) WANT_FAMILY=redhat; PKGMGR=dnf; PKGVERIFY="rpm -q" ;; esac
@@ -239,6 +288,7 @@ else check package-absent-idempotent FAIL "rc=$R change=$CHG3"; fi
 
 # ------------------------------------------------ package progress (v1.9.0)
 # BEGIN progress-checks
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
 # The stable, documented part of progress only (docs: CLI reference, "Progress
 # output"): with SINTER_PROGRESS=plain and text output every stderr line starts
 # with "progress: ", the run and the apply stage open and close, nothing reaches
@@ -290,6 +340,7 @@ echo "PROGRESS_PLAIN_RC=$R"; cat "$S/pp1.verdict"; echo "PROGRESS_PLAIN_STDERR<<
 if [ "$V" -eq 0 ] && pkg_present; then check package-progress-plain ok "plain progress lines only on stderr, stages closed, package installed"
 else check package-progress-plain FAIL "$(tail -1 "$S/pp1.verdict") installed=$(pkg_present && echo yes || echo no)"; fi
 
+if acc_run progress-extra; then
 "$EXE" apply "$S/pkg-present.yaml" --sudo > "$S/pp2.out" 2> "$S/pp2.err"; R=$?
 progress_verdict "$S/pp2.out" "$S/pp2.err" "$R" none > "$S/pp2.verdict" 2>&1; V=$?
 echo "PROGRESS_DEFAULT_RC=$R"; cat "$S/pp2.verdict"
@@ -302,12 +353,14 @@ echo "PROGRESS_JSON_RC=$R"; cat "$S/pp3.verdict"
 if [ "$V" -eq 0 ]; then check package-progress-json-silent ok "--format json with SINTER_PROGRESS=plain: no progress on any stream"
 else check package-progress-json-silent FAIL "$(tail -1 "$S/pp3.verdict")"; fi
 
+fi # acc_run progress-extra
 "$EXE" apply "$S/pkg-absent.yaml" --sudo --format json > "$S/pp4.json" 2>"$S/pp4.err"; R=$?
 echo "PROGRESS_RESTORE_RC=$R"
 if [ "$R" -eq 0 ] && ! pkg_present; then check package-progress-restore ok "package absent again after the progress checks"
 else check package-progress-restore FAIL "rc=$R installed=$(pkg_present && echo yes || echo no)"; fi
 # END progress-checks
 
+if acc_run core-common; then
 # ----------------------------------------------------------------- files
 cat > "$S/file.yaml" <<'YAML'
 version: 1
@@ -563,6 +616,7 @@ print(d.get('status'), d.get('summary'))
 echo "AUDIT_RC=$R status=$AST"
 if [ "$R" -eq 0 ]; then check audit-no-drift ok "$AST"; else check audit-no-drift FAIL "rc=$R status=$AST"; fi
 
+fi # acc_run core-common
 # ------------------------------------------------- plugin management (v1.12.0)
 # BEGIN plugin-checks
 # DESIGN §38.4, §38.5, §38.15, §38.16: `sinter plugin list|verify|install|remove`
@@ -585,6 +639,8 @@ except Exception as e:
 }
 fmode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
 fsha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
+if acc_run plugin; then
 PB="$WORK/plugin-acc"; PR="$PB/root"; PR2="$PB/root2"
 rm -rf "$PB"; mkdir -m 700 "$PB"
 CAT_SHA=d32ac3947279ec2581a7049f9fa931d29c904c91ea2484cafaa6759fe09c3641   # catalogs/firewalld-0.2.0.catalog.toml
@@ -728,8 +784,10 @@ echo "PLUGIN_DEFAULT_ROOT_AFTER=$DEF_AFTER"
 if [ ! -e "$PB" ] && [ "$DEF_AFTER" = "$DEF_BEFORE" ] && [ "$STATE_AFTER" = "$STATE_BEFORE" ]; then
   check plugin-no-residue ok "plugin roots removed; default root and managed state untouched"
 else check plugin-no-residue FAIL "pb=$([ -e "$PB" ] && echo left) default=$DEF_BEFORE->$DEF_AFTER state=$STATE_BEFORE->$STATE_AFTER"; fi
+fi # acc_run plugin
 # END plugin-checks
 
+if acc_run recipe-vars; then
 # ------------------------------------------- per-recipe variables (v1.12.0)
 # BEGIN recipe-vars-checks
 # DESIGN §40.5: the project file's `recipe_vars` gives each recipe of a run its
@@ -822,9 +880,11 @@ echo "RECIPE_VARS_CLEANUP_RC=$R"
 if [ "$R" -eq 0 ] && rv_none && [ ! -e "$RVD" ]; then check recipe-vars-no-residue ok "files written by these checks removed"
 else check recipe-vars-no-residue FAIL "rc=$R $(rv_bodies)"; fi
 # END recipe-vars-checks
+fi # acc_run recipe-vars
 
 # ------------------------------------------------------------- v1.15.0
 # BEGIN v1150-checks
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
 # docs/design/v1.15.0-release-and-acceptance.md §3. Everything runs on
 # disposable names (sinter-acc-*) and removes them. The firewalld 0.3.0
 # checks (fw03-*, risk-approved-apply) are the next section, fw03-checks.
@@ -840,6 +900,7 @@ except Exception as e:
 }
 SSHOPT="--host 127.0.0.1 --port 22 --user $SSHUSER --identity $SSHKEY --known-hosts /opt/sinter-acceptance/ssh/known_hosts"
 
+if acc_run v115-timer-risk; then
 # ---- systemd_timer (DESIGN §42) and service on a .timer unit
 TU=sinter-acc-timer
 cat > "$S/tm-svc.yaml" <<YAML
@@ -950,6 +1011,7 @@ echo "RISK_STATIC_RC=$R"
 if [ "$R" -eq 2 ] && grep -q "need an approval" "$S/rr.err"; then check risk-static-refusal ok "R resource without approval: exit 2 before contact"
 else check risk-static-refusal FAIL "rc=$R $(head -c 300 "$S/rr.err")"; fi
 
+fi # acc_run v115-timer-risk
 # ---- nm_connection (DESIGN §45): an inactive profile for an interface that
 # does not exist, over SSH to 127.0.0.1 with the declared loopback path.
 NMC=$([ -x /usr/bin/nmcli ] && echo present || echo absent)
@@ -1024,6 +1086,7 @@ sudo rm -rf "$DD"; rm -rf "$S/disc"
 
 # ------------------------------------------------------------- v1.16.0
 # BEGIN v1160-checks
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
 # docs/design/v1.16.0-release-and-acceptance.md §2-§4. One block per check: it
 # writes its recipes below $V6 (the run's private directory), runs the frozen
 # sinter on this host with --sudo, compares exit codes and fields of the JSON
@@ -1193,6 +1256,7 @@ v6r_base() { [ "$V6B_ST" = created ] && sudo rm -rf "$(v6h "$V6B")"; }
 [ "$V6B_ST" = created ] && v6_arm v6r_base
 echo "V116_BASE $V6B=$V6B_ST"
 
+if acc_run v116-bundle; then
 v6_block bundle
 # ---- v116-audit-fresh-drift, v116-bundle-nested: a top bundle -> os -> os/net
 # (two levels below it, DESIGN §19.3); the audit of the fresh paths first
@@ -1230,6 +1294,8 @@ if [ "$V6B_ST" = created ] && [ "$NS" = "validate=0/yes plan=0 labels=['os/10_ba
   check v116-bundle-nested ok "nested bundle two levels deep: labels, plan carry across sub-bundles, apply, no change on re-apply, audit compliant"
 else check v116-bundle-nested FAIL "$NS $(v6e n2)"; v6diag n2 n3 n4 n5; fi
 
+fi # acc_run v116-bundle
+if acc_run v116-bundle-carry; then
 v6_block bundle-carry
 # ---- v116-bundle-carry: a later recipe's directory owned by an account an
 # earlier recipe creates (§49.1 accounts). A group and a user resource, not a
@@ -1261,6 +1327,9 @@ if [ "$CS" = "plan=0 dir_unknown=True named=True apply=0 dir=$V6U:$V6U 750" ]; t
   check v116-bundle-carry ok "plan defers the directory owned by the account an earlier recipe creates; apply creates it with that owner"
 else check v116-bundle-carry FAIL "$CS $(v6e c1)"; fi
 
+else CU0=not-run   # v116-no-residue reads it: not "absent", so no account of this block is looked for
+fi # acc_run v116-bundle-carry
+if acc_run v116-directory-parents; then
 v6_block directory-parents
 # ---- v116-directory-parents: parents: true creates the missing parents
 # (0755, root) top down, the declared mode on the leaf; an existing parent
@@ -1297,6 +1366,8 @@ if [ "$V6B_ST" = created ] && [ "$PS" = "prep=ok plan=0:[('par_new', 'changed'),
   check v116-directory-parents ok "missing parents created 0755 root, leaf as declared, existing parents untouched, plan creates nothing, re-apply unchanged"
 else check v116-directory-parents FAIL "$PS $(v6e pa2)"; fi
 
+fi # acc_run v116-directory-parents
+if acc_run v116-template-undefined-var; then
 v6_block template-undefined-var
 # ---- v116-template-undefined-var: an undeclared vars.* in a template body is
 # exit 2 at validate and before any contact (§49.5)
@@ -1310,6 +1381,8 @@ echo "V116_TEMPLATE $TS"
 if [ "$TS" = "validate=2:yes plan=2:yes file=absent" ]; then check v116-template-undefined-var ok "undeclared template variable: exit 2 at validate and at plan, nothing written"
 else check v116-template-undefined-var FAIL "$TS"; fi
 
+fi # acc_run v116-template-undefined-var
+if acc_run v116-skip-resource-backup; then
 v6_block skip-resource-backup
 # ---- v116-skip-resource-backup: in a partial run the backup only the
 # excluded resource needs is skipped (SKIPPED_BY_USER) and the one a running
@@ -1325,6 +1398,8 @@ if [ "$BS" = "prep=ok apply=0 entries=[('a.conf', 'skipped', 'SKIPPED_BY_USER'),
   check v116-skip-resource-backup ok "--skip-resource: the excluded resource's backup is skipped (SKIPPED_BY_USER), the shared one is taken"
 else check v116-skip-resource-backup FAIL "$BS $(v6e b1)"; fi
 
+fi # acc_run v116-skip-resource-backup
+if acc_run v116-writable; then
 v6_block writable
 # ---- allow_writable_parents (§63) in a non-sticky 0777 directory of this
 # block, as root. First the raw facts of §63.4 (observations only).
@@ -1402,6 +1477,8 @@ if [ "$V6W_ST" = created ] && [ "$WR1" -eq 0 ] && [ "$WR2" -eq 0 ] && [ "$WSG" =
 else check v116-writable-staging-cleanup FAIL "dirs=$WSG notes=$WSL publish=$WR1/$WR2"; fi
 v6_restore v6r_writable
 
+fi # acc_run v116-writable
+if acc_run v116-file-merge; then
 v6_block file-merge
 # ---- v116-file-merge: line, block and key_value on a file of this block in
 # /etc/sinter-acc; exact bytes after the edit; unchanged on re-apply; audit
@@ -1430,6 +1507,7 @@ if [ "$V6E_ST" = created ] && [ "$FS" = "apply=0:['changed'] bytes=exact reapply
 else check v116-file-merge FAIL "etc=$V6E_ST $FS $(v6e fm1)"; fi
 v6_restore v6r_etc
 
+fi # acc_run v116-file-merge
 v6_block dnf-repository
 # ---- dnf_repository (§51): a disabled local file:/// repository in a file of
 # this block (RHEL family); the refusal on a host that is not DNF 4
@@ -1439,12 +1517,14 @@ dr_recipe() { # dr_recipe <file> <state> [gpgcheck value]
     printf 'version: 1\nresources:\n  - id: acc_repo\n    type: dnf_repository\n    with:\n      name: sinter-acc\n      file: %s\n      description: "Sinter acceptance local repository"\n      baseurl: "file://%s/repo"\n      enabled: false\n      gpgcheck: %s\n' "$DRF" "$V6B" "${3:-true}" > "$1"
   else printf 'version: 1\nresources:\n  - id: acc_repo\n    type: dnf_repository\n    with:\n      name: sinter-acc\n      file: %s\n      state: absent\n' "$DRF" > "$1"; fi; }
 dr_recipe "$V6/dr1.yaml" present; dr_recipe "$V6/dr2.yaml" absent; dr_recipe "$V6/dr0.yaml" present false
+if acc_run v116-dnf-repository-gpgcheck; then
 v6t 60 "$EXE" validate "$V6/dr0.yaml" > "$V6/dr0.out" 2>&1; DR0=$?
 v6x dr0p plan "$V6/dr0.yaml"; DR0P=$?
 DG="validate=$DR0:$(grep -c 'never writes gpgcheck=0' "$V6/dr0.out") plan=$DR0P file=$(v6ex "$DRF" && echo present || echo absent)"
 echo "V116_DNF_REPO_GPGCHECK_FALSE $DG"
 if [ "$DG" = "validate=2:1 plan=2 file=absent" ]; then check v116-dnf-repository-gpgcheck-refused ok "gpgcheck: false is a load error (exit 2) on every host; nothing written"
 else check v116-dnf-repository-gpgcheck-refused FAIL "$DG"; fi
+fi # acc_run v116-dnf-repository-gpgcheck
 DR_PRE=$(v6ex "$DRF" && echo in-use || echo absent)
 v6r_repo() { [ "$DR_PRE" = absent ] && sudo rm -f "$(v6h "$DRF")"; }
 v6_dnf_list() { v6t 60 sudo dnf -q --disablerepo='*' repolist --disabled 2>&1 | awk '{print $1}' | grep -cx sinter-acc; }   # reads every .repo file, loads no metadata
@@ -1759,6 +1839,7 @@ elif [ "$KPRE" = absent ]; then
   else check v116-kernel-module FAIL "$KS $(v6e km2)"; fi
 else check v116-kernel-module FAIL "prerequisite: $KMF exists"; fi
 
+if acc_run v116-tuned; then
 v6_block tuned
 # ---- tuned (§57): install tuned (package) and start it (service) in the same
 # recipe as the tuned resource; another vendor profile than the current one
@@ -1841,6 +1922,7 @@ else
   else check v116-tuned-off FAIL "$US3 $(v6e tu7)"; fi
 fi
 
+fi # acc_run v116-tuned
 v6_block pg pg "$V6_PG_WINDOW"
 # ---- PostgreSQL bundle (§56.3): examples/bundles/postgresql-pgdg17, embedded
 # here byte for byte (a stand-in test compares it with the repository), on a
@@ -2174,6 +2256,7 @@ elif [ "$V6FAM" = debian ] && [ "$V6DNF" = absent ] && na_allowed v116-pg-plan N
   for id in $PGIDS; do not_applicable "$id" NOT_DNF_HOST "the bundle installs PGDG RPMs; $LABEL is not a DNF host"; done
 else for id in $PGIDS; do check "$id" FAIL "not a DNF 4 host of the RHEL family and not listed as not applicable (family=$V6FAM dnf=$V6DNF)"; done; fi
 
+if acc_run v116-secrets-keygen; then
 v6_block secrets-keygen tail "$V6_TAIL_WINDOW"
 # ---- v116-secrets-keygen (DESIGN §65, RC 3): the frozen sinter creates an
 # age identity on the target, without a terminal and without age-keygen; the
@@ -2211,6 +2294,8 @@ else check v116-secrets-keygen FAIL "$KS"
   for f in k1 k2 k3 k4 k5; do echo "   DIAG $f $(cat "$KG/$f.rc" 2> /dev/null) stderr=$(sed -E 's/AGE-SECRET-KEY-1[0-9A-Za-z]*/<withheld>/g' "$KG/$f.err" 2> /dev/null | head -c 400 | tr '\n' ' ')"; done; fi
 v6_restore v6r_keygen
 
+else v6_window tail "$V6_TAIL_WINDOW"   # the residue check keeps its own window
+fi # acc_run v116-secrets-keygen
 v6_block no-residue
 # ---- v116-no-residue: every restore ran, and what this section changed is as
 # it was before (files, names, values, the disposable directories, accounts)
@@ -2530,6 +2615,12 @@ print(" ".join(json.loads(l).get("event", "?") for l in open(sys.argv[1]) if l.s
 rm -rf "$FWST" "$FWPB" "$S"/fw03.*.req
 # END fw03-checks
 
+# TODO(v1.17.0, acceptance-model.md §6): new checks for the v1.17.0 features
+# (an MCP `sinter serve` read-only smoke over stdio, `sinter skills list`, the
+# multi-version package observation once it is on the release branch) are not
+# added here yet: a new check id changes the 105-check contract
+# (expected-check-ids.txt, applicability, compat-profiles.json, the impact
+# groups) and needs its own decision. Add them as their own gated block.
 # ------------------------------------------------------- residue cleanup
 cat > "$S/cleanup.yaml" <<'YAML'
 version: 1
@@ -2551,6 +2642,6 @@ LEFT=$(sudo find /opt/sinter-acceptance/state -mindepth 1 2>/dev/null | wc -l)
 echo "CLEANUP_RC=$R leftover=$LEFT"
 if [ "$R" -eq 0 ] && [ "$LEFT" -eq 0 ]; then check no-residue ok "no managed path left behind"; else check no-residue FAIL "rc=$R leftover=$LEFT"; fi
 
-echo "== acceptance end $(ts) passed=$PASS failed=$FAIL skipped=$SKIP not_applicable=$NA"
+echo "== acceptance end $(ts) passed=$PASS failed=$FAIL skipped=$SKIP not_applicable=$NA${ACC_PROFILE:+ not_run=$NR}"
 if [ "$FAIL" -eq 0 ] && [ "$SKIP" -eq 0 ]; then echo 0 > "$RCFILE"; exit 0; fi
 echo 1 > "$RCFILE"; exit 1

@@ -1,0 +1,241 @@
+{
+  "schema": "sinter-acceptance-profiles/1",
+  "version": "1",
+  "note": "acceptance-model.md \u00a72.2 (Owner decision OD-9) and audit-artifacts research H \u00a72: compatibility subsets per EL major. A profile lists the harness blocks (if acc_run <block> ... fi # acc_run <block> in acceptance-target.sh) that do not run on its labels; every check of such a block is NOT_RUN, never PASS and never NOT_APPLICABLE. run_checks is the resulting check set (a test keeps it equal to expected-check-ids.txt minus the not_run blocks). Changing this file selects full acceptance scope (release/acceptance-impact.toml).",
+  "blocks": {
+    "progress-extra": [
+      "package-progress-off-by-default",
+      "package-progress-json-silent"
+    ],
+    "core-common": [
+      "file-create-ok",
+      "file-update-ok",
+      "file-idempotent",
+      "service-enable-start",
+      "service-idempotent",
+      "command-plan",
+      "command-guard-first-run",
+      "command-guard-honored",
+      "audit-strict-not-auditable",
+      "audit-default-policy-unchanged",
+      "pre-mutation-failure",
+      "secret-redaction",
+      "secret-delivered",
+      "audit-no-drift"
+    ],
+    "plugin": [
+      "plugin-list-available",
+      "plugin-verify-nothing-refused",
+      "plugin-install-dry-run",
+      "plugin-install-needs-confirmation",
+      "plugin-install",
+      "plugin-verify-installed",
+      "plugin-install-idempotent",
+      "plugin-root-run-refused",
+      "plugin-c1-refused-before-contact",
+      "plugin-c1-allowed-by-type",
+      "plugin-tamper-refused",
+      "plugin-unsafe-root-refused",
+      "plugin-remove",
+      "plugin-no-residue"
+    ],
+    "recipe-vars": [
+      "recipe-vars-per-recipe",
+      "recipe-vars-shown-no-foreign-warning",
+      "recipe-vars-refuse-vars-file",
+      "recipe-vars-untrusted-file-refused",
+      "recipe-vars-absent-shared-files",
+      "recipe-vars-no-config-defaults",
+      "recipe-vars-no-residue"
+    ],
+    "v115-timer-risk": [
+      "timer-create",
+      "timer-running",
+      "timer-idempotent",
+      "timer-calendar-invalid",
+      "service-timer-name",
+      "timer-absent",
+      "risk-static-refusal"
+    ],
+    "v116-bundle": [
+      "v116-audit-fresh-drift",
+      "v116-bundle-nested"
+    ],
+    "v116-bundle-carry": [
+      "v116-bundle-carry"
+    ],
+    "v116-directory-parents": [
+      "v116-directory-parents"
+    ],
+    "v116-template-undefined-var": [
+      "v116-template-undefined-var"
+    ],
+    "v116-skip-resource-backup": [
+      "v116-skip-resource-backup"
+    ],
+    "v116-writable": [
+      "v116-writable-publish",
+      "v116-writable-refusals",
+      "v116-writable-planted",
+      "v116-writable-staging-cleanup"
+    ],
+    "v116-file-merge": [
+      "v116-file-merge"
+    ],
+    "v116-dnf-repository-gpgcheck": [
+      "v116-dnf-repository-gpgcheck-refused"
+    ],
+    "v116-tuned": [
+      "v116-tuned-profile",
+      "v116-tuned-verify",
+      "v116-tuned-off"
+    ],
+    "v116-secrets-keygen": [
+      "v116-secrets-keygen"
+    ]
+  },
+  "profiles": {
+    "compat-alma": {
+      "labels": [
+        "alma9",
+        "alma10"
+      ],
+      "not_run_blocks": [
+        "progress-extra",
+        "core-common",
+        "plugin",
+        "recipe-vars",
+        "v115-timer-risk",
+        "v116-bundle",
+        "v116-bundle-carry",
+        "v116-directory-parents",
+        "v116-template-undefined-var",
+        "v116-skip-resource-backup",
+        "v116-writable",
+        "v116-file-merge",
+        "v116-dnf-repository-gpgcheck",
+        "v116-tuned",
+        "v116-secrets-keygen"
+      ],
+      "run_checks": [
+        "artifact-arch",
+        "artifact-sha256",
+        "discover-readonly",
+        "discover-roundtrip",
+        "executable-sha256",
+        "fw03-interface",
+        "fw03-no-residue",
+        "fw03-reload",
+        "fw03-source",
+        "fw03-zone",
+        "linkage-resolved",
+        "nm-profile-crud",
+        "no-residue",
+        "os-arch",
+        "package-absent-idempotent",
+        "package-absent-independent-verify",
+        "package-independent-verify",
+        "package-initial-state",
+        "package-install-apply",
+        "package-install-idempotent",
+        "package-install-plan",
+        "package-native-parser",
+        "package-normalise-ok",
+        "package-progress-plain",
+        "package-progress-restore",
+        "package-remove-apply",
+        "platform-detect",
+        "recipe-validate",
+        "risk-approved-apply",
+        "ssh-exec",
+        "sudo-n",
+        "v116-crypto-policy",
+        "v116-dnf-module",
+        "v116-dnf-repository",
+        "v116-hostname",
+        "v116-kernel-module",
+        "v116-locale",
+        "v116-no-residue",
+        "v116-pg-apply",
+        "v116-pg-audit",
+        "v116-pg-plan",
+        "v116-pg-reapply",
+        "v116-sysctl",
+        "v116-timezone",
+        "version-output"
+      ]
+    },
+    "compat-rhel": {
+      "labels": [
+        "rhel9",
+        "rhel10"
+      ],
+      "not_run_blocks": [
+        "progress-extra",
+        "core-common",
+        "plugin",
+        "recipe-vars",
+        "v115-timer-risk",
+        "v116-bundle",
+        "v116-bundle-carry",
+        "v116-directory-parents",
+        "v116-template-undefined-var",
+        "v116-skip-resource-backup",
+        "v116-writable",
+        "v116-file-merge",
+        "v116-dnf-repository-gpgcheck",
+        "v116-secrets-keygen"
+      ],
+      "run_checks": [
+        "artifact-arch",
+        "artifact-sha256",
+        "discover-readonly",
+        "discover-roundtrip",
+        "executable-sha256",
+        "fw03-interface",
+        "fw03-no-residue",
+        "fw03-reload",
+        "fw03-source",
+        "fw03-zone",
+        "linkage-resolved",
+        "nm-profile-crud",
+        "no-residue",
+        "os-arch",
+        "package-absent-idempotent",
+        "package-absent-independent-verify",
+        "package-independent-verify",
+        "package-initial-state",
+        "package-install-apply",
+        "package-install-idempotent",
+        "package-install-plan",
+        "package-native-parser",
+        "package-normalise-ok",
+        "package-progress-plain",
+        "package-progress-restore",
+        "package-remove-apply",
+        "platform-detect",
+        "recipe-validate",
+        "risk-approved-apply",
+        "ssh-exec",
+        "sudo-n",
+        "v116-crypto-policy",
+        "v116-dnf-module",
+        "v116-dnf-repository",
+        "v116-hostname",
+        "v116-kernel-module",
+        "v116-locale",
+        "v116-no-residue",
+        "v116-pg-apply",
+        "v116-pg-audit",
+        "v116-pg-plan",
+        "v116-pg-reapply",
+        "v116-sysctl",
+        "v116-timezone",
+        "v116-tuned-off",
+        "v116-tuned-profile",
+        "v116-tuned-verify",
+        "version-output"
+      ]
+    }
+  }
+}

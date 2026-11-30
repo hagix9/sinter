@@ -23,10 +23,21 @@
 # their own). Such a check leaves the expected set; it is never counted as
 # passed, and the end marker must carry `not_applicable=<n>`.
 #
+# COMPATIBILITY PROFILE (v1.17.0, acceptance-model.md §2.2/§3): given a
+# profile file and name (arguments 7 and 8), the log must name exactly that
+# profile once (`== acceptance profile <name> version=<v> sha256=<sha of the
+# given file> not_run_blocks=<list>`), the label must be one of the profile's,
+# every check of the profile's not_run blocks must print exactly one
+# `== check <id> NOT_RUN <name>` line and no other check may, and the end marker
+# must carry `not_run=<n>`. NOT_RUN checks leave the expected set and are never
+# counted as passed; the verdict of such a run is PASS_PROFILE, never PASS.
+# Without a profile, a profile line or a NOT_RUN line is a non-PASS.
+#
 # Usage: raw-verdict.py <raw.log> <expected-ids.txt> <run_start_iso> <acc_rc>
-#                       [<applicability.json> <label>]
-# Prints the verdict token; exit 0 only for PASS.
+#                       [<applicability.json> <label> [<profiles.json> <profile>]]
+# Prints the verdict token; exit 0 only for PASS or PASS_PROFILE.
 # ============================================================================
+import hashlib
 import json
 import os
 import re
@@ -101,12 +112,42 @@ def proven(text, reason):
     return bool(m) and shows(m)
 
 
+def load_profile(path, name, label, expected):
+    """(sha256, version, not_run blocks, NOT_RUN ids) of a usable profile for the label, or None."""
+    try:
+        raw = open(path, "rb").read()
+        doc = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("schema") != "sinter-acceptance-profiles/1":
+        return None
+    blocks, prof = doc.get("blocks"), (doc.get("profiles") or {}).get(name)
+    if not isinstance(blocks, dict) or not isinstance(prof, dict) or not isinstance(doc.get("version"), str):
+        return None
+    labels, skip, run = prof.get("labels"), prof.get("not_run_blocks"), prof.get("run_checks")
+    if not (isinstance(labels, list) and label in labels and isinstance(skip, list) and skip
+            and isinstance(run, list) and all(isinstance(b, str) and b in blocks for b in skip)):
+        return None
+    nr = []
+    for b in skip:
+        if not isinstance(blocks[b], list) or not blocks[b]:
+            return None
+        nr += blocks[b]
+    if len(nr) != len(set(nr)) or not set(nr) <= set(expected):
+        return None
+    # the profile's own check list must be exactly the expected set minus its NOT_RUN checks
+    if sorted(run) != sorted(set(expected) - set(nr)) or len(run) != len(set(run)):
+        return None
+    return hashlib.sha256(raw).hexdigest(), doc["version"], skip, set(nr)
+
+
 def main():
-    if len(sys.argv) not in (5, 7):
-        print("usage: raw-verdict.py <raw.log> <expected-ids.txt> <run_start_iso> <acc_rc> [<applicability.json> <label>]", file=sys.stderr)
+    if len(sys.argv) not in (5, 7, 9):
+        print("usage: raw-verdict.py <raw.log> <expected-ids.txt> <run_start_iso> <acc_rc> [<applicability.json> <label> [<profiles.json> <profile>]]", file=sys.stderr)
         return 2
     raw_path, ids_path, run_start, acc_rc = sys.argv[1:5]
-    table_path, label = (sys.argv[5], sys.argv[6]) if len(sys.argv) == 7 else (None, None)
+    table_path, label = (sys.argv[5], sys.argv[6]) if len(sys.argv) >= 7 else (None, None)
+    prof_path, prof_name = (sys.argv[7], sys.argv[8]) if len(sys.argv) == 9 else (None, None)
 
     if acc_rc == "timeout":
         print("TIMEOUT"); return VERDICTS_NONPASS_EXIT
@@ -127,11 +168,12 @@ def main():
         print("MARKER_MISSING"); return VERDICTS_NONPASS_EXIT
     if len(ends) > 1:
         print("MARKER_DUPLICATE"); return VERDICTS_NONPASS_EXIT
-    m = re.match(r"^== acceptance end \S+ passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?\s*$", ends[0])
+    m = re.match(r"^== acceptance end \S+ passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?(?: not_run=(\d+))?\s*$", ends[0])
     if not m:
         print("MARKER_MALFORMED"); return VERDICTS_NONPASS_EXIT
     passed, failed, skipped = int(m.group(1)), int(m.group(2)), int(m.group(3))
     na_count = int(m.group(4)) if m.group(4) is not None else None
+    nr_count = int(m.group(5)) if m.group(5) is not None else None
 
     # freshness / run correspondence (item 9)
     starts = re.findall(r"^== acceptance start (\S+)", text, re.M)
@@ -145,10 +187,38 @@ def main():
     fail_ids = re.findall(r"^== check (\S+) FAIL$", text, re.M)
     skip_ids = re.findall(r"^== check (\S+) SKIP$", text, re.M)
     na = re.findall(r"^== check (\S+) NOT_APPLICABLE (\S+)$", text, re.M)
+    nr = re.findall(r"^== check (\S+) NOT_RUN (\S+)$", text, re.M) if prof_path else []
     other = [l for l in re.findall(r"^== check .*$", text, re.M)
-             if not re.match(r"^== check \S+ (ok|FAIL|SKIP|NOT_APPLICABLE \S+)$", l)]
+             if not re.match(r"^== check \S+ (ok|FAIL|SKIP|NOT_APPLICABLE \S+)$", l)
+             and not (prof_path and re.match(r"^== check \S+ NOT_RUN \S+$", l))]
     if other:
         print("CHECK_LINE_MALFORMED"); return VERDICTS_NONPASS_EXIT
+
+    # COMPATIBILITY PROFILE: the NOT_RUN set is exactly the profile's, for this label.
+    plines = re.findall(r"^== acceptance profile.*$", text, re.M)
+    nr_ids = [i for i, _ in nr]
+    if not prof_path:
+        if plines or nr_count is not None:
+            print("PROFILE_UNEXPECTED"); return VERDICTS_NONPASS_EXIT
+    else:
+        prof = load_profile(prof_path, prof_name, label, expected)
+        if prof is None:
+            print("PROFILE_INVALID"); return VERDICTS_NONPASS_EXIT
+        psha, pver, pskip, pnr = prof
+        want = "== acceptance profile %s version=%s sha256=%s not_run_blocks=%s" % (prof_name, pver, psha, ",".join(pskip))
+        if plines != [want]:
+            print("PROFILE_LINE_MISMATCH"); return VERDICTS_NONPASS_EXIT
+        if any(p != prof_name for _, p in nr):
+            print("NOT_RUN_WRONG_PROFILE"); return VERDICTS_NONPASS_EXIT
+        if len(nr_ids) != len(set(nr_ids)) or set(nr_ids) & (set(ok_ids) | set(fail_ids) | set(skip_ids) | {i for i, _ in na}):
+            print("CHECK_DUPLICATE"); return VERDICTS_NONPASS_EXIT
+        if set(nr_ids) != pnr:
+            print("NOT_RUN_SET_MISMATCH missing=%s extra=%s" % (sorted(pnr - set(nr_ids)), sorted(set(nr_ids) - pnr)))
+            return VERDICTS_NONPASS_EXIT
+        if nr_count != len(nr_ids):
+            print("NOT_RUN_COUNT_MISMATCH"); return VERDICTS_NONPASS_EXIT
+        expected = [e for e in expected if e not in pnr]
+        expected_set = set(expected)
 
     # NOT APPLICABLE: listed in the table for this label and proven in the log.
     na_ids = [i for i, _ in na]
@@ -189,7 +259,7 @@ def main():
         print("CHECK_COUNT_MISMATCH passed=%d ok=%d expected=%d" % (passed, len(ok_ids), len(expected)))
         return VERDICTS_NONPASS_EXIT
 
-    print("PASS")
+    print("PASS_PROFILE" if prof_path else "PASS")
     return 0
 
 

@@ -20,6 +20,13 @@
 #       * all 8 labels present; ANY non-PASS run anywhere => NO-GO
 #     missing / contradiction / tamper / duplicate / unknown => NO-GO.
 #
+# v1.17.0: a compatibility-profile run (run.json "profile", verdict
+# PASS_PROFILE; acceptance-model.md §2.2) is re-verified against the recorded
+# profile copy and listed with its NOT_RUN count, but it is never accepted as
+# PASS: under the current Tier F it is a problem (NO-GO) until RELEASE.md says
+# otherwise. Image provenance of a local VM run is the base image name and its
+# SHA-256 (source_image_sha256) instead of a cloud image id.
+#
 # Owner approval: a bare self-declaration is not trusted. The approval must
 # bind owner + RC + artifact + the EXACT evidence set (evidence_digest) + time,
 # and be HMAC-signed with a key the Owner holds out of band. Without a valid
@@ -141,7 +148,7 @@ def evidence_digest(accepted):
     return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest()
 
 
-def verify_raw(run_dir, label, expected_ids, run_start):
+def verify_raw(run_dir, label, expected_ids, run_start, profile=None):
     """Call the shared strict verifier; returns (verdict_token, detail)."""
     raw = os.path.join(run_dir, "raw.log")
     if not os.path.exists(raw) or os.path.getsize(raw) == 0:
@@ -149,9 +156,10 @@ def verify_raw(run_dir, label, expected_ids, run_start):
     # The applicability table the run executed (its recorded copy, verified by
     # check_scripts); without it a NOT_APPLICABLE line fails the verdict.
     table = os.path.join(run_dir, "scripts", "applicability.json")
+    extra = [os.path.join(run_dir, "scripts", "compat-profiles.json"), profile] if profile else []
     try:
         p = subprocess.run([sys.executable, os.path.join(HERE, "raw-verdict.py"),
-                            raw, expected_ids, run_start or "", "0", table, label],
+                            raw, expected_ids, run_start or "", "0", table, label] + extra,
                            capture_output=True, text=True)
     except OSError as e:
         return "VERIFIER_ERROR", str(e)
@@ -264,8 +272,10 @@ def main():
                         problems.append("%s: no server-side raw log sha recorded" % lb)
                     elif sha256_file(raw) != rmsha:
                         problems.append("%s: raw log differs from the recorded server-side sha" % lb)
-                    # The boot image must have been recorded for this run.
-                    if not r.get("source_image") or not re.fullmatch(r"[0-9]+", str(r.get("source_image_id", ""))):
+                    # The boot image must have been recorded for this run (cloud image id, or the
+                    # local base image's SHA-256 for a local VM run).
+                    if not r.get("source_image") or not (re.fullmatch(r"[0-9]+", str(r.get("source_image_id", "")))
+                                                         or re.fullmatch(r"[0-9a-f]{64}", str(r.get("source_image_sha256", "")))):
                         problems.append("%s: boot image provenance not recorded" % lb)
                     # A3: raw start must fall inside this run's [started_at, finished_at]
                     rs = utc_epoch(raw_start_of(head))
@@ -295,6 +305,24 @@ def main():
                 problems.append("%s: duplicate PASS run" % lb)
             else:
                 accepted[lb] = r
+        elif r["verdict"] == "PASS_PROFILE":
+            # Re-verified and listed, never accepted: NOT_RUN checks are not passes.
+            raw = os.path.join(rd, "raw.log")
+            prof = str(r.get("profile", ""))
+            pcopy = os.path.join(rd, "scripts", "compat-profiles.json")
+            sha_ok = "yes" if os.path.exists(raw) and r.get("raw_log_sha256") and sha256_file(raw) == r.get("raw_log_sha256") else "NO"
+            if not prof or not os.path.exists(pcopy) or sha256_file(pcopy) != r.get("profile_sha256"):
+                file_verdict = "PROFILE_COPY_MISMATCH"
+            else:
+                file_verdict, _ = verify_raw(rd, lb, expected_ids, r.get("started_at"), prof)
+            sp = check_scripts(rd)
+            scripts_ok = "yes" if not sp else "NO"
+            try:
+                nrn = len(re.findall(r"^== check \S+ NOT_RUN \S+$", open(raw, encoding="utf-8", errors="replace").read(), re.M))
+            except OSError:
+                nrn = -1
+            problems.append("%s: compatibility profile run %s (%s, re-verified %s, NOT_RUN=%d): not accepted as PASS under the current Tier F"
+                            % (lb, r.get("run_id"), prof or "?", file_verdict, nrn))
         else:
             problems.append("%s: run %s verdict=%s" % (lb, r.get("run_id"), r.get("verdict")))
         if lb not in LABELS:
