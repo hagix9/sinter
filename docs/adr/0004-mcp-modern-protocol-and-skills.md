@@ -1,9 +1,11 @@
 # ADR 0004: MCP 2026-07-28 (dual-era), MCP Skills, and the external Skills registry
 
-- Status: **Proposed — design only (v1.17.0 development line).** Nothing in this
-  record is implemented. `sinter mcp` keeps its eight read-only tools and
-  protocol `2025-03-26` until the phases in `docs/design/v1.17.0/README.md` are
-  approved and implemented.
+- Status: **Implemented on the v1.17.0 development line (Phase 1 and 1b,
+  independent audits GO 2026-12-01), not released.** §6 records how the
+  implementation differs from §3 (the Phase 1 re-scope, audit M-4) and is
+  the authoritative text where the two differ; the conformance matrix is
+  `docs/design/v1.17.0/mcp-conformance.md`. Earlier status: Proposed —
+  design only.
 - Date: 2026-11-30
 - Baseline: Sinter `92f216e7` (v1.16.0 + RUSTSEC-2026-0620 exception).
 - Related: ADR 0002 (tunnel; §19 Skills idea), ADR 0003 (tunnel apply threat
@@ -99,7 +101,7 @@ tunnel client, cannot yet use it. Release notes must say so.
   statelessly under 2026-07-28 rules; `initialize` selects legacy semantics for
   the rest of the stdio process, answered exactly as today (`2025-03-26`, eight
   tools, batching accepted). A legacy session never sees `resources`, Skills or
-  new tools.
+  new tools. (Amended by §6 R-3: the era is chosen per request.)
 - `server/discover` is answered; any modern request with missing/mismatched
   `_meta` gets the specified error (-32602 / -32022). Unknown methods keep
   -32601 so that probing clients fall back.
@@ -109,6 +111,7 @@ tunnel client, cannot yet use it. Release notes must say so.
 - MCP type coverage gap (`check_mcp_manifest_authority` refuses 12 newer
   types, `src/mcp.rs:379–520`) is closed for read-only plan/audit in the same phase,
   each type with a boundary test proving no mutating command is sent.
+  (Amended by §6 R-2: Phase 1b.)
 - Tasks (Beta) and URL elicitation are not adopted in v1.17.0; recorded as
   opt-in candidates.
 - Conformance: the official conformance suite / a scripted dual-era client
@@ -173,7 +176,8 @@ Serving rules:
   Skills default to `tunnel`; site and ext default to `none` until published.
 - The Skills capability is declared only when the administrator enables it
   (`[skills] enabled = true` in the MCP configuration); default off in the
-  first release (Beta extension).
+  first release (Beta extension). (Amended by §6 R-4: `sinter mcp --skills
+  local|tunnel`.)
 
 ### 3.3 External Skills registry (generic; AWS is the first source)
 
@@ -365,3 +369,24 @@ The emulator integration scenario that uses pinned AWS Skills is in
   ships client support.
 - Independent review boundary: the dual-era dispatcher, the registry import
   validator and the scope filter.
+
+## 6. Implementation record and re-scope (2026-12-01; audit M-4, NV-1)
+
+The Phase 1 implementation (`8b4ff2a8` and later) changed the approved
+Phase 1 row of `docs/design/v1.17.0/README.md` and parts of §3. This section
+records each change in one place so that it can be reviewed against one
+text. It does not claim an Owner decision: the Owner's acceptance of the
+re-scope is not recorded in the repository and is requested in the v1.17.0
+release review.
+
+| # | Approved text | Implemented | Status |
+|---|---|---|---|
+| R-1 | Phase 1: "progress + cancellation for read-only tools" | coarse progress (`started`, `finished`) for `tools/call` with a `progressToken`; `notifications/cancelled` accepted with no effect, because requests are processed one at a time | implemented as described; README row updated by `8b4ff2a8` |
+| R-2 | §3.1: the MCP type-coverage gap is closed "in the same phase" | moved to Phase 1b; 6 types offered (`nm_connection`, `dnf_repository`, `dnf_module`, `sysctl`, `timezone`, `locale`), 6 still refused with a reason (`systemd_timer`, `file_merge`, `crypto_policy`, `hostname`, `kernel_module`, `tuned`) | done before the release (REAUDIT2-PHASE1B GO) |
+| R-3 | §3.1: "`initialize` selects legacy semantics for the rest of the stdio process" | the era is chosen per request: modern `_meta` → modern, everything else (including `initialize`) → legacy; a modern request after `initialize` is still served as modern. The 2026-07-28 text allows a dual-era server to serve both eras concurrently in one process. A legacy request never sees `resources`, Skills or new tools (unchanged) | amended (audit L-1) |
+| R-4 | §3.2: Skills enabled by `[skills] enabled = true` in the MCP configuration | `sinter mcp --skills local\|tunnel` (the audience is the trust boundary); `sinter serve` accepts `[mcp] skills = "tunnel"\|"none"` only and passes `--skills tunnel` (audit M-3) | amended |
+| R-5 | §3.2: `ttlMs` long for built-in, short for site/ext | 1 h for every result | open (audit L-2) |
+| R-6 | §3.1: "the official conformance suite / a scripted dual-era client test" is a phase exit criterion | `tests/mcp_conformance.rs`: legacy, modern and probing client programs, the Skills host behaviour, error codes and the method boundary, written from the specification text (`mcp-conformance.md` §2). The official MCP conformance tooling was not run | scripted client tests done (NV-1); official tooling NOT VERIFIED |
+| R-7 | §3.3 storage `<ns>/<sha>/`; manifest with fetch time, license, `origin_label`; "a later fetch of the same SHA must produce the same manifest" | `snapshots/<ns>/<random>/`, manifest bound by `manifest_sha256` in `registry.toml`; the other fields and the re-fetch comparison are not implemented | open (audit L-4) |
+| R-8 | §2.3: Sinter pins an `ext-skills` commit | not pinned yet; the matrix names the specification pages compared | at release (release notes) |
+| R-9 | malformed JSON-RPC (not an object, no string `method`) | `-32600` on both eras (before: no answer, or `-32601`); a modern request with a `null` id → `-32600` | changed with the conformance suite; valid requests unchanged |

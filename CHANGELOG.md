@@ -41,10 +41,26 @@ All notable changes to Sinter are documented in this file.
   runs` lists runs, signs cancellations and exports the ledger head; `sinter
   runner init` sets up accounts, store and unit. `sinter serve` passes the
   profile only with `[operate] enabled = true`.
+- **MCP conformance suite** (`tests/mcp_conformance.rs`): the real `sinter
+  mcp` process is driven as a 2025-03-26 client, a 2026-07-28 client and a
+  dual-era probing client, including the Skills extension as a host uses it
+  (every served file re-hashed against its manifest). The targeted
+  revisions, the formal and extension (Beta) features and the error codes
+  are listed in `docs/design/v1.17.0/mcp-conformance.md`. The official MCP
+  conformance tooling was not run.
 - `release/verify-local.sh` and `release/run_unittest_shard.py`: the CI
   checks as one local script, with the release unittest suite in parallel
   shards whose union is verified to be the whole suite.
 
+### Changed
+
+- `sinter mcp` answers a message that is not a JSON object, or an object with
+  an `id` but no string `method`, with `-32600` (Invalid Request) on both
+  protocol eras; before, the first got no answer and the second `-32601`.
+  A 2026-07-28 request with a `null` id is `-32600`. Valid requests are
+  answered exactly as before.
+- ADR 0004 records how the implementation differs from the approved design
+  (§6: per-request era selection, `--skills`, Phase 1b, open items).
 
 ### Security
 

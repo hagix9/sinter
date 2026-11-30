@@ -12,6 +12,7 @@ step.
 |---|---|
 | Overall design, roadmap, scope split, test plan, risks, Owner decisions | this file |
 | MCP 2026-07-28 dual-era, difference table, MCP Skills, external Skills registry, AWS official Skills | `docs/adr/0004-mcp-modern-protocol-and-skills.md` |
+| MCP conformance matrix: targeted revisions, formal vs extension (Beta) features, error codes, tests | `mcp-conformance.md` |
 | Tunnel apply security design, approvals, asynchronous execution, reconnect, cancellation | `docs/adr/0005-tunnel-apply-approved-execution.md` (refines ADR 0003) |
 | Tunnel apply configuration, `sinter runner init`, operation (Phase 2 implementation, not released) | `tunnel-apply-operations.md` |
 | Provider architecture, AWS safety boundary | `docs/adr/0006-provider-architecture-aws.md` |
