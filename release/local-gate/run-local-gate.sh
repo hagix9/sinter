@@ -118,7 +118,7 @@ step() {
   while :; do
     now=$(date +%s)
     if [ $(( now - t0 )) -lt 120 ]; then poll=10; else poll=$POLL; fi
-    if st=$(gssh "sudo -n bash '$OPT/lg-step.sh' status '$name'" 120); then
+    if st=$(gssh "sudo -n bash '$OPT/lg-step.sh' status '$name' '${WATCH:-}'" 120); then
       lost_since=0
       printf '%s\t%s\t%s\n' "$(ts)" "$name" "$(printf '%s' "$st" | tr '\n' '|')" >> "$RUN/progress.log"
       rc=$(printf '%s\n' "$st" | sed -n 's/^RC=//p')
@@ -442,7 +442,7 @@ if [ "$KIND" = gate ]; then
   if ! done_p reboot; then phase reboot; p_reboot || fail INFRA_FAILURE 3 "reboot"; mark_done reboot; fi
   if ! done_p postboot; then phase postboot; step postboot "$TMO_SHORT" root bash "$OPT/gate-host-postreboot-check.sh"; judge postboot $? INFRA_FAILURE 3; fi
   if ! done_p checkout; then phase checkout; step checkout "$TMO_SHORT" root bash "$OPT/gate-checkout.sh" "$OPT" "$COMMIT" "$TREE" "$SUMS" "$WK"; judge checkout $? INFRA_FAILURE 3; fi
-  if ! done_p gate; then phase gate; step linux-gate "$TMO_GATE" sinter bash "$OPT/linux-gate.sh" "$WK" "$COMMIT" "$GLOG"; GRC=$?; state_set GATE_RC "$GRC"
+  if ! done_p gate; then phase gate; WATCH=$GLOG step linux-gate "$TMO_GATE" sinter bash "$OPT/linux-gate.sh" "$WK" "$COMMIT" "$GLOG"; GRC=$?; state_set GATE_RC "$GRC"
     [ "$GRC" = 75 ] && fail DETACHED 75 "gate: VM not observable"
     mark_done gate; fi
   GRC=$(state_get GATE_RC)

@@ -7,7 +7,8 @@
 # /var/lib/relv/out/<name>.rc (written only when the step ended).
 #
 #   lg-step.sh start  <name> <timeout_s> <root|user> <command> [args...]
-#   lg-step.sh status <name>
+#   lg-step.sh status <name> [<watch file>]   (progress of a step that writes its own log,
+#                                              e.g. linux-gate.sh: size, last "== step" line)
 #   lg-step.sh stop   <name>
 #
 # A step is started at most once per VM (<name>.started): a resumed controller
@@ -38,7 +39,12 @@ status)
   if [ -f "$OUTD/$name.rc" ]; then echo "RC=$(cat "$OUTD/$name.rc")"
   elif [ -e "$OUTD/$name.started" ]; then echo "RUNNING unit=$(systemctl is-active "slg-$name" 2> /dev/null || true)"
   else echo "NOT-STARTED"; fi
-  if [ -f "$OUTD/$name.out" ]; then
+  w=${3:-}
+  if [ -n "$w" ] && printf '%s' "$w" | grep -Eq '^/[A-Za-z0-9._/-]+$' && [ -f "$w" ]; then
+    echo "OUT_BYTES=$(( $(stat -c %s "$w") + $(stat -c %s "$OUTD/$name.out" 2> /dev/null || echo 0) ))"
+    echo "STEP $(grep -E '^== (step|gate end)' "$w" | tail -n 1 | cut -c1-120) RESULTS=$(grep -c '^test result' "$w")"
+    tail -n 1 "$w" | LC_ALL=C tr -c '\n -~' '?' | cut -c1-200 | sed 's/^/TAIL /'
+  elif [ -f "$OUTD/$name.out" ]; then
     echo "OUT_BYTES=$(stat -c %s "$OUTD/$name.out")"
     tail -n 2 "$OUTD/$name.out" | LC_ALL=C tr -c '\n -~' '?' | cut -c1-200 | sed 's/^/TAIL /'
   fi
