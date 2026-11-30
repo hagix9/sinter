@@ -55,6 +55,19 @@ fi
 [ -x /usr/bin/getfattr ] && echo "getfattr OK" || { echo "STOP getfattr missing"; exit 3; }
 
 command -v systemctl >/dev/null && echo "systemd OK" || { echo "STOP no systemd"; exit 3; }
+# chronyd: the service checks manage the chronyd unit. The GCE images of every
+# target ship chrony; generic cloud images do not always (Ubuntu's use
+# systemd-timesyncd, v1.17.0 local pilot), so it is installed here when no
+# chronyd/chrony unit exists (this VM is disposable; on Ubuntu the package
+# replaces systemd-timesyncd, as on the GCE images).
+if ! systemctl list-unit-files chronyd.service chrony.service --no-legend 2>/dev/null | grep -q .; then
+  echo "installing chrony"
+  case "$ID_LIKE $NAME" in
+    *debian*|*ubuntu*|*Ubuntu*) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony ;;
+    *) dnf install -y -q chrony ;;
+  esac
+fi
+systemctl list-unit-files chronyd.service chrony.service --no-legend 2>/dev/null | grep -q . && echo "chrony unit OK" || { echo "STOP no chronyd unit"; exit 3; }
 [ -x /bin/sh ] && echo "/bin/sh OK" || { echo "STOP no /bin/sh"; exit 3; }
 systemctl start sshd 2>/dev/null || systemctl start ssh 2>/dev/null
 sleep 2
