@@ -6,18 +6,22 @@
 # eligibility record; writes results.json with one class per expected check and
 # the counts per class. Classes:
 #   PASS-NATIVE / PASS-EMULATED  executed now and passed (native vs full-system
-#                                emulation, from the eligibility record)
-#   N/A          NOT_APPLICABLE line accepted by raw-verdict.py
-#   NOT-RUN      excluded by the profile, or never reached
+#                emulation, from the eligibility record) -- ONLY when the verdict
+#                is PASS or PASS_PROFILE (the strict verifier accepted the whole log)
+#   N/A          NOT_APPLICABLE line, only when the verdict is PASS or PASS_PROFILE
+#   NOT-RUN      excluded by the profile, never reached, or (verdict FAIL) every
+#                check other than the FAIL lines: an ok line in a failed run is
+#                not counted as passed
 #   PRODUCT_FAILURE  a `FAIL` line (to be triaged: a reviewer may reclassify it
 #                as INFRA_FAILURE with evidence; it is never a pass)
-#   INFRA_FAILURE    the run did not produce a verifiable log (ERROR, TIMEOUT,
-#                INCOMPLETE, NO_RAW_LOG, CLEANUP_FAILED, ...): no check passes
+#   INFRA_FAILURE    any other non-pass verdict (TIMEOUT, INCOMPLETE, ERROR,
+#                NO_RAW_LOG, MARKER_*, CHECK_LINE_MALFORMED, CLEANUP_FAILED,
+#                VERIFIER_ERROR, ...): every check that is not a FAIL line; for
+#                STALE_RAW_LOG (another run's log) every check, FAIL lines too
 #   HOLD         a security-relevant anomaly (host identity, raw log hash,
 #                ineligible isolation): no check passes, evidence is kept
 # PASS-REUSED is never produced here (reuse is a release-record decision, §7).
-# A PASS class is given only when the verdict is PASS or PASS_PROFILE (the
-# strict verifier accepted the whole log); NOT-RUN is never counted as passed.
+# NOT-RUN is never counted as passed.
 #
 # Usage: classify-results.py <raw.log|-> <expected-ids.txt> <verdict-token>
 #                            <eligibility.txt> <out.json>
@@ -74,23 +78,27 @@ def main():
         run_class, reason = "HOLD", "execution mode not recorded"
     elif verdict in PASSING:
         run_class, reason = ("PASS-NATIVE" if execution == "native" else "PASS-EMULATED"), ""
-    elif fail:
-        run_class, reason = "PRODUCT_FAILURE", "at least one check FAIL (triage pending)"
+    elif verdict == "FAIL" and fail:
+        run_class, reason = "PRODUCT_FAILURE", "%d check(s) FAIL (triage pending); the other checks are NOT-RUN" % len(fail)
+    elif verdict == "STALE_RAW_LOG":
+        run_class, reason = "INFRA_FAILURE", "verdict STALE_RAW_LOG: the log is not this run's; nothing of it is attributed"
+        fail = set()
     else:
-        run_class, reason = "INFRA_FAILURE", "verdict %s" % verdict
+        run_class = "INFRA_FAILURE"
+        reason = "verdict %s%s" % (verdict, "; %d FAIL line(s) in the unverified log" % len(fail) if fail else "")
 
     results = {}
     for cid in expected:
-        if run_class in ("HOLD", "INFRA_FAILURE"):
-            c = run_class
+        if run_class == "HOLD":
+            c = "HOLD"
         elif cid in fail:
             c = "PRODUCT_FAILURE"
-        elif cid in na and (verdict in PASSING or verdict == "FAIL"):
-            # raw-verdict.py checks every NOT_APPLICABLE line (table and proof) before it looks at FAIL lines,
-            # so a FAIL verdict still means the N/A lines were accepted
+        elif verdict in PASSING and cid in na:
             c = "N/A"
-        elif cid in ok and (verdict in PASSING or run_class == "PRODUCT_FAILURE"):
+        elif verdict in PASSING and cid in ok:
             c = "PASS-NATIVE" if execution == "native" else "PASS-EMULATED"
+        elif run_class == "INFRA_FAILURE":
+            c = "INFRA_FAILURE"
         else:
             c = "NOT-RUN"
         if cid in notrun and c.startswith("PASS"):

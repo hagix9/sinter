@@ -396,19 +396,27 @@ NOT_RUN count, but does not accept it as PASS (RELEASE.md Tier F is unchanged).
 
 ### Result classes (`classify-results.py`)
 
-`results.json` gives every check one class of the design's §3: `PASS-NATIVE`
-or `PASS-EMULATED` (only when the verdict is `PASS`/`PASS_PROFILE`, by the
-recorded execution mode), `N/A`, `NOT-RUN` (out of the profile or not reached;
-never counted as passed), `PRODUCT_FAILURE` (a `FAIL` line, to be triaged),
-`INFRA_FAILURE` (no verifiable log) and `HOLD` (host identity, raw-log hash,
-ineligible environment). `PASS-REUSED` is a release-record decision and is
+`results.json` gives every check one class of the design's §3. `PASS-NATIVE`
+or `PASS-EMULATED` (by the recorded execution mode) and `N/A` are given only
+when the verdict is `PASS` or `PASS_PROFILE` (the strict verifier accepted the
+whole log). Verdict `FAIL`: each `FAIL` line is `PRODUCT_FAILURE` (to be
+triaged) and every other check `NOT-RUN` (an `ok` line of a failed run is not
+counted as passed). Any other non-pass verdict (`TIMEOUT`, `INCOMPLETE`,
+`ERROR`, `MARKER_*`, `CHECK_LINE_MALFORMED`, `CLEANUP_FAILED`,
+`VERIFIER_ERROR`, ...): `FAIL` lines `PRODUCT_FAILURE`, every other check
+`INFRA_FAILURE`; `STALE_RAW_LOG` (another run's log): every check
+`INFRA_FAILURE`. `HOLD` (host identity, raw-log hash, ineligible environment)
+passes nothing. `NOT-RUN` (out of the profile, not reached) is never counted
+as passed. `PASS-REUSED` is a release-record decision and is
 never produced by the drivers.
 
 ### Impact-based scope (`release/acceptance-impact.toml`)
 
 `python3 release/acceptance_impact.py <base>..<head> [--json]` maps the changed
 paths to impact areas and lists the selected checks per label. An unmatched
-path, a change of the table, the tool, the harness checks or the profiles, a
+path, shared code of many resource types (engine, model, resource dispatch,
+accounts, audit) or of the SSH, platform, package-manager and file-safety
+cores, a change of the table, the tool, the harness checks or the profiles, a
 Cargo.lock change of an SSH/crypto/libc/filesystem crate, or an unknown crate
 diff selects the full scope; every check must belong to at least one group.
 

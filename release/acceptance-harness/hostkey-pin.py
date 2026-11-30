@@ -11,7 +11,11 @@
 #     written to the console by the per-run provisioning script, where <nonce>
 #     is generated per run on the controller (a log of another run cannot
 #     satisfy it).
-# When both are present they must name the same keys. Every key ssh-keyscan
+# The host may send several serial logs of the instance (qemu: ttyS0 and the
+# virtio console), each introduced by a `=== SINTER-SERIAL-LOG <name> ===` line.
+# Within one log a block kind may appear at most once; across logs every block
+# of a kind must name the same keys (audit L-1): a second, different block is
+# HOLD, never merged. When both kinds are present they must name the same keys. Every key ssh-keyscan
 # returns must be a trusted key, and an Ed25519 key must be among them.
 # Anything else is HOLD (exit 2): no fingerprint in the log, a conflict, an
 # unknown or missing scanned key. Only on success the known_hosts file is
@@ -39,18 +43,42 @@ def strip_prefix(line):
     return m.group(1) if m else line.strip()
 
 
-def block(lines, begin, end):
-    """The lines of every begin..end block (all occurrences), or None when no complete block exists."""
-    out, cur, found = [], None, False
+SEPARATOR = re.compile(r"^=== SINTER-SERIAL-LOG [A-Za-z0-9._-]+ ===$")
+
+
+class Duplicate(Exception):
+    pass
+
+
+def blocks_of(lines, begin, end):
+    """The complete begin..end blocks of one serial log, in order (each a list of lines)."""
+    out, cur = [], None
     for l in lines:
         # a marker may follow other console output on the same line (a getty prompt written just before it)
         if l == begin or l.endswith(" " + begin):
             cur = []
         elif (l == end or l.endswith(" " + end)) and cur is not None:
-            out += cur; cur = None; found = True
+            out.append(cur); cur = None
         elif cur is not None:
             cur.append(l)
-    return out if found else None
+    return out
+
+
+def block(segments, begin, end):
+    """The one block of this kind (its lines), or None. More than one block in one serial log, or blocks
+    that differ between the serial logs, raise Duplicate (never merged)."""
+    found = []
+    for seg in segments:
+        b = blocks_of(seg, begin, end)
+        if len(b) > 1:
+            raise Duplicate("more than one %s block in one serial log" % begin.split()[0])
+        found += b
+    if not found:
+        return None
+    norm = [sorted(set(" ".join(l.split()[:2]) for l in b if l.strip())) for b in found]
+    if any(n != norm[0] for n in norm[1:]):
+        raise Duplicate("%s blocks differ between the serial logs" % begin.split()[0])
+    return found[0]
 
 
 def keys_of(lines):
@@ -85,11 +113,19 @@ def main():
         scan = open(scan_p, encoding="utf-8", errors="replace").read()
     except OSError as e:
         return hold("cannot read input (%s)" % type(e).__name__)
-    lines = [strip_prefix(l) for l in raw.splitlines()]
-
-    ci_fp_lines = block(lines, "-----BEGIN SSH HOST KEY FINGERPRINTS-----", "-----END SSH HOST KEY FINGERPRINTS-----")
-    ci_key_lines = block(lines, "-----BEGIN SSH HOST KEY KEYS-----", "-----END SSH HOST KEY KEYS-----")
-    own_lines = block(lines, "SINTER-HOSTKEYS-BEGIN %s" % nonce, "SINTER-HOSTKEYS-END %s" % nonce)
+    segments, cur = [], []
+    for l in (strip_prefix(x) for x in raw.splitlines()):
+        if SEPARATOR.match(l):
+            segments.append(cur); cur = []
+        else:
+            cur.append(l)
+    segments.append(cur)
+    try:
+        ci_fp_lines = block(segments, "-----BEGIN SSH HOST KEY FINGERPRINTS-----", "-----END SSH HOST KEY FINGERPRINTS-----")
+        ci_key_lines = block(segments, "-----BEGIN SSH HOST KEY KEYS-----", "-----END SSH HOST KEY KEYS-----")
+        own_lines = block(segments, "SINTER-HOSTKEYS-BEGIN %s" % nonce, "SINTER-HOSTKEYS-END %s" % nonce)
+    except Duplicate as e:
+        return hold(str(e))
 
     ci_fps = None
     if ci_fp_lines is not None:

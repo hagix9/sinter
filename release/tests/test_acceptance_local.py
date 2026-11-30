@@ -301,12 +301,31 @@ class ResultClasses(unittest.TestCase):
         r = self.classify(make_log("rocky9"), "RAW_SHA_MISMATCH", "execution=native\neligible=yes\n")
         self.assertEqual(r["counts"], {"HOLD": 112})
 
-    def test_product_failure_keeps_the_other_executed_checks(self):
+    def test_failed_run_counts_no_pass(self):
+        # audit M-1: an ok line of a run the strict verifier did not accept is never a pass
         r = self.classify(make_log("rocky9", fail=("v116-sysctl",), drop=("no-residue",)), "FAIL", "execution=native\neligible=yes\n")
         self.assertEqual(r["run_class"], "PRODUCT_FAILURE")
         self.assertEqual(r["checks"]["v116-sysctl"], "PRODUCT_FAILURE")
-        self.assertEqual(r["checks"]["no-residue"], "NOT-RUN")
-        self.assertEqual(r["counts"], {"NOT-RUN": 1, "PASS-NATIVE": 110, "PRODUCT_FAILURE": 1})
+        self.assertEqual(r["counts"], {"NOT-RUN": len(IDS) - 1, "PRODUCT_FAILURE": 1})
+
+    def test_every_unaccepted_verdict_with_a_fail_line_passes_nothing(self):
+        log = make_log("rocky9", fail=("v116-sysctl",))
+        for token in ("TIMEOUT", "INCOMPLETE", "ERROR", "NO_RAW_LOG", "MARKER_MISSING", "MARKER_DUPLICATE", "MARKER_MALFORMED",
+                      "CHECK_LINE_MALFORMED", "CHECK_SET_MISMATCH missing=[] extra=[]", "CLEANUP_FAILED", "VERIFIER_ERROR",
+                      "COUNTS_NONZERO", "PROFILE_LINE_MISMATCH"):
+            with self.subTest(token=token):
+                r = self.classify(log, token, "execution=native\neligible=yes\n")
+                self.assertEqual(r["run_class"], "INFRA_FAILURE")
+                self.assertEqual(r["counts"], {"INFRA_FAILURE": len(IDS) - 1, "PRODUCT_FAILURE": 1})
+                self.assertFalse(any(c.startswith("PASS") or c == "N/A" for c in r["checks"].values()))
+        r = self.classify(log, "STALE_RAW_LOG", "execution=native\neligible=yes\n")
+        self.assertEqual(r["counts"], {"INFRA_FAILURE": len(IDS)})
+
+    def test_not_applicable_only_in_an_accepted_run(self):
+        log = make_log("ubuntu2404").replace("== check nm-profile-crud ok", "== check nm-profile-crud NOT_APPLICABLE NM_NOT_INSTALLED")
+        log = log.replace("== check v116-sysctl ok", "== check v116-sysctl FAIL")
+        r = self.classify(log, "FAIL", "execution=native\neligible=yes\n")
+        self.assertEqual(r["checks"]["nm-profile-crud"], "NOT-RUN")
 
 
 # ============================================================================ host keys
@@ -379,6 +398,24 @@ class HostKeyPin(unittest.TestCase):
                 rc, out, op = self.pin(serial, self.scan(self.k1))
                 self.assertEqual(rc, 2); self.assertIn("no host key or fingerprint", out)
                 self.assertFalse(os.path.exists(op))
+
+    def test_second_block_with_the_same_nonce_is_hold_never_merged(self):
+        # audit L-1: a second block of the same kind in one serial log is HOLD, identical or not
+        for second in (self.k2, self.k1):
+            with self.subTest(identical=second == self.k1):
+                serial = self.own(self.k1) + "\r\n" + self.own(second)
+                rc, out, op = self.pin(serial, self.scan(self.k1))
+                self.assertEqual(rc, 2); self.assertIn("more than one", out)
+                self.assertFalse(os.path.exists(op))
+                os.path.exists(op) and os.remove(op)
+
+    def test_blocks_in_two_serial_logs_must_name_the_same_keys(self):
+        two = "=== SINTER-SERIAL-LOG serial.log ===\n%s\n=== SINTER-SERIAL-LOG serialv.log ===\n%s\n"
+        rc, out, op = self.pin(two % (self.own(self.k1), self.own(self.k1)), self.scan(self.k1))
+        self.assertEqual(rc, 0, out)
+        os.remove(op)
+        rc, out, op = self.pin(two % (self.own(self.k1), self.own(self.k2)), self.scan(self.k1))
+        self.assertEqual(rc, 2); self.assertIn("differ", out)
 
     def test_empty_keyscan_and_conflicting_sources_are_hold(self):
         rc, out, _ = self.pin(self.own(self.k1), "")
@@ -690,6 +727,14 @@ class LimaDriver(FakeTransport):
         r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
         self.assertEqual(r["counts"], {"PASS-EMULATED": len(IDS)})
         self.assert_torn_down()
+
+    def test_x86_64_waits_for_the_shared_x86_lock_and_never_removes_it(self):
+        os.makedirs(os.path.join(self.ws, "locks", "x86.lock"))
+        p = self.run_lima(SINTER_LIMA_ARCH="x86_64", FAKE_ARCH="x86_64", FAKE_VMTYPE="qemu", FAKE_GUEST_ARCH="x86_64")
+        self.assertNotEqual(p.returncode, 0); self.assertEqual(self.final(), "INFRA_FAILURE")
+        self.assertIn("x86_64 lock held", rd(os.path.join(self.run_dir, "driver.log")))
+        self.assertEqual(os.listdir(os.path.join(self.ws, "locks")), ["x86.lock"])
+        self.assertEqual([n for n in os.listdir(self.lima) if n.startswith("sacc-")], [])
 
     def test_x86_64_guest_reporting_another_architecture_is_ineligible(self):
         p = self.run_lima(SINTER_LIMA_ARCH="x86_64", FAKE_ARCH="x86_64", FAKE_VMTYPE="qemu", FAKE_GUEST_ARCH="aarch64")

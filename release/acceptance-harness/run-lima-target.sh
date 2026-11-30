@@ -100,7 +100,7 @@ state_set() { printf '%s=%s\n' "$1" "$2" >> "$RUN_DIR/state.env"; }
 state_get() { sed -n "s/^$1=//p" "$RUN_DIR/state.env" 2>/dev/null | tail -1; }
 phase() { printf '%s\t%s\t%s\n' "$(ts)" "$(date +%s)" "$1" >> "$RUN_DIR/timing.tsv"; echo "== phase $1 $(ts)"; }
 
-FINAL=""; HOLD_REASON=""; CREATED=0; LOCKED=0; HOSTDIR_MADE=0; CLEANED=0
+FINAL=""; HOLD_REASON=""; CREATED=0; LOCKED=0; X86LOCKED=0; HOSTDIR_MADE=0; CLEANED=0
 record_final() { [ -n "$FINAL" ] || { FINAL=$1; printf '%s\n' "$1" > "$RUN_DIR/lima-result"; echo "lima-result=$1${2:+ ($2)}"; }; }
 hold() { HOLD_REASON=$1; printf 'HOLD: %s\n' "$1" >> "$RUN_DIR/HOLD"; record_final HOLD "$1"; }
 
@@ -118,6 +118,10 @@ teardown() { # step 10: host evidence, instance, lock, host per-run dir, client 
   if [ "$LOCKED" = 1 ]; then
     out=$(hctl 60 unlock "$INST" "$RUN_ID"); echo "$out"
     printf '%s\n' "$out" | grep -qx 'LOCK=released' || { ok=0; echo "LOCK RELEASE FAILED: $INST"; }
+  fi
+  if [ "$X86LOCKED" = 1 ]; then
+    out=$(hctl 60 unlock x86 "$RUN_ID"); echo "$out"
+    printf '%s\n' "$out" | grep -qx 'LOCK=released' || { ok=0; echo "X86 LOCK RELEASE FAILED"; }
   fi
   if [ "$HOSTDIR_MADE" = 1 ]; then
     case "$HOSTDIR" in "$SINTER_LIMA_WS"/logs/acc-runs/"$RUN_ID") hsh "rm -rf '$HOSTDIR'" 60 || ok=0 ;; *) ok=0 ;; esac
@@ -144,7 +148,7 @@ if [ "$MODE" = down ]; then
   load_config
   RUN_ID=$(state_get RUN_ID); INST=$(state_get INST); HOSTDIR=$(state_get HOSTDIR); KEYDIR="$RUN_DIR/key"
   [ "$(state_get FINAL)" = UP ] || die "not an up run"
-  CREATED=1; LOCKED=1; HOSTDIR_MADE=1; FINAL=DOWN
+  CREATED=1; LOCKED=1; HOSTDIR_MADE=1; FINAL=DOWN; X86LOCKED=$(state_get X86LOCKED); X86LOCKED=${X86LOCKED:-0}
   exec >> "$RUN_DIR/driver.log" 2>&1
   teardown; printf 'DOWN\n' > "$RUN_DIR/lima-result"; exit 0
 fi
@@ -194,6 +198,10 @@ phase precheck
 hctl 120 precheck "$ARCH" "$MEM" "$MINFREE" "$MAXV" "$MAXX" > "$RUN_DIR/precheck.txt"; PRC=$?
 cat "$RUN_DIR/precheck.txt"
 [ "$PRC" = 0 ] && grep -qx 'PRECHECK=ok' "$RUN_DIR/precheck.txt" || { record_final INFRA_FAILURE "host precheck refused (rc=$PRC)"; exit 2; }
+if [ "$ARCH" = x86_64 ]; then   # one x86_64 VM on the host at a time: the shared locks/x86.lock
+  hctl 60 lock x86 "$RUN_ID" | grep -qx 'LOCK=held' || { record_final INFRA_FAILURE "host x86_64 lock held by another user"; exit 2; }
+  X86LOCKED=1; state_set X86LOCKED 1
+fi
 hctl 60 lock "$INST" "$RUN_ID" | grep -qx 'LOCK=held' || { record_final INFRA_FAILURE "instance lock"; exit 2; }
 LOCKED=1
 

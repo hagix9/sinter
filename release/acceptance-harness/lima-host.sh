@@ -15,7 +15,8 @@
 #
 # Actions (one per call; output is key=value lines):
 #   precheck <arch> <mem_gib> <min_free_gib> <max_vms> <max_x86>
-#   lock <name> <run_id> | unlock <name> <run_id>
+#   lock <name> <run_id> | unlock <name> <run_id>   (name x86: the host-wide x86_64 lock
+#                        locks/x86.lock shared with the project's other x86_64 users)
 #   create <name> <yaml> | start <name> <timeout> | info <name>
 #   serial <name>        the guest serial console log (vz: serialv.log)
 #   keyscan <port>       ssh-keyscan of 127.0.0.1:<port> (host loopback only)
@@ -75,7 +76,7 @@ precheck)
   echo "PRECHECK=ok"; exit 0 ;;
 lock|unlock)
   N=${1:-}; R=${2:-}
-  name_ok "$N" && rid_ok "$R" || { echo "ERROR=name or run id"; exit 64; }
+  { [ "$N" = x86 ] || name_ok "$N"; } && rid_ok "$R" || { echo "ERROR=name or run id"; exit 64; }
   volume_ok || exit 2
   D="$WS/locks/$N.lock"
   if [ "$ACTION" = lock ]; then
@@ -117,7 +118,9 @@ DISK={{.Disk}}' "$N" 2>/dev/null
 serial)
   N=${1:-}; name_ok "$N" || { echo "ERROR=name"; exit 64; }
   found=0   # every serial log of the instance (vz: serialv.log; qemu: serial.log, serialv.log, serialp.log)
-  for f in serialv.log serial.log serialp.log; do [ -f "$LIMA_HOME/$N/$f" ] && { cat "$LIMA_HOME/$N/$f"; echo; found=1; }; done
+  for f in serialv.log serial.log serialp.log; do
+    [ -f "$LIMA_HOME/$N/$f" ] && { echo "=== SINTER-SERIAL-LOG $f ==="; cat "$LIMA_HOME/$N/$f"; echo; found=1; }
+  done
   [ "$found" = 1 ] && exit 0
   exit 3 ;;
 keyscan)
