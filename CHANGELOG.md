@@ -2,6 +2,17 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through
+  `age` 0.12.1 and x25519-dalek 2.0.1) is added for the root lockfile until 2027-01-31
+  (re-evaluated by 2027-01-24). The advisory concerns the AVX-512 backend for Edwards and
+  Ristretto scalar multiplication and states that x25519-dalek's x-only multiplication is
+  unaffected; in 4.1.3 that backend is built only on nightly, and releases are built with stable
+  rustc 1.98.1. It is an accepted risk based on a static review, not a fix.
+
 ## [1.16.0] - 2026-11-28
 
 ### Added
