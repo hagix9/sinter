@@ -58,7 +58,7 @@ STOP column, and every later output is discarded.
 | 10–11 | Nothing in repo | Manifest, bundle, acceptance `SHA256SUMS` | Built only from recorded values | Missing value → 7 (re-run), never reconstruct |
 | 12 | None | Checker output `OK … (verdict GO)` | Exit 0; or exit 3 `OK … (verdict GO_WITH_OWNER_EXCEPTIONS …)` only under §Required targets that cannot run | FAIL → fix sanitization/assembly (10–11) or return to 7; **no tag** |
 | 12b | Creating the local docs commit `D` (parent `RC_COMMIT`, docs allow-list only); **not pushed** | `D`, local docs check log | Local docs checks pass; `D` touches only allow-listed paths | Failure → redo 12b (a new `D`) |
-| 13 | None (`D` stays local) | Explicit human approval of the approval set `/3` | Reviewer approves the exact staged files and `D` | Any doubt → hold; `D` changed → new approval |
+| 13 | None (`D` stays local) | Explicit human approval of the approval set `/3` (`/4` for Tier R or Owner exceptions) | Reviewer approves the exact staged files and `D` (and, with exceptions, the Owner decision by its SHA-256) | Any doubt → hold; `D` or the decision changed → new approval |
 | 14–16 | Tag push + GitHub Release only; `main` is not pushed | Tag, release, assets | §Publish read-backs pass | Partial failure → §Partial publish failure |
 | 17a | None | Read-back record | All read-backs match staging; the manifest copy in `D` equals the downloaded asset | Mismatch → incident, do not push `D`, do not force-fix |
 | 17b | Push `D` to a work branch, then fast-forward `main` to `D` (no force) | `main` == `D` | Verification of `D` passed (`release/verify-local.sh` on a Linux host for that SHA, log recorded; or a `workflow_dispatch` CI run on it) and Start environment passes; `origin/main` is an ancestor of `RC_COMMIT`; `D^ == RC_COMMIT` | §Failure and recovery after publication |
@@ -341,9 +341,11 @@ Owner decision naming every such target:
 
 Only Tier F and Tier R take Owner exceptions (Tier P lists its NOT RUN targets
 by design). A `GO_WITH_OWNER_EXCEPTIONS` manifest is never a Tier P reference.
-Until `release/make_approval_set.py` and `release/verify_approval_set.py`
-accept the `representative` scope and the exception verdict, a Tier R or
-exception release holds at step 13 (they refuse it: fail closed).
+A Tier R or exception release is approved through an approval set
+`sinter-approval-set/4` (step 13): the decision is a member of the set, the
+verifier reports `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` (never
+`PENDING_OWNER_APPROVAL` or GO), and steps 14–17b accept the approved digest
+only together with `--approved-owner-exceptions-sha256 <decision sha256>`.
 
 ## Step 3 — Source validation
 
@@ -915,12 +917,14 @@ Publishing requires explicit human review of, in order:
 5. the acceptance manifest, the Linux gate record in it, its full-mode
    checker output, and `sinter-v${VERSION}-acceptance-SHA256SUMS` (with the
    tier, each target's level and native/emulated environment, and any
-   Owner exceptions decision and its NOT-RUN targets)
+   Owner exceptions decision and its NOT-RUN targets; for a `/4` approval
+   set the verifier prints them as `ACCEPTANCE`, `TARGET`, `NOT-RUN` and
+   `OWNER_EXCEPTIONS_SHA256` lines)
 
 No publish until the human confirms all five. The approval covers exactly
 the staged bytes; any change to a staged file voids it.
 
-### Approval set (v1.5.0 onward; layout `sinter-approval-set/2` from v1.5.1, `/3` from v1.15.0)
+### Approval set (v1.5.0 onward; layout `sinter-approval-set/2` from v1.5.1, `/3` from v1.15.0, `/4` from v1.17.0)
 
 The approval is bound to one digest. Before review, the operator assembles
 the approval set under `evidence/approval-set/` in the staging directory with
@@ -938,6 +942,10 @@ collector-record/             the collector (collect-evidence.py), the runtime
                               included; the last one with VERDICT.txt), and
                               their SHA256SUMS
 docs-commit/D.patch           (/3) `git format-patch -1 --stdout D` of the docs commit
+owner-exceptions/owner-exceptions.json
+                              (/4 with NOT-RUN targets) the Owner exceptions
+                              decision, byte copy of the bundle's
+                              owner/owner-exceptions.json
 APPROVAL-SET.sha256           canonical member list (not a member itself)
 ```
 
@@ -950,6 +958,38 @@ changes is in the docs allow-list, and its manifest copy is byte-identical to
 the approved acceptance manifest. A `/2` set (published releases) still
 verifies unchanged. Because the patch is a member, any change of `D` changes
 the digest: an approval of an earlier `D` never covers a new one.
+
+From v1.17.0 a Tier R acceptance (`acceptance_scope: representative`) and a
+Tier F or Tier R acceptance with NOT-RUN targets under an Owner exceptions
+decision need `sinter-approval-set/4`; `make_approval_set.py` chooses it from
+the manifest (the options are those of `/3`, `--docs-commit` included), and
+every other acceptance keeps `/3` (or `/2`) byte for byte as before — a `/3`
+set never carries Tier R or exceptions and a `/4` set is refused for anything
+else. `/4` adds the META record `acceptance`: scope, manifest verdict,
+required targets, the Tier R `target_levels` and `compat_profile`, per target
+the level, profile, verdict and environment (`execution` native or emulated,
+`driver`), the NOT-RUN targets with their reasons and the decision's SHA-256;
+and, with NOT-RUN targets, the decision itself as
+`owner-exceptions/owner-exceptions.json` (taken from the bundle; the tool
+refuses one whose SHA-256 differs from the manifest's or that the last
+collector run was not given). `verify_approval_set.py` recomputes the record
+from the manifest and requires it to be equal; checks the fixed Tier R
+matrix, the pinned profile (version and SHA-256 == the bundled
+`harness/compat-profiles.json` == the file at `RC_COMMIT`), each target's
+level, profile and verdict, the collector's `scope:` and `environment:`
+lines, and with `--evidence` each target's environment against the raw log's
+platform observation (emulated is never shown as native); with exceptions it
+checks the member against the bundled decision and the manifest, the
+decision's content (candidate, artifact, scope, targets and reasons, fixed
+statement), the manifest verdict `GO_WITH_OWNER_EXCEPTIONS`, the last
+collector run `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` naming the same
+decision, no run, row or log for a NOT-RUN target, and `--checker` then
+expects exit 3 with the distinct verdict. A valid `/4` set with exceptions
+exits 3 with `RESULT: PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS`; with
+`--approved-digest` it exits 0 only when `--approved-owner-exceptions-sha256`
+names exactly the decision (the result then reads `… AND OWNER EXCEPTIONS
+DECISION (GO_WITH_OWNER_EXCEPTIONS, never GO …)`), and that option is refused
+for a set without a decision.
 
 `APPROVAL-SET.sha256` has one `<sha256>  <path>` line per member, sorted by
 the UTF-8 bytes of the path, and nothing else; it verifies with
@@ -985,7 +1025,9 @@ or than 0 after it, is a STOP.
 
 The Owner records the approval in writing, naming `APPROVAL_SET_DIGEST`,
 `RC_COMMIT`, `D` (from v1.15.0), the artifact SHA-256, and the SHA-256 of the staged
-`SHA256SUMS`, `RELEASE_NOTES.md` and `RELEASE_MANIFEST.md`. The approval
+`SHA256SUMS`, `RELEASE_NOTES.md` and `RELEASE_MANIFEST.md`; for a `/4` set with
+NOT-RUN targets also the decision's SHA-256 (`OWNER_EXCEPTIONS_SHA256`, used
+below as `${OWNER_EXCEPTIONS_SHA256}`) and the NOT-RUN targets. The approval
 still covers every staged file reviewed above; the digest additionally binds
 the acceptance evidence and the collector record, so that none of them can be
 replaced after the approval. From v1.15.0 the approval covers the tag, the
@@ -1015,6 +1057,8 @@ python3 <repo>/release/verify_approval_set.py evidence/approval-set --rc-repo <r
   --checker <repo>/release/check_acceptance_manifest.py \
   --artifact sinter-v${VERSION}-linux-x86_64.tar.gz --expect-rc ${RC_COMMIT} \
   --approved-digest ${APPROVAL_SET_DIGEST}   # exit 0 (a /3 set also checks D)
+  # /4 with NOT-RUN targets: add --approved-owner-exceptions-sha256 ${OWNER_EXCEPTIONS_SHA256}
+  # (without it, or with another decision, the verifier exits 1: STOP)
 (cd evidence/approval-set && sed -n 's|  acceptance/|  ../../|p' APPROVAL-SET.sha256 | shasum -a 256 -c)
                                          # staged assets == approved copies
 python3 <repo>/release/check_acceptance_manifest.py \
@@ -1022,6 +1066,8 @@ python3 <repo>/release/check_acceptance_manifest.py \
   --bundle-archive sinter-v${VERSION}-acceptance-evidence.tar.gz \
   --artifact sinter-v${VERSION}-linux-x86_64.tar.gz \
   --sums sinter-v${VERSION}-acceptance-SHA256SUMS   # OK … (verdict GO)
+  # with NOT-RUN targets: add --owner-exceptions-sha256 ${OWNER_EXCEPTIONS_SHA256};
+  # the only success is then exit 3 `OK … (verdict GO_WITH_OWNER_EXCEPTIONS; …)`
 
 # 3. Recheck remote — TAG must not exist; no unexpected divergence
 git fetch <remote>
@@ -1092,6 +1138,7 @@ gh release download ${TAG} -D /tmp/verify-${TAG} --clobber
        --bundle-archive sinter-v${VERSION}-acceptance-evidence.tar.gz \
        --artifact sinter-v${VERSION}-linux-x86_64.tar.gz \
        --sums sinter-v${VERSION}-acceptance-SHA256SUMS)
+# with NOT-RUN targets: --owner-exceptions-sha256 ${OWNER_EXCEPTIONS_SHA256}, exit 3
 ```
 
 - [ ] The manifest copy in `D`
@@ -1106,6 +1153,7 @@ A 17a mismatch is an incident: do not push `D`, do not force-fix.
 # the D being pushed is the approved one: re-verify the set first (exit 0)
 python3 <repo>/release/verify_approval_set.py evidence/approval-set --rc-repo <repo> \
   --expect-rc ${RC_COMMIT} --approved-digest ${APPROVAL_SET_DIGEST}
+  # /4 with NOT-RUN targets: also --approved-owner-exceptions-sha256 ${OWNER_EXCEPTIONS_SHA256}
 test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["docs_commit"])' \
   evidence/approval-set/APPROVAL-SET-META.json)" = "${D}"
 git push <remote> ${D}:refs/heads/work/v${VERSION}-docs   # a work branch, not main

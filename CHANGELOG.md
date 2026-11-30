@@ -135,6 +135,13 @@ All notable changes to Sinter are documented in this file.
   subscription path) is never a pass: it is published only under a written
   Owner decision that names it, with the verdict `GO_WITH_OWNER_EXCEPTIONS`
   (checker exit 3), never `GO`.
+- Approval set `sinter-approval-set/4` for Tier R and for Owner exceptions:
+  the `/3` layout plus the approved acceptance record (scope, levels, pinned
+  profile, per-target environment, NOT-RUN targets) and the Owner decision as
+  a member. The verifier reports `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` and
+  accepts an approved digest of such a set only together with the decision's
+  SHA-256 (`--approved-owner-exceptions-sha256`); `/2` and `/3` sets verify
+  unchanged.
 
 ### Security
 
