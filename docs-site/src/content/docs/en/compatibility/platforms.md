@@ -24,7 +24,7 @@ Hat-family implementation, but it is not currently part of Sinter's
 real-host acceptance matrix.
 
 **Package removal (`state: absent`, since v1.8.0)** was verified at two
-depths. The v1.15.0 release acceptance removed one package (`sl` on Ubuntu, `tree`
+depths. The v1.16.0 release acceptance removed one package (`sl` on Ubuntu, `tree`
 on the Red Hat family) on all eight labels and confirmed it with the native
 package tool. The wider cases (dependency refusal, lock contention, script
 failure, cancellation) were exercised on real hosts only on Ubuntu 24.04, Rocky
@@ -41,7 +41,7 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.15.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.16.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
@@ -51,9 +51,9 @@ artifact on the eight supported targets before it is published; the
 acceptance manifest, raw logs, and checksums are published as release assets
 (see [acceptance evidence](https://github.com/hagix9/sinter/blob/main/release/ACCEPTANCE_EVIDENCE.md)).
 
-The current release, Sinter v1.15.0, passed the Linux x86_64 validation gate
+The current release, Sinter v1.16.0, passed the Linux x86_64 validation gate
 and was then acceptance-tested as its exact release artifact,
-`sinter-v1.15.0-linux-x86_64.tar.gz`, on eight real x86_64 Linux hosts. The
+`sinter-v1.16.0-linux-x86_64.tar.gz`, on eight real x86_64 Linux hosts. The
 tested point releases were Ubuntu 24.04, Ubuntu 26.04, Rocky
 Linux 9.8, Rocky Linux 10.2, RHEL 9.8, RHEL 10.2, AlmaLinux 9.8, and
 AlmaLinux 10.2, all x86_64. On every host the tarball and the extracted
@@ -65,12 +65,20 @@ pre-mutation failure, secret redaction, `audit` (including the strict and defaul
 audit policies), the plugin commands (`list`, `verify`, `install`, `remove`, their refusals and the
 partial mutate gate), `recipe_vars`, `systemd_timer`, the connection-risk refusal
 and an approved apply, firewalld 0.3.0 on disposable objects, an inactive
-`nm_connection` profile, `sinter discover`, and a no-residue check.
-**Result: 606 of 608 checks passed, 0 failed, 0 skipped, 2 not applicable (76 per
-target; the `nm_connection` check is not applicable on the two Ubuntu targets,
-where NetworkManager is not installed)** (see the
-[v1.15.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0) and its
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.15.0/acceptance-manifest.json)).
+`nm_connection` profile, `sinter discover`, the v1.16.0 checks (nested
+bundles, the plan carry across recipes, `parents: true`, the audit of a fresh
+host, an undeclared template variable, the backups of a partial run,
+`allow_writable_parents`, `file_merge`, `dnf_repository`, `dnf_module`,
+`crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale`,
+`kernel_module`, `sinter secrets keygen` and the shipped PostgreSQL bundle),
+and a no-residue check.
+**Result: 827 of 840 checks passed, 0 failed, 0 skipped, 13 not applicable (105
+per target; not applicable: the `nm_connection` check and the four PostgreSQL
+bundle checks on the two Ubuntu targets, where NetworkManager is not installed
+and the bundle needs DNF, and the `dnf_module` check on the three EL 10 targets,
+which have no module streams)** (see the
+[v1.16.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.16.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.16.0/acceptance-manifest.json)).
 This result covers that scenario on those point releases. It is not a guarantee
 for other point releases or for every environment. The scenario applies
 [Resource Plugin](/en/reference/resource-plugins/) resources only as firewalld 0.3.0 on disposable objects (a zone, a
@@ -79,6 +87,9 @@ firewalld 0.2.0 plugin but applies none of its rules); it does not run `nm_conne
 NetworkManager checkpoint, nor the features new in v1.11.0 (bundles by directory name,
 the recipe search below `recipe_paths`, the `inventory.*` names) or those new in v1.10.0 (selectors,
 inventory detection, the project file, several variables files, the backup store, partial runs).
+Sinter v1.15.0 passed the earlier eight-host acceptance (606 of 608 checks, 0 failed, 2 not applicable;
+[v1.15.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.15.0/acceptance-manifest.json)).
 Sinter v1.14.1 passed the earlier eight-host acceptance (480 checks, 0 failed;
 [v1.14.1 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.14.1) and its
 [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.14.1/acceptance-manifest.json)).

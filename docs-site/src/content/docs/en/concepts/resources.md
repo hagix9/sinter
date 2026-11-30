@@ -3,14 +3,15 @@ title: Resources
 description: The resource model — common fields, ordering, dependencies, notifications.
 ---
 
-Resources are the unit of desired state. v1.15.0 implements twelve built-in types:
+Resources are the unit of desired state. v1.16.0 implements twenty-two built-in types:
 `file`, `directory`, `link`, `template`, `command`, `package`, `service`,
 [`systemd_timer`](/en/reference/resources/systemd_timer/) and
 [`nm_connection`](/en/reference/resources/nm_connection/) (both new in v1.15.0),
 for local Linux accounts [`group`](/en/reference/resources/group/) and
 [`user`](/en/reference/resources/user/), and
 [`postgresql_role`](/en/reference/resources/postgresql_role/) for a local
-PostgreSQL server. From v1.9.0 a recipe can also enable data-only
+PostgreSQL server, and, new in v1.16.0,
+[`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/). From v1.9.0 a recipe can also enable data-only
 [Resource Plugins](/en/reference/resource-plugins/), which add types named
 `<plugin>.<name>`.
 

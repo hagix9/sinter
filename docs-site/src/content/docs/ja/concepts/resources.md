@@ -3,14 +3,15 @@ title: リソース
 description: リソースモデル — 共通フィールド、順序、依存関係、通知。
 ---
 
-リソースは目的の状態の単位です。v1.15.0 では 12 の組み込みタイプが実装されて
+リソースは目的の状態の単位です。v1.16.0 では 22 の組み込みタイプが実装されて
 います: `file`、`directory`、`link`、`template`、`command`、`package`、
 `service`、v1.15.0 で加わった
 [`systemd_timer`](/ja/reference/resources/systemd_timer/) と
 [`nm_connection`](/ja/reference/resources/nm_connection/)、ローカル Linux アカウントを扱う
 [`group`](/ja/reference/resources/group/) と
 [`user`](/ja/reference/resources/user/)、ローカルの PostgreSQL サーバーを扱う
-[`postgresql_role`](/ja/reference/resources/postgresql_role/) です。v1.9.0 からは、
+[`postgresql_role`](/ja/reference/resources/postgresql_role/)、v1.16.0 で加わった
+[`file_merge`](/ja/reference/resources/file_merge/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/) です。v1.9.0 からは、
 `<plugin>.<name>` というタイプを追加する、データのみの
 [Resource Plugins](/ja/reference/resource-plugins/) もレシピで有効にできます。
 

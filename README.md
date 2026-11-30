@@ -10,7 +10,7 @@
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/hagix9/sinter?quickstart=1)
 
-Try Sinter v1.15.0 in a disposable Ubuntu container in your browser — nothing to
+Try Sinter v1.16.0 in a disposable Ubuntu container in your browser — nothing to
 install locally, no SSH, no servers. See the [start guide](examples/start/README.md).
 
 Sinter is a lightweight, agentless configuration-management tool inspired by Itamae.
@@ -84,8 +84,8 @@ inventory (hosts, flat groups, explicit per-recipe `targets`) — see
 
 ## Install
 
-Sinter **v1.15.0** is the current release, published as one
-`sinter-v1.15.0-linux-x86_64.tar.gz` artifact covering every supported Linux
+Sinter **v1.16.0** is the current release, published as one
+`sinter-v1.16.0-linux-x86_64.tar.gz` artifact covering every supported Linux
 x86_64 platform line: Ubuntu, Rocky Linux, RHEL 9 / 10, and AlmaLinux 9 / 10.
 
 ```sh
@@ -93,7 +93,7 @@ curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 $HOME/.local/bin/sinter --version
 ```
 
-Acceptance-tested point releases (v1.15.0 release artifact): Ubuntu 24.04,
+Acceptance-tested point releases (v1.16.0 release artifact): Ubuntu 24.04,
 Ubuntu 26.04, Rocky Linux 9.8, Rocky Linux 10.2, RHEL 9.8, RHEL 10.2,
 AlmaLinux 9.8 and AlmaLinux 10.2, all x86_64. Other point releases have not
 each been independently accepted.
@@ -301,7 +301,9 @@ v1.5.1 adds `postgresql_role`, and `systemd_timer` manages a systemd timer
 unit and its enablement (since v1.15.0). `nm_connection` declares a
 NetworkManager Ethernet profile, protected by connection-risk control and a
 NetworkManager checkpoint (since v1.15.0; activation, deactivation and the
-checkpoint rollback are not verified on a real host). See the resource reference.
+checkpoint rollback are not verified on a real host). v1.16.0 adds `file_merge`,
+`dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`,
+`timezone`, `locale` and `kernel_module`, and bundles may nest. See the resource reference.
 
 `sinter discover` (since v1.15.0) reads one host read-only into a
 candidate recipe and a provenance file: manually installed packages, enabled
@@ -312,7 +314,7 @@ plans, applies or overwrites anything.
 Also since v1.2.0: `sinter secrets encrypt | decrypt | list`
 encrypts secret files in the standard age format (recipients or a terminal-only
 passphrase; identities outside the repository by default). `sinter secrets
-keygen -o FILE` (not released yet) creates the age identity itself, so no
+keygen -o FILE` (since v1.16.0) creates the age identity itself, so no
 separate `age-keygen` is needed. A `file` resource can
 take its content from such a secret with `content: { secret: <path> }`, and a
 `user` can take its password hash from one with `password_hash: { secret: <path> }`
@@ -427,9 +429,9 @@ VMs. Details, failure modes and the dpkg `deinstall ok installed` caveat:
 Each release from v1.0.0 on is acceptance-tested as its exact release
 artifact on the eight supported targets before it is published, and its
 acceptance evidence (manifest, raw logs, checksums) is published with the
-release. The v1.15.0 release passed the Linux x86_64 validation gate and was
+release. The v1.16.0 release passed the Linux x86_64 validation gate and was
 then acceptance-tested as its exact release artifact
-(`sinter-v1.15.0-linux-x86_64.tar.gz`) on eight real x86_64 Linux hosts — the
+(`sinter-v1.16.0-linux-x86_64.tar.gz`) on eight real x86_64 Linux hosts — the
 exact point releases listed under [Install](#install). On every host the
 tarball and the extracted binary were verified byte-identical (SHA-256) and
 ran the release acceptance scenario: artifact identity, platform detection,
@@ -440,12 +442,19 @@ the strict and default audit policies), the plugin commands (`list`, `verify`,
 `install`, `remove`, their refusals and the partial mutate gate), `recipe_vars`,
 `systemd_timer`, the connection-risk refusal and an approved apply, firewalld
 0.3.0 on disposable objects, an inactive `nm_connection` profile, `sinter
-discover`, and a no-residue check:
-**606 of 608 checks passed, 0 failed, 0 skipped, 2 not applicable (76 per
-target; the `nm_connection` check is not applicable on the two Ubuntu targets,
-where NetworkManager is not installed)** (see the
-[v1.15.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0)
-and its [manifest](release/evidence/v1.15.0/acceptance-manifest.json)).
+discover`, the v1.16.0 checks (nested bundles, the plan carry across recipes,
+`parents: true`, the audit of a fresh host, an undeclared template variable, the
+backups of a partial run, `allow_writable_parents`, `file_merge`, `dnf_repository`,
+`dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale`,
+`kernel_module`, `sinter secrets keygen` and the shipped PostgreSQL bundle), and a
+no-residue check:
+**827 of 840 checks passed, 0 failed, 0 skipped, 13 not applicable (105
+per target; not applicable: the `nm_connection` check and the four PostgreSQL
+bundle checks on the two Ubuntu targets, where NetworkManager is not installed
+and the bundle needs DNF, and the `dnf_module` check on the three EL 10 targets,
+which have no module streams)** (see the
+[v1.16.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.16.0)
+and its [manifest](release/evidence/v1.16.0/acceptance-manifest.json)).
 The release acceptance applies firewalld 0.3.0 only to disposable objects (a
 zone, a dummy interface, a source network) over a declared loopback management
 path; it installs, verifies and removes the firewalld 0.2.0 plugin without
@@ -455,7 +464,10 @@ deactivation or the NetworkManager checkpoint,
 `recipe_paths`, the `inventory.*` names) or in v1.10.0 (selectors, inventory
 detection, the project file, several variables files, the backup store, partial
 runs); see the
-[v1.15.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.15.0).
+[v1.16.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.16.0).
+Sinter v1.15.0 passed the earlier eight-host acceptance (606 of 608 checks, 0 failed, 2 not applicable;
+[v1.15.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0) and its
+[manifest](release/evidence/v1.15.0/acceptance-manifest.json)).
 Sinter v1.14.1 passed the earlier eight-host acceptance (480 checks, 0 failed;
 [v1.14.1 evidence](https://github.com/hagix9/sinter/releases/tag/v1.14.1) and its
 [manifest](release/evidence/v1.14.1/acceptance-manifest.json)).

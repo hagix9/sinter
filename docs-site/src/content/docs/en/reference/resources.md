@@ -1,9 +1,9 @@
 ---
 title: Resource Reference
-description: All built-in Sinter resource types implemented in v1.15.0.
+description: All built-in Sinter resource types implemented in v1.16.0.
 ---
 
-Sinter v1.15.0 implements twelve built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0). Ten more are added after v1.15.0 and are **not in a release yet**: `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module`; [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
+Sinter v1.16.0 implements twenty-two built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
 complete supported set — unknown `with` fields are schema errors.
 
 | Type | Purpose | Key parameters |
@@ -19,16 +19,16 @@ complete supported set — unknown `with` fields are schema errors.
 | [nm_connection](/en/reference/resources/nm_connection/) | NetworkManager Ethernet profile (since v1.15.0) | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` |
 | [group](/en/reference/resources/group/) | Local Linux group | `name`, `state`, `gid`, `system` |
 | [user](/en/reference/resources/user/) | Local Linux user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash` |
-| [file_merge](/en/reference/resources/file_merge/) | One part of an existing text file: a line, a marked block or a `key = value` (unreleased) | `path`, `merge`, `line` / `marker`+`content` / `key`+`value`, `state`, `create` |
-| [dnf_repository](/en/reference/resources/dnf_repository/) | One repository section in `/etc/yum.repos.d` (unreleased) | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` |
-| [dnf_module](/en/reference/resources/dnf_module/) | DNF 4 module stream state (unreleased) | `name`, `stream`, `state` |
-| [crypto_policy](/en/reference/resources/crypto_policy/) | System-wide cryptographic policy, RHEL family (unreleased) | `policy`, `allow_weaker` |
-| [sysctl](/en/reference/resources/sysctl/) | One kernel parameter: running value and persistent setting (unreleased) | `name`, `value`, `state`, `runtime`, `persist` |
-| [hostname](/en/reference/resources/hostname/) | The static host name (unreleased) | `name` |
-| [tuned](/en/reference/resources/tuned/) | The selected TuneD profile (unreleased) | `profile` / `recommended` / `state: off`, `verify` |
-| [timezone](/en/reference/resources/timezone/) | The system time zone (unreleased) | `name` |
-| [locale](/en/reference/resources/locale/) | The system default locale (unreleased) | `lang`, `lc` |
-| [kernel_module](/en/reference/resources/kernel_module/) | A kernel module loaded now and at boot, or blacklisted (unreleased) | `name`, `state`, `runtime`, `persist` |
+| [file_merge](/en/reference/resources/file_merge/) | One part of an existing text file: a line, a marked block or a `key = value` (since v1.16.0) | `path`, `merge`, `line` / `marker`+`content` / `key`+`value`, `state`, `create` |
+| [dnf_repository](/en/reference/resources/dnf_repository/) | One repository section in `/etc/yum.repos.d` (since v1.16.0) | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` |
+| [dnf_module](/en/reference/resources/dnf_module/) | DNF 4 module stream state (since v1.16.0) | `name`, `stream`, `state` |
+| [crypto_policy](/en/reference/resources/crypto_policy/) | System-wide cryptographic policy, RHEL family (since v1.16.0) | `policy`, `allow_weaker` |
+| [sysctl](/en/reference/resources/sysctl/) | One kernel parameter: running value and persistent setting (since v1.16.0) | `name`, `value`, `state`, `runtime`, `persist` |
+| [hostname](/en/reference/resources/hostname/) | The static host name (since v1.16.0) | `name` |
+| [tuned](/en/reference/resources/tuned/) | The selected TuneD profile (since v1.16.0) | `profile` / `recommended` / `state: off`, `verify` |
+| [timezone](/en/reference/resources/timezone/) | The system time zone (since v1.16.0) | `name` |
+| [locale](/en/reference/resources/locale/) | The system default locale (since v1.16.0) | `lang`, `lc` |
+| [kernel_module](/en/reference/resources/kernel_module/) | A kernel module loaded now and at boot, or blacklisted (since v1.16.0) | `name`, `state`, `runtime`, `persist` |
 | [postgresql_role](/en/reference/resources/postgresql_role/) | Role of a local PostgreSQL server (since v1.5.1) | `name`, `state`, `login`, `superuser`, …, `connection_limit`, `password_verifier` |
 
 ## Shared conventions
