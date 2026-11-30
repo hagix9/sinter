@@ -7,8 +7,9 @@
   Implementation requires the Owner's approval of this record after an
   independent security review.
 - Date: 2026-11-30
-- Precedence: where §10 (hardening after audit R2) is more specific than an
-  earlier section, **§10 governs**; the earlier text is kept for history.
+- Precedence: §11 (security review before Phase 2) governs over §10, and
+  §10 (hardening after audit R2) governs over earlier sections where they
+  are more specific; the earlier text is kept for history.
 - Baseline: Sinter `92f216e7`; approval primitive DESIGN §43.4 (released
   v1.15.0, `src/risk/approval.rs`).
 - Related: ADR 0002 (tunnel), ADR 0003 (threat model, W1/W2 concept, §8.2 open
@@ -52,8 +53,8 @@ irrelevant to safety; what was approved is exactly what runs.
 | Component | Runs as | Can read | Can write | Network |
 |---|---|---|---|---|
 | `sinter mcp --profile operate` (stdio child of `tunnel-client` or local client) | `sinter-mcp` | recipes in the published recipe roots, read-only targets file, run store (read) | request queue only (`requests/`; the runner never reads it — §10 request snapshot) | SSH for read-only plan/audit with the **read-only identity** |
-| Approver CLI `sinter approve` / `sinter approve --sign` | the Owner (or a named approver) | request queue, run store | signed approvals (`approvals/`), via a setgid helper or a directory only the approver group can write | none |
-| Runner `sinter runner` (systemd service, `Type=simple`, no tunnel dependency) | `sinter-runner` | approvals, requests, write targets file, write SSH identity, secrets identity (if any) | run store (`runs/`), ledger, used markers | SSH with the **write identity** |
+| Approver CLI `sinter approve` / `sinter approve --sign` | the Owner (or a named approver) | request queue, run store | signed approvals and request snapshots (`approvals/`, a directory only the approver group can write; no setgid helper) | none |
+| Runner `sinter runner` (systemd service, `Type=simple`, no tunnel dependency) | `sinter-runner` | approval snapshots (never `requests/`), write targets file, executor manifest, write SSH identity | run store (`runs/`), ledger, used markers | SSH with the **write identity** |
 | Tunnel (`sinter serve` → `tunnel-client`) | `sinter-mcp` (as today) | — | — | outbound to OpenAI |
 
 - File permissions enforce the separation (directories owned by different
@@ -234,7 +235,7 @@ caller does may stop or alter someone else's approved work.
 |---|---|---|
 | Withdraw a request **not yet approved** | tunnel (`sinter_withdraw_request`) or controller | request marked `withdrawn`; nothing ran; worst case for abuse is a re-request (no change to any host) |
 | Cancel a request **approved but not yet claimed** | **Owner only**: a signed cancellation (`sinter runs cancel --sign <id>`, same signature rules as approvals, namespace `sinter-cancel@1`) or the controller terminal as the approver | approval marked `cancelled` and its `used` marker created, so it can never run |
-| Interrupt a **running** apply | **Owner only** (signed cancellation or controller terminal); a tunnel `sinter_request_cancel` only records a wish and notifies the Owner through the run record | runner stops before the next resource; never inside a resource or a §43.6 guarded procedure; result `cancelled_partial` |
+| Interrupt a **running** apply | **Owner only** (signed cancellation or controller terminal); a tunnel `sinter_request_cancel` only records a wish in the tunnel-side queue, shown to the Owner by the approver CLI / `sinter runs` (the runner never reads it) | runner stops before the next resource; never inside a resource or a §43.6 guarded procedure; result `cancelled_partial` |
 | Owner force stop | Owner on the controller (`systemctl stop sinter-runner` / `sinter runs kill`) | current resource interrupted → run `indeterminate`; startup sweep never resumes it |
 | Tunnel / MCP disconnect | — | **no effect** on any run; never treated as a cancellation, never a reason to re-run |
 | Runner crash / host reboot | — | run `indeterminate` (§4.4); no re-execution |
@@ -314,7 +315,7 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 | State after reconnecting | `sinter_get_run` / `sinter_list_runs` |
 | No double execution across restarts | used marker before contact + startup sweep to `indeterminate` |
 | History retention | operator decision; export of chain heads |
-| Resource Plugins | allow-listed plugin types per target; mutate ops only if listed; catalog digest in approval |
+| Resource Plugins | refused through the tunnel for apply in v1.17.0 (all plugin types, including future format-2 types; observe only); a later Owner decision may change this |
 | Changes whose result cannot be observed after connection loss | `indeterminate` + management-path note |
 | MCP protocol revision | ADR 0004: operate tools exist on both legacy and modern paths (they are ordinary tools); verification of tunnel relay of modern traffic remains open |
 
@@ -400,3 +401,87 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Naming (L-6): `sinter_list_inventory` extends the existing
   `sinter_list_targets` (same opaque names plus group and OS facts); it is not
   a second registry.
+
+## 11. Security review before Phase 2 (2026-11-30, REVIEW-ADR0005)
+
+Governs over §10 and earlier sections.
+
+- **Read identity cannot become a write path (H-1).** With `--profile
+  operate`, every read target profile MUST have `sudo = false` and a remote
+  account different from the executor manifest's `ssh_user` for that target;
+  `sinter mcp --profile operate` and `sinter runner` both refuse to start
+  otherwise. The read key is documented with `restrict` (no PTY, no
+  forwarding) in `authorized_keys`, and `runner init` records whether `sudo -n
+  true` fails for the read account (informational). An explicit
+  `operate.accept_read_root = true` exists only as a documented Owner opt-in
+  that voids the W2 separation claim for that target. Test: operate with a
+  `sudo = true` read profile → refused at start.
+- **Local clients and agents (H-2).** `sinter mcp --profile operate` refuses
+  to start unless its effective uid is the configured `sinter-mcp` uid and
+  differs from the approver and runner uids; local clients launch it through
+  `sudo -u sinter-mcp` or an equivalent launcher. Tunnel approvals require an
+  `sk-*` key with the user-presence flag for **every** class by default
+  (`require_sk = ["all"]`) and user verification for the high-risk class; a
+  non-`sk` approver key is an explicit Owner opt-in whose documentation states
+  that any process of the approver account can then approve. AI agents running
+  as the approver account are inside the approver's trust boundary except for
+  the hardware touch/PIN; the touch prompt shows the digest prefix the human
+  compares. Tests: operate started as the approver uid → refused; non-`sk`
+  signature under the default policy → refused.
+- **What the approver sees is what the digest binds (H-3).** The approver
+  CLI reads the request once into memory and renders, digests and snapshots
+  from those same bytes; verifies `sha256(normalized recipe text) ==
+  normalized_sha256` for every recipe (and against the root-owned published
+  file for published recipes) and the vars digest; recomputes every
+  `change_digest` from the displayed `{id, type, class, desired, observed,
+  steps}`; recomputes `desired` and `class` locally from the verified recipe,
+  vars and model; refuses on any difference before showing a signable prompt.
+  The runner's re-plan compares full change records, not only digests.
+- **One reader of tunnel input (M-1).** The runner never parses `requests/`.
+  Requests and cancel wishes are shown only by the approver CLI / `sinter
+  runs` on the Owner side; the runner ledger records only what the runner
+  observes (approved snapshot onward); the approver CLI appends `requested`,
+  `approved`, `withdrawn` and `cancel_wish_seen` events to an approver-side
+  ledger.
+- **Digest v2 is unkeyed SHA-256 (M-2).** Neither runner nor approver uses
+  `approval.key`; every sensitive resource (`sensitive: true`, secret
+  material) is refused through the tunnel in v1.17.0.
+- **Single use per request too (M-3).** The claim step creates, besides
+  `used/<digest>`, the exclusive marker `used/request/<request_id>-<nonce>`;
+  the nonce is generated by the approver CLI; the approver refuses to sign a
+  request that already has a snapshot unless the earlier one was cancelled.
+  Test: two valid signatures for one request → the second is refused.
+- **Bundles and several hosts (M-4).** The runner re-plans **all** hosts of
+  the set before mutating any (all-or-nothing preflight); resources whose plan
+  is `unknown`/`deferred` are refused through the tunnel in v1.17.0 (request
+  per recipe instead); a failure on one host stops the hosts not yet started
+  (`cancelled_partial`).
+- **Permission layout and platform scope (M-5).** The implementation carries a
+  layout table (path, owner, group, mode) for `requests/`, `approvals/`,
+  `runs/<id>/{public,full}`, `used/`, ledgers, keys, policy,
+  `allowed_signers`, `executor.toml`, with a `sinter-runview` group for the
+  redacted view and the write key 0600 runner-only. The runner refuses a store
+  on a filesystem that ignores ownership (macOS `MNT_IGNORE_OWNERSHIP`) or
+  carries ACLs. **W2 in v1.17.0 is supported on Linux with systemd**; on macOS
+  the runner runs only against Sinter's fake target for development and tests.
+- **Durability order (M-6).** Claim: create the `used/` markers (O_EXCL, fsync
+  file and directory) → runner ledger `claimed` (fsync; any error aborts before
+  contact) → run directory + `state.json` (temp, fsync, rename, fsync dir) →
+  contact. The startup sweep reports used markers without a run as
+  `claimed_no_run` (no contact happened, never re-executed).
+- **Policy defaults (M-7).** Allow-lists default to empty (deny); repository
+  types, systemd units/timers/drop-ins and `link` are high-risk; ADR 0003 §5.3
+  path rules also apply to `link` targets and unit `Exec*` paths; `user`
+  shells/groups/keys and `sysctl` keys such as `kernel.core_pattern` are
+  high-risk.
+- **Plugins (M-8).** All plugin resource types are refused through the tunnel
+  for apply in v1.17.0.
+- LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
+  are never deleted (L-2); any live policy digest difference → refused (L-3);
+  strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is
+  tamper-evident only unless chain heads are exported off-host, which is a
+  documented operational requirement (L-6); `sinter runs kill` only for root or
+  `sinter-runner`, `KillMode=control-group` (L-7); the runner uses only its
+  own clock for expiry and the approver warns on clock difference (L-8);
+  systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`,
+  `ReadWritePaths=` store only, `PrivateTmp`, `UMask=0077`, start limits) (L-9).

@@ -41,7 +41,7 @@ remains data (TOML, verified, trusted by the Owner) and never supplies code.
 | `config.block` editor | hierarchical blocks: Apache `<Tag arg>…</Tag>` and Nginx `name args { … }` dialects; addresses a block by path (`VirtualHost *:443 / ServerName=example`), edits directives inside, preserves everything unmanaged byte-for-byte | new parser/serializer pair per dialect, fuzz-tested round-trip |
 | managed-file publication | all editors write through the existing `file` staging → **validate hook** → atomic publish → backup path (`partial_observe`/`partial_publish`, resources.rs:440/530) | existing `file` engine |
 | validate hook | a catalog op of new role `validator` receives the **staged candidate path** through a new Core-generated slot class `staged_path` (never user-supplied) and runs e.g. `testparm -s {staged}`, `apache2 -t -f {staged}` / `httpd -t -f {staged}`, `nginx -t -c {staged}`; publish only on its success exit; failure leaves the live file untouched | catalog op model |
-| include-aware read | editors resolve `include`/`Include`/`conf.d/*.conf` read-only to report which file defines a directive; Sinter edits only files the recipe names; editing a directive defined in another file is refused with a pointer | new |
+| include-aware read | editors resolve `include`/`Include`/`conf.d/*.conf` read-only **only inside the declared roots** (an include outside them is reported, never read) to report which file defines a directive; Sinter edits only files the recipe names; editing a directive defined in another file is refused with a pointer | new |
 | typed SQL channel (MySQL/MariaDB dialect) | fixed statement templates (`CREATE DATABASE`, `CREATE USER`, `ALTER USER … IDENTIFIED VIA`, `GRANT … ON db.* TO`, `REVOKE`), identifier and literal escaping in Rust, values from typed fields, secrets via stdin from age, connection through unix socket as the DB admin account via `setpriv`, server-side statement logging checked before changes (like `postgresql_role`) | `src/pgrole.rs` pattern |
 | OS profiles in catalogs | `[os.<family>]` tables: package names, service units, config paths, validator programs per OS family/version, selected by facts | facts module |
 | semantic slot types | `staged_path`, `staged_root_conf`, `unit`, `path_under(root_id)`, `name`, `int(range)`, `enum` (Core code, §2.1) | verify.rs |
@@ -61,7 +61,7 @@ templates can produce.
 
 1. **Program registry (data, curated, versioned)**: every program a plugin
    may run is registered as a *program profile*: program id
-   (`testparm`, `apachectl`, `nginx`, `squid`, `systemctl`, `mariadb-sql`,
+   (`testparm`, `nginx`, `squid`, `systemctl`, `mariadb-sql`,
    …), absolute path per OS profile, and a closed set of **operation
    templates**, each an exact argv with typed slots, e.g.
    `testparm.check = ["-s", {staged_path}]`,
@@ -129,10 +129,11 @@ arbitrary paths). Rules:
    per-dialect directive schema with a typed value. Schemas are **data** in
    the first-party registry (embedded, digest-pinned, verified by Core), so a
    fifth product needs no `src/` change; the value types and the exec-capable
-   classification rules are Core code: Core carries a built-in list of
-   exec-capable directive names per dialect and refuses any schema that
-   offers one of them as a plain directive; third-party schema additions are
-   Owner-attested and can never add an exec-class directive. Values are typed (`path_under(root_id)`, `int(range)`, `enum`, `name`,
+   classification rules are Core code: the exec-capable classification of each dialect is first-party,
+   digest-pinned registry data (not `src/` code), and Core refuses any dialect
+   that has no first-party exec-class list (fail closed for unknown
+   dialects); third-party schemas may only **narrow** a first-party schema,
+   never add directives. Values are typed (`path_under(root_id)`, `int(range)`, `enum`, `name`,
    `size`, `bool`). Unknown directives are refused; plugins cannot extend the
    schema. There are no free-form `apache.directive`, `nginx.directive`,
    `samba.global` or `mariadb.server` keys: those types accept only schema
@@ -142,7 +143,8 @@ arbitrary paths). Rules:
    Apache `LoadModule`, `LoadFile`, piped `ErrorLog`/`CustomLog "|…"`,
    `RewriteMap prg:`, CGI/`ScriptAlias`; Nginx `load_module`, `perl_*`,
    `error_log`/`access_log` paths; Samba `root preexec`, `preexec`,
-   `postexec`, `*script`, `*command`, `include`; MariaDB `init_file`,
+   `postexec`, `*script`, `*command`, and `include` pointing outside the
+   declared roots (an `include` inside the roots follows rule 4); MariaDB `init_file`,
    `plugin_load*`, `general_log_file`, `slow_query_log_file`, `!include*`;
    Squid `*_program`, `auth_param … program`, `external_acl_type`, quoted file
    parameters. These are treated like a `command` resource: **refused for
