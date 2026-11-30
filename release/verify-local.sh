@@ -40,7 +40,9 @@ case "$jobs" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 
 
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-1.98.1}"
 # The built binary, wherever CARGO_TARGET_DIR puts it.
-bin="$(cd "${CARGO_TARGET_DIR:-target}" 2>/dev/null && pwd || echo "$PWD/target")/debug/sinter"
+tdir="${CARGO_TARGET_DIR:-target}"
+case "$tdir" in /*) ;; *) tdir="$PWD/$tdir" ;; esac
+bin="$tdir/debug/sinter"
 sha="$(git rev-parse HEAD)"
 dirty="$(git status --porcelain | wc -l | tr -d ' ')"
 logdir="${VERIFY_LOG_DIR:-target/verify-local}/$(date -u +%Y%m%dT%H%M%SZ)-${sha:0:12}"
