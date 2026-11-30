@@ -49,6 +49,15 @@ not configure a persistent host-wide environment.
 - `present` on Ubuntu → `apt`; on RHEL-family targets (Rocky Linux, RHEL,
   AlmaLinux, Oracle Linux) → `dnf`.
 - No version pinning.
+- **Several installed versions or architectures (dnf).** An installonly package
+  such as `kernel-core` keeps several versions installed, and a multilib host
+  can have one name for two architectures. Every installed instance of the
+  exact `name` is read and checked; any valid set satisfies `present`, which
+  never removes old versions or upgrades. `absent` is refused while more than
+  one instance is installed (a plan error; a failed result with no change in
+  `apply`): remove the extra versions first. `name` is always the bare package
+  name — `name.arch` or `name-version` is not a selector and fails.
+  *(Since v1.17.0; earlier releases failed `present` on such a host.)*
 - On dnf targets, installs run through a private cache snapshot — see
   [Execution Model](/en/concepts/execution-model/) and the
   [Rocky guide](/en/guides/rocky-linux/).

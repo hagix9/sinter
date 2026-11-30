@@ -4370,12 +4370,18 @@ impl FakeExecutor {
         if let Some(o) = self.next_query_result() {
             return o;
         }
-        // The fixed `--queryformat %{NAME}` contract: exit 0 with exactly the
-        // package NAME on stdout when installed; otherwise reference rpm 4.16
-        // prints the absent marker to stdout (not stderr) and exits 1.
+        // The fixed observation queryformat contract: exit 0 with one
+        // terminated `NAME|EPOCH|VERSION|RELEASE|ARCH` record per installed
+        // instance (versions and duplicates come from `pkgdb`); otherwise
+        // reference rpm 4.16 prints the absent marker to stdout (not stderr)
+        // and exits 1.
         let name = args.last().cloned().unwrap_or_default();
         if self.target.packages.contains(&name) {
-            Self::exited(0, name, String::new())
+            Self::exited(
+                0,
+                self.target.pkgdb.rpm_observation_text(&name),
+                String::new(),
+            )
         } else {
             Self::exited(
                 1,

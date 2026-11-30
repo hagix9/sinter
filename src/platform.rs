@@ -351,6 +351,23 @@ impl PackageBackend {
         name_disp: &str,
         sensitive: bool,
     ) -> Result<PackageState> {
+        self.classify_observation_detail(out, name, name_disp, sensitive)
+            .map(|o| o.state)
+    }
+
+    /// [`Self::classify_observation`] with the number of installed instances
+    /// the answer proved: `0` for `Absent`; for `Installed`, `1` on APT (the
+    /// `${Status}` query has exactly one record) and the number of distinct
+    /// records on DNF, where several versions (installonly packages such as
+    /// `kernel-core`) or several architectures of the requested name are a
+    /// valid installed set.
+    pub fn classify_observation_detail(
+        &self,
+        out: &Output,
+        name: &str,
+        name_disp: &str,
+        sensitive: bool,
+    ) -> Result<PackageObservation> {
         match self {
             Self::Apt => match &out.completion {
                 Completion::Exited(0) => {
@@ -376,13 +393,15 @@ impl PackageBackend {
                             name_disp
                         )));
                     }
-                    crate::resources::classify_dpkg_status(status)
+                    crate::resources::classify_dpkg_status(status).map(PackageObservation::single)
                 }
                 // Confirmed absent: dpkg-query found no matching package. Only
                 // the narrow absence contract applies — an exit-1 capture that
                 // carries stdout, extra diagnostics, truncation, or an
                 // unrecognized message leaves the state undetermined.
-                Completion::Exited(1) if dpkg_reports_absent(out, name) => Ok(PackageState::Absent),
+                Completion::Exited(1) if dpkg_reports_absent(out, name) => {
+                    Ok(PackageObservation::ABSENT)
+                }
                 Completion::Exited(c) => {
                     Err(observation_error(*self, name_disp, *c, out, sensitive))
                 }
@@ -400,44 +419,22 @@ impl PackageBackend {
             Self::Dnf => match &out.completion {
                 Completion::Exited(0) => {
                     // Present contract: exit 0 alone does not prove installation.
-                    // The capture must be complete and contain exactly one
-                    // identity record — the package NAME field, emitted by the
-                    // fixed `--queryformat` — with no diagnostic alongside it.
-                    require_package_record(out, name_disp)?;
-                    let record = utf8_package_stream(out, name_disp, sensitive)?;
-                    // The fixed queryformat emits no separator or terminator, so
-                    // the complete capture is the single record. Any line
-                    // terminator is a second matched package or an extra record,
-                    // which the identity comparison below cannot accept.
-                    if record.is_empty() {
-                        return Err(SinterError::apply(format!(
-                            "package observation for {} produced no package identity record",
-                            name_disp
-                        )));
-                    }
-                    if record.contains('\n') || record.contains('\r') {
-                        return Err(SinterError::apply(format!(
-                            "package observation for {} produced multiple result records",
-                            name_disp
-                        )));
-                    }
-                    // The record must prove the installed package *is* the
-                    // requested package: whole-record equality on the NAME field.
-                    // A prefix such as `<name>-garbage`, a record about another
-                    // package, or a bare malformed fragment is rejected, so exit 0
-                    // alone never establishes installation (RA2-01).
-                    if record != name {
-                        return Err(SinterError::apply(format!(
-                            "package observation for {} named a different package",
-                            name_disp
-                        )));
-                    }
-                    Ok(PackageState::Installed)
+                    // Every record of the complete capture must be a valid,
+                    // terminated identity record of exactly the requested
+                    // name (RA2-01, revised 2026-12-01 for multi-version
+                    // packages); see `parse_rpm_installed_records`.
+                    let records = parse_rpm_installed_records(out, name, name_disp, sensitive)?;
+                    Ok(PackageObservation {
+                        state: PackageState::Installed,
+                        instances: records.len(),
+                    })
                 }
                 // rpm -q exits 1 for "not installed" but also for other
                 // failures (e.g. a broken rpmdb). Only a positive
                 // "is not installed" marker counts as absent.
-                Completion::Exited(1) if rpm_reports_absent(out, name) => Ok(PackageState::Absent),
+                Completion::Exited(1) if rpm_reports_absent(out, name) => {
+                    Ok(PackageObservation::ABSENT)
+                }
                 Completion::Exited(c) => {
                     Err(observation_error(*self, name_disp, *c, out, sensitive))
                 }
@@ -454,6 +451,181 @@ impl PackageBackend {
             },
         }
     }
+}
+
+/// What a package observation proved: the state and, for `Installed`, how
+/// many installed instances (versions x architectures) carry the requested
+/// name. `instances` is `0` exactly when `state` is `Absent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackageObservation {
+    pub state: PackageState,
+    pub instances: usize,
+}
+
+impl PackageObservation {
+    pub const ABSENT: PackageObservation = PackageObservation {
+        state: PackageState::Absent,
+        instances: 0,
+    };
+
+    /// A single-record answer (APT `${Status}`): installed is one instance.
+    pub fn single(state: PackageState) -> PackageObservation {
+        PackageObservation {
+            state,
+            instances: usize::from(state == PackageState::Installed),
+        }
+    }
+}
+
+/// The fixed `rpm -q --queryformat` of the installed-package observation:
+/// one `NAME|EPOCH|VERSION|RELEASE|ARCH` record per installed instance of
+/// the queried name, each terminated by a newline (rpm expands the `\n`
+/// escape). `|` cannot occur in any of these tags. `%{EPOCH}` prints
+/// `(none)` for a package without an epoch tag.
+pub const RPM_OBSERVATION_QUERYFORMAT: &str = "%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}\\n";
+
+/// One installed instance from the rpm observation query, kept as parsed so
+/// that a later version-pinning contract can compare it. `epoch` is `None`
+/// when rpm printed `(none)`; an explicit `0` is kept as `Some("0")`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RpmInstalledRecord {
+    pub name: String,
+    pub epoch: Option<String>,
+    pub version: String,
+    pub release: String,
+    pub arch: String,
+}
+
+impl std::fmt::Debug for RpmInstalledRecord {
+    // Package identities can belong to a sensitive resource: never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RpmInstalledRecord")
+            .field("name", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Longest accepted EPOCH, VERSION/RELEASE and ARCH tokens of an
+/// observation record (the exact-removal parser uses the same bounds).
+const RPM_MAX_EPOCH: usize = 10;
+const RPM_MAX_EVR: usize = 128;
+const RPM_MAX_ARCH: usize = 32;
+
+fn rpm_evr_part_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= RPM_MAX_EVR
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '~' | '^'))
+}
+
+fn rpm_arch_ok(s: &str) -> bool {
+    // `(none)` is rpm's own token for a package without an architecture
+    // (`gpg-pubkey`); every other value is a plain architecture name.
+    s == "(none)"
+        || (!s.is_empty()
+            && s.len() <= RPM_MAX_ARCH
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+}
+
+/// Parse the complete exit-0 capture of the rpm observation query
+/// (RA2-01, revised 2026-12-01).
+///
+/// The answer proves installation only when ALL of the following hold, and
+/// is an observation error otherwise — never `Installed` by default:
+///
+/// - the capture is complete (no truncation), stderr is empty, and stdout is
+///   valid UTF-8 without `\r`;
+/// - stdout is non-empty and ends with the record terminator (a missing
+///   final newline is a truncated record);
+/// - every record has exactly five `|`-separated fields; NAME is exactly the
+///   requested name (no prefix, substring or other package: rpm also matches
+///   `name-version` and `name.arch` operands, whose records then name a
+///   different package); EPOCH is `(none)` or 1-10 digits; VERSION and
+///   RELEASE are non-empty RPM version tokens; ARCH is a plain architecture
+///   or `(none)`;
+/// - no record appears twice (an identical NEVRA twice is not a state rpm
+///   produces).
+///
+/// Several distinct records — several versions (installonly packages such as
+/// `kernel-core`) and/or several architectures — are a valid installed set.
+/// Every record is validated; none is skipped and the first is not taken on
+/// its own.
+pub fn parse_rpm_installed_records(
+    out: &Output,
+    name: &str,
+    name_disp: &str,
+    sensitive: bool,
+) -> Result<Vec<RpmInstalledRecord>> {
+    require_package_record(out, name_disp)?;
+    let text = utf8_package_stream(out, name_disp, sensitive)?;
+    if text.is_empty() {
+        return Err(SinterError::apply(format!(
+            "package observation for {} produced no package identity record",
+            name_disp
+        )));
+    }
+    if !text.ends_with('\n') {
+        return Err(SinterError::apply(format!(
+            "package observation for {} produced an unterminated record: the result is incomplete",
+            name_disp
+        )));
+    }
+    let malformed = || {
+        SinterError::apply(format!(
+            "package observation for {} produced a malformed package identity record",
+            name_disp
+        ))
+    };
+    if text.contains('\r') {
+        return Err(malformed());
+    }
+    let mut records: Vec<RpmInstalledRecord> = Vec::new();
+    for line in text.split_terminator('\n') {
+        let fields: Vec<&str> = line.split('|').collect();
+        let [n, epoch, version, release, arch] = fields.as_slice() else {
+            return Err(malformed());
+        };
+        // Whole-field equality on NAME: a prefix such as `<name>-garbage`, a
+        // record about another package or a fragment is rejected.
+        if *n != name {
+            return Err(SinterError::apply(format!(
+                "package observation for {} named a different package",
+                name_disp
+            )));
+        }
+        let epoch = match *epoch {
+            "(none)" => None,
+            e if !e.is_empty()
+                && e.len() <= RPM_MAX_EPOCH
+                && e.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                Some(e.to_string())
+            }
+            _ => return Err(malformed()),
+        };
+        if !rpm_evr_part_ok(version) || !rpm_evr_part_ok(release) || !rpm_arch_ok(arch) {
+            return Err(malformed());
+        }
+        let record = RpmInstalledRecord {
+            name: (*n).to_string(),
+            epoch,
+            version: (*version).to_string(),
+            release: (*release).to_string(),
+            arch: (*arch).to_string(),
+        };
+        if records.contains(&record) {
+            return Err(SinterError::apply(format!(
+                "package observation for {} produced a duplicate package identity record",
+                name_disp
+            )));
+        }
+        records.push(record);
+    }
+    if records.is_empty() {
+        return Err(malformed());
+    }
+    Ok(records)
 }
 
 impl PackageBackend {
@@ -834,9 +1006,9 @@ mod tests {
 
     #[test]
     fn rpm_classification() {
-        // The fixed `--queryformat %{NAME}` contract: exit 0 with exactly the
-        // package NAME on stdout proves the requested package is installed.
-        let installed = exited(0, "nano", "");
+        // The fixed observation queryformat: exit 0 with one terminated
+        // record of exactly the requested NAME proves installation.
+        let installed = exited(0, "nano|(none)|7.2|2.el9|x86_64\n", "");
         assert_eq!(
             PackageBackend::Dnf
                 .classify_observation(&installed, "nano", "nano", false)
@@ -1164,66 +1336,215 @@ mod tests {
             .is_err());
     }
 
+    fn dnf_detail(o: &Output, name: &str) -> Result<PackageObservation> {
+        PackageBackend::Dnf.classify_observation_detail(o, name, name, false)
+    }
+
+    const NANO: &str = "nano|(none)|7.2|2.el9|x86_64\n";
+
     #[test]
-    fn rpm_present_contract_requires_a_complete_single_record() {
-        // Clean installed answer: exactly the package NAME, no terminator.
-        let o = exited(0, "nano", "");
+    fn rpm_observation_queryformat_is_exact() {
+        // The literal `\n` is rpm's own escape: rpm, not the shell, expands
+        // it into the record terminator.
         assert_eq!(
-            PackageBackend::Dnf
-                .classify_observation(&o, "nano", "nano", false)
-                .unwrap(),
-            PackageState::Installed
+            RPM_OBSERVATION_QUERYFORMAT,
+            "%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}\\n"
         );
+    }
+
+    #[test]
+    fn rpm_present_contract_requires_complete_records() {
+        // Clean single-version answer.
+        let o = exited(0, NANO, "");
+        assert_eq!(
+            dnf_detail(&o, "nano").unwrap(),
+            PackageObservation {
+                state: PackageState::Installed,
+                instances: 1
+            }
+        );
+        let recs = parse_rpm_installed_records(&o, "nano", "nano", false).unwrap();
+        assert_eq!(
+            recs,
+            vec![RpmInstalledRecord {
+                name: "nano".into(),
+                epoch: None,
+                version: "7.2".into(),
+                release: "2.el9".into(),
+                arch: "x86_64".into(),
+            }]
+        );
+        // Records never print their identity through Debug.
+        assert!(!format!("{:?}", recs).contains("nano"));
+        // An explicit epoch is kept as given.
+        let o = exited(0, "nano|2|7.2|2.el9|x86_64\n", "");
+        let recs = parse_rpm_installed_records(&o, "nano", "nano", false).unwrap();
+        assert_eq!(recs[0].epoch.as_deref(), Some("2"));
         // Clean absent answer (reference rpm 4.16 form).
         let o = exited(1, "package nano is not installed\n", "");
+        assert_eq!(dnf_detail(&o, "nano").unwrap(), PackageObservation::ABSENT);
+    }
+
+    #[test]
+    fn rpm_several_versions_of_the_name_are_installed() {
+        // installonly: several kernel-core versions side by side (the case
+        // the single-record contract always refused).
+        let o = exited(
+            0,
+            "kernel-core|(none)|6.12.0|55.9.1.el10_0|aarch64\n\
+             kernel-core|(none)|6.12.0|55.12.1.el10_0|aarch64\n\
+             kernel-core|(none)|6.12.0|124.8.1.el10_1|aarch64\n",
+            "",
+        );
         assert_eq!(
-            PackageBackend::Dnf
-                .classify_observation(&o, "nano", "nano", false)
-                .unwrap(),
-            PackageState::Absent
+            dnf_detail(&o, "kernel-core").unwrap(),
+            PackageObservation {
+                state: PackageState::Installed,
+                instances: 3
+            }
+        );
+        let recs = parse_rpm_installed_records(&o, "kernel-core", "kernel-core", false).unwrap();
+        assert_eq!(recs.len(), 3);
+        assert_eq!(recs[2].release, "124.8.1.el10_1");
+    }
+
+    #[test]
+    fn rpm_several_architectures_of_the_name_are_installed() {
+        // No arch spec exists in the package resource: every architecture
+        // of the exact name is part of the installed set.
+        let o = exited(
+            0,
+            "glibc|(none)|2.34|100.el9|x86_64\nglibc|(none)|2.34|100.el9|i686\n",
+            "",
+        );
+        assert_eq!(
+            dnf_detail(&o, "glibc").unwrap(),
+            PackageObservation {
+                state: PackageState::Installed,
+                instances: 2
+            }
+        );
+        // gpg-pubkey has rpm's `(none)` architecture token.
+        let o = exited(0, "gpg-pubkey|(none)|8483c65d|5ccc5b19|(none)\n", "");
+        assert_eq!(
+            dnf_detail(&o, "gpg-pubkey").unwrap().state,
+            PackageState::Installed
         );
     }
 
     #[test]
     fn rpm_present_record_rejects_prefix_garbage_and_wrong_identity() {
         // The reproduced false PASS: `<name>-garbage` used to be accepted as
-        // proof `nano` was installed. Whole-record NAME equality rejects it
-        // (RA2-01).
-        let o = exited(0, "nano-garbage", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
-        // A bare malformed prefix is not an identity record.
-        let o = exited(0, "nan", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
-        // A record about another package proves nothing about this one.
-        let o = exited(0, "other", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+        // proof `nano` was installed. Whole-field NAME equality rejects it
+        // (RA2-01), for a single record and inside a set.
+        for (name, out) in [
+            ("nano", "nano-garbage|(none)|1|1|x86_64\n"),
+            ("nano", "nan|(none)|1|1|x86_64\n"),
+            ("nano", "other|(none)|1|1|x86_64\n"),
+            ("nano", "NANO|(none)|1|1|x86_64\n"),
+            ("nano", " nano|(none)|1|1|x86_64\n"),
+            // A name-version or name.arch operand matches the package but
+            // the records name a different (the real) package.
+            ("kernel-core-6.12.0", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
+            ("kernel-core.aarch64", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
+            ("kernel", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
+            (
+                "kernel-core",
+                "kernel-core|(none)|6.12.0|1.el10|aarch64\nkernel-core-garbage|(none)|1|1|aarch64\n",
+            ),
+            (
+                "kernel-core",
+                "kernel-core|(none)|6.12.0|1.el10|aarch64\nkernel|(none)|6.12.0|1.el10|aarch64\n",
+            ),
+        ] {
+            let o = exited(0, out, "");
+            let e = dnf_detail(&o, name).unwrap_err();
+            assert!(e.message.contains("named a different package"), "{out:?}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn rpm_malformed_records_are_never_installed() {
+        for out in [
+            // old single-NAME form and NEVRA text
+            "nano",
+            "nano\n",
+            "nano-7.2-2.el9.x86_64\n",
+            // field count
+            "nano|(none)|7.2|2.el9\n",
+            "nano|(none)|7.2|2.el9|x86_64|extra\n",
+            "nano||7.2|2.el9|x86_64\n",
+            // field shapes
+            "nano|-1|7.2|2.el9|x86_64\n",
+            "nano|none|7.2|2.el9|x86_64\n",
+            "nano|12345678901|7.2|2.el9|x86_64\n",
+            "nano|(none)||2.el9|x86_64\n",
+            "nano|(none)|7.2||x86_64\n",
+            "nano|(none)|7.2|2.el9|\n",
+            "nano|(none)|7-2|2.el9|x86_64\n",
+            "nano|(none)|7.2|2 el9|x86_64\n",
+            "nano|(none)|7.2|2.el9|x86 64\n",
+            "nano|(none)|7.2|2.el9|x86_64 \n",
+            "nano|(none)|7.2|2.el9|x86_64\r\n",
+            // blank records, stray diagnostics on stdout
+            "\n",
+            "nano|(none)|7.2|2.el9|x86_64\n\n",
+            "\nnano|(none)|7.2|2.el9|x86_64\n",
+            "nano|(none)|7.2|2.el9|x86_64\nwarning: something\n",
+            // a valid record mixed with an invalid one, in either order
+            "nano|(none)|7.2|2.el9|x86_64\nnano|(none)|7.3|bad release|x86_64\n",
+            "nano|(none)|7.3||x86_64\nnano|(none)|7.2|2.el9|x86_64\n",
+        ] {
+            let o = exited(0, out, "");
+            assert!(
+                dnf_detail(&o, "nano").is_err(),
+                "{out:?} must not be a state"
+            );
+        }
+    }
+
+    #[test]
+    fn rpm_duplicate_record_is_an_error() {
+        let o = exited(0, &format!("{NANO}{NANO}"), "");
+        let e = dnf_detail(&o, "nano").unwrap_err();
+        assert!(e.message.contains("duplicate"), "{}", e.message);
+        // Duplicates hidden among distinct records too.
+        let o = exited(
+            0,
+            &format!("{NANO}nano|(none)|7.3|1.el9|x86_64\n{NANO}"),
+            "",
+        );
+        assert!(dnf_detail(&o, "nano").is_err());
+    }
+
+    #[test]
+    fn rpm_unterminated_record_is_truncated() {
+        // A missing final terminator means the record (or the set) may be
+        // cut off: never a state.
+        for out in [
+            "nano|(none)|7.2|2.el9|x86_64",
+            "nano|(none)|7.2|2.el9|x86_64\nnano|(none)|7.3|1.el9|x86_64",
+            "nano|(none)|7.2|2.el9|x86_",
+        ] {
+            let o = exited(0, out, "");
+            let e = dnf_detail(&o, "nano").unwrap_err();
+            assert!(e.message.contains("unterminated"), "{out:?}: {}", e.message);
+        }
     }
 
     #[test]
     fn rpm_exit_zero_with_truncated_output_is_not_installed() {
-        let o = trunc(exited(0, "nano", ""), true, false);
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
-        let o = trunc(exited(0, "nano", ""), false, true);
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+        let o = trunc(exited(0, NANO, ""), true, false);
+        assert!(dnf_detail(&o, "nano").is_err());
+        let o = trunc(exited(0, NANO, ""), false, true);
+        assert!(dnf_detail(&o, "nano").is_err());
     }
 
     #[test]
     fn rpm_exit_zero_with_malformed_output_is_not_installed() {
         // No record at all: exit 0 proves nothing on its own.
         let o = exited(0, "", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+        assert!(dnf_detail(&o, "nano").is_err());
     }
 
     #[test]
@@ -1232,49 +1553,77 @@ mod tests {
         // trustworthy observation.
         let o = exited(
             0,
-            "nano",
+            NANO,
             "error: cannot open Packages database in /var/lib/rpm\n",
         );
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+        assert!(dnf_detail(&o, "nano").is_err());
     }
 
     #[test]
-    fn rpm_exit_zero_with_multiple_result_records_is_not_installed() {
-        // Two matched packages concatenate under the fixed queryformat; the
-        // result cannot equal the single requested name.
-        let o = exited(0, "nanonano", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
-        // A trailing blank record is equally disqualifying.
-        let o = exited(0, "nano\n", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
-    }
-
-    #[test]
-    fn rpm_exit_zero_naming_another_package_is_not_installed() {
-        let o = exited(0, "other", "");
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+    fn rpm_database_error_is_never_absent_or_installed() {
+        for (code, out, err) in [
+            (1, "", "error: rpmdb: BDB0113 Thread/process failed\n"),
+            (
+                1,
+                "package nano is not installed\n",
+                "error: db5 error(-30969)\n",
+            ),
+            (2, NANO, ""),
+            (255, "", ""),
+        ] {
+            let o = exited(code, out, err);
+            assert!(dnf_detail(&o, "nano").is_err(), "{code} {out:?} {err:?}");
+        }
     }
 
     #[test]
     fn rpm_invalid_utf8_never_becomes_a_state() {
         let o = Output {
             completion: Completion::Exited(0),
-            stdout: vec![0xff, 0xfe],
+            stdout: b"nano|(none)|7.2|2.el9|x86_64\n\xff\xfe\n".to_vec(),
             stderr: Vec::new(),
             stdout_truncated: false,
             stderr_truncated: false,
         };
-        assert!(PackageBackend::Dnf
-            .classify_observation(&o, "nano", "nano", false)
-            .is_err());
+        assert!(dnf_detail(&o, "nano").is_err());
+    }
+
+    #[test]
+    fn rpm_sensitive_record_errors_never_name_the_package() {
+        for out in [
+            "secretpkg-x|(none)|1|1|x86_64\n",
+            "secretpkg|(none)|1|1|x86_64",
+            "secretpkg|(none)|1|1|x86_64\nsecretpkg|(none)|1|1|x86_64\n",
+            "secretpkg|bad|1|1|x86_64\n",
+        ] {
+            let o = exited(0, out, "");
+            let e = PackageBackend::Dnf
+                .classify_observation(&o, "secretpkg", "[redacted]", true)
+                .unwrap_err();
+            assert!(!e.message.contains("secretpkg"), "{}", e.message);
+            assert!(e.message.contains("[redacted]"), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn apt_detail_counts_one_instance() {
+        let o = exited(0, "install ok installed", "");
+        assert_eq!(
+            PackageBackend::Apt
+                .classify_observation_detail(&o, "nano", "nano", false)
+                .unwrap(),
+            PackageObservation {
+                state: PackageState::Installed,
+                instances: 1
+            }
+        );
+        let o = exited(0, "deinstall ok config-files", "");
+        assert_eq!(
+            PackageBackend::Apt
+                .classify_observation_detail(&o, "nano", "nano", false)
+                .unwrap(),
+            PackageObservation::ABSENT
+        );
     }
 
     #[test]

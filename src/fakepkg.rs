@@ -741,6 +741,28 @@ impl FakePkgDb {
 
     // ----------------------------------------------------------------- rpm
 
+    /// The answer of the installed-package observation query
+    /// (`platform::RPM_OBSERVATION_QUERYFORMAT`) for an installed name: one
+    /// terminated `NAME|EPOCH|VERSION|RELEASE|ARCH` record for the package
+    /// and one for each further installed instance in `duplicates`. EPOCH is
+    /// rpm's `(none)` unless an epoch is modeled.
+    pub fn rpm_observation_text(&self, name: &str) -> String {
+        let m = self.meta.get(name).cloned().unwrap_or_default();
+        let epoch = m
+            .epoch
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "(none)".to_string());
+        let (_, version, release, arch) = self.rpm_fields(name);
+        let mut text = format!("{}|{}|{}|{}|{}\n", name, epoch, version, release, arch);
+        for (dup_arch, dup_version) in &m.duplicates {
+            text.push_str(&format!(
+                "{}|(none)|{}|1.el9|{}\n",
+                name, dup_version, dup_arch
+            ));
+        }
+        text
+    }
+
     fn rpm_record(&self, name: &str) -> String {
         let (epoch, version, release, arch) = self.rpm_fields(name);
         format!("{}\t{}\t{}\t{}\t{}\n", name, epoch, version, release, arch)

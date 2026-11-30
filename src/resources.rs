@@ -3412,7 +3412,7 @@ impl Engine {
                 res.id
             ))
         })?;
-        let observed = match self.observe_package_sensitive(backend, &name, sensitive) {
+        let observation = match self.observe_package_detail(backend, &name, sensitive) {
             Ok(s) => s,
             Err(e) => {
                 // Initial observation is information uncertainty. No mutating
@@ -3424,8 +3424,31 @@ impl Engine {
                 });
             }
         };
+        let observed = observation.state;
         let want_installed = state == "present";
         let is_installed = matches!(observed, PackageState::Installed);
+        // RA2-01 revision (2026-12-01): several installed instances of the
+        // name (installonly versions such as `kernel-core`, or several
+        // architectures) satisfy `present`, which never removes or upgrades
+        // any of them. `absent` removes exactly one installed package (DNF4
+        // and APT exact removal), so it cannot honestly remove a set: it is
+        // refused before any mutation, in plan and in apply alike, on every
+        // backend. Nothing is dispatched.
+        if !want_installed && observation.instances > 1 {
+            let pkg_disp = if sensitive {
+                "[redacted]"
+            } else {
+                name.as_str()
+            };
+            return Err(SinterError::apply(format!(
+                "{}: state absent is refused: more than one installed instance of {} was found \
+                 ({} instances: several versions or architectures); Sinter removes exactly one \
+                 installed package and never a set. Remove the extra instances on the target \
+                 first (for example `dnf remove <name>-<version>-<release>.<arch>`), then run \
+                 again",
+                res.id, pkg_disp, observation.instances
+            )));
+        }
 
         if want_installed == is_installed {
             return Ok(unchanged_result(res, "package already in desired state"));
@@ -5302,6 +5325,19 @@ impl Engine {
         name: &str,
         sensitive: bool,
     ) -> Result<PackageState> {
+        self.observe_package_detail(backend, name, sensitive)
+            .map(|o| o.state)
+    }
+
+    /// [`Self::observe_package_sensitive`] with the number of installed
+    /// instances the answer proved (see
+    /// [`PackageBackend::classify_observation_detail`]).
+    pub(crate) fn observe_package_detail(
+        &mut self,
+        backend: crate::platform::PackageBackend,
+        name: &str,
+        sensitive: bool,
+    ) -> Result<crate::platform::PackageObservation> {
         // argv-only: the package name never becomes shell syntax. Each backend
         // distinguishes a confirmed "absent" query answer from any other
         // failure (inspection failed); nothing uninspectable is treated as
@@ -5320,7 +5356,7 @@ impl Engine {
             )));
         }
         let out = self.fs.package_query_sensitive(name, sensitive)?;
-        let first = backend.classify_observation(&out, name, name_disp, sensitive);
+        let first = backend.classify_observation_detail(&out, name, name_disp, sensitive);
         // Several architectures of one package run together in that answer;
         // read them one by one before refusing (the instance-level answer
         // replaces the first one, whatever it is).
@@ -5329,7 +5365,8 @@ impl Engine {
             && PackageBackend::looks_like_several_apt_instances(&out)
         {
             let instances = self.fs.dpkg_query_instances_sensitive(name, sensitive)?;
-            return PackageBackend::classify_apt_instances(&instances, name, name_disp, sensitive);
+            return PackageBackend::classify_apt_instances(&instances, name, name_disp, sensitive)
+                .map(crate::platform::PackageObservation::single);
         }
         first
     }

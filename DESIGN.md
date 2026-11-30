@@ -1859,6 +1859,20 @@ Precedence is per variable name: a name the resource sets in its own env overrid
 
 Names are case-sensitive, as on Linux; Sinter passes exactly the names given and does not fold case (HTTP_PROXY and http_proxy are distinct; dnf/apt honor both). The names PATH, LANG, LC_ALL and HOME are reserved and rejected, because Sinter always sets the baseline itself. env may be declared only in the recipe that is run, never in an included file. The inventory has no host variables (§19.2); a per-host or per-group env value is expressed by interpolating a variable whose value a variables file sets per host or group (§19.5), or with a separate recipe or include.
 
+27.2 RA2-01 revision (2026-12-01): packages with several installed instances
+
+The DNF observation is `rpm -q --queryformat '%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}\n' -- NAME` (exact argv; rpm expands `\n`). It replaces the earlier single `%{NAME}` record, which could not express an installonly package (`kernel-core`) with several versions installed: such a host always failed `present` as "named a different package". `|` cannot occur in these tags, and `%{EPOCH}` prints `(none)` when the package has no epoch.
+
+An exit-0 answer proves installation only when the capture is complete (no truncation), stderr is empty, stdout is valid UTF-8 without CR, non-empty and ends with the terminator (a missing final newline is a truncated record), and every record has exactly five fields: NAME exactly equal to the requested name (no prefix or substring; rpm also accepts `name-version` and `name.arch` operands, whose records then name another package and are refused), EPOCH `(none)` or 1-10 digits, VERSION and RELEASE non-empty RPM version tokens (letters, digits, `. _ + ~ ^`), ARCH a plain architecture or rpm's `(none)`. An identical record twice is an error. Every record is validated: a valid record never excuses an invalid one, and the first record is never taken on its own. The parsed records (name, epoch, version, release, arch) are kept internally for a later version-pinning contract.
+
+Several distinct records are a valid installed set: several versions of one architecture (installonly) and several architectures of the name. The package resource has no architecture or version field; `name` is matched exactly, so `name.arch` is not an architecture selector (it is refused at observation, as before).
+
+`present` is met by a valid installed set of any size. It never removes, upgrades or reinstalls any instance.
+
+`absent` with more than one installed instance is refused before anything is dispatched past the observation: a plan error in plan, a failed result with no change in apply, on DNF4 and DNF5 alike. The DNF4 exact removal (`rpm -e` on one NEVRA) removes exactly one installed package, and the DNF5 `dnf remove NAME` asks dnf to remove every installed instance of the name (for kernels, a set that contains the running kernel, which dnf protects), so neither can honestly remove a set; the operator removes the extra instances first. With exactly one instance `absent` behaves as before.
+
+Absence keeps the narrow positive contract (exit 1, stdout exactly `package NAME is not installed\n`, stderr empty); an rpm database error, a signal or an indeterminate completion stays an observation error. The APT observation is unchanged (one `${Status}` record; several installed architectures are refused as before). Audit uses the same observation; the Tunnel Apply change record carries only the installed/absent summary, so its digest is unaffected.
+
 28. Service resource
 
 Reference manager: systemd.

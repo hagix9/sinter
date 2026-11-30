@@ -42,6 +42,11 @@ fn afind<'a>(report: &'a AuditReport, id: &str) -> &'a sinter::audit::AuditResou
         .unwrap_or_else(|| panic!("resource {} not in audit report", id))
 }
 
+/// The fixed rpm observation queryformat (argv form: rpm expands `\n`).
+const RPM_QF: &str = "%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}\\n";
+/// One clean observation record of `nano`.
+const NANO_REC: &str = "nano|(none)|7.2|2.el9|x86_64\n";
+
 /// The structural safety proof (RA-01/RA-05): every command the engine
 /// dispatched during an Audit run must be a recognized read-only observation
 /// *in the exact argv shape the Audit contract defines* (IA-03). Safety is
@@ -95,12 +100,14 @@ fn assert_observation_only(report: &AuditReport) {
             "/usr/bin/getfacl" => matches!(args.as_slice(), ["-p", "-c", "--", _]),
             // Package observation is query-only: one fixed query shape whose
             // only recipe-controlled slot is the package name. rpm answers
-            // through a fixed queryformat returning the package NAME field,
-            // so identity is proved by whole-record equality rather than
-            // inferred from human-readable NEVRA text (RA2-01).
+            // through a fixed queryformat returning one terminated
+            // NAME|EPOCH|VERSION|RELEASE|ARCH record per installed instance,
+            // so identity is proved by whole-field equality rather than
+            // inferred from human-readable NEVRA text (RA2-01, revised
+            // 2026-12-01).
             "/usr/bin/dpkg-query" => matches!(args.as_slice(), ["-W", "-f=${Status}", "--", _]),
             "/usr/bin/rpm" => {
-                matches!(args.as_slice(), ["-q", "--queryformat", "%{NAME}", "--", _])
+                matches!(args.as_slice(), ["-q", "--queryformat", RPM_QF, "--", _])
             }
             // Service observation is `systemctl show` with the exact property
             // list; no other verb and no other property set is permitted.
@@ -1950,21 +1957,43 @@ fn rpm_malformed_nevra_is_error_never_present_or_pass() {
     let dir = trusted_root("r2-rpm-nevra");
     let recipe = pkg_recipe_one(&dir, "nano", "present");
     for (label, out) in [
-        ("name prefix garbage", exited(0, "nano-garbage", "")),
-        ("bare malformed prefix", exited(0, "nan", "")),
-        ("wrong package", exited(0, "other", "")),
+        (
+            "name prefix garbage",
+            exited(0, "nano-garbage|(none)|1|1|x86_64\n", ""),
+        ),
+        (
+            "bare malformed prefix",
+            exited(0, "nan|(none)|1|1|x86_64\n", ""),
+        ),
+        ("wrong package", exited(0, "other|(none)|1|1|x86_64\n", "")),
         (
             "legacy NEVRA shape",
             exited(0, "nano-7.2-2.el9.x86_64\n", ""),
         ),
-        ("multiple records", exited(0, "nanonano", "")),
-        ("extra blank record", exited(0, "nano\n", "")),
+        ("legacy NAME-only record", exited(0, "nano", "")),
+        ("unterminated record", exited(0, NANO_REC.trim_end(), "")),
+        (
+            "duplicate record",
+            exited(0, &format!("{NANO_REC}{NANO_REC}"), ""),
+        ),
+        (
+            "valid record mixed with an invalid one",
+            exited(0, &format!("{NANO_REC}nano|(none)|1||x86_64\n"), ""),
+        ),
+        (
+            "valid record mixed with a prefix match",
+            exited(0, &format!("{NANO_REC}nano-x|(none)|1|1|x86_64\n"), ""),
+        ),
+        (
+            "extra blank record",
+            exited(0, &format!("{NANO_REC}\n"), ""),
+        ),
         ("no record at all", exited(0, "", "")),
         (
             "unexpected stderr",
-            exited(0, "nano", "error: rpmdb open failed\n"),
+            exited(0, NANO_REC, "error: rpmdb open failed\n"),
         ),
-        ("exit 1 with a record", exited(1, "nano", "")),
+        ("exit 1 with a record", exited(1, NANO_REC, "")),
     ] {
         let fake = FakeTarget::rocky9().with_query_results(vec![out]);
         let r = audit_fake(&recipe, fake);
@@ -1978,7 +2007,7 @@ fn rpm_malformed_nevra_is_error_never_present_or_pass() {
         assert_observation_only(&r);
     }
     // Truncation and invalid UTF-8 are observation failures too.
-    let fake = FakeTarget::rocky9().with_query_results(vec![truncated_stdout("nano", "")]);
+    let fake = FakeTarget::rocky9().with_query_results(vec![truncated_stdout(NANO_REC, "")]);
     let r = audit_fake(&recipe, fake);
     assert_eq!(afind(&r, "p").status, AuditResourceStatus::Error);
     let fake = FakeTarget::rocky9().with_query_results(vec![exited_bytes(0, &[0xff, 0xfe], "")]);
@@ -1991,13 +2020,13 @@ fn rpm_exact_identity_and_exact_absence_are_the_only_passing_answers() {
     let dir = trusted_root("r2-rpm-clean");
     let recipe = pkg_recipe_one(&dir, "nano", "present");
     // The exact NAME record proves the requested package is installed.
-    let fake = FakeTarget::rocky9().with_query_results(vec![exited(0, "nano", "")]);
+    let fake = FakeTarget::rocky9().with_query_results(vec![exited(0, NANO_REC, "")]);
     let r = audit_fake(&recipe, fake);
     assert_eq!(afind(&r, "p").status, AuditResourceStatus::Compliant);
     assert_observation_only(&r);
     // The exact absence diagnostic proves it is not installed.
     let recipe2 = pkg_recipe_one(&dir, "nano", "absent");
-    let fake = FakeTarget::rocky9().with_query_results(vec![exited(0, "nano", "")]);
+    let fake = FakeTarget::rocky9().with_query_results(vec![exited(0, NANO_REC, "")]);
     let r = audit_fake(&recipe2, fake);
     assert_eq!(afind(&r, "p").status, AuditResourceStatus::Drift);
     let fake = FakeTarget::rocky9().with_query_results(vec![exited(
@@ -2287,6 +2316,15 @@ fn audit_allowlist_rejects_loose_package_and_service_shapes() {
             "/usr/bin/rpm",
             &["-q", "--queryformat", "%{NAME}", "--", "nano", "-e"],
         ),
+        record("/usr/bin/rpm", &["-q", "--queryformat", RPM_QF, "nano"]),
+        record(
+            "/usr/bin/rpm",
+            &["-q", "--queryformat", RPM_QF, "--", "nano", "-e"],
+        ),
+        record(
+            "/usr/bin/rpm",
+            &["-q", "--queryformat", "%{NAME}", "--", "nano"],
+        ),
         record("/usr/bin/dpkg-query", &["-W", "-f=${Status}", "nano"]),
         record("/usr/bin/dpkg-query", &["-W", "--", "nano"]),
         record("/usr/bin/dnf", &["-q", "install", "nano"]),
@@ -2346,7 +2384,7 @@ fn audit_allowlist_accepts_every_defined_observation_shape() {
         record("/usr/bin/dpkg-query", &["-W", "-f=${Status}", "--", "nano"]),
         record(
             "/usr/bin/rpm",
-            &["-q", "--queryformat", "%{NAME}", "--", "nano"],
+            &["-q", "--queryformat", RPM_QF, "--", "nano"],
         ),
         record(
             "/usr/bin/systemctl",

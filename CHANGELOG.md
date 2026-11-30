@@ -69,6 +69,22 @@ All notable changes to Sinter are documented in this file.
 - ADR 0004 records how the implementation differs from the approved design
   (§6: per-request era selection, `--skills`, Phase 1b, open items).
 
+### Changed
+
+- **Packages with several installed versions (RA2-01 revision).** The rpm
+  observation now reads one terminated `NAME|EPOCH|VERSION|RELEASE|ARCH`
+  record per installed instance and validates every record (exact name, field
+  shape, no duplicate, final terminator, clean stderr). An installonly package
+  such as `kernel-core` with several versions installed, or a name installed
+  for several architectures, now satisfies `state: present` instead of failing
+  as "named a different package"; nothing is removed or upgraded.
+  `state: absent` with more than one installed instance is refused before any
+  command that changes the host (plan error, failed apply result); remove the
+  extra versions first. A prefix match, a malformed, duplicate or unterminated
+  record, a diagnostic or an rpm database error is still an observation error,
+  and absence still needs rpm's exact `is not installed` answer. APT is
+  unchanged.
+
 ### Security
 
 - An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through

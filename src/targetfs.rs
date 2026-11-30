@@ -1444,14 +1444,14 @@ impl TargetFs {
         }
     }
 
-    /// Query rpm for a package's presence using exact argv. The query uses a
-    /// fixed `--queryformat` that returns exactly the package `NAME` field
-    /// with no separator and no terminator, so the complete capture *is* the
-    /// single identity record: the caller can prove the installed package is
-    /// the requested one by whole-record equality instead of inferring
-    /// identity from human-readable NEVRA text (RA2-01). `rpm -q` exits 0
-    /// when installed and 1 otherwise; callers must distinguish confirmed
-    /// "not installed" from a broken query (see
+    /// Query rpm for a package's presence using exact argv. The query uses
+    /// the fixed [`crate::platform::RPM_OBSERVATION_QUERYFORMAT`]: one
+    /// terminated `NAME|EPOCH|VERSION|RELEASE|ARCH` record per installed
+    /// instance, so the caller can prove every installed instance *is* the
+    /// requested package by whole-field equality instead of inferring
+    /// identity from human-readable NEVRA text (RA2-01, revised 2026-12-01).
+    /// `rpm -q` exits 0 when installed and 1 otherwise; callers must
+    /// distinguish confirmed "not installed" from a broken query (see
     /// PackageBackend::classify_observation).
     pub fn rpm_query_sensitive(&mut self, name: &str, sensitive: bool) -> Result<Output> {
         self.run_argv_sensitivity(
@@ -1459,7 +1459,7 @@ impl TargetFs {
             &[
                 "-q".to_string(),
                 "--queryformat".to_string(),
-                "%{NAME}".to_string(),
+                crate::platform::RPM_OBSERVATION_QUERYFORMAT.to_string(),
                 "--".to_string(),
                 name.to_string(),
             ],
