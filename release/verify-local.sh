@@ -107,7 +107,7 @@ run_step examples .github/scripts/validate-examples.sh "$bin"
 run_step openstack-secrets cargo test --locked --all-features --test openstack_gen_secrets
 run_step tutorial-tests node --test docs-site/scripts/check-tutorial-commands.test.mjs
 run_step tutorial-commands env SINTER_BIN="$bin" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
-run_step gateway-tests cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+run_step gateway-tests env SINTER_BIN="$bin" cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
 
 echo "summary: $summary"
 cat "$summary"
