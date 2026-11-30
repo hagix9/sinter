@@ -41,6 +41,7 @@ pub mod mcp;
 pub mod model;
 pub mod nm;
 pub(crate) mod nm_engine;
+pub mod obsbatch;
 #[cfg(unix)]
 pub mod operate;
 pub(crate) mod osbase;

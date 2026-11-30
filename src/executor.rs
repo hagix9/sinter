@@ -482,6 +482,35 @@ impl Executor {
         }
     }
 
+    /// Whether this executor takes part in observation batching (DESIGN
+    /// §69): an SSH target does (round trips are what a batch saves); a local
+    /// target does not (no round trips to save); a scripted target only when
+    /// its test asks for it.
+    pub fn observation_batching(&self) -> bool {
+        match self {
+            Executor::Local(_) => false,
+            Executor::Ssh(_) => true,
+            Executor::Fake(f) => f.target.batch.enabled,
+        }
+    }
+
+    /// The exact remote command text `prefix` would be sent as, without the
+    /// `sudo -n` wrapper: the item command of an observation batch, which
+    /// runs inside the batch (itself wrapped as any command is). `None` for a
+    /// local target.
+    pub fn batch_item_command(&self, prefix: &ExecRequest) -> Option<String> {
+        match self {
+            Executor::Local(_) => None,
+            Executor::Ssh(s) => Some(build_remote_command_with(prefix, s.sudo, false, &s.home)),
+            Executor::Fake(f) => Some(build_remote_command_with(
+                prefix,
+                f.sudo,
+                false,
+                &f.target.home,
+            )),
+        }
+    }
+
     pub fn run(&mut self, req: &ExecRequest) -> Result<Output> {
         self.run_with_observer(req, None)
     }
@@ -2998,6 +3027,10 @@ pub struct FakeTarget {
     pub sudo_failure: Option<FakeSudoFailure>,
     /// `/usr/bin/setpriv` is missing: a tree-identity operation fails with 127.
     pub setpriv_missing: bool,
+    /// Observation batching (DESIGN §69): whether this scripted target
+    /// takes part (off by default, so every other test sees the per-resource
+    /// commands), and an optional tampering of its responses.
+    pub batch: FakeBatch,
     /// Scripted changes of the modeled filesystem that happen *between* two
     /// commands (another account acting concurrently), see [`FsEvent`].
     pub fs_events: Vec<FsEvent>,
@@ -3120,6 +3153,43 @@ impl FakeSudoFailure {
 }
 
 /// One enabled dnf repository in the fake model.
+/// How a scripted target answers observation batches (DESIGN §69).
+#[derive(Debug, Clone, Default)]
+pub struct FakeBatch {
+    /// The scripted target takes part in batching (an SSH target always
+    /// does; a scripted one only when a test asks for it).
+    pub enabled: bool,
+    /// A deliberate corruption of every batch response (negative tests).
+    pub tamper: Option<BatchTamper>,
+    /// Batches answered so far (shared by clones of the target).
+    pub answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// A corruption of a batch response, for the negative tests of the
+/// observation batch path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchTamper {
+    /// The records of the last item are left out.
+    DropLast,
+    /// The records of the first item are sent twice.
+    DuplicateFirst,
+    /// The records of the first two items are swapped.
+    SwapFirstTwo,
+    /// The response is cut after this many bytes.
+    Truncate(usize),
+    /// The batch exits with this status (its records are kept).
+    Exit(i32),
+    /// The batch writes this text to standard error (its records are kept).
+    Stderr(String),
+    /// One byte of the first `O` record's base64 becomes `*`.
+    Garble,
+    /// The item at this index (0-based) reports this exit status instead of
+    /// its own (the rest of its output is kept).
+    ItemStatus(usize, i32),
+    /// The response is marked truncated by the capture.
+    CaptureTruncated,
+}
+
 #[derive(Debug, Clone)]
 pub struct DnfRepo {
     pub id: String,
@@ -3197,6 +3267,7 @@ impl FakeTarget {
             fs: None,
             sudo_failure: None,
             setpriv_missing: false,
+            batch: FakeBatch::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -3273,6 +3344,7 @@ impl FakeTarget {
             fs: None,
             sudo_failure: None,
             setpriv_missing: false,
+            batch: FakeBatch::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -3335,6 +3407,7 @@ impl FakeTarget {
             fs: None,
             sudo_failure: None,
             setpriv_missing: false,
+            batch: FakeBatch::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -3400,6 +3473,7 @@ impl FakeTarget {
             fs: None,
             sudo_failure: None,
             setpriv_missing: false,
+            batch: FakeBatch::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -3459,6 +3533,7 @@ impl FakeTarget {
             fs: None,
             sudo_failure: None,
             setpriv_missing: false,
+            batch: FakeBatch::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -3491,6 +3566,20 @@ impl FakeTarget {
             fired: false,
             actions,
         });
+        self
+    }
+
+    /// Take part in observation batching (DESIGN §69), as an SSH target does.
+    pub fn with_observation_batch(mut self) -> Self {
+        self.batch.enabled = true;
+        self
+    }
+
+    /// Take part in observation batching and corrupt every batch response
+    /// the way `tamper` says (negative tests).
+    pub fn with_batch_tamper(mut self, tamper: BatchTamper) -> Self {
+        self.batch.enabled = true;
+        self.batch.tamper = Some(tamper);
         self
     }
 
@@ -3806,6 +3895,121 @@ impl FakeExecutor {
     }
 
     fn exec_fake(&mut self, req: &ExecRequest) -> Output {
+        if self.target.batch.enabled {
+            if let Some((prefix, items)) = crate::obsbatch::decode_request(req) {
+                return self.answer_batch(&prefix, &items);
+            }
+        }
+        self.exec_fake_one(req)
+    }
+
+    /// Answer an observation batch as the batch script would: every item is
+    /// served by this scripted target exactly as its own command would be,
+    /// then framed (DESIGN §69). A tampering, if any, is applied last.
+    fn answer_batch(&mut self, prefix: &[String], items: &[String]) -> Output {
+        self.target
+            .batch
+            .answered
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let malformed = || Self::exited(2, String::new(), "sh: syntax error".to_string());
+        let (Some("/usr/bin/env"), Some("-i"), Some("-C"), Some(cwd)) = (
+            prefix.first().map(String::as_str),
+            prefix.get(1).map(String::as_str),
+            prefix.get(2).map(String::as_str),
+            prefix.get(3),
+        ) else {
+            return malformed();
+        };
+        let mut env = BTreeMap::new();
+        let mut rest = prefix[4..].iter();
+        let program = loop {
+            match rest.next() {
+                Some(w) if w.contains('=') => {
+                    let (k, v) = w.split_once('=').expect("checked");
+                    env.insert(k.to_string(), v.to_string());
+                }
+                Some(w) => break w.clone(),
+                None => return malformed(),
+            }
+        };
+        let fixed: Vec<String> = rest.cloned().collect();
+        let default_cwd = if self.sudo {
+            "/root".to_string()
+        } else {
+            self.target.home.clone()
+        };
+        let mut text = String::new();
+        for (k, item) in items.iter().enumerate() {
+            let mut inner = ExecRequest::new(&program);
+            inner.args = fixed.clone();
+            inner.args.push(item.clone());
+            inner.env = env.clone();
+            inner.cwd = (*cwd != default_cwd).then(|| cwd.clone());
+            let mut out = self.exec_fake_one(&inner);
+            match out.completion {
+                Completion::Exited(_) => {}
+                Completion::Signaled(s) => out.completion = Completion::Exited(128 + s),
+                Completion::Indeterminate { .. } => return out,
+            }
+            if let Some(BatchTamper::ItemStatus(i, code)) = &self.target.batch.tamper {
+                if *i == k {
+                    out.completion = Completion::Exited(*code);
+                }
+            }
+            out.stdout_truncated = false;
+            out.stderr_truncated = false;
+            text.push_str(&crate::obsbatch::encode_item(k + 1, &out).expect("exited"));
+        }
+        text.push_str(&format!("Z {}\n", items.len()));
+        let mut out = Self::exited(0, text, String::new());
+        let records = |s: &str| -> Vec<String> {
+            let lines: Vec<&str> = s.lines().collect();
+            lines
+                .chunks(3)
+                .map(|c| c.iter().map(|l| format!("{l}\n")).collect())
+                .collect()
+        };
+        match self.target.batch.tamper.clone() {
+            None | Some(BatchTamper::ItemStatus(..)) => {}
+            Some(BatchTamper::DropLast) => {
+                let s = String::from_utf8(out.stdout.clone()).expect("ascii");
+                let mut r = records(&s);
+                let end = r.pop().expect("end record");
+                r.pop();
+                r.push(end);
+                out.stdout = r.concat().into_bytes();
+            }
+            Some(BatchTamper::DuplicateFirst) => {
+                let s = String::from_utf8(out.stdout.clone()).expect("ascii");
+                let mut r = records(&s);
+                let first = r[0].clone();
+                r.insert(0, first);
+                out.stdout = r.concat().into_bytes();
+            }
+            Some(BatchTamper::SwapFirstTwo) => {
+                let s = String::from_utf8(out.stdout.clone()).expect("ascii");
+                let mut r = records(&s);
+                if r.len() > 2 {
+                    r.swap(0, 1);
+                }
+                out.stdout = r.concat().into_bytes();
+            }
+            Some(BatchTamper::Truncate(n)) => out.stdout.truncate(n),
+            Some(BatchTamper::Exit(code)) => out.completion = Completion::Exited(code),
+            Some(BatchTamper::Stderr(s)) => out.stderr = s.into_bytes(),
+            Some(BatchTamper::Garble) => {
+                if let Some(p) = out.stdout.windows(3).position(|w| w == b"\nO ") {
+                    if out.stdout.get(p + 3).is_some_and(|b| *b != b' ') {
+                        out.stdout[p + 3] = b'*';
+                    }
+                }
+            }
+            Some(BatchTamper::CaptureTruncated) => out.stdout_truncated = true,
+        }
+        out
+    }
+
+    fn exec_fake_one(&mut self, req: &ExecRequest) -> Output {
         // `setpriv --reuid U --regid G ... -- prog args`: serve `prog` as U:G.
         if req.program.rsplit('/').next() == Some("setpriv") {
             let a = &req.args;
