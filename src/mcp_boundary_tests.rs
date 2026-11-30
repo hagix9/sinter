@@ -801,6 +801,7 @@ fn modern_state(dir: &Path) -> modern::ServerState {
     modern::ServerState {
         targets: registry(dir),
         skills: None,
+        operate: None,
     }
 }
 

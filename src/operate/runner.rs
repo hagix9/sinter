@@ -1,0 +1,1197 @@
+//! `sinter runner`: claim, preflight, apply, result (ADR 0005 §4.3–§4.5,
+//! §10, §11 H-1, H-3, M-1, M-3, M-4, M-6, L-1, L-3, L-8).
+//!
+//! The runner reads only `approvals/` (never `requests/`). For each
+//! snapshot `<digest>.json` it:
+//!
+//! 1. parses the snapshot strictly and recomputes the digest from the body;
+//!    checks that the body follows from the snapshot's request;
+//! 2. verifies the signature(s) against the root-owned `allowed_signers`
+//!    and the live policy (namespace, principal per target, `sk-*`, flags,
+//!    two-person);
+//! 3. checks expiry on its own clock (and a `created_at` not in the future
+//!    beyond 2 minutes, and the policy maximum validity);
+//! 4. claims single use before any contact, in this order (M-6): exclusive
+//!    `used/<digest>` and `used/request/<request-id>` (fsync of file and
+//!    directory) → ledger `claimed` (fsync; any error aborts before contact)
+//!    → run directory and `state.json` (atomic) → contact;
+//! 5. re-checks, immediately before contact, the live policy digest (any
+//!    difference refuses, L-3), the runner id, the write key fingerprint and
+//!    the executor configuration against the approved targets, and the
+//!    signer against the live `allowed_signers` and policy; rebuilds every
+//!    host's model from the snapshot texts and re-runs the policy;
+//! 6. re-plans **every** host read-only with the write identity (the pinned
+//!    host key is checked on the connection) and compares the full change
+//!    records with the approved ones; any difference is `mismatch` and
+//!    nothing is changed (all-or-nothing preflight, M-4);
+//! 7. applies host by host; a failure stops the hosts not yet started
+//!    (`cancelled_partial`); progress events are fsynced, and a failure to
+//!    record stops the run before the next resource;
+//! 8. writes the redacted public result, the full result and the ledger.
+//!
+//! At start the runner sweeps: a run without a final state becomes
+//! `indeterminate` (it is never re-executed), a used marker without a run
+//! becomes `claimed_no_run` (no contact happened). Signed cancellations
+//! (namespace `sinter-cancel@1`) are the only way to stop approved work; a
+//! cancel wish written through the tunnel is never read here.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value as J};
+
+use super::accounts::{self, Accounts, Role};
+use super::approve;
+use super::err;
+use super::fsx::{Dir, Kind};
+use super::layout::{self, Store};
+use super::ledger::Ledger;
+use super::policy::{Executor, Loaded};
+use super::request::Request;
+use super::runs::{self, RunWriter};
+use super::sshsig;
+use crate::engine::{Engine, Mode, RunOptions, StopControl, TargetSpec};
+use crate::error::{ErrorKind, Result, SinterError};
+use crate::progress::{ProgressEvent, ProgressSink, Stage};
+
+/// How the runner reaches a target.
+pub trait Connector: Send + Sync {
+    /// Engine options for `target` in `mode` with the executor's identity.
+    fn options(&self, exec: &Executor, target: &str, mode: Mode) -> Result<RunOptions>;
+}
+
+/// Production: SSH with the write identity of `executor.toml`, agent off.
+pub struct SshConnector;
+
+impl Connector for SshConnector {
+    fn options(&self, exec: &Executor, target: &str, mode: Mode) -> Result<RunOptions> {
+        let t = exec.target(target)?;
+        Ok(RunOptions {
+            mode,
+            sudo: t.sudo,
+            target: TargetSpec {
+                ssh: Some(crate::engine::SshSpec {
+                    host: t.host.clone(),
+                    port: t.port,
+                    user: t.ssh_user.clone(),
+                    known_hosts: PathBuf::from(&exec.known_hosts),
+                    identity_files: vec![PathBuf::from(&exec.write_key)],
+                    host_key_alias: None,
+                    agent: crate::engine::AgentSource::Disabled,
+                    identities_only: true,
+                }),
+            },
+            verbose: false,
+            fault: None,
+            fake_target: None,
+        })
+    }
+}
+
+/// Test-only fault injection points (ADR 0005 §9).
+#[cfg(test)]
+#[derive(Debug, Default, Clone)]
+pub struct Faults {
+    /// The ledger `claimed` append fails (after the used markers).
+    pub ledger_claimed: bool,
+    /// The process "dies" right after the used markers and the ledger, before
+    /// the run directory exists.
+    pub crash_after_claim: bool,
+    /// The process "dies" while applying, after this many resource events.
+    pub crash_during_apply: Option<usize>,
+    /// Recording progress events fails after this many events.
+    pub events_fail_after: Option<usize>,
+    /// Raise a cancellation after this many resource events (cancel timing).
+    pub cancel_after: Option<usize>,
+}
+
+/// A live configuration read for one decision.
+pub struct Live {
+    pub policy: Loaded,
+    pub exec: Executor,
+    pub signers: sshsig::Signers,
+}
+
+pub struct Runner {
+    pub store: Store,
+    pub keygen: PathBuf,
+    pub connector: Box<dyn Connector>,
+    pub clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    pub ledger: Ledger,
+    /// Checked at start that the write key's public half has the
+    /// fingerprint of `executor.toml` (production; tests set it true).
+    pub key_checked: bool,
+    #[cfg(test)]
+    pub faults: Faults,
+}
+
+/// What processing one approval ended with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not enough signatures yet (two-person, before expiry): looked at again.
+    Pending,
+    /// Already used or refused earlier: nothing to do.
+    Done,
+    /// A terminal state of a run.
+    State(String),
+}
+
+fn ensure_private_dir(parent: &Dir, name: &str, acc: &Accounts) -> Result<Dir> {
+    match parent.stat(name)? {
+        None => parent.mkdir(name, 0o700, Some(acc.runner_gid)),
+        Some(_) => {
+            layout::check_entry(
+                parent,
+                name,
+                Kind::Dir,
+                acc.runner_uid,
+                acc.runner_gid,
+                0o700,
+            )?;
+            parent.open_dir(name)
+        }
+    }
+}
+
+impl Runner {
+    /// Production start: Linux with systemd only; identity, accounts,
+    /// layout, configuration, write key and OpenSSH checks; fatal on any
+    /// deviation.
+    pub fn open(store_path: &Path) -> Result<Runner> {
+        if !cfg!(target_os = "linux") {
+            return Err(err(
+                "sinter runner is supported on Linux with systemd only in v1.17.0 (ADR 0005 §11 M-5); on macOS it runs only against the fake target in tests",
+            ));
+        }
+        let boot = approve::bootstrap_policy(store_path)?;
+        if !boot.operate.enabled {
+            return Err(err(
+                "tunnel apply is disabled ([operate] enabled = false in policy.toml)",
+            ));
+        }
+        let acc = Accounts::resolve(&boot.names())?;
+        accounts::check_identity(Role::Runner, super::euid(), &acc)?;
+        let store = layout::open(store_path, &acc)?;
+        let v = sshsig::openssh_version()?;
+        if v < sshsig::MIN_OPENSSH {
+            return Err(err(format!(
+                "OpenSSH {}.{} is older than the minimum {}.{} for ssh-keygen -Y verify",
+                v.0,
+                v.1,
+                sshsig::MIN_OPENSSH.0,
+                sshsig::MIN_OPENSSH.1
+            )));
+        }
+        let mut r = Runner::with_store(store, Box::new(SshConnector), Box::new(super::now))?;
+        let live = r.live()?;
+        let blob = sshsig::public_blob_of(&r.keygen, Path::new(&live.exec.write_key))?;
+        if sshsig::fingerprint(&blob) != live.exec.write_key_sha256 {
+            return Err(err(
+                "the write key does not match write_key_sha256 of executor.toml",
+            ));
+        }
+        r.key_checked = true;
+        Ok(r)
+    }
+
+    /// A runner on an opened store (tests use this with a fake connector).
+    pub fn with_store(
+        store: Store,
+        connector: Box<dyn Connector>,
+        clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Result<Runner> {
+        let used = store.dir(layout::USED)?;
+        for sub in ["request", "refused", "cancel"] {
+            ensure_private_dir(&used, sub, &store.acc)?;
+        }
+        let ledger = Ledger::new(
+            store.dir(layout::LEDGER)?,
+            "runner.jsonl",
+            0o640,
+            Some(store.acc.runview_gid),
+        );
+        let r = Runner {
+            store,
+            keygen: PathBuf::from(super::SSH_KEYGEN),
+            connector,
+            clock,
+            ledger,
+            key_checked: false,
+            #[cfg(test)]
+            faults: Faults::default(),
+        };
+        // The configuration must be valid at start (fatal otherwise).
+        r.live()?;
+        Ok(r)
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// Read the live configuration (policy, executor, signers).
+    pub fn live(&self) -> Result<Live> {
+        let (policy, exec, signers) = approve::load_config(&self.store)?;
+        if !policy.policy.operate.enabled {
+            return Err(err("tunnel apply is disabled in policy.toml"));
+        }
+        if policy.policy.operate.runner_user != self.store.acc.names.runner {
+            return Err(err(
+                "policy.toml names another runner account than at start",
+            ));
+        }
+        Ok(Live {
+            policy,
+            exec,
+            signers,
+        })
+    }
+
+    fn used(&self) -> Result<Dir> {
+        self.store.dir(layout::USED)
+    }
+
+    // -----------------------------------------------------------------
+    // Startup sweep
+    // -----------------------------------------------------------------
+
+    /// Runs without a final state → `indeterminate`; used markers without a
+    /// run → `claimed_no_run`. Nothing is ever re-executed.
+    pub fn sweep(&self) -> Result<Vec<(String, String)>> {
+        let acc = &self.store.acc;
+        let runs_dir = self.store.dir(layout::RUNS)?;
+        let mut out = Vec::new();
+        for n in runs_dir.list()? {
+            if !super::is_hex(&n, 32) {
+                continue;
+            }
+            let w = RunWriter::open(&runs_dir, &n, acc.runview_gid)?;
+            let st = w.state()["state"].as_str().unwrap_or("").to_string();
+            if runs::is_final(&st) {
+                continue;
+            }
+            w.set(json!({
+                "state": "indeterminate",
+                "interrupted_in": st,
+                "reason": "the runner stopped while this run was in progress; the outcome on the hosts is unknown and the run is never re-executed (re-plan, new request, new approval)",
+            }))?;
+            self.ledger.append(
+                "indeterminate",
+                json!({"run_id": n, "approval_digest": w.state()["approval_digest"], "interrupted_in": st, "by": "startup sweep"}),
+            )?;
+            out.push((n, "indeterminate".to_string()));
+        }
+        let used = self.used()?;
+        for n in used.list()? {
+            if !super::is_hex(&n, 64) {
+                continue;
+            }
+            let id = runs::run_id_of(&n);
+            if runs_dir.exists(&id)? {
+                continue;
+            }
+            RunWriter::create(
+                &runs_dir,
+                &id,
+                acc.runview_gid,
+                acc.runner_gid,
+                json!({
+                    "schema": "sinter-run-state/1",
+                    "approval_digest": n,
+                    "state": "claimed_no_run",
+                    "reason": "the approval was claimed but no run was started; no host was contacted; it is never re-executed",
+                }),
+            )?;
+            self.ledger.append(
+                "claimed_no_run",
+                json!({"run_id": id, "approval_digest": n, "by": "startup sweep"}),
+            )?;
+            out.push((id, "claimed_no_run".to_string()));
+        }
+        Ok(out)
+    }
+
+    // -----------------------------------------------------------------
+    // Polling
+    // -----------------------------------------------------------------
+
+    /// One pass: cancellations first, then approvals.
+    pub fn process_once(&self) -> Result<Vec<(String, Outcome)>> {
+        let appr = self.store.dir(layout::APPROVALS)?;
+        let names = appr.list()?;
+        for n in &names {
+            if let Some(nonce) = n
+                .strip_prefix("cancel-")
+                .and_then(|s| s.strip_suffix(".json"))
+            {
+                if super::is_hex(nonce, 32) {
+                    if let Err(e) = self.handle_cancel(&appr, nonce, None) {
+                        eprintln!("sinter runner: cancellation {}: {}", nonce, e.message);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for n in &names {
+            let Some(d) = n.strip_suffix(".json") else {
+                continue;
+            };
+            if !super::is_hex(d, 64) {
+                continue;
+            }
+            // One approval's failure never stops the others: each failure
+            // happens before any contact or is recorded on its run.
+            match self.handle(&appr, d) {
+                Ok(Outcome::Done) => {}
+                Ok(o) => out.push((d.to_string(), o)),
+                Err(e) => {
+                    #[cfg(test)]
+                    if e.message.contains("injected:") {
+                        return Err(e);
+                    }
+                    eprintln!("sinter runner: approval {}: {}", &d[..16], redact_line(&e.message));
+                    out.push((d.to_string(), Outcome::State(format!("error: {}", e.message))));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Mark an approval refused before any claim (it is never looked at
+    /// again; no used marker: nothing ran and nothing was spent).
+    fn refuse_unclaimed(
+        &self,
+        digest: &str,
+        state: &str,
+        why: &str,
+        request_id: Option<&str>,
+    ) -> Result<Outcome> {
+        let used = self.used()?;
+        let refused = used.open_dir("refused")?;
+        refused.create_excl(digest, why.as_bytes(), 0o600, None)?;
+        let runs_dir = self.store.dir(layout::RUNS)?;
+        let id = runs::run_id_of(digest);
+        if !runs_dir.exists(&id)? {
+            RunWriter::create(
+                &runs_dir,
+                &id,
+                self.store.acc.runview_gid,
+                self.store.acc.runner_gid,
+                json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": request_id,
+                       "state": state, "reason": why}),
+            )?;
+        }
+        self.ledger.append(
+            state,
+            json!({"run_id": id, "approval_digest": digest, "reason": why, "claimed": false}),
+        )?;
+        Ok(Outcome::State(state.to_string()))
+    }
+
+    fn read_approval_file(&self, appr: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
+        let (b, st) = appr.read(name, limit)?;
+        layout::expect(
+            &format!("{}/{}", appr.shown, name),
+            &st,
+            Kind::File,
+            self.store.acc.approver_uid,
+            self.store.acc.runner_gid,
+            0o640,
+        )?;
+        Ok(b)
+    }
+
+    /// Process one approval snapshot.
+    pub fn handle(&self, appr: &Dir, digest: &str) -> Result<Outcome> {
+        let used = self.used()?;
+        if used.exists(digest)? || used.open_dir("refused")?.exists(digest)? {
+            return Ok(Outcome::Done);
+        }
+        let live = self.live()?;
+        // 1. snapshot (the only input; never requests/).
+        let snap = match self.read_approval_file(
+            appr,
+            &format!("{}.json", digest),
+            super::MAX_SNAPSHOT_BYTES,
+        ) {
+            Ok(b) => b,
+            Err(e) => return self.refuse_unclaimed(digest, "refused", &e.message, None),
+        };
+        let (body, req) = match approve::parse_snapshot(&snap, digest) {
+            Ok(x) => x,
+            Err(e) => return self.refuse_unclaimed(digest, "refused", &e.message, None),
+        };
+        let rid = req.request_id.clone();
+        // 2. signatures.
+        let mut sigs = Vec::new();
+        for ext in ["sig", "sig2"] {
+            let name = format!("{}.{}", digest, ext);
+            if appr.exists(&name)? {
+                match self.read_approval_file(appr, &name, 16 * 1024) {
+                    Ok(b) => sigs.push(b),
+                    Err(e) => {
+                        return self.refuse_unclaimed(digest, "refused", &e.message, Some(&rid))
+                    }
+                }
+            }
+        }
+        let msg = super::canonical(&body).into_bytes();
+        let now = self.now();
+        let expires = body["expires_at"].as_u64().unwrap_or(0);
+        let created = body["created_at"].as_u64().unwrap_or(u64::MAX);
+        let high = body["high_risk"].as_bool().unwrap_or(true);
+        let verified = match sshsig::check(
+            &self.keygen,
+            &live.policy.policy,
+            &live.signers,
+            &sigs,
+            super::NS_APPROVAL,
+            &msg,
+            &req.targets,
+            high,
+        ) {
+            Ok(v) => v,
+            Err(e) if e.message.contains("two_person") && sigs.len() == 1 && now < expires => {
+                return Ok(Outcome::Pending)
+            }
+            Err(e) => return self.refuse_unclaimed(digest, "refused", &e.message, Some(&rid)),
+        };
+        // 3. expiry on this clock.
+        if now >= expires {
+            return self.refuse_unclaimed(
+                digest,
+                "expired",
+                "the approval has expired (runner clock)",
+                Some(&rid),
+            );
+        }
+        if created > now + super::CLOCK_SKEW_SECS {
+            return self.refuse_unclaimed(
+                digest,
+                "refused",
+                "the approval was made in the future (clock skew over 2 minutes)",
+                Some(&rid),
+            );
+        }
+        if expires <= created || expires - created > live.policy.policy.max_expiry_secs(high) {
+            return self.refuse_unclaimed(
+                digest,
+                "refused",
+                "the approval's validity exceeds the policy maximum",
+                Some(&rid),
+            );
+        }
+        if body["sinter_version"] != env!("CARGO_PKG_VERSION") {
+            return self.refuse_unclaimed(
+                digest,
+                "refused",
+                "the approval was made for another Sinter version",
+                Some(&rid),
+            );
+        }
+        // 4. claim (M-6 order).
+        self.claim(digest, &req, &verified)?;
+        let runs_dir = self.store.dir(layout::RUNS)?;
+        let w = Arc::new(RunWriter::create(
+            &runs_dir,
+            &runs::run_id_of(digest),
+            self.store.acc.runview_gid,
+            self.store.acc.runner_gid,
+            json!({
+                "schema": "sinter-run-state/1",
+                "approval_digest": digest,
+                "request_id": rid,
+                "state": "claimed",
+                "targets": req.targets,
+                "recipe": req.recipe.name,
+                "principals": verified.iter().map(|v| v.principal.clone()).collect::<Vec<_>>(),
+                "claimed_at": now,
+                "hosts": req.targets.iter().map(|t| json!({"name": t, "state": "pending"})).collect::<Vec<_>>(),
+            }),
+        )?);
+        match self.run_claimed(&w, digest, &body, &req, &verified) {
+            Ok(state) => Ok(Outcome::State(state)),
+            Err(e) => {
+                #[cfg(test)]
+                if e.message.starts_with("operate: injected: the runner died") {
+                    return Err(e);
+                }
+                // A failure of the runner itself after the claim: the run is
+                // recorded as indeterminate where possible (never re-run).
+                let _ = w.set(json!({"state": "indeterminate", "reason": redact_line(&e.message)}));
+                let _ = self.ledger.append(
+                    "indeterminate",
+                    json!({"run_id": w.run_id, "approval_digest": digest, "reason": "runner error"}),
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Exclusive used markers (file and directory fsynced), then the ledger.
+    fn claim(&self, digest: &str, req: &Request, verified: &[sshsig::Verified]) -> Result<()> {
+        let used = self.used()?;
+        if !used.create_excl(digest, b"", 0o600, None)? {
+            return Err(err("this approval was claimed meanwhile"));
+        }
+        let by_req = used.open_dir("request")?;
+        if !by_req.create_excl(&req.request_id, digest.as_bytes(), 0o600, None)? {
+            // A second approval of the same request (§11 M-3): spent, refused.
+            self.ledger.append(
+                "refused",
+                json!({"run_id": runs::run_id_of(digest), "approval_digest": digest, "request_id": req.request_id,
+                       "reason": "another approval of this request was already claimed", "claimed": true}),
+            )?;
+            let runs_dir = self.store.dir(layout::RUNS)?;
+            RunWriter::create(
+                &runs_dir,
+                &runs::run_id_of(digest),
+                self.store.acc.runview_gid,
+                self.store.acc.runner_gid,
+                json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
+                       "state": "refused", "reason": "another approval of this request was already claimed (single use per request)"}),
+            )?;
+            return Err(err("refused: another approval of this request was already claimed (single use per request)"));
+        }
+        #[cfg(test)]
+        if self.faults.ledger_claimed {
+            return Err(err("injected: the ledger could not be written"));
+        }
+        self.ledger.append(
+            "claimed",
+            json!({
+                "run_id": runs::run_id_of(digest),
+                "approval_digest": digest,
+                "request_id": req.request_id,
+                "principals": verified.iter().map(|v| v.principal.clone()).collect::<Vec<_>>(),
+                "keys": verified.iter().map(|v| v.fingerprint.clone()).collect::<Vec<_>>(),
+            }),
+        )?;
+        #[cfg(test)]
+        if self.faults.crash_after_claim {
+            return Err(err("injected: the runner died after the claim"));
+        }
+        Ok(())
+    }
+
+    fn finish(&self, w: &RunWriter, digest: &str, state: &str, reason: &str) -> Result<String> {
+        w.set(json!({"state": state, "reason": reason, "finished_at": self.now()}))?;
+        self.ledger.append(
+            state,
+            json!({"run_id": w.run_id, "approval_digest": digest, "reason": reason}),
+        )?;
+        Ok(state.to_string())
+    }
+
+    /// Steps 5–8 for a claimed approval. Returns the final state.
+    fn run_claimed(
+        &self,
+        w: &Arc<RunWriter>,
+        digest: &str,
+        body: &J,
+        req: &Request,
+        verified: &[sshsig::Verified],
+    ) -> Result<String> {
+        w.set(json!({"state": "preflight"}))?;
+        self.ledger.append(
+            "preflight",
+            json!({"run_id": w.run_id, "approval_digest": digest}),
+        )?;
+        // 5. live re-checks immediately before contact.
+        let live = self.live()?;
+        if body["policy_digest"] != live.policy.digest.as_str() {
+            return self.finish(
+                w,
+                digest,
+                "refused",
+                "the policy changed since the approval (any difference refuses, ADR 0005 §11 L-3)",
+            );
+        }
+        let ex = &body["executor"];
+        if ex["runner_id"] != live.exec.runner_id.as_str()
+            || ex["write_identity_fingerprint"] != live.exec.write_key_sha256.as_str()
+            || ex["account"] != self.store.acc.names.runner.as_str()
+        {
+            return self.finish(
+                w,
+                digest,
+                "refused",
+                "the approval names another runner, write key or account",
+            );
+        }
+        if let Err(e) = live.exec.check_against(&live.policy.policy) {
+            return self.finish(w, digest, "refused", &e.message);
+        }
+        for t in body["targets"].as_array().into_iter().flatten() {
+            let name = t["name"].as_str().unwrap_or("");
+            let Ok(e) = live.exec.target(name) else {
+                return self.finish(
+                    w,
+                    digest,
+                    "refused",
+                    &format!("target {} is no longer in executor.toml", name),
+                );
+            };
+            if t["host_key_sha256"] != e.host_key_sha256.as_str()
+                || t["ssh_user"] != e.ssh_user.as_str()
+                || t["sudo"] != e.sudo
+            {
+                return self.finish(
+                    w,
+                    digest,
+                    "refused",
+                    &format!(
+                        "target {}: the live executor configuration differs from the approval",
+                        name
+                    ),
+                );
+            }
+            if !live.policy.policy.targets.contains_key(name) {
+                return self.finish(
+                    w,
+                    digest,
+                    "refused",
+                    &format!("target {} is no longer in the policy", name),
+                );
+            }
+        }
+        for v in verified {
+            let still = live.signers.lines.iter().any(|s| {
+                s.principal == v.principal && sshsig::fingerprint(&s.blob) == v.fingerprint
+            });
+            let allowed = req.targets.iter().all(|t| {
+                live.policy
+                    .policy
+                    .targets
+                    .get(t)
+                    .is_some_and(|p| p.principals.contains(&v.principal))
+            });
+            if !still || !allowed {
+                return self.finish(
+                    w,
+                    digest,
+                    "refused",
+                    "the approver's key or principal was revoked since the approval",
+                );
+            }
+        }
+        if req.targets.len() > live.policy.policy.operate.max_hosts {
+            return self.finish(w, digest, "refused", "more hosts than the policy allows");
+        }
+        let models = match approve::verify_request_locally(req, &live.policy.policy, false) {
+            Ok(m) => m,
+            Err(e) => return self.finish(w, digest, "refused", &e.message),
+        };
+        // 6. all-or-nothing preflight: re-plan every host, compare full records.
+        for (h, model) in req.hosts.iter().zip(&models) {
+            let host_key = body["targets"]
+                .as_array()
+                .and_then(|a| a.iter().find(|t| t["name"] == h.host.as_str()))
+                .and_then(|t| t["host_key_sha256"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let opts = self.connector.options(&live.exec, &h.host, Mode::Plan)?;
+            let engine =
+                Engine::new(model.clone(), opts)?.with_risk(crate::risk::engine::RiskContext {
+                    host: h.host.clone(),
+                    expect_host_key: Some(host_key),
+                    ..Default::default()
+                });
+            let report = match engine.run() {
+                Ok(r) => r,
+                Err(e) => {
+                    let why = format!(
+                        "host {}: the read-only re-plan failed: {}",
+                        h.host,
+                        redact(&e.message, &live.exec, &h.host)
+                    );
+                    return self.finish(w, digest, "mismatch", &why);
+                }
+            };
+            let refusals = super::policy::plan_refusals(&report);
+            let fresh = super::plan::host_plan(&h.host, model, &report)?;
+            let approved =
+                serde_json::to_value(h).map_err(|_| err("cannot serialize the approved plan"))?;
+            if !refusals.is_empty() || super::canonical(&fresh) != super::canonical(&approved) {
+                let changed: Vec<String> = h
+                    .resources
+                    .iter()
+                    .filter(|r| {
+                        fresh["resources"]
+                            .as_array()
+                            .and_then(|a| a.iter().find(|x| x["id"] == r.id.as_str()))
+                            .map(|x| x["change_digest"] != r.change_digest.as_str())
+                            .unwrap_or(true)
+                    })
+                    .map(|r| r.id.clone())
+                    .collect();
+                self.ledger.append(
+                    "mismatch",
+                    json!({"run_id": w.run_id, "approval_digest": digest, "host": h.host, "resources": changed}),
+                )?;
+                w.set(json!({"state": "mismatch", "mismatch": {"host": h.host, "resources": changed},
+                             "reason": "the host changed since the plan was approved; nothing was changed on any host; re-plan and request again"}))?;
+                return Ok("mismatch".into());
+            }
+        }
+        // 7. apply host by host.
+        w.set(json!({"state": "applying", "started_at": self.now()}))?;
+        self.ledger.append(
+            "applying",
+            json!({"run_id": w.run_id, "approval_digest": digest}),
+        )?;
+        let stop = Arc::new(StopControl::default());
+        let done = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| -> Result<(String, Vec<J>, Vec<J>)> {
+            let watcher = scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if let Ok(appr) = self.store.dir(layout::APPROVALS) {
+                        if let Ok(names) = appr.list() {
+                            for n in names {
+                                if let Some(nonce) = n
+                                    .strip_prefix("cancel-")
+                                    .and_then(|s| s.strip_suffix(".json"))
+                                {
+                                    if super::is_hex(nonce, 32) {
+                                        let _ = self.handle_cancel(
+                                            &appr,
+                                            nonce,
+                                            Some((&runs::run_id_of(digest), &stop)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            });
+            let r = self.apply_hosts(w, digest, req, &models, &live, &stop);
+            done.store(true, Ordering::SeqCst);
+            let _ = watcher.join();
+            r
+        });
+        let (state, public, full) = result?;
+        // 8. results and ledger.
+        let principal_note = verified
+            .iter()
+            .map(|v| v.principal.clone())
+            .collect::<Vec<_>>();
+        let pubr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": public, "approved_by": principal_note});
+        let fullr = json!({"run_id": w.run_id, "request_id": req.request_id, "state": state, "hosts": full});
+        w.results(&pubr, &fullr)?;
+        let event = state.clone();
+        w.set(json!({"state": state, "finished_at": self.now()}))?;
+        self.ledger.append(
+            &event,
+            json!({"run_id": w.run_id, "approval_digest": digest}),
+        )?;
+        Ok(event)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn apply_hosts(
+        &self,
+        writer: &Arc<RunWriter>,
+        digest: &str,
+        req: &Request,
+        models: &[crate::model::Model],
+        live: &Live,
+        stop: &Arc<StopControl>,
+    ) -> Result<(String, Vec<J>, Vec<J>)> {
+        let mut public = Vec::new();
+        let mut full = Vec::new();
+        let mut overall: Option<&'static str> = None;
+        let mut host_states: Vec<J> = req
+            .targets
+            .iter()
+            .map(|t| json!({"name": t, "state": "pending"}))
+            .collect();
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for (i, (h, model)) in req.hosts.iter().zip(models).enumerate() {
+            if overall.is_some() || stop.requested.load(Ordering::SeqCst) {
+                host_states[i]["state"] = json!("not_started");
+                public.push(json!({"host": h.host, "state": "not_started"}));
+                full.push(json!({"host": h.host, "state": "not_started"}));
+                if overall.is_none() {
+                    overall = Some("cancelled_partial");
+                }
+                continue;
+            }
+            host_states[i]["state"] = json!("applying");
+            writer.set(json!({"hosts": host_states}))?;
+            let sink = Arc::new(RunSink {
+                writer: writer.clone(),
+                host: h.host.clone(),
+                stop: stop.clone(),
+                record_failed: AtomicBool::new(false),
+                count: counter.clone(),
+                #[cfg(test)]
+                faults: self.faults.clone(),
+            });
+            let host_key = live.exec.target(&h.host)?.host_key_sha256.clone();
+            let opts = self.connector.options(&live.exec, &h.host, Mode::Apply)?;
+            let engine = Engine::new_with_progress(model.clone(), opts, sink.clone())?
+                .with_stop(stop.clone())
+                .with_backup_run_id(runs::run_id_of(digest))
+                .with_risk(crate::risk::engine::RiskContext {
+                    host: h.host.clone(),
+                    expect_host_key: Some(host_key),
+                    ..Default::default()
+                });
+            #[cfg(test)]
+            if self.faults.crash_during_apply.is_some() {
+                let _ = engine.run();
+                return Err(err("injected: the runner died during apply"));
+            }
+            let run = engine.run();
+            let (st, pubrep, fullrep) = match &run {
+                Ok(rep) => {
+                    let cancelled = stop.requested.load(Ordering::SeqCst)
+                        && rep.resources.iter().any(|r| {
+                            r.disposition == crate::result::Disposition::BlockedByFailFast
+                        });
+                    let st = match rep.status {
+                        _ if sink.record_failed.load(Ordering::SeqCst) => "failed",
+                        crate::engine::AggregateStatus::Indeterminate => "indeterminate",
+                        crate::engine::AggregateStatus::ApplyFailed => "failed",
+                        _ if cancelled => "cancelled_partial",
+                        _ => "succeeded",
+                    };
+                    let mut p = crate::mcp::plan_report_json(rep, true);
+                    let mut f = crate::mcp::plan_report_json(rep, false);
+                    if let Some(b) = &rep.backup {
+                        p["backup"] = crate::output::backup_json(b);
+                        f["backup"] = crate::output::backup_json(b);
+                    }
+                    (st, p, f)
+                }
+                Err(e) => {
+                    let st = if e.kind == ErrorKind::Indeterminate {
+                        "indeterminate"
+                    } else {
+                        "failed"
+                    };
+                    let m = redact(&e.message, &live.exec, &h.host);
+                    (st, json!({"error": m}), json!({"error": e.message}))
+                }
+            };
+            let pubrep = redact_json(pubrep, &live.exec, &h.host);
+            host_states[i]["state"] = json!(st);
+            writer.set(json!({"hosts": host_states}))?;
+            public.push(json!({"host": h.host, "state": st, "report": pubrep}));
+            full.push(json!({"host": h.host, "state": st, "report": fullrep}));
+            if st != "succeeded" {
+                overall = Some(match st {
+                    "indeterminate" => "indeterminate",
+                    "cancelled_partial" => "cancelled_partial",
+                    _ => "failed",
+                });
+            }
+            if sink.record_failed.load(Ordering::SeqCst) {
+                return Err(err(
+                    "progress could not be recorded; the run was stopped before the next resource",
+                ));
+            }
+        }
+        // A failure on one host with hosts left unstarted is cancelled_partial
+        // (§11 M-4); the host states say which failed.
+        let any_not_started = host_states.iter().any(|h| h["state"] == "not_started");
+        let state = match overall {
+            None => "succeeded",
+            Some("indeterminate") => "indeterminate",
+            Some("failed") if any_not_started => "cancelled_partial",
+            Some(s) => s,
+        };
+        let _ = (digest, live);
+        Ok((state.to_string(), public, full))
+    }
+
+    // -----------------------------------------------------------------
+    // Signed cancellations (§4.5, §10 M-3)
+    // -----------------------------------------------------------------
+
+    /// Process `approvals/cancel-<nonce>.json`. With `running`, only a
+    /// cancellation of that run is acted on (it raises the stop flag).
+    pub fn handle_cancel(
+        &self,
+        appr: &Dir,
+        nonce: &str,
+        running: Option<(&str, &Arc<StopControl>)>,
+    ) -> Result<()> {
+        let used = self.used()?;
+        let cdir = used.open_dir("cancel")?;
+        if cdir.exists(nonce)? {
+            return Ok(());
+        }
+        let body_bytes = self.read_approval_file(appr, &format!("cancel-{}.json", nonce), 4096)?;
+        let b: J = serde_json::from_slice(&body_bytes)
+            .map_err(|_| err("cancellation refused: not JSON"))?;
+        let keys = [
+            "schema",
+            "run_id",
+            "approval_digest",
+            "action",
+            "nonce",
+            "issued_at",
+            "expires_at",
+            "skip_handlers",
+        ];
+        let ok_shape = b
+            .as_object()
+            .is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
+            && b["schema"] == super::CANCEL_SCHEMA
+            && b["action"] == "cancel"
+            && b["nonce"] == nonce
+            && super::canonical(&b).as_bytes() == body_bytes.as_slice();
+        let run_id = b["run_id"].as_str().unwrap_or("").to_string();
+        let digest = b["approval_digest"].as_str().unwrap_or("").to_string();
+        if !ok_shape
+            || !super::is_hex(&run_id, 32)
+            || !super::is_hex(&digest, 64)
+            || !digest.starts_with(&run_id)
+        {
+            cdir.create_excl(nonce, b"refused", 0o600, None)?;
+            self.ledger.append(
+                "cancel_refused",
+                json!({"nonce": nonce, "reason": "malformed"}),
+            )?;
+            return Ok(());
+        }
+        if let Some((rid, _)) = running {
+            if rid != run_id {
+                return Ok(());
+            }
+        }
+        let now = self.now();
+        let issued = b["issued_at"].as_u64().unwrap_or(u64::MAX);
+        let expires = b["expires_at"].as_u64().unwrap_or(0);
+        if now >= expires || issued > now + super::CLOCK_SKEW_SECS || expires - issued > 3600 {
+            cdir.create_excl(nonce, b"expired", 0o600, None)?;
+            self.ledger.append(
+                "cancel_refused",
+                json!({"nonce": nonce, "run_id": run_id, "reason": "expired or invalid validity"}),
+            )?;
+            return Ok(());
+        }
+        // The targets of the approval decide who may cancel.
+        let snap =
+            self.read_approval_file(appr, &format!("{}.json", digest), super::MAX_SNAPSHOT_BYTES)?;
+        let (_, req) = approve::parse_snapshot(&snap, &digest)?;
+        let sig = self.read_approval_file(appr, &format!("cancel-{}.sig", nonce), 16 * 1024)?;
+        let live = self.live()?;
+        let v = match sshsig::check(
+            &self.keygen,
+            &live.policy.policy,
+            &live.signers,
+            std::slice::from_ref(&sig),
+            super::NS_CANCEL,
+            &body_bytes,
+            &req.targets,
+            false,
+        ) {
+            Ok(v) => v,
+            Err(e) if e.message.contains("two_person") => {
+                // One authorised signature is enough to stop work.
+                let s = sshsig::parse(&sig, super::NS_CANCEL)?;
+                let signer = live.signers.principal_for(&s.pubkey, super::NS_CANCEL)?;
+                for t in &req.targets {
+                    if !live
+                        .policy
+                        .policy
+                        .target(t)?
+                        .principals
+                        .contains(&signer.principal)
+                    {
+                        return Err(err("cancellation refused: principal not allowed"));
+                    }
+                }
+                sshsig::keygen_verify(
+                    &self.keygen,
+                    &live.signers,
+                    &signer.principal,
+                    super::NS_CANCEL,
+                    &s,
+                    &body_bytes,
+                )?;
+                vec![sshsig::Verified {
+                    principal: signer.principal.clone(),
+                    fingerprint: s.fingerprint(),
+                    key_type: s.key_type.clone(),
+                    up: false,
+                    uv: false,
+                }]
+            }
+            Err(e) => {
+                cdir.create_excl(nonce, b"refused", 0o600, None)?;
+                self.ledger.append(
+                    "cancel_refused",
+                    json!({"nonce": nonce, "run_id": run_id, "reason": e.message}),
+                )?;
+                return Ok(());
+            }
+        };
+        // Single use.
+        if !cdir.create_excl(nonce, digest.as_bytes(), 0o600, None)? {
+            return Ok(());
+        }
+        let skip = b["skip_handlers"].as_bool().unwrap_or(false);
+        if let Some((_, stop)) = running {
+            stop.skip_handlers.store(skip, Ordering::SeqCst);
+            stop.requested.store(true, Ordering::SeqCst);
+            self.ledger.append(
+                "cancel_requested",
+                json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "skip_handlers": skip, "nonce": nonce}),
+            )?;
+            return Ok(());
+        }
+        let used = self.used()?;
+        if used.create_excl(&digest, b"cancelled", 0o600, None)? {
+            // Approved but not claimed: spent so that it can never run.
+            let runs_dir = self.store.dir(layout::RUNS)?;
+            RunWriter::create(
+                &runs_dir,
+                &run_id,
+                self.store.acc.runview_gid,
+                self.store.acc.runner_gid,
+                json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
+                       "state": "cancelled", "reason": "cancelled by the Owner before it was claimed; nothing ran",
+                       "cancelled_by": v[0].principal}),
+            )?;
+            self.ledger.append(
+                "cancelled",
+                json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "nonce": nonce}),
+            )?;
+        } else {
+            self.ledger.append(
+                "cancel_ignored",
+                json!({"run_id": run_id, "approval_digest": digest, "reason": "the run was already claimed and is not running in this process (finished or interrupted)", "nonce": nonce}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The service loop: sweep once, then poll.
+    pub fn serve(&self, poll_secs: u64, once: bool) -> Result<()> {
+        for (id, st) in self.sweep()? {
+            eprintln!("sinter runner: run {} recorded as {} at start", id, st);
+        }
+        loop {
+            for (d, o) in self.process_once()? {
+                eprintln!("sinter runner: approval {}…: {:?}", &d[..16], o);
+            }
+            if once {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_secs(poll_secs.max(1)));
+        }
+    }
+}
+
+/// The progress sink of one host: one fsynced event per resource and the
+/// current resource in `state.json`. A recording failure raises the stop
+/// flag (no mutation without the ability to record).
+struct RunSink {
+    writer: Arc<RunWriter>,
+    host: String,
+    stop: Arc<StopControl>,
+    record_failed: AtomicBool,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    faults: Faults,
+}
+
+impl ProgressSink for RunSink {
+    fn emit(&self, event: &ProgressEvent) {
+        let ProgressEvent::Progress {
+            stage: Stage::Resources,
+            done,
+            total,
+            current,
+        } = event
+        else {
+            return;
+        };
+        let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = n;
+        #[cfg(test)]
+        {
+            if self.faults.cancel_after == Some(n) {
+                self.stop.requested.store(true, Ordering::SeqCst);
+            }
+            if self.faults.events_fail_after.is_some_and(|k| n > k) {
+                self.record_failed.store(true, Ordering::SeqCst);
+                self.stop.requested.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+        let id = current.as_ref().map(|c| c.id.clone());
+        let r1 = self
+            .writer
+            .event(json!({"host": self.host, "done": done, "total": total, "current": id}));
+        let r2 = self.writer.set(
+            json!({"current": {"host": self.host, "done": done, "total": total, "resource": id}}),
+        );
+        if r1.is_err() || r2.is_err() {
+            self.record_failed.store(true, Ordering::SeqCst);
+            self.stop.requested.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Replace the executor's connection details with `[target]`.
+fn redact(msg: &str, exec: &Executor, target: &str) -> String {
+    let mut vals: Vec<String> = vec![exec.write_key.clone(), exec.known_hosts.clone()];
+    if let Ok(t) = exec.target(target) {
+        vals.push(t.host.clone());
+        vals.push(t.ssh_user.clone());
+    }
+    vals.retain(|v| !v.is_empty());
+    vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    vals.dedup();
+    let mut out = msg.to_string();
+    for v in &vals {
+        out = if v.len() >= 4 {
+            out.replace(v.as_str(), "[target]")
+        } else {
+            crate::mcp::redact_bounded(&out, v)
+        };
+    }
+    redact_line(&out)
+}
+
+fn redact_line(m: &str) -> String {
+    m.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn redact_json(v: J, exec: &Executor, target: &str) -> J {
+    match v {
+        J::String(s) => J::String(redact(&s, exec, target)),
+        J::Array(a) => J::Array(
+            a.into_iter()
+                .map(|x| redact_json(x, exec, target))
+                .collect(),
+        ),
+        J::Object(m) => J::Object(
+            m.into_iter()
+                .map(|(k, x)| (k, redact_json(x, exec, target)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    fn s<T: Send + Sync>() {}
+    s::<Runner>();
+}
+
+impl From<SinterError> for Outcome {
+    fn from(e: SinterError) -> Outcome {
+        Outcome::State(format!("error: {}", e.message))
+    }
+}

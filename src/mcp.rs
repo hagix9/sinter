@@ -307,7 +307,7 @@ fn host_error(e: SinterError, stage_dir: &Path, profile: &TargetProfile) -> Tool
 /// it is actually printed standalone.
 const SHORT_SECRET_LEN: usize = 4;
 
-fn redact_bounded(text: &str, needle: &str) -> String {
+pub(crate) fn redact_bounded(text: &str, needle: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find(needle) {
@@ -476,6 +476,13 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
         }
     }
     Ok(())
+}
+
+/// The same boundary for recipes requested through the operate profile
+/// (ADR 0005): published recipes get no more authority than any MCP
+/// manifest. Returns the refusal message only.
+pub(crate) fn check_operate_manifest(doc: &Document) -> Result<(), String> {
+    check_mcp_manifest_authority(doc).map_err(|e| e.message)
 }
 
 /// The single MCP manifest boundary every manifest-consuming tool passes
@@ -659,7 +666,7 @@ fn tool_plan(args: &Value) -> Result<Value, ToolError> {
 /// Host tools therefore collapse every `DiffBody::Text` to `Redacted`,
 /// independent of resource sensitivity. Metadata-only `Summary` diffs
 /// (mode/owner/state changes) remain visible.
-fn plan_report_json(report: &RunReport, redact_content: bool) -> Value {
+pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Value {
     let resources: Vec<Value> = report
         .resources
         .iter()
@@ -974,6 +981,44 @@ fn tools() -> Vec<Value> {
     tools
 }
 
+/// The tool list of a server: the eight read-only tools, plus the operate
+/// tools when the operate profile is active (ADR 0005 §4.1).
+pub(crate) fn tools_for(operate: Option<&crate::operate::tools::OperateContext>) -> Vec<Value> {
+    let mut t = tools();
+    if operate.is_some() {
+        t.extend(crate::operate::tools::definitions());
+    }
+    t
+}
+
+/// Whether `name` is a tool of this server.
+pub(crate) fn tool_known(
+    operate: Option<&crate::operate::tools::OperateContext>,
+    name: &str,
+) -> bool {
+    tool_names().contains(&name)
+        || (operate.is_some() && crate::operate::tools::NAMES.contains(&name))
+}
+
+/// Call a tool of this server.
+fn call_tool_state(
+    name: &str,
+    args: &Value,
+    reg: &TargetRegistry,
+    operate: Option<&crate::operate::tools::OperateContext>,
+) -> Result<Value, ToolError> {
+    match operate {
+        Some(ctx) if crate::operate::tools::NAMES.contains(&name) => {
+            crate::operate::tools::call(ctx, reg, name, args).map_err(|e| ToolError {
+                category: e.category,
+                kind: None,
+                message: e.message,
+            })
+        }
+        _ => call_tool(name, args, reg),
+    }
+}
+
 fn call_tool(name: &str, args: &Value, reg: &TargetRegistry) -> Result<Value, ToolError> {
     match name {
         "sinter_get_version" => tool_get_version(),
@@ -1004,7 +1049,16 @@ fn result_error(e: &ToolError) -> Value {
 
 /// Handle one decoded JSON-RPC message. Returns Some(response) for requests,
 /// None for notifications.
+#[cfg(test)]
 fn handle(msg: &Value, reg: &TargetRegistry) -> Option<Value> {
+    handle_with(msg, reg, None)
+}
+
+fn handle_with(
+    msg: &Value,
+    reg: &TargetRegistry,
+    operate: Option<&crate::operate::tools::OperateContext>,
+) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let is_request = id.is_some();
@@ -1026,18 +1080,18 @@ fn handle(msg: &Value, reg: &TargetRegistry) -> Option<Value> {
             "serverInfo": { "name": "sinter-mcp", "version": env!("CARGO_PKG_VERSION") },
         })),
         "ping" => response(json!({})),
-        "tools/list" => response(json!({ "tools": tools() })),
+        "tools/list" => response(json!({ "tools": tools_for(operate) })),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() || !tool_names().contains(&name) {
+            if name.is_empty() || !tool_known(operate, name) {
                 return error(-32602, "invalid params: unknown or missing tool name");
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             if !args.is_object() {
                 return error(-32602, "invalid params: \"arguments\" must be an object");
             }
-            match call_tool(name, &args, reg) {
+            match call_tool_state(name, &args, reg, operate) {
                 Ok(v) => response(result_text(&v)),
                 Err(e) => response(result_error(&e)),
             }
@@ -1060,6 +1114,7 @@ pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
     serve_with(modern::ServerState {
         targets,
         skills: None,
+        operate: None,
     })
 }
 
@@ -1084,7 +1139,9 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
                             if let Some(r) = modern::batch_refusal(item) {
                                 responses.push(r);
                             }
-                        } else if let Some(r) = handle(item, &state.targets) {
+                        } else if let Some(r) =
+                            handle_with(item, &state.targets, state.operate.as_ref())
+                        {
                             responses.push(r);
                         }
                     } else {
@@ -1105,7 +1162,7 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
             frames.extend(emitted);
             frames.extend(reply);
         }
-        msg => frames.extend(handle(&msg, &state.targets)),
+        msg => frames.extend(handle_with(&msg, &state.targets, state.operate.as_ref())),
     }
     frames
 }

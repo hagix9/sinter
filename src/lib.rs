@@ -41,6 +41,8 @@ pub mod mcp;
 pub mod model;
 pub mod nm;
 pub(crate) mod nm_engine;
+#[cfg(unix)]
+pub mod operate;
 pub(crate) mod osbase;
 pub mod output;
 pub mod package_progress;

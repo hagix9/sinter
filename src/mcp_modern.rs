@@ -17,7 +17,7 @@
 //! `notifications/cancelled` always arrives after the request it names has
 //! completed; it is accepted and has no effect.
 
-use super::{call_tool, result_error, tools, ToolError};
+use super::{result_error, ToolError};
 use crate::skills::{base64, mime_type, Catalog};
 use crate::targets::TargetRegistry;
 use serde_json::{json, Value};
@@ -37,6 +37,9 @@ pub struct ServerState {
     pub targets: TargetRegistry,
     /// `Some` when the Skills extension is enabled.
     pub skills: Option<Catalog>,
+    /// `Some` with `--profile operate` (ADR 0005): the operate tools are
+    /// listed and callable. `None` (the default): exactly as before.
+    pub operate: Option<crate::operate::tools::OperateContext>,
 }
 
 /// Whether a request carries the modern `_meta` protocol version.
@@ -195,13 +198,16 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
             "public",
         ))),
         "tools/list" => match cursor(&params) {
-            Ok(0) => Some(ok(cached(json!({ "tools": tools() }), "public"))),
+            Ok(0) => Some(ok(cached(
+                json!({ "tools": super::tools_for(state.operate.as_ref()) }),
+                "public",
+            ))),
             Ok(_) => Some(fail(-32602, "invalid params: unknown cursor", None)),
             Err((c, m)) => Some(fail(c, &m, None)),
         },
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() || !super::tool_names().contains(&name) {
+            if name.is_empty() || !super::tool_known(state.operate.as_ref(), name) {
                 return Some(fail(
                     -32602,
                     "invalid params: unknown or missing tool name",
@@ -226,7 +232,12 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
                     "params": { "progressToken": t, "progress": 0, "total": 1, "message": format!("{name} started") } }),
                 );
             }
-            let result = match call_tool(name, &args, &state.targets) {
+            let result = match super::call_tool_state(
+                name,
+                &args,
+                &state.targets,
+                state.operate.as_ref(),
+            ) {
                 Ok(v) => complete(json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }],
                     "structuredContent": v,

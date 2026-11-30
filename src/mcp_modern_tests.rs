@@ -12,6 +12,7 @@ fn state(skills: Option<Catalog>) -> ServerState {
     ServerState {
         targets: TargetRegistry::default(),
         skills,
+        operate: None,
     }
 }
 
