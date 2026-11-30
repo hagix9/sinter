@@ -4,6 +4,12 @@ Status: DESIGN, 2026-11-30 (Owner decision OD-9, changed: Rocky Linux is the
 EL representative; local VMs are acceptance environments when eligible;
 scope follows change impact; GCE only when required). Replaces the RHEL
 representative proposal formerly in `performance-ci-acceptance.md` §3.
+**Decided and applied 2026-12-01** (Owner approval of the release-tier
+revision; "testing all eight OS with every check on every release is not a
+mechanical publication condition"): `RELEASE.md` §Acceptance tier defines
+Tier R (this §2.2 matrix) beside Tier F (full 8-OS, kept for the §6.3
+triggers, GCE kit 14 kept as a driver) and Tier P; the tooling enforces it
+(§10). The Mac mini is built and piloted (§5.10).
 Local machine details (host names, users, volume identifiers) are kept in
 the Owner's local environment file, never in this repository.
 Evidence: `audit-artifacts/v1.17.0-design-2026-11-30/` (`research/H-…`,
@@ -70,6 +76,10 @@ digest-pinned compatibility profile (check ids per label); harness block
 selection that keeps prerequisites of selected checks; the verifier
 (`raw-verdict.py`, which today requires `skipped == 0`) taught to record
 `NOT-RUN` per the profile; RELEASE.md Tier F change; independent audit.
+State 2026-12-01: profile version 2 (49/52 checks with the v1.17.0 checks),
+block selection and `PASS_PROFILE` verification done; the RELEASE.md change is
+applied as Tier R (§10); the independent audit of the tier revision is
+pending.
 
 ## 3. Result vocabulary (every check, every target)
 
@@ -166,7 +176,7 @@ changing any pass criterion; checks whose verdict depends on timing are
 
 ## 5. Mac mini and MacBook Air
 
-### 5.1 Survey results (read-only, 2026-11-30)
+### 5.1 Survey results (read-only, 2026-11-30; historical — current state in §5.10)
 
 | Item | Result |
 |---|---|
@@ -312,10 +322,13 @@ harness unchanged). No second copy of the checks.
 | Build in a native aarch64 Linux VM with an x86_64 cross toolchain | reasonable speed, Linux toolchain; same provenance question |
 | Reuse the existing x86_64 release builder artefact | release artefacts keep coming from the existing contract (RELEASE.md); this is unchanged |
 
-Decision: formal release artefacts follow RELEASE.md unchanged (no
-contract change without Owner approval). For acceptance runs of release
-candidates the artefact under test is the RC artefact itself. Cross builds
-are allowed for development/acceptance pre-runs only, labelled as such.
+Decision: formal release artefacts follow RELEASE.md (no contract change
+without Owner approval). Applied 2026-12-01: RELEASE.md step 5 allows the
+Rocky Linux 9 x86_64 builder to be a local disposable VM under QEMU TCG (same
+baseline and toolchain, provenance records the emulated environment) beside
+GCE. For acceptance runs of release candidates the artefact under test is the
+RC artefact itself. Cross builds are allowed for development/acceptance
+pre-runs only, labelled as such.
 
 ### 5.8 Multi-project sharing
 
@@ -340,6 +353,45 @@ deleted after the run. Real separation (per-project accounts with
 4. Create the first VMs and run a pilot acceptance (one EL9 x86_64 Rocky VM)
    to measure real times.
 5. Optional: a launchd job for the runner supervisor (only if needed).
+
+### 5.10 Current state and pilot results (2026-11-30/12-01)
+
+The Mac mini is built as the acceptance host (identifiers, volume identity and
+sizes in the local environment file): Lima 2.3.0 with `vz` for aarch64 guests
+(native) and `qemu` with TCG and `cpuType: max` for x86_64 guests (full-system
+emulation), digest-pinned official base images on the dedicated external
+volume (identity checked by the driver before every run), one x86_64 VM at a
+time (host-wide x86 lock). The pilots ran the shared harness through
+`run-lima-target.sh` from the MacBook Air; evidence
+`audit-artifacts/v1.17.0-rc-2026-12-01/{acc,acc2}/` (`pilot-summary.tsv`,
+`lima-runs/<run-id>/`).
+
+| Target | Arch / execution | Artifact | Scope | Result | Wall (s) | Boot (s) | Harness (s) |
+|---|---|---|---|---|---:|---:|---:|
+| Rocky 9.9 | aarch64, native (vz) | eea618b aarch64 pilot build | full 105 | 102 PASS-NATIVE, 3 FAIL (PGDG aarch64 signing key, example bundle) | 306 | 21 | 219 |
+| Rocky 10.3 | aarch64, native | same | full 105 | 101 PASS-NATIVE, 1 N/A, 3 FAIL (same) | 351 | 20 | 200 |
+| Ubuntu 24.04.5 | aarch64, native | same | full 105 | 100 PASS-NATIVE, 5 N/A | 225 | 12 | 139 |
+| Ubuntu 26.04.1 | aarch64, native | same | full 105 | 100 PASS-NATIVE, 5 N/A | 355 | 130 | 153 |
+| AlmaLinux 9.9 | aarch64, native | same | compat-alma (45) | 42 PASS-NATIVE, 60 NOT-RUN, 3 FAIL (same) | 258 | 12 | 155 |
+| AlmaLinux 10.3 | aarch64, native | same | compat-alma (45) | 41 PASS-NATIVE, 1 N/A, 60 NOT-RUN, 3 FAIL (same) | 319 | 15 | 159 |
+| Rocky 9.9 | aarch64, native | 05a482a aarch64 pilot build | full 112 (v1.17.0 checks) | log 108 ok, 1 N/A, 3 FAIL (same PG cause); all seven v117 checks pass or N/A | 293 | — | — |
+| Rocky 9.9 | **x86_64, emulated (QEMU TCG, 4 vCPU / 4 GiB)** | eea618b x86_64 development build | full 105 | **105 PASS-EMULATED** | 2860 | 145 | 2605 |
+| RHEL 9, RHEL 10 | — | — | compat-rhel | **NOT VERIFIED**: needs a Red Hat subscription; no approved path | — | — | — |
+
+Readings: native aarch64 runs take 4–6 min per OS; the emulated x86_64 Rocky 9
+run takes about 48 min (about 12× the native aarch64 harness time), so a full
+Tier R matrix of eight x86_64 targets under TCG is roughly 5–6.5 h of
+unattended host time, one VM at a time (estimate from one measured target;
+EL10 x86_64 under TCG — the x86-64-v3 question of §5.2 — and the Ubuntu and
+AlmaLinux x86_64 images are **not yet measured**). The three PG failures on
+aarch64 are a limitation of the example bundle (it pins only PGDG's x86_64
+key), not of the product; they do not occur on x86_64. Earlier attempts and
+their fixes (host-key wait under TCG, read-only base image, Lima subuid
+exhaustion, a marker after a getty prompt) are listed in the pilot summaries;
+none was a product failure. Not verified by the driver: services on the
+host's loopback that a user-mode-networked guest could reach. aarch64 results
+are support evidence only (§4.3); the released artifact needs the x86_64
+runs.
 
 ## 6. Impact-based scope
 
@@ -422,8 +474,10 @@ cost, and separately approved:
 Zero-GCE release is possible when: the impact selection (§6) needs no item
 from the list above, the Mac mini (or another local x86_64 path) is built and
 eligible, and the full-OS triggers in §6 that apply can be met locally.
-Until the Mac mini is built, x86_64 formal runs still need either the
-existing builder/gate lane or GCE (Owner decides per release).
+The Mac mini is built (§5.10); the x86_64 path under TCG is measured on Rocky
+9 only. Where an x86_64 target cannot run locally (for example EL10 x86_64 if
+it does not boot under TCG), that target needs GCE under item 3 with a
+separate approval.
 
 ## 9. Comparison with the v1.16.0 model
 
@@ -431,7 +485,7 @@ existing builder/gate lane or GCE (Owner decides per release).
 |---|---:|---:|---|---|
 | v1.16.0 (8 × 105 on GCE, kit 14) | 840 (827 ok + 13 N/A) | 8 | 21,913 s ≈ 6.1 h measured (v1160r4) | 1.010 USD for the run (cumulative 7.219 incl. failed runs) |
 | Rocky representative + compat subsets, still on GCE | 606 (420 + 186), 234 `NOT-RUN` | 8 | −15…23 min ≈ −4…6 % (estimate: per-VM fixed overhead ≈ 620 s, 740–1145 s on RHEL, stays; the slow blocks fw03/PG/tuned are exactly the distro-specific ones that remain) | ≈ −5 % |
-| Same matrix on local VMs (Mac mini, after build) | 606 | 0 | **unmeasured**; x86_64 under TCG is expected to be several times slower than GCE per OS (estimate), but runs unattended, without quota/cost gates or cloud start/stop failures | 0 USD cloud; local power only |
+| Same matrix on local VMs (Mac mini, built) | 606 | 0 | measured for one target (§5.10): Rocky 9 x86_64 under TCG 2860 s; estimate for eight x86_64 targets 5–6.5 h, unattended, without quota/cost gates or cloud start/stop failures | 0 USD cloud; local power only |
 | Impact-based release (typical MCP/Skills/tunnel release) | only the selected areas (§6), e.g. protocol suites + Rocky/Ubuntu VM integration | 0 | estimate: < 1 h on the MacBook Air Lima VMs (aarch64) + selected x86_64 runs | 0 |
 
 Honest reading: the compatibility subset alone saves little time; the large
@@ -440,16 +494,45 @@ gate or serial-console failures — the causes of v1.16.0's repeated stops),
 and (2) impact-based scope, which avoids running unaffected OS checks at all.
 All local-VM times are estimates until the pilot.
 
-## 10. RELEASE.md revision (proposal; applied when the Owner accepts the first local-VM release)
+## 10. RELEASE.md revision (APPLIED 2026-12-01)
 
-- Tier F: "all 8 targets × all checks" → "impact-selected scope (§6) with
-  Rocky 9/10 and Ubuntu 24.04/26.04 full when selected, AlmaLinux/RHEL
-  compatibility subset, full 8-OS on the triggers of §6".
-- Environments: add "eligible local VM (native or emulated, §4.2)" beside GCE;
-  results vocabulary §3; evidence adds the environment record.
-- Step 17b: CI evidence from the shared verification script (local) or a
-  `workflow_dispatch` run (performance-ci-acceptance.md §2).
+Decided by the Owner on 2026-12-01 and applied in `RELEASE.md` §Acceptance
+tier and the tooling:
+
+- **Tier R** (`acceptance_scope: representative`) is new and the default for
+  minor and major releases: all eight labels, Rocky 9/10 and Ubuntu
+  24.04/26.04 full, AlmaLinux 9/10 `compat-alma`, RHEL 9/10 `compat-rhel`
+  (`PASS_PROFILE`). **Tier F** keeps its meaning (all eight × every check) and
+  is required on the §6.3 triggers (an `unknown` impact area, a full 8-OS
+  trigger answered yes or unanswered, no full 8-OS reference, or the third
+  minor or major release since the last Tier F). **Tier P** is unchanged; its
+  reference may now be a Tier F or Tier R `GO` manifest.
+- Impact selection (§6) is recorded at step 2 (`tier_assess.py --impact`) and
+  decides the tier, §8 native needs and extra suites; it never removes a check
+  from a required target of Tier R or F (every required target runs its whole
+  level on the frozen artifact).
+- Environments: eligible local VMs (native or emulated, §4.2) first,
+  existing physical hosts, GCE only for §8 with separate approval; the gate
+  host (step 4) and the Rocky 9 builder (step 5) may be local disposable
+  x86_64 VMs under QEMU TCG with the same prerequisites, recorded as emulated;
+  strict mode unchanged (a failure only under emulation is INFRA, never a
+  skip).
+- Results: vocabulary §3; per target the manifest records `level`, the
+  pinned profile and `environment {execution, driver}`, checked against the
+  raw log's new platform observation; `PASS-REUSED` is never used for a
+  required target of the frozen artifact (§7 reuse stays a development and
+  Tier P reference tool).
+- A required target that cannot run (RHEL without a subscription path today)
+  is NOT-RUN, never PASS; publication needs a written Owner decision naming
+  it (bundled, acknowledged by SHA-256), verdict `GO_WITH_OWNER_EXCEPTIONS`,
+  checker exit 3 — never `GO`.
 - Kit: drivers + shared harness (§5.6); kit 14 remains the GCE driver.
+- Still open (not part of this revision): Step 17b CI evidence from the shared
+  verification script (performance-ci-acceptance.md §2); the approval-set
+  tools (`make_approval_set.py`, `verify_approval_set.py`) do not yet accept
+  the `representative` scope or the exception verdict (a Tier R release holds
+  at step 13 until they do); the §11 precedence question; the RHEL
+  subscription path.
 
 ## 11. Precedence with the heavy-workload rule (audit R2 M-8)
 

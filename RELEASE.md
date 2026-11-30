@@ -23,13 +23,14 @@ STOP column, and every later output is discarded.
 ```text
  1. Source candidate fixed        SOURCE_CANDIDATE (clean, reviewed commit)
  2. Version / metadata prepared   RC_COMMIT = SOURCE_CANDIDATE + metadata-only commit;
-                                  TIER_ASSESSMENT (Tier F or P, §Acceptance tier)
+                                  TIER_ASSESSMENT (Tier F, R or P, §Acceptance tier)
  3. Source validation             read-only checks on RC_COMMIT
  4. Linux validation gate         fmt / clippy / all tests / installer / checker on Linux x86_64
  5. Build artifact                one build from RC_COMMIT on Rocky Linux 9 x86_64
  6. Freeze artifact identity      filename, size, tarball SHA-256, executable SHA-256, SHA256SUMS
  7. Target acceptance             the same frozen artifact on every required target
-                                  of the approved tier (Tier F: all 8 supported targets)
+                                  of the approved tier at its required level
+                                  (Tier F and Tier R: all 8 supported targets)
  8. Per-target hash re-check      tarball + executable SHA-256 observed on each target
  9. Raw logs                      one sanitized raw log per target
 10. Evidence Manifest             generated from the recorded values
@@ -53,9 +54,9 @@ STOP column, and every later output is discarded.
 | 4 | None | Linux gate log + recorded results | Every step PASS on the Ubuntu 24.04 x86_64 gate host (strict mode) | Any FAIL → 1; **no build, no acceptance** |
 | 5 | Nothing in repo | Built executable | Baseline, ABI and provenance checks pass | Failure → 5, or 1 if source is wrong |
 | 6 | Nothing in repo | Tarball, `SHA256SUMS`, frozen hashes | Fresh extraction reproduces the frozen executable hash | Mismatch → 5 |
-| 7–9 | None (repository and artifact read-only) | Per-target results and raw logs | Every required target of the approved tier PASS with identical hashes (Tier F: all 8) | Any target FAIL or hash mismatch → NO-GO, return to 1 |
+| 7–9 | None (repository and artifact read-only) | Per-target results, raw logs and environment records | Every required target of the approved tier at its required level — `PASS` (full) or `PASS_PROFILE` (compat) — with identical hashes (Tier F and Tier R: all 8 labels) | Any target FAIL or hash mismatch → NO-GO, return to 1; a required target that cannot run → §Required targets that cannot run |
 | 10–11 | Nothing in repo | Manifest, bundle, acceptance `SHA256SUMS` | Built only from recorded values | Missing value → 7 (re-run), never reconstruct |
-| 12 | None | Checker output `OK … (verdict GO)` | Exit 0 | FAIL → fix sanitization/assembly (10–11) or return to 7; **no tag** |
+| 12 | None | Checker output `OK … (verdict GO)` | Exit 0; or exit 3 `OK … (verdict GO_WITH_OWNER_EXCEPTIONS …)` only under §Required targets that cannot run | FAIL → fix sanitization/assembly (10–11) or return to 7; **no tag** |
 | 12b | Creating the local docs commit `D` (parent `RC_COMMIT`, docs allow-list only); **not pushed** | `D`, local docs check log | Local docs checks pass; `D` touches only allow-listed paths | Failure → redo 12b (a new `D`) |
 | 13 | None (`D` stays local) | Explicit human approval of the approval set `/3` | Reviewer approves the exact staged files and `D` | Any doubt → hold; `D` changed → new approval |
 | 14–16 | Tag push + GitHub Release only; `main` is not pushed | Tag, release, assets | §Publish read-backs pass | Partial failure → §Partial publish failure |
@@ -84,14 +85,24 @@ stops being valid.
 - **Linux gate FAIL → no build, no acceptance.** A macOS (or any non-Linux)
   PASS is never a substitute: Linux-only test suites are compiled out there
   and the installer tests need GNU userland.
-- **Any target FAIL → no tag.** The verdict must be `GO` on every required
-  target of the approved tier (Tier F: all 8). A Tier P release lists the
-  targets it did not run as NOT RUN, never as PASS; NOT APPLICABLE is never
-  counted as PASS.
+- **Any target FAIL → no tag.** Every required target of the approved tier
+  must pass at its required level (Tier F: all 8 full; Tier R: all 8 at the
+  §Acceptance tier levels). A Tier P release lists the targets it did not run
+  as NOT RUN, never as PASS; NOT APPLICABLE and NOT-RUN are never counted as
+  PASS.
+- **A required target that did not run is never a pass.** It is published only
+  under a written Owner decision that names it (§Required targets that cannot
+  run); the verdict is then `GO_WITH_OWNER_EXCEPTIONS`, never `GO`. There is
+  no silent downgrade of a target or a level.
+- **Emulated is never native; one distribution is never another.** A result
+  under full-system CPU emulation is recorded `PASS-EMULATED` (environment
+  `emulated`) and never reported as native; an aarch64 result never replaces
+  an x86_64 one; Rocky Linux results are never recorded as AlmaLinux or RHEL.
 - **No tier change without review.** The tier is the one approved at step 2.
-  Tier P is never chosen automatically or as a fallback when Tier F
-  acceptance fails or cannot run; a Tier P candidate that hits any T-1
-  trigger becomes Tier F.
+  No tier is ever lowered: neither Tier R nor Tier P is a fallback when a
+  higher tier's acceptance fails or cannot run; a Tier P candidate that hits
+  any T-1 trigger becomes Tier R or F, a Tier R candidate that hits any full
+  8-OS trigger becomes Tier F.
 - **The docs commit `D` is bound to the approval.** Any change of `D` after
   the step-13 approval voids the approval. `D` is never pushed to a public
   branch before the Release exists.
@@ -137,26 +148,65 @@ Stage explicitly (`git add CHANGELOG.md Cargo.toml Cargo.lock README.md
 README.ja.md`), never `git add .` / `-A`; verify with
 `git diff --cached --name-only` before committing.
 
-### Acceptance tier (Tier F / Tier P)
+### Acceptance tier (Tier F / Tier R / Tier P)
+
+Owner decision of 2026-12-01 (v1.17.0; design
+`docs/design/v1.17.0/acceptance-model.md`): Rocky Linux is the EL
+representative, the acceptance scope follows the change impact, eligible local
+environments come first and GCE is used only where a local environment cannot
+verify the property. Testing all eight targets with every check is no longer
+a mechanical publication condition for every release; it stays the tier for
+the triggers below, and the GCE 8-OS method (kit 14) stays available as one
+driver for it.
+
+#### Tiers and their target matrix
+
+| Tier (`acceptance_scope`) | Required targets and levels | When |
+|---|---|---|
+| **Tier F** (`full`) — full 8-OS acceptance | all eight labels, every check (`PASS`) | a full 8-OS trigger (below), or requested |
+| **Tier R** (`representative`) — impact-assessed representative acceptance | all eight labels: `rocky9`, `rocky10`, `ubuntu2404`, `ubuntu2604` **full** (every check, `PASS`); `alma9`, `alma10` at the compatibility profile `compat-alma`, `rhel9`, `rhel10` at `compat-rhel` (`PASS_PROFILE`) | the default for minor and major releases when no full 8-OS trigger applies |
+| **Tier P** (`patch`) | `ubuntu2404`, `rocky9`, the first available of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`, plus the T-3 targets, every check | a patch release with no T-1 trigger, requested |
+
+The levels are fixed in `release/check_acceptance_manifest.py`
+(`REPRESENTATIVE_LEVELS`) and in the collector; they are never manifest or
+environment input. A compat label may carry a full run (more, never less); a
+full label never runs a profile. The compatibility profiles are
+`release/acceptance-harness/compat-profiles.json` (versioned; its SHA-256 at
+`RC_COMMIT` is pinned in the manifest as `compat_profile`): `compat-alma` runs
+49 of the 112 v1.17.0 checks and `compat-rhel` 52 (AlmaLinux's plus the TuneD
+block) — integrity and platform, the DNF package path, discover and
+NetworkManager, DNF repository and module, crypto policy, sysctl, hostname,
+timezone, locale, kernel module, PGDG, the firewalld 0.3.0 sequence with
+`risk-approved-apply`, residue, and the RPM-relevant v1.17.0 checks. Every
+other check is `NOT_RUN` there (never PASS); any change of the profile file is
+a reviewed change that selects the full impact scope.
+
+#### Tier assessment (step 2)
 
 At step 2 the operator records the tier assessment with
 `release/tier_assess.py` (stdlib only; it reads the repository, the last
-release tag, the candidate executable, the reference Tier F manifest and an
-answers file, and never overwrites an existing record):
+release tag, the candidate executable, the reference manifest, the impact
+selection, the last full 8-OS manifest and an answers file, and never
+overwrites an existing record):
 
 ```sh
+python3 release/acceptance_impact.py v${PREV}..${RC_COMMIT} --json > impact.json
 python3 release/tier_assess.py --repo <repo> --last-tag v${PREV} \
   --source-candidate ${RC_COMMIT} --executable <candidate sinter> \
   --answers tier-answers.json \
-  [--reference-manifest <last Tier F manifest> --releases-since X.Y.Z,...] \
-  --run-date YYYY-MM-DD --request F|P --out <STAGING_ROOT>/tier
+  [--reference-manifest <last Tier F or Tier R GO manifest> --releases-since X.Y.Z,...] \
+  [--impact impact.json --full8-manifest <last Tier F GO manifest>] \
+  --run-date YYYY-MM-DD --request F|R|P --out <STAGING_ROOT>/tier
 ```
 
 `tier-answers.json` (`sinter-tier-answers/1`) holds the answers a human must
 give with evidence: `triggers.os_or_image_change`, for each changed static
 crate `static_dependencies.<name>.reached` (`no` only with evidence; anything
-else counts as reached), and for Tier P `first_available_newer` and
-`t3_targets`. Exit 2 on any input error; nothing is assumed.
+else counts as reached), for Tier P `first_available_newer` and
+`t3_targets`, and for Tier R the full 8-OS triggers
+`full8_triggers.{major_shared_core_change, representative_compat_difference,
+arch_specific_defect, audit_requests_full}`. Exit 2 on any input error
+(including an impact file made for another diff); nothing is assumed.
 
 `--source-candidate` names the commit that raises the version (`RC_COMMIT`;
 the diff is taken from the last release tag to it): the tool refuses a commit
@@ -167,23 +217,133 @@ T-1 trigger answered yes/no with its evidence (minor or major version, OS
 code, OS or image change, dynamic ABI — `DT_NEEDED`, highest `GLIBC_` and
 OpenSSL versions — a reached statically linked SSH, crypto or compression
 dependency update, more than 60 days or more than two releases since the
-reference Tier F release), the T-3 targets and the resulting tier and
-required targets. Tier P results only when Tier P is requested and no trigger
-applies; otherwise the result is Tier F with all eight targets. The tool
-never lowers a tier. The independent review checks the record, and the Owner
-approves the tier; the approved tier and target set are written into the R8
-p5 contract (`ACCEPTANCE_SCOPE`, `P5_TARGETS`, both part of the approval
-string) and into the manifest (`sinter-acceptance-manifest/2`,
-`acceptance_scope`, `required_targets`, `abi`, and for Tier P
-`full_reference`).
+reference release), the T-3 targets, the recorded impact selection, the full
+8-OS triggers, and the resulting tier, required targets and `target_levels`.
 
-- Tier F (`full`): all eight supported targets. Every minor or major
-  release is Tier F.
-- Tier P (`patch`): `ubuntu2404`, `rocky9`, the first available of
-  `ubuntu2604`, `rocky10`, `rhel10`, `alma10`, plus the T-3 targets. The
-  release notes name the reference Tier F release and its manifest SHA-256
-  and list every other supported target as NOT RUN. The supported targets
-  stay the eight.
+- **Tier P** results only when P is requested and no T-1 trigger applies
+  (a minor or major release is never Tier P). The reference is the last
+  Tier F or Tier R `GO` manifest (never one with Owner exceptions).
+- **Tier R** results when R (or P) is requested, Tier P is not possible and
+  no full 8-OS trigger applies:
+  - the impact selection of the same diff (`release/acceptance_impact.py
+    --json`) is recorded and maps every changed path (no `unknown` area: an
+    unmapped path selects Tier F); its full-scope reasons (shared engine or
+    core code, harness, table, sensitive crates) are listed in the record and
+    must be addressed by the `major_shared_core_change` answer;
+  - every `full8_triggers` answer and `triggers.os_or_image_change`
+    (supported-OS list change or a new OS point release adopted) is `no` with
+    evidence;
+  - the last full 8-OS (Tier F) `GO` manifest is given and fewer than three
+    minor or major releases, this one included, were published after it
+    (tags `vX.Y.0`): **at least every third minor release is Tier F**.
+- **Tier F** otherwise, and whenever F is requested.
+
+The tool never lowers a tier. The independent review checks the record and
+the Owner approves the tier; the approved tier and target set are written
+into the acceptance run contract (`SINTER_ACCEPTANCE_SCOPE` = `full`,
+`representative` or `patch`, `SINTER_P5_TARGETS`; for the GCE kit 14 also
+`ACCEPTANCE_SCOPE` and `P5_TARGETS`, both part of the approval string) and
+into the manifest (`sinter-acceptance-manifest/2`: `acceptance_scope`,
+`required_targets`, `abi`; Tier R also `target_levels` and `compat_profile`;
+Tier P `full_reference`).
+
+Impact selection decides the tier, the native x86_64 needs (§8 of the
+design) and the extra verification outside the harness (protocol, Skills,
+emulator suites). It never removes a check from a required target of Tier R
+or Tier F: every required target runs its whole level on the frozen artifact.
+
+Tier P notes name the reference release and its manifest SHA-256 and list
+every other supported target as NOT RUN. The supported targets stay the
+eight in every tier.
+
+#### Architecture
+
+- The released artifact is `linux-x86_64`. Every required target executes it
+  on **x86_64**. x86_64 under full-system CPU emulation (QEMU TCG) is
+  accepted for every functional check; its results are `PASS-EMULATED` and
+  its environment is recorded `emulated`. Native x86_64 is required only for
+  the design's §8 items: CPU-feature-dependent code paths (for example a
+  crypto backend selected by CPU features), native performance claims,
+  behaviour that differs under emulation and cannot be decided otherwise,
+  cloud-specific behaviour, or an audit that asks for native evidence. The
+  step-2 review records whether any applies.
+- aarch64 runs (native, an aarch64 build of the same commit) verify OS
+  behaviour quickly; they support but never replace an x86_64 result and are
+  never release evidence for the x86_64 artifact.
+
+#### Environments
+
+An acceptance run counts as release evidence only in an environment that is
+eligible for it (design §4.2: digest-pinned official image, a fresh
+copy-on-write overlay per run, host keys pinned before the first connection
+and `StrictHostKeyChecking=yes`, platform facts recorded, real root and
+systemd, SELinux enforcing on EL, official repositories with their metadata
+time, no host shares, reboot/kernel checks only on VMs). In order of
+preference:
+
+1. a local disposable VM driven by `run-lima-target.sh` (Lima `qemu`/TCG for
+   x86_64, `vz` for aarch64) or any eligible running host driven by
+   `run-target-ssh.sh` (an existing physical x86_64 host counts as native);
+2. GCE through the kit 14 driver (`run-target.sh`), only for the §8 items or
+   when no eligible local environment can run a required target, each time
+   with a separate Owner approval of target, VM count, time and cost.
+
+The guest's own platform observation in the raw log
+(`== observe platform arch=<a> virt=<v> cpu_tcg=<yes|no>`; `virt=qemu` or a
+TCG CPU means emulated) decides native or emulated; the manifest records per
+target `environment: {execution, driver}` (`driver`: `gce`, `lima-vz`,
+`lima-qemu`, `qemu-tcg`, `ssh`) and the checker refuses any disagreement.
+Under emulation the drivers may scale their own waits by a recorded factor;
+no pass criterion and no cap inside `acceptance-target.sh` changes.
+
+#### Result vocabulary and the manifest
+
+Per check (design §3, `classify-results.py`): `PASS-NATIVE`,
+`PASS-EMULATED`, `N/A` (only per `applicability.json` with the proving log
+line), `NOT-RUN` (outside the profile or not reached), `INFRA_FAILURE`,
+`PRODUCT_FAILURE`, `HOLD`. Per target in the manifest: `verdict` `PASS` (a
+full run) or `PASS_PROFILE` (a compat run), `checks` with
+`not_applicable` and, in Tier R, `not_run`, and the `environment`. The
+release record (`RELEASE_MANIFEST.md`, release notes) states per (OS,
+architecture) the counts of each result, with `NOT-RUN` and emulated results
+visible and never folded into PASS.
+
+`PASS-REUSED` (design §7) is never used for a required target of the frozen
+artifact: every required check runs on the artifact frozen in step 6 (the
+artifact-hash invalidation rule stands). §7 reuse applies to development and
+pre-RC acceptance, and in a release only as Tier P's reference release for
+the targets it lists as NOT RUN. A partial retry after `INFRA_FAILURE` re-runs
+only the affected target of the same candidate (design §7).
+
+#### Required targets that cannot run
+
+A required target that cannot run in any eligible environment (for example
+`rhel9`/`rhel10` while no Red Hat subscription path is approved) is **not a
+pass and not a reason to change the tier**. The release record lists it
+`NOT-RUN` with its reason. Publication then requires an explicit written
+Owner decision naming every such target:
+
+- the decision file `sinter-acceptance-owner-exceptions/1` (candidate
+  version, `RC_COMMIT`, artifact SHA-256, `acceptance_scope`, the
+  `not_run_targets` with their reasons, `decided_by: "Owner"`, `decided_at`
+  and the fixed statement of `release/check_acceptance_manifest.py`) is given
+  to the collector (`--owner-exceptions`, its SHA-256 enters the evidence
+  digest the Owner approval signs) and bundled as
+  `owner/owner-exceptions.json`;
+- the manifest lists `not_run_targets` and `owner_exceptions` and has the
+  verdict `GO_WITH_OWNER_EXCEPTIONS`; the collector's verdicts are
+  `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` and `GO_WITH_OWNER_EXCEPTIONS`;
+- the checker accepts it only with `--owner-exceptions-sha256 <decision
+  sha256>` and exits **3**, never 0 (`OK … (verdict GO_WITH_OWNER_EXCEPTIONS;
+  NOT-RUN under the Owner decision: …)`);
+- the release notes name the NOT-RUN targets under "Known limitations" and
+  the Owner's step-13 approval names the decision's SHA-256.
+
+Only Tier F and Tier R take Owner exceptions (Tier P lists its NOT RUN targets
+by design). A `GO_WITH_OWNER_EXCEPTIONS` manifest is never a Tier P reference.
+Until `release/make_approval_set.py` and `release/verify_approval_set.py`
+accept the `representative` scope and the exception verdict, a Tier R or
+exception release holds at step 13 (they refuse it: fail closed).
 
 ## Step 3 — Source validation
 
@@ -229,7 +389,8 @@ GO only when every check passes; otherwise NO-GO.
 ## Step 4 — Linux validation gate (mandatory, before any build)
 
 Run on the gate host, a dedicated, disposable **Ubuntu 24.04 LTS x86_64**
-host prepared as described below, from a clean checkout of exactly
+host prepared as described below (native, or a local VM under full-system
+emulation: §Gate host), from a clean checkout of exactly
 `RC_COMMIT`. Use a checkout path outside any home directory (for example
 `/work/sinter`) so the log contains no user paths.
 
@@ -303,7 +464,17 @@ use; a missing item fails the gate rather than skipping tests:
 
 - Ubuntu 24.04 LTS x86_64 with systemd; a Rust 1.98.1 toolchain with
   `rustfmt` and `clippy`; `build-essential`, `pkg-config`, `libssl-dev`,
-  `python3`, `git`.
+  `python3`, `git`. The host is a disposable GCE instance (native) **or** a
+  disposable local x86_64 VM under QEMU TCG (full-system emulation, v1.17.0)
+  that meets every prerequisite of this list and the eligibility rules of
+  §Acceptance tier (official digest-pinned image, fresh overlay, pinned host
+  key, no host shares). The gate log records the platform before the first
+  step (`systemd-detect-virt`, `lscpu` model name; `qemu` / a TCG CPU =
+  emulated) and `RELEASE_MANIFEST.md` states native or emulated. Strict mode
+  is unchanged: a test that fails only under emulation (for example a
+  timing-dependent one) is an `INFRA_FAILURE` of that gate run — the gate is
+  not PASS, nothing is skipped, retried in place or relaxed; a new gate run
+  (on a faster or native host) is a new step 4 from the same `RC_COMMIT`.
 - A dedicated **non-root** gate user with passwordless `sudo -n` (the
   unprivileged tests refuse to run as root; the privileged ones use
   `sudo -n`). Its home directory and the path above it must carry no ACLs
@@ -416,6 +587,17 @@ find . -type f | sort | xargs sha256sum > sums.txt   # on each side, then diff
 A real `git worktree`/clone at `RC_COMMIT` is equally acceptable. Uncertain
 provenance → do not publish.
 
+Builder environment (v1.17.0): a disposable Rocky Linux 9 x86_64 host —
+GCE (native) or a local VM under QEMU TCG (emulated) from the official,
+digest-pinned Rocky 9 x86_64 image. Both are the same baseline (glibc 2.34)
+and the same pinned toolchain; the build output of an emulated builder is
+acceptable because the instructions executed do not change the produced bytes
+(the identity, ABI and baseline gates below apply unchanged). Record in the
+build provenance the environment (`systemd-detect-virt`, `lscpu` model name,
+native or emulated, the image name and SHA-256). Expect the emulated build to
+be slow (`-j1` is permitted); a build that fails only from emulation limits
+is retried as a new step 5, never patched.
+
 Builder prerequisites: a fresh Rocky Linux 9 image needs explicit
 provisioning before the build — `gcc`, `openssl-devel`, `pkgconf`
 (`sudo dnf install -y gcc openssl-devel pkgconf`) and a Rust toolchain
@@ -462,13 +644,14 @@ freeze and before any acceptance, run `release/tier_assess.py` again with
 manifest's `abi` is this measured value (the checker measures it again from
 the artifact and fails a `/2` manifest whose `abi` differs). If the frozen
 executable's ABI differs from the reference, or the result is otherwise no
-longer the approved tier, the release is Tier F: a Tier P approval never
-covers a frozen artifact it was not assessed on.
+longer the approved tier, the release takes the tier of the new assessment
+(Tier R or F): a Tier P or Tier R approval never covers a frozen artifact it
+was not assessed on.
 
 Package one canonical archive, record its SHA-256, and prove a fresh
 extraction has the frozen executable SHA. Build validation (source/ABI/hash/
 smoke) is distinct from runtime acceptance: steps 7–9 execute that exact
-extracted artifact on every supported target and retain the matrix evidence
+extracted artifact on every required target of the approved tier and retain the matrix evidence
 and independent OS-state checks tied to the source/hash. Source or test
 changes invalidate the candidate (§Invalidation rules); no release without
 final production lineage. Record exact tested point releases separately
@@ -539,11 +722,15 @@ never does.
 
 ## Steps 7–9 — Target acceptance of the frozen artifact
 
-Only after step 6. Run once per required target of the approved tier (Tier
-F: the eight labels `ubuntu2404`, `ubuntu2604`, `rocky9`, `rocky10`, `rhel9`,
-`rhel10`, `alma9`, `alma10`; Tier P: the step-2 target set), on real machines (real OS, real architecture, real SSH where
-applicable), against the **exact** tarball frozen in step 6. FakeTarget/
-FakeExecutor coverage does not substitute for target acceptance.
+Only after step 6. Run once per required target of the approved tier, at
+its level (Tier F: the eight labels `ubuntu2404`, `ubuntu2604`, `rocky9`,
+`rocky10`, `rhel9`, `rhel10`, `alma9`, `alma10`, every check; Tier R: the same
+eight, Rocky Linux and Ubuntu every check, AlmaLinux and RHEL with
+`SINTER_PROFILE=compat-alma` / `compat-rhel`; Tier P: the step-2 target set),
+in an eligible environment of §Acceptance tier (real OS, x86_64 — native or
+full-system emulation, recorded — real SSH, real systemd), against the
+**exact** tarball frozen in step 6. FakeTarget/FakeExecutor coverage, a
+container or an aarch64 run does not substitute for target acceptance.
 
 Step 8 on every target, before any check: copy the tarball, record its
 observed SHA-256 and the SHA-256 of the extracted `sinter`, and compare them
@@ -577,11 +764,18 @@ Minimum matrix per target:
 
 Step 9: keep one raw, sanitized log per target, named by its label.
 
-The driver for these steps is `release/acceptance-harness/` (see its
-README): it is configured only through the environment, refuses to start
-without every required value, records each target's boot image, and stops a
-target on a tarball or raw-log hash mismatch, a failed preparation step or a
-failed metadata refresh.
+The drivers for these steps are in `release/acceptance-harness/` (see its
+README): `run-lima-target.sh` (a fresh local VM per run) and
+`run-target-ssh.sh` (an eligible running host) first, and `run-target.sh`
+(GCE, kit 14) as the alternative for the §8 cases. All share the same
+`acceptance-target.sh` checks; each is configured only through the
+environment, refuses to start without every required value, records each
+target's boot image, and stops a target on a tarball or raw-log hash
+mismatch, a failed preparation step or a failed metadata refresh.
+`collect-evidence.py` gathers the runs for the approved scope
+(`SINTER_ACCEPTANCE_SCOPE`), lists each target's execution mode and accepts
+`PASS_PROFILE` only under Tier R, only for the AlmaLinux/RHEL label's own
+profile with its pinned digest.
 
 A check may be NOT APPLICABLE only for a (check, target, reason) listed in
 `release/acceptance-harness/applicability.json` and only when the raw log
@@ -610,7 +804,9 @@ shasum -a 256 -c sinter-v${VERSION}-acceptance-SHA256SUMS
 ```
 
 - Step 12: run the checker in full mode on the exact files that will be
-  staged. It must print `OK … (verdict GO)` and exit 0:
+  staged. It must print `OK … (verdict GO)` and exit 0 (or, only under
+  §Required targets that cannot run, `OK … (verdict GO_WITH_OWNER_EXCEPTIONS
+  …)` and exit 3 with `--owner-exceptions-sha256`):
 
 ```sh
 python3 release/check_acceptance_manifest.py \
@@ -621,9 +817,21 @@ python3 release/check_acceptance_manifest.py \
 ```
 
 A Tier P manifest (`acceptance_scope: patch`) also needs
-`--full-reference <reference Tier F manifest>`; the checker verifies the
-reference itself (SHA-256, full GO, age, releases since, equal ABI) and never
-trusts the option alone.
+`--full-reference <reference Tier F or Tier R manifest>`; the checker verifies
+the reference itself (SHA-256, full or representative scope, verdict `GO`,
+age, releases since, equal ABI) and never trusts the option alone.
+
+A Tier R manifest (`acceptance_scope: representative`) is checked against the
+fixed matrix: every target at its level, the bundled
+`harness/compat-profiles.json` equal to `compat_profile` and to the file at
+`RC_COMMIT`, each log the label's own (start line and OS line: a Rocky Linux
+log never counts for an AlmaLinux or RHEL label), a full run with every
+expected check and a compat run with exactly the profile's checks and
+`NOT_RUN` lines, and the `environment` of every target equal to the log's
+platform observation. A manifest with `not_run_targets` also needs
+`--owner-exceptions-sha256 <sha256 of the Owner decision>` and then exits 3
+with `verdict GO_WITH_OWNER_EXCEPTIONS` (§Required targets that cannot run);
+exit 3 is never read as exit 0.
 
 A checker FAIL is a STOP: **no human review, no tag.** A sensitive-content
 finding means sanitizing the logs and rebuilding the bundle (steps 9–11); a
@@ -705,7 +913,9 @@ Publishing requires explicit human review of, in order:
 3. `SHA256SUMS`
 4. tarball contents (`tar tzvf`, spot-run `--version`)
 5. the acceptance manifest, the Linux gate record in it, its full-mode
-   checker output, and `sinter-v${VERSION}-acceptance-SHA256SUMS`
+   checker output, and `sinter-v${VERSION}-acceptance-SHA256SUMS` (with the
+   tier, each target's level and native/emulated environment, and any
+   Owner exceptions decision and its NOT-RUN targets)
 
 No publish until the human confirms all five. The approval covers exactly
 the staged bytes; any change to a staged file voids it.
@@ -958,7 +1168,12 @@ Do not begin publishing when any of these hold:
 - checksum mismatch or uncertain provenance
 - inaccurate release notes
 - remote tag already exists unexpectedly
-- tier not approved, or the executed targets differ from the approved set
+- tier not approved, or the executed targets or their levels differ from the
+  approved set
+- a required target not run without the Owner's written decision naming it
+  (and the decision's SHA-256), or a checker exit 3 treated as GO
+- an emulated result recorded as native, an aarch64 result offered for the
+  x86_64 artifact, or a Rocky Linux result recorded for AlmaLinux or RHEL
 - the tier assessment of the frozen executable (Steps 5–6) differs from the
   approved tier
 - a `/2` manifest whose approval set is not `/3` (the docs commit `D` is
@@ -1009,7 +1224,7 @@ Prerequisites — all required:
 
 - zero source/test/build-input diff after step 2
 - exact RC fixed
-- baseline build environment available and exact-artifact verification complete on all targets
+- baseline build environment available and exact-artifact verification complete on all required targets of the approved tier
 - extraction/run and checksum verification green
 - release notes generated and validated
 - clean repository state; no unexpected remote tag/release

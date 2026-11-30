@@ -146,7 +146,7 @@ Fields for each entry in `targets`:
 
 | Field | Rule |
 |---|---|
-| `acceptance_scope` | `full` (Tier F) or `patch` (Tier P), as approved at `RELEASE.md` step 2 |
+| `acceptance_scope` | `full` (Tier F), `representative` (Tier R, v1.17.0, below) or `patch` (Tier P), as approved at `RELEASE.md` step 2 |
 | `required_targets` | full: exactly the eight supported targets. patch (never all eight): `ubuntu2404`, `rocky9`, at least one of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`, plus the T-3 targets; a subset of the eight |
 | `abi` | `{dt_needed, max_glibc, max_openssl}` measured on the frozen executable: `dt_needed` a sorted list of distinct library names, `max_glibc` `GLIBC_x.y`, `max_openssl` `OPENSSL_x.y.z` or `none`; the checker measures it again from the executable in `--artifact` and fails on any difference |
 | `full_reference` | patch only (refused for full): `{version, manifest_sha256, finished_at, releases_since}`, with at most two `releases_since` entries |
@@ -161,7 +161,29 @@ Rules added for `/2` (enforced by the checker; any FAIL stops the release):
 - The raw log proves each not-applicable check: exactly one observation line of the reason's kind in its fixed form (for `NM_NOT_INSTALLED`: `== observe nm-presence nmcli=<present|absent> service=<active|inactive|not-found>` with `nmcli=absent`; the v1.16.0 reasons: the `proof` of their table entries, checked by the same rules in `raw-verdict.py` and `check_acceptance_manifest.py`), and the line `== check <id> NOT_APPLICABLE <reason>`. An installed NetworkManager that is stopped (`nmcli=present`) is never NOT APPLICABLE: the check runs and fails. The log's NOT_APPLICABLE lines equal `not_applicable_checks`, and its end line `== acceptance end … passed= failed= skipped= not_applicable=` equals the recorded counts. The harness's raw verdict applies the same table and proof on the target side.
 - A patch manifest needs `--full-reference <reference manifest>`. The checker does not trust the option: the file's SHA-256 must equal `full_reference.manifest_sha256`, it must be a valid full-scope `/2` `GO` manifest with the recorded `version` and `finished_at`, this run must start after it and at most 60 days later, and its `abi` must equal this manifest's `abi`. Without a patch scope the option is refused.
 
-A Tier P release's notes name the reference Tier F release and its manifest SHA-256 and list every supported target that was not run as NOT RUN. NOT RUN targets do not appear in the manifest and are never reported as PASS.
+A Tier P release's notes name the reference Tier F (or Tier R) release and its manifest SHA-256 and list every supported target that was not run as NOT RUN. NOT RUN targets do not appear in the manifest and are never reported as PASS.
+
+### Tier R, environment and Owner exceptions (v1.17.0, still `/2`)
+
+`RELEASE.md` §Acceptance tier. Added fields:
+
+| Field | Rule |
+|---|---|
+| `acceptance_scope` | also `representative` (Tier R) |
+| `required_targets` | representative: exactly the eight supported targets |
+| `target_levels` | representative only: exactly `rocky9`, `rocky10`, `ubuntu2404`, `ubuntu2604` → `full`; `alma9`, `alma10`, `rhel9`, `rhel10` → `compat` (the checker's fixed table) |
+| `compat_profile` | representative only: `{version, sha256}` of the bundled `harness/compat-profiles.json` (listed in `harness.files`), byte-identical to the file at `candidate.source_commit` |
+| `targets[].level` | representative only: `full` or `compat`; never below the matrix level (a compat label may carry a full run) |
+| `targets[].profile` | compat level only: `{name, version, sha256}`; `name` is the label's (`compat-alma` / `compat-rhel`), version and sha256 equal `compat_profile` |
+| `targets[].checks.not_run` | representative only: `0` for a full run, the profile's NOT_RUN count for a compat run; `passed + failed + skipped + not_applicable + not_run = total` |
+| `targets[].verdict` | `PASS` (full) or `PASS_PROFILE` (compat) |
+| `targets[].environment` | `{execution: native|emulated, driver: gce|lima-vz|lima-qemu|qemu-tcg|ssh}`; required in Tier R and whenever the log carries the platform observation |
+| `totals.not_run` | representative only: sum over the targets |
+| `not_run_targets` | full or representative only: `[{label, reason}]` of required targets that did not run (absent from `targets`) |
+| `owner_exceptions` | with `not_run_targets` only: `{path: "owner/owner-exceptions.json", sha256}` |
+| `verdict` | `GO_WITH_OWNER_EXCEPTIONS` when `not_run_targets` is non-empty and everything else would be `GO` |
+
+Rules: each Tier R log is the label's own (exactly one `== acceptance start … label=<label>` and one `OS_NAME=… OS_VERSION=… ARCH=x86_64` line matching the label and the manifest); a full run's `ok` and NOT APPLICABLE checks are exactly the expected set derived from the pinned profile file, a compat run's exactly the profile's `run_checks`, with exactly one profile line naming the pinned name, version, SHA-256 and blocks, and the profile's `NOT_RUN` checks; a profile log outside Tier R is a FAIL. The log's `== observe platform arch=<a> virt=<v> cpu_tcg=<yes|no>` line (`virt=qemu` or `cpu_tcg=yes` = emulated; `virt=unknown` is not accepted) must agree with `environment.execution`, and the driver must allow it (`gce`/`lima-vz` native, `lima-qemu`/`qemu-tcg` emulated). The bundled Owner decision (`sinter-acceptance-owner-exceptions/1`) must name the same candidate version, source commit, artifact SHA-256, scope and NOT-RUN targets with their reasons, `decided_by: "Owner"`, an RFC 3339 `decided_at` and the checker's fixed statement; the checker accepts it only with `--owner-exceptions-sha256 <sha256>` and then exits 3 (`verdict GO_WITH_OWNER_EXCEPTIONS`), never 0.
 
 ## How raw logs are tied to the claim
 
@@ -181,10 +203,11 @@ python3 release/check_acceptance_manifest.py \
   --bundle-archive sinter-v${VERSION}-acceptance-evidence.tar.gz \
   --artifact sinter-v${VERSION}-linux-x86_64.tar.gz \
   --sums sinter-v${VERSION}-acceptance-SHA256SUMS
-  # a Tier P (patch) manifest also: --full-reference <reference Tier F manifest>
+  # a Tier P (patch) manifest also: --full-reference <reference Tier F or Tier R manifest>
+  # NOT-RUN targets under an Owner decision also: --owner-exceptions-sha256 <sha256> (exit 3)
 ```
 
-`--bundle <dir>` checks an already extracted bundle directory instead of the archive, with the same rules. The checker needs `git`, `cargo` and a clone of the repository that contains `candidate.source_commit`: by default the checkout it runs from, otherwise `--repo <dir>`. Exit 0 means valid and `GO`; exit 1 prints one `FAIL` line per problem; exit 2 is a usage error.
+`--bundle <dir>` checks an already extracted bundle directory instead of the archive, with the same rules. The checker needs `git`, `cargo` and a clone of the repository that contains `candidate.source_commit`: by default the checkout it runs from, otherwise `--repo <dir>`. Exit 0 means valid and `GO`; exit 1 prints one `FAIL` line per problem; exit 2 is a usage error; exit 3 means valid with the verdict `GO_WITH_OWNER_EXCEPTIONS` (never `GO`).
 
 The checker's own threat-model tests run with `python3 -m unittest discover -s release/tests` (offline, synthetic fixtures only; they need `git` and `cargo`).
 
@@ -216,7 +239,7 @@ The numbers refer to the `RELEASE.md` state machine.
 
 1. **Step 4, Linux gate** — on supported Linux x86_64, at `RC_COMMIT`, run the pinned gate commands. Keep the full output as `validation/linux-gate.log` and record the `linux_validation` fields. Any FAIL stops the release before a build.
 2. **Step 6, freeze** — record the artifact name, size, and SHA-256, and the executable SHA-256.
-3. **Steps 7–9, acceptance** — run the harness against that frozen, extracted artifact on every required target of the approved tier (Tier F: all eight). Re-check both hashes on each target first. Capture one raw, sanitized log per target and record the fields above as they are produced, including `image`, observed from the target's boot disk while the acceptance runs (never filled in afterwards).
+3. **Steps 7–9, acceptance** — run the harness against that frozen, extracted artifact on every required target of the approved tier at its level (Tier F and Tier R: all eight). Re-check both hashes on each target first. Capture one raw, sanitized log per target and record the fields above as they are produced, including `image`, observed from the target's boot disk while the acceptance runs (never filled in afterwards).
 4. **Steps 10–11, assemble** — generate the manifest from the recorded values only, never from memory or estimates. Build the bundle directory and archive, and write `sinter-v${VERSION}-acceptance-SHA256SUMS`.
 5. **Step 12, validate** — run the full-mode checker (above) on the exact files to be staged. It must print `OK … (verdict GO)`.
 6. **Step 13, human review** — stage the three acceptance assets with the artifact. The reviewer checks the manifest, its Linux gate record, the checker output, and `RELEASE_MANIFEST.md`. The Owner approves the approval-set digest that covers these assets (`RELEASE.md` step 13).

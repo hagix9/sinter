@@ -1,6 +1,6 @@
 {
   "schema": "sinter-acceptance-manifest/2",
-  "acceptance_scope": "<full or patch>",
+  "acceptance_scope": "<full, representative or patch>",
   "required_targets": [
     "<target-label: full = the eight supported targets; patch = ubuntu2404, rocky9, one newer generation, the T-3 targets>"
   ],

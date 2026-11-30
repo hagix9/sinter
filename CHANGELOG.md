@@ -111,6 +111,31 @@ All notable changes to Sinter are documented in this file.
   local Rocky 10 VM, 1,000 mixed resources: plan p50 16.6 s → 8.9 s, audit
   10.2 s → 3.3 s (remote commands 1,759 → 767 and 1,009 → 17; DESIGN §69).
 
+### Release process
+
+- **Tier R acceptance (Owner decision 2026-12-01).** `RELEASE.md` adds Tier R
+  (`acceptance_scope: representative`), the default for minor and major
+  releases: all eight supported targets, Rocky Linux 9/10 and Ubuntu
+  24.04/26.04 with every check, AlmaLinux 9/10 and RHEL 9/10 with the
+  digest-pinned compatibility profile (`PASS_PROFILE`). Tier F (all eight
+  targets, every check) stays for the full 8-OS triggers, including at least
+  every third minor release; Tier P is unchanged. `tier_assess.py` takes the
+  impact selection (`--impact`) and the last Tier F manifest
+  (`--full8-manifest`) and answers `--request R`.
+- The frozen `linux-x86_64` artifact runs on x86_64 on every required target;
+  eligible local VMs come first (results under QEMU TCG are recorded
+  `PASS-EMULATED`, never native), GCE only for native-only items. The Linux
+  gate host and the Rocky Linux 9 builder may be local disposable x86_64 VMs
+  under emulation with the same prerequisites (strict mode unchanged).
+- The acceptance log records the guest's platform (`== observe platform`);
+  the manifest records each target's level, profile and environment, and the
+  checker refuses emulated evidence recorded as native, a Rocky Linux log for
+  an AlmaLinux or RHEL label and a profile that is not the pinned one.
+- A required target that did not run (for example RHEL without an approved
+  subscription path) is never a pass: it is published only under a written
+  Owner decision that names it, with the verdict `GO_WITH_OWNER_EXCEPTIONS`
+  (checker exit 3), never `GO`.
+
 ### Security
 
 - An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through
