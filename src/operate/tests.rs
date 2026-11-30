@@ -1765,6 +1765,52 @@ fn c1_cancel_published_after_the_pass_started_is_checked_before_the_claim() {
     assert_eq!(e.ledger_count("claimed"), 0);
 }
 
+/// L-R2: the approver CLI allows a new approval of the same request only
+/// when the earlier one was cancelled before the claim. After a cancel that
+/// came after the claim, the request's single-use marker is spent, so the
+/// CLI refuses instead of producing an approval the runner would refuse.
+#[test]
+fn lr2_reapproval_only_after_a_cancel_before_the_claim() {
+    // Cancelled before the claim: approvable again, and the new one runs.
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    e.runner().process_once().unwrap();
+    assert_eq!(e.state(&d)["state"], "cancelled");
+    assert_eq!(e.state(&d)["claimed"], false);
+    let d2 = e
+        .sign(&id, &e.key)
+        .expect("re-approval after a pre-claim cancel");
+    e.runner().process_once().unwrap();
+    assert_eq!(e.state(&d2)["state"], "succeeded");
+    assert_eq!(e.applies(), 1);
+
+    // Cancelled after the claim (during preflight): the CLI refuses.
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let c = valid_cancel(&d, &e.key2);
+    let appr = e.file("approvals");
+    let r = e.hooked_runner(
+        Mode::Plan,
+        Box::new(move || {
+            put_cancel(&appr, &c);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }),
+    );
+    r.process_once().unwrap();
+    assert_eq!(e.state(&d)["state"], "cancelled");
+    assert!(e.state(&d).get("claimed").is_none_or(|v| v != false));
+    let err = e.sign(&id, &e.key).unwrap_err();
+    assert!(
+        err.message.contains("before the runner claimed it"),
+        "{}",
+        err.message
+    );
+    assert_eq!(e.applies(), 0);
+}
+
 /// C-1: a cancellation arriving during the preflight re-plan (after the
 /// claim) stops the run before any change.
 #[test]

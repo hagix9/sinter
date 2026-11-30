@@ -1092,7 +1092,7 @@ impl Runner {
                 self.store.acc.runview_gid,
                 self.store.acc.runner_gid,
                 json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
-                       "state": "cancelled", "reason": reason}),
+                       "state": "cancelled", "claimed": false, "reason": reason}),
             )?;
             // Who cancelled: full view only (audit M-2).
             w.results(

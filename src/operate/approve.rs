@@ -593,11 +593,23 @@ pub fn existing_for_request(appr: &Dir, request_id: &str) -> Result<Vec<String>>
 
 /// The state of a run as the run store shows it (approver view).
 pub fn run_state(store: &Store, run_id: &str) -> Option<String> {
+    run_state_json(store, run_id).and_then(|v| v["state"].as_str().map(str::to_string))
+}
+
+fn run_state_json(store: &Store, run_id: &str) -> Option<J> {
     let runs = store.dir(layout::RUNS).ok()?;
     let d = runs.open_dir(run_id).ok()?.open_dir("public").ok()?;
     let (b, _) = d.read("state.json", 1024 * 1024).ok()?;
-    let v: J = serde_json::from_slice(&b).ok()?;
-    v["state"].as_str().map(str::to_string)
+    serde_json::from_slice(&b).ok()
+}
+
+/// Whether a request may be approved again after this earlier approval:
+/// only when the runner cancelled it before the claim (`claimed: false`).
+/// A run cancelled after the claim spent the request's single-use marker,
+/// so the runner would refuse a new approval (audit L-R2).
+fn cancelled_before_claim(store: &Store, run_id: &str) -> bool {
+    run_state_json(store, run_id)
+        .is_some_and(|v| v["state"] == "cancelled" && v["claimed"] == J::Bool(false))
 }
 
 /// Sign a prepared approval. `confirm` gets the rendering and the digest
@@ -622,9 +634,9 @@ pub fn sign(
     }
     let appr = ctx.store.dir(layout::APPROVALS)?;
     for d in existing_for_request(&appr, &p.request.request_id)? {
-        if run_state(&ctx.store, &d[..32]).as_deref() != Some("cancelled") {
+        if !cancelled_before_claim(&ctx.store, &d[..32]) {
             return Err(err(format!(
-                "this request already has an approval ({}…); it can be approved again only after that one was cancelled",
+                "this request already has an approval ({}…); it can be approved again only after that one was cancelled before the runner claimed it (a run cancelled later spent the request; request again)",
                 &d[..16]
             )));
         }

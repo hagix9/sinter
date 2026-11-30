@@ -577,7 +577,18 @@ The audit's verdict was CONDITIONAL GO with conditions C-1..C-4. Changes:
   (sinter-runview, which includes sinter-mcp, can read it; C-6 unchanged)
   records key fingerprints instead of principal names (I-9). Principal names
   remain in `allowed_signers` (world-readable by design) and in the approver
-  ledger (0600).
+  ledger (0600). A fingerprint in the runner ledger can be mapped back to a
+  principal through `allowed_signers`; principals are not secret, and the
+  point of C-3 is only that tunnel-facing views do not carry them (REAUDIT
+  L-R1). Ledger lines written before this change (development test stores
+  only; nothing was released) still contain principal names; such a store is
+  re-created rather than edited, because the ledger is hash-chained.
+- **L-R2 (REAUDIT-PHASE2).** A run cancelled before the claim is recorded
+  with `claimed: false`. The approver CLI signs a new approval for the same
+  request only after such a cancellation; after a cancellation that came
+  after the claim (preflight or apply), the request's single-use marker is
+  spent, so the CLI refuses and the requester must submit a new request.
+  Test: `lr2_reapproval_only_after_a_cancel_before_the_claim`.
 - **C-4 (M-3).** Tests for: a principal in `allowed_signers` that the target
   does not list (approval and cancellation), the live `executor.toml`
   re-check (host key, sudo), a cancellation of another run during a run, a
