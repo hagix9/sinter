@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tier F / Tier P assessment of a release (RELEASE.md step 2, T-1 to T-5).
+"""Tier F / Tier R / Tier P assessment of a release (RELEASE.md step 2, T-1 to T-5).
 
 docs/design/v1.15.0-release-and-acceptance.md §1.1. The tool collects the
 facts the tier depends on and applies the approved rules; the independent
@@ -24,11 +24,31 @@ Facts:
   - the answers file: each T-1 trigger that needs a human answer (yes/no with
     evidence), the T-3 targets, and the first available newer generation.
 
+v1.17.0 adds Tier R (acceptance_scope "representative", RELEASE.md
+§Acceptance tier): all eight targets, Rocky Linux and Ubuntu full, AlmaLinux
+and RHEL at the pinned compatibility profile. Tier R results when R (or P)
+is requested, P is not possible, and no full 8-OS trigger (acceptance-model.md
+§6.3) applies:
+  - the impact selection of the same diff (release/acceptance_impact.py
+    --json, --impact) is recorded and maps every changed path (no "unknown"
+    area); its full-scope reasons are listed for the answer below;
+  - each answer in full8_triggers (major_shared_core_change,
+    representative_compat_difference, arch_specific_defect,
+    audit_requests_full) and triggers.os_or_image_change is "no" with
+    evidence (anything else counts as yes);
+  - the last full 8-OS (Tier F) GO manifest is given (--full8-manifest) and
+    fewer than three minor or major releases, this one included, were
+    published after it (tags vX.Y.0): at least every third minor release is
+    Tier F.
+Otherwise the result is Tier F (all eight targets, every check). The tool
+never lowers a tier: Tier R is never the result of an F request.
+
 Usage:
   tier_assess.py --repo DIR --last-tag vX.Y.Z --source-candidate SHA
                  --executable sinter --answers ANSWERS.json
                  [--reference-manifest REF.json --releases-since X.Y.Z,...]
-                 --run-date YYYY-MM-DD --request F|P --out DIR
+                 [--impact IMPACT.json] [--full8-manifest F.json]
+                 --run-date YYYY-MM-DD --request F|R|P --out DIR
 
 Writes DIR/TIER_ASSESSMENT.json and DIR/TIER_ASSESSMENT.md. Exit 0 with the
 tier printed; 2 on a usage or input error (nothing is assumed).
@@ -74,6 +94,14 @@ STATIC_CRATES = {
     "ring", "rustls", "scrypt", "bcrypt-pbkdf", "zeroize",
 }
 ANSWERED_TRIGGERS = ("os_or_image_change",)
+# Tier R: acceptance-model.md §6.3 full 8-OS triggers a human answers with
+# evidence (an unanswered trigger counts as yes). os_or_image_change (above)
+# also counts: a supported-OS list change or a new point release adopted.
+FULL8_TRIGGERS = ("major_shared_core_change", "representative_compat_difference",
+                  "arch_specific_defect", "audit_requests_full")
+FULL8_MAX_MINORS = 3
+REPRESENTATIVE_LEVELS = {"ubuntu2404": "full", "ubuntu2604": "full", "rocky9": "full", "rocky10": "full",
+                         "rhel9": "compat-rhel", "rhel10": "compat-rhel", "alma9": "compat-alma", "alma10": "compat-alma"}
 
 
 class Bad(Exception):
@@ -225,8 +253,14 @@ def decide(facts, answers, request):
             reasons.append(f"T-1/T-5: more than {MAX_RELEASES} releases since the reference Tier F GO")
     if request != "P":
         reasons.append("Tier P not requested")
-    tier = "P" if not reasons else "F"
-    if tier == "F":
+    full8 = full8_reasons(facts, answers)
+    if request == "P" and not reasons:
+        tier = "P"
+    elif request in ("R", "P") and not full8:
+        tier = "R"
+    else:
+        tier = "F"
+    if tier in ("F", "R"):
         targets = list(LABELS)
     else:
         newer = answers.get("first_available_newer")
@@ -237,7 +271,49 @@ def decide(facts, answers, request):
             raise Bad("answers.t3_targets names an unknown target")
         want = {"ubuntu2404", "rocky9", newer, *t3}
         targets = [x for x in LABELS if x in want]
-    return tier, reasons, targets
+    return tier, reasons, targets, full8
+
+
+def full8_reasons(facts, answers):
+    """Why Tier R is not enough (acceptance-model.md §6.3); empty = Tier R."""
+    out = []
+    imp = facts.get("impact")
+    if imp is None:
+        out.append("impact selection (release/acceptance_impact.py --json) not recorded")
+    elif "unknown" in imp["areas"]:
+        out.append("impact: unmapped changed path(s) (area unknown)")
+    a = answers.get("full8_triggers") or {}
+    for t in FULL8_TRIGGERS:
+        x = a.get(t) or {}
+        if x.get("answer") != "no" or not x.get("evidence"):
+            out.append(f"full 8-OS trigger {t} is not answered no with evidence")
+    x = (answers.get("triggers") or {}).get("os_or_image_change") or {}
+    if x.get("answer") != "no" or not x.get("evidence"):
+        out.append("full 8-OS trigger os_or_image_change (supported OS list or point release) is not answered no with evidence")
+    f8 = facts.get("full8")
+    if f8 is None:
+        out.append("no full 8-OS (Tier F) GO manifest given")
+    elif len(f8["minors_since"]) >= FULL8_MAX_MINORS:
+        out.append(f"{len(f8['minors_since'])} minor or major releases since the last full 8-OS release "
+                   f"{f8['version']} (at least every third minor release is Tier F)")
+    return out
+
+
+def minors_since(repo, base, new_v, kind):
+    """X.Y.0 releases (tags) after `base` and before the candidate, plus the
+    candidate when it is a minor or major release."""
+    tags = git(repo, "tag", "--list", "v*").split()
+    found = set()
+    for t in tags:
+        m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", t)
+        if m:
+            v = tuple(int(x) for x in m.groups())
+            if v[2] == 0 and base < v < new_v:
+                found.add(v)
+    out = [".".join(map(str, v)) for v in sorted(found)]
+    if kind in ("minor", "major"):
+        out.append(".".join(map(str, new_v)))
+    return out
 
 
 def main(argv):
@@ -250,7 +326,9 @@ def main(argv):
     ap.add_argument("--reference-manifest")
     ap.add_argument("--releases-since", default="")
     ap.add_argument("--run-date", required=True)
-    ap.add_argument("--request", required=True, choices=["F", "P"])
+    ap.add_argument("--impact")
+    ap.add_argument("--full8-manifest")
+    ap.add_argument("--request", required=True, choices=["F", "R", "P"])
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     try:
@@ -289,8 +367,9 @@ def main(argv):
         if a.reference_manifest:
             raw = open(a.reference_manifest, "rb").read()
             doc = json.loads(raw.decode("utf-8"))
-            if doc.get("schema") != "sinter-acceptance-manifest/2" or doc.get("acceptance_scope") != "full" or doc.get("verdict") != "GO":
-                raise Bad("--reference-manifest is not a full-scope /2 GO manifest")
+            if (doc.get("schema") != "sinter-acceptance-manifest/2"
+                    or doc.get("acceptance_scope") not in ("full", "representative") or doc.get("verdict") != "GO"):
+                raise Bad("--reference-manifest is not a full- or representative-scope /2 GO manifest")
             fin = doc["run"]["finished_at"]
             fin_date = datetime.date.fromisoformat(fin[:10])
             ref = {"version": doc["candidate"]["version"], "manifest_sha256": hashlib.sha256(raw).hexdigest(),
@@ -299,7 +378,30 @@ def main(argv):
         since = [x for x in a.releases_since.split(",") if x]
         if not all(re.fullmatch(r"\d+\.\d+\.\d+", x) for x in since):
             raise Bad("--releases-since must list X.Y.Z versions")
+        impact = None
+        if a.impact:
+            idoc = json.load(open(a.impact, encoding="utf-8"))
+            if not isinstance(idoc, dict) or idoc.get("schema") != "sinter-acceptance-impact-selection/1":
+                raise Bad("--impact is not a sinter-acceptance-impact-selection/1 document")
+            if sorted(idoc.get("changed_paths") or []) != sorted(paths):
+                raise Bad("--impact was not made for this diff (changed_paths differ from last tag..source candidate)")
+            if not isinstance(idoc.get("areas"), list) or not isinstance(idoc.get("reasons"), list):
+                raise Bad("--impact has no areas/reasons")
+            impact = {"sha256": hashlib.sha256(open(a.impact, "rb").read()).hexdigest(),
+                      "full_scope": bool(idoc.get("full_scope")), "areas": idoc["areas"], "reasons": idoc["reasons"]}
+        full8 = None
+        if a.full8_manifest:
+            raw8 = open(a.full8_manifest, "rb").read()
+            d8 = json.loads(raw8.decode("utf-8"))
+            if d8.get("schema") != "sinter-acceptance-manifest/2" or d8.get("acceptance_scope") != "full" or d8.get("verdict") != "GO":
+                raise Bad("--full8-manifest is not a full-scope (8-OS) /2 GO manifest")
+            v8 = d8["candidate"]["version"]
+            if not re.fullmatch(r"\d+\.\d+\.\d+", v8):
+                raise Bad("--full8-manifest has no X.Y.Z version")
+            full8 = {"version": v8, "manifest_sha256": hashlib.sha256(raw8).hexdigest(),
+                     "minors_since": minors_since(a.repo, tuple(int(x) for x in v8.split(".")), new_v, kind)}
         facts = {
+            "impact": impact, "full8": full8,
             "last_tag": a.last_tag, "tag_commit": tag_commit, "source_candidate": a.source_candidate,
             "old_version": ".".join(map(str, old_v)), "new_version": ".".join(map(str, new_v)),
             "release_kind": kind, "changed_paths": len(paths), "os_code_paths": os_paths,
@@ -310,13 +412,19 @@ def main(argv):
         }
         if kind == "same":
             raise Bad("the source candidate does not raise the version")
-        tier, reasons, targets = decide(facts, answers, a.request)
-    except (Bad, OSError, ValueError, KeyError) as e:
+        tier, reasons, targets, full8_why = decide(facts, answers, a.request)
+    except (Bad, OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         print(f"tier_assess: {e}", file=sys.stderr)
         return 2
+    scope = {"P": "patch", "R": "representative", "F": "full"}[tier]
+    levels = {t: (REPRESENTATIVE_LEVELS[t] if tier == "R" else "full") for t in targets}
+    # reasons_for_tier_f keeps its v1.15.0 meaning for P and F results (why the
+    # release is not Tier P); for a Tier R result it is empty.
     result = {"schema": "sinter-tier-assessment/1", "requested": a.request, "tier": tier,
-              "acceptance_scope": "patch" if tier == "P" else "full", "required_targets": targets,
-              "reasons_for_tier_f": reasons, "facts": facts, "answers": answers}
+              "acceptance_scope": scope, "required_targets": targets, "target_levels": levels,
+              "reasons_for_tier_f": [] if tier in ("P", "R") else reasons + [r for r in full8_why if r not in reasons],
+              "reasons_against_tier_p": [] if tier == "P" else reasons,
+              "full8_reasons": full8_why, "facts": facts, "answers": answers}
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "TIER_ASSESSMENT.json"), "x", encoding="utf-8") as f:
         json.dump(result, f, indent=2, sort_keys=True)
@@ -324,13 +432,18 @@ def main(argv):
     md = [f"# Tier assessment: {facts['old_version']} -> {facts['new_version']}", "",
           f"- Requested: Tier {a.request}; result: **Tier {tier}** (scope {result['acceptance_scope']})",
           f"- Required targets: {', '.join(targets)}",
+          f"- Target levels: {json.dumps(levels, sort_keys=True)}",
+          f"- Impact selection: {json.dumps(facts['impact'], sort_keys=True) if facts['impact'] else 'not recorded'}",
+          f"- Last full 8-OS release: {json.dumps(facts['full8'], sort_keys=True) if facts['full8'] else 'not given'}",
           f"- Diff {a.last_tag}..{a.source_candidate[:12]}: {len(paths)} paths; release kind {kind}",
           f"- ABI: {json.dumps(abi, sort_keys=True)}; reference: {json.dumps(ref_abi, sort_keys=True)}",
           f"- Reference Tier F: {json.dumps(ref, sort_keys=True)}; releases since: {since or 'none'}",
           f"- Crates changed in Cargo.lock: {changed_crates or 'none'}",
           f"- Static SSH/crypto/compression (and *-sys) crates changed: {static_changes or 'none'}", "",
-          "## Reasons the release is Tier F", ""]
+          "## Reasons the release is not Tier P", ""]
     md += [f"- {r}" for r in reasons] or ["- none"]
+    md += ["", "## Full 8-OS (Tier F) triggers (acceptance-model.md §6.3)", ""]
+    md += [f"- {r}" for r in full8_why] or ["- none"]
     md += ["", "Needs the independent review and the Owner's approval of the tier (T-4)."]
     with open(os.path.join(a.out, "TIER_ASSESSMENT.md"), "x", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")

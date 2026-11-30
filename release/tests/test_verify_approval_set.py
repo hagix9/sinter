@@ -122,6 +122,7 @@ class Fixture:
             d = os.path.join(self.evidence, "runs", rid)
             start = f"2026-01-01T0{i}:00:00Z"
             raw = [f"== acceptance start 2026-01-01T0{i}:00:30Z label={lb}",
+                   "== observe platform arch=x86_64 virt=kvm cpu_tcg=no",
                    f"OBSERVED_ARTIFACT_SHA={self.art_sha}", f"OBSERVED_EXECUTABLE_SHA={EXE}",
                    f"OBSERVED_VERSION=sinter {VERSION}", f"OS_NAME={OS[lb][0]} OS_VERSION={OS[lb][1]} ARCH=x86_64",
                    f"connected to fixture-vm-{i} in fixture-project"]
@@ -198,6 +199,7 @@ class Fixture:
                             "finished_at": rj["finished_at"], "artifact_sha256": self.art_sha,
                             "executable_sha256": EXE, "version_output": f"sinter {VERSION}",
                             "checks": self.checks(n), "verdict": "PASS",
+                            "environment": {"execution": "native", "driver": "gce"},
                             "log": {"path": f"logs/{lb}.log", "sha256": H(files[f"logs/{lb}.log"])}})
         files["validation/linux-gate.log"] = b"== step root-test start\n== step root-test rc=0 end\n"
         man = {"schema": "sinter-acceptance-manifest/1",

@@ -24,7 +24,7 @@ before any cloud call.
 | `SINTER_EXP_ART`, `SINTER_EXP_EXE` | step-6 tarball / executable SHA-256 |
 | `SINTER_EXP_VER` | expected `sinter --version` line |
 | `SINTER_SANITIZE_PATTERNS` | optional: a local, untracked `<regex><TAB><replacement>` file with extra identifiers to mask in published logs |
-| `SINTER_ACCEPTANCE_SCOPE`, `SINTER_P5_TARGETS` | collector only (from v1.15.0): the approved tier, `full` (default) or `patch`, and the comma-separated target set. `full` needs exactly the eight labels; `patch` needs `ubuntu2404`, `rocky9` and one of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`. Anything else stops with exit 64 |
+| `SINTER_ACCEPTANCE_SCOPE`, `SINTER_P5_TARGETS` | collector only (from v1.15.0): the approved tier, `full` (default), `representative` (Tier R, v1.17.0) or `patch`, and the comma-separated target set. `full` and `representative` need exactly the eight labels (or none given); `patch` needs `ubuntu2404`, `rocky9` and one of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`. Anything else stops with exit 64 |
 
 `GCLOUD` may name a different `gcloud` executable (the tests use a fake one).
 
@@ -55,9 +55,18 @@ Every run writes `runs/<run-id>/` (`driver.log`, `run.json`, `result`, the
 raw log and a `scripts/` copy with its SHA-256 sums) and appends to
 `INDEX.tsv`; a used run directory is never reused. `collect-evidence.py`
 gathers the PASS runs; GO requires a verified PASS for every label of the
-approved target set (Tier F: all eight; the set comes only from
+approved target set (Tier F: all eight; Tier R: all eight, AlmaLinux/RHEL as
+`PASS_PROFILE` of their own pinned profile; the set comes only from
 `SINTER_ACCEPTANCE_SCOPE` and `SINTER_P5_TARGETS`, never from the runs found)
-and an Owner approval signed with `approve.py`. `sanitize.py <label> <raw> <out>` writes the publishable log: it
+and an Owner approval signed with `approve.py` (with the same
+`SINTER_ACCEPTANCE_SCOPE`, and `--owner-exceptions` when the collector has
+one). A required label without a run is NO-GO unless an Owner decision
+(`--owner-exceptions FILE`, `sinter-acceptance-owner-exceptions/1`, RELEASE.md
+§Required targets that cannot run) names it; the verdicts are then
+`PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` and `GO_WITH_OWNER_EXCEPTIONS`, never
+`PENDING_OWNER_APPROVAL` or `GO`, and the decision's SHA-256 is part of the
+evidence digest. The summary lists the scope and each label's execution mode
+(`environment: <label>=native|emulated|not-recorded`). `sanitize.py <label> <raw> <out>` writes the publishable log: it
 masks the project, the zone and the instance names from `SINTER_SPECS` as
 literals, plus generic hosts, users, paths and addresses, and writes nothing
 if any of the run's identifiers would remain.
@@ -70,7 +79,10 @@ v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`, 112 fr
 changed v1.16.0 checks (`v116-bundle-nested`, `v116-locale`, `v116-tuned-verify`, `v116-pg-plan`,
 `v116-secrets-keygen`) add `   DIAG` lines on a FAIL: the command, its exit code, the JSON results
 (or the start of a non-JSON stdout) and stderr, each capped; a private key is never printed. Each prints one `== check <id> ok|FAIL` line, or
-`== check <id> NOT_APPLICABLE <reason>` (below). From v1.12.0 two sections cover the plugin
+`== check <id> NOT_APPLICABLE <reason>` (below). From v1.17.0 the log's second line is the
+guest's own platform observation, `== observe platform arch=<uname -m> virt=<systemd-detect-virt>
+cpu_tcg=<yes|no>` (`virt=qemu` or a TCG CPU = full-system emulation); it is no check, and the
+collector and the manifest checker derive native or emulated from it. From v1.12.0 two sections cover the plugin
 commands (`plugin-checks`: list, verify, install, remove and the partial mutate
 permission, against a plugin root inside the run's private directory, never the
 default root, and without running `firewall-cmd`) and `recipe_vars`
@@ -394,8 +406,11 @@ checks (`v117-package-timeout`, `v117-kernel-core-multiversion`,
 and NOT_RUN there. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
 when the profile line names that file's digest, the label is the profile's and
 the NOT_RUN set is exactly the profile's; its verdict is `PASS_PROFILE`, never
-`PASS`. `collect-evidence.py` re-verifies a `PASS_PROFILE` run and lists its
-NOT_RUN count, but does not accept it as PASS (RELEASE.md Tier F is unchanged).
+`PASS`. `collect-evidence.py` re-verifies a `PASS_PROFILE` run and accepts it
+only under Tier R (`SINTER_ACCEPTANCE_SCOPE=representative`), only for an
+AlmaLinux or RHEL label running its own profile, and only when the run's
+recorded profile copy is byte-identical to the collector's
+`compat-profiles.json`; under Tier F and Tier P it is NO-GO.
 
 ### Result classes (`classify-results.py`)
 
@@ -427,4 +442,8 @@ Tests: `test_acceptance_local.py` (profiles, profile verdicts, result classes,
 host-key pinning, the SSH driver and the Lima driver against fake `ssh`,
 `limactl`, `diskutil` and `ssh-keyscan`: host key mismatch and missing
 fingerprint are HOLD, a hash mismatch stops, a host share is ineligible,
-NOT_RUN is never a pass) and `test_acceptance_impact.py`.
+NOT_RUN is never a pass), `test_acceptance_impact.py` and
+`test_acceptance_tier_r.py` (Tier R in the manifest checker, the collector,
+`approve.py` and `tier_assess.py`: missing target, NOT_RUN counted as passed,
+emulated recorded as native, profile digest mismatch, a Rocky Linux log for an
+AlmaLinux label, Owner exceptions missing, unacknowledged or mismatched).

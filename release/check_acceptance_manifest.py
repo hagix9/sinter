@@ -8,6 +8,7 @@ Usage:
       --artifact sinter-vX.Y.Z-linux-x86_64.tar.gz
       [--sums sinter-vX.Y.Z-acceptance-SHA256SUMS] [--repo DIR]
       [--full-reference REFERENCE-MANIFEST.json]   (schema /2, patch scope)
+      [--owner-exceptions-sha256 HEX]   (schema /2, NOT-RUN targets under an Owner decision)
   check_acceptance_manifest.py --template release/acceptance-manifest.template.json
 
 Schema /2 (v1.15.0, docs/design/v1.15.0-release-and-acceptance.md §1.2, §2)
@@ -19,6 +20,27 @@ only with failed == 0, skipped == 0, total > 0 and every not-applicable check
 allowed by the bundled harness/applicability.json and proven by its bundled
 log; the log's end line must equal the recorded counts. Not-applicable
 checks are never counted as passed. Schema /1 is unchanged.
+
+v1.17.0 (RELEASE.md §Acceptance tier) adds, still under /2:
+  - acceptance_scope "representative" (Tier R): all eight targets at the
+    fixed levels of REPRESENTATIVE_LEVELS (target_levels): Rocky Linux and
+    Ubuntu run every check (verdict PASS), AlmaLinux and RHEL the pinned
+    compatibility profile (verdict PASS_PROFILE, checks.not_run = the
+    profile's NOT_RUN count); compat_profile pins the bundled
+    harness/compat-profiles.json, which must equal the file at the candidate
+    commit. Each log must be the label's (start line, OS line) and run exactly
+    the expected (full) or the profile's (compat) checks;
+  - targets[].environment {execution native|emulated, driver}: required in
+    Tier R and whenever the log carries the platform observation; the
+    observation (virt=qemu or a TCG CPU = emulated) must agree, so emulated
+    evidence is never accepted as native;
+  - not_run_targets + owner_exceptions (full or representative scope): a
+    required target that did not run is never a pass; it is accepted only
+    with the Owner decision owner/owner-exceptions.json in the bundle (same
+    candidate, artifact, scope, targets and reasons, fixed statement),
+    acknowledged by --owner-exceptions-sha256. The verdict is then
+    GO_WITH_OWNER_EXCEPTIONS and the exit code 3, never GO / 0;
+  - a patch manifest's reference may be a full or representative GO manifest.
 
 A real manifest passes only when all of the following hold (see
 release/ACCEPTANCE_EVIDENCE.md):
@@ -44,7 +66,8 @@ directory, so that cargo can list its targets.
 --template checks only the structure of the placeholder template.
 
 Standard library only (plus the git and cargo executables).
-Exit 0 = valid, 1 = invalid, 2 = usage error.
+Exit 0 = valid (verdict GO), 1 = invalid, 2 = usage error,
+3 = valid with verdict GO_WITH_OWNER_EXCEPTIONS (never GO).
 """
 import argparse
 import datetime
@@ -66,6 +89,37 @@ SCHEMA2 = "sinter-acceptance-manifest/2"
 APPLICABILITY_PATH = "harness/applicability.json"
 APPLICABILITY_SCHEMA = "sinter-acceptance-applicability/1"
 NEWER_TARGETS = ("ubuntu2604", "rocky10", "rhel10", "alma10")
+# Tier R (acceptance_scope "representative", v1.17.0; RELEASE.md §Acceptance
+# tier): every supported target is required, at a fixed minimum level. The
+# Rocky Linux (EL representative) and Ubuntu targets run every check ("full");
+# AlmaLinux and RHEL run the digest-pinned compatibility profile ("compat",
+# verdict PASS_PROFILE). A compat target may carry a full run (more, never
+# less). The matrix is a reviewed change of this table, never manifest input.
+SCOPES = ("full", "representative", "patch")
+REPRESENTATIVE_LEVELS = {
+    "ubuntu2404": "full", "ubuntu2604": "full", "rocky9": "full", "rocky10": "full",
+    "alma9": "compat", "alma10": "compat", "rhel9": "compat", "rhel10": "compat",
+}
+COMPAT_PROFILE_OF = {"alma9": "compat-alma", "alma10": "compat-alma", "rhel9": "compat-rhel", "rhel10": "compat-rhel"}
+PROFILES_PATH = "harness/compat-profiles.json"
+PROFILES_SCHEMA = "sinter-acceptance-profiles/1"
+# environment.driver -> the only execution mode it can have (None: either,
+# decided by the guest's own platform observation).
+ENV_DRIVERS = {"gce": "native", "lima-vz": "native", "lima-qemu": "emulated", "qemu-tcg": "emulated", "ssh": None}
+# A required target that did not run is never a pass. It may be published only
+# under a written Owner decision that names it (owner/owner-exceptions.json in
+# the bundle, acknowledged on the command line by its SHA-256); the verdict is
+# then GO_WITH_OWNER_EXCEPTIONS (exit 3), never GO.
+OWNER_EXCEPTIONS_PATH = "owner/owner-exceptions.json"
+OWNER_EXCEPTIONS_SCHEMA = "sinter-acceptance-owner-exceptions/1"
+OWNER_EXCEPTIONS_STATEMENT = (
+    "The listed required targets were not run for this candidate. They are recorded NOT-RUN, never PASS, "
+    "and I accept the publication of this candidate without them.")
+VERDICT_EXCEPTIONS = "GO_WITH_OWNER_EXCEPTIONS"
+EXIT_EXCEPTIONS = 3
+PLATFORM_LINE = re.compile(r"(?m)^== observe platform.*$")
+PLATFORM_FORM = re.compile(r"^== observe platform arch=([a-z0-9_]+) virt=([a-z0-9-]+) cpu_tcg=(yes|no)$")
+OS_LINE = re.compile(r"(?m)^OS_NAME=(.*) OS_VERSION=(\S*) ARCH=(\S*)$")
 # NOT APPLICABLE proofs: reason -> (every line of the observation's kind, the
 # one fixed form, what that form must show). The same rules as the harness's
 # raw-verdict.py (PROOFS); v1.16.0 adds four reasons
@@ -530,14 +584,22 @@ def check(doc, template, errors, refs):
     lv = req(doc, "linux_validation", dict, "$", errors) or {}
     check_linux_gate(lv, commit, run_start, template, errors, refs, facts)
 
+    rep = v2 and facts.get("scope") == "representative"
+    if rep and not template and not any(isinstance(f, dict) and f.get("path") == PROFILES_PATH for f in files):
+        errors.append(f"harness.files: a representative-scope manifest lists {PROFILES_PATH}")
     targets = req(doc, "targets", list, "$", errors) or []
     if not targets:
         errors.append("targets: must not be empty")
     sums = {"total": 0, "passed": 0, "failed": 0, "skipped": 0}
     if v2:
         sums["not_applicable"] = 0
+    if rep:
+        sums["not_run"] = 0
     facts["na"] = {}
     facts["counts"] = {}
+    facts["levels"] = {}
+    facts["env"] = {}
+    facts["os"] = {}
     labels = set()
     all_pass = bool(targets)
     for i, t in enumerate(targets):
@@ -582,11 +644,24 @@ def check(doc, template, errors, refs):
                 errors.append(f"{w}: executable_sha256 differs from the candidate executable")
             if version and t.get("version_output") != f"sinter {version}":
                 errors.append(f"{w}.version_output: must be 'sinter {version}'")
+            if label:
+                facts["os"][label] = (os_name, os_version)
+        level = check_target_level(t, w, label, rep, template, errors, facts) if v2 else "full"
+        if v2:
+            check_target_env(t, w, label, template, errors, facts)
         ch = req(t, "checks", dict, w, errors) or {}
         vals = {k: req(ch, k, int, f"{w}.checks", errors) for k in sums}
         na_ok = True
         if None not in vals.values():
-            if v2:
+            if rep:
+                if not template and (vals["passed"] + vals["failed"] + vals["skipped"] + vals["not_applicable"]
+                                     + vals["not_run"] != vals["total"]):
+                    errors.append(f"{w}.checks: passed + failed + skipped + not_applicable + not_run != total")
+                if not template and (vals["not_run"] == 0) != (level == "full"):
+                    errors.append(f"{w}.checks.not_run: must be 0 for a full run and the profile's count for a compat run")
+                    na_ok = False
+                na_ok = check_na_list(t, w, label, vals["not_applicable"], template, errors, facts) and na_ok
+            elif v2:
                 if not template and vals["passed"] + vals["failed"] + vals["skipped"] + vals["not_applicable"] != vals["total"]:
                     errors.append(f"{w}.checks: passed + failed + skipped + not_applicable != total")
                 na_ok = check_na_list(t, w, label, vals["not_applicable"], template, errors, facts)
@@ -603,10 +678,11 @@ def check(doc, template, errors, refs):
                         and (vals.get("total") or 0) > 0 and na_ok)
             else:
                 good = vals.get("failed") == 0 and (vals.get("total") or 0) > 0
-            expect = "PASS" if good else "FAIL"
+            passing = "PASS_PROFILE" if level == "compat" else "PASS"
+            expect = passing if good else "FAIL"
             if verdict != expect:
                 errors.append(f"{w}.verdict: must be {expect}")
-            if verdict != "PASS":
+            if verdict != passing:
                 all_pass = False
         lg = req(t, "log", dict, w, errors) or {}
         lp = req(lg, "path", str, f"{w}.log", errors)
@@ -614,8 +690,9 @@ def check(doc, template, errors, refs):
         match(ls, HEX64, f"{w}.log.sha256", errors, template)
         if not template and label and LABEL.match(label):
             check_ref(lp, ls, f"{w}.log", errors, refs, exact=f"logs/{label}.log")
+    not_run = check_not_run_targets(doc, v2, required, labels, template, errors, refs, facts)
     if not template:
-        for label in sorted(required - labels):
+        for label in sorted(required - labels - not_run):
             errors.append(f"targets: required target {label} is missing")
     facts["labels"] = labels
 
@@ -629,10 +706,13 @@ def check(doc, template, errors, refs):
             if tvals.get(k) != sums[k]:
                 errors.append(f"totals.{k}: does not equal the sum over targets")
         expect = "GO" if all_pass and sums["failed"] == 0 and (not v2 or sums["skipped"] == 0) else "NO-GO"
+        if expect == "GO" and not_run:
+            expect = VERDICT_EXCEPTIONS
         if verdict != expect:
             errors.append(f"$.verdict: must be {expect}")
-        elif verdict != "GO":
+        elif verdict == "NO-GO":
             errors.append("$.verdict: NO-GO evidence cannot support a release")
+    facts["verdict"] = verdict
     bundle_name = req(doc, "evidence_bundle", str, "$", errors)
     if version and bundle_name != f"sinter-v{version}-acceptance-evidence.tar.gz":
         errors.append("evidence_bundle: does not match the naming contract")
@@ -655,8 +735,8 @@ def check_scope_v2(doc, template, errors, facts):
     """acceptance_scope, required_targets, abi and (patch) full_reference of a
     /2 manifest. Returns the required target set."""
     scope = req(doc, "acceptance_scope", str, "$", errors)
-    if not template and scope not in ("full", "patch"):
-        errors.append("$.acceptance_scope: must be full or patch")
+    if not template and scope not in SCOPES:
+        errors.append("$.acceptance_scope: must be full or patch (Tier F, Tier P) or representative (Tier R)")
     facts["scope"] = scope
     rt = req(doc, "required_targets", list, "$", errors) or []
     ok_labels = [x for x in rt if isinstance(x, str)]
@@ -667,8 +747,8 @@ def check_scope_v2(doc, template, errors, facts):
         unknown = sorted(req_set - set(REQUIRED_TARGETS))
         if unknown:
             errors.append(f"$.required_targets: unknown target(s) {unknown}")
-        if scope == "full" and req_set != set(REQUIRED_TARGETS):
-            errors.append("$.required_targets: full scope requires exactly the eight supported targets")
+        if scope in ("full", "representative") and req_set != set(REQUIRED_TARGETS):
+            errors.append(f"$.required_targets: {scope} scope requires exactly the eight supported targets")
         if scope == "patch":
             if req_set == set(REQUIRED_TARGETS):
                 errors.append("$.required_targets: a patch scope never names all eight targets (that is full scope)")
@@ -676,6 +756,20 @@ def check_scope_v2(doc, template, errors, facts):
                 errors.append("$.required_targets: patch scope requires ubuntu2404 and rocky9")
             if not req_set & set(NEWER_TARGETS):
                 errors.append("$.required_targets: patch scope requires one of " + ", ".join(NEWER_TARGETS))
+    if scope == "representative":
+        tl = req(doc, "target_levels", dict, "$", errors)
+        if not template and tl is not None and tl != REPRESENTATIVE_LEVELS:
+            errors.append("$.target_levels: must be the Tier R matrix (Rocky Linux and Ubuntu full, "
+                          "AlmaLinux and RHEL compat)")
+        cp = req(doc, "compat_profile", dict, "$", errors) or {}
+        req(cp, "version", str, "compat_profile", errors)
+        cps = req(cp, "sha256", str, "compat_profile", errors)
+        match(cps, HEX64, "compat_profile.sha256", errors, template)
+        facts["compat_profile"] = cp
+    elif not template:
+        for k in ("target_levels", "compat_profile"):
+            if k in doc:
+                errors.append(f"$.{k}: only a representative-scope manifest names it")
     abi = req(doc, "abi", dict, "$", errors) or {}
     dt = req(abi, "dt_needed", list, "abi", errors)
     mg = req(abi, "max_glibc", str, "abi", errors)
@@ -706,6 +800,293 @@ def check_scope_v2(doc, template, errors, facts):
         errors.append("$.full_reference: only a patch scope names a reference")
     facts["full_reference"] = fr if isinstance(fr, dict) else None
     return req_set
+
+
+def check_target_level(t, w, label, rep, template, errors, facts):
+    """targets[].level (and profile) of a /2 manifest: only Tier R names a
+    level; it is at least the matrix level of the label (a compat label may
+    carry a full run). Returns "full", "compat" or None (invalid)."""
+    if not rep:
+        if not template and ("level" in t or "profile" in t):
+            errors.append(f"{w}: only a representative-scope manifest names a level or profile")
+        return "full"
+    level = req(t, "level", str, w, errors)
+    if template:
+        return level
+    want = REPRESENTATIVE_LEVELS.get(label)
+    if level not in ("full", "compat"):
+        errors.append(f"{w}.level: must be full or compat")
+        return None
+    if want == "full" and level != "full":
+        errors.append(f"{w}.level: {label} is a representative target and needs a full run")
+        return None
+    if level == "compat":
+        pr = req(t, "profile", dict, w, errors) or {}
+        name = req(pr, "name", str, f"{w}.profile", errors)
+        if name is not None and name != COMPAT_PROFILE_OF.get(label):
+            errors.append(f"{w}.profile.name: {label} runs {COMPAT_PROFILE_OF.get(label)}, not {name}")
+        cp = facts.get("compat_profile") or {}
+        if pr.get("version") != cp.get("version") or pr.get("sha256") != cp.get("sha256"):
+            errors.append(f"{w}.profile: version and sha256 must equal compat_profile (one pinned profile file)")
+    elif "profile" in t:
+        errors.append(f"{w}.profile: a full run names no profile")
+    if label:
+        facts["levels"][label] = level
+    return level
+
+
+def check_target_env(t, w, label, template, errors, facts):
+    """targets[].environment of a /2 manifest: how the target ran (required
+    for Tier R and for every log that carries the platform observation; checked
+    against that observation in check_platform_bundle)."""
+    env = t.get("environment")
+    if env is None:
+        if facts.get("scope") == "representative" and not template:
+            errors.append(f"{w}.environment: missing (Tier R records native or emulated execution and the driver)")
+        return
+    if not isinstance(env, dict):
+        errors.append(f"{w}.environment: expected dict")
+        return
+    ex = req(env, "execution", str, f"{w}.environment", errors)
+    drv = req(env, "driver", str, f"{w}.environment", errors)
+    if template:
+        return
+    if ex not in ("native", "emulated"):
+        errors.append(f"{w}.environment.execution: must be native or emulated")
+        return
+    if drv not in ENV_DRIVERS:
+        errors.append(f"{w}.environment.driver: must be one of {', '.join(sorted(ENV_DRIVERS))}")
+        return
+    if ENV_DRIVERS[drv] not in (None, ex):
+        errors.append(f"{w}.environment: driver {drv} is always {ENV_DRIVERS[drv]}, not {ex}")
+    if label:
+        facts["env"][label] = ex
+
+
+def check_not_run_targets(doc, v2, required, labels, template, errors, refs, facts):
+    """$.not_run_targets and $.owner_exceptions: a required target that did not
+    run, listed with its reason, only under an Owner decision in the bundle.
+    Returns the set of NOT-RUN labels (empty unless all of it is consistent
+    enough to be checked further; a missing target stays an error)."""
+    nrt = doc.get("not_run_targets")
+    oe = doc.get("owner_exceptions")
+    facts["not_run"] = []
+    facts["owner_exceptions"] = None
+    if template or (nrt is None and oe is None):
+        return set()
+    if not v2 or facts.get("scope") not in ("full", "representative"):
+        errors.append("$.not_run_targets: only a full or representative /2 manifest lists NOT-RUN targets "
+                      "(Tier P lists its NOT RUN targets in the release notes)")
+        return set()
+    if not isinstance(nrt, list) or not nrt:
+        errors.append("$.not_run_targets: must be a non-empty list when owner_exceptions is given")
+        return set()
+    out = []
+    for i, e in enumerate(nrt):
+        w = f"not_run_targets[{i}]"
+        lb = req(e, "label", str, w, errors)
+        reason = req(e, "reason", str, w, errors)
+        if lb is None or reason is None:
+            return set()
+        if lb not in required:
+            errors.append(f"{w}.label: {lb} is not a required target")
+            return set()
+        if lb in labels:
+            errors.append(f"{w}.label: {lb} has a run in targets (a target is either run or NOT-RUN)")
+            return set()
+        if not reason.strip() or len(reason) > 300:
+            errors.append(f"{w}.reason: must be a non-empty reason of at most 300 characters")
+            return set()
+        out.append((lb, reason))
+    if len({lb for lb, _ in out}) != len(out):
+        errors.append("$.not_run_targets: a target is listed twice")
+        return set()
+    if not isinstance(oe, dict):
+        errors.append("$.owner_exceptions: missing (a NOT-RUN required target needs the Owner's written decision)")
+        return set()
+    p = req(oe, "path", str, "owner_exceptions", errors)
+    s = req(oe, "sha256", str, "owner_exceptions", errors)
+    match(s, HEX64, "owner_exceptions.sha256", errors, template)
+    if p is None or s is None:
+        return set()
+    check_ref(p, s, "owner_exceptions", errors, refs, exact=OWNER_EXCEPTIONS_PATH)
+    facts["not_run"] = sorted(out)
+    facts["owner_exceptions"] = oe
+    return {lb for lb, _ in out}
+
+
+def _one(rx, text):
+    lines = rx.findall(text)
+    return lines[0] if len(lines) == 1 else None
+
+
+def load_profiles(files, facts, errors):
+    """The bundled compatibility profile file of a Tier R manifest: pinned by
+    compat_profile, consistent with the matrix. Returns
+    {name: (version, sha, not_run_blocks, NOT_RUN ids, run ids)} and the full
+    expected check set, or (None, None)."""
+    raw = files.get(PROFILES_PATH)
+    cp = facts.get("compat_profile") or {}
+    if raw is None:
+        errors.append(f"{PROFILES_PATH}: missing (Tier R pins the compatibility profiles)")
+        return None, None
+    sha = hashlib.sha256(raw).hexdigest()
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        assert isinstance(doc, dict) and doc.get("schema") == PROFILES_SCHEMA
+        version, blocks, profs = str(doc["version"]), doc["blocks"], doc["profiles"]
+        out, full = {}, None
+        for name in sorted(set(COMPAT_PROFILE_OF.values())):
+            pr = profs[name]
+            skip = list(pr["not_run_blocks"])
+            nr = {c for b in skip for c in blocks[b]}
+            run = set(pr["run_checks"])
+            assert nr and run and not (nr & run)
+            assert set(pr["labels"]) == {lb for lb, n in COMPAT_PROFILE_OF.items() if n == name}
+            if full is None:
+                full = nr | run
+            assert full == nr | run
+            out[name] = (version, sha, skip, nr, run)
+    except (AssertionError, ValueError, KeyError, TypeError, UnicodeDecodeError):
+        errors.append(f"{PROFILES_PATH}: invalid (schema, profiles compat-alma/compat-rhel, their labels and check sets)")
+        return None, None
+    if sha != cp.get("sha256") or version != cp.get("version"):
+        errors.append(f"{PROFILES_PATH}: differs from compat_profile (version/sha256)")
+        return None, None
+    return out, full
+
+
+def check_platform_bundle(files, facts, errors):
+    """Every log: the platform observation (when present, and always in Tier
+    R) decides native or emulated; the manifest's environment must say the
+    same. Emulated evidence is never accepted as native."""
+    rep = facts.get("scope") == "representative"
+    # A harness that prints the observation (v1.17.0 on) must have printed it
+    # in every log: dropping the line cannot hide an emulated run.
+    harness_observes = b"== observe platform arch=" in (files.get("harness/acceptance-target.sh") or b"")
+    for label in sorted(facts["counts"]):
+        log = files.get(f"logs/{label}.log")
+        if log is None:
+            continue
+        text = log.decode("utf-8", "replace")
+        lines = PLATFORM_LINE.findall(text)
+        env = facts["env"].get(label)
+        if not lines:
+            if rep:
+                errors.append(f"logs/{label}.log: no platform observation (Tier R needs the execution evidence)")
+            elif harness_observes:
+                errors.append(f"logs/{label}.log: no platform observation although the bundled harness prints it")
+            elif env == "emulated":
+                errors.append(f"logs/{label}.log: environment says emulated but the log has no platform observation")
+            continue
+        m = PLATFORM_FORM.match(lines[0]) if len(lines) == 1 else None
+        if not m:
+            errors.append(f"logs/{label}.log: not exactly one well-formed platform observation")
+            continue
+        arch, virt, tcg = m.groups()
+        if arch != "x86_64":
+            errors.append(f"logs/{label}.log: platform arch {arch} (the released artifact runs on x86_64)")
+        if virt == "unknown":
+            errors.append(f"logs/{label}.log: virtualization not established (virt=unknown)")
+            continue
+        emulated = virt == "qemu" or tcg == "yes"
+        observed = "emulated" if emulated else "native"
+        if env is None:
+            errors.append(f"targets[{label}].environment: missing (the log records {observed} execution)")
+        elif env != observed:
+            errors.append(f"targets[{label}].environment.execution: {env}, but the log shows {observed} execution "
+                          f"(virt={virt} cpu_tcg={tcg})")
+
+
+def check_rep_bundle(files, facts, errors):
+    """Tier R per-target evidence: the log is the label's (start line and the
+    OS line match the label and the manifest: Rocky evidence never counts for
+    AlmaLinux or RHEL), and the check set is the whole expected set (full) or
+    exactly the pinned profile's (compat)."""
+    profs, expected = load_profiles(files, facts, errors)
+    for label in sorted(facts["counts"]):
+        log = files.get(f"logs/{label}.log")
+        if log is None:
+            continue
+        text = log.decode("utf-8", "replace")
+        w = f"logs/{label}.log"
+        starts = re.findall(r"(?m)^== acceptance start \S+ label=(\S+)\s*$", text)
+        if starts != [label]:
+            errors.append(f"{w}: the start line does not name {label} exactly once")
+        osl = _one(OS_LINE, text)
+        want_name, want_ver = REQUIRED_TARGETS.get(label, (None, None))
+        man_name, man_ver = facts["os"].get(label, (None, None))
+        if osl is None:
+            errors.append(f"{w}: not exactly one OS line")
+        else:
+            name, ver, arch = osl
+            if name != want_name or not (ver == want_ver or ver.startswith(want_ver + ".")):
+                errors.append(f"{w}: the log's OS ({name} {ver}) is not target {label}")
+            elif (name, ver) != (man_name, man_ver):
+                errors.append(f"{w}: the log's OS ({name} {ver}) differs from the manifest's os_name/os_version")
+            if arch != "x86_64":
+                errors.append(f"{w}: the log's architecture is {arch}, not x86_64")
+        if profs is None:
+            continue
+        level = facts["levels"].get(label)
+        ok = set(re.findall(r"(?m)^== check (\S+) ok$", text))
+        na = {c for c, _ in re.findall(r"(?m)^== check (\S+) NOT_APPLICABLE (\S+)$", text)}
+        nr = re.findall(r"(?m)^== check (\S+) NOT_RUN (\S+)$", text)
+        plines = re.findall(r"(?m)^== acceptance profile.*$", text)
+        if level == "full":
+            if plines or nr:
+                errors.append(f"{w}: a full run has no profile line and no NOT_RUN check")
+            elif ok | na != expected:
+                errors.append(f"{w}: a full run must run every expected check "
+                              f"(missing {len(expected - ok - na)}, unknown {len(ok | na - expected)})")
+        elif level == "compat":
+            name = COMPAT_PROFILE_OF[label]
+            version, sha, skip, pnr, run = profs[name]
+            want = f"== acceptance profile {name} version={version} sha256={sha} not_run_blocks={','.join(skip)}"
+            if plines != [want]:
+                errors.append(f"{w}: the profile line does not name the pinned {name} (version, sha256, blocks)")
+            if any(p != name for _, p in nr) or len(nr) != len({c for c, _ in nr}) or {c for c, _ in nr} != pnr:
+                errors.append(f"{w}: the NOT_RUN checks are not exactly {name}'s")
+            if len(nr) != facts["counts"][label].get("not_run"):
+                errors.append(f"{w}: NOT_RUN lines differ from checks.not_run")
+            if ok | na != run:
+                errors.append(f"{w}: a compat run must run exactly {name}'s checks")
+
+
+def check_owner_exceptions_bundle(files, facts, errors):
+    """The Owner decision that names every NOT-RUN target: same candidate,
+    artifact and scope, the same targets and reasons, the fixed statement."""
+    raw = files.get(OWNER_EXCEPTIONS_PATH)
+    if raw is None:
+        return  # reported as a missing referenced file
+    try:
+        d = json.loads(raw.decode("utf-8"))
+        assert isinstance(d, dict)
+    except (AssertionError, ValueError, UnicodeDecodeError):
+        errors.append(f"{OWNER_EXCEPTIONS_PATH}: not a JSON object")
+        return
+    c = d.get("candidate") if isinstance(d.get("candidate"), dict) else {}
+    fname, art_sha, _ = facts.get("artifact", (None, None, None))
+    want = {
+        "schema": (d.get("schema"), OWNER_EXCEPTIONS_SCHEMA),
+        "candidate.version": (c.get("version"), facts.get("version")),
+        "candidate.source_commit": (c.get("source_commit"), facts.get("commit")),
+        "candidate.artifact_sha256": (c.get("artifact_sha256"), art_sha),
+        "acceptance_scope": (d.get("acceptance_scope"), facts.get("scope")),
+        "decided_by": (d.get("decided_by"), "Owner"),
+        "statement": (d.get("statement"), OWNER_EXCEPTIONS_STATEMENT),
+    }
+    for k, (got, exp) in want.items():
+        if got is None or got != exp:
+            errors.append(f"{OWNER_EXCEPTIONS_PATH}: {k} does not match this candidate's decision")
+    if not isinstance(d.get("decided_at"), str) or not RFC3339Z.match(d["decided_at"]):
+        errors.append(f"{OWNER_EXCEPTIONS_PATH}: decided_at must be an RFC 3339 UTC time")
+    lst = d.get("not_run_targets")
+    got = (sorted((e["label"], e["reason"]) for e in lst
+                  if isinstance(e, dict) and isinstance(e.get("label"), str) and isinstance(e.get("reason"), str))
+           if isinstance(lst, list) else None)
+    if got is None or len(got) != len(lst) or got != facts.get("not_run"):
+        errors.append(f"{OWNER_EXCEPTIONS_PATH}: not_run_targets differ from the manifest's (labels and reasons)")
 
 
 def check_na_list(t, w, label, count, template, errors, facts):
@@ -759,13 +1140,16 @@ def check_na_bundle(files, facts, errors):
         if log is None:
             continue
         text = log.decode("utf-8", "replace")
-        ends = re.findall(r"(?m)^== acceptance end \S+ passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?\s*$", text)
+        ends = re.findall(r"(?m)^== acceptance end \S+ passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?(?: not_run=(\d+))?\s*$", text)
         if len(ends) != 1:
             errors.append(f"logs/{label}.log: not exactly one end line")
             continue
-        p, f, sk, na = (int(x) if x else 0 for x in ends[0])
-        if (p, f, sk, na) != (counts["passed"], counts["failed"], counts["skipped"], counts.get("not_applicable", 0)):
+        p, f, sk, na, nr = (int(x) if x else 0 for x in ends[0])
+        if (p, f, sk, na, nr) != (counts["passed"], counts["failed"], counts["skipped"], counts.get("not_applicable", 0),
+                                  counts.get("not_run", 0)):
             errors.append(f"logs/{label}.log: end line counts differ from the manifest")
+        if facts.get("scope") != "representative" and re.search(r"(?m)^== (acceptance profile|check \S+ NOT_RUN )", text):
+            errors.append(f"logs/{label}.log: a profile run (NOT_RUN checks) is accepted only under Tier R")
         log_na = re.findall(r"(?m)^== check (\S+) NOT_APPLICABLE (\S+)$", text)
         if sorted(log_na) != sorted(facts["na"].get(label, [])):
             errors.append(f"logs/{label}.log: NOT_APPLICABLE lines differ from not_applicable_checks")
@@ -799,8 +1183,8 @@ def check_full_reference(path, doc, facts, errors):
     except (ValueError, UnicodeDecodeError):
         errors.append("--full-reference: not valid JSON")
         return
-    if not isinstance(ref, dict) or ref.get("schema") != SCHEMA2 or ref.get("acceptance_scope") != "full":
-        errors.append("--full-reference: not a full-scope sinter-acceptance-manifest/2")
+    if not isinstance(ref, dict) or ref.get("schema") != SCHEMA2 or ref.get("acceptance_scope") not in ("full", "representative"):
+        errors.append("--full-reference: not a full-scope sinter-acceptance-manifest/2 (Tier F or Tier R)")
         return
     rerr = []
     check(ref, False, rerr, {})
@@ -1219,6 +1603,11 @@ def check_bundle(files, manifest_raw, refs, facts, errors):
             errors.append(f"bundle:{p}: not referenced by the manifest (unlisted or hidden file)")
     if facts.get("v2"):
         check_na_bundle(files, facts, errors)
+        check_platform_bundle(files, facts, errors)
+        if facts.get("scope") == "representative":
+            check_rep_bundle(files, facts, errors)
+        if facts.get("owner_exceptions"):
+            check_owner_exceptions_bundle(files, facts, errors)
     gate = files.get(LINUX_GATE_LOG)
     if gate is not None:
         text = gate.decode("utf-8", "replace")
@@ -1349,6 +1738,7 @@ def run(args):
         return ["$: top level must be an object"]
     refs = {}
     facts = check(doc, args.template, errors, refs)
+    args.facts = facts
     if args.template:
         return errors
     labels = facts.get("labels", set())
@@ -1386,6 +1776,21 @@ def run(args):
         elif files.get(APPLICABILITY_PATH) is not None and files[APPLICABILITY_PATH] != rc_table:
             errors.append(f"{APPLICABILITY_PATH}: differs from the table at candidate.source_commit (tampered table?)")
 
+    if facts.get("scope") == "representative" and facts.get("commit") and HEX40.match(facts["commit"]):
+        rc_prof = rc_file(args.repo, facts["commit"], "release/acceptance-harness/compat-profiles.json")
+        if rc_prof is None:
+            errors.append(f"{PROFILES_PATH}: cannot read release/acceptance-harness/compat-profiles.json at candidate.source_commit")
+        elif files.get(PROFILES_PATH) is not None and files[PROFILES_PATH] != rc_prof:
+            errors.append(f"{PROFILES_PATH}: differs from the profiles at candidate.source_commit (not the pinned profile)")
+
+    oe = facts.get("owner_exceptions")
+    if oe:
+        if args.owner_exceptions_sha256 != oe.get("sha256"):
+            errors.append("owner_exceptions: the manifest records NOT-RUN required targets under an Owner decision; "
+                          "acknowledge exactly that decision with --owner-exceptions-sha256 <its sha256>")
+    elif args.owner_exceptions_sha256:
+        errors.append("--owner-exceptions-sha256: the manifest records no Owner exceptions")
+
     if facts.get("v2") and facts.get("scope") == "patch":
         if not args.full_reference:
             errors.append("--full-reference: required for a patch-scope manifest")
@@ -1414,6 +1819,9 @@ def main(argv):
     ap.add_argument("--sums", metavar="FILE", help="the acceptance SHA256SUMS asset")
     ap.add_argument("--full-reference", metavar="FILE",
                     help="schema /2 patch scope: the full-scope reference manifest (its SHA-256 must be recorded)")
+    ap.add_argument("--owner-exceptions-sha256", metavar="HEX",
+                    help="acknowledge the Owner decision recorded in the manifest (owner_exceptions.sha256); "
+                         "the verdict is then GO_WITH_OWNER_EXCEPTIONS (exit 3), never GO")
     ap.add_argument("--repo", metavar="DIR", default=DEFAULT_REPO,
                     help="Sinter repository containing the candidate commit (default: this checkout)")
     args = ap.parse_args(argv)
@@ -1434,7 +1842,15 @@ def main(argv):
         print(f"FAIL {e}", file=sys.stderr)
     if errors:
         return 1
-    print(f"OK {args.manifest}" + (" (template structure)" if args.template else " (verdict GO)"))
+    if args.template:
+        print(f"OK {args.manifest} (template structure)")
+        return 0
+    facts = getattr(args, "facts", {})
+    if facts.get("verdict") == VERDICT_EXCEPTIONS:
+        names = ", ".join(lb for lb, _ in facts.get("not_run") or [])
+        print(f"OK {args.manifest} (verdict {VERDICT_EXCEPTIONS}; NOT-RUN under the Owner decision: {names})")
+        return EXIT_EXCEPTIONS
+    print(f"OK {args.manifest} (verdict GO)")
     return 0
 
 

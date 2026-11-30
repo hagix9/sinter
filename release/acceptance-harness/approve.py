@@ -37,11 +37,15 @@ def required_env():
 CANON_FIELDS = ["decision", "owner", "rc_commit", "artifact_sha256", "evidence_digest", "approved_at"]
 
 
-def evidence_digest(accepted):
+def evidence_digest(accepted, exceptions_sha=None):
+    # The same digest as collect-evidence.py: the Owner exceptions decision
+    # (Tier F/R, v1.17.0) enters it only when one is given.
     lines = []
     for label in sorted(accepted):
         r = accepted[label]
         lines.append("%s\t%s\t%s\t%s" % (label, r.get("run_id", ""), r.get("verdict", ""), r.get("raw_log_sha256", "")))
+    if exceptions_sha:
+        lines.append("owner-exceptions\t%s" % exceptions_sha)
     return hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest()
 
 
@@ -56,8 +60,12 @@ def main():
     ap.add_argument("--owner", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--decision", default="GO")
+    ap.add_argument("--owner-exceptions", help="the Owner exceptions decision the collector is given (Tier F/R)")
     a = ap.parse_args()
     RC_COMMIT, EXP_ART, LABELS = required_env()
+    # Tier R (v1.17.0): an AlmaLinux/RHEL compatibility-profile run counts
+    # like the collector counts it; the collector re-verifies everything.
+    passing = ("PASS", "PASS_PROFILE") if os.environ.get("SINTER_ACCEPTANCE_SCOPE") == "representative" else ("PASS",)
 
     accepted = {}
     for path in sorted(glob.glob(os.path.join(a.outdir, "runs", "*", "run.json"))):
@@ -65,7 +73,7 @@ def main():
             m = json.load(open(path))
         except Exception:
             continue
-        if m.get("verdict") == "PASS" and m.get("label") in LABELS and m["label"] not in accepted:
+        if m.get("verdict") in passing and m.get("label") in LABELS and m["label"] not in accepted:
             accepted[m["label"]] = m
 
     fields = {
@@ -73,7 +81,8 @@ def main():
         "owner": a.owner,
         "rc_commit": RC_COMMIT,
         "artifact_sha256": EXP_ART,
-        "evidence_digest": evidence_digest(accepted),
+        "evidence_digest": evidence_digest(accepted, hashlib.sha256(open(a.owner_exceptions, "rb").read()).hexdigest()
+                                           if a.owner_exceptions else None),
         "approved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     key = open(a.key, "rb").read()

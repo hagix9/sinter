@@ -53,6 +53,14 @@ PY
 
 exec > "$WORK/raw.log" 2>&1
 echo "== acceptance start $(ts) label=$LABEL"
+# Execution environment (v1.17.0, RELEASE.md §Acceptance tier): the guest's own
+# view, so that the evidence itself shows native or full-system emulation.
+# virt = systemd-detect-virt (qemu = QEMU without KVM, i.e. TCG emulation);
+# cpu_tcg = yes when the CPU model is QEMU's TCG CPU. Recorded only; no check.
+ACC_VIRT=$(systemd-detect-virt 2> /dev/null | head -1)
+case "$ACC_VIRT" in ''|*[!a-z0-9-]*) ACC_VIRT=unknown ;; esac
+if grep -q '^model name.*TCG' /proc/cpuinfo 2> /dev/null; then ACC_TCG=yes; else ACC_TCG=no; fi
+echo "== observe platform arch=$(uname -m | tr -cd 'a-z0-9_') virt=$ACC_VIRT cpu_tcg=$ACC_TCG"
 mkdir -p "$WORK" || { echo 89 > "$RCFILE"; exit 89; }
 
 # ------------------------------------------- compatibility profile (v1.17.0)

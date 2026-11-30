@@ -111,7 +111,8 @@ FAKE_GCLOUD = textwrap.dedent(r'''
             now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             ids = [l.strip() for l in open(os.environ["FAKE_IDS"]) if l.strip()]
             label = shlex.split(cmd)[5]
-            body = ["== acceptance start %s label=%s" % (now, label)]
+            body = ["== acceptance start %s label=%s" % (now, label),
+                    "== observe platform arch=x86_64 virt=kvm cpu_tcg=no"]   # the v1.17.0 harness prints it
             body += ["== check %s ok" % i for i in ids]
             body += ["== acceptance end %s passed=%d failed=0 skipped=0" % (now, len(ids))]
             open(raw, "w").write("\n".join(body) + "\n")
