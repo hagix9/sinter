@@ -437,6 +437,11 @@ Governs over §10 and earlier sections.
   steps}`; recomputes `desired` and `class` locally from the verified recipe,
   vars and model; refuses on any difference before showing a signable prompt.
   The runner's re-plan compares full change records, not only digests.
+  Tests (C-7): a request whose displayed change differs from its
+  `change_digest` → refused before any signable prompt; a recipe whose text
+  does not hash to the listed `normalized_sha256` (or differs from the
+  published file) → refused before any signable prompt; a request edited
+  between display and signing cannot change what is signed (one read).
 - **One reader of tunnel input (M-1).** The runner never parses `requests/`.
   Requests and cancel wishes are shown only by the approver CLI / `sinter
   runs` on the Owner side; the runner ledger records only what the runner
@@ -464,6 +469,31 @@ Governs over §10 and earlier sections.
   on a filesystem that ignores ownership (macOS `MNT_IGNORE_OWNERSHIP`) or
   carries ACLs. **W2 in v1.17.0 is supported on Linux with systemd**; on macOS
   the runner runs only against Sinter's fake target for development and tests.
+
+  Layout (C-6). `<store>` is `/var/lib/sinter-apply` by default. v1.17.0
+  supports one named approver account (`<approver>`); several approvers would
+  need a group-writable `approvals/`, which is not offered. No ACLs, no setgid
+  bits; every path is checked (owner, group, mode, type, no symlink) at start
+  of the runner, of `sinter mcp --profile operate` and of the approver CLI,
+  and any deviation is fatal.
+
+  | Path | Owner | Group | Mode (dir / file) | Written by | Read by |
+  |---|---|---|---|---|---|
+  | `<store>/` | root | root | 0755 | root (`runner init`) | all |
+  | `<store>/policy.toml`, `<store>/allowed_signers` | root | root | — / 0644 | root | all |
+  | `<store>/executor.toml` (write targets) | root | sinter-runner | — / 0640 | root | runner |
+  | `<store>/requests/` (requests, cancel wishes) | sinter-mcp | `<approver>`'s primary group | 0750 / 0640 | sinter-mcp | approver CLI (never the runner) |
+  | `<store>/approvals/` (signed approvals, request snapshots, signed cancels) | `<approver>` | sinter-runner | 0750 / 0640 | approver CLI | runner |
+  | `<store>/used/` (digest and request markers, never deleted) | sinter-runner | sinter-runner | 0700 / 0600 | runner | runner |
+  | `<store>/runs/`, `runs/<id>/`, `runs/<id>/public/` | sinter-runner | sinter-runview | 0750 / 0640 | runner | runner, members of sinter-runview (sinter-mcp, approver) |
+  | `<store>/runs/<id>/full/` (unredacted results) | sinter-runner | sinter-runner | 0700 / 0600 | runner | runner (root for `sinter runs show --full`) |
+  | `<store>/ledger/runner.jsonl` | sinter-runner | sinter-runview | 0750 / 0640 | runner | sinter-runview |
+  | approver ledger (`$XDG_STATE_HOME/sinter/approver-ledger.jsonl`) | `<approver>` | `<approver>` | 0700 / 0600 | approver CLI | approver |
+  | write SSH key (`~sinter-runner/.ssh/`) | sinter-runner | sinter-runner | 0700 / 0600 | root (`runner init`) | runner |
+  | read SSH key and read targets file (`~sinter-mcp/`) | sinter-mcp | sinter-mcp | 0700 / 0600 | root | sinter-mcp |
+
+  The approver's signing key stays where the approver keeps it (an `sk-*`
+  key by default) and is never inside `<store>`.
 - **Durability order (M-6).** Claim: create the `used/` markers (O_EXCL, fsync
   file and directory) → runner ledger `claimed` (fsync; any error aborts before
   contact) → run directory + `state.json` (temp, fsync, rename, fsync dir) →

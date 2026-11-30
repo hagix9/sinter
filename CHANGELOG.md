@@ -24,7 +24,10 @@ All notable changes to Sinter are documented in this file.
   credential helpers, time and size limits); path, link, size, text, secret
   and license checks; bundled scripts never run and are withheld by default;
   new namespaces start disabled with scope `none`; check-update shows a diff;
-  update needs interactive confirmation; hash-chained ledger.
+  update needs interactive confirmation; hash-chained ledger. Each
+  namespace's manifest digest is recorded and checked on every read; a
+  registry created by an earlier v1.17.0 development build is refused and must
+  be re-imported.
 - `release/verify-local.sh` and `release/run_unittest_shard.py`: the CI
   checks as one local script, with the release unittest suite in parallel
   shards whose union is verified to be the whole suite.

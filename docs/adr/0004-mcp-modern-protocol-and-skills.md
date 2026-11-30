@@ -252,6 +252,15 @@ Storage: `$XDG_DATA_HOME/sinter/skills/<ns>/<sha>/` (0700 dirs, 0400 files),
 files; NOTICE; `origin_label`), and an append-only hash-chained
 `skills-ledger.jsonl` (add, update, enable, scope, remove).
 
+Each namespace entry in `registry.toml` records `manifest_sha256`, the SHA-256
+of its snapshot's `manifest.json`, and every read checks the manifest against
+it. A registry written before this field existed (development builds of
+v1.17.0 only; no release shipped one) is refused with "missing field
+`manifest_sha256`" by every `sinter skills` command and by `sinter mcp
+--skills`. There is no automatic migration and the digest is never filled in
+silently: remove the registry directory and import the namespaces again
+(re-review and re-enable them; new imports start disabled with scope `none`).
+
 Validation at import (fail closed; a rejected Skill is not stored):
 
 - Paths: relative, UTF-8, no `..`, no absolute, no NUL/control or look-alike
