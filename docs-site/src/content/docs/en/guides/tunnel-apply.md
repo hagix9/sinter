@@ -1,0 +1,254 @@
+---
+title: Tunnel Apply (Owner-approved changes)
+description: Let an MCP client request an apply, have the Owner approve it with an SSH signature outside MCP, and let a separate runner apply exactly what was signed.
+---
+
+Since v1.17.0, an MCP client (local, or ChatGPT through the tunnel) can
+**request** an apply of a recipe that you have published. Nothing changes on
+a host until **you** review the request on the controller and sign an
+approval with `ssh-keygen -Y sign`; a separate service, `sinter runner`,
+then applies exactly the signed changes and nothing else.
+
+```text
+MCP client ──► sinter mcp --profile operate ──► request (requests/)
+                (account sinter-mcp, read-only SSH identity, no sudo)
+Owner      ──► sinter approve --sign  (controller terminal, ssh-keygen -Y sign)
+                                     ──► signed approval (approvals/)
+systemd    ──► sinter runner          (account sinter-runner, write SSH identity)
+                verify signature → claim once → re-plan read-only → apply exact changes
+```
+
+## What it guarantees, and what it does not
+
+- Authority comes only from your signature, made with a key no process
+  reachable from the tunnel can read. A chat message, a tool confirmation,
+  an MCP elicitation or a Skill is never an approval.
+- The signature covers the normalized recipe, every planned change, the
+  targets with their pinned host keys, the executor, the policy and the
+  expiry. The runner re-plans every host just before applying; if anything
+  differs (the host drifted), the run ends `mismatch` and nothing is changed.
+- One approval runs at most once. A disconnect, a reconnect or a restart
+  never re-executes anything.
+- A cancellation wish from MCP has no effect; only a cancellation you sign
+  stops approved work.
+- It does not make an unsafe recipe safe: you approve what is shown, so read
+  it.
+
+Supported: **Linux with systemd** on the controller (OpenSSH 8.2 or later).
+Tested with Sinter's fake target and on a Rocky Linux 10 aarch64 VM.
+**Not verified**: ChatGPT through the real Secure MCP Tunnel (only local
+relay-equivalent tests were run), FIDO2 `sk-*` keys end to end (no hardware
+in the tests), other distributions, and a runner killed in the middle of a
+resource on a real host.
+
+## Safe setup example
+
+One controller, one target `web01`, one approver account `owner`, changes
+limited to an nginx configuration. Try it in a test VM first.
+
+1. **Accounts, store and unit.** Print the steps, then perform them:
+
+   ```sh
+   sinter runner init --approver owner              # changes nothing
+   sudo sinter runner init --approver owner --apply  # root, Linux
+   ```
+
+   This creates the `sinter-runner` and `sinter-mcp` accounts and the
+   `sinter-runview` group, the runner's write key, the store
+   `/var/lib/sinter-apply` with its permissions, templates of
+   `policy.toml` (operate **disabled**), `allowed_signers` and
+   `executor.toml`, and the unit `sinter-runner.service`. It prints the
+   write key's `write_key_sha256`.
+
+2. **Two remote accounts on the target.** A read account (for example
+   `sinter-ro`) without sudo, whose key in `authorized_keys` has
+   `restrict`; check that `sudo -n true` fails for it. A different write
+   account (for example `sinter-w`) for the runner's write key, with the sudo
+   rights your recipes need.
+
+3. **Policy** (`/var/lib/sinter-apply/policy.toml`, root, 0644):
+
+   ```toml
+   [operate]
+   enabled = true
+   runner_user = "sinter-runner"
+   mcp_user = "sinter-mcp"
+   approver_user = "owner"
+   runview_group = "sinter-runview"
+   recipe_roots = ["/etc/sinter/recipes"]   # root-owned, not writable by others
+
+   [approval]
+   require_sk = ["all"]                    # FIDO2 sk-* keys (default)
+   require_verify_required = ["high"]      # PIN for high-risk changes (default)
+
+   [targets.web01]
+   read_ssh_user = "sinter-ro"
+   write_ssh_user = "sinter-w"
+   resource_types = ["file", "directory", "package", "service"]
+   paths = ["/etc/nginx/conf.d/**"]
+   packages = ["nginx"]
+   services = ["nginx"]
+   principals = ["owner"]
+   ```
+
+   Any change to this file invalidates approvals made before it.
+
+4. **Your signing key** in `/var/lib/sinter-apply/allowed_signers` (root,
+   0644), one line per principal:
+
+   ```text
+   owner namespaces="sinter-approval@1,sinter-cancel@1" sk-ssh-ed25519@openssh.com AAAA...
+   ```
+
+5. **Executor** (`/var/lib/sinter-apply/executor.toml`, root:sinter-runner,
+   0640): the `runner_id`, the write key and its `write_key_sha256` from
+   step 1, the runner's `known_hosts`, and per target the host, port,
+   `ssh_user = "sinter-w"`, `sudo` and the pinned `host_key_sha256`.
+
+6. **Read targets file** for `sinter-mcp`
+   (`/var/lib/sinter-mcp/targets.toml`, 0600): the ordinary targets-file
+   format with `user = "sinter-ro"` and `sudo = false`.
+
+7. **Publish a recipe**: put it in `/etc/sinter/recipes` (owned by root, not
+   writable by others). Only published recipes can be requested; MCP
+   cannot send recipe text of its own.
+
+8. **Start the runner**: `sudo systemctl enable --now sinter-runner`.
+
+9. **Start the operate profile** for the client:
+   - a local client: `sudo -u sinter-mcp sinter mcp --profile operate
+     --targets-file /var/lib/sinter-mcp/targets.toml`;
+   - through the tunnel: in `serve.toml` set `[mcp] targets_file =
+     "/var/lib/sinter-mcp/targets.toml"` and `[operate] enabled = true`
+     (with `store` if not the default), and run `sinter serve` as
+     `sinter-mcp`. Without `[operate] enabled = true` the tunnel keeps the
+     read-only tools.
+
+Every start of the runner, the operate profile and the approver CLI checks
+the store layout (owners, modes, no ACLs, links or unexpected entries) and
+refuses to run on any deviation.
+
+## Request → approve → run → result
+
+1. **Request** (MCP client). `sinter_list_recipes` and `sinter_list_inventory`
+   show what can be requested. `sinter_request_apply` with `recipe`,
+   `targets` and optionally a published `vars` file checks the policy, plans
+   read-only and stores a request; the answer contains the request id. Status:
+   `queued (awaiting the Owner's signed approval)`.
+
+2. **Review and approve** (you, on the controller terminal):
+
+   ```sh
+   sinter approve --list                         # requests and cancel wishes
+   sinter approve --show <request-id>            # full escaped review; writes nothing
+   sinter approve --sign <request-id> --key ~/.ssh/id_ed25519_sk [--expires MIN]
+   ```
+
+   Sinter re-derives everything locally and shows the recipe, every planned
+   change, the targets with their host keys and the expiry. You type the
+   first 16 hex digits of the approval digest; `ssh-keygen -Y sign` asks for
+   the key touch (and PIN for high-risk changes). It prints
+   `approved: <digest> (run id <first 32 hex>)`. On a `two_person` target a
+   second principal adds `sinter approve --cosign <digest> --key <key>`.
+
+3. **Run** (the runner, automatically). It verifies the signature, claims the
+   approval once before contacting any host, re-plans every host read-only
+   with the write identity, and applies only if every change is exactly the
+   approved one.
+
+4. **Result**. From MCP: `sinter_get_request`, `sinter_get_run`,
+   `sinter_list_runs`. On the controller: `sinter runs list`, `sinter runs
+   show <run-id>` (`--full` as root or `sinter-runner` for details that
+   tunnel-facing views never show).
+
+| Run state | Meaning |
+|---|---|
+| `claimed`, `preflight`, `applying` | in progress |
+| `succeeded` | every approved change applied |
+| `failed` | a change failed (the result names it) |
+| `indeterminate` | the outcome is unknown (for example the runner stopped during a run) |
+| `cancelled` | stopped by your signed cancellation before any change |
+| `cancelled_partial` | stopped by your signed cancellation between resources |
+| `mismatch` | the host changed since the plan; nothing was changed |
+| `refused`, `expired` | the approval was not valid (signature, policy, expiry); nothing ran |
+| `claimed_no_run` | claimed, never started; no host was contacted |
+
+## Cancel and withdraw
+
+- Before approval, the client can withdraw its request
+  (`sinter_withdraw_request`).
+- `sinter_request_cancel` only records a wish; you see it in
+  `sinter approve --list`. It stops nothing.
+- You stop approved work with a signed cancellation:
+
+  ```sh
+  sinter runs cancel <run-id> --sign --key ~/.ssh/id_ed25519_sk [--skip-handlers]
+  ```
+
+  Not claimed yet: never claimed, no host contacted (`cancelled`). During
+  the preflight re-plan: `cancelled`, nothing changed. While applying: stops
+  before the next resource, never inside one; handlers of changes already
+  applied run unless `--skip-handlers` (`cancelled_partial`). Finished:
+  nothing to do. One authorised principal is enough, also on a `two_person`
+  target.
+
+## Disconnect and reconnect
+
+The run does not depend on the MCP session, the tunnel or the client. If
+the connection drops, the runner continues. Reconnect (or restart `sinter
+mcp`) and read the state with `sinter_get_run` or `sinter_list_runs`; on the
+controller use `sinter runs show`. Reconnecting never re-sends or re-runs
+anything.
+
+## Starting and stopping the runner
+
+```sh
+sudo systemctl enable --now sinter-runner   # start (and at boot)
+sudo systemctl stop sinter-runner           # stop
+sudo -u sinter-runner sinter runner --once  # process what is pending once (service stopped)
+```
+
+Only one runner may run per store; a second one refuses to start. Stopping
+the service during a run makes that run `indeterminate` (a remote command
+may still finish on the host). After any restart, an unfinished run is
+marked `indeterminate` and is never re-executed. There is no `sinter runs
+kill`.
+
+## When a run is indeterminate
+
+1. Do not request the same change again blindly.
+2. Read the details: `sudo sinter runs show <run-id> --full`.
+3. Look at the host: `sinter audit` or `sinter plan` with the recipe (or
+   `sinter_audit_host` / `sinter_plan_host` from MCP).
+4. Check backups: `sinter_list_backups` lists the backup metadata the run
+   recorded (paths and run ids, never content). Restoring is manual; there
+   is no automatic restore.
+5. When the host state is understood, request again; a fresh plan and a new
+   approval are required.
+
+## Not supported in v1.17.0
+
+Refused through the tunnel: `command` resources and handlers, `include`,
+`source`, secret references and sensitive resources, `postgresql_role`,
+Resource Plugin types and `plugin` handlers, connection-risk resources
+(`nm_connection`), the types `sinter mcp` does not offer (`systemd_timer`,
+`file_merge`, `crypto_policy`, `hostname`, `kernel_module`, `tuned`), and
+anything whose plan is unknown or failed.
+
+Not implemented: approving on another machine (`sinter approve --export`,
+`--review`, `--import`), several recipes in one request (request a bundle
+recipe by recipe), `--continue-from`, `sinter runs kill`, signed ledger
+checkpoints. The design records the reasons and proposed versions
+(ADR 0005 §12.2).
+
+## Audit trail
+
+The runner keeps a hash-chained ledger (tamper-evident, not tamper-proof).
+Export its head off the host regularly:
+
+```sh
+sinter runs ledger-head
+```
+
+The runner ledger and every view MCP can read record key fingerprints,
+never approver names; names appear only in your own approver ledger.

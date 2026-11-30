@@ -29,9 +29,12 @@ ChatGPT (custom MCP app: Connection = Tunnel)
 - **WebMCP** is the documentation site's own read-only lookup tools in your
   browser ([WebMCP reference](/en/reference/webmcp/)); it has nothing to do
   with your hosts or this tunnel.
-- **Applying changes through ChatGPT does not exist.** A "tunnel apply" is
-  only a future design topic (threat model in ADR 0003); nothing in this guide
-  can change a host.
+- **Nothing in this guide can change a host.** The tunnel carries the
+  read-only tools. From v1.17.0, an optional operate profile lets a client
+  *request* an apply that you approve with an SSH signature outside the
+  tunnel and a separate runner executes ([Tunnel Apply](/en/guides/tunnel-apply/));
+  it is off unless you enable it, and its relay through the tunnel to
+  ChatGPT has not been verified.
 
 Nothing in the path is operated by the Sinter project: there is no Sinter
 gateway, relay, OAuth server or account database.

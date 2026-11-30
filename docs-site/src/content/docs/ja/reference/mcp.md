@@ -41,6 +41,8 @@ stdoutはプロトコルフレームのみを運び、diagnosticはstderrへ出�
   大まかな progress 通知を送ります。要求は 1 つずつ処理するため、
   `notifications/cancelled` は受け付けますが効果はありません。
 
+両方の版の使い方とエラーコード: [sinter mcp の使い方](/ja/guides/mcp-clients/)。
+
 ## Skills（`--skills`）
 
 ```sh
@@ -61,7 +63,13 @@ SHA-256 digest とサイズが、実際に返すバイト列から計算して�
 Skills は参照情報です。提供しても権限は与えず、何も承認せず、tool も
 有効にしません。tool は 8 つの読み取り専用 tool のままです。クライアントの
 対応状況はさまざまです（ADR を参照）。従来のクライアントには Skills は
-見えません。
+見えません。外部 Skills の取り込み、スコープ、資格情報スクリーニング:
+[MCP で Skills を使う](/ja/guides/skills/)。
+
+operate プロファイル（`--profile operate`、既定は無効）は、Owner が承認する
+apply のための要求専用 tool を加えます。[Tunnel Apply](/ja/guides/tunnel-apply/)
+を参照してください。以下の tool の表は既定の読み取り専用プロファイルの
+ものです。
 
 クライアント設定例（stdioサーバ）:
 

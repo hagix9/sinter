@@ -41,6 +41,8 @@ both eras in one process.
   notifications (started, finished). Requests are processed one at a time,
   so `notifications/cancelled` is accepted but has no effect.
 
+How-to for both revisions and the error codes: [Using sinter mcp](/en/guides/mcp-clients/).
+
 ## Skills (`--skills`)
 
 ```sh
@@ -61,7 +63,12 @@ SHA-256 digest and size, computed from the exact bytes served.
 Skills are reference information. Serving one grants no permission,
 approves nothing and enables no tool: the tool list stays the eight
 read-only tools. Client support differs (see the ADR for the current state);
-legacy clients never see Skills.
+legacy clients never see Skills. Importing external Skills, scopes and the
+credential screen: [Skills over MCP](/en/guides/skills/).
+
+The operate profile (`--profile operate`, off by default) adds request-only
+tools for Owner-approved applies; see [Tunnel Apply](/en/guides/tunnel-apply/).
+The tool tables below describe the default read-only profile.
 
 Client configuration example (stdio servers):
 

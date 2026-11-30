@@ -1,0 +1,246 @@
+---
+title: Tunnel Apply（Owner 承認による変更）
+description: MCP クライアントが apply を依頼し、Owner が MCP の外で SSH 署名により承認し、別の runner が署名された内容だけを適用する。
+---
+
+v1.17.0 から、MCP クライアント（ローカル、または tunnel 経由の ChatGPT）は、
+あなたが公開したレシピの apply を**依頼**できます。**あなた**が controller で
+依頼を確認し、`ssh-keygen -Y sign` で承認に署名するまで、ホストは何も変わり
+ません。そのあと別のサービス `sinter runner` が、署名された変更だけを正確に
+適用し、それ以外は何もしません。
+
+```text
+MCP クライアント ──► sinter mcp --profile operate ──► 依頼（requests/）
+                      （アカウント sinter-mcp、読み取り用 SSH 鍵、sudo なし）
+Owner           ──► sinter approve --sign （controller の端末、ssh-keygen -Y sign）
+                                           ──► 署名済みの承認（approvals/）
+systemd         ──► sinter runner          （アカウント sinter-runner、書き込み用 SSH 鍵）
+                      署名を検証 → 1 回だけ claim → 読み取り専用で再 plan → 承認どおりの変更だけ適用
+```
+
+## 保証すること、しないこと
+
+- 権限はあなたの署名からだけ生まれます。署名に使う鍵は、tunnel から到達できる
+  どのプロセスも読めません。チャットのメッセージ、tool の確認、MCP の
+  elicitation、Skill は、決して承認になりません。
+- 署名の対象は、正規化したレシピ、計画したすべての変更、ホスト鍵を固定した
+  ターゲット、実行者、ポリシー、有効期限です。runner は適用の直前にすべての
+  ホストを再 plan し、何か違えば（ホストが変わっていれば）実行は `mismatch` で
+  終わり、何も変更しません。
+- 1 つの承認は最大 1 回しか実行されません。切断、再接続、再起動で再実行される
+  ことはありません。
+- MCP からの取り消しの希望には効果がありません。承認済みの作業を止められるのは
+  あなたが署名した取り消しだけです。
+- 安全でないレシピを安全にはしません。表示された内容を承認するので、読んで
+  ください。
+
+対応: controller が **systemd のある Linux**（OpenSSH 8.2 以降）。Sinter の
+fake target と Rocky Linux 10 aarch64 の VM でテストしています。
+**検証していないもの**: 実際の Secure MCP Tunnel 経由の ChatGPT（実施したのは
+ローカルでの中継相当のテストだけ）、FIDO2 の `sk-*` 鍵の端から端まで（テストに
+ハードウェアなし）、ほかのディストリビューション、実ホストでリソースの途中で
+runner を強制終了した場合。
+
+## 安全な設定例
+
+controller 1 台、ターゲット `web01`、承認者アカウント `owner`、変更は nginx の
+設定に限る例です。まずテスト用 VM で試してください。
+
+1. **アカウント、ストア、unit。** 手順を表示してから実行します。
+
+   ```sh
+   sinter runner init --approver owner              # 何も変更しない
+   sudo sinter runner init --approver owner --apply  # root、Linux
+   ```
+
+   `sinter-runner` と `sinter-mcp` のアカウント、`sinter-runview` グループ、
+   runner の書き込み用鍵、権限を設定したストア `/var/lib/sinter-apply`、
+   `policy.toml`（operate は**無効**）・`allowed_signers`・`executor.toml` の
+   ひな形、unit `sinter-runner.service` を作ります。書き込み用鍵の
+   `write_key_sha256` を表示します。
+
+2. **ターゲット上の 2 つのリモートアカウント。** sudo のない読み取り用アカウント
+   （例: `sinter-ro`）。その鍵の `authorized_keys` に `restrict` を付け、
+   `sudo -n true` が失敗することを確認します。runner の書き込み用鍵には別の
+   書き込み用アカウント（例: `sinter-w`）を使い、レシピに必要な sudo 権限を
+   与えます。
+
+3. **ポリシー**（`/var/lib/sinter-apply/policy.toml`、root、0644）:
+
+   ```toml
+   [operate]
+   enabled = true
+   runner_user = "sinter-runner"
+   mcp_user = "sinter-mcp"
+   approver_user = "owner"
+   runview_group = "sinter-runview"
+   recipe_roots = ["/etc/sinter/recipes"]   # root 所有、他者は書き込み不可
+
+   [approval]
+   require_sk = ["all"]                    # FIDO2 の sk-* 鍵（既定）
+   require_verify_required = ["high"]      # 高リスクの変更は PIN（既定）
+
+   [targets.web01]
+   read_ssh_user = "sinter-ro"
+   write_ssh_user = "sinter-w"
+   resource_types = ["file", "directory", "package", "service"]
+   paths = ["/etc/nginx/conf.d/**"]
+   packages = ["nginx"]
+   services = ["nginx"]
+   principals = ["owner"]
+   ```
+
+   このファイルを変えると、それ以前の承認はすべて無効になります。
+
+4. **署名鍵**を `/var/lib/sinter-apply/allowed_signers`（root、0644）に、
+   principal ごとに 1 行で書きます。
+
+   ```text
+   owner namespaces="sinter-approval@1,sinter-cancel@1" sk-ssh-ed25519@openssh.com AAAA...
+   ```
+
+5. **実行者**（`/var/lib/sinter-apply/executor.toml`、root:sinter-runner、
+   0640）: 手順 1 の `runner_id`、書き込み用鍵とその `write_key_sha256`、
+   runner の `known_hosts`、ターゲットごとのホスト、ポート、
+   `ssh_user = "sinter-w"`、`sudo`、固定する `host_key_sha256`。
+
+6. **`sinter-mcp` 用の読み取り targets file**
+   （`/var/lib/sinter-mcp/targets.toml`、0600）: 通常の targets file の形式で、
+   `user = "sinter-ro"`、`sudo = false`。
+
+7. **レシピを公開します。** `/etc/sinter/recipes`（root 所有、他者は書き込み
+   不可）に置きます。依頼できるのは公開したレシピだけで、MCP から独自のレシピ
+   本文を送ることはできません。
+
+8. **runner を起動します**: `sudo systemctl enable --now sinter-runner`。
+
+9. **クライアント用に operate プロファイルを起動します。**
+   - ローカルのクライアント: `sudo -u sinter-mcp sinter mcp --profile operate
+     --targets-file /var/lib/sinter-mcp/targets.toml`
+   - tunnel 経由: `serve.toml` に `[mcp] targets_file =
+     "/var/lib/sinter-mcp/targets.toml"` と `[operate] enabled = true`（既定以外
+     なら `store` も）を設定し、`sinter serve` を `sinter-mcp` で動かします。
+     `[operate] enabled = true` がなければ tunnel は読み取り専用の tool のまま
+     です。
+
+runner、operate プロファイル、承認者 CLI は、起動のたびにストアの構成（所有者、
+モード、ACL・リンク・想定外の項目がないこと）を検査し、違いがあれば動きません。
+
+## 依頼 → 承認 → 実行 → 結果
+
+1. **依頼**（MCP クライアント）。`sinter_list_recipes` と
+   `sinter_list_inventory` で依頼できるものがわかります。`sinter_request_apply`
+   に `recipe`、`targets`、必要なら公開済みの `vars` ファイルを渡すと、ポリシーを
+   検査し、読み取り専用で plan し、依頼を保存します。応答に依頼 ID が含まれます。
+   状態は `queued (awaiting the Owner's signed approval)` です。
+
+2. **確認と承認**（あなたが controller の端末で）:
+
+   ```sh
+   sinter approve --list                         # 依頼と取り消しの希望
+   sinter approve --show <request-id>            # エスケープした全文の確認。何も書かない
+   sinter approve --sign <request-id> --key ~/.ssh/id_ed25519_sk [--expires MIN]
+   ```
+
+   Sinter はすべてをローカルで導き直し、レシピ、計画したすべての変更、ホスト鍵
+   付きのターゲット、有効期限を表示します。承認ダイジェストの先頭 16 桁の 16 進を
+   入力すると、`ssh-keygen -Y sign` が鍵へのタッチ（高リスクの変更では PIN も）
+   を求めます。`approved: <digest> (run id <先頭 32 桁>)` と表示されます。
+   `two_person` のターゲットでは、2 人目の principal が
+   `sinter approve --cosign <digest> --key <key>` を実行します。
+
+3. **実行**（runner が自動で）。署名を検証し、どのホストにも接続する前に承認を
+   1 回だけ claim し、書き込み用の鍵ですべてのホストを読み取り専用で再 plan し、
+   すべての変更が承認どおりのときだけ適用します。
+
+4. **結果**。MCP から: `sinter_get_request`、`sinter_get_run`、
+   `sinter_list_runs`。controller で: `sinter runs list`、
+   `sinter runs show <run-id>`（root または `sinter-runner` は `--full` で、
+   tunnel 側の表示には決して出さない詳細も見られる）。
+
+| 実行の状態 | 意味 |
+|---|---|
+| `claimed`、`preflight`、`applying` | 実行中 |
+| `succeeded` | 承認した変更をすべて適用した |
+| `failed` | 変更が失敗した（結果にどれかが出る） |
+| `indeterminate` | 結果が不明（実行中に runner が停止した場合など） |
+| `cancelled` | 署名した取り消しにより、変更の前に停止した |
+| `cancelled_partial` | 署名した取り消しにより、リソースの間で停止した |
+| `mismatch` | plan のあとにホストが変わった。何も変更していない |
+| `refused`、`expired` | 承認が有効でなかった（署名、ポリシー、期限）。何も実行していない |
+| `claimed_no_run` | claim したが開始しなかった。どのホストにも接続していない |
+
+## 取り消しと取り下げ
+
+- 承認の前なら、クライアントは依頼を取り下げられます（`sinter_withdraw_request`）。
+- `sinter_request_cancel` は希望を記録するだけです。`sinter approve --list` に
+  表示されます。何も止めません。
+- 承認済みの作業は、署名した取り消しで止めます。
+
+  ```sh
+  sinter runs cancel <run-id> --sign --key ~/.ssh/id_ed25519_sk [--skip-handlers]
+  ```
+
+  まだ claim されていない: claim されず、どのホストにも接続しない
+  （`cancelled`）。preflight の再 plan 中: `cancelled`、何も変更しない。適用中:
+  次のリソースの前で止まり、リソースの途中では止まらない。適用済みの変更の
+  handler は `--skip-handlers` を付けない限り実行する（`cancelled_partial`）。
+  終了済み: 何もしない。`two_person` のターゲットでも、権限のある principal
+  1 人の署名で足ります。
+
+## 切断と再接続
+
+実行は MCP のセッション、tunnel、クライアントに依存しません。接続が切れても
+runner は続けます。再接続して（または `sinter mcp` を起動し直して）、
+`sinter_get_run` または `sinter_list_runs` で状態を読みます。controller では
+`sinter runs show` を使います。再接続で何かが再送・再実行されることはありません。
+
+## runner の起動と停止
+
+```sh
+sudo systemctl enable --now sinter-runner   # 起動（起動時にも開始）
+sudo systemctl stop sinter-runner           # 停止
+sudo -u sinter-runner sinter runner --once  # 保留分を 1 回だけ処理（サービス停止中に）
+```
+
+1 つのストアで動かせる runner は 1 つだけで、2 つ目は起動を拒否します。実行中に
+サービスを止めると、その実行は `indeterminate` になります（ホスト上でリモートの
+コマンドが最後まで動く場合があります）。再起動のあと、終わっていない実行は
+`indeterminate` と記録され、決して再実行されません。`sinter runs kill` は
+ありません。
+
+## 実行が indeterminate になったら
+
+1. 同じ変更をむやみに依頼し直さないでください。
+2. 詳細を読みます: `sudo sinter runs show <run-id> --full`。
+3. ホストを確認します: レシピで `sinter audit` または `sinter plan`（MCP からは
+   `sinter_audit_host` / `sinter_plan_host`）。
+4. バックアップを確認します: `sinter_list_backups` は実行が記録したバックアップの
+   メタデータ（パスと実行 ID。内容は返さない）を一覧します。復元は手作業で、
+   自動の復元はありません。
+5. ホストの状態を把握したら、依頼し直します。新しい plan と新しい承認が必要です。
+
+## v1.17.0 で対応していないもの
+
+tunnel 経由で拒否するもの: `command` リソースと handler、`include`、`source`、
+秘密の参照と機微なリソース、`postgresql_role`、Resource Plugin の type と
+`plugin` handler、接続リスクのあるリソース（`nm_connection`）、`sinter mcp` が
+提供しない type（`systemd_timer`、`file_merge`、`crypto_policy`、`hostname`、
+`kernel_module`、`tuned`）、plan が不明または失敗したもの。
+
+実装していないもの: 別のマシンでの承認（`sinter approve --export`、`--review`、
+`--import`）、1 つの依頼での複数レシピ（bundle はレシピごとに依頼）、
+`--continue-from`、`sinter runs kill`、署名付きの ledger チェックポイント。理由と
+提案している対応版は設計に記録しています（ADR 0005 §12.2）。
+
+## 監査記録
+
+runner はハッシュチェーンの ledger を記録します（改ざんの検出はできますが、
+改ざんの防止ではありません）。その先頭を定期的にホストの外へ書き出してください。
+
+```sh
+sinter runs ledger-head
+```
+
+runner の ledger と MCP が読めるすべての表示は鍵の指紋を記録し、承認者の名前は
+記録しません。名前が出るのはあなた自身の承認者 ledger だけです。

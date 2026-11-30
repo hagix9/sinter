@@ -29,9 +29,11 @@ ChatGPT（カスタム MCP アプリ: 接続 = Tunnel）
 - **WebMCP** はドキュメントサイトがブラウザに提供する読み取り専用の検索ツール
   です（[WebMCP リファレンス](/ja/reference/webmcp/)）。ホストやこの tunnel とは
   関係ありません。
-- **ChatGPT からの変更適用はありません。** 「Tunnel apply」は将来の設計課題に
-  すぎず（脅威モデルは ADR 0003）、このガイドの内容でホストを変更することは
-  できません。
+- **このガイドの内容でホストを変更することはできません。** tunnel が運ぶのは
+  読み取り専用の tool です。v1.17.0 からは任意の operate プロファイルで、
+  クライアントが apply を*依頼*し、あなたが tunnel の外で SSH 署名により承認し、
+  別の runner が実行できます（[Tunnel Apply](/ja/guides/tunnel-apply/)）。有効に
+  しない限り使えず、tunnel を通した ChatGPT への中継は検証していません。
 
 経路上に Sinter プロジェクトが運用するものはありません。Sinter の gateway、
 relay、OAuth サーバー、アカウントデータベースは存在しません。

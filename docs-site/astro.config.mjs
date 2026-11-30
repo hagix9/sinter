@@ -101,6 +101,9 @@ export default defineConfig({
             { slug: 'guides/almalinux' },
             { slug: 'guides/chatgpt-tunnel' },
             { slug: 'guides/chatgpt-plugin' },
+            { slug: 'guides/mcp-clients' },
+            { slug: 'guides/skills' },
+            { slug: 'guides/tunnel-apply' },
           ],
         },
         {

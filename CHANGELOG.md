@@ -52,6 +52,12 @@ All notable changes to Sinter are documented in this file.
   checks as one local script, with the release unittest suite in parallel
   shards whose union is verified to be the whole suite.
 
+- Documentation site guides (English and Japanese) for `sinter mcp` with
+  both protocol revisions, Skills (enabling, importing, AWS official Skills,
+  the screening boundary) and Tunnel Apply (setup, request, approval, run,
+  cancel, reconnect, indeterminate runs, what is not supported). Not
+  deployed; published with the release.
+
 ### Changed
 
 - `sinter mcp` answers a message that is not a JSON object, or an object with
