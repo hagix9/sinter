@@ -5,8 +5,11 @@
 # Rules (fail closed):
 #   * a changed path that no [[path]] rule matches is the area "unknown", which
 #     selects the full scope (every check on every label);
-#   * a change to a path listed in full_scope (this file, the tool, the harness
-#     and its check definitions, the profiles) selects the full scope;
+#   * a change to a path matching full_scope (this file, the tool, the harness
+#     and its check definitions, the profiles; and the shared code that
+#     implements or dispatches many resource types or the SSH, platform,
+#     package-manager and file-safety cores, acceptance-model.md §6.3) selects
+#     the full scope: such a file is never mapped to one narrower area;
 #   * Cargo.lock selects the "deps" area (integrity group on every label) and the
 #     full scope when a changed crate is listed in deps.sensitive_crates;
 #   * every check of expected-check-ids.txt belongs to at least one group (tested),
@@ -32,6 +35,13 @@ full_scope = [
   "build.rs",
   "Cargo.toml",
   "rust-toolchain.toml",
+  # shared code of many resource types (audit M-2): engine, model, resource dispatch, accounts, audit
+  "src/engine.rs", "src/model.rs", "src/model/**", "src/resources.rs", "src/accounts.rs", "src/audit.rs", "src/ir.rs",
+  "src/document.rs", "src/main.rs", "src/lib.rs",
+  # SSH / observation core, platform detection, package-manager core, file-safety core (§6.3 full triggers)
+  "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
+  "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
+  "src/fsbackup.rs", "src/fsbackup.sh", "src/securefile.rs", "src/paths.rs",
 ]
 
 [deps]
@@ -182,16 +192,15 @@ globs = ["src/operate/**", "src/risk/**"]
 areas = ["tunnel"]
 
 [[path]]
-globs = ["src/executor.rs", "src/obsbatch.rs", "src/sshconfig.rs", "src/inventory.rs", "src/inventory_detect.rs", "src/targets.rs", "src/limited.rs"]
+globs = ["src/sshconfig.rs", "src/inventory.rs", "src/inventory_detect.rs", "src/targets.rs", "src/limited.rs"]
 areas = ["ssh-exec"]
 
 [[path]]
-globs = ["src/platform.rs", "src/facts.rs", "src/osbase.rs"]
+globs = ["src/inventory_detect.rs"]
 areas = ["platform"]
 
 [[path]]
-globs = ["src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh", "src/fsbackup.rs", "src/fsbackup.sh", "src/backup.rs",
-  "src/securefile.rs", "src/paths.rs", "src/model/**", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs"]
+globs = ["src/backup.rs", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs"]
 areas = ["file-safety"]
 
 [[path]]
@@ -204,8 +213,7 @@ globs = ["src/package_removal/apt.rs"]
 areas = ["pkg-apt"]
 
 [[path]]
-globs = ["src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/package_progress.rs", "src/package_progress/**",
-  "src/manager.rs", "src/resources/exact_removal/**"]
+globs = ["src/package_progress.rs", "src/package_progress/**", "src/resources/exact_removal/**"]
 areas = ["pkg-dnf", "pkg-apt"]
 
 [[path]]
@@ -231,13 +239,17 @@ globs = ["src/discover.rs"]
 areas = ["discover"]
 
 [[path]]
-globs = ["src/engine.rs", "src/ir.rs", "src/model.rs", "src/document.rs", "src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
-  "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs", "src/audit.rs",
-  "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/skips.rs", "src/accounts.rs",
-  "src/passwd_hash.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/secret_source.rs", "src/resources.rs",
-  "src/progress.rs", "src/progress_*.rs", "src/progress_plain/**", "src/progress_tty/**", "src/progress_session.rs",
-  "src/main.rs", "src/lib.rs", "examples/**"]
+globs = ["src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
+  "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs",
+  "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/skips.rs",
+  "src/passwd_hash.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/secret_source.rs",
+  "src/progress_*.rs", "src/progress_plain/**", "src/progress_tty/**", "src/progress_session.rs", "examples/**"]
 areas = ["core"]
+
+[[path]]
+# progress output covers the package and service stages as well as the common engine
+globs = ["src/progress.rs"]
+areas = ["core", "pkg-dnf", "pkg-apt", "service"]
 
 [[path]]
 globs = ["Cargo.lock"]

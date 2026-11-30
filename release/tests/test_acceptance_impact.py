@@ -51,6 +51,33 @@ class Table(unittest.TestCase):
             with self.subTest(p):
                 self.assertTrue(self.sel([p])["full_scope"])
 
+    def test_shared_resource_code_and_cores_select_full_scope(self):
+        # audit M-2: files that implement or dispatch many resource types never map to one narrow area
+        for p in ("src/resources.rs", "src/model.rs", "src/accounts.rs", "src/engine.rs", "src/audit.rs", "src/obsbatch.rs",
+                  "src/executor.rs", "src/platform.rs", "src/manager.rs", "src/package_removal/mod.rs", "src/targetfs.rs",
+                  "src/model/file_merge.rs", "src/main.rs"):
+            with self.subTest(p):
+                r = self.sel([p])
+                self.assertTrue(r["full_scope"], r["areas"])
+                self.assertTrue(all(v["selected"] == len(IDS) for v in r["targets"].values()))
+
+    def test_progress_selects_the_package_checks_on_every_os(self):
+        r = self.sel(["src/progress.rs"])
+        self.assertFalse(r["full_scope"])
+        for l in LABELS:
+            self.assertIn("package-progress-plain", r["targets"][l]["checks"], l)
+
+    def test_every_source_file_is_mapped_or_full(self):
+        # no file under src/ falls through to the unknown area silently (unknown would still be full scope)
+        import glob
+        repo = os.path.dirname(REL)
+        for f in sorted(glob.glob(os.path.join(repo, "src", "**", "*"), recursive=True)):
+            if os.path.isfile(f):
+                rel = os.path.relpath(f, repo)
+                r = self.sel([rel])
+                with self.subTest(rel):
+                    self.assertNotIn("unknown", r["areas"])
+
     def test_mcp_selects_the_stdio_smoke_on_one_rocky_and_one_ubuntu(self):
         r = self.sel(["src/mcp.rs", "src/skills/registry.rs"])
         self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["mcp"])
@@ -117,8 +144,14 @@ class Inconsistent(unittest.TestCase):
         r = self.run_tool(self.base().replace('version = "1"', 'version = 1'))
         self.assertEqual(r.returncode, 2)
 
-    def test_bad_range_is_usage_error(self):
-        r = subprocess.run([sys.executable, TOOL, "main;reboot"], capture_output=True, text=True)
+    def test_bad_range_is_a_clear_error(self):
+        # audit L-7: never a traceback
+        for rng in ("main;reboot", "a..b..c", "a...b", "..b", "a..", "a..b.."):
+            with self.subTest(rng=rng):
+                r = subprocess.run([sys.executable, TOOL, rng], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2, r.stderr); self.assertIn("INVALID RANGE", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        r = subprocess.run([sys.executable, TOOL], capture_output=True, text=True)
         self.assertEqual(r.returncode, 64)
 
 

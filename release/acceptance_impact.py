@@ -10,7 +10,8 @@ table selects the full scope (every check on every label) or stops.
 Usage:
   acceptance_impact.py <base>..<head> [--repo DIR] [--config FILE] [--ids FILE] [--json]
   acceptance_impact.py --paths FILE [--lock-crates a,b] [...]   (paths one per line; tests)
-Exit: 0 selection printed; 2 the table is inconsistent; 3 git failed; 64 usage.
+Exit: 0 selection printed; 2 the table is inconsistent or the range is not <base>..<head>;
+3 git failed; 64 usage.
 """
 import json
 import os
@@ -149,15 +150,16 @@ def load(config_path, ids_path):
     for g in deps.get("groups", []):
         if g not in groups:
             raise ConfigError("deps names unknown group %s" % g)
+    full = cfg.get("full_scope") or []
     return {"ids": ids, "labels": labels, "groups": groups, "areas": areas, "rules": rules,
-            "full_scope": cfg.get("full_scope") or [], "deps": deps}
+            "full_scope": full, "full_scope_re": [glob_re(g) for g in full], "deps": deps}
 
 
 def select(t, paths, lock_crates=None):
     """Selection for the changed paths; lock_crates = names of crates changed in the lockfile (None: unknown)."""
     reasons, areas, unknown = [], set(), []
     for p in paths:
-        if p in t["full_scope"]:
+        if any(r.match(p) for r in t["full_scope_re"]):
             reasons.append("full_scope path changed: %s" % p)
             continue
         hit = [a for rx, ars in t["rules"] for a in ars if any(r.match(p) for r in rx)]
@@ -232,8 +234,13 @@ def main(argv):
         paths = [l.strip() for l in open(opt["--paths"], encoding="utf-8") if l.strip()]
         if opt["--lock-crates"] is not None:
             lock = [c for c in opt["--lock-crates"].split(",") if c]
-    elif rng and re.fullmatch(r"[A-Za-z0-9._/^~-]+\.\.[A-Za-z0-9._/^~-]+", rng):
-        base, head = rng.split("..")
+    elif rng is not None:
+        # exactly <base>..<head>; anything else (a..b..c, a...b, an empty side) is refused (exit 2)
+        parts = rng.split("..")
+        if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_/^~-][A-Za-z0-9._/^~-]*", x) for x in parts) \
+                or any(x.endswith(".") or x.startswith(".") for x in parts):
+            print("INVALID RANGE: expected <base>..<head>", file=sys.stderr); return 2
+        base, head = parts
         try:
             paths = [l for l in git(opt["--repo"], "diff", "--name-only", "--no-renames", base, head).splitlines() if l]
             if "Cargo.lock" in paths:
