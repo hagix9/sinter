@@ -1,0 +1,241 @@
+# Impact-based acceptance scope (v1.17.0, docs/design/v1.17.0/acceptance-model.md §6).
+#
+# release/acceptance_impact.py maps a git range to impact areas with the [[path]]
+# rules below and from the areas to the selected kit-14 checks per target label.
+# Rules (fail closed):
+#   * a changed path that no [[path]] rule matches is the area "unknown", which
+#     selects the full scope (every check on every label);
+#   * a change to a path listed in full_scope (this file, the tool, the harness
+#     and its check definitions, the profiles) selects the full scope;
+#   * Cargo.lock selects the "deps" area (integrity group on every label) and the
+#     full scope when a changed crate is listed in deps.sensitive_crates;
+#   * every check of expected-check-ids.txt belongs to at least one group (tested),
+#     so a new check without an impact map fails the tests instead of being missed.
+# The selection is the input to a release record; it never turns an unexecuted
+# check into a PASS (unselected checks are NOT-RUN, §3).
+# Only the subset of TOML used here is accepted by the tool: tables, arrays of
+# tables, strings and arrays of strings.
+
+schema = "sinter-acceptance-impact/1"
+version = "1"
+labels = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+full_scope = [
+  "release/acceptance-impact.toml",
+  "release/acceptance_impact.py",
+  "release/acceptance-harness/acceptance-target.sh",
+  "release/acceptance-harness/target-prep.sh",
+  "release/acceptance-harness/expected-check-ids.txt",
+  "release/acceptance-harness/applicability.json",
+  "release/acceptance-harness/compat-profiles.json",
+  "release/acceptance-harness/raw-verdict.py",
+  "release/acceptance-harness/run-acceptance-wrapper.sh",
+  "build.rs",
+  "Cargo.toml",
+  "rust-toolchain.toml",
+]
+
+[deps]
+lockfile = "Cargo.lock"
+groups = ["integrity"]
+# crates in the SSH, crypto, libc-linked or filesystem path (§6.1): a change selects the full scope
+sensitive_crates = ["ssh2", "libssh2-sys", "openssl", "openssl-sys", "openssl-src", "libz-sys", "libc", "tempfile",
+  "rustix", "age", "age-core", "curve25519-dalek", "x25519-dalek", "chacha20poly1305", "sha2", "zeroize", "getrandom",
+  "rand", "rand_core", "cc", "pkg-config", "linux-raw-sys", "errno", "fastrand"]
+
+[groups]
+integrity = ["artifact-sha256", "executable-sha256", "version-output", "artifact-arch", "linkage-resolved", "os-arch",
+  "sudo-n", "recipe-validate", "platform-detect", "ssh-exec"]
+package = ["package-initial-state", "package-normalise-ok", "package-install-plan", "package-install-apply",
+  "package-independent-verify", "package-native-parser", "package-install-idempotent", "package-remove-apply",
+  "package-absent-independent-verify", "package-absent-idempotent", "package-progress-plain",
+  "package-progress-off-by-default", "package-progress-json-silent", "package-progress-restore"]
+file = ["file-create-ok", "file-update-ok", "file-idempotent", "pre-mutation-failure", "v116-directory-parents",
+  "v116-writable-publish", "v116-writable-refusals", "v116-writable-planted", "v116-writable-staging-cleanup",
+  "v116-file-merge", "v116-skip-resource-backup"]
+service = ["service-enable-start", "service-idempotent"]
+command = ["command-plan", "command-guard-first-run", "command-guard-honored"]
+audit = ["audit-strict-not-auditable", "audit-default-policy-unchanged", "audit-no-drift", "v116-audit-fresh-drift"]
+secrets = ["secret-redaction", "secret-delivered", "v116-secrets-keygen"]
+plugin = ["plugin-list-available", "plugin-verify-nothing-refused", "plugin-install-dry-run",
+  "plugin-install-needs-confirmation", "plugin-install", "plugin-verify-installed", "plugin-install-idempotent",
+  "plugin-root-run-refused", "plugin-c1-refused-before-contact", "plugin-c1-allowed-by-type", "plugin-tamper-refused",
+  "plugin-unsafe-root-refused", "plugin-remove", "plugin-no-residue"]
+vars = ["recipe-vars-per-recipe", "recipe-vars-shown-no-foreign-warning", "recipe-vars-refuse-vars-file",
+  "recipe-vars-untrusted-file-refused", "recipe-vars-absent-shared-files", "recipe-vars-no-config-defaults",
+  "recipe-vars-no-residue", "v116-template-undefined-var"]
+bundle = ["v116-bundle-nested", "v116-bundle-carry"]
+timer = ["timer-create", "timer-running", "timer-idempotent", "timer-calendar-invalid", "service-timer-name", "timer-absent"]
+approval = ["risk-static-refusal", "risk-approved-apply"]
+nm = ["nm-profile-crud"]
+discover = ["discover-readonly", "discover-roundtrip"]
+dnf-repo = ["v116-dnf-repository", "v116-dnf-repository-gpgcheck-refused"]
+dnf-module = ["v116-dnf-module"]
+crypto = ["v116-crypto-policy"]
+sysctl = ["v116-sysctl"]
+hostname = ["v116-hostname"]
+timezone = ["v116-timezone"]
+locale = ["v116-locale"]
+kmod = ["v116-kernel-module"]
+tuned = ["v116-tuned-profile", "v116-tuned-verify", "v116-tuned-off"]
+pg = ["v116-pg-plan", "v116-pg-apply", "v116-pg-reapply", "v116-pg-audit"]
+firewalld = ["fw03-zone", "fw03-interface", "fw03-source", "fw03-reload", "risk-approved-apply", "fw03-no-residue"]
+residue = ["no-residue", "v116-no-residue"]
+
+# ---- areas: groups and target labels (§6.2) --------------------------------
+[areas.docs]
+groups = []
+targets = []
+note = "docs only: local verification script, no VM acceptance"
+
+[areas.local]
+groups = []
+targets = []
+note = "tests, fixtures and tooling that the shipped binary does not contain: local suites only"
+
+[areas.mcp]
+groups = []
+targets = []
+note = "MCP / Skills: protocol, compatibility and Skills security suites; no OS-specific resource re-run"
+
+[areas.tunnel]
+groups = ["integrity", "approval", "residue"]
+targets = ["rocky9", "ubuntu2404"]
+note = "tunnel apply / runner / approvals: real SSH apply on one Rocky and one Ubuntu VM"
+
+[areas.deps]
+groups = ["integrity"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.core]
+groups = ["integrity", "file", "service", "command", "audit", "secrets", "vars", "bundle", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
+note = "common engine paths: representatives (COMMON checks, §2.1)"
+
+[areas.ssh-exec]
+groups = ["integrity", "file", "command", "approval", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.platform]
+groups = ["integrity", "package", "discover", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.file-safety]
+groups = ["integrity", "file", "bundle", "secrets", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
+
+[areas.pkg-dnf]
+groups = ["integrity", "package", "dnf-repo", "dnf-module", "pg", "residue"]
+targets = ["rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.pkg-apt]
+groups = ["integrity", "package", "residue"]
+targets = ["ubuntu2404", "ubuntu2604"]
+
+[areas.service]
+groups = ["integrity", "service", "timer", "tuned", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
+
+[areas.system-config]
+groups = ["integrity", "crypto", "sysctl", "hostname", "timezone", "locale", "kmod", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.network]
+groups = ["integrity", "nm", "firewalld", "approval", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.plugin]
+groups = ["integrity", "plugin", "firewalld", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+[areas.discover]
+groups = ["integrity", "discover", "residue"]
+targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
+
+# ---- path rules (every match adds its areas; no match = unknown = full) ------
+[[path]]
+globs = ["docs/**", "docs-site/**", "*.md", "submission/**", "assets/**", "LICENSE-*", "**/*.md"]
+areas = ["docs"]
+
+[[path]]
+globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "release/*.py", "release/*.json",
+  "release/verify-local.sh", "release/acceptance-harness/README.md", "release/acceptance-harness/SHA256SUMS",
+  "release/acceptance-harness/run-target.sh", "release/acceptance-harness/run-all.sh",
+  "release/acceptance-harness/run-target-ssh.sh", "release/acceptance-harness/run-lima-target.sh",
+  "release/acceptance-harness/lima-host.sh", "release/acceptance-harness/env-record.sh",
+  "release/acceptance-harness/hostkey-pin.py", "release/acceptance-harness/classify-results.py",
+  "release/acceptance-harness/collect-evidence.py", "release/acceptance-harness/finalize-verdict.sh",
+  "release/acceptance-harness/approve.py", "release/acceptance-harness/sanitize.py",
+  "release/acceptance-harness/derive-expected-checks.sh", "release/acceptance-harness/remote-cleanup.sh",
+  "release/acceptance-harness/harness.env.example", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
+  "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**"]
+areas = ["local"]
+
+[[path]]
+globs = ["src/mcp.rs", "src/mcp_*.rs", "src/serve.rs", "src/serve_setup.rs", "src/skills/**", "src/skills_cli.rs", "skills/**"]
+areas = ["mcp"]
+
+[[path]]
+globs = ["src/operate/**", "src/risk/**"]
+areas = ["tunnel"]
+
+[[path]]
+globs = ["src/executor.rs", "src/sshconfig.rs", "src/inventory.rs", "src/inventory_detect.rs", "src/targets.rs", "src/limited.rs"]
+areas = ["ssh-exec"]
+
+[[path]]
+globs = ["src/platform.rs", "src/facts.rs", "src/osbase.rs"]
+areas = ["platform"]
+
+[[path]]
+globs = ["src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh", "src/fsbackup.rs", "src/fsbackup.sh", "src/backup.rs",
+  "src/securefile.rs", "src/paths.rs", "src/model/**", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs"]
+areas = ["file-safety"]
+
+[[path]]
+globs = ["src/dnfgen.rs", "src/dnfmod.rs", "src/dnfmod_engine.rs", "src/dnf_repository.rs", "src/dnf_repository_engine.rs",
+  "src/package_removal/dnf.rs", "src/pgrole.rs", "examples/bundles/postgresql-*/**"]
+areas = ["pkg-dnf"]
+
+[[path]]
+globs = ["src/package_removal/apt.rs"]
+areas = ["pkg-apt"]
+
+[[path]]
+globs = ["src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/package_progress.rs", "src/package_progress/**",
+  "src/manager.rs", "src/resources/exact_removal/**"]
+areas = ["pkg-dnf", "pkg-apt"]
+
+[[path]]
+globs = ["src/timer.rs", "src/timer_engine.rs", "src/tuned.rs", "src/tuned_engine.rs", "contrib/systemd/**"]
+areas = ["service"]
+
+[[path]]
+globs = ["src/cryptopol.rs", "src/cryptopol_engine.rs", "src/sysctl.rs", "src/sysctl_engine.rs", "src/hostname.rs",
+  "src/hostname_engine.rs", "src/timezone.rs", "src/timezone_engine.rs", "src/locale.rs", "src/locale_engine.rs",
+  "src/kmod.rs", "src/kmod_engine.rs"]
+areas = ["system-config"]
+
+[[path]]
+globs = ["src/nm.rs", "src/nm_engine.rs"]
+areas = ["network"]
+
+[[path]]
+globs = ["src/plugin/**", "plugins/**"]
+areas = ["plugin"]
+
+[[path]]
+globs = ["src/discover.rs"]
+areas = ["discover"]
+
+[[path]]
+globs = ["src/engine.rs", "src/ir.rs", "src/model.rs", "src/document.rs", "src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
+  "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs", "src/audit.rs",
+  "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/skips.rs", "src/accounts.rs",
+  "src/passwd_hash.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/secret_source.rs", "src/resources.rs",
+  "src/progress.rs", "src/progress_*.rs", "src/progress_plain/**", "src/progress_tty/**", "src/progress_session.rs",
+  "src/main.rs", "src/lib.rs", "examples/**"]
+areas = ["core"]
+
+[[path]]
+globs = ["Cargo.lock"]
+areas = ["deps"]
