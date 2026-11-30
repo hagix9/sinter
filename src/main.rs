@@ -117,6 +117,17 @@ enum Command {
     Approve(ApproveArgs),
     /// List approvals of this controller account and their state.
     Approvals(ApprovalsArgs),
+    /// Execute approved tunnel applies (ADR 0005 W2; Linux with systemd).
+    ///
+    /// Reads only signed approvals from the operate store, verifies each
+    /// against allowed_signers and the policy, claims it once before any
+    /// contact, re-plans every host read-only and applies only the exact
+    /// approved set. `init` prints (or, with --apply as root, performs) the
+    /// account, store and systemd unit setup.
+    Runner(RunnerArgs),
+    /// Show runs of the operate store, sign cancellations, export the
+    /// ledger head (ADR 0005 §4.5, §6).
+    Runs(RunsArgs),
     /// Read one host's state into a candidate recipe (DESIGN §46). Read-only.
     ///
     /// Exactly one host (--host, or a selector naming one inventory host).
@@ -170,11 +181,109 @@ struct DiscoverArgs {
 
 #[derive(Args, Debug)]
 struct ApproveArgs {
-    /// The request file written by `sinter plan --approval-request`.
-    request: PathBuf,
-    /// Validity in minutes (default 30, at most 1440).
-    #[arg(long, default_value_t = 30)]
-    expires: u64,
+    /// The request file written by `sinter plan --approval-request` (local
+    /// approval, DESIGN §43.4). Not used with the tunnel options below.
+    #[arg(required_unless_present_any = ["show", "sign", "cosign", "list"])]
+    request: Option<PathBuf>,
+    /// Validity in minutes (local: default 30, at most 1440; tunnel: default
+    /// and maximum from the operate policy).
+    #[arg(long)]
+    expires: Option<u64>,
+    /// Tunnel apply (ADR 0005): show a request from the operate store,
+    /// verified and rendered exactly as it would be signed. Writes nothing.
+    #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["request", "sign", "cosign", "list"])]
+    show: Option<String>,
+    /// Tunnel apply: review and sign a request with `ssh-keygen -Y sign`
+    /// (needs a terminal; asks for the first 16 hex digits of the digest).
+    #[arg(long, value_name = "REQUEST_ID", requires = "key", conflicts_with_all = ["request", "cosign", "list"])]
+    sign: Option<String>,
+    /// Tunnel apply: add the second signature of a two-person approval.
+    #[arg(long, value_name = "APPROVAL_DIGEST", requires = "key", conflicts_with_all = ["request", "list"])]
+    cosign: Option<String>,
+    /// Tunnel apply: list requests and cancel wishes.
+    #[arg(long, conflicts_with = "request")]
+    list: bool,
+    /// The approver's SSH key (an sk-* FIDO2 key by default policy).
+    #[arg(long, value_name = "FILE")]
+    key: Option<PathBuf>,
+    /// The operate store (default /var/lib/sinter-apply).
+    #[arg(long, value_name = "DIR")]
+    store: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct RunnerArgs {
+    #[command(subcommand)]
+    command: Option<RunnerCommand>,
+    /// The operate store (default /var/lib/sinter-apply).
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
+    /// Process what is there once and exit (after the startup sweep).
+    #[arg(long)]
+    once: bool,
+    /// Seconds between polls (default 5).
+    #[arg(long, default_value_t = 5)]
+    poll: u64,
+}
+
+#[derive(Subcommand, Debug)]
+enum RunnerCommand {
+    /// Print the setup steps; with --apply (root, Linux) perform them.
+    Init {
+        /// The approver account.
+        #[arg(long)]
+        approver: String,
+        #[arg(long, default_value = "sinter-runner")]
+        runner_user: String,
+        #[arg(long, default_value = "sinter-mcp")]
+        mcp_user: String,
+        #[arg(long, default_value = "sinter-runview")]
+        runview_group: String,
+        /// The sinter executable named in the unit.
+        #[arg(long, default_value = "/usr/local/bin/sinter")]
+        sinter: String,
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+struct RunsArgs {
+    #[command(subcommand)]
+    command: RunsCommand,
+    /// The operate store (default /var/lib/sinter-apply).
+    #[arg(long, global = true)]
+    store: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum RunsCommand {
+    /// List runs and their state.
+    List,
+    /// Show one run (public view; --full as root or sinter-runner).
+    Show {
+        run_id: String,
+        #[arg(long)]
+        full: bool,
+    },
+    /// Sign a cancellation of a run (approved-not-claimed: never runs;
+    /// running: stops before the next resource).
+    Cancel {
+        run_id: String,
+        #[arg(long)]
+        sign: bool,
+        #[arg(long)]
+        key: PathBuf,
+        /// Validity in minutes (default 10, at most 60).
+        #[arg(long, default_value_t = 10)]
+        expires: u64,
+        /// Do not run the handlers of changes already applied.
+        #[arg(long)]
+        skip_handlers: bool,
+    },
+    /// Verify the runner ledger's hash chain and print its head (export it
+    /// off the host; ADR 0005 §11 L-6).
+    LedgerHead,
 }
 
 #[derive(Args, Debug)]
@@ -408,6 +517,14 @@ struct McpArgs {
     /// $XDG_DATA_HOME/sinter/skills or ~/.local/share/sinter/skills).
     #[arg(long, requires = "skills")]
     skills_registry: Option<PathBuf>,
+    /// `operate`: add the request-only tunnel-apply tools (ADR 0005). Off
+    /// unless given and enabled in the store's policy.toml; must run as the
+    /// configured sinter-mcp account; needs --targets-file.
+    #[arg(long, value_parser = ["operate"], requires = "targets_file")]
+    profile: Option<String>,
+    /// The operate store (default /var/lib/sinter-apply).
+    #[arg(long, requires = "profile")]
+    store: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -1221,6 +1338,8 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Plugin(a) => plugin_command(a),
         Command::Approve(a) => approve_command(a),
         Command::Approvals(a) => approvals_command(a),
+        Command::Runner(a) => runner_command(a),
+        Command::Runs(a) => runs_command(a),
         Command::Discover(a) => discover_command(a),
         Command::Serve(a) => serve_command(a),
         Command::Mcp(a) => {
@@ -1237,7 +1356,22 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
                 )?),
                 None => None,
             };
-            sinter::mcp::serve_with(sinter::mcp::modern::ServerState { targets, skills })?;
+            // ADR 0005: the operate profile only when asked for and enabled
+            // in the store's policy; any check failure stops startup.
+            let operate = match a.profile.as_deref() {
+                Some("operate") => Some(sinter::operate::tools::open(
+                    &a.store
+                        .clone()
+                        .unwrap_or_else(|| PathBuf::from(sinter::operate::DEFAULT_STORE)),
+                    &targets,
+                )?),
+                _ => None,
+            };
+            sinter::mcp::serve_with(sinter::mcp::modern::ServerState {
+                targets,
+                skills,
+                operate,
+            })?;
             Ok(0)
         }
     }
@@ -4221,7 +4355,202 @@ fn execute(
 
 /// `sinter approve` (DESIGN §43.4): a terminal on stdin and stdout, the full
 /// request shown, the content digest prefix typed by the approver.
+fn operate_store(p: &Option<PathBuf>) -> PathBuf {
+    p.clone()
+        .unwrap_or_else(|| PathBuf::from(sinter::operate::DEFAULT_STORE))
+}
+
+fn tty_both() -> bool {
+    // SAFETY: isatty has no preconditions.
+    unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
+}
+
+/// Ask for the first 16 hex digits of `digest` on the terminal.
+fn confirm_digest(rendering: &str, digest: &str) -> Result<bool, SinterError> {
+    print!("{}", rendering);
+    print!("type the first 16 hex digits of the approval digest to sign: ");
+    std::io::Write::flush(&mut std::io::stdout()).ok();
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
+    Ok(line.trim() == &digest[..16])
+}
+
+/// `sinter approve --show/--sign/--cosign/--list` (ADR 0005 §4.2).
+fn approve_tunnel(a: &ApproveArgs) -> Result<u8, SinterError> {
+    use sinter::operate::approve as ap;
+    let ctx = ap::open(&operate_store(&a.store))?;
+    if a.list {
+        for v in ap::list(&ctx)? {
+            println!("{}", v);
+        }
+        return Ok(0);
+    }
+    if let Some(id) = &a.show {
+        let p = ap::prepare(&ctx, id, a.expires)?;
+        for w in &p.warnings {
+            eprintln!("sinter: warning: {}", w);
+        }
+        print!("{}", p.rendering);
+        println!("(shown only; nothing was signed)");
+        return Ok(0);
+    }
+    if !tty_both() {
+        return Err(SinterError::schema(
+            "signing needs a terminal on stdin and stdout; approvals are never given by a pipe or a script",
+        ));
+    }
+    let key = a.key.clone().expect("clap requires --key");
+    if let Some(id) = &a.sign {
+        let p = ap::prepare(&ctx, id, a.expires)?;
+        for w in &p.warnings {
+            eprintln!("sinter: warning: {}", w);
+        }
+        let d = ap::sign(&ctx, &p, &key, confirm_digest)?;
+        println!("approved: {} (run id {})", d, &d[..32]);
+        return Ok(0);
+    }
+    if let Some(d) = &a.cosign {
+        ap::cosign(&ctx, d, &key, confirm_digest)?;
+        println!("second signature added: {}", d);
+        return Ok(0);
+    }
+    Err(SinterError::schema("nothing to do"))
+}
+
+fn runner_command(a: RunnerArgs) -> Result<u8, SinterError> {
+    let store = operate_store(&a.store);
+    if let Some(RunnerCommand::Init {
+        approver,
+        runner_user,
+        mcp_user,
+        runview_group,
+        sinter,
+        apply,
+    }) = a.command
+    {
+        use sinter::operate::init;
+        let n = init::InitNames {
+            runner: runner_user,
+            mcp: mcp_user,
+            approver,
+            runview: runview_group,
+            store: store.display().to_string(),
+            sinter,
+        };
+        let id = sinter::operate::fsx::random_hex(16)?;
+        let steps = init::steps(&n, &id);
+        print!("{}", init::describe(&steps));
+        if apply {
+            init::apply(&steps)?;
+            print!("{}", init::report(&n));
+        } else {
+            println!("(nothing changed; run with --apply as root on Linux to perform these steps)");
+        }
+        return Ok(0);
+    }
+    let r = sinter::operate::runner::Runner::open(&store)?;
+    r.serve(a.poll, a.once)?;
+    Ok(0)
+}
+
+fn runs_command(a: RunsArgs) -> Result<u8, SinterError> {
+    use sinter::operate::{approve as ap, layout, runs};
+    let store_path = operate_store(&a.store);
+    match a.command {
+        RunsCommand::Cancel {
+            run_id,
+            sign,
+            key,
+            expires,
+            skip_handlers,
+        } => {
+            if !sign {
+                return Err(SinterError::schema(
+                    "a cancellation is always signed: use --sign (an unsigned cancel is not offered)",
+                ));
+            }
+            if !tty_both() {
+                return Err(SinterError::schema(
+                    "signing needs a terminal on stdin and stdout",
+                ));
+            }
+            let ctx = ap::open(&store_path)?;
+            let nonce = ap::sign_cancel(&ctx, &run_id, &key, expires, skip_handlers, |text| {
+                print!("{}", text);
+                print!("type the run id to sign the cancellation: ");
+                std::io::Write::flush(&mut std::io::stdout()).ok();
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
+                Ok(line.trim() == run_id)
+            })?;
+            println!("cancellation signed: {}", nonce);
+            Ok(0)
+        }
+        cmd => {
+            let boot = ap::bootstrap_policy(&store_path)?;
+            let acc = sinter::operate::accounts::Accounts::resolve(&boot.names())?;
+            let store = layout::open(&store_path, &acc)?;
+            let runs_dir = store.dir(layout::RUNS)?;
+            match cmd {
+                RunsCommand::List => {
+                    for s in runs::list(&runs_dir, &acc)? {
+                        println!(
+                            "{} {} request={} targets={}",
+                            s["run_id"].as_str().unwrap_or("?"),
+                            s["state"].as_str().unwrap_or("?"),
+                            s["request_id"].as_str().unwrap_or("-"),
+                            s["targets"]
+                        );
+                    }
+                    Ok(0)
+                }
+                RunsCommand::Show { run_id, full } => {
+                    let (state, result) = runs::read_public(&runs_dir, &acc, &run_id)?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&state).unwrap_or_default()
+                    );
+                    if full {
+                        let d = runs_dir.open_dir(&run_id)?.open_dir("full")?;
+                        let (b, _) = d.read("result.json", 8 * 1024 * 1024)?;
+                        println!("{}", String::from_utf8_lossy(&b));
+                    } else if let Some(r) = result {
+                        println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+                    }
+                    Ok(0)
+                }
+                RunsCommand::LedgerHead => {
+                    let l = sinter::operate::ledger::Ledger::new(
+                        store.dir(layout::LEDGER)?,
+                        "runner.jsonl",
+                        0o640,
+                        None,
+                    );
+                    let (n, head) = l.verify()?;
+                    println!("runner ledger: {} records, head sha256 {}", n, head);
+                    Ok(0)
+                }
+                RunsCommand::Cancel { .. } => unreachable!(),
+            }
+        }
+    }
+}
+
 fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
+    if a.request.is_none() {
+        return approve_tunnel(&a);
+    }
+    if a.store.is_some() || a.key.is_some() {
+        return Err(SinterError::schema(
+            "--store and --key are for tunnel approvals (--show, --sign, --cosign, --list)",
+        ));
+    }
+    let request = a.request.clone().expect("checked");
+    let expires = a.expires.unwrap_or(30);
     // SAFETY: isatty has no preconditions.
     let tty = unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 };
     if !tty {
@@ -4229,12 +4558,12 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             "sinter approve needs a terminal on stdin and stdout; approvals are never given by a pipe or a script",
         ));
     }
-    if a.expires == 0 || a.expires > 1440 {
+    if expires == 0 || expires > 1440 {
         return Err(SinterError::schema("--expires is 1 to 1440 minutes"));
     }
     let store = sinter::risk::approval::Store::default_location()?;
     let approver = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
-    let rec = store.approve(&a.request, a.expires * 60, &approver, |req| {
+    let rec = store.approve(&request, expires * 60, &approver, |req| {
         let content = &req["content"];
         println!(
             "host: {}",
@@ -5890,11 +6219,80 @@ mod tests {
     #[test]
     fn approve_needs_a_terminal() {
         let e = approve_command(ApproveArgs {
-            request: std::path::PathBuf::from("/nonexistent"),
-            expires: 30,
+            request: Some(std::path::PathBuf::from("/nonexistent")),
+            expires: Some(30),
+            show: None,
+            sign: None,
+            cosign: None,
+            list: false,
+            key: None,
+            store: None,
         })
         .unwrap_err();
         assert!(e.message.contains("needs a terminal"), "{}", e.message);
+    }
+
+    #[test]
+    fn tunnel_approval_options_are_separate_from_local_approval() {
+        // --key and --store belong to tunnel approvals only.
+        let e = approve_command(ApproveArgs {
+            request: Some(std::path::PathBuf::from("/nonexistent")),
+            expires: None,
+            show: None,
+            sign: None,
+            cosign: None,
+            list: false,
+            key: Some(std::path::PathBuf::from("/nonexistent")),
+            store: None,
+        })
+        .unwrap_err();
+        assert!(e.message.contains("tunnel approvals"), "{}", e.message);
+        // The cancellation is always signed.
+        let e = runs_command(RunsArgs {
+            command: RunsCommand::Cancel {
+                run_id: "0".repeat(32),
+                sign: false,
+                key: std::path::PathBuf::from("/nonexistent"),
+                expires: 10,
+                skip_handlers: false,
+            },
+            store: None,
+        })
+        .unwrap_err();
+        assert!(e.message.contains("always signed"), "{}", e.message);
+    }
+
+    #[test]
+    fn operate_cli_parses() {
+        use clap::Parser;
+        assert!(Cli::try_parse_from(["sinter", "mcp", "--profile", "operate"]).is_err());
+        assert!(Cli::try_parse_from([
+            "sinter",
+            "mcp",
+            "--profile",
+            "write",
+            "--targets-file",
+            "/x"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "sinter",
+            "mcp",
+            "--profile",
+            "operate",
+            "--targets-file",
+            "/x"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from(["sinter", "mcp", "--store", "/x"]).is_err());
+        assert!(Cli::try_parse_from(["sinter", "approve", "--sign", "ab"]).is_err());
+        assert!(Cli::try_parse_from(["sinter", "approve", "--sign", "ab", "--key", "/k"]).is_ok());
+        assert!(Cli::try_parse_from([
+            "sinter", "approve", "--show", "ab", "--sign", "ab", "--key", "/k"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from(["sinter", "runner", "init", "--approver", "owner"]).is_ok());
+        assert!(Cli::try_parse_from(["sinter", "runs", "ledger-head"]).is_ok());
     }
 
     fn fixture() -> tempfile::TempDir {
