@@ -39,6 +39,8 @@
 #   SINTER_LG_COMPARE_ELF optional local ELF compared (informational) by the build record
 #   Sizes:    SINTER_LG_GATE_CPUS (4) SINTER_LG_GATE_MEM_GIB (6) SINTER_LG_GATE_DISK_GIB (40)
 #             SINTER_LG_BUILD_CPUS (4) SINTER_LG_BUILD_MEM_GIB (4) SINTER_LG_BUILD_DISK_GIB (30)
+#   SINTER_LG_GATE_SWAP_GIB (0)  a swap file of that size on the gate VM before the preparation
+#             (for a gate VM smaller than 6 GiB; recorded; the builder makes its own 4 GiB swap)
 #   Timeouts (seconds): SINTER_LG_TMO_PREPARE (5400) SINTER_LG_TMO_GATE (43200)
 #             SINTER_LG_TMO_BPREPARE (5400) SINTER_LG_TMO_BUILD (10800) SINTER_LG_TMO_SHORT (3600)
 #   SINTER_LG_FACTOR (4)  emulation factor for the VM scripts' own waits (never a pass criterion)
@@ -438,6 +440,15 @@ judge() { # judge <phase> <rc>: 0 ok; 75 detached; else FAIL (gate/build result)
 
 if [ "$KIND" = gate ]; then
   # ---- Step 4: prepare, reboot, post-reboot check, checkout, strict gate ----------
+  SWAPG=${SINTER_LG_GATE_SWAP_GIB:-0}
+  printf '%s' "$SWAPG" | grep -Eq '^([0-9]|1[0-6])$' || fail INFRA_FAILURE 3 "SINTER_LG_GATE_SWAP_GIB must be 0-16"
+  if [ "$SWAPG" != 0 ] && ! done_p swap; then
+    phase swap
+    gssh "set -eu; [ ! -e /swapfile ]; sudo -n fallocate -l ${SWAPG}G /swapfile; sudo -n chmod 600 /swapfile; sudo -n mkswap /swapfile > /dev/null
+echo '/swapfile none swap sw 0 0' | sudo -n tee -a /etc/fstab > /dev/null; sudo -n swapon /swapfile; swapon --show; echo SWAP-OK" 600 | tee "$RUN/swap.txt"
+    grep -qx SWAP-OK "$RUN/swap.txt" || fail INFRA_FAILURE 3 "swap file"
+    state_set SWAP_GIB "$SWAPG"; mark_done swap
+  fi
   if ! done_p prepare; then phase prepare; step prepare "$TMO_PREPARE" root bash "$OPT/gate-host-prepare.sh"; judge prepare $? INFRA_FAILURE 3; fi
   if ! done_p reboot; then phase reboot; p_reboot || fail INFRA_FAILURE 3 "reboot"; mark_done reboot; fi
   if ! done_p postboot; then phase postboot; step postboot "$TMO_SHORT" root bash "$OPT/gate-host-postreboot-check.sh"; judge postboot $? INFRA_FAILURE 3; fi
