@@ -118,6 +118,73 @@ templates can produce.
    by non-root on the target (checked at run time with the trusted-parent
    walk).
 
+### 2.2 Configuration content boundary (audit R2 H-1)
+
+Closing argv is not enough: the validator (root on the target) and the
+reloaded daemon interpret the configuration Core writes. Several directives in
+every proof product are `command`-equivalent (load code, spawn processes, open
+arbitrary paths). Rules:
+
+1. **Closed directive schemas in Core.** Every editable directive/key is
+   listed in a Core per-dialect directive schema (Rust code, like slot types)
+   with a typed value (`path_under(root_id)`, `int(range)`, `enum`, `name`,
+   `size`, `bool`). Unknown directives are refused; plugins cannot extend the
+   schema. There are no free-form `apache.directive`, `nginx.directive`,
+   `samba.global` or `mariadb.server` keys: those types accept only schema
+   entries.
+2. **Exec-capable class.** The schema marks every directive that loads code,
+   spawns a process, or opens a path not confined to a declared root, e.g.
+   Apache `LoadModule`, `LoadFile`, piped `ErrorLog`/`CustomLog "|…"`,
+   `RewriteMap prg:`, CGI/`ScriptAlias`; Nginx `load_module`, `perl_*`,
+   `error_log`/`access_log` paths; Samba `root preexec`, `preexec`,
+   `postexec`, `*script`, `*command`, `include`; MariaDB `init_file`,
+   `plugin_load*`, `general_log_file`, `slow_query_log_file`, `!include*`;
+   Squid `*_program`, `auth_param … program`, `external_acl_type`, quoted file
+   parameters. These are treated like a `command` resource: **refused for
+   third-party plugins and for every tunnel request**; first-party plugins may
+   offer them only as dedicated typed fields with fixed value domains (e.g.
+   `LoadModule` only for a module file of the OS package's module directory;
+   log paths only under the product's log root), and only with an explicit
+   high-risk Owner capability `exec-directive`.
+3. **Share/DB semantics that grant access** (Samba `path = /` with
+   `force user = root`, writable; MariaDB grants on `*.*` or to users not owned
+   by the recipe) are high-risk class with their own lint (path must be under
+   declared share roots; `force user` must not be root; global grants refused
+   for third-party plugins and the tunnel).
+4. **Includes.** Editors write include directives only to targets inside the
+   declared roots. The staged tree for validation is built from Core's own
+   list of managed files plus unmanaged files read inside the declared roots;
+   includes are **never followed** to build it; a live include pointing
+   outside the roots makes the validation refuse (no read, no copy).
+5. **Validators name the real binary**, never a wrapper script: e.g. Debian
+   `apache2 -t -f <staged root>` with the environment variables that
+   `apache2ctl` would source set by Core from data (`APACHE_RUN_USER`, …),
+   EL `httpd -t -f`, `nginx -t -c`, `testparm -s`, `squid -k parse -f`. The
+   runner checks at run time that the program is an ELF executable (not
+   `#!`). Files that wrappers source (`/etc/apache2/envvars`,
+   `/etc/sysconfig/httpd`, `/etc/default/*`) are excluded from every editable
+   root.
+6. **Validator output** is captured, size-limited and redacted; only the exit
+   status and a Core-generated summary reach plan/run/MCP output; raw stderr is
+   kept only in the controller's full view.
+7. **Mode.** Validators and handlers never run in `Mode::Plan`, `audit` or
+   `sinter mcp`; plan reports "validated at apply". A boundary test with the
+   fake executor proves it.
+8. **Units.** Units a plugin may reload must be in Core's per-OS unit list for
+   that product; connection-risk and controller units (`sshd`,
+   `NetworkManager`, `systemd-networkd`, `sinter-runner`, …) are never
+   allowed for plugins.
+9. `path_under` is resolved on the target at operation time with the existing
+   trusted-parent fd walk, not only canonicalised on the controller.
+10. Third-party program profiles are an **Owner attestation** (Sinter cannot
+    verify what a new program's options do) and are refused through the
+    tunnel.
+
+Phase 3 done condition includes negative tests for each rule above (exec
+directives, includes outside roots, wrapper-sourced files, `#!` validator,
+validator in plan/MCP, unit outside the list), and the Squid criterion
+includes them for Squid's `*_program` directives.
+
 Who can add profiles:
 
 - First-party profiles ship with Sinter as data (`plugins/registry/*.toml`,

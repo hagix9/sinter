@@ -253,3 +253,5 @@ Value/size/risk columns are estimates, not Owner decisions.
 | CI split / caching, kit 14 standardisation, CG-1/3/5/6, HK-1, AC-1 | **include (design + CI changes; acceptance changes applied at the next acceptance)** | 8 | performance-ci-acceptance.md |
 | FR-075..078 | **Owner decision (D-9 still open)** | — | |
 | FR-040/041 status (GCE deleted 2026-10-28) | **Owner refresh** | — | |
+| FR-042 (real-host tunnel verification) | **Phase 2 exit item**, not a prerequisite of Phase 1 (Skills and the dual-era server do not need it) | 2 | supersedes the researcher row in §8 |
+| FR-043 (caller identity) / W2 precondition | **not needed for authority** (ADR 0005 §2: authority comes only from out-of-band signatures); caller metadata is recorded as information only | 2 | supersedes the researcher rows in §8 |

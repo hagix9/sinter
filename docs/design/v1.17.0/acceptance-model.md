@@ -113,8 +113,12 @@ recorded in the evidence:
    raw image); the overlay is discarded afterwards; no state from earlier runs.
 3. **Identity**: per-run cloud-init seed with a generated SSH host key pair
    whose public key is pinned on the controller before boot (no TOFU, no
-   serial console needed: Sinter generates the host key and injects it);
-   instance id = run id in the seed; the harness checks both after boot.
+   serial console needed); instance id = run id in the seed; the harness
+   checks both after boot. Evidence connections use the harness's own pinned
+   known_hosts and `StrictHostKeyChecking=yes` — never `limactl shell` or
+   Lima's generated ssh config (which disables host key checking). Injecting
+   a generated host key through Lima's cloud-init is **NOT VERIFIED** until
+   the pilot; the plain-QEMU NoCloud wrapper is the fallback.
 4. **Platform facts recorded**: architecture, native vs emulated (QEMU
    accelerator in use: `hvf`/`vz` vs `tcg`), CPU model string, kernel,
    systemd version, SELinux mode, filesystem types, network mode, package
@@ -124,9 +128,14 @@ recorded in the evidence:
    default.
 6. **Repositories**: the official distribution mirrors (or a recorded local
    mirror snapshot); the metadata timestamp is part of the evidence.
-7. **Isolation**: user-mode networking with only the controller's SSH
-   forward exposed (no bridged LAN access unless the check needs it);
-   no shared folders mounted into the guest; one VM at a time unless measured
+7. **Isolation**: no shared folders — enforced as `mounts: []` (Lima) or no
+   `-virtfs`/9p (QEMU) and **checked from inside the guest** (mount table in
+   the environment record), so the guest cannot read the host's `~/.ssh` or
+   `~/.aws`; user-mode networking (no bridged LAN). User-mode networking still
+   lets the guest reach the host through the NAT gateway and the Internet:
+   during a formal run no secret-bearing host service (emulator, tunnel
+   client, approval tools) may listen on host loopback, or the gateway is
+   restricted; this is checked and recorded. One VM at a time unless measured
    headroom allows more.
 8. **Reboot/kernel**: checks that reboot or load modules run only on VMs
    (not containers); a reboot is followed by the same identity check.
@@ -135,6 +144,11 @@ recorded in the evidence:
 
 A check whose property the environment cannot show (table 4.1) is
 `NOT-RUN` on that environment, not PASS.
+
+Emulation and timing: under TCG (4–75× slower, estimate) harness time caps
+(e.g. PG 900 s, tuned 600 s, fw03) may be scaled by a recorded factor without
+changing any pass criterion; checks whose verdict depends on timing are
+`NOT-RUN` under emulation.
 
 ### 4.3 Architecture policy
 
@@ -157,13 +171,12 @@ A check whose property the environment cannot show (table 4.1) is
 | Item | Result |
 |---|---|
 | SSH | reachable (one transient "no route to host", retry succeeded), host key checked against the existing known_hosts, no prompt, no change |
-| Hardware | Apple M1, 8 cores (4P+4E), 16 GiB RAM, hypervisor support present |
-| OS | macOS 27.0.1 |
+| Hardware | Apple Silicon, 8 cores, 16 GiB RAM, hypervisor support present (details in the local environment file) |
 | Virtualization software | none installed (no Homebrew, QEMU, UTM, Lima, Docker) |
 | Internal SSD | 228 GiB, ~86 GiB free at check time |
 | HDD volume | HFS+ journaled, 500 GB, ~278 GiB free, USB, owners disabled |
 | New external SSD | **NTFS, mounted read-only by macOS**, USB 10 Gb/s, 1.0 TB, empty; **not usable for VM storage as is** → recommended reformat to APFS (needs explicit Owner approval; destructive) |
-| Use by others | interactive use by the Owner at check time (an app at ~1 core) |
+| Use by others | shared with interactive use (see the local environment file) |
 
 No file was written, nothing installed or changed on the Mac mini or its
 disks.
@@ -219,8 +232,8 @@ the build approval.
 
 | Machine | Role |
 |---|---|
-| MacBook Air (M3, 24 GiB) | development, unit/FakeTarget tests, Lima aarch64 acceptance VMs, AWS Emulator, artefact builds, acceptance control and evidence collection; data on its external APFS SSD |
-| Mac mini (M1, 16 GiB) | after a separate build approval: dedicated acceptance runner for x86_64 (emulated) and aarch64 VMs, one VM at a time; runs unattended while the Air keeps developing |
+| MacBook Air (development host) | development, unit/FakeTarget tests, Lima aarch64 acceptance VMs, AWS Emulator, artefact builds, acceptance control and evidence collection; data on its external APFS SSD |
+| Mac mini (acceptance host candidate, 16 GiB) | after a separate build approval: dedicated acceptance runner for x86_64 (emulated) and aarch64 VMs, one VM at a time; runs unattended while the Air keeps developing |
 | GCE | only §8 |
 
 ### 5.4 Storage layout (Mac mini, after approval)
@@ -235,7 +248,12 @@ Safety rules (enforced by the runner script, not by convention):
 
 1. The runner refuses to start unless the dedicated volume is mounted at its
    path **and** its volume UUID equals the recorded one (a same-named volume
-   is refused); the check repeats before each VM start.
+   is refused); the device id is re-checked before **every** write by the
+   runner (VM start, logs, caches, evidence). `LIMA_HOME` and Lima's image
+   cache (default under the internal disk's `~/Library/Caches/lima`) both
+   point to the external volume. The volume UUID is recorded after the APFS
+   reformat (the current identifier is an NTFS partition UUID that will
+   change).
 2. Free-space precheck per run (base + overlay growth limit + logs + 20 GiB
    floor); overlays get a size limit (`qemu-img create -o size=` on the
    overlay, guest filesystem bounded).
@@ -303,11 +321,15 @@ are allowed for development/acceptance pre-runs only, labelled as such.
 
 Per-project namespaces (`acceptance/<project>/…`), shared read-only base
 images, one host-wide lock with project and run id, per-project runner
-scripts, no access to other projects' directories or secrets (each project's
-seeds and keys live in its own namespace with 0700), resource limits per VM
-(CPU/RAM), crash recovery per project, evidence copied to the owning
-project's controller. This is a convention plus a small shared lock helper,
-not a new test-management product.
+scripts, resource limits per VM (CPU/RAM), crash recovery per project,
+evidence copied to the owning project's controller. Honest limit: all
+projects run as the same macOS user and external volumes default to
+"ignore ownership", so directory modes give **no** separation — isolation is a
+convention plus the lock. Secret-bearing material (cloud-init seeds with host
+private keys, RHEL activation keys) is therefore never stored on the shared
+volume: it is generated per run on the controller, passed to the VM seed and
+deleted after the run. Real separation (per-project accounts with
+`diskutil enableOwnership`) is an option for the build approval.
 
 ### 5.9 Work needing separate Owner approval (not done)
 
@@ -333,7 +355,13 @@ proposed): path globs → areas (e.g. `src/mcp*.rs` → `mcp`,
 impact map). Also inputs: new/changed resource types, dependency changes,
 architecture-specific code, security boundaries touched, earlier failures and
 audit findings in those areas. An unmapped changed path maps to `unknown`,
-which selects the full scope (conservative).
+which selects the full scope (conservative). `Cargo.lock` changes select at
+least the integrity/platform group on every OS, and full scope when a
+changed crate is in the SSH, crypto, libc-linked or filesystem path set
+listed in the table. Any change to `release/acceptance-impact.toml` or to a
+check's impact map selects full scope. The COMMON classification rests on one
+run per OS and stays **provisional** until a second full run agrees; the
+"every third minor release full" trigger is mandatory.
 
 ### 6.2 Rules
 
@@ -362,6 +390,9 @@ for the §8 items.
 ## 7. Reusing earlier evidence
 
 An earlier PASS may be reused (`PASS-REUSED`) for a check only when all hold
+(for DISTRO-SPECIFIC checks additionally: the **same base-image digest**,
+evidence not older than 60 days, and repository metadata not older than 30
+days at the reused run; otherwise re-run)
 and are written in the release record: the check's code paths (files and
 resources listed in the check's impact map) are unchanged since the reused
 commit (diff shown); same harness digest for that check; same OS/arch and
@@ -419,3 +450,16 @@ All local-VM times are estimates until the pilot.
 - Step 17b: CI evidence from the shared verification script (local) or a
   `workflow_dispatch` run (performance-ci-acceptance.md §2).
 - Kit: drivers + shared harness (§5.6); kit 14 remains the GCE driver.
+
+## 11. Precedence with the heavy-workload rule (audit R2 M-8)
+
+The common AGENTS.md heavy-workload rule (prefer remote environments for
+heavy virtualization on the development Mac) and the new "prefer local over
+paid cloud" note pull in different directions. Interpretation used by this
+design, pending the Owner's confirmation: "prefer local" applies to the Mac
+mini (dedicated acceptance host, after its build approval) and to
+lightweight, short-lived, one-at-a-time VMs on the MacBook Air (the existing
+Lima VM, the emulator, pilot runs); repeated full multi-OS acceptance runs on
+the MacBook Air still follow the heavy-workload rule and go to the Mac mini
+(or, where §8 applies, GCE). This is an open Owner confirmation item, not a
+change of AGENTS.md.

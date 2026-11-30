@@ -148,13 +148,15 @@ any request:
 3. The SDK's default endpoint resolver, environment credential chain,
    profile files, IMDS and SSO providers are **not used**: endpoint and
    credentials are injected explicitly from the profile; `AWS_*` environment
-   variables are cleared for the provider and their presence is reported.
+   variables are ignored (the loaders that read them are never built) and
+   their presence is reported.
    There is no code path that resolves a regional AWS endpoint, so there is
    nothing to fall back to when the emulator is down (connection refused →
    error, no retry to another endpoint).
-4. TLS: the emulator CA (`ca_file`) is added as an extra trust root **for
-   this client only** (no global `SSL_CERT_FILE`, no disabled verification);
-   hostname/IP verification stays on.
+4. TLS: the root store of this client contains **only** the emulator CA
+   (`ca_file`) — no native roots, no global `SSL_CERT_FILE`, no disabled
+   verification; IP-SAN verification stays on; TLS/handshake failures are
+   non-retryable.
 5. Preflight `sts:GetCallerIdentity` must return `expected_account`
    (`000000000000`); otherwise no further call is made.
 6. Credentials file must be the emulator's per-run file; its values are
@@ -171,7 +173,7 @@ anything but the allowed socket:
 |---|---|
 | SDK HTTP transport | Sinter supplies its own HTTP client to the SDK (`http_client(...)`); its connector **resolves nothing**: it accepts only a target whose host is the IP literal of the allowed socket and whose port matches, and connects to exactly that `SocketAddr`; any other host/port (service-specific endpoints, `bucket.<host>` virtual-hosted S3, STS regional endpoints, redirects, retries to another node) fails at the connector with a fail-closed error before any DNS lookup or socket |
 | DNS | no resolver is used at all (IP literal only); `localhost` is refused because it resolves |
-| Loopback check | `127.0.0.0/8` and `::1` only, after parsing; IPv4-mapped IPv6 (`::ffff:127.0.0.1`) normalised; link-local, unspecified (`0.0.0.0`, `::`) and LAN addresses refused |
+| Loopback check | `127.0.0.0/8` and `::1` only, after parsing; IPv4-mapped IPv6 (`::ffff:127.0.0.1`), shortened/hex/decimal IPv4 forms, link-local, unspecified (`0.0.0.0`, `::`) and LAN addresses are refused |
 | Proxies | the connector never reads `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`; proxy support is not compiled into the client |
 | Redirects | SDK-level redirects are not followed for AWS protocols; any redirect target still passes through the connector check |
 | Retries | standard retry mode with bounded attempts; every attempt goes through the same connector (same socket) |
@@ -216,3 +218,31 @@ not evaluated as in AWS. Sinter documentation repeats this.
 - Default users see no change in binary size or dependencies.
 - Independent review boundary: the safety constructor (§3.5), ownership and
   delete logic (§3.3), approval digest for providers.
+
+## 5. Hardening from independent audit R2 and the SDK PoC (2026-11-30)
+
+- **No non-loopback path through the EC2→host bridge (M-6.1).** In
+  `mode = emulator` the bundle refuses `from_provider` host targets unless
+  they map to Sinter's fake target; an emulator-returned IP is never dialled.
+  Negative test required.
+- **Dependencies.** Prefer `aws-types` over `aws-config` so no profile/IMDS
+  code is linked; all SDK crates `default-features = false`; a test asserts
+  that no default HTTP client crate (`aws-smithy-http-client`,
+  `rustls-native-certs`, `aws-lc-rs`, `native-tls`, `openssl-sys`) is in the
+  dependency tree (PoC `absent-crates.txt` pattern).
+- **Credential and CA files** are accepted only from the emulator's per-run
+  directory (`<isolated HOME>/.aws/emulator/<port>/`, mode 0600, owned by the
+  user); `~/.aws/credentials` and any path outside that directory are refused;
+  the emulator always runs with an isolated HOME.
+- **Emulator egress.** Formal emulator runs execute the emulator inside a VM
+  (the Lima VM) with outbound network restricted to the controller forward
+  where feasible; until that restriction is implemented, the limitation is
+  recorded in the evidence (telemetry is disabled by flag; Lambda and other
+  code-executing services are not used).
+- **PoC result** (`audit-artifacts/v1.17.0-design-2026-11-30/aws-sdk-poc/REPORT.md`):
+  connector-level exact-socket allow-list, no resolver, no proxy, static
+  credentials from the per-run file, CA-only root store, STS account check,
+  hostile environment without effect, real-AWS endpoints refused before DNS;
+  every TCP connection went to the allowed socket. Not verified: 5xx/throttling
+  retries, redirects (inspection only), OS-level packet proof, positive `[::1]`
+  path, Linux build. The PoC is self-reviewed and was reviewed in audit R2 §4.

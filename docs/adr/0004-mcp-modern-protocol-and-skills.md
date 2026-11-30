@@ -184,7 +184,7 @@ updates itself and never contacts the network except in an explicit `fetch`.
 | Command | Effect |
 |---|---|
 | `sinter skills add --git <https-url> --rev <commit-sha> [--path <subdir>] --namespace <ns>` | fetches the exact commit into quarantine under the fetch-time controls below (isolated git, no checkout), validates, writes an immutable snapshot (disabled, scope none) |
-| `sinter skills add --dir <path> --namespace <ns>` | registers a local directory (offline use, air-gapped import from a reviewed copy) |
+| `sinter skills add --dir <path> --namespace <ns>` | **copies** a local directory into an immutable snapshot (offline use, air-gapped import from a reviewed copy); the source directory is never served live |
 | `sinter skills list / show <ns>/<name>` | registry contents with source, SHA, digests, license, scope, enabled |
 | `sinter skills check-update <ns> [--rev <sha>]` | fetches the candidate into quarantine and prints the file-level diff and new manifest; changes nothing |
 | `sinter skills update <ns> --rev <sha>` | promotes a reviewed candidate (interactive `yes` by the administrator); old snapshot kept for rollback |
@@ -215,12 +215,17 @@ included):
   and `-c protocol.allow=never -c protocol.https.allow=always
   -c credential.helper= -c core.hooksPath=/dev/null -c core.fsmonitor=false
   -c submodule.recurse=false -c fetch.recurseSubmodules=false
-  -c http.followRedirects=initial -c core.symlinks=false`; only `https://`
+  -c http.followRedirects=false -c transfer.fsckObjects=true
+  -c core.symlinks=false`, `git init --bare --template=` (no templates), a
+  memory rlimit on the git process group, and a recorded minimum git version; only `https://`
   URLs are accepted (no `ssh://`, `git://`, `file://`, `ext::`, local paths
   through `--git`; local directories use `add --dir`).
 - **No checkout, no filters**: `git init --bare` + `git fetch --depth 1
   <url> <commit-sha>` (the exact SHA; branch or tag names are refused), then
-  files are read with `git ls-tree -r -z` and `git cat-file blob` only. No
+  files are read with `git ls-tree -r -l -z` (sizes checked **before** any
+  blob is read: the quarantine cap counts compressed bytes, a blob can expand
+  far beyond it) and `git cat-file blob` only; the object count limit is
+  checked on the pack index after the fetch. No
   working tree is ever created, so no smudge/clean filters, LFS, hooks,
   attributes or submodules run; the tree entries are validated (mode
   100644/100755 only; 120000 symlinks and 160000 gitlinks refused) before any

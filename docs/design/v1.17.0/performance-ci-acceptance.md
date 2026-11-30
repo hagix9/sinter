@@ -133,6 +133,11 @@ downward and only with the measurement attached.
      a dispatch run or the local osv-scanner before main moves. No check is
      dropped; only who starts it changes.
    - Billing errors: recorded once; never retried in a loop (AGENTS §D).
+   - RELEASE.md touch points to change **in the same commit as the trigger
+     change** (after the Owner's approval of that commit): lines 44-45, 63,
+     850 ("CI and advisories run on the tag push"), 899, 912-913 (step 17c
+     records CI/advisories of the tag) and 923, plus step 17b; `start.yml`
+     stays push-triggered as long as 17b requires it.
 
 Expected: wall time ≈ max(job) ≈ 6–9 min (release-py shards dominate)
 instead of 23–28 min; estimate, to be measured after the change.

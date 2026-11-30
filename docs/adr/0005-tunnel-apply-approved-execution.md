@@ -336,3 +336,60 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Real-host: on lightweight local VMs or approved GCE later; tunnel relay
   verification with ChatGPT (ADR 0002 §14).
 - Independent security review of this ADR and of the implementation.
+
+## 10. Hardening from independent audit R2 (2026-11-30)
+
+- **Request snapshot (M-1).** `sinter approve --sign/--import` copies the
+  exact canonical request into the approver-owned approvals directory next to
+  the signature. The runner reads **only that snapshot** (`O_NOFOLLOW`,
+  regular file, size cap 1 MiB, strict schema, unknown keys refused, errors
+  never echo content). Tampering with or deleting the tunnel-side request
+  after approval has no effect. An existing valid approval wins over any
+  later withdraw marker; the approver CLI refuses to sign a request already
+  marked withdrawn; the ledger records the order. Tests: tamper/delete after
+  approval → run executes from the snapshot; symlinked request → refused
+  without reading the target.
+- **Executor manifest and expiry (M-2).** A root-owned, non-secret executor
+  manifest (`/etc/sinter/runner/executor.toml`: per target ssh_user, sudo,
+  write-key public fingerprint, pinned host key) is readable by approver and
+  runner. The approver CLI fills these digest fields from the manifest, never
+  from the request; the runner checks its live configuration equals the
+  manifest before contact. `expires_at` is chosen and confirmed by the
+  approver at signing; the runner enforces the policy maximum of
+  `expires_at - created_at` and rejects a `created_at` in the future (clock
+  skew margin 2 min). `used/` markers are kept at least max expiry + margin.
+- **Signature checks (M-3).** Sinter parses the SSHSIG blob itself (namespace,
+  hash algorithm, key type, and for `sk-*` keys the FIDO flags): `require_sk`
+  checks the key type, `require_verify_required` checks the **user-verified
+  (UV) and user-presence (UP) flags** in the signature, not the key type.
+  `ssh-keygen -Y verify` (absolute path `/usr/bin/ssh-keygen`, `env -i`,
+  minimum OpenSSH version recorded at `runner init`, strict output parsing) is
+  used in addition for the cryptographic check, or a native Rust SSHSIG
+  verifier with test vectors. `two_person` requires two distinct principals
+  **and** two distinct key fingerprints. Signed cancellation
+  (`sinter-cancel@1`) binds `{run_id, approval_digest, action, nonce,
+  issued_at, expires_at}`, is single use (used marker), and is delivered like
+  approvals.
+- **Refusals stay as in ADR 0003 §5.3 for v1.17.0 (M-4).** The relaxations
+  drafted in §5 (secret references with runner-only decryption, allow-listed
+  plugin mutate ops, `source` inside published roots) are **not adopted in
+  v1.17.0**: through the tunnel, secret references, plugin mutate operations,
+  `plugin` handlers, `source`, `include`, `command` resources/handlers and
+  `postgresql_role` remain refused, exactly as ADR 0003 §5.3. Each relaxation
+  is a future change that needs its own Owner decision and an update of ADR
+  0003. (The §5 bullets on secrets and plugin mutate ops describe that future
+  option only.)
+- **Safe rendering (M-5).** One renderer for the terminal and `--review`:
+  every control, ANSI/OSC escape, carriage return, bidi and zero-width
+  character is shown escaped (`\u{…}`), long lines are wrapped with explicit
+  continuation markers, output has a size cap with visible truncation marks;
+  the bundle stores raw bytes, the reviewer always sees the escaped form.
+  Tests with escape-sequence and bidi payloads in recipe text and in
+  host-controlled diff content.
+- **Runner operations (L-7).** At start the runner checks that the uids of
+  runner, mcp and approver are distinct and that `sinter-mcp` is in neither the
+  runner nor the approver group; the request queue has a per-target quota and
+  rate limit (disk-fill protection).
+- Naming (L-6): `sinter_list_inventory` extends the existing
+  `sinter_list_targets` (same opaque names plus group and OS facts); it is not
+  a second registry.
