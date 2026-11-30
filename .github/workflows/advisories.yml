@@ -5,8 +5,10 @@ name: Dependency advisories
 # dependencies. The weekly run covers weeks without commits; GitHub disables
 # scheduled workflows in public repositories after 60 days without activity.
 on:
-  push:
-  pull_request:
+  # Started by hand or by the weekly schedule; pushes and pull requests start
+  # no runner (AGENTS test-infrastructure policy). Before main moves, a
+  # dispatch run (or the same pinned osv-scanner locally) is recorded
+  # (RELEASE.md steps 17b/17c).
   workflow_dispatch:
   schedule:
     - cron: '37 3 * * 1'

@@ -7,9 +7,14 @@ name: CI
 # runs on (apt, systemd units, the host's SSH service) and runs only in the
 # release gate (RELEASE.md step 4) on a dedicated, disposable Linux host.
 # Failures are fixed forward; nothing is retried automatically.
+#
+# Started by hand only (workflow_dispatch): ordinary pushes and pull requests
+# start no GitHub-hosted runner (AGENTS test-infrastructure policy). The same
+# checks run locally or on a Linux VM with release/verify-local.sh, which is
+# the primary evidence; this workflow is an optional hosted run of them. The
+# jobs run in parallel, each with its own time limit; the release unittest
+# suite is split into shards whose union is checked to be the whole suite.
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -24,7 +29,7 @@ env:
 
 jobs:
   checks:
-    name: fmt, clippy, root test build, gateway tests, installer and release tests, examples
+    name: fmt, clippy, root test build, installer, gateway lint, examples, tutorial
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -54,7 +59,6 @@ jobs:
       # Compile and link every root test binary without running it.
       - run: cargo test --locked --all-targets --all-features --no-run
       - run: python3 tests/installer/test_install.py
-      - run: python3 -m unittest discover -s release/tests
       - run: cargo fmt --manifest-path gateway/Cargo.toml --check
       - run: cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
       # gateway/tests/assembly.rs runs the bridge against ../target/debug/sinter.
@@ -82,4 +86,29 @@ jobs:
       # TUTORIAL_REQUIRE_PIN: the commit the tutorial checks out must be in the history (hence
       # fetch-depth 0) and carry the same examples/openstack as this commit.
       - run: SINTER_BIN="$PWD/target/debug/sinter" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
+
+  release-tests:
+    name: release unittest shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # Proves that the four shards together are exactly the discovered suite.
+      - run: python3 release/run_unittest_shard.py --shards 4 --check
+      - run: python3 release/run_unittest_shard.py --shards 4 --index ${{ matrix.shard }}
+
+  gateway-tests:
+    name: gateway tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install Rust
+        run: rustup toolchain install 1.98.1 --profile minimal
+      # gateway/tests/assembly.rs runs the bridge against ../target/debug/sinter.
+      - run: cargo build --locked --all-features
       - run: cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features

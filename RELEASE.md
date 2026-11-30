@@ -41,8 +41,8 @@ STOP column, and every later output is discarded.
 15. GitHub Release                release created from the reviewed notes
 16. Assets                        exactly the reviewed, staged files
 17a. Post-publish read-back       download + checksum read-back, manifest copy in D == asset
-17b. Docs commit to main          D on a work branch → CI + Start → non-force fast-forward of main
-17c. Record                       CI, Start, advisories, docs deploy, site and /webmcp.json version
+17b. Docs commit to main          D on a work branch → verification of D + Start → non-force fast-forward of main
+17c. Record                       verification, Start, advisories, docs deploy, site and /webmcp.json version
 ```
 
 | Step | Allowed changes | Output | GO condition | STOP / return to |
@@ -60,7 +60,7 @@ STOP column, and every later output is discarded.
 | 13 | None (`D` stays local) | Explicit human approval of the approval set `/3` | Reviewer approves the exact staged files and `D` | Any doubt → hold; `D` changed → new approval |
 | 14–16 | Tag push + GitHub Release only; `main` is not pushed | Tag, release, assets | §Publish read-backs pass | Partial failure → §Partial publish failure |
 | 17a | None | Read-back record | All read-backs match staging; the manifest copy in `D` equals the downloaded asset | Mismatch → incident, do not push `D`, do not force-fix |
-| 17b | Push `D` to a work branch, then fast-forward `main` to `D` (no force) | `main` == `D` | Work-branch CI and Start environment pass; `origin/main` is an ancestor of `RC_COMMIT`; `D^ == RC_COMMIT` | §Failure and recovery after publication |
+| 17b | Push `D` to a work branch, then fast-forward `main` to `D` (no force) | `main` == `D` | Verification of `D` passed (`release/verify-local.sh` on a Linux host for that SHA, log recorded; or a `workflow_dispatch` CI run on it) and Start environment passes; `origin/main` is an ancestor of `RC_COMMIT`; `D^ == RC_COMMIT` | §Failure and recovery after publication |
 | 17c | None | Post-publish record | Results recorded | Failure → fix forward with a docs-only commit |
 
 ## Invalidation rules
@@ -847,8 +847,11 @@ Rules:
 - Never `--force` / `--force-with-lease` anywhere in this workflow.
 - A v0.2.0-style docs commit after the RC does **not** move the tag target —
   the tag always names the commit the staged artifacts were built from.
-- CI and advisories run on the tag push (their `on: push` has no filter);
-  their results are recorded at step 17c.
+- CI and advisories no longer start on pushes (`workflow_dispatch`, and a
+  weekly schedule for advisories). For the tag, dispatch Dependency
+  advisories on the tag (or run the same pinned osv-scanner locally) and,
+  if hosted CI evidence is wanted, dispatch CI on the tag; record the
+  results at step 17c.
 - CLI exit codes are not proof; verify §Post-publish verification.
 
 ## Step 17 — Post-publish verification
@@ -896,7 +899,10 @@ python3 <repo>/release/verify_approval_set.py evidence/approval-set --rc-repo <r
 test "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["docs_commit"])' \
   evidence/approval-set/APPROVAL-SET-META.json)" = "${D}"
 git push <remote> ${D}:refs/heads/work/v${VERSION}-docs   # a work branch, not main
-# wait: CI and Start environment on the work branch must pass
+# verify D: release/verify-local.sh on a Linux host checked out at D (record
+#       the log and SHA), or dispatch CI on the work branch and wait for it;
+#       dispatch Dependency advisories on the work branch (or run the pinned
+#       osv-scanner locally); Start environment must pass where it runs
 #       (Start can now download the Release asset)
 git fetch <remote>
 git merge-base --is-ancestor <remote>/main ${RC_COMMIT}   # exit 0, else §Failure and recovery
@@ -909,9 +915,10 @@ The documentation workflow runs once on `main`, with matching versions.
 
 ### Step 17c — Record
 
-Record the results of CI and advisories on the tag, CI, Start environment,
-advisories and the documentation deploy on `main`, and the version the site
-and `/webmcp.json` show.
+Record the verification evidence for the tag and for `D` (local script logs
+with SHAs, or dispatched CI runs), the Dependency advisories results (dispatch
+or local osv-scanner), Start environment, the documentation deploy on
+`main`, and the version the site and `/webmcp.json` show.
 
 ## Failure and recovery after publication
 
@@ -920,7 +927,7 @@ and `/webmcp.json` show.
 | Tag push fails | Nothing public | Read back `ls-remote`; fix and push the tag; never retag a different commit |
 | Release creation or asset upload fails | Tag public | §Partial publish failure: resume the unfinished steps; never delete or move the tag |
 | 17a mismatch | Release public, `main` unchanged | Incident; do not push `D`; no force-fix |
-| 17b work-branch CI fails | Release public, `main` unchanged | Fix forward with a new `D'` (parent `RC_COMMIT`), a new approval set and re-review of `D'`; the docs keep showing the previous version meanwhile |
+| 17b verification of `D` fails | Release public, `main` unchanged | Fix forward with a new `D'` (parent `RC_COMMIT`), a new approval set and re-review of `D'`; the docs keep showing the previous version meanwhile |
 | `main` is not an ancestor of `RC_COMMIT` (moved meanwhile) | Release public | No force. Merge `RC_COMMIT` into the new `main` with `--no-ff` and put `D'` on that merge. A new approval set records it as `docs_base` (`make_approval_set.py --docs-base`; the verifier requires a merge with two parents, one of them `RC_COMMIT`, and `D'`'s only parent to be `docs_base`), and the Owner approves it before `D'` is pushed. The merge must be the clean merge of its parents (checked with `git merge-tree --write-tree`, git 2.38 or later); a merge that needs a hand-resolved conflict is refused by the tools and needs a separate Owner decision |
 | Documentation deploy fails after 17b | `main` updated | The previous site stays published; fix forward with a docs-only commit |
 
