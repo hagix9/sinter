@@ -6604,6 +6604,9 @@ const KNOWN_REPOLIST_FIELDS: &[&str] = &[
     "Repo-updated",
     "Repo-pkgs",
     "Repo-available-pkgs",
+    // dnf 4.20 (Rocky Linux / RHEL 10.3) prints the number of unique
+    // NEVRAs after Repo-available-pkgs (observed 2026-12-01 on Rocky 10.3).
+    "Repo-unique-NEVRAs",
     "Repo-size",
     "Repo-metalink",
     "Repo-mirrors",
@@ -9553,6 +9556,40 @@ mod package_tests {
         assert_eq!(repos.len(), 2);
         assert_eq!(repos[0], ("baseos".to_string(), true));
         assert_eq!(repos[1], ("appstream".to_string(), false));
+    }
+
+    #[test]
+    fn dnf_enabled_repos_accepts_dnf_4_20_output() {
+        // Shape of `dnf -C repolist -v` on Rocky Linux 10.3 (dnf 4.20.0),
+        // captured on a pilot VM; mirror host names replaced.
+        let text = "Loaded plugins: builddep, changelog, config-manager\n\
+DNF version: 4.20.0\n\
+cachedir: /var/cache/dnf\n\
+Repo-id            : appstream\n\
+Repo-name          : Rocky Linux 10 - AppStream\n\
+Repo-revision      : 10.3\n\
+Repo-distro-tags      : [cpe:/o:rocky:rocky:10.3]:  ,  , ., 0, 1, 3, L, R, c, i, k, n, o, u, x, y\n\
+Repo-updated       : Mon Nov 30 16:31:25 2026\n\
+Repo-pkgs          : 4980\n\
+Repo-available-pkgs: 4980\n\
+Repo-unique-NEVRAs : 4980\n\
+Repo-size          : 11 G\n\
+Repo-mirrors       : https://mirrors.example/mirrorlist?arch=aarch64&repo=AppStream-10\n\
+Repo-baseurl       : https://mirror.example/pub/rocky/10.3/AppStream/aarch64/os/ (31 more)\n\
+Repo-expire        : 21600 second(s) (last: Tue Dec  1 00:07:08 2026)\n\
+Repo-filename      : /etc/yum.repos.d/rocky.repo\n\
+\n\
+Repo-id            : extras\n\
+Repo-name          : Rocky Linux 10 - Extras\n\
+Repo-unique-NEVRAs : 28\n\
+Repo-baseurl       : https://mirror.example/pub/rocky/10.3/extras/aarch64/os/\n\
+Repo-filename      : /etc/yum.repos.d/rocky-extras.repo\n\
+Total packages: 6069\n";
+        let repos = parse_dnf_enabled_repos(text).expect("dnf 4.20 output parses");
+        assert_eq!(repos, vec![("appstream".to_string(), true), ("extras".to_string(), false)]);
+        // Still once per block, and still an unknown field is refused.
+        assert!(parse_dnf_enabled_repos(&text.replace("Repo-unique-NEVRAs : 28\n", "Repo-unique-NEVRAs : 28\nRepo-unique-NEVRAs : 28\n")).is_none());
+        assert!(parse_dnf_enabled_repos(&text.replace("Repo-unique-NEVRAs : 28", "Repo-invented-field : 28")).is_none());
     }
 
     #[test]
