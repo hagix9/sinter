@@ -264,15 +264,30 @@ impl Env {
         approve::sign(&ctx, &p, key, |_, _| Ok(true))
     }
     fn runner_at(&self, clock: fn() -> u64) -> Runner {
-        Runner::with_store(
-            self.open(),
-            Box::new(FakeWrite {
-                fake: self.write_fake.clone(),
-                applies: self.applies.clone(),
-            }),
-            Box::new(clock),
-        )
-        .unwrap()
+        // A runner just dropped by this test has closed its lock descriptor,
+        // but a child process forked at that moment by another test running in
+        // parallel (ssh-keygen and the like) can still hold an inherited copy
+        // until its exec closes it, so the flock is briefly seen as held. Retry
+        // for a bounded time; any other error, or a lock that stays held,
+        // fails the test as before.
+        let mut tries = 0;
+        loop {
+            match Runner::with_store(
+                self.open(),
+                Box::new(FakeWrite {
+                    fake: self.write_fake.clone(),
+                    applies: self.applies.clone(),
+                }),
+                Box::new(clock),
+            ) {
+                Ok(r) => return r,
+                Err(e) if e.message.contains("runner.lock is held") && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => panic!("runner start: {}", e.message),
+            }
+        }
     }
     fn try_runner(&self) -> crate::error::Result<Runner> {
         Runner::with_store(
