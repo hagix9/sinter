@@ -313,6 +313,20 @@ pub struct Engine {
     /// Plan only: what earlier recipes of the bundle planned for this host,
     /// and the label of the recipe being planned (DESIGN §49.1).
     pub(crate) carry: Option<(PlanCarry, String)>,
+    /// Apply only: a cancellation the operate runner may raise (ADR 0005
+    /// §4.5). `None` everywhere else.
+    pub(crate) stop: Option<Arc<StopControl>>,
+}
+
+/// A cancellation of an apply (ADR 0005 §4.5): when `requested` is set, the
+/// run stops before the next resource (never inside one); the remaining
+/// resources are reported blocked. The handlers of changes already applied
+/// and the systemd manager synchronization still run unless
+/// `skip_handlers` is set.
+#[derive(Debug, Default)]
+pub struct StopControl {
+    pub requested: std::sync::atomic::AtomicBool,
+    pub skip_handlers: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -488,7 +502,14 @@ impl Engine {
             planned: PlannedEffects::default(),
             risk: Default::default(),
             carry: None,
+            stop: None,
         })
+    }
+
+    /// Let the operate runner cancel this apply between resources.
+    pub fn with_stop(mut self, stop: Arc<StopControl>) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     /// Open `content: { secret: … }` through `source`. Without one, a
@@ -612,6 +633,8 @@ impl Engine {
         // How the resource stage ends if `stopped` (a plan error leaves
         // through `return Err`, where the tracker ends the stage as `Failed`).
         let mut stop_outcome = StageOutcome::Failed;
+        // The run was stopped by a cancellation alone (no failure).
+        let mut cancelled = false;
 
         let mut stage = StageTracker::start(&*progress, Stage::Resources, Some(order.len()));
         self.planned = match &self.carry {
@@ -632,6 +655,16 @@ impl Engine {
                     self.planned.record(prev_res, prev);
                 }
             }
+            if !stopped && self.opts.mode == Mode::Apply {
+                if let Some(st) = &self.stop {
+                    if st.requested.load(std::sync::atomic::Ordering::SeqCst) {
+                        stopped = true;
+                        cancelled = true;
+                        stop_reason =
+                            Some("cancelled by the Owner before this resource".to_string());
+                    }
+                }
+            }
             if stopped {
                 // Fast-forwarded, never visited: not announced, not counted.
                 let mut r = blocked_fail_fast(&res);
@@ -646,6 +679,23 @@ impl Engine {
             }
             // The previous item is terminal now; this one is in flight.
             stage.item_started(Some(ItemRef::resource(&res.type_, &res.id)));
+            // ADR 0005: a stop raised while this resource was announced (a
+            // cancellation, or the operate runner could not record the
+            // announcement) still keeps it from running.
+            if self.opts.mode == Mode::Apply
+                && self.stop.as_ref().is_some_and(|st| {
+                    st.requested.load(std::sync::atomic::Ordering::SeqCst)
+                })
+            {
+                stopped = true;
+                cancelled = true;
+                stop_reason = Some("cancelled by the Owner before this resource".to_string());
+                let mut r = blocked_fail_fast(&res);
+                r.reason = stop_reason.clone();
+                results.insert(res.id.clone(), out_results.len());
+                out_results.push(r);
+                continue;
+            }
 
             // Evaluate the resource's own condition BEFORE dependency gating.
             // A false condition makes the resource skipped_by_condition
@@ -804,6 +854,14 @@ impl Engine {
             StageOutcome::Completed
         });
 
+        // A cancellation alone does not stop the handlers of applied changes
+        // or the manager synchronization, unless it says so (ADR 0005 §4.5).
+        let skip = self
+            .stop
+            .as_ref()
+            .map(|s| s.skip_handlers.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(true);
+        let stopped = stopped && !(cancelled && !skip);
         let mut handlers_run = Vec::new();
         let mut handlers_pending = Vec::new();
         self.fs.set_stats_scope("handler");

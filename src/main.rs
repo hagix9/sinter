@@ -4088,6 +4088,7 @@ fn execute(
         loopback_declared: loopback,
         approval,
         store: store.clone(),
+        expect_host_key: None,
     };
     // Apply with an approval: a read-only plan of this host first; a
     // different content digest stops before any mutation (DESIGN §43.4).

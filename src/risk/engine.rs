@@ -31,6 +31,10 @@ pub struct RiskContext {
     pub approval: Option<J>,
     /// Where keyed digests come from; `None`: no digests are computed.
     pub store: Option<Store>,
+    /// The operate runner (ADR 0005 §4.3 step 5): the SHA-256 (hex) of the
+    /// host key the approval pinned. A different key stops the run before
+    /// anything else happens on the target.
+    pub expect_host_key: Option<String>,
 }
 
 /// What a connection-risk resource may do at its turn.
@@ -153,6 +157,18 @@ impl Engine {
         } else {
             None
         };
+        if let Some(want) = self
+            .risk
+            .ctx
+            .as_ref()
+            .and_then(|c| c.expect_host_key.clone())
+        {
+            if self.fs.host_key_sha256().as_deref() != Some(want.as_str()) {
+                return Err(SinterError::connect(
+                    "the target's host key differs from the approved host key; nothing was changed",
+                ));
+            }
+        }
         let items = super::static_gate(&self.model, approved.as_ref())?;
         {
             let mut log = self.risk.log.lock().unwrap_or_else(|e| e.into_inner());

@@ -325,6 +325,14 @@ mod imp {
             &self.shown
         }
 
+        /// A duplicate of this directory's checked descriptor (the operate
+        /// store, ADR 0005 §11 C-6, continues its own checks from it).
+        pub(crate) fn dup_fd(&self) -> Result<OwnedFd> {
+            self.fd
+                .try_clone()
+                .map_err(|e| refuse(format!("{}: {}", self.shown, e.kind())))
+        }
+
         /// The entries of this directory (without `.` and `..`), read from
         /// its descriptor, each classified without following links. Sorted
         /// by name. A name that is not UTF-8 is refused.
