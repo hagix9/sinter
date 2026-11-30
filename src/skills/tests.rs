@@ -883,3 +883,261 @@ fn m8_source_url_with_query_or_fragment_refused() {
     assert!(git::validate_url("https://github.com/a/b?access_token=x").is_err());
     assert!(git::validate_url("https://github.com/a/b#frag").is_err());
 }
+
+/// Re-audit R-1 (REAUDIT-PHASE1B §4): the generic `key: value` rule's false
+/// negatives. Every value is assembled at run time.
+#[test]
+fn r1_reaudit_probes_are_detected() {
+    use screen::credential_class;
+    let pw = format!("{}{}", "Tr0ub4dor&", "3xyzQ");
+    let b64 = format!("{}{}", "Zq81vR3m/X0pLw7Ty2Kc5", "aB9dE4fG6hJ8kL1mN3p+");
+    let hex_akid: String = format!("{}{}", "AK", "IA1234567890ABCDEF")
+        .bytes()
+        .map(|c| format!("{c:02x}"))
+        .collect();
+    let probes = [
+        format!("password: {}{}", "CorrectHorse", "BatteryStaple"),
+        format!("password: {}{}", "p@ssw0rd", "Super2024"),
+        format!("DB_PASSWORD={}{}", "Sup3r*", "Secret99"),
+        format!("client_secret={}{}", "abc(def)", "123456"),
+        format!("password = \"{}{}\"", "abc{123}", "xyz789"),
+        format!("secret = {b64}"),
+        format!("token: {}{}", "Zq81vR3m/", "X0pLw7Ty2Kc5"),
+        format!("mypassword: {pw}"),
+        format!("secret_key: {pw}"),
+        format!("AWS_SECRET_KEY={pw}"),
+        format!("db_password_prod: {pw}"),
+        format!("Authorization: Bearer {}{}", "qwertyuiop", "asdfghjklzxcv"),
+        format!("postgres://{}:{}@db.internal:5432/app", "user", "pass"),
+        format!("key id (hex): {hex_akid}"),
+        // near misses of the reference forms above
+        format!("password: {}{}", "MyPassword", "2024"),
+        format!("password: {}{}", "MyPassw0rd", "Is.Long"),
+        format!("token: {}{}", "Zq81vR3m", "(x)9Kd2Lp0"),
+        format!("password: {}{}", "/Zq81vR3m+X0pLw7", "Ty2Kc5aB9dE4=="),
+        format!("secret: {}{}", "/Zq81vR3mX0pLw7", "Ty2Kc5aB9dE4fG6"),
+    ];
+    for (i, s) in probes.iter().enumerate() {
+        assert!(credential_class(s).is_some(), "probe {i} missed");
+    }
+}
+
+/// Key shapes: any `[\w-]*` prefix and a new-word suffix are keys; a
+/// credential word inside a longer word, or a key that names a reference
+/// (`secretName`, `SecretId`, `TokenUrl`), is not.
+#[test]
+fn r1_key_shapes() {
+    use screen::credential_class;
+    let pw = format!("{}{}", "Tr0ub4dor&", "3xyzQ");
+    for key in [
+        "password",
+        "mypassword",
+        "db_password",
+        "DB_PASSWORD",
+        "Passwords",
+        "secret_key",
+        "SecretKey",
+        "AWS_SECRET_KEY",
+        "db_password_prod",
+        "clientSecret",
+        "client_secret",
+        "accessToken",
+        "X-Api-Key",
+        "apiKey",
+        "privateKey",
+        "credentials",
+        "sessionid",
+        "--password",
+    ] {
+        assert!(
+            credential_class(&format!("{key}: {pw}")).is_some(),
+            "key {key} missed"
+        );
+        assert!(
+            credential_class(&format!("{key}=\"{pw}\"")).is_some(),
+            "key {key}= missed"
+        );
+    }
+    for key in [
+        "secretName",
+        "SecretId",
+        "TokenUrl",
+        "passwordSecretRef",
+        "secret_arn",
+        "tokenizer",
+        "passwordless",
+        "secretProviderClass",
+        "password_hash",
+    ] {
+        assert!(
+            credential_class(&format!("{key}: {pw}")).is_none(),
+            "key {key} flagged"
+        );
+    }
+}
+
+/// Values that refer to something else, whole-value only.
+#[test]
+fn r1_reference_and_placeholder_values_are_clean() {
+    use screen::credential_class;
+    let clean = [
+        "password: ${DB_PASSWORD}",
+        "password: $DB_PASSWORD",
+        "password: {{ secrets.db }}",
+        "password: <db-password>",
+        "password: %DB_PASSWORD%",
+        "token: /run/secrets/api-token",
+        "token: ./secrets/api-token.txt",
+        "token: ~/.config/app/token",
+        "password: getpass.getpass()",
+        "token = boto3.client(\"sts\").get_session_token()",
+        "api_key: Optional[str]",
+        "secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:db-AbCdEf",
+        "token = os.environ[\"TOKEN\"]",
+        "password = self.db_password_value",
+        "TokenUrl: https://login.microsoftonline.com/tenant/oauth2/v2.0/token",
+        "token_endpoint: https://auth.service.test/oauth2/token",
+        "passwordSecretRef: db-pass-v2",
+        "\"SecretId\": \"prod-db-credentials-2024\"",
+        "postgres://user:${DB_PASSWORD}@db/app",
+        "postgres://<user>:<password>@db/app",
+        "https://user@host.test/path",
+        "redis://cache.test:6379/0",
+        // documentation identifiers seen in the AWS Agent Toolkit
+        "client = valkey.Valkey(host=endpoint, port=6379, ssl=True, password=auth_token)",
+        "                       username=\"appuser\", password=rbac_password)",
+        "    - secretName: cache-credentials",
+        "store_message(session_id='sess-123', role='user', content='hi')",
+        "username, password = \"kv-cache-user\", secret",
+        "CREATE LOGIN app_user WITH PASSWORD = 'strong-password-here';",
+        "  \"password\": \"secure_password_123\",",
+        "--context '{\"Task\":{\"Token\":\"test-token-123\"}}' \\",
+        "Not for secrets: command-line values land in shell history",
+        "## Authorization: system-table rows missing for a non-superuser",
+        "\"authorization\": str|None, \"token\"",
+        "- warn if using NONE authorization: \"WARNING: Using NONE authorization\"",
+        "Authorization: Bearer YOUR_ACCESS_TOKEN",
+        "Authorization: Bearer ACCESS_TOKEN",
+        "Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request",
+        "            paymentSessionId=PAYMENT_SESSION_ID,",
+        "    clientToken: options.clientToken ?? randomUUID(),",
+        "  `://user:pass@`; API tokens or bearer strings",
+        "- Follow the path to the first token: routing/admission, queueing, preprocessing",
+        "    credentials: ClientCredentials,",
+        "- Must contain exactly ONE uniqueness token: `!{sequence-number}` OR `!{kafka-offset}`",
+        "                 VARCHAR UserPassword=@UserPassword,",
+        "token = (aws[0].get(\"extra\") or {}).get(\"quoteToken\") or \"\"",
+        "    ClientToken=\"orders-2026-10-29\",  # reuse on retry",
+        "  walletPassword: walletPassword,",
+        "    \"oracle+oracledb://app_user:password@db.test:1521/?service_name=orcl\",",
+        "    secret = json.loads(client.get_secret_value(SecretId=secret_name)[\"SecretString\"])",
+        "       ON qh.session_id = cl.session_id",
+        "  secret: a.string().authorization(allow => [allow.owner()]),",
+        "  \"password_verifier\": \"SCRAM-SHA-256 verifier\",",
+    ];
+    for s in clean {
+        assert!(credential_class(s).is_none(), "false positive: {s}");
+    }
+}
+
+/// Multi-byte characters next to a key or a URL never split a character.
+#[test]
+fn r1_non_ascii_neighbours_do_not_panic() {
+    use screen::credential_class;
+    for s in [
+        "\u{3000}secret: arn:aws:secretsmanager:us-east-1:123456789012:secret:x",
+        "\u{2192}://user:pass@host",
+        "\u{65e5}\u{672c}postgres://user:${PW}@db/app",
+        "\u{3000}password\u{3000}=\u{3000}value",
+    ] {
+        let _ = credential_class(s);
+    }
+    assert!(credential_class(&format!("{}postgres://u:{}@h/d", '\u{3000}', "Zq81vR3m")).is_some());
+}
+
+/// The cookie rule reads the first token after the separator and the
+/// `name=value` pairs only, so prose after `cookie:` is not a value.
+#[test]
+fn cookie_value_is_first_token_or_pairs() {
+    use screen::credential_class;
+    let sid = format!("{}{}", "8f3a9c2e7b", "1d4f60a5e9");
+    for s in [
+        format!("Cookie: theme=dark; sessionid={sid}"),
+        format!("Set-Cookie: {sid}"),
+        format!("cookie = \"sid={sid}; Path=/\""),
+    ] {
+        assert!(credential_class(&s).is_some(), "cookie missed");
+    }
+    for s in [
+        "never a presigned URL or cookie: `region`, `endpoint_url` (non-presigned) 2024-01-01T00:00:00Z",
+        "cookie: see the session_store_v2 table for details",
+        "Cookie: theme=dark; lang=en",
+    ] {
+        assert!(credential_class(s).is_none(), "false positive: {s}");
+    }
+}
+
+/// Re-audit R-3: import and update apply the registry reader's name rule
+/// (`[A-Za-z0-9._-]`, at most 128 bytes per component) before promotion.
+#[test]
+fn r3_file_names_follow_the_reader_rule() {
+    let max = "a".repeat(MAX_NAME_BYTES);
+    assert!(validate_rel_path(&format!("references/{max}")).is_ok());
+    assert!(validate_rel_path("_source/NOTICE").is_ok());
+    assert!(validate_rel_path("scripts/run-1.2_x.py").is_ok());
+    for bad in [
+        "references/a b.md".to_string(),
+        "references/a+b.md".to_string(),
+        "references/a@b.md".to_string(),
+        "references/a#b.md".to_string(),
+        "refs~/a.md".to_string(),
+        format!("references/{max}a"),
+        format!("{max}a/x.md"),
+    ] {
+        let e = validate_rel_path(&bad).unwrap_err().0;
+        assert!(e.contains("file name not allowed"), "{bad}: {e}");
+    }
+
+    // Local import: refused before promotion, naming the file.
+    let (t, reg) = registry();
+    let src = t.path().join("src");
+    source_tree(&src);
+    write(&src.join("one/references/a+b.md"), "ref\n");
+    let e = reg
+        .add_dir("site", &src, &ImportOptions::default())
+        .unwrap_err()
+        .0;
+    // (The local walker's descriptor listing already refuses the name with
+    // the reader rule; the message names the file either way.)
+    assert!(e.contains("a+b.md"), "{e}");
+    assert!(reg.namespace("site").is_err(), "nothing promoted");
+
+    // Git import: refused while reading the tree.
+    if !Path::new(git::GIT).is_file() {
+        eprintln!("skipping git part: {} not present", git::GIT);
+        return;
+    }
+    let work = t.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    write(&work.join("skills/LICENSE"), "MIT\n");
+    write(&work.join("skills/a/SKILL.md"), &skill_md("a"));
+    write(&work.join("skills/a/references/x@y.md"), "x\n");
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "one"]);
+    let sha = git(&work, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", work.display().to_string().replace(' ', "%20"));
+    let e = git::fetch_allow_file(
+        &url,
+        &sha,
+        "skills",
+        &t.path().join("q1"),
+        &git::FetchLimits::default(),
+    )
+    .unwrap_err()
+    .0;
+    assert!(
+        e.contains("x@y.md") && e.contains("file name not allowed"),
+        "{e}"
+    );
+}

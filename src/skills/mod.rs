@@ -29,6 +29,8 @@ pub const MAX_BYTES_PER_SKILL: u64 = 16 * 1024 * 1024;
 pub const MAX_BYTES_PER_FILE: u64 = 256 * 1024;
 /// Maximum path depth inside a skill.
 pub const MAX_DEPTH: usize = 8;
+/// Maximum length of one path component (the registry reader's name rule).
+pub const MAX_NAME_BYTES: usize = 128;
 /// Maximum number of skills per namespace.
 pub const MAX_SKILLS_PER_NAMESPACE: usize = 200;
 
@@ -214,6 +216,20 @@ pub fn validate_rel_path(rel: &str) -> Result<(), SkillError> {
         if !p.is_ascii() {
             // Non-ASCII names can be visually confusable; refuse them.
             return Err(err(format!("non-ASCII path {:?}", screen::printable(rel))));
+        }
+        // The registry reader opens each component by descriptor with the
+        // plugin loader's name rule (`plugin::protect::name_ok`): refuse
+        // here, at import and update, what it would refuse after promotion.
+        if p.len() > MAX_NAME_BYTES
+            || !p
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        {
+            return Err(err(format!(
+                "file name not allowed in {:?}: each path component must be 1-{MAX_NAME_BYTES} \
+                 bytes of A-Z a-z 0-9 . _ -",
+                screen::printable(rel)
+            )));
         }
     }
     Ok(())
