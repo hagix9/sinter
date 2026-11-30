@@ -38,12 +38,12 @@ class Table(unittest.TestCase):
     def test_docs_only_selects_no_vm_check(self):
         r = self.sel(["docs/design/v1.17.0/acceptance-model.md", "README.md", "docs-site/src/x.ts"])
         self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["docs"])
-        self.assertTrue(all(v["selected"] == 0 and v["not_run"] == 105 for v in r["targets"].values()))
+        self.assertTrue(all(v["selected"] == 0 and v["not_run"] == len(IDS) for v in r["targets"].values()))
 
     def test_unknown_path_selects_full_scope(self):
         r = self.sel(["src/brand_new_module.rs"])
         self.assertTrue(r["full_scope"]); self.assertIn("unknown", r["areas"])
-        self.assertTrue(all(v["selected"] == 105 and v["not_run"] == 0 for v in r["targets"].values()))
+        self.assertTrue(all(v["selected"] == len(IDS) and v["not_run"] == 0 for v in r["targets"].values()))
 
     def test_full_scope_paths(self):
         for p in ("release/acceptance-impact.toml", "release/acceptance-harness/acceptance-target.sh",
@@ -51,10 +51,17 @@ class Table(unittest.TestCase):
             with self.subTest(p):
                 self.assertTrue(self.sel([p])["full_scope"])
 
-    def test_mcp_selects_no_os_resource_checks(self):
+    def test_mcp_selects_the_stdio_smoke_on_one_rocky_and_one_ubuntu(self):
         r = self.sel(["src/mcp.rs", "src/skills/registry.rs"])
         self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["mcp"])
-        self.assertTrue(all(v["selected"] == 0 for v in r["targets"].values()))
+        with_checks = {l: v["checks"] for l, v in r["targets"].items() if v["selected"]}
+        self.assertEqual(sorted(with_checks), ["rocky9", "ubuntu2404"])
+        for checks in with_checks.values():
+            self.assertIn("v117-mcp-skills-builtin", checks); self.assertNotIn("package-install-apply", checks)
+
+    def test_observation_batching_change_selects_the_batch_checks_everywhere(self):
+        r = self.sel(["src/obsbatch.rs"])
+        self.assertTrue(all("v117-obsbatch-plan" in v["checks"] for v in r["targets"].values()))
 
     def test_dnf_change_selects_el_targets_only(self):
         r = self.sel(["src/dnfmod_engine.rs"])

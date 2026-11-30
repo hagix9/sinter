@@ -1,6 +1,6 @@
 {
   "schema": "sinter-acceptance-applicability/1",
-  "note": "DESIGN §47.3, docs/design/v1.15.0-release-and-acceptance.md §2 (Owner decision D-8), docs/design/v1.16.0-release-and-acceptance.md §2 (the C entries of its table). A check may be reported NOT_APPLICABLE only for a listed (check, reason, target) and only when the target's log proves the reason with the fixed observation line. NOT_APPLICABLE is never counted as passed.",
+  "note": "DESIGN §47.3, docs/design/v1.15.0-release-and-acceptance.md §2 (Owner decision D-8), docs/design/v1.16.0-release-and-acceptance.md §2 (the C entries of its table). A check may be reported NOT_APPLICABLE only for a listed (check, reason, target) and only when the target's log proves the reason with the fixed observation line. NOT_APPLICABLE is never counted as passed. v1.17.0 (acceptance-model.md §6): v117-kernel-core-multiversion is NOT_APPLICABLE on the Debian family (NOT_DNF_HOST) and on an EL host with fewer than two kernel-core versions (KERNEL_SINGLE_VERSION); the harness never installs a kernel.",
   "entries": [
     {
       "check": "nm-profile-crud",
@@ -61,6 +61,18 @@
       "reason": "MODULE_UNAVAILABLE",
       "targets": ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
       "proof": "== observe v116-kmod loaded=no modprobe_n_rc=1"
+    },
+    {
+      "check": "v117-kernel-core-multiversion",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v117-kernel-core-multiversion",
+      "reason": "KERNEL_SINGLE_VERSION",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v117-kernel-core family=redhat versions=<0|1>"
     }
   ]
 }

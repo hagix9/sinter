@@ -119,16 +119,16 @@ class CompatibilityProfiles(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^fi # acc_run ", t, re.M)), len(gates))
         self.assertEqual(profile_doc()["blocks"], gates)
 
-    def test_counts_match_the_design_45_and_48(self):
+    def test_counts_45_and_48_of_the_design_plus_the_v117_package_and_batch_checks(self):
         doc = profile_doc()
         self.assertEqual(doc["schema"], "sinter-acceptance-profiles/1")
-        for name, n, labels in (("compat-alma", 45, ["alma9", "alma10"]), ("compat-rhel", 48, ["rhel9", "rhel10"])):
+        for name, n, labels in (("compat-alma", 49, ["alma9", "alma10"]), ("compat-rhel", 52, ["rhel9", "rhel10"])):
             p = doc["profiles"][name]
             nr = [c for b in p["not_run_blocks"] for c in doc["blocks"][b]]
             self.assertEqual(p["labels"], labels)
             self.assertEqual(len(p["run_checks"]), n)
             self.assertEqual(sorted(p["run_checks"]), sorted(set(IDS) - set(nr)))
-            self.assertEqual(len(nr) + n, 105)
+            self.assertEqual(len(nr) + n, 112)
 
     def test_rhel_keeps_tuned_alma_does_not(self):
         doc = profile_doc()
@@ -176,12 +176,12 @@ class CompatibilityProfiles(unittest.TestCase):
             self.assertIn("== check artifact-arch %s" % want, out, (name, file_out))
         self.assertIn('if [ "$ARCH" = "$EXP_ARCH" ]; then check os-arch ok', t)
 
-    def test_the_105_check_ids_are_unchanged(self):
+    def test_the_check_ids_are_derived_from_the_harness(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "ids.txt")
             subprocess.run(["bash", os.path.join(HARNESS, "derive-expected-checks.sh"), TARGET, out], capture_output=True, check=True)
             self.assertEqual(rd(out), rd(IDS_PATH))
-        self.assertEqual(len(IDS), 105)
+        self.assertEqual(len(IDS), 112)
 
 
 class ProfileBlocksKeepTheirPrerequisites(unittest.TestCase):
@@ -274,18 +274,18 @@ class ResultClasses(unittest.TestCase):
     def test_native_profile_run(self):
         r = self.classify(make_log("alma9", "compat-alma"), "PASS_PROFILE", "execution=native\neligible=yes\n")
         self.assertEqual(r["run_class"], "PASS-NATIVE")
-        self.assertEqual(r["counts"], {"NOT-RUN": 60, "PASS-NATIVE": 45})
+        self.assertEqual(r["counts"], {"NOT-RUN": 63, "PASS-NATIVE": 49})
         for c in profile_doc()["blocks"]["plugin"]:
             self.assertEqual(r["checks"][c], "NOT-RUN")
 
     def test_emulated_full_run(self):
         r = self.classify(make_log("rocky9"), "PASS", "execution=emulated\neligible=yes\n")
-        self.assertEqual(r["counts"], {"PASS-EMULATED": 105})
+        self.assertEqual(r["counts"], {"PASS-EMULATED": 112})
 
     def test_not_run_is_never_a_pass_even_if_the_token_claims_pass(self):
         r = self.classify(make_log("alma9", "compat-alma"), "PASS", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"].get("NOT-RUN"), 60)
-        self.assertEqual(r["counts"].get("PASS-NATIVE"), 45)
+        self.assertEqual(r["counts"].get("NOT-RUN"), 63)
+        self.assertEqual(r["counts"].get("PASS-NATIVE"), 49)
 
     def test_ineligible_environment_or_hold_passes_nothing(self):
         for elig in ("execution=native\neligible=no\nhold=host share mounted in the guest\n",
@@ -293,20 +293,20 @@ class ResultClasses(unittest.TestCase):
             with self.subTest(elig=elig):
                 r = self.classify(make_log("rocky9"), "PASS", elig)
                 self.assertEqual(r["run_class"], "HOLD")
-                self.assertEqual(r["counts"], {"HOLD": 105})
+                self.assertEqual(r["counts"], {"HOLD": 112})
 
     def test_infra_failure_and_raw_hash_mismatch(self):
         r = self.classify(make_log("rocky9"), "TIMEOUT", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"], {"INFRA_FAILURE": 105})
+        self.assertEqual(r["counts"], {"INFRA_FAILURE": 112})
         r = self.classify(make_log("rocky9"), "RAW_SHA_MISMATCH", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"], {"HOLD": 105})
+        self.assertEqual(r["counts"], {"HOLD": 112})
 
     def test_product_failure_keeps_the_other_executed_checks(self):
         r = self.classify(make_log("rocky9", fail=("v116-sysctl",), drop=("no-residue",)), "FAIL", "execution=native\neligible=yes\n")
         self.assertEqual(r["run_class"], "PRODUCT_FAILURE")
         self.assertEqual(r["checks"]["v116-sysctl"], "PRODUCT_FAILURE")
         self.assertEqual(r["checks"]["no-residue"], "NOT-RUN")
-        self.assertEqual(r["counts"], {"NOT-RUN": 1, "PASS-NATIVE": 103, "PRODUCT_FAILURE": 1})
+        self.assertEqual(r["counts"], {"NOT-RUN": 1, "PASS-NATIVE": 110, "PRODUCT_FAILURE": 1})
 
 
 # ============================================================================ host keys
@@ -608,8 +608,8 @@ FAKE_LIMACTL = textwrap.dedent(r'''
         for n in names:
             if n.startswith("_") or not os.path.isdir(os.path.join(home, n)): continue
             run = os.path.exists(os.path.join(home, n, "running"))
-            v = {"Name": n, "Status": "Running" if run else "Stopped", "Arch": "aarch64", "SSHLocalPort": "60022",
-                 "VMType": "vz", "CPUs": "2", "Memory": "3221225472", "Disk": "21474836480"}
+            v = {"Name": n, "Status": "Running" if run else "Stopped", "Arch": os.environ.get("FAKE_ARCH", "aarch64"), "SSHLocalPort": "60022",
+                 "VMType": os.environ.get("FAKE_VMTYPE", "vz"), "CPUs": "2", "Memory": "3221225472", "Disk": "21474836480"}
             print(re.sub(r"\{\{\.(\w+)\}\}", lambda m: v[m.group(1)], fmt))
         sys.exit(0)
     if a[0] == "stop": p = os.path.join(home, a[-1], "running"); os.path.exists(p) and os.remove(p); sys.exit(0)
@@ -671,17 +671,36 @@ class LimaDriver(FakeTransport):
         self.assertEqual(p.returncode, 0, log)
         self.assertEqual(self.final(), "PASS-NATIVE")
         r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
-        self.assertEqual(r["counts"], {"PASS-NATIVE": 105})
+        self.assertEqual(r["counts"], {"PASS-NATIVE": 112})
         self.assertIn("mounts: []", rd(os.path.join(self.run_dir, "instance.yaml")))
         self.assertIn("eligible=yes", rd(os.path.join(self.run_dir, "eligibility.txt")))
         self.assert_torn_down()
         self.assertFalse(any("limactl shell" in " ".join(c) or "ssh.config" in " ".join(c) for c in self.calls()))
 
+    def test_x86_64_under_tcg_is_emulated_with_a_recorded_timeout_factor(self):
+        p = self.run_lima(SINTER_LIMA_ARCH="x86_64", FAKE_ARCH="x86_64", FAKE_VMTYPE="qemu", FAKE_GUEST_ARCH="x86_64")
+        log = rd(os.path.join(self.run_dir, "driver.log"))
+        self.assertEqual(p.returncode, 0, log)
+        self.assertEqual(self.final(), "PASS-EMULATED")
+        y = rd(os.path.join(self.run_dir, "instance.yaml"))
+        for s in ("vmType: qemu", "arch: x86_64", "      x86_64: max", "cpus: 4", "memory: 4GiB", "mounts: []"):
+            self.assertIn(s, y)
+        e = rd(os.path.join(self.run_dir, "eligibility.txt"))
+        self.assertIn("execution=emulated", e); self.assertIn("timeout_factor=4", e)
+        r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
+        self.assertEqual(r["counts"], {"PASS-EMULATED": len(IDS)})
+        self.assert_torn_down()
+
+    def test_x86_64_guest_reporting_another_architecture_is_ineligible(self):
+        p = self.run_lima(SINTER_LIMA_ARCH="x86_64", FAKE_ARCH="x86_64", FAKE_VMTYPE="qemu", FAKE_GUEST_ARCH="aarch64")
+        self.assertNotEqual(p.returncode, 0); self.assertEqual(self.final(), "HOLD")
+        self.assert_torn_down()
+
     def test_profile_run_counts_not_run(self):
         p = self.run_lima(label="alma9", SINTER_PROFILE="compat-alma")
         self.assertEqual(p.returncode, 0, rd(os.path.join(self.run_dir, "driver.log")))
         r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
-        self.assertEqual(r["counts"], {"NOT-RUN": 60, "PASS-NATIVE": 45})
+        self.assertEqual(r["counts"], {"NOT-RUN": 63, "PASS-NATIVE": 49})
 
     def test_host_key_mismatch_is_hold_and_nothing_runs(self):
         p = self.run_lima(FAKE_SCAN_OTHER="1")

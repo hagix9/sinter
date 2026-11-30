@@ -48,7 +48,8 @@ integrity = ["artifact-sha256", "executable-sha256", "version-output", "artifact
 package = ["package-initial-state", "package-normalise-ok", "package-install-plan", "package-install-apply",
   "package-independent-verify", "package-native-parser", "package-install-idempotent", "package-remove-apply",
   "package-absent-independent-verify", "package-absent-idempotent", "package-progress-plain",
-  "package-progress-off-by-default", "package-progress-json-silent", "package-progress-restore"]
+  "package-progress-off-by-default", "package-progress-json-silent", "package-progress-restore",
+  "v117-package-timeout", "v117-kernel-core-multiversion"]
 file = ["file-create-ok", "file-update-ok", "file-idempotent", "pre-mutation-failure", "v116-directory-parents",
   "v116-writable-publish", "v116-writable-refusals", "v116-writable-planted", "v116-writable-staging-cleanup",
   "v116-file-merge", "v116-skip-resource-backup"]
@@ -80,6 +81,8 @@ tuned = ["v116-tuned-profile", "v116-tuned-verify", "v116-tuned-off"]
 pg = ["v116-pg-plan", "v116-pg-apply", "v116-pg-reapply", "v116-pg-audit"]
 firewalld = ["fw03-zone", "fw03-interface", "fw03-source", "fw03-reload", "risk-approved-apply", "fw03-no-residue"]
 residue = ["no-residue", "v116-no-residue"]
+mcp = ["v117-mcp-legacy", "v117-mcp-modern", "v117-mcp-skills-builtin"]
+obsbatch = ["v117-obsbatch-plan", "v117-obsbatch-audit"]
 
 # ---- areas: groups and target labels (§6.2) --------------------------------
 [areas.docs]
@@ -93,9 +96,9 @@ targets = []
 note = "tests, fixtures and tooling that the shipped binary does not contain: local suites only"
 
 [areas.mcp]
-groups = []
-targets = []
-note = "MCP / Skills: protocol, compatibility and Skills security suites; no OS-specific resource re-run"
+groups = ["integrity", "mcp"]
+targets = ["rocky9", "ubuntu2404"]
+note = "MCP / Skills: protocol, compatibility and Skills security suites locally, plus the stdio MCP smoke on one Rocky and one Ubuntu VM; no OS-specific resource re-run"
 
 [areas.tunnel]
 groups = ["integrity", "approval", "residue"]
@@ -112,7 +115,7 @@ targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
 note = "common engine paths: representatives (COMMON checks, §2.1)"
 
 [areas.ssh-exec]
-groups = ["integrity", "file", "command", "approval", "residue"]
+groups = ["integrity", "file", "command", "approval", "obsbatch", "residue"]
 targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
 
 [areas.platform]
@@ -179,7 +182,7 @@ globs = ["src/operate/**", "src/risk/**"]
 areas = ["tunnel"]
 
 [[path]]
-globs = ["src/executor.rs", "src/sshconfig.rs", "src/inventory.rs", "src/inventory_detect.rs", "src/targets.rs", "src/limited.rs"]
+globs = ["src/executor.rs", "src/obsbatch.rs", "src/sshconfig.rs", "src/inventory.rs", "src/inventory_detect.rs", "src/targets.rs", "src/limited.rs"]
 areas = ["ssh-exec"]
 
 [[path]]

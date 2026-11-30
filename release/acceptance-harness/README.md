@@ -66,7 +66,7 @@ if any of the run's identifiers would remain.
 
 `acceptance-target.sh` defines the checks; `derive-expected-checks.sh`
 writes their ids to `expected-check-ids.txt` (60 from v1.12.0, 76 from
-v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`). From RC 3 the
+v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`, 112 from v1.17.0 with the seven `v117-*` checks below). From RC 3 the
 changed v1.16.0 checks (`v116-bundle-nested`, `v116-locale`, `v116-tuned-verify`, `v116-pg-plan`,
 `v116-secrets-keygen`) add `   DIAG` lines on a FAIL: the command, its exit code, the JSON results
 (or the start of a non-JSON stdout) and stderr, each capped; a private key is never printed. Each prints one `== check <id> ok|FAIL` line, or
@@ -253,7 +253,10 @@ modules_d=<absent|empty> list=empty rows=0 source=<cache|refresh>`),
 `TUNED_NOT_AVAILABLE` for the three `v116-tuned-*` checks on Ubuntu (`== observe
 v116-tuned installed=no candidate=none`, from `apt-cache policy`), and
 `MODULE_UNAVAILABLE` for `v116-kernel-module` on every target (`== observe
-v116-kmod loaded=no modprobe_n_rc=1`). Any other observation runs the check.
+v116-kmod loaded=no modprobe_n_rc=1`). v1.17.0 adds `KERNEL_SINGLE_VERSION` for
+`v117-kernel-core-multiversion` on the six EL targets (`== observe v117-kernel-core
+family=redhat versions=<0|1>`) and lists the same check with `NOT_DNF_HOST` on
+Ubuntu. Any other observation runs the check.
 
 Tests: `python3 -m unittest discover -s release/tests`
 (`test_acceptance_harness.py` drives these scripts against a fake `gcloud`;
@@ -272,7 +275,8 @@ plugin section against a built binary when `SINTER_ACCEPTANCE_REAL_BIN` is set).
 ## Local drivers, compatibility profiles and result classes (v1.17.0)
 
 `docs/design/v1.17.0/acceptance-model.md` §2–§7. The checks stay the shared
-kit-14 harness above (`acceptance-target.sh`, 105 ids, unchanged); what is new
+kit-14 harness above (`acceptance-target.sh`; the 105 checks of v1.16.0 are
+unchanged, v1.17.0 adds seven); what is new
 is a driver that needs no cloud and a way to record a smaller scope honestly.
 `run-target.sh` (GCE) is unchanged.
 
@@ -316,8 +320,9 @@ refuses any other name, so long-lived VMs on the same host are never touched.
 | `SINTER_LIMA_VOLUME`, `SINTER_LIMA_VOLUME_UUID` | mount point and recorded volume UUID of the dedicated volume |
 | `SINTER_LIMA_WS`, `SINTER_LIMA_HOME`, `SINTER_LIMA_BASE_DIR` | project workspace on that volume, its `LIMA_HOME` and the read-only base images |
 | `SINTER_LIMA_LIMACTL` | path of `limactl` on the host |
-| `SINTER_LIMA_ARCH` | `aarch64` (Lima `vz`, native) or `x86_64` (Lima `qemu`, `cpuType: max`, emulated) |
-| `SINTER_LIMA_CPUS`, `SINTER_LIMA_MEM_GIB`, `SINTER_LIMA_DISK_GIB` | instance size (2, 3, 20) |
+| `SINTER_LIMA_ARCH` | `aarch64` (Lima `vz`, native) or `x86_64` (Lima `qemu`, TCG full-system emulation, `vmOpts.qemu.cpuType: max`; results `PASS-EMULATED`) |
+| `SINTER_LIMA_CPUS`, `SINTER_LIMA_MEM_GIB`, `SINTER_LIMA_DISK_GIB` | instance size (aarch64 2, 3, 20; x86_64 4, 4, 20) |
+| `SINTER_LIMA_TIMEOUT_FACTOR` | multiplies the driver's own waits (instance start, prep, ssh, acceptance poll): 1 native, 4 under TCG; recorded in `eligibility.txt`; no pass criterion and no cap inside `acceptance-target.sh` changes |
 | `SINTER_LIMA_MAX_VMS`, `SINTER_LIMA_MAX_X86`, `SINTER_LIMA_MIN_FREE_GIB` | host limits (2, 1, 40) |
 
 Per run: precheck on the host (the volume mounted with the recorded UUID, free
@@ -346,6 +351,21 @@ is `INFRA_FAILURE` (unless it is already `HOLD`) and is never re-run by the
 driver. Not verified by the driver: services on the host's loopback that a
 user-mode-networked guest could reach (recorded `NOT VERIFIED`).
 
+### v1.17.0 checks (`v117-checks`)
+
+Seven checks in three gated blocks, after the firewalld section; none installs,
+removes or changes a package, a kernel or anything outside the run's private
+directory:
+
+| Block | Check | What it shows |
+|---|---|---|
+| `v117-mcp` | `v117-mcp-legacy` | `sinter mcp` over stdio, protocol 2025-03-26: `initialize`, `notifications/initialized`, `tools/list` give exactly the eight read-only tools (readOnlyHint, not destructive) and no Skills |
+| | `v117-mcp-modern` | protocol 2026-07-28 (`_meta` on every request, no `initialize`): `server/discover` and `tools/list`, results `complete`, same eight tools |
+| | `v117-mcp-skills-builtin` | `sinter mcp --skills local` with a registry path that does not exist in the run's directory: `skills/list` gives only built-in Skills (`skill://sinter/…`, origin `sinter built-in`, public cache scope) |
+| `v117-package` | `v117-package-timeout` | a package resource with `timeout_seconds: 0` is a load error (`validate` exit 2, the 1..3600 message); 900 loads |
+| | `v117-kernel-core-multiversion` | EL with two or more kernel-core versions: the plan of `kernel-core` present exits 0 with change none. Fewer than two: NOT_APPLICABLE `KERNEL_SINGLE_VERSION` (the harness never installs a kernel); Ubuntu: NOT_APPLICABLE `NOT_DNF_HOST` |
+| `v117-obsbatch` | `v117-obsbatch-plan`, `v117-obsbatch-audit` | plan and audit of six read-only resources over SSH (loopback management path) with observation batching (default) and with `SINTER_OBSERVATION_BATCH=0` give the same exit code (plan 0, audit 7) and the same per-resource results |
+
 ### Architecture
 
 The expected architecture is taken from the artifact name: `x86_64` needs
@@ -363,9 +383,12 @@ sha256=<digest> not_run_blocks=<list>`. The harness blocks are marked
 `if acc_run <block>; then … fi # acc_run <block>`; a block that the profile
 lists does not run and each of its checks prints `== check <id> NOT_RUN
 <profile>`; every block that runs keeps its own prerequisites; without a
-profile every block runs. `compat-alma` (alma9, alma10) runs 45 checks and
-`compat-rhel` (rhel9, rhel10) 48 (Alma's 45 plus the tuned block), as in the
-design's §2.2. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
+profile every block runs. Profile version 2: `compat-alma` (alma9, alma10)
+runs 49 checks and `compat-rhel` (rhel9, rhel10) 52 (Alma's plus the tuned
+block): the design's §2.2 subsets (45 and 48) plus the four RPM-relevant v1.17.0
+checks (`v117-package-timeout`, `v117-kernel-core-multiversion`,
+`v117-obsbatch-plan`, `v117-obsbatch-audit`); the three MCP checks are COMMON
+and NOT_RUN there. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
 when the profile line names that file's digest, the label is the profile's and
 the NOT_RUN set is exactly the profile's; its verdict is `PASS_PROFILE`, never
 `PASS`. `collect-evidence.py` re-verifies a `PASS_PROFILE` run and lists its

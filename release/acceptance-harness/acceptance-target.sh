@@ -2615,12 +2615,154 @@ print(" ".join(json.loads(l).get("event", "?") for l in open(sys.argv[1]) if l.s
 rm -rf "$FWST" "$FWPB" "$S"/fw03.*.req
 # END fw03-checks
 
-# TODO(v1.17.0, acceptance-model.md §6): new checks for the v1.17.0 features
-# (an MCP `sinter serve` read-only smoke over stdio, `sinter skills list`, the
-# multi-version package observation once it is on the release branch) are not
-# added here yet: a new check id changes the 105-check contract
-# (expected-check-ids.txt, applicability, compat-profiles.json, the impact
-# groups) and needs its own decision. Add them as their own gated block.
+# ------------------------------------------------------------- v1.17.0
+# BEGIN v117-checks
+# docs/design/v1.17.0/acceptance-model.md §6: cheap, deterministic checks of the
+# v1.17.0 features on the target. Nothing here installs, removes or changes a
+# package, a kernel, a service or a file outside the run's private directory:
+# MCP over stdio (both protocol eras, built-in Skills), package timeout_seconds
+# at load, the multi-version kernel-core plan (EL; NOT_APPLICABLE with the
+# reason when fewer than two kernel-core versions are installed, never by
+# installing one), and SSH observation batching against SINTER_OBSERVATION_BATCH=0.
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
+V7="$S/v117"; rm -rf "$V7"; mkdir -m 700 "$V7"
+V7OSR=/etc/os-release   # the stand-in tests replace this line only
+V7FAM=$(. "$V7OSR" 2> /dev/null; case " ${ID:-} ${ID_LIKE:-} " in (*" rhel "*|*" fedora "*) echo redhat ;; (*" debian "*|*" ubuntu "*) echo debian ;; (*) echo unknown ;; esac)
+v7mcp() { # v7mcp <out> <args...> < requests: the frozen sinter's MCP server over stdio, bounded
+  timeout -k 5 60 "$EXE" mcp "${@:2}" > "$V7/$1.out" 2> "$V7/$1.err"; }
+v7j() { # v7j <out> <python over the list r of decoded response lines> -> value or ERR:<type>
+  python3 -I -c '
+import json, sys
+try:
+    r = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+    print(eval(sys.argv[2]))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$V7/$1.out" "$2"; }
+V7RO="sorted(t['name'] for t in r[-1]['result']['tools']) == ['sinter_audit_host', 'sinter_classify_platform', 'sinter_get_version', 'sinter_inspect_manifest', 'sinter_list_targets', 'sinter_plan', 'sinter_plan_host', 'sinter_validate_manifest'] and all(t['annotations']['readOnlyHint'] is True and t['annotations']['destructiveHint'] is False for t in r[-1]['result']['tools'])"
+V7META='"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}'
+
+if acc_run v117-mcp; then
+# ---- v117-mcp-legacy: protocol 2025-03-26 initialize, initialized, tools/list (read-only tools only, no Skills)
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"sinter-acceptance","version":"1"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | v7mcp ml; R=$?
+ML="rc=$R lines=$(v7j ml 'len(r)') version=$(v7j ml "r[0]['result']['protocolVersion']") ids=$(v7j ml "[x.get('id') for x in r]") skills=$(v7j ml "'extensions' in r[0]['result']['capabilities']") readonly=$(v7j ml "$V7RO")"
+echo "V117_MCP_LEGACY $ML"
+if [ "$ML" = "rc=0 lines=2 version=2025-03-26 ids=[1, 2] skills=False readonly=True" ]; then
+  check v117-mcp-legacy ok "2025-03-26 initialize and tools/list over stdio: the eight read-only tools, no Skills"
+else check v117-mcp-legacy FAIL "$ML $(head -c 300 "$V7/ml.err" | tr '\n' ' ')"; fi
+
+# ---- v117-mcp-modern: protocol 2026-07-28 server/discover and tools/list with _meta, without initialize
+printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{$V7META}}" \
+  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{$V7META}}" | v7mcp mm; R=$?
+MM="rc=$R lines=$(v7j mm 'len(r)') versions=$(v7j mm "r[0]['result']['supportedVersions']") complete=$(v7j mm "[x['result']['resultType'] for x in r]") skills=$(v7j mm "'extensions' in r[0]['result']['capabilities']") readonly=$(v7j mm "$V7RO")"
+echo "V117_MCP_MODERN $MM"
+if [ "$MM" = "rc=0 lines=2 versions=['2026-07-28'] complete=['complete', 'complete'] skills=False readonly=True" ]; then
+  check v117-mcp-modern ok "2026-07-28 server/discover and tools/list over stdio: the eight read-only tools, no Skills without --skills"
+else check v117-mcp-modern FAIL "$MM $(head -c 300 "$V7/mm.err" | tr '\n' ' ')"; fi
+
+# ---- v117-mcp-skills-builtin: `sinter mcp --skills local` lists the built-in Skills (a registry path that does
+# not exist in the run's private directory: built-in Skills only, nothing of the account's own registry)
+printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{$V7META}}" \
+  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"skills/list\",\"params\":{$V7META}}" | v7mcp ms --skills local --skills-registry "$V7/no-registry"; R=$?
+MS="rc=$R ext=$(v7j ms "r[0]['result']['capabilities']['extensions']['io.modelcontextprotocol/skills']['directoryRead']") builtin=$(v7j ms "all(s['uri'].startswith('skill://sinter/') and all(str(v).startswith('sinter built-in') for v in s['_meta'].values()) for s in r[1]['result']['skills'])") names=$(v7j ms "{'sinter-overview', 'sinter-safe-apply', 'sinter-plan', 'sinter-audit'} <= {s['frontmatter']['name'] for s in r[1]['result']['skills']}") count=$(v7j ms "len(r[1]['result']['skills'])") scope=$(v7j ms "r[1]['result']['cacheScope']")"
+echo "V117_MCP_SKILLS $MS"
+case "$MS" in
+  "rc=0 ext=True builtin=True names=True count="[1-9]*" scope=public") check v117-mcp-skills-builtin ok "--skills local lists the built-in Skills (skill://sinter/...), public cache scope" ;;
+  *) check v117-mcp-skills-builtin FAIL "$MS $(head -c 300 "$V7/ms.err" | tr '\n' ' ')" ;;
+esac
+fi # acc_run v117-mcp
+
+if acc_run v117-package; then
+# ---- v117-package-timeout: package timeout_seconds 0 is a load error (exit 2), 900 loads (validate only)
+v7pkg() { printf 'version: 1\nresources:\n  - id: acc_pkg_tmo\n    type: package\n    with:\n      name: %s\n      state: present\n      timeout_seconds: %s\n' "$PKG" "$2" > "$V7/$1.yaml"; }
+v7pkg pt0 0; v7pkg pt900 900
+timeout -k 5 60 "$EXE" validate "$V7/pt0.yaml" > "$V7/pt0.out" 2>&1; P0=$?
+timeout -k 5 60 "$EXE" validate "$V7/pt900.yaml" > "$V7/pt900.out" 2>&1; P9=$?
+PT="zero=$P0:$(grep -c 'timeout_seconds must be an integer in 1\.\.3600' "$V7/pt0.out") nine_hundred=$P9"
+echo "V117_PACKAGE_TIMEOUT $PT"
+if [ "$PT" = "zero=2:1 nine_hundred=0" ]; then check v117-package-timeout ok "timeout_seconds: 0 refused at load (exit 2), 900 accepted"
+else check v117-package-timeout FAIL "$PT $(head -c 300 "$V7/pt0.out" | tr '\n' ' ')"; fi
+
+# ---- v117-kernel-core-multiversion (EL): with two or more kernel-core versions installed, the plan of
+# kernel-core present converges (exit 0, change none). Fewer than two: NOT_APPLICABLE, nothing installed.
+if [ "$V7FAM" = redhat ]; then KCN=$(rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' 2> /dev/null | grep -c '^[0-9]'); else KCN=0; fi
+echo "== observe v117-kernel-core family=$V7FAM versions=$KCN"
+if [ "$V7FAM" = redhat ] && [ "$KCN" -ge 2 ]; then
+  printf 'version: 1\nresources:\n  - id: acc_kcore\n    type: package\n    with:\n      name: kernel-core\n      state: present\n' > "$V7/kc.yaml"
+  timeout -k 5 300 "$EXE" plan "$V7/kc.yaml" --sudo --format json > "$V7/kc.json" 2> "$V7/kc.err"; KR=$?
+  KS="plan=$KR change=$(python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1])); print([r.get("change") for r in d.get("resources", []) if r.get("id") == "acc_kcore"])' "$V7/kc.json" 2>&1 | head -c 200) versions=$KCN"
+  echo "V117_KERNEL_CORE $KS"
+  if [ "$KS" = "plan=0 change=['none'] versions=$KCN" ]; then check v117-kernel-core-multiversion ok "$KCN kernel-core versions installed; present converges (no change)"
+  else check v117-kernel-core-multiversion FAIL "$KS $(head -c 300 "$V7/kc.err" | tr '\n' ' ')"; fi
+elif [ "$V7FAM" = debian ] && na_allowed v117-kernel-core-multiversion NOT_DNF_HOST; then
+  not_applicable v117-kernel-core-multiversion NOT_DNF_HOST "kernel-core is an RPM of the RHEL family; this host is $V7FAM"
+elif [ "$V7FAM" = redhat ] && na_allowed v117-kernel-core-multiversion KERNEL_SINGLE_VERSION; then
+  not_applicable v117-kernel-core-multiversion KERNEL_SINGLE_VERSION "$KCN kernel-core version(s) installed; a second one is never installed by the harness"
+else check v117-kernel-core-multiversion FAIL "family=$V7FAM versions=$KCN and no applicable reason"; fi
+fi # acc_run v117-package
+
+if acc_run v117-obsbatch; then
+# ---- v117-obsbatch-plan / -audit: plan and audit over SSH (loopback management path) give the same results
+# with observation batching (default) and with SINTER_OBSERVATION_BATCH=0 (DESIGN §69); read-only resources
+cat > "$V7/ob.yaml" <<YAML
+version: 1
+resources:
+  - id: acc_ob_dir
+    type: directory
+    with:
+      path: /etc
+      state: present
+  - id: acc_ob_file_absent
+    type: file
+    with:
+      path: /opt/sinter-acceptance/state/v117-none.conf
+      state: absent
+  - id: acc_ob_file_present
+    type: file
+    with:
+      path: /opt/sinter-acceptance/state/v117-ob.conf
+      state: present
+      content: "x\n"
+  - id: acc_ob_pkg_absent
+    type: package
+    with:
+      name: $PKG
+      state: absent
+  - id: acc_ob_pkg_present
+    type: package
+    with:
+      name: openssh-server
+      state: present
+  - id: acc_ob_svc
+    type: service
+    with:
+      name: $( [ "$V7FAM" = debian ] && echo ssh || echo sshd )
+      state: running
+YAML
+v7ob() { # v7ob <tag> <plan|audit> [batch-off]
+  if [ -n "${3:-}" ]; then SINTER_OBSERVATION_BATCH=0 timeout -k 5 300 "$EXE" "$2" "$V7/ob.yaml" $SSHOPT --sudo --format json > "$V7/$1.json" 2> "$V7/$1.err"
+  else timeout -k 5 300 "$EXE" "$2" "$V7/ob.yaml" $SSHOPT --sudo --format json > "$V7/$1.json" 2> "$V7/$1.err"; fi; }
+v7obn() { python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print(sorted((r.get("id"), r.get("change"), r.get("status"), r.get("disposition"), r.get("unknown")) for r in d.get("resources", [])))' "$V7/$1.json" 2>&1 | head -c 2000; }
+v7ob obp1 plan; OP1=$?; v7ob obp0 plan off; OP0=$?
+v7ob oba1 audit; OA1=$?; v7ob oba0 audit off; OA0=$?
+NP1=$(v7obn obp1); NP0=$(v7obn obp0); NA1=$(v7obn oba1); NA0=$(v7obn oba0)
+echo "V117_OBSBATCH plan=$OP1/$OP0 audit=$OA1/$OA0 same_plan=$([ "$NP1" = "$NP0" ] && echo yes || echo no) same_audit=$([ "$NA1" = "$NA0" ] && echo yes || echo no)"
+echo "V117_OBSBATCH_PLAN $NP1"
+echo "V117_OBSBATCH_AUDIT $NA1"
+if [ "$OP1" = 0 ] && [ "$OP1" = "$OP0" ] && [ "$NP1" = "$NP0" ] && printf '%s' "$NP1" | grep -q "('acc_ob_file_present', 'changed'"; then
+  check v117-obsbatch-plan ok "SSH plan identical with and without observation batching (exit 0, six resources)"
+else check v117-obsbatch-plan FAIL "plan=$OP1/$OP0 batch=[$NP1] off=[$NP0] $(head -c 200 "$V7/obp1.err" | tr '\n' ' ')"; fi
+if [ "$OA1" = 7 ] && [ "$OA1" = "$OA0" ] && [ "$NA1" = "$NA0" ] && printf '%s' "$NA1" | grep -q "'drift'"; then
+  check v117-obsbatch-audit ok "SSH audit identical with and without observation batching (exit 7, the planted drift)"
+else check v117-obsbatch-audit FAIL "audit=$OA1/$OA0 batch=[$NA1] off=[$NA0] $(head -c 200 "$V7/oba1.err" | tr '\n' ' ')"; fi
+[ -e /opt/sinter-acceptance/state/v117-ob.conf ] && echo "V117_OBSBATCH_RESIDUE unexpected /opt/sinter-acceptance/state/v117-ob.conf"
+fi # acc_run v117-obsbatch
+rm -rf "$V7"
+# END v117-checks
+
 # ------------------------------------------------------- residue cleanup
 cat > "$S/cleanup.yaml" <<'YAML'
 version: 1

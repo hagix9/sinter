@@ -77,6 +77,10 @@ PROOFS = {
         r"^== observe v116-kmod(?: .*)?$",
         r"^== observe v116-kmod loaded=(yes|no) modprobe_n_rc=(\d+)$",
         lambda m: m.group(1) == "no" and m.group(2) == "1"),
+    "KERNEL_SINGLE_VERSION": (
+        r"^== observe v117-kernel-core(?: .*)?$",
+        r"^== observe v117-kernel-core family=(redhat|debian|unknown) versions=(\d+)$",
+        lambda m: m.group(1) == "redhat" and int(m.group(2)) < 2),
 }
 
 

@@ -102,4 +102,11 @@ v116-writable-planted
 v116-writable-publish
 v116-writable-refusals
 v116-writable-staging-cleanup
+v117-kernel-core-multiversion
+v117-mcp-legacy
+v117-mcp-modern
+v117-mcp-skills-builtin
+v117-obsbatch-audit
+v117-obsbatch-plan
+v117-package-timeout
 version-output

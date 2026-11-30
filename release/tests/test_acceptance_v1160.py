@@ -2140,7 +2140,7 @@ class Static(unittest.TestCase):
     def test_expected_ids_once_and_table_entries(self):
         ids = [l.strip() for l in open(IDS_PATH) if l.strip()]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len(ids), 105)
+        self.assertEqual(len(ids), 112)   # 105 of v1.16.0 and the 7 v117-* checks of v1.17.0
         self.assertEqual(len(V116), 29)  # 28 of RC 2 and v116-secrets-keygen (RC 3)
         text = section()
         for c in V116:
