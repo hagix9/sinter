@@ -305,6 +305,7 @@ pub fn run_audit(mut engine: Engine) -> Result<AuditReport> {
     // Audit never aborts, so the stage always runs to the end; drift is a
     // finding (`Completed`), an observation error is `Indeterminate`.
     let progress = engine.progress.clone();
+    engine.prefetch_observations(&order);
     let mut stage = StageTracker::start(&*progress, Stage::Resources, Some(order.len()));
     // DESIGN §63.3: a path whose only fault is a group- or other-writable
     // direct parent is observed without following anything.

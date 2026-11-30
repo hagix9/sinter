@@ -502,6 +502,8 @@ impl Engine {
         );
         // DESIGN §63: the directories of this recipe only.
         fs.set_writable_parents(&model.writable_parents);
+        // DESIGN §69: read-only runs batch their observations over SSH.
+        fs.enable_observation_batching(opts.mode == Mode::Plan && observation_batching_allowed());
         Ok(Engine {
             model,
             fs,
@@ -570,6 +572,83 @@ impl Engine {
     /// Internal execution audit log for acceptance/instrumentation tests.
     pub fn execution_log(&self) -> Vec<crate::executor::CommandRecord> {
         self.fs.log()
+    }
+
+    /// Turn observation batching (DESIGN §69) off for this run, or back on
+    /// where it applies (a read-only run over a target that takes part).
+    pub fn with_observation_batching(mut self, on: bool) -> Self {
+        self.fs
+            .enable_observation_batching(on && self.opts.mode == Mode::Plan);
+        self
+    }
+
+    /// Whether this run batches its observations (DESIGN §69).
+    pub fn observation_batching(&self) -> bool {
+        self.fs.observation_batching()
+    }
+
+    /// DESIGN §69: before the first resource of a read-only run, batch the
+    /// first observation of every resource whose observation is one fixed
+    /// read-only query (package, service, user, group, sysctl), and register
+    /// the paths of the path resources so their `lstat` is batched once the
+    /// walk of their directory opened it. Each request is built by the very
+    /// wrapper the resource's own observation calls; a resource that is
+    /// sensitive, has a condition, or whose name is not a static literal is
+    /// left to its ordinary observation. Nothing here decides anything: an
+    /// answer is used only by the identical request, once.
+    pub(crate) fn prefetch_observations(&mut self, order: &[usize]) {
+        if !self.fs.observation_batching() {
+            return;
+        }
+        let mut reqs = Vec::new();
+        let mut paths = Vec::new();
+        for &i in order {
+            let res = &self.model.resources[i];
+            if res.sensitive || res.derived_sensitive || res.when.is_some() {
+                continue;
+            }
+            let literal = |key: &str| match res.with.get(key) {
+                Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Some(s.clone()),
+                _ => None,
+            };
+            let fs = &mut self.fs;
+            let req = match res.type_.as_str() {
+                "package" => res
+                    .package_name
+                    .clone()
+                    .filter(|_| literal("name").is_some())
+                    .and_then(|n| fs.capture_request(|fs| fs.package_query_sensitive(&n, false))),
+                "service" => res
+                    .service_name
+                    .clone()
+                    .filter(|_| literal("name").is_some())
+                    .and_then(|n| fs.capture_request(|fs| fs.systemctl_show_sensitive(&n, false))),
+                "user" | "group" => {
+                    let db = if res.type_ == "user" {
+                        "passwd"
+                    } else {
+                        "group"
+                    };
+                    literal("name").and_then(|n| {
+                        fs.capture_request(|fs| fs.account_getent(true, db, Some(&n), false))
+                    })
+                }
+                "sysctl" => {
+                    literal("name").and_then(|n| fs.capture_request(|fs| fs.sysctl_read(&n, false)))
+                }
+                "file" | "template" | "directory" | "link" => {
+                    if let Some(p) = res.path.clone().filter(|_| literal("path").is_some()) {
+                        paths.push(p);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            reqs.extend(req);
+        }
+        self.fs.register_observation_paths(&paths);
+        self.fs.set_stats_scope("batch");
+        self.fs.prefetch(reqs);
     }
 
     pub fn run(mut self) -> Result<RunReport> {
@@ -651,6 +730,9 @@ impl Engine {
         // The run was stopped by a cancellation alone (no failure).
         let mut cancelled = false;
 
+        if self.opts.mode == Mode::Plan {
+            self.prefetch_observations(&order);
+        }
         let mut stage = StageTracker::start(&*progress, Stage::Resources, Some(order.len()));
         self.planned = match &self.carry {
             Some((carry, _)) => carry.effects.clone(),
@@ -1486,6 +1568,16 @@ pub(crate) fn unknown_result(res: &FrozenResource) -> ResourceResult {
         handler_notifications: Vec::new(),
         loop_index: res.loop_index,
     }
+}
+
+/// The `SINTER_OBSERVATION_BATCH` switch (DESIGN §69): `0`, `off`, `false`
+/// or `no` turns observation batching off (a diagnostic and safety valve);
+/// anything else, or nothing, leaves it on where it applies.
+pub fn observation_batching_allowed() -> bool {
+    !matches!(
+        std::env::var("SINTER_OBSERVATION_BATCH").ok().as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
 }
 
 fn build_executor(opts: &RunOptions) -> Result<Executor> {

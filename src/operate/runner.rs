@@ -755,8 +755,10 @@ impl Runner {
                 .unwrap_or("")
                 .to_string();
             let opts = self.connector.options(&live.exec, &h.host, Mode::Plan)?;
-            let engine =
-                Engine::new(model.clone(), opts)?.with_risk(crate::risk::engine::RiskContext {
+            // The approval re-observation stays per resource (DESIGN §69).
+            let engine = Engine::new(model.clone(), opts)?
+                .with_observation_batching(false)
+                .with_risk(crate::risk::engine::RiskContext {
                     host: h.host.clone(),
                     expect_host_key: Some(host_key),
                     ..Default::default()

@@ -4238,7 +4238,9 @@ fn execute(
                 fault: None,
                 fake_target: test_fake_target(),
             };
+            // The approval re-observation stays per resource (DESIGN §69).
             let engine = Engine::new(model.clone(), opts)?
+                .with_observation_batching(false)
                 .with_secrets(sinter::secret_source::process_secrets())
                 .with_risk(risk_ctx(None));
             let log = engine.risk_log();

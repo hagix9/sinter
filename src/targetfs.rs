@@ -494,6 +494,8 @@ pub struct TargetFs {
     /// follows a link and is checked by an `lstat` before and after. Never
     /// shrinks.
     nofollow_dirs: std::collections::BTreeSet<String>,
+    /// Observation batching state (DESIGN §69); inert unless enabled.
+    batch: ObsBatch,
 }
 
 /// What the resource being handled may do in a directory that other accounts
@@ -682,6 +684,7 @@ impl TargetFs {
             writable_parent: None,
             writable_used: None,
             nofollow_dirs: std::collections::BTreeSet::new(),
+            batch: ObsBatch::default(),
         }
     }
 
@@ -792,6 +795,7 @@ impl TargetFs {
                 "internal error: not a PostgreSQL role observation",
             ));
         }
+        self.batch.forget();
         self.ex.run(req)
     }
 
@@ -811,6 +815,7 @@ impl TargetFs {
             call.sensitive(),
             call.timeout_secs(),
         );
+        self.batch.forget();
         self.ex.run(&req)
     }
 
@@ -883,11 +888,23 @@ impl TargetFs {
     /// is withheld from the recorded command and from the error text, exactly
     /// as the run itself is.
     pub(crate) fn executable_present(&mut self, path: &str, sensitive: bool) -> Result<bool> {
+        // DESIGN §69: a read-only run asks the target once per program.
+        let memo = self.batch.enabled && !sensitive;
+        if memo {
+            if let Some(present) = self.batch.executables.get(path) {
+                return Ok(*present);
+            }
+        }
         let out = self.run_argv_sensitivity(
             "/usr/bin/test",
             &["-x".to_string(), path.to_string()],
             sensitive,
         )?;
+        if memo {
+            if let Completion::Exited(c) = out.completion {
+                self.batch.executables.insert(path.to_string(), c == 0);
+            }
+        }
         match out.completion {
             Completion::Exited(0) => Ok(true),
             Completion::Exited(_) => Ok(false),
@@ -1050,6 +1067,9 @@ impl TargetFs {
                 }
             }
         };
+        if let GateOutcome::Open(None, _, _, None) = &outcome {
+            self.prefetch_entries(&key.0);
+        }
         self.identity_memo.walks.insert(key, outcome.clone());
         Ok(outcome)
     }
@@ -1359,7 +1379,16 @@ impl TargetFs {
         sensitive: bool,
     ) -> Result<Output> {
         let req = self.argv_request(program, args, sensitive);
-        let out = self.ex.run(&req)?;
+        if let Some(captured) = self.batch.capture.as_mut() {
+            captured.push(req);
+            return Err(SinterError::plan(
+                "internal: request captured, not dispatched",
+            ));
+        }
+        let out = match self.take_prefetched(&req) {
+            Some(out) => out,
+            None => self.ex.run(&req)?,
+        };
         // An observation as the tree account needs `setpriv` just like a
         // change does: say so instead of leaving an unrecognized diagnostic.
         if self.identity.is_some()
@@ -3725,6 +3754,223 @@ impl TargetFs {
             )));
         }
         Ok(())
+    }
+}
+
+/// The identity of a request for the observation batch cache: everything
+/// that decides what the target runs (program, argv, working directory,
+/// environment and time budget). Only non-sensitive requests without
+/// standard input are ever cached.
+type RequestKey = (
+    String,
+    Vec<String>,
+    Option<String>,
+    BTreeMap<String, String>,
+    u64,
+);
+
+fn request_key(req: &ExecRequest) -> RequestKey {
+    (
+        req.program.clone(),
+        req.args.clone(),
+        req.cwd.clone(),
+        req.env.clone(),
+        req.timeout_secs,
+    )
+}
+
+/// Observation batching state of one read-only run (DESIGN §69).
+///
+/// * **Enabled only on a read-only target** (plan and audit: no mutation
+///   permit can exist), over SSH, without fault injection, and unless
+///   switched off. Apply, including its pre-mutation checks and the
+///   re-observation of an approved Tunnel apply, never uses it.
+/// * **Cache:** the reconstructed output of a batched item, by its exact
+///   request ([`RequestKey`]). It is consumed by the first identical request
+///   and then gone: a repeated observation runs its own command again.
+/// * **Lifetime:** one engine run. Nothing mutates during it; the foreign
+///   read-only channels (plugin observations, the PostgreSQL role query) drop
+///   the cache before they run all the same.
+#[derive(Debug, Default)]
+struct ObsBatch {
+    enabled: bool,
+    cache: BTreeMap<RequestKey, Output>,
+    /// Paths of upcoming path resources, by the directory that holds them:
+    /// their `lstat` is batched when the walk of that directory opened it.
+    pending_paths: BTreeMap<String, Vec<String>>,
+    /// While set, an observation wrapper records its request instead of
+    /// dispatching it (see [`TargetFs::capture_request`]).
+    capture: Option<Vec<ExecRequest>>,
+    /// `test -x` answers of this run, by program path.
+    executables: BTreeMap<String, bool>,
+}
+
+impl ObsBatch {
+    /// Drop every cached answer (nothing observed earlier is served after).
+    fn forget(&mut self) {
+        self.cache.clear();
+        self.executables.clear();
+    }
+}
+
+impl TargetFs {
+    /// Turn observation batching on or off for this run (DESIGN §69). It is
+    /// only ever on for a read-only target whose executor takes part and
+    /// that has no fault injection; turning it off drops everything cached.
+    pub(crate) fn enable_observation_batching(&mut self, on: bool) {
+        self.batch.enabled =
+            on && !self.allow_mutation && self.fault.is_none() && self.ex.observation_batching();
+        if !self.batch.enabled {
+            self.batch.forget();
+            self.batch.pending_paths.clear();
+        }
+    }
+
+    /// Whether observation batching is on for this run.
+    pub fn observation_batching(&self) -> bool {
+        self.batch.enabled
+    }
+
+    /// The batched answer to exactly `req`, consumed.
+    fn take_prefetched(&mut self, req: &ExecRequest) -> Option<Output> {
+        if !self.batch.enabled || !crate::obsbatch::batchable(req) {
+            return None;
+        }
+        self.batch.cache.remove(&request_key(req))
+    }
+
+    /// The single request `observe` would dispatch first, built by the very
+    /// wrapper that dispatches it, without dispatching anything. `None` when
+    /// the wrapper refused before building a request.
+    pub(crate) fn capture_request<T>(
+        &mut self,
+        observe: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Option<ExecRequest> {
+        if self.identity.is_some() {
+            return None;
+        }
+        self.batch.capture = Some(Vec::new());
+        let _ = observe(self);
+        let captured = self.batch.capture.take().unwrap_or_default();
+        captured.into_iter().next()
+    }
+
+    /// Remember the paths of the upcoming path resources: when a walk opens
+    /// their directory, their `lstat` is batched (see [`Self::gate`]).
+    pub(crate) fn register_observation_paths(&mut self, paths: &[String]) {
+        if !self.batch.enabled {
+            return;
+        }
+        for p in paths {
+            let (dir, _) = parent_and_name(p);
+            let list = self.batch.pending_paths.entry(dir).or_default();
+            if !list.contains(p) {
+                list.push(p.clone());
+            }
+        }
+    }
+
+    /// Batch the `lstat` of every registered path in `dir`, right after the
+    /// walk that opened `dir` as the invocation's own identity. Never for a
+    /// directory read without following links (DESIGN §63).
+    fn prefetch_entries(&mut self, dir: &str) {
+        if !self.batch.enabled || self.nofollow_dirs.contains(dir) {
+            return;
+        }
+        let Some(paths) = self.batch.pending_paths.remove(dir) else {
+            return;
+        };
+        let identity = self.identity.take();
+        let reqs: Vec<ExecRequest> = paths
+            .iter()
+            .filter_map(|p| self.capture_request(|fs| fs.inspect(p)))
+            .collect();
+        self.identity = identity;
+        self.prefetch(reqs);
+    }
+
+    /// Run `reqs` as observation batches and keep each accepted answer for
+    /// the identical request (DESIGN §69). Requests of one shape (program and
+    /// argv but the last argument, working directory, environment, budget)
+    /// share batches of at most [`crate::obsbatch::MAX_ITEMS`] items and
+    /// [`crate::obsbatch::MAX_COMMAND_BYTES`]. A rejected batch, or a refused
+    /// item, leaves nothing cached: the ordinary command runs for it later.
+    /// Nothing is ever reported from here; a batch only saves round trips.
+    pub(crate) fn prefetch(&mut self, reqs: Vec<ExecRequest>) {
+        if !self.batch.enabled || self.identity.is_some() {
+            return;
+        }
+        let mut groups: Vec<Vec<ExecRequest>> = Vec::new();
+        let mut seen: std::collections::BTreeSet<RequestKey> = std::collections::BTreeSet::new();
+        for r in reqs {
+            if !crate::obsbatch::batchable(&r) || !seen.insert(request_key(&r)) {
+                continue;
+            }
+            if self.batch.cache.contains_key(&request_key(&r)) {
+                continue;
+            }
+            match groups
+                .iter_mut()
+                .find(|g| crate::obsbatch::same_shape(&g[0], &r))
+            {
+                Some(g) => g.push(r),
+                None => groups.push(vec![r]),
+            }
+        }
+        for group in groups {
+            // A lone request gains nothing from a batch.
+            if group.len() < 2 {
+                continue;
+            }
+            let prefix = crate::obsbatch::prefix_of(&group[0]);
+            let Some(item_command) = self.ex.batch_item_command(&prefix) else {
+                return;
+            };
+            let mut chunk: Vec<&ExecRequest> = Vec::new();
+            let mut bytes = item_command.len();
+            for r in &group {
+                let last = r.args.last().expect("batchable");
+                let cost = crate::executor::shell_quote(last).len() + 1;
+                if !chunk.is_empty()
+                    && (chunk.len() >= crate::obsbatch::MAX_ITEMS
+                        || bytes + cost > crate::obsbatch::MAX_COMMAND_BYTES)
+                {
+                    self.run_batch(&item_command, &chunk);
+                    chunk.clear();
+                    bytes = item_command.len();
+                }
+                if item_command.len() + cost > crate::obsbatch::MAX_COMMAND_BYTES {
+                    continue;
+                }
+                chunk.push(r);
+                bytes += cost;
+            }
+            if chunk.len() >= 2 {
+                self.run_batch(&item_command, &chunk);
+            }
+        }
+    }
+
+    /// One batch: dispatch, strict parse, keep the accepted items.
+    fn run_batch(&mut self, item_command: &str, items: &[&ExecRequest]) {
+        let values: Vec<String> = items
+            .iter()
+            .map(|r| r.args.last().expect("batchable").clone())
+            .collect();
+        let shape = crate::obsbatch::request(item_command, &values);
+        let mut req = self.argv_request(&shape.program, &shape.args, false);
+        req.timeout_secs = shape.timeout_secs;
+        let Ok(out) = self.ex.run(&req) else {
+            return;
+        };
+        let Ok(parsed) = crate::obsbatch::parse(&out, items.len()) else {
+            return;
+        };
+        for (r, answer) in items.iter().zip(parsed) {
+            if let Some(answer) = answer {
+                self.batch.cache.insert(request_key(r), answer);
+            }
+        }
     }
 }
 
