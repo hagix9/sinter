@@ -683,9 +683,10 @@ impl Engine {
             // cancellation, or the operate runner could not record the
             // announcement) still keeps it from running.
             if self.opts.mode == Mode::Apply
-                && self.stop.as_ref().is_some_and(|st| {
-                    st.requested.load(std::sync::atomic::Ordering::SeqCst)
-                })
+                && self
+                    .stop
+                    .as_ref()
+                    .is_some_and(|st| st.requested.load(std::sync::atomic::Ordering::SeqCst))
             {
                 stopped = true;
                 cancelled = true;
