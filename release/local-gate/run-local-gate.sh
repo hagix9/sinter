@@ -110,16 +110,18 @@ gget() { perl -e 'alarm shift; exec @ARGV' "${3:-1800}" ssh "${GSSH_OPTS[@]}" "$
 # it ends. Returns the step's exit status; 75 when the VM cannot be observed for
 # SINTER_LG_LOST seconds (the run is then DETACHED, nothing judged).
 step() {
-  local name=$1 tmo=$2 user=$3 a q="" out st rc bytes last_bytes=-1 last_change now lost_since=0 deadline poll stalled=0 t0
+  local name=$1 tmo=$2 user=$3 a q="" out st rc bytes last_bytes=-1 last_change now lost_since=0 deadline poll stalled=0 t0 obs0
   shift 3
   for a in "$@"; do q="$q '$a'"; done   # every argument is a validated word, hash or plain path
   echo "== step $name start $(ts) (timeout ${tmo}s, as $user)"
   out=$(gssh "sudo -n bash '$OPT/lg-step.sh' start '$name' '$tmo' '$user'$q" 120) || { echo "step $name: start failed"; return 3; }
   echo "$out"
-  t0=$(date +%s); deadline=$(( t0 + tmo + 900 )); last_change=$t0
+  t0=$(state_get "T0_$name")   # a resumed controller keeps the step's original deadline
+  [ -n "$t0" ] || { t0=$(date +%s); state_set "T0_$name" "$t0"; }
+  deadline=$(( t0 + tmo + 900 )); last_change=$(date +%s); obs0=$last_change
   while :; do
     now=$(date +%s)
-    if [ $(( now - t0 )) -lt 120 ]; then poll=10; else poll=$POLL; fi
+    if [ $(( now - obs0 )) -lt 120 ]; then poll=10; else poll=$POLL; fi
     if st=$(gssh "sudo -n bash '$OPT/lg-step.sh' status '$name' '${WATCH:-}'" 120); then
       lost_since=0
       printf '%s\t%s\t%s\n' "$(ts)" "$name" "$(printf '%s' "$st" | tr '\n' '|')" >> "$RUN/progress.log"
