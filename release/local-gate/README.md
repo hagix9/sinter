@@ -1,0 +1,134 @@
+# Local release gate and builder (emulated x86_64)
+
+`run-local-gate.sh` runs two release steps on a fresh, disposable, per-run
+virtual machine on a local VM host instead of a cloud VM:
+
+| Mode | RELEASE.md | Guest |
+|---|---|---|
+| `gate` | Step 4, strict Linux validation gate | Ubuntu 24.04 LTS x86_64 |
+| `build` | Steps 5–6, build once, freeze, package, checksums | Rocky Linux 9 x86_64 (glibc 2.34) |
+
+On an Apple silicon VM host the x86_64 guest is **full-system emulation**
+(QEMU TCG through Lima). Results are recorded as emulated (`PASS-EMULATED`,
+`BUILT-EMULATED`); an emulated result is never reported as a native x86_64
+result, and emulated timings are never product performance.
+
+## What it reuses
+
+- **VM lifecycle**: `release/acceptance-harness/run-lima-target.sh` in its
+  `up` / `down` mode: a new instance from a digest-pinned, read-only base
+  image (per-run APFS clone), `mounts: []`, guest port forwards ignored, a
+  per-run client key, host keys taken out of band from the serial console and
+  compared with `ssh-keyscan` (no Lima ssh config, `StrictHostKeyChecking=yes`
+  everywhere), the host volume checked by UUID, memory and free-space
+  prechecks, the host-wide `locks/x86.lock` (one x86_64 VM at a time) and a
+  per-instance lock. `down` deletes the instance (the base image is kept) and
+  releases the locks.
+- **VM-side scripts** (`vm/`): the scripts the v1.16.0 kit-14 contract pinned
+  (gate revision 4, builder revision 3.1), imported unchanged in one commit and
+  then changed only as follows (local revision 1):
+  - `relv-host-lib.sh`: the host check keeps the host-name pattern and
+    `RELV_HOST_CONFIRM` and replaces the GCE instance id with a per-run nonce:
+    `RELV_HOST_RUN` must equal the root-owned `/var/lib/relv/local-run-id`
+    that the controller writes right after the host-key pin. One library for
+    both roles. `RELV_TIMEOUT_FACTOR` scales the package-manager quiet wait.
+  - `gate-host-prepare.sh`, `builder-prepare.sh`: `rustup-init` is the
+    `x86_64-unknown-linux-gnu` binary, checked against its published
+    `.sha256` **and** the digest the controller fetched over its own
+    connection (`RELV_RUSTUP_INIT_SHA256`); the builder also installs `file`
+    and `binutils`, and scales its dnf limits by the timeout factor.
+  - `linux-gate.sh`, `gate-host-postreboot-check.sh`, `build-remote.sh`,
+    `builder-source-verify.sh`, `builder-inspect.sh`, `relv-remap.sh`,
+    `b9-inspect.py`, `remote-sha256-manifest.sh`: unchanged (the pinned
+    commands, the `== step` log format, the ABI STOP rules, B-9).
+  - New: `lg-step.sh` / `lg-exec.sh` (each VM step runs detached as a
+    transient systemd unit, with only the allow-listed `RELV_*` values of
+    `/var/lib/relv/run.env` in its environment), `gate-checkout.sh`,
+    `builder-record.sh`, `builder-collect.sh`.
+
+## Flow
+
+`gate`: source (`git archive`, local per-file SHA-256 list, a git bundle
+holding exactly the commit) → payload (scripts + source, `PAYLOAD.sha256`) →
+VM up → run marker → space check → payload transfer and unpack (SHA-256
+checked) → `gate-host-prepare.sh` (users `sinter` and `sinter-nosudo`, sshd
+on 22 and 2222 from `ssh.service`, SSH test inputs created on the VM and never
+copied out, Rust 1.98.1, apt timers stopped) → reboot → post-reboot check
+(`ssh.service` owns ports 22 and 2222, no `ssh.socket`) → `gate-checkout.sh`
+(clone of the bundle at `/work/sinter`, HEAD/tree/clean/fsck, and the
+per-file SHA-256 of the checkout and of the `git archive` both equal to the
+controller's local extraction) → `linux-gate.sh` (the pinned strict commands)
+→ collection (every step output and `linux-gate.log`, SHA-256 manifest made on
+the VM and checked after transfer) → `gate-record.py` → VM down.
+
+`gate-record.py` writes `linux_validation.json`: the Evidence Manifest
+`linux_validation` record derived from the log (as the v1.16.0 manifest
+tooling did), per-step wall times under `local_timing`, and a self-check with
+the candidate's own `release/check_acceptance_manifest.py` (read with
+`git show <commit>:…`): `check_linux_gate`, `root_test_inventory` and
+`check_root_test_log`. On the published v1.16.0 gate log it reproduces the
+published record exactly.
+
+`build`: source → payload → VM up → marker → space → transfer →
+`builder-prepare.sh` → `builder-source-verify.sh` (archive commit id, per-file
+SHA-256, derived tree, version) → `build-remote.sh` (`cargo build --locked
+--release` once, frozen SHA-256, ABI STOP rules, package, `SHA256SUMS`, fresh
+extraction) → `builder-inspect.sh` (source unchanged, B-9, archive) →
+`builder-record.sh` (the RELEASE.md build record; optionally the same ELF
+view of another binary, informational) → `builder-collect.sh` (home redacted
+in `build.log`, manifest on the VM) → collection → `verify-artifact.sh`
+(SHA256SUMS, members, no absolute or `..` path, mode 755, a fresh extraction
+on the controller equal to the frozen SHA-256, docs equal to the commit,
+version and ABI verdict) → VM down.
+
+## Usage
+
+```sh
+# environment: see the header of run-local-gate.sh (VM host, workspace,
+# volume UUID, limactl, base image directory, base image names and digests)
+release/local-gate/run-local-gate.sh gate  <out-dir> <RC_COMMIT>
+release/local-gate/run-local-gate.sh build <out-dir> <RC_COMMIT> <VERSION> [--label <label>]
+release/local-gate/run-local-gate.sh resume <run-dir>
+release/local-gate/run-local-gate.sh down   <run-dir>
+```
+
+Each call creates `<out-dir>/<kind>-<commit12>-<UTC>-<random>/` exclusively
+(a run id is never reused). Results: `PASS-EMULATED` / `BUILT-EMULATED`
+(exit 0), `FAIL` (1), refused before any VM (2), `INFRA_FAILURE` (3),
+`DETACHED` (75). `--label` gives a verification build its own build
+directory (`RELV_BUILD_LABEL`); leave it out for a release build.
+
+- **Fail closed**: any failed step, identity mismatch, ABI STOP or
+  verification failure ends the run: the step outputs are collected, then the
+  VM is deleted. A gate is never re-run in place (`linux-gate.sh` refuses an
+  existing log); a new run starts from a new VM.
+- **Resumable**: if the controller loses the VM for `SINTER_LG_LOST` seconds
+  or is interrupted, the run is `DETACHED`: nothing is judged and the VM is
+  kept with its steps still running. `resume` continues observing (a step is
+  started at most once per VM); `down` collects what exists and deletes the VM.
+- **Supervision**: every step has a timeout inside the VM and a controller
+  deadline; the controller observes each step every `SINTER_LG_POLL` seconds
+  (`progress.log`), warns after `SINTER_LG_STALL` seconds without new output
+  (an investigation trigger, not a kill), and keeps a laptop controller awake
+  with `caffeinate`.
+
+## Run directory
+
+`state.env` (phases done, digests), `controller.log`, `timing.tsv`,
+`progress.log`, `src/archive/identity.txt` and `source-sums-local.txt`,
+`payload/root/PAYLOAD.sha256`, `lima/lima-runs/<id>/` (the driver's own
+record: precheck, instance YAML, host-key pin, serial log, eligibility),
+`vm-out/` (every step output, `linux-gate.log`, `MANIFEST.sha256`), and
+`linux_validation.json` + `gate-record.txt` (gate) or `build-evidence/` +
+`verify-local.txt` (build), `RESULT`, `SHA256SUMS`. The client key is removed
+by `down`; the SSH test inputs of the gate never leave the VM.
+
+## Limits
+
+- Emulated x86_64 only on an Apple silicon host: functional evidence, not a
+  native x86_64 result, not performance.
+- The guest gets the network through Lima's user-mode networking (apt, dnf,
+  rustup and crates.io must be reachable).
+- Base image signatures are not verified here (the digest is checked against
+  the official checksum file when the image is fetched, see the acceptance
+  harness).

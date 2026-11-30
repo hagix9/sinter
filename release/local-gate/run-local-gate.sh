@@ -100,7 +100,7 @@ guest_conn() { # from the driver's up run: port, user, key, pinned known_hosts
     -o "ProxyCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=20 -W %h:%p $SINTER_LIMA_SSH")
 }
 gssh() { perl -e 'alarm shift; exec @ARGV' "${2:-300}" ssh "${GSSH_OPTS[@]}" "$GUSER@127.0.0.1" "$1" < /dev/null; }
-gput() { perl -e 'alarm shift; exec @ARGV' "${3:-1800}" ssh "${GSSH_OPTS[@]}" "$GUSER@127.0.0.1" "cat > '$2'" < "$1"; }   # gput <local> <guest path>
+gput() { perl -e 'alarm shift; exec @ARGV' "${3:-1800}" ssh "${GSSH_OPTS[@]}" "$GUSER@127.0.0.1" "umask 077; cat > '$2'" < "$1"; }   # gput <local> <guest path>
 gget() { perl -e 'alarm shift; exec @ARGV' "${3:-1800}" ssh "${GSSH_OPTS[@]}" "$GUSER@127.0.0.1" "cat '$1'" < /dev/null > "$2"; }   # gget <guest path> <local>
 
 # ---- detached VM steps ---------------------------------------------------------
@@ -185,9 +185,11 @@ make_payload() { # VM scripts + source, one tar with PAYLOAD.sha256 (the kit's p
     cp "$SINTER_LG_COMPARE_ELF" "$p/root/compare-elf.bin" || return 1
     echo "compare_elf_source=$(basename "$SINTER_LG_COMPARE_ELF")" > "$p/compare-elf.txt"
   fi
-  (cd "$p/root" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(sha "$f" | cut -d' ' -f1)" "$f"; done > PAYLOAD.sha256) || return 1
-  (cd "$p/root" && COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 -cf ../payload.tar .) 2> /dev/null ||
-    (cd "$p/root" && COPYFILE_DISABLE=1 tar -cf ../payload.tar .) || return 1
+  (cd "$p/root" && find . -type f ! -name PAYLOAD.sha256 | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(sha "$f" | cut -d' ' -f1)" "$f"; done > PAYLOAD.sha256) || return 1
+  # plain file members only (no "./" directory member: its mode would become the mode of the unpack directory)
+  (cd "$p/root" && { echo PAYLOAD.sha256; awk '{print $2}' PAYLOAD.sha256; } > ../members.txt &&
+    COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 -cf ../payload.tar -T ../members.txt) || return 1
+  [ "$(tar tf "$p/payload.tar" | LC_ALL=C sort)" = "$(LC_ALL=C sort "$p/members.txt")" ] || { echo "payload members differ"; return 1; }
   PSHA=$(sha "$p/payload.tar" | cut -d' ' -f1); state_set PSHA "$PSHA"
   cat "$p/root/PAYLOAD.sha256"; echo "PAYLOAD sha256=$PSHA"
 }
