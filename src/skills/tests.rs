@@ -786,6 +786,8 @@ fn h2_broader_credential_screening() {
             "hooks.slack.com", "T00000000/B00000000/XXXXXXXX"
         ),
         format!("Authorization: Bearer {}", "abc123def456ghi789jkl"),
+        format!("Cookie: theme=dark; sessionid={}", "8f3a9c2e7b1d4f60a5e9"),
+        format!("document.cookie = 'sid={}'", "Zq81Lr0pXw2mN7vB"),
         // base64 of a fake access key id
         format!(
             "data: {}",
@@ -804,6 +806,8 @@ fn h2_broader_credential_screening() {
         "\"Resource\": f\"arn:aws:secretsmanager:{region}:{account}:secret:name-*\"",
         "session_id = resp[\"session\"][\"id\"]",
         "the secret is stored in AWS Secrets Manager",
+        "an unrelated app cookie like `document.cookie = 'theme=dark'` or",
+        "Cookie: theme=dark; lang=en",
     ];
     for s in clean {
         assert!(credential_class(s).is_none(), "false positive: {s}");

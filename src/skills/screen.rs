@@ -347,21 +347,43 @@ fn direct_class(line: &str) -> Option<&'static str> {
         i += 1;
     }
     let lower = line.to_ascii_lowercase();
-    for key in ["authorization", "cookie"] {
-        let mut from = 0;
-        while let Some(pos) = lower[from..].find(key) {
-            let at = from + pos;
-            if let Some(v) = value_after(&line[at + key.len()..]) {
-                if !placeholder(v) && !is_reference(v) {
-                    return Some(if key == "cookie" {
-                        "cookie"
-                    } else {
-                        "authorization header"
-                    });
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("authorization") {
+        let at = from + pos;
+        if let Some(v) = value_after(&line[at + "authorization".len()..]) {
+            if !placeholder(v) && !is_reference(v) {
+                return Some("authorization header");
+            }
+        }
+        from = at + "authorization".len();
+    }
+    // A cookie is flagged when any of its values looks like a session token
+    // (the bearer/basic rule: 12+ token characters including a digit); a
+    // short word such as `theme=dark` in prose or an example is not one.
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("cookie") {
+        let at = from + pos;
+        let rest = line[at + "cookie".len()..]
+            .trim_start_matches(['"', '\'', ' ', '\t'])
+            .strip_prefix([':', '=']);
+        if let Some(rest) = rest {
+            for part in rest.split([';', ',', ' ', '\t', '"', '\'', '`']) {
+                let v = part.rsplit_once('=').map_or(part, |(_, v)| v);
+                let n = v
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || "._~+/-%".contains(*c))
+                    .count();
+                if n == v.len()
+                    && n >= 12
+                    && v.chars().any(|c| c.is_ascii_digit())
+                    && !placeholder(v)
+                    && !is_reference(v)
+                {
+                    return Some("cookie");
                 }
             }
-            from = at + key.len();
         }
+        from = at + "cookie".len();
     }
     for scheme in ["bearer ", "basic "] {
         let mut from = 0;
