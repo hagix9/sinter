@@ -146,6 +146,11 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     let id = id?; // notifications (e.g. notifications/cancelled): no response, no effect
+    if !(id.is_string() || id.is_number()) {
+        // 2026-07-28: a request id is a string or a number, never null.
+        return Some(json!({ "jsonrpc": "2.0", "id": Value::Null,
+            "error": { "code": -32600, "message": "invalid request: id must be a string or a number" } }));
+    }
 
     let ok = |result: Value| json!({ "jsonrpc": "2.0", "id": id, "result": result });
     let fail = |code: i64, message: &str, data: Option<Value>| {

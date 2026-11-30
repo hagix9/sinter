@@ -1118,10 +1118,45 @@ pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
     })
 }
 
+/// JSON-RPC 2.0 "Invalid Request" (-32600) for a message that is not a
+/// request or notification object: not an object, or without a string
+/// `method`. Same answer on both protocol eras. `Some(None)`: malformed but
+/// carries no `id` (nothing to answer); `None`: well-formed.
+fn malformed(msg: &Value) -> Option<Option<Value>> {
+    let obj = match msg.as_object() {
+        Some(o) => o,
+        None => {
+            return Some(Some(json!({
+                "jsonrpc": "2.0", "id": Value::Null,
+                "error": { "code": -32600, "message": "invalid request" }
+            })))
+        }
+    };
+    if obj.get("method").is_some_and(Value::is_string) {
+        return None;
+    }
+    let id = obj.get("id")?;
+    let id = if id.is_string() || id.is_number() {
+        id.clone()
+    } else {
+        Value::Null
+    };
+    Some(Some(json!({
+        "jsonrpc": "2.0", "id": id,
+        "error": { "code": -32600, "message": "invalid request: method must be a string" }
+    })))
+}
+
 /// Process one decoded message (or batch) and return the frames to write:
 /// notifications emitted by the request first, then its response.
 pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
     let mut frames = Vec::new();
+    if !msg.is_array() {
+        if let Some(reply) = malformed(&msg) {
+            frames.extend(reply);
+            return frames;
+        }
+    }
     match msg {
         // MCP 2025-03-26: receivers MUST accept JSON-RPC batches (legacy
         // only; a modern request inside a batch is refused).
@@ -1134,21 +1169,16 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
             } else {
                 let mut responses = Vec::new();
                 for item in &items {
-                    if item.is_object() {
-                        if modern::is_modern(item) {
-                            if let Some(r) = modern::batch_refusal(item) {
-                                responses.push(r);
-                            }
-                        } else if let Some(r) =
-                            handle_with(item, &state.targets, state.operate.as_ref())
-                        {
+                    if let Some(reply) = malformed(item) {
+                        responses.extend(reply);
+                    } else if modern::is_modern(item) {
+                        if let Some(r) = modern::batch_refusal(item) {
                             responses.push(r);
                         }
-                    } else {
-                        responses.push(json!({
-                            "jsonrpc": "2.0", "id": Value::Null,
-                            "error": { "code": -32600, "message": "invalid request" }
-                        }));
+                    } else if let Some(r) =
+                        handle_with(item, &state.targets, state.operate.as_ref())
+                    {
+                        responses.push(r);
                     }
                 }
                 if !responses.is_empty() {

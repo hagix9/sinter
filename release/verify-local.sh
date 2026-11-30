@@ -110,7 +110,7 @@ release_tests() {
 # that changes the host stays in the release gate (RELEASE.md step 4).
 unit_tests() {
   cargo test --locked --all-features --lib --bins || return 1
-  cargo test --locked --all-features --test mcp --test progress_cli_output || return 1
+  cargo test --locked --all-features --test mcp --test mcp_conformance --test progress_cli_output || return 1
 }
 
 # Dependency advisories with the same pinned osv-scanner as advisories.yml,
