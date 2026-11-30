@@ -1,6 +1,9 @@
 # ADR 0005: Tunnel apply — proposals (W1) and approved execution (W2)
 
-- Status: **Proposed — design only (v1.17.0 development line).** Supersedes the
+- Status: **Implemented on the v1.17.0 development line (Phase 2, 2026-12-01),
+  not released; awaiting independent audit.** §12 records the implementation,
+  its interpretations of §11 and what is not implemented. Earlier status:
+  **Proposed — design only (v1.17.0 development line).** Supersedes the
   "undecided" status of ADR 0003 §5.2 (W2) with a concrete design; ADR 0003's
   threat model (§3, §4), proposal policy (§5.3) and failure rules (§5.6) remain
   in force and are referenced, not repeated. Nothing here is implemented.
@@ -515,3 +518,40 @@ Governs over §10 and earlier sections.
   own clock for expiry and the approver warns on clock difference (L-8);
   systemd hardening (`NoNewPrivileges`, `ProtectSystem=strict`,
   `ReadWritePaths=` store only, `PrivateTmp`, `UMask=0077`, start limits) (L-9).
+
+## 12. Implementation (Phase 2, 2026-12-01; not released)
+
+Code: `src/operate/` (module documentation names each control), engine hooks
+in `src/engine.rs` (`StopControl`) and `src/risk/engine.rs`
+(`expect_host_key`), CLI in `src/main.rs`, serve in `src/serve.rs`.
+Operations guide: `docs/design/v1.17.0/tunnel-apply-operations.md`.
+Evidence: `audit-artifacts/v1.17.0-phase2-2026-12-01/` (outside the
+repository).
+
+Interpretations of §10/§11 made by the implementation (for the audit; none
+widens what the tunnel side can do):
+
+| # | Topic | Implementation | Reason |
+|---|---|---|---|
+| I-1 | C-6 request files | `requests/` stays sinter-mcp:&lt;approver group&gt; 0750; files are **0644** (not 0640) | Linux gives a new file its creator's group; the table allows no setgid directory and L-7 forbids sinter-mcp in the approver's group. The directory limits readers exactly as 0640 files would. |
+| I-2 | approver group membership | the approver is a member of `sinter-runner` | needed to give published approvals group `sinter-runner` (same reason); it also lets the approver read `executor.toml`, which §10 M-2 requires. The approver still cannot read `used/`, `full/` or the write key (all owner-only). |
+| I-3 | H-1 across accounts | `policy.toml` names `read_ssh_user` and `write_ssh_user` per target | sinter-mcp cannot read `executor.toml` and the runner cannot read the read targets file; each side checks its own file against the root-owned policy, so together they enforce "sudo = false and a different remote account". |
+| I-4 | M-3 marker | `used/request/<request_id>` (keyed by the request id only) | the approver generates a new nonce per approval, so `<request_id>-<nonce>` would not stop a second approval of one request; keying by the request id does (stricter). A cancelled-before-claim approval does not create it, so the request can be approved again, as §11 M-3 allows. |
+| I-5 | cancellation | signed only (`sinter-cancel@1`); no unsigned terminal cancel; one authorised signature suffices even for `two_person` targets | a cancellation only stops work. Force stop is `systemctl stop sinter-runner` (→ `indeterminate`); `sinter runs kill` is not implemented. |
+| I-6 | change records | `{id, type, class, desired, observed, steps}`: `class` is the operate class (`low`/`high`, §11 M-7); `desired` the normalized declared fields; `observed` the plan outcome (change, flags, full diff) without message text; `steps` empty (types with planned steps are refused) | the approver recomputes `desired`, `class`, the model digest and every change digest locally (H-3); the runner compares the full records of a fresh read-only plan. |
+| I-7 | connection-risk resources | refused through the tunnel (narrower than §4.4) | the §43.6 guarded procedures are not wired into the runner in v1.17.0. |
+| I-8 | file systems | Linux: ext4, XFS, Btrfs, tmpfs only; macOS: refused when mounted `noowners` | fail closed for FAT/NTFS/FUSE/network file systems (M-5). |
+
+Not implemented in Phase 2 (each is refused or absent, never approximated):
+detached review (`--export`, `--review`, `--import`, §4.2 channel 2); bundles
+in one request (request per recipe); `--continue-from`; signed ledger
+checkpoints and `chattr +a` (L-6: the head export is the control);
+`sinter runs kill`; the tunnel relay verification with ChatGPT (ADR 0002
+§14); the docs site page (at release).
+
+NOT VERIFIED: `sk-*` approver keys end to end (no FIDO2 hardware: the
+default policy's refusal of non-`sk` keys, the flag parsing on synthetic
+blobs and the non-`sk` opt-in are tested); the runner on distributions other
+than Rocky Linux 10 aarch64; a runner killed in the middle of a resource on a
+real host (fault injection on the fake target only).
+

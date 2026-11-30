@@ -28,6 +28,19 @@ All notable changes to Sinter are documented in this file.
   namespace's manifest digest is recorded and checked on every read; a
   registry created by an earlier v1.17.0 development build is refused and must
   be re-imported.
+- **Tunnel apply with Owner-signed approvals (ADR 0005 W1 + W2; Linux runner).**
+  `sinter mcp --profile operate` adds request-only tools (off by default, runs
+  only as the `sinter-mcp` account, read profiles must not use sudo): it can
+  request an apply of an administrator-published recipe, never approve or
+  start one. The Owner reviews an escaped, locally re-derived rendering and
+  signs with `ssh-keygen -Y sign` (`sinter approve --sign`; FIDO2 `sk-*` keys
+  by default). `sinter runner` (systemd, separate account and SSH identity)
+  verifies the signature, claims the approval once before any contact,
+  re-plans every host read-only and applies only the exact approved changes;
+  drift is a mismatch with no change; restarts never re-execute. `sinter
+  runs` lists runs, signs cancellations and exports the ledger head; `sinter
+  runner init` sets up accounts, store and unit. `sinter serve` passes the
+  profile only with `[operate] enabled = true`.
 - `release/verify-local.sh` and `release/run_unittest_shard.py`: the CI
   checks as one local script, with the release unittest suite in parallel
   shards whose union is verified to be the whole suite.

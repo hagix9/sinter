@@ -1,6 +1,6 @@
 # v1.17.0 (working name) — next development: overall design and roadmap
 
-Status: **DESIGN, 2026-11-30 — approved with corrections (A-01..A-06); Phase 1 starts after the corrected design passes independent audit.**
+Status: **DESIGN, 2026-11-30 — approved with corrections (A-01..A-06); Phase 1 starts after the corrected design passes independent audit.** Progress note 2026-12-01: Phase 2 (tunnel apply W1 + W2) is implemented locally on `work/v1.17.0` and awaits independent audit (ADR 0005 §12); not released.
 Base: `origin/main` `92f216e7` (v1.16.0 + RUSTSEC-2026-0620 exception),
 branch `work/v1.17.0` (local only). No feature implementation has started;
 real AWS, GCE, paid APIs, push, tag and Release are not approved for this
@@ -13,6 +13,7 @@ step.
 | Overall design, roadmap, scope split, test plan, risks, Owner decisions | this file |
 | MCP 2026-07-28 dual-era, difference table, MCP Skills, external Skills registry, AWS official Skills | `docs/adr/0004-mcp-modern-protocol-and-skills.md` |
 | Tunnel apply security design, approvals, asynchronous execution, reconnect, cancellation | `docs/adr/0005-tunnel-apply-approved-execution.md` (refines ADR 0003) |
+| Tunnel apply configuration, `sinter runner init`, operation (Phase 2 implementation, not released) | `tunnel-apply-operations.md` |
 | Provider architecture, AWS safety boundary | `docs/adr/0006-provider-architecture-aws.md` |
 | AWS Emulator status table, AWS resource plan, emulator integration scenario | `aws-provider-and-emulator.md` |
 | Resource Plugin foundation, 4 proof plugins, Squid extensibility test | `resource-plugin-foundation.md` |

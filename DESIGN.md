@@ -4728,3 +4728,14 @@ A direction, not a design: nothing here is scheduled, specified or implemented, 
 67.1 The overall design, roadmap, scope split and Owner decisions are in `docs/design/v1.17.0/README.md`. Decisions are recorded in ADR 0004 (MCP 2026-07-28 dual-era, MCP Skills, external Skills registry), ADR 0005 (tunnel apply: proposals and approved execution; refines ADR 0003 §5.2 and answers its §8.2 open items) and ADR 0006 (API providers; AWS provider with an emulator-only boundary). The Resource Plugin foundation (§66) is designed in `docs/design/v1.17.0/resource-plugin-foundation.md`.
 
 67.2 Until those phases are approved and implemented, §38, §41, §43 and §64 describe the product as it is: `sinter mcp` answers `2025-03-26` with eight read-only tools, no apply is reachable through MCP or the tunnel, plugins are limited to compiled-in catalogs, and Sinter contains no cloud provider.
+
+68. Tunnel apply W1 + W2 (v1.17.0 Phase 2; IMPLEMENTED, NOT RELEASED)
+
+68.1 ADR 0005 is implemented on the v1.17.0 development line: `sinter mcp --profile operate` (request-only tools, default off, only as the `sinter-mcp` account), the approver CLI (`sinter approve --show/--sign/--cosign/--list`, `ssh-keygen -Y sign`, namespace `sinter-approval@1`), `sinter runner` (Linux with systemd; claim before contact, all-or-nothing read-only re-plan, exact-set apply), `sinter runs` (list, show, signed cancel, ledger head) and `sinter runner init`. Approvals are SSH signatures only; digest v2 is unkeyed SHA-256; the HMAC primitive of §43.4 and its store are unchanged and not accepted by the runner. Implementation notes and interpretations: ADR 0005 §12; operations: `docs/design/v1.17.0/tunnel-apply-operations.md`.
+
+68.2 What did not change: `sinter mcp` without `--profile operate` serves exactly the eight read-only tools on both protocol eras; `sinter serve` passes the profile only with `[operate] enabled = true`, otherwise its MCP command is byte-identical; `sinter apply`, `plan --approval-request`, `sinter approve <request>` and `apply --approval` behave as before. The engine gains two hooks used only by the runner (§68.3).
+
+68.3 Engine hooks. `Engine::with_stop(StopControl)`: in apply, a raised stop is checked before each resource and again right after it is announced; the resource is then reported blocked and never runs; handlers of applied changes and the manager synchronization still run unless `skip_handlers` is set. `RiskContext::expect_host_key`: a host key other than the approved one stops the run before anything else happens on the target. Both are `None` for every other caller.
+
+68.4 §64 and §67.2 describe the released product; this section describes the development line until v1.17.0 is released.
+
