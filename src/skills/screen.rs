@@ -183,6 +183,9 @@ fn classify_line(line: &str, depth: u8) -> Verdict {
 /// `line` with `%XX` (ASCII punctuation and space only), `\uXXXX` and `\xXX`
 /// escapes decoded, when it has any.
 fn unescaped(line: &str) -> Option<String> {
+    if !line.contains(['%', '\\']) {
+        return None;
+    }
     let b = line.as_bytes();
     let hex = |s: &[u8]| -> Option<u32> {
         if !s.iter().all(u8::is_ascii_hexdigit) {
