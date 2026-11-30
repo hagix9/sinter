@@ -258,6 +258,10 @@ pub fn body(
             json!({
                 "host": h.host,
                 "model_digest": h.model_digest,
+                // Bound too (audit L-4): the approver cannot recompute the
+                // handlers a plan would run, so the runner's re-plan must
+                // reproduce exactly the list that was shown.
+                "handlers_pending": h.handlers_pending,
                 "resources": h.resources.iter().map(|r| json!({
                     "id": r.id, "type": r.type_, "class": r.class, "change_digest": r.change_digest,
                 })).collect::<Vec<_>>(),
@@ -306,6 +310,7 @@ pub fn body_matches_request(b: &J, req: &Request) -> Result<()> {
         "high_risk": req.high(),
         "plan": req.hosts.iter().map(|h| json!({
             "host": h.host, "model_digest": h.model_digest,
+            "handlers_pending": h.handlers_pending,
             "resources": h.resources.iter().map(|r| json!({
                 "id": r.id, "type": r.type_, "class": r.class, "change_digest": r.change_digest,
             })).collect::<Vec<_>>(),

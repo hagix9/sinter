@@ -266,8 +266,10 @@ enum RunsCommand {
         #[arg(long)]
         full: bool,
     },
-    /// Sign a cancellation of a run (approved-not-claimed: never runs;
-    /// running: stops before the next resource).
+    /// Sign a cancellation of a run (not claimed yet: never claimed, no
+    /// host contacted; claimed, before any change: cancelled, nothing
+    /// changed; applying: stops before the next resource). One authorised
+    /// principal suffices, also on a two_person target.
     Cancel {
         run_id: String,
         #[arg(long)]

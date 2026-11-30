@@ -140,6 +140,8 @@ struct Env {
     key: PathBuf,
     key2: PathBuf,
     stranger: PathBuf,
+    /// In allowed_signers, but not a principal of any target.
+    third: PathBuf,
     read_fake: Fake,
     write_fake: Fake,
     applies: Arc<Mutex<usize>>,
@@ -154,6 +156,7 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
     let (key, pub1) = keygen(&keys, "owner");
     let (key2, pub2) = keygen(&keys, "second");
     let (stranger, _) = keygen(&keys, "stranger");
+    let (third, pub3) = keygen(&keys, "third");
     let recipes = base.join("recipes");
     std::fs::create_dir(&recipes).unwrap();
     std::fs::write(recipes.join("app.yaml"), recipe).unwrap();
@@ -162,8 +165,8 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
     std::fs::create_dir(&store).unwrap();
     let acc = Accounts::single_user_for_tests();
     let signers = format!(
-        "owner namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\nsecond namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\n",
-        pub1, pub2
+        "owner namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\nsecond namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\nthird namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\n",
+        pub1, pub2, pub3
     );
     layout::create(
         &store,
@@ -187,6 +190,7 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
         key,
         key2,
         stranger,
+        third,
         read_fake: Arc::new(Mutex::new(fake_target())),
         write_fake: Arc::new(Mutex::new(fake_target())),
         applies: Arc::new(Mutex::new(0)),
@@ -269,6 +273,16 @@ impl Env {
             Box::new(clock),
         )
         .unwrap()
+    }
+    fn try_runner(&self) -> crate::error::Result<Runner> {
+        Runner::with_store(
+            self.open(),
+            Box::new(FakeWrite {
+                fake: self.write_fake.clone(),
+                applies: self.applies.clone(),
+            }),
+            Box::new(super::now),
+        )
     }
     fn runner(&self) -> Runner {
         self.runner_at(super::now)
@@ -356,6 +370,7 @@ fn e2e_request_approve_run_result() {
     let run = e.call(&st2, "sinter_get_run", json!({"run_id": &d[..32]}));
     assert_eq!(run["run"]["state"], "succeeded");
     assert!(!run["_raw"].as_str().unwrap().contains(MARKER));
+    assert_no_principal(run["_raw"].as_str().unwrap());
     assert!(
         !run["_raw"].as_str().unwrap().contains("\"owner\""),
         "approver principal not in MCP views"
@@ -449,11 +464,46 @@ fn sign_bytes(key: &Path, ns: &str, msg: &[u8]) -> Vec<u8> {
     sshsig::keygen_sign(Path::new(super::SSH_KEYGEN), key, ns, msg).unwrap()
 }
 
-fn expect_refused(e: &Env, d: &str, state: &str) {
+/// The detailed reason of a run: the full view when there is one (refusals
+/// before the claim keep their detail there), else the public state.
+fn reason_of(e: &Env, d: &str) -> String {
+    let full = e.file(&format!("runs/{}/full/result.json", &d[..32]));
+    if let Ok(t) = std::fs::read_to_string(&full) {
+        let v: J = serde_json::from_str(&t).unwrap();
+        if let Some(r) = v["reason"].as_str() {
+            return r.to_string();
+        }
+    }
+    e.state(d)["reason"].as_str().unwrap_or("").to_string()
+}
+
+/// No principal name in a JSON text readable through MCP.
+fn assert_no_principal(text: &str) {
+    for p in [
+        "\"owner\"",
+        "\"second\"",
+        "\"third\"",
+        "principal ",
+        "cancelled_by",
+    ] {
+        assert!(
+            !text.contains(p),
+            "MCP-readable text names a principal: {}",
+            text
+        );
+    }
+}
+
+/// Process once; the approval must end in `state` for a reason containing
+/// `why`, nothing may be applied, and the MCP-readable state must not name
+/// any principal.
+fn expect_refused(e: &Env, d: &str, state: &str, why: &str) {
     let out = e.runner().process_once().unwrap();
     assert_eq!(outcome_state(&out, d), state, "{:?}", out);
     assert_eq!(e.applies(), 0, "nothing may be applied");
-    assert!(!e.file(&format!("used/{}", d)).exists() || state != "refused" || true);
+    let r = reason_of(e, d);
+    assert!(r.contains(why), "reason {:?} lacks {:?}", r, why);
+    assert_no_principal(&serde_json::to_string(&e.state(d)).unwrap());
 }
 
 #[test]
@@ -461,11 +511,7 @@ fn unsigned_approval_is_refused() {
     let e = env();
     let id = e.request();
     let d = publish_raw(&e, &id, None, |_| {});
-    expect_refused(&e, &d, "refused");
-    assert!(e.state(&d)["reason"]
-        .as_str()
-        .unwrap()
-        .contains("no signature"));
+    expect_refused(&e, &d, "refused", "no signature");
     assert!(!e.file(&format!("used/{}", d)).exists(), "not claimed");
 }
 
@@ -480,7 +526,7 @@ fn forged_signature_is_refused() {
         Some(sign_bytes(&e.key, super::NS_APPROVAL, b"something else")),
         |_| {},
     );
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "ssh-keygen -Y verify did not accept");
 }
 
 #[test]
@@ -496,11 +542,7 @@ fn wrong_namespace_is_refused() {
         Some(sign_bytes(&e.key, super::NS_CANCEL, &msg)),
         |s| s["approval"] = p.body.clone(),
     );
-    expect_refused(&e, &d, "refused");
-    assert!(e.state(&d)["reason"]
-        .as_str()
-        .unwrap()
-        .contains("namespace"));
+    expect_refused(&e, &d, "refused", "namespace");
 }
 
 #[test]
@@ -522,7 +564,7 @@ fn key_not_in_allowed_signers_is_refused() {
         Some(sign_bytes(&e.stranger, super::NS_APPROVAL, &msg)),
         |s| s["approval"] = p.body.clone(),
     );
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "not in allowed_signers");
 }
 
 #[test]
@@ -546,8 +588,7 @@ fn non_sk_key_is_refused_by_the_default_policy() {
         Some(sign_bytes(&e.key, super::NS_APPROVAL, &msg)),
         |s| s["approval"] = p.body.clone(),
     );
-    expect_refused(&e, &d, "refused");
-    assert!(e.state(&d)["reason"].as_str().unwrap().contains("sk-*"));
+    expect_refused(&e, &d, "refused", "sk-*");
 }
 
 #[test]
@@ -717,7 +758,7 @@ fn tampered_recipe_text_is_refused() {
             .replace("x=1", "x=2");
         s["request"]["recipe"]["text"] = json!(t);
     });
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "does not hash to its listed");
 }
 
 #[test]
@@ -730,7 +771,7 @@ fn tampered_recipe_text_and_hash_is_refused() {
         s["request"]["recipe"]["sha256"] = json!(super::sha256_hex(t.as_bytes()));
         s["request"]["recipe"]["text"] = json!(t);
     });
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "differs from the request");
 }
 
 #[test]
@@ -738,7 +779,7 @@ fn tampered_vars_is_refused() {
     let (e, d) = signed_then_tampered(|s| {
         s["request"]["vars"] = json!({"name": "app.vars.yaml", "text": "vars: {}\n", "sha256": super::sha256_hex(b"vars: {}\n")});
     });
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "differs from the request");
 }
 
 #[test]
@@ -746,7 +787,7 @@ fn tampered_targets_are_refused() {
     let (e, d) = signed_then_tampered(|s| {
         s["approval"]["targets"][0]["ssh_user"] = json!("root");
     });
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "does not hash to its name");
 }
 
 #[test]
@@ -754,7 +795,7 @@ fn tampered_change_record_is_refused() {
     let (e, d) = signed_then_tampered(|s| {
         s["request"]["hosts"][0]["resources"][0]["observed"]["change"] = json!("none");
     });
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "change_digest");
 }
 
 #[test]
@@ -770,7 +811,7 @@ fn hmac_style_record_is_refused() {
         None,
     )
     .unwrap();
-    expect_refused(&e, &d, "refused");
+    expect_refused(&e, &d, "refused", "snapshot schema");
 }
 
 /// Rewrite the queued request file (as a compromised sinter-mcp could).
@@ -960,6 +1001,10 @@ fn crash_after_claim_is_claimed_no_run_and_never_rerun() {
     r.faults.crash_after_claim = true;
     assert!(r.process_once().is_err());
     assert_eq!(e.applies(), 0);
+    // One runner per store: a second one cannot start while the first
+    // holds the lock; it starts once the first is gone ("died").
+    assert!(e.try_runner().is_err());
+    drop(r);
     let r2 = e.runner();
     let swept = r2.sweep().unwrap();
     assert_eq!(
@@ -981,6 +1026,10 @@ fn ledger_failure_at_claim_aborts_before_contact() {
     assert!(r.process_once().is_err());
     assert_eq!(e.applies(), 0);
     assert!(e.file(&format!("used/{}", d)).exists());
+    // One runner per store: a second one cannot start while the first
+    // holds the lock; it starts once the first is gone ("died").
+    assert!(e.try_runner().is_err());
+    drop(r);
     let r2 = e.runner();
     assert_eq!(r2.sweep().unwrap()[0].1, "claimed_no_run");
 }
@@ -994,6 +1043,10 @@ fn crash_during_apply_is_indeterminate_after_restart_and_never_rerun() {
     r.faults.crash_during_apply = Some(1);
     assert!(r.process_once().is_err());
     assert_eq!(e.state(&d)["state"], "applying");
+    // One runner per store: a second one cannot start while the first
+    // holds the lock; it starts once the first is gone ("died").
+    assert!(e.try_runner().is_err());
+    drop(r);
     let r2 = e.runner();
     let swept = r2.sweep().unwrap();
     assert_eq!(
@@ -1563,4 +1616,459 @@ fn init_plan_and_unit_are_hardened() {
     assert!(d.contains("/var/lib/sinter-apply/used sinter-runner:sinter-runner 0700"));
     assert!(super::init::policy_template(&n).contains("enabled = false"));
     Policy::parse(super::init::policy_template(&n).as_bytes()).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Independent audit remediation (AUDIT-PHASE2 C-1..C-4 and LOW items)
+// ---------------------------------------------------------------------------
+
+/// The runner's fake target with a one-shot hook called when the runner
+/// asks for engine options in `on` mode (a preflight re-plan or an apply).
+struct HookWrite {
+    inner: FakeWrite,
+    on: Mode,
+    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Connector for HookWrite {
+    fn options(&self, exec: &Executor, t: &str, mode: Mode) -> crate::error::Result<RunOptions> {
+        if mode == self.on {
+            if let Some(h) = self.hook.lock().unwrap().take() {
+                h();
+            }
+        }
+        self.inner.options(exec, t, mode)
+    }
+}
+
+impl Env {
+    fn hooked_runner(&self, on: Mode, hook: Box<dyn FnOnce() + Send>) -> Runner {
+        Runner::with_store(
+            self.open(),
+            Box::new(HookWrite {
+                inner: FakeWrite {
+                    fake: self.write_fake.clone(),
+                    applies: self.applies.clone(),
+                },
+                on,
+                hook: Mutex::new(Some(hook)),
+            }),
+            Box::new(super::now),
+        )
+        .unwrap()
+    }
+
+    fn ledger_text(&self) -> String {
+        std::fs::read_to_string(self.file("ledger/runner.jsonl")).unwrap_or_default()
+    }
+
+    fn ledger_count(&self, event: &str) -> usize {
+        self.ledger_events().iter().filter(|e| *e == event).count()
+    }
+}
+
+/// A signed cancellation of approval `digest`, as `sinter runs cancel --sign`
+/// writes it: (nonce, body, signature).
+fn cancel_files(digest: &str, key: &Path, issued: u64, expires: u64) -> (String, Vec<u8>, Vec<u8>) {
+    let nonce = super::fsx::random_hex(16).unwrap();
+    let b = approve::cancel_body(&digest[..32], digest, &nonce, issued, expires, false);
+    let msg = super::canonical(&b).into_bytes();
+    let sig = sign_bytes(key, super::NS_CANCEL, &msg);
+    (nonce, msg, sig)
+}
+
+/// Publish a cancellation into approvals/ (signature first, as the CLI).
+fn put_cancel(appr: &Path, c: &(String, Vec<u8>, Vec<u8>)) {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, data) in [
+        (format!("cancel-{}.sig", c.0), &c.2),
+        (format!("cancel-{}.json", c.0), &c.1),
+    ] {
+        let p = appr.join(name);
+        std::fs::write(&p, data).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+    }
+}
+
+fn valid_cancel(digest: &str, key: &Path) -> (String, Vec<u8>, Vec<u8>) {
+    cancel_files(digest, key, super::now(), super::now() + 600)
+}
+
+fn two_approvals(e: &Env) -> (String, String, String, String) {
+    let id1 = e.request();
+    let id2 = e.request();
+    let d1 = e.sign(&id1, &e.key).unwrap();
+    let d2 = e.sign(&id2, &e.key).unwrap();
+    // The runner handles approvals in name order.
+    if d1 < d2 {
+        (d1, id1, d2, id2)
+    } else {
+        (d2, id2, d1, id1)
+    }
+}
+
+/// C-1 (audit H-1, probe P1): a signed cancellation of approval B published
+/// while approval A of the same pass is applied: B is never claimed and no
+/// host is contacted for it; A is not affected (the cancellation names B).
+#[test]
+fn c1_cancel_of_another_approval_during_a_run_means_it_is_never_claimed() {
+    let e = env();
+    let (first, _, second, second_id) = two_approvals(&e);
+    let c = valid_cancel(&second, &e.key2);
+    let appr = e.file("approvals");
+    let r = e.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            put_cancel(&appr, &c);
+            // Longer than the cancel watcher's poll.
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }),
+    );
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &first), "succeeded", "{:?}", out);
+    assert_eq!(e.state(&second)["state"], "cancelled");
+    assert_eq!(e.applies(), 1, "only the first approval was applied");
+    // B was never claimed: no request marker, no claimed/preflight record.
+    assert!(!e.file(&format!("used/request/{}", second_id)).exists());
+    let lt = e.ledger_text();
+    for l in lt.lines() {
+        let v: J = serde_json::from_str(l).unwrap();
+        if v["run_id"] == second[..32] {
+            assert!(
+                !["claimed", "preflight", "applying"].contains(&v["event"].as_str().unwrap()),
+                "{}",
+                l
+            );
+        }
+    }
+    // Repeated passes change nothing.
+    assert!(r.process_once().unwrap().is_empty());
+    assert_eq!(e.applies(), 1);
+}
+
+/// C-1: a cancellation published between two approvals of one pass is seen
+/// immediately before the claim (no runner restart, no apply).
+#[test]
+fn c1_cancel_published_after_the_pass_started_is_checked_before_the_claim() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let r = e.runner();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let appr = r.store.dir(layout::APPROVALS).unwrap();
+    // handle() of this approval, as a pass that listed it before the cancel.
+    assert_eq!(
+        r.handle(&appr, &d).unwrap(),
+        Outcome::State("cancelled".into())
+    );
+    assert_eq!(e.applies(), 0);
+    assert_eq!(e.ledger_count("claimed"), 0);
+}
+
+/// C-1: a cancellation arriving during the preflight re-plan (after the
+/// claim) stops the run before any change.
+#[test]
+fn c1_cancel_during_preflight_cancels_before_any_change() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let c = valid_cancel(&d, &e.key2);
+    let appr = e.file("approvals");
+    let r = e.hooked_runner(
+        Mode::Plan,
+        Box::new(move || {
+            put_cancel(&appr, &c);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }),
+    );
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "cancelled", "{:?}", out);
+    assert_eq!(e.applies(), 0, "no apply engine was started");
+    assert!(e.state(&d)["reason"]
+        .as_str()
+        .unwrap()
+        .contains("before any change"));
+    assert_eq!(e.ledger_count("cancel_requested"), 1);
+}
+
+/// C-4 (d): a signed cancellation during apply, through the real path
+/// (approvals/ → watcher → signature check → stop flag): no resource runs
+/// after it.
+#[test]
+fn c4_signed_cancel_during_apply_stops_through_the_signature_path() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let c = valid_cancel(&d, &e.key2);
+    let appr = e.file("approvals");
+    let r = e.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            put_cancel(&appr, &c);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }),
+    );
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "cancelled_partial", "{:?}", out);
+    assert_eq!(e.ledger_count("cancel_requested"), 1);
+    let res = e.result(&d).unwrap();
+    for rr in res["hosts"][0]["report"]["resources"].as_array().unwrap() {
+        assert_eq!(rr["disposition"], "blocked_by_fail_fast", "{}", rr);
+        assert_eq!(rr["execution"], "not_run");
+    }
+}
+
+/// C-2 (audit M-1, probe P5): one runner per store; a second one cannot
+/// start (so cannot sweep) while the first applies.
+#[test]
+fn c2_second_runner_cannot_start_while_one_runs() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let refused = Arc::new(Mutex::new(None::<String>));
+    let (store, acc, fake, applies) = (
+        e.store.clone(),
+        e.acc.clone(),
+        e.write_fake.clone(),
+        e.applies.clone(),
+    );
+    let seen = refused.clone();
+    let r = e.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            let second = Runner::with_store(
+                layout::open(&store, &acc).unwrap(),
+                Box::new(FakeWrite { fake, applies }),
+                Box::new(super::now),
+            );
+            *seen.lock().unwrap() = Some(match second {
+                Ok(_) => "started".into(),
+                Err(e) => e.message,
+            });
+        }),
+    );
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+    let msg = refused.lock().unwrap().clone().unwrap();
+    assert!(msg.contains("another sinter runner"), "{}", msg);
+    assert_eq!(
+        e.ledger_events(),
+        vec!["claimed", "preflight", "applying", "succeeded"]
+    );
+    drop(r);
+    // Once the first is gone, a runner starts and its sweep changes nothing.
+    assert!(e.runner().sweep().unwrap().is_empty());
+}
+
+/// C-3 (audit M-2, probes P2b and P3): no MCP-readable view names an
+/// approver principal, also for refused and cancelled runs; the ledger
+/// (readable by sinter-runview) carries key fingerprints only.
+#[test]
+fn c3_mcp_views_and_ledger_name_no_principal() {
+    let e = env();
+    // A run cancelled before its claim.
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    sign_cancel(&e, &d[..32], &e.key2).unwrap();
+    // An approval refused because its principal may not approve the target.
+    let id2 = e.request();
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id2, None).unwrap();
+    let msg = super::canonical(&p.body).into_bytes();
+    let d2 = publish_raw(
+        &e,
+        &id2,
+        Some(sign_bytes(&e.third, super::NS_APPROVAL, &msg)),
+        |s| s["approval"] = p.body.clone(),
+    );
+    // A succeeded run.
+    let id3 = e.request();
+    let d3 = e.sign(&id3, &e.key).unwrap();
+    e.runner().process_once().unwrap();
+    assert_eq!(e.state(&d)["state"], "cancelled");
+    assert_eq!(e.state(&d2)["state"], "refused");
+    assert_eq!(e.state(&d3)["state"], "succeeded");
+    let st = e.mcp();
+    for dd in [&d, &d2, &d3] {
+        let v = e.call(&st, "sinter_get_run", json!({"run_id": &dd[..32]}));
+        assert_no_principal(v["_raw"].as_str().unwrap());
+    }
+    for t in ["sinter_list_runs", "sinter_list_requests"] {
+        let v = e.call(&st, t, json!({}));
+        assert_no_principal(v["_raw"].as_str().unwrap());
+    }
+    // The detail stays in the full view.
+    assert!(reason_of(&e, &d2).contains("may not approve"));
+    let full =
+        std::fs::read_to_string(e.file(&format!("runs/{}/full/result.json", &d[..32]))).unwrap();
+    assert!(full.contains("cancelled_by"));
+    let lt = e.ledger_text();
+    assert!(!lt.contains("\"principal"), "{}", lt);
+    assert_no_principal(&lt);
+}
+
+/// C-4 (a, audit mutant M2): a principal in allowed_signers that the
+/// target's policy does not list can neither approve nor cancel.
+#[test]
+fn c4_principal_not_allowed_for_the_target_cannot_approve() {
+    let e = env();
+    let id = e.request();
+    let err = e.sign(&id, &e.third).unwrap_err();
+    assert!(err.message.contains("may not approve"), "{}", err.message);
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    let msg = super::canonical(&p.body).into_bytes();
+    let d = publish_raw(
+        &e,
+        &id,
+        Some(sign_bytes(&e.third, super::NS_APPROVAL, &msg)),
+        |s| s["approval"] = p.body.clone(),
+    );
+    expect_refused(&e, &d, "refused", "may not approve for target");
+}
+
+#[test]
+fn c4_principal_not_allowed_for_the_target_cannot_cancel() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    assert!(sign_cancel(&e, &d[..32], &e.third).is_err());
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.third));
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+    assert_eq!(e.ledger_count("cancel_refused"), 1);
+    assert_eq!(e.ledger_count("cancelled"), 0);
+}
+
+/// C-4 (b, audit mutant M1): the live executor configuration must equal
+/// the approved targets immediately before contact.
+#[test]
+fn c4_executor_change_after_approval_is_refused() {
+    for (what, from, to) in [
+        ("host key", HOST_KEY.to_string(), "cc".repeat(32)),
+        (
+            "sudo",
+            "sudo = true".to_string(),
+            "sudo = false".to_string(),
+        ),
+    ] {
+        let e = env();
+        let id = e.request();
+        let d = e.sign(&id, &e.key).unwrap();
+        let p = e.file("executor.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains(&from), "{}", what);
+        std::fs::write(&p, t.replace(&from, &to)).unwrap();
+        let out = e.runner().process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{}: {:?}", what, out);
+        assert_eq!(e.applies(), 0, "{}", what);
+        assert!(
+            reason_of(&e, &d).contains("live executor configuration differs"),
+            "{}",
+            what
+        );
+    }
+}
+
+/// C-4 (c, audit mutant M3): a cancellation naming another run does not
+/// stop the running run.
+#[test]
+fn c4_cancel_of_another_run_does_not_stop_the_running_run() {
+    // Covered with the same scenario as C-1 (A applies while B is cancelled):
+    // A must succeed with every resource applied.
+    let e = env();
+    let (first, _, second, _) = two_approvals(&e);
+    let c = valid_cancel(&second, &e.key);
+    let appr = e.file("approvals");
+    let r = e.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            put_cancel(&appr, &c);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }),
+    );
+    r.process_once().unwrap();
+    assert_eq!(e.state(&first)["state"], "succeeded");
+    let res = e.result(&first).unwrap();
+    for rr in res["hosts"][0]["report"]["resources"].as_array().unwrap() {
+        assert_eq!(rr["execution"], "succeeded", "{}", rr);
+    }
+    assert_eq!(e.ledger_count("cancel_requested"), 0);
+}
+
+/// L-2: a cancellation whose expiry precedes its issue time is refused
+/// (no arithmetic underflow).
+#[test]
+fn l2_cancel_with_expiry_before_issue_is_refused() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let now = super::now();
+    put_cancel(
+        &e.file("approvals"),
+        &cancel_files(&d, &e.key2, now + 100, now + 50),
+    );
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+    assert_eq!(e.ledger_count("cancel_refused"), 1);
+}
+
+/// L-3: a cancellation naming an approval that does not exist is refused
+/// once and not retried every pass.
+#[test]
+fn l3_cancel_of_a_missing_approval_is_refused_once() {
+    let e = env();
+    put_cancel(&e.file("approvals"), &valid_cancel(&"d".repeat(64), &e.key));
+    let r = e.runner();
+    r.process_once().unwrap();
+    r.process_once().unwrap();
+    assert_eq!(e.ledger_count("cancel_refused"), 1);
+}
+
+/// L-1: a stop because progress could not be recorded is not shown as an
+/// Owner cancellation.
+#[test]
+fn l1_record_failure_is_not_an_owner_cancellation() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let mut r = e.runner();
+    r.faults.events_fail_after = Some(1);
+    r.process_once().unwrap();
+    assert_eq!(e.ledger_count("cancel_requested"), 0);
+    let s = serde_json::to_string(&e.state(&d)).unwrap();
+    assert!(!s.contains("cancelled by the Owner"), "{}", s);
+}
+
+/// L-4: the handlers a plan would run are bound by the digest.
+#[test]
+fn l4_pending_handlers_are_in_the_approval_body() {
+    let e = env();
+    let id = e.request();
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    assert!(p.body["plan"][0]["handlers_pending"].is_array());
+}
+
+/// L-5: an approval file carrying an ACL is refused when it is read.
+#[cfg(target_os = "macos")]
+#[test]
+fn l5_approval_file_with_an_acl_is_refused() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let f = e.file(&format!("approvals/{}.json", d));
+    assert!(Command::new("/bin/chmod")
+        .args(["+a", "everyone deny write"])
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success());
+    expect_refused(&e, &d, "refused", "ACL");
+    assert!(Command::new("/bin/chmod")
+        .arg("-N")
+        .arg(&f)
+        .status()
+        .unwrap()
+        .success());
 }

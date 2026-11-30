@@ -122,6 +122,9 @@ pub struct Runner {
     /// Checked at start that the write key's public half has the
     /// fingerprint of `executor.toml` (production; tests set it true).
     pub key_checked: bool,
+    /// `used/runner.lock`, held (flock) for the runner's lifetime: one runner
+    /// per store (audit M-1).
+    _lock: std::fs::File,
     #[cfg(test)]
     pub faults: Faults,
 }
@@ -205,6 +208,21 @@ impl Runner {
         for sub in ["request", "refused", "cancel"] {
             ensure_private_dir(&used, sub, &store.acc)?;
         }
+        // One runner per store: a second one would sweep the first one's
+        // run in progress to indeterminate (audit M-1).
+        let (lock, _) = used.open_append("runner.lock", 0o600, None)?;
+        // SAFETY: flock on a descriptor we own; held until `lock` is dropped.
+        if unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&lock),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        } != 0
+        {
+            return Err(err(
+                "another sinter runner is running on this store (used/runner.lock is held); only one runner may run",
+            ));
+        }
         let ledger = Ledger::new(
             store.dir(layout::LEDGER)?,
             "runner.jsonl",
@@ -218,6 +236,7 @@ impl Runner {
             clock,
             ledger,
             key_checked: false,
+            _lock: lock,
             #[cfg(test)]
             faults: Faults::default(),
         };
@@ -319,19 +338,8 @@ impl Runner {
     /// One pass: cancellations first, then approvals.
     pub fn process_once(&self) -> Result<Vec<(String, Outcome)>> {
         let appr = self.store.dir(layout::APPROVALS)?;
+        self.process_cancels(&appr, None);
         let names = appr.list()?;
-        for n in &names {
-            if let Some(nonce) = n
-                .strip_prefix("cancel-")
-                .and_then(|s| s.strip_suffix(".json"))
-            {
-                if super::is_hex(nonce, 32) {
-                    if let Err(e) = self.handle_cancel(&appr, nonce, None) {
-                        eprintln!("sinter runner: cancellation {}: {}", nonce, e.message);
-                    }
-                }
-            }
-        }
         let mut out = Vec::new();
         for n in &names {
             let Some(d) = n.strip_suffix(".json") else {
@@ -379,33 +387,46 @@ impl Runner {
         refused.create_excl(digest, why.as_bytes(), 0o600, None)?;
         let runs_dir = self.store.dir(layout::RUNS)?;
         let id = runs::run_id_of(digest);
+        // The detail (it can name a principal) goes to the full view only;
+        // the MCP-readable state and the ledger get a fixed text (audit M-2).
+        let public = public_reason(state);
         if !runs_dir.exists(&id)? {
-            RunWriter::create(
+            let w = RunWriter::create(
                 &runs_dir,
                 &id,
                 self.store.acc.runview_gid,
                 self.store.acc.runner_gid,
                 json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": request_id,
-                       "state": state, "reason": why}),
+                       "state": state, "reason": public}),
+            )?;
+            w.results(
+                &json!({"run_id": id, "state": state, "reason": public}),
+                &json!({"run_id": id, "state": state, "reason": why}),
             )?;
         }
         self.ledger.append(
             state,
-            json!({"run_id": id, "approval_digest": digest, "reason": why, "claimed": false}),
+            json!({"run_id": id, "approval_digest": digest, "reason": public, "claimed": false}),
         )?;
         Ok(Outcome::State(state.to_string()))
     }
 
     fn read_approval_file(&self, appr: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
         let (b, st) = appr.read(name, limit)?;
+        let shown = format!("{}/{}", appr.shown, name);
         layout::expect(
-            &format!("{}/{}", appr.shown, name),
+            &shown,
             &st,
             Kind::File,
             self.store.acc.approver_uid,
             self.store.acc.runner_gid,
             0o640,
         )?;
+        match super::fsx::has_acl(appr, Some(name)) {
+            Ok(false) => {}
+            Ok(true) => return Err(err(format!("{}: carries an ACL; refused", shown))),
+            Err(e) => return Err(err(format!("{}: {}", shown, e))),
+        }
         Ok(b)
     }
 
@@ -414,6 +435,11 @@ impl Runner {
         let used = self.used()?;
         if used.exists(digest)? || used.open_dir("refused")?.exists(digest)? {
             return Ok(Outcome::Done);
+        }
+        // A signed cancellation published since the pass started wins over
+        // the approval (audit H-1).
+        if self.cancelled_before_claim(appr, digest)? {
+            return Ok(Outcome::State("cancelled".into()));
         }
         let live = self.live()?;
         // 1. snapshot (the only input; never requests/).
@@ -497,6 +523,11 @@ impl Runner {
                 Some(&rid),
             );
         }
+        // Last look for a signed cancellation immediately before the claim:
+        // a cancelled approval is never claimed and no host is contacted.
+        if self.cancelled_before_claim(appr, digest)? {
+            return Ok(Outcome::State("cancelled".into()));
+        }
         // 4. claim (M-6 order).
         self.claim(digest, &req, &verified)?;
         let runs_dir = self.store.dir(layout::RUNS)?;
@@ -516,7 +547,26 @@ impl Runner {
                 "hosts": req.targets.iter().map(|t| json!({"name": t, "state": "pending"})).collect::<Vec<_>>(),
             }),
         )?);
-        match self.run_claimed(&w, digest, &body, &req, &verified) {
+        // From the claim on, signed cancellations are watched (this run's
+        // raises its stop flag; others' are processed as usual).
+        let stop = Arc::new(StopControl::default());
+        let done = AtomicBool::new(false);
+        let rid32 = runs::run_id_of(digest);
+        let result = std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if let Ok(a) = self.store.dir(layout::APPROVALS) {
+                        self.process_cancels(&a, Some((&rid32, &stop)));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
+            let r = self.run_claimed(&w, digest, &body, &req, &verified, &stop);
+            done.store(true, Ordering::SeqCst);
+            let _ = watcher.join();
+            r
+        });
+        match result {
             Ok(state) => Ok(Outcome::State(state)),
             Err(e) => {
                 #[cfg(test)]
@@ -570,7 +620,8 @@ impl Runner {
                 "run_id": runs::run_id_of(digest),
                 "approval_digest": digest,
                 "request_id": req.request_id,
-                "principals": verified.iter().map(|v| v.principal.clone()).collect::<Vec<_>>(),
+                // Key fingerprints only: the ledger is readable by
+                // sinter-runview, sinter-mcp included (audit M-2).
                 "keys": verified.iter().map(|v| v.fingerprint.clone()).collect::<Vec<_>>(),
             }),
         )?;
@@ -598,7 +649,10 @@ impl Runner {
         body: &J,
         req: &Request,
         verified: &[sshsig::Verified],
+        stop: &Arc<StopControl>,
     ) -> Result<String> {
+        const CANCELLED_EARLY: &str =
+            "cancelled by the Owner after the claim and before any change; nothing was changed";
         w.set(json!({"state": "preflight"}))?;
         self.ledger.append(
             "preflight",
@@ -691,6 +745,9 @@ impl Runner {
         };
         // 6. all-or-nothing preflight: re-plan every host, compare full records.
         for (h, model) in req.hosts.iter().zip(&models) {
+            if stop.requested.load(Ordering::SeqCst) {
+                return self.finish(w, digest, "cancelled", CANCELLED_EARLY);
+            }
             let host_key = body["targets"]
                 .as_array()
                 .and_then(|a| a.iter().find(|t| t["name"] == h.host.as_str()))
@@ -741,43 +798,16 @@ impl Runner {
                 return Ok("mismatch".into());
             }
         }
+        if stop.requested.load(Ordering::SeqCst) {
+            return self.finish(w, digest, "cancelled", CANCELLED_EARLY);
+        }
         // 7. apply host by host.
         w.set(json!({"state": "applying", "started_at": self.now()}))?;
         self.ledger.append(
             "applying",
             json!({"run_id": w.run_id, "approval_digest": digest}),
         )?;
-        let stop = Arc::new(StopControl::default());
-        let done = AtomicBool::new(false);
-        let result = std::thread::scope(|scope| -> Result<(String, Vec<J>, Vec<J>)> {
-            let watcher = scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) {
-                    if let Ok(appr) = self.store.dir(layout::APPROVALS) {
-                        if let Ok(names) = appr.list() {
-                            for n in names {
-                                if let Some(nonce) = n
-                                    .strip_prefix("cancel-")
-                                    .and_then(|s| s.strip_suffix(".json"))
-                                {
-                                    if super::is_hex(nonce, 32) {
-                                        let _ = self.handle_cancel(
-                                            &appr,
-                                            nonce,
-                                            Some((&runs::run_id_of(digest), &stop)),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-            });
-            let r = self.apply_hosts(w, digest, req, &models, &live, &stop);
-            done.store(true, Ordering::SeqCst);
-            let _ = watcher.join();
-            r
-        });
+        let result = self.apply_hosts(w, digest, req, &models, &live, stop);
         let (state, public, full) = result?;
         // 8. results and ledger.
         let principal_note = verified
@@ -967,15 +997,17 @@ impl Runner {
             )?;
             return Ok(());
         }
-        if let Some((rid, _)) = running {
-            if rid != run_id {
-                return Ok(());
-            }
-        }
+        // Only a cancellation of the running run raises its stop flag; any
+        // other is processed as a cancellation of a run not in progress.
+        let running = running.filter(|(rid, _)| *rid == run_id);
         let now = self.now();
         let issued = b["issued_at"].as_u64().unwrap_or(u64::MAX);
         let expires = b["expires_at"].as_u64().unwrap_or(0);
-        if now >= expires || issued > now + super::CLOCK_SKEW_SECS || expires - issued > 3600 {
+        if now >= expires
+            || expires <= issued
+            || issued > now + super::CLOCK_SKEW_SECS
+            || expires - issued > 3600
+        {
             cdir.create_excl(nonce, b"expired", 0o600, None)?;
             self.ledger.append(
                 "cancel_refused",
@@ -983,13 +1015,29 @@ impl Runner {
             )?;
             return Ok(());
         }
-        // The targets of the approval decide who may cancel.
-        let snap =
-            self.read_approval_file(appr, &format!("{}.json", digest), super::MAX_SNAPSHOT_BYTES)?;
-        let (_, req) = approve::parse_snapshot(&snap, &digest)?;
-        let sig = self.read_approval_file(appr, &format!("cancel-{}.sig", nonce), 16 * 1024)?;
+        // The targets of the approval decide who may cancel. A cancellation
+        // whose approval or signature cannot be read is refused once (not
+        // retried every pass).
+        let read = self
+            .read_approval_file(appr, &format!("{}.json", digest), super::MAX_SNAPSHOT_BYTES)
+            .and_then(|snap| approve::parse_snapshot(&snap, &digest))
+            .and_then(|(_, req)| {
+                self.read_approval_file(appr, &format!("cancel-{}.sig", nonce), 16 * 1024)
+                    .map(|sig| (req, sig))
+            });
+        let (req, sig) = match read {
+            Ok(x) => x,
+            Err(_) => {
+                cdir.create_excl(nonce, b"refused", 0o600, None)?;
+                self.ledger.append(
+                    "cancel_refused",
+                    json!({"nonce": nonce, "run_id": run_id, "reason": "the approval or the signature it names cannot be read"}),
+                )?;
+                return Ok(());
+            }
+        };
         let live = self.live()?;
-        let v = match sshsig::check(
+        let checked: Result<Vec<sshsig::Verified>> = match sshsig::check(
             &self.keygen,
             &live.policy.policy,
             &live.signers,
@@ -999,43 +1047,22 @@ impl Runner {
             &req.targets,
             false,
         ) {
-            Ok(v) => v,
+            Ok(v) => Ok(v),
+            // One authorised signature is enough to stop work, also on a
+            // two_person target.
             Err(e) if e.message.contains("two_person") => {
-                // One authorised signature is enough to stop work.
-                let s = sshsig::parse(&sig, super::NS_CANCEL)?;
-                let signer = live.signers.principal_for(&s.pubkey, super::NS_CANCEL)?;
-                for t in &req.targets {
-                    if !live
-                        .policy
-                        .policy
-                        .target(t)?
-                        .principals
-                        .contains(&signer.principal)
-                    {
-                        return Err(err("cancellation refused: principal not allowed"));
-                    }
-                }
-                sshsig::keygen_verify(
-                    &self.keygen,
-                    &live.signers,
-                    &signer.principal,
-                    super::NS_CANCEL,
-                    &s,
-                    &body_bytes,
-                )?;
-                vec![sshsig::Verified {
-                    principal: signer.principal.clone(),
-                    fingerprint: s.fingerprint(),
-                    key_type: s.key_type.clone(),
-                    up: false,
-                    uv: false,
-                }]
+                self.one_cancel_signer(&live, &sig, &body_bytes, &req)
             }
-            Err(e) => {
+            Err(e) => Err(e),
+        };
+        let v = match checked {
+            Ok(v) => v,
+            Err(_) => {
+                // The reason can name a principal: the ledger gets a fixed text.
                 cdir.create_excl(nonce, b"refused", 0o600, None)?;
                 self.ledger.append(
                     "cancel_refused",
-                    json!({"nonce": nonce, "run_id": run_id, "reason": e.message}),
+                    json!({"nonce": nonce, "run_id": run_id, "reason": "signature or policy check failed"}),
                 )?;
                 return Ok(());
             }
@@ -1050,7 +1077,7 @@ impl Runner {
             stop.requested.store(true, Ordering::SeqCst);
             self.ledger.append(
                 "cancel_requested",
-                json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "skip_handlers": skip, "nonce": nonce}),
+                json!({"run_id": run_id, "approval_digest": digest, "key_sha256": v[0].fingerprint, "skip_handlers": skip, "nonce": nonce}),
             )?;
             return Ok(());
         }
@@ -1058,18 +1085,23 @@ impl Runner {
         if used.create_excl(&digest, b"cancelled", 0o600, None)? {
             // Approved but not claimed: spent so that it can never run.
             let runs_dir = self.store.dir(layout::RUNS)?;
-            RunWriter::create(
+            let reason = "cancelled by the Owner before it was claimed; nothing ran";
+            let w = RunWriter::create(
                 &runs_dir,
                 &run_id,
                 self.store.acc.runview_gid,
                 self.store.acc.runner_gid,
                 json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
-                       "state": "cancelled", "reason": "cancelled by the Owner before it was claimed; nothing ran",
-                       "cancelled_by": v[0].principal}),
+                       "state": "cancelled", "reason": reason}),
+            )?;
+            // Who cancelled: full view only (audit M-2).
+            w.results(
+                &json!({"run_id": run_id, "state": "cancelled", "reason": reason}),
+                &json!({"run_id": run_id, "state": "cancelled", "reason": reason, "cancelled_by": v[0].principal}),
             )?;
             self.ledger.append(
                 "cancelled",
-                json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "nonce": nonce}),
+                json!({"run_id": run_id, "approval_digest": digest, "key_sha256": v[0].fingerprint, "nonce": nonce}),
             )?;
         } else {
             self.ledger.append(
@@ -1078,6 +1110,72 @@ impl Runner {
             )?;
         }
         Ok(())
+    }
+
+    /// Every pending signed cancellation in `approvals/`. Errors are
+    /// reported and never stop the caller.
+    pub fn process_cancels(&self, appr: &Dir, running: Option<(&str, &Arc<StopControl>)>) {
+        let Ok(names) = appr.list() else { return };
+        for n in names {
+            if let Some(nonce) = n
+                .strip_prefix("cancel-")
+                .and_then(|s| s.strip_suffix(".json"))
+            {
+                if super::is_hex(nonce, 32) {
+                    if let Err(e) = self.handle_cancel(appr, nonce, running) {
+                        eprintln!(
+                            "sinter runner: cancellation {}: {}",
+                            nonce,
+                            redact_line(&e.message)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Process the pending cancellations and say whether `digest` is now
+    /// spent by one (it is then never claimed).
+    fn cancelled_before_claim(&self, appr: &Dir, digest: &str) -> Result<bool> {
+        self.process_cancels(appr, None);
+        self.used()?.exists(digest)
+    }
+
+    fn one_cancel_signer(
+        &self,
+        live: &Live,
+        sig: &[u8],
+        msg: &[u8],
+        req: &Request,
+    ) -> Result<Vec<sshsig::Verified>> {
+        let s = sshsig::parse(sig, super::NS_CANCEL)?;
+        let signer = live.signers.principal_for(&s.pubkey, super::NS_CANCEL)?;
+        for t in &req.targets {
+            if !live
+                .policy
+                .policy
+                .target(t)?
+                .principals
+                .contains(&signer.principal)
+            {
+                return Err(err("cancellation refused: principal not allowed"));
+            }
+        }
+        sshsig::keygen_verify(
+            &self.keygen,
+            &live.signers,
+            &signer.principal,
+            super::NS_CANCEL,
+            &s,
+            msg,
+        )?;
+        Ok(vec![sshsig::Verified {
+            principal: signer.principal.clone(),
+            fingerprint: s.fingerprint(),
+            key_type: s.key_type.clone(),
+            up: false,
+            uv: false,
+        }])
     }
 
     /// The service loop: sweep once, then poll.
@@ -1130,6 +1228,7 @@ impl ProgressSink for RunSink {
             }
             if self.faults.events_fail_after.is_some_and(|k| n > k) {
                 self.record_failed.store(true, Ordering::SeqCst);
+                self.stop.record_failure.store(true, Ordering::SeqCst);
                 self.stop.requested.store(true, Ordering::SeqCst);
                 return;
             }
@@ -1143,6 +1242,7 @@ impl ProgressSink for RunSink {
         );
         if r1.is_err() || r2.is_err() {
             self.record_failed.store(true, Ordering::SeqCst);
+            self.stop.record_failure.store(true, Ordering::SeqCst);
             self.stop.requested.store(true, Ordering::SeqCst);
         }
     }
@@ -1167,6 +1267,14 @@ fn redact(msg: &str, exec: &Executor, target: &str) -> String {
         };
     }
     redact_line(&out)
+}
+
+/// The MCP-readable reason of a refusal before the claim.
+fn public_reason(state: &str) -> &'static str {
+    match state {
+        "expired" => "the approval has expired (runner clock); nothing ran",
+        _ => "the approval was refused before any claim (signature, schema or validity check); nothing ran; the reason is in the full view",
+    }
 }
 
 fn redact_line(m: &str) -> String {

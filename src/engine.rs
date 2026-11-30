@@ -318,6 +318,18 @@ pub struct Engine {
     pub(crate) stop: Option<Arc<StopControl>>,
 }
 
+/// Whether a raised stop is a cancellation, and the reason shown.
+fn stop_cause(st: &StopControl) -> (bool, &'static str) {
+    if st.record_failure.load(std::sync::atomic::Ordering::SeqCst) {
+        (
+            false,
+            "stopped before this resource: the run's progress could not be recorded",
+        )
+    } else {
+        (true, "cancelled by the Owner before this resource")
+    }
+}
+
 /// A cancellation of an apply (ADR 0005 §4.5): when `requested` is set, the
 /// run stops before the next resource (never inside one); the remaining
 /// resources are reported blocked. The handlers of changes already applied
@@ -327,6 +339,9 @@ pub struct Engine {
 pub struct StopControl {
     pub requested: std::sync::atomic::AtomicBool,
     pub skip_handlers: std::sync::atomic::AtomicBool,
+    /// The stop is not a cancellation: the runner could not record progress.
+    /// The run stops like a failure (no handlers, no manager synchronization).
+    pub record_failure: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -658,10 +673,10 @@ impl Engine {
             if !stopped && self.opts.mode == Mode::Apply {
                 if let Some(st) = &self.stop {
                     if st.requested.load(std::sync::atomic::Ordering::SeqCst) {
+                        let (c, why) = stop_cause(st);
                         stopped = true;
-                        cancelled = true;
-                        stop_reason =
-                            Some("cancelled by the Owner before this resource".to_string());
+                        cancelled = c;
+                        stop_reason = Some(why.to_string());
                     }
                 }
             }
@@ -688,9 +703,10 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|st| st.requested.load(std::sync::atomic::Ordering::SeqCst))
             {
+                let (c, why) = stop_cause(self.stop.as_deref().expect("checked"));
                 stopped = true;
-                cancelled = true;
-                stop_reason = Some("cancelled by the Owner before this resource".to_string());
+                cancelled = c;
+                stop_reason = Some(why.to_string());
                 let mut r = blocked_fail_fast(&res);
                 r.reason = stop_reason.clone();
                 results.insert(res.id.clone(), out_results.len());
