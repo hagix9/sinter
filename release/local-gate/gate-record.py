@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Local gate (release/local-gate): the Evidence Manifest `linux_validation`
+record of a strict gate log, and a self-check with the candidate's own checker.
+
+    gate-record.py <linux-gate.log> <repo> <commit> <out.json>
+
+The record is derived from the log exactly as the v1.16.0 manifest tooling did
+(host section, `== source`, `== linux-only suites`, one `== step` section per
+pinned step: `test result:` lines summed for cargo steps, `Ran N` / `OK
+(skipped=K)` for unittest steps), but a failed step is recorded as FAIL instead
+of stopping, so a failed gate still yields its record. The log's per-step wall
+times are added under `local_timing` (not a manifest field; emulated timings
+are never product performance).
+
+Self-check: release/check_acceptance_manifest.py of <commit> (read with git,
+never the working tree) checks the record with check_linux_gate and the
+root-test section with root_test_inventory + check_root_test_log, as at step
+12. Only the bundle-reference bookkeeping is skipped (there is no bundle yet),
+and the "finished before acceptance" ordering uses a far-future start.
+
+Exit 0 = the record is complete, the gate verdict is PASS and the self-check
+found nothing; 1 = a gate step failed or the self-check found errors; 2 = the
+log cannot be parsed.
+"""
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+STEPS = ["root-fmt", "root-clippy", "root-test", "installer-test", "checker-test",
+         "gateway-fmt", "gateway-clippy", "gateway-test"]
+CARGO_TEST = {"root-test", "gateway-test"}
+PY_TEST = {"installer-test", "checker-test"}
+
+
+def stop(msg):
+    print("GATE-RECORD-ERROR " + msg)
+    sys.exit(2)
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", repo] + list(a), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, check=True).stdout
+
+
+def find(lines, rx, what):
+    for i, line in enumerate(lines):
+        m = re.match(rx, line)
+        if m:
+            return i, m
+    stop(f"{what}: not found")
+
+
+def tparse(v):
+    return datetime.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def main():
+    if len(sys.argv) != 5:
+        print(__doc__)
+        sys.exit(64)
+    log, repo, commit, out = sys.argv[1:5]
+    raw = open(log, "rb").read()
+    text = raw.decode("utf-8", "replace")
+    lines = text.split("\n")
+    lv = {}
+    i, _ = find(lines, r"^== host$", "host section")
+    host = lines[i:i + 8]
+
+    def hv(key):
+        for line in host:
+            m = re.match(r'^%s="?(.*?)"?$' % key, line)
+            if m:
+                return m.group(1)
+        stop(f"host {key} missing")
+    lv["os_name"] = hv("NAME")
+    lv["os_version"] = hv("VERSION_ID")
+    n, m = find(lines[i:], r"^(x86_64|aarch64|[a-z0-9_]+)$", "arch")
+    lv["arch"] = m.group(1)
+    lv["source_commit"] = None
+    n, _ = find(lines, r"^== source$", "source section")
+    lv["source_commit"] = lines[n + 1].strip()
+    lv["rustc"] = find(lines, r"^(rustc \d.*)$", "rustc")[1].group(1)
+    lv["cargo"] = find(lines, r"^(cargo \d.*)$", "cargo")[1].group(1)
+    lv["started_at"] = find(lines, r"^== gate start (\S+)$", "gate start")[1].group(1)
+    end = [re.match(r"^== gate end (\S+) verdict (\S+)$", ln) for ln in lines]
+    end = [e for e in end if e]
+    lv["finished_at"] = end[-1].group(1) if end else None
+    gate_verdict = end[-1].group(2) if end else "INCOMPLETE"
+    n, _ = find(lines, r"^== linux-only suites$", "linux-only suites")
+    suites = []
+    for line in lines[n + 1:]:
+        if line.startswith("== "):
+            break
+        if line.strip():
+            suites.append(line.strip())
+    lv["linux_only_suites"] = suites
+    steps, timing = [], []
+    for name in STEPS:
+        rx = r"(?ms)^== step %s start (\S+)\n(.*?)^== step %s rc=(\d+) end (\S+)$" % (re.escape(name), re.escape(name))
+        ms = re.search(rx, text)
+        if not ms:
+            if re.search(r"(?m)^== step %s start " % re.escape(name), text):
+                steps.append({"name": name, "command": None, "result": "INCOMPLETE", "passed": 0, "failed": 0, "ignored": 0})
+            continue
+        t0, body, rc, t1 = ms.group(1), ms.group(2), int(ms.group(3)), ms.group(4)
+        first = next((x for x in body.split("\n") if x.strip()), "")
+        cmd = first[2:] if first.startswith("$ ") else None
+        passed = failed = ignored = 0
+        if name in CARGO_TEST:
+            res = re.findall(r"(?m)^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", body)
+            passed, failed, ignored = (sum(int(r[k]) for r in res) for k in (1, 2, 3))
+        elif name in PY_TEST:
+            ran = re.findall(r"(?m)^Ran (\d+) tests? in ", body)
+            okl = re.findall(r"(?m)^OK(?: \(skipped=(\d+)\))?$", body)
+            bad = re.findall(r"(?m)^FAILED \((.*)\)$", body)
+            if len(ran) == 1 and len(okl) == 1:
+                ignored = int(okl[0] or 0)
+                passed = int(ran[0]) - ignored
+            elif len(ran) == 1 and bad:
+                kv = dict(x.split("=") for x in bad[0].replace(" ", "").split(",") if "=" in x)
+                failed = int(kv.get("failures", 0)) + int(kv.get("errors", 0))
+                ignored = int(kv.get("skipped", 0))
+                passed = int(ran[0]) - failed - ignored
+        result = "PASS" if rc == 0 else "FAIL"
+        steps.append({"name": name, "command": cmd, "result": result,
+                      "passed": passed, "failed": failed, "ignored": ignored})
+        timing.append({"name": name, "start": t0, "end": t1, "rc": rc,
+                       "seconds": int((tparse(t1) - tparse(t0)).total_seconds())})
+    lv["steps"] = steps
+    lv["verdict"] = gate_verdict
+    lv["log"] = {"path": "validation/linux-gate.log", "sha256": hashlib.sha256(raw).hexdigest()}
+
+    errors = []
+    # the candidate's own checker, read from git (never the working tree)
+    try:
+        src = git(repo, "show", f"{commit}:release/check_acceptance_manifest.py")
+        cargo_toml = git(repo, "show", f"{commit}:Cargo.toml").decode()
+    except subprocess.CalledProcessError:
+        stop("the checker or Cargo.toml cannot be read at the commit")
+    version = re.search(r'(?m)^version = "([^"]+)"', cargo_toml).group(1)
+    with tempfile.TemporaryDirectory(prefix="lg-checker-") as td:
+        p = os.path.join(td, "lg_checker.py")
+        open(p, "wb").write(src)
+        spec = importlib.util.spec_from_file_location("lg_checker", p)
+        chk = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(chk)
+        facts = {"version": version}
+        refs = {}
+        chk.check_linux_gate(lv, commit, "9999-12-31T23:59:59Z", False, errors, refs, facts)
+        try:
+            facts["root_inventory"] = chk.root_test_inventory(repo, commit)
+        except chk.Invalid as e:
+            errors.append(str(e))
+        chk.check_root_test_log(text, facts, errors)
+    gate_s = int((tparse(lv["finished_at"]) - tparse(lv["started_at"])).total_seconds()) if lv["finished_at"] else None
+    record = {"linux_validation": lv,
+              "local_timing": {"execution": "emulated x86_64 (QEMU TCG) unless stated otherwise",
+                               "gate_seconds": gate_s, "steps": timing},
+              "self_check": {"checker": f"git:{commit}:release/check_acceptance_manifest.py",
+                             "candidate_version": version, "errors": errors}}
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w") as f:
+        json.dump(record, f, indent=1)
+        f.write("\n")
+    for s in steps:
+        t = next((x for x in timing if x["name"] == s["name"]), None)
+        print("STEP %-15s %-10s passed=%-5d failed=%-3d ignored=%-3d seconds=%s" % (
+            s["name"], s["result"], s["passed"], s["failed"], s["ignored"], t["seconds"] if t else "-"))
+    print(f"GATE verdict={gate_verdict} start={lv['started_at']} end={lv['finished_at']} seconds={gate_s}")
+    print(f"LINUX_ONLY_SUITES {len(suites)}: {' '.join(suites)}")
+    for e in errors:
+        print("SELF-CHECK-ERROR " + e)
+    print(f"SELF-CHECK errors={len(errors)}")
+    ok = gate_verdict == "PASS" and not errors and len(steps) == len(STEPS) and all(s["result"] == "PASS" for s in steps)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

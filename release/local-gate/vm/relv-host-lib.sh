@@ -8,6 +8,17 @@
 # RELV_HOST_REGEX_GATE (role gate), validated by relv_host_regex_ok, and the
 # host name and the pattern are never printed (see relv_require_host).
 #
+# Local revision 1 (Sinter v1.17.0, release/local-gate): the same library for
+# both roles on a disposable local VM (emulated x86_64 under Lima/QEMU) instead
+# of GCE. The host check keeps the host-name pattern and RELV_HOST_CONFIRM, and
+# adds a per-run identity in place of the GCE instance id of gate revision 4:
+# RELV_HOST_RUN (32 lowercase hex digits, a nonce the controller generated for
+# this run) must equal /var/lib/relv/local-run-id, a root-owned file the
+# controller wrote over the pinned SSH connection right after the host-key pin.
+# The nonce is never printed. RELV_TIMEOUT_FACTOR (1-20, default 1) scales the
+# package-manager quiet wait of relv_quiesce_packages (emulation is slower);
+# it never changes a pass criterion.
+#
 # Every check here fails closed: when a result cannot be established the
 # caller stops. Nothing here kills a process, changes a firewall, or touches a
 # resource outside the host it runs on.
@@ -159,12 +170,24 @@ relv_require_host() {
   relv_ere "$host" "$re" && r=0 || r=$?
   [ "$r" = 0 ] || relv_die 3 "host check (role=$role): the short host name does not match $rvar"
   [ "${RELV_HOST_CONFIRM:-}" = "$host" ] || relv_die 3 "host check (role=$role): RELV_HOST_CONFIRM does not equal this host's short name"
+  # local revision 1: this run's VM, by the controller's per-run nonce
+  relv_ere "${RELV_HOST_RUN-}" '^[0-9a-f]{32}$' || relv_die 3 "host check (role=$role): RELV_HOST_RUN is unset or not a 32-digit run nonce"
+  local marker="$RELV_ROOT/var/lib/relv/local-run-id" seen
+  [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c %u "$marker")" = 0 ] || relv_die 3 "host check (role=$role): no root-owned run marker"
+  seen=$(cat "$marker")
+  [ "$seen" = "$RELV_HOST_RUN" ] || relv_die 3 "host check (role=$role): the run marker does not equal RELV_HOST_RUN"
   case $uidmode in
     root) [ "$(id -u)" = 0 ] || relv_die 3 "must run as root" ;;
     nonroot) [ "$(id -u)" != 0 ] || relv_die 3 "must not run as root" ;;
     *) relv_die 64 "unknown uid mode $uidmode" ;;
   esac
-  relv_log "host ok: role=$role os=$id $ver arch=$arch name=(withheld; matches $rvar and RELV_HOST_CONFIRM)"
+  relv_log "host ok: role=$role os=$id $ver arch=$arch name=(withheld; matches $rvar and RELV_HOST_CONFIRM) run=(withheld; equals the run marker)"
+}
+
+# local revision 1: the timeout factor for emulated hosts (1-20, default 1).
+relv_factor() {
+  local f=${RELV_TIMEOUT_FACTOR:-1}
+  if printf '%s' "$f" | grep -Eq '^([1-9]|1[0-9]|20)$'; then echo "$f"; else echo 1; fi
 }
 
 # Privilege prefix for package and unit operations: none as root, sudo -n
@@ -187,7 +210,7 @@ relv_pkg_busy() {
   [ "$units" -gt 0 ] || [ "$n" -gt 0 ]
 }
 relv_quiesce_packages() {
-  local t quiet=0 waited=0 limit=${RELV_QUIET_LIMIT:-900} step=${RELV_QUIET_INTERVAL:-5}
+  local t quiet=0 waited=0 limit=${RELV_QUIET_LIMIT:-$((900 * $(relv_factor)))} step=${RELV_QUIET_INTERVAL:-5}
   # A step below one second would never reach the limit.
   printf '%s' "$step" | grep -Eq '^[1-9][0-9]*$' || step=5
   printf '%s' "$limit" | grep -Eq '^[0-9]+$' || limit=900

@@ -10,6 +10,13 @@
 # Run as root after `RELV_HOST_CONFIRM=<short host name>`. Idempotent: a second
 # run converges to the same state. Reboot afterwards and run
 # gate-host-postreboot-check.sh before the first gate command (RELEASE.md).
+# Local revision 1 (Sinter v1.17.0, release/local-gate): the host check takes
+# the per-run marker (relv-host-lib.sh local revision 1), and rustup-init is no
+# longer the unpinned sh.rustup.rs script: the x86_64-unknown-linux-gnu
+# rustup-init binary is downloaded with its published .sha256 and must match
+# both that file and RELV_RUSTUP_INIT_SHA256, which the controller fetched
+# over its own connection before the run (two channels). Everything else is
+# unchanged.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=relv-host-lib.sh
@@ -22,6 +29,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 relv_log "== gate-host-prepare start"
 relv_require_host gate root
+relv_hex64 "${RELV_RUSTUP_INIT_SHA256:-}" || relv_die 64 "RELV_RUSTUP_INIT_SHA256 must be the expected SHA-256 of rustup-init"
 
 # First-boot activity, then a quiet package-manager window for the whole
 # preparation and gate (G-13). The timers stay disabled on this disposable host.
@@ -67,9 +75,15 @@ done
 sudo -n -u "$GATE_USER" -- sh -c 'kh="$HOME/.ssh/known_hosts_gate"; : > "$kh"; for h in 127.0.0.1 localhost; do for p in 22 2222; do ssh-keyscan -p "$p" "$h" >> "$kh" 2> /dev/null; done; done; [ -s "$kh" ]' ||
   relv_die 4 "loopback known_hosts is empty"
 
-# Pinned Rust toolchain for the gate user. The installer's SHA-256 is recorded
-# (there is no pinned value to compare with).
-sudo -n -u "$GATE_USER" -- sh -c 'set -e; t=$(mktemp); curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs -o "$t"; echo "rustup-init sha256 $(sha256sum "$t" | cut -d" " -f1)"; sh "$t" -y -q --profile minimal --default-toolchain '"$RUST_TOOLCHAIN"' -c rustfmt -c clippy; rm -f "$t"; . "$HOME/.cargo/env"; rustc --version; cargo --version; cargo fmt --version; cargo clippy --version'
+# Pinned Rust toolchain for the gate user, from a rustup-init binary whose
+# SHA-256 must equal the published .sha256 and RELV_RUSTUP_INIT_SHA256.
+sudo -n -u "$GATE_USER" -- sh -c 'set -eu; d=$(mktemp -d); u=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu
+curl --proto =https --tlsv1.2 -sSf "$u/rustup-init" -o "$d/rustup-init"; curl --proto =https --tlsv1.2 -sSf "$u/rustup-init.sha256" -o "$d/rustup-init.sha256"
+pub=$(cut -d" " -f1 "$d/rustup-init.sha256"); got=$(sha256sum "$d/rustup-init" | cut -d" " -f1)
+echo "rustup-init sha256 got=$got published=$pub expected='"$RELV_RUSTUP_INIT_SHA256"'"
+[ "$got" = "$pub" ] && [ "$got" = '"$RELV_RUSTUP_INIT_SHA256"' ] || { echo "STOP rustup-init digest mismatch"; exit 5; }
+chmod 700 "$d/rustup-init"; "$d/rustup-init" -y -q --profile minimal --default-toolchain '"$RUST_TOOLCHAIN"' -c rustfmt -c clippy
+rm -rf "$d"; . "$HOME/.cargo/env"; rustc --version; cargo --version; cargo fmt --version; cargo clippy --version' || relv_die 5 "Rust toolchain installation failed"
 install -d -m 755 -o "$GATE_USER" -g "$GATE_USER" "$RELV_ROOT/work"
 
 # G-8: script(1) is a strict-mode test prerequisite.

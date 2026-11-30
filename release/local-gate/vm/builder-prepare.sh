@@ -12,6 +12,13 @@
 # the prepare limit with time left for the install and rustup.
 # Run as the builder login user (passwordless sudo -n) after
 # RELV_HOST_CONFIRM=<short host name>. Idempotent.
+# Local revision 1 (Sinter v1.17.0, release/local-gate): the host check takes
+# the per-run marker (relv-host-lib.sh local revision 1); rustup-init is the
+# x86_64-unknown-linux-gnu binary checked against its published .sha256 and
+# RELV_RUSTUP_INIT_SHA256 (not the unpinned sh.rustup.rs script); `file` and
+# `binutils` (file, readelf, nm, objdump, strings for the build record and the
+# inspection) are installed explicitly; RELV_TIMEOUT_FACTOR scales the dnf
+# metadata attempt limit and the prepare budget for an emulated builder.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=relv-host-lib.sh
@@ -72,6 +79,9 @@ dnf_redact() { # stdin to stdout, line by line
 RUST_TOOLCHAIN=1.98.1
 relv_log "== builder-prepare start"
 relv_require_host build nonroot
+relv_hex64 "${RELV_RUSTUP_INIT_SHA256:-}" || relv_die 64 "RELV_RUSTUP_INIT_SHA256 must be the expected SHA-256 of rustup-init"
+F=$(relv_factor)
+relv_log "timeout factor $F"
 sudo -n true > /dev/null 2>&1 || relv_die 3 "passwordless sudo -n is not available to $(id -un)"
 
 # B-2: dnf-automatic applied updates right after boot on the v1.6.0 builder,
@@ -146,8 +156,9 @@ printf '%s' "$backoff" | grep -Eq '^[0-9]+$' || backoff=60
 # retry starts only if its wait and its attempt can end inside the 1200 s the
 # driver gives this script (TMO_PREPARE, its remote timeout) with 300 s left
 # for the install and rustup (v1.8.0 needed about 60 s for both). An attempt
-# that ran out of time (rc 124 / 137) is TIMEOUT: not tried again.
-mc_max=240 prep_limit=1200 reserve=300
+# that ran out of time (rc 124 / 137) is TIMEOUT: not tried again. All three
+# limits are multiplied by RELV_TIMEOUT_FACTOR (local revision 1).
+mc_max=$((240 * F)) prep_limit=$((1200 * F)) reserve=$((300 * F))
 o=$(mktemp)
 n=1
 while :; do
@@ -172,7 +183,7 @@ while :; do
   sleep $((backoff * n))
   n=$((n + 1))
 done
-if ! sudo -n dnf install -y -q gcc openssl-devel pkgconf git-core openssl > "$o" 2>&1; then
+if ! sudo -n dnf install -y -q gcc openssl-devel pkgconf git-core openssl file binutils > "$o" 2>&1; then
   c=$(dnf_class "$o")
   relv_log "DNF-INSTALL result=failed class=$c"
   dnf_show "$o"
@@ -180,13 +191,19 @@ if ! sudo -n dnf install -y -q gcc openssl-devel pkgconf git-core openssl > "$o"
   relv_die 5 "dnf install failed (class=$c)"
 fi
 rm -f "$o"
-rpm -q gcc openssl-devel pkgconf git-core openssl-libs openssl || relv_die 5 "build prerequisites missing"
+rpm -q gcc openssl-devel pkgconf git-core openssl-libs openssl file binutils || relv_die 5 "build prerequisites missing"
 
-t=$(mktemp)
-curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs -o "$t" || relv_die 5 "rustup download failed"
-relv_log "rustup-init sha256 $(sha256sum "$t" | cut -d' ' -f1)"
-sh "$t" -y -q --profile minimal --default-toolchain "$RUST_TOOLCHAIN" > /dev/null 2>&1 || relv_die 5 "rustup failed"
-rm -f "$t"
+d=$(mktemp -d)
+u=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu
+curl --proto =https --tlsv1.2 -sSf "$u/rustup-init" -o "$d/rustup-init" || relv_die 5 "rustup-init download failed"
+curl --proto =https --tlsv1.2 -sSf "$u/rustup-init.sha256" -o "$d/rustup-init.sha256" || relv_die 5 "rustup-init.sha256 download failed"
+pub=$(cut -d' ' -f1 "$d/rustup-init.sha256")
+got=$(sha256sum "$d/rustup-init" | cut -d' ' -f1)
+relv_log "rustup-init sha256 got=$got published=$pub expected=$RELV_RUSTUP_INIT_SHA256"
+[ "$got" = "$pub" ] && [ "$got" = "$RELV_RUSTUP_INIT_SHA256" ] || relv_die 5 "rustup-init digest mismatch"
+chmod 700 "$d/rustup-init"
+"$d/rustup-init" -y -q --profile minimal --default-toolchain "$RUST_TOOLCHAIN" > /dev/null 2>&1 || relv_die 5 "rustup failed"
+rm -rf "$d"
 # shellcheck disable=SC1091
 . "$HOME/.cargo/env"
 rustc --version
