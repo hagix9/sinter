@@ -642,6 +642,7 @@ pub fn init(
         client,
         skills: false,
         skills_registry: None,
+        operate_store: None,
         targets_file: opts.targets_file.clone(),
     };
     if let Some(t) = &cfg.targets_file {
@@ -1213,6 +1214,7 @@ mod tests {
             client: "/c".into(),
             skills: false,
             skills_registry: None,
+            operate_store: None,
             targets_file: None,
         };
         let a: Vec<String> = online_args(&cfg)
@@ -1246,6 +1248,7 @@ mod tests {
             client: "/opt/tunnel-client/tunnel-client".into(),
             skills: false,
             skills_registry: None,
+            operate_store: None,
             targets_file: Some("/etc/sinter/targets.toml".into()),
         };
         let u = render_unit(&cfg, Path::new(EXE), "sinter-tunnel").unwrap();
@@ -1262,6 +1265,7 @@ mod tests {
         let cfg2 = ServeConfig {
             skills: false,
             skills_registry: None,
+            operate_store: None,
             targets_file: None,
             ..cfg.clone()
         };

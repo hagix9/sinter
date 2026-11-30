@@ -85,6 +85,10 @@ pub struct ServeConfig {
     /// `[mcp] skills_registry`: registry directory (absolute), default as
     /// for `sinter skills`.
     pub skills_registry: Option<PathBuf>,
+    /// `[operate] enabled = true` (ADR 0005): the operate store whose
+    /// request-only tools `sinter mcp --profile operate` adds. `None` (the
+    /// default): the MCP command is exactly as without operate.
+    pub operate_store: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +97,16 @@ struct FileConfig {
     tunnel: TunnelSection,
     #[serde(default)]
     mcp: McpSection,
+    #[serde(default)]
+    operate: OperateSection,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct OperateSection {
+    #[serde(default)]
+    enabled: bool,
+    store: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +296,24 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, String> {
             return Err("mcp.skills_registry needs mcp.skills = \"tunnel\"".into());
         }
     }
+    let operate_store = if raw.operate.enabled {
+        if raw.mcp.targets_file.is_none() {
+            return Err("operate.enabled needs mcp.targets_file (the read-only targets)".into());
+        }
+        let p = raw
+            .operate
+            .store
+            .unwrap_or_else(|| PathBuf::from("/var/lib/sinter-apply"));
+        if !p.is_absolute() {
+            return Err("operate.store must be an absolute path".into());
+        }
+        Some(p)
+    } else {
+        if raw.operate.store.is_some() {
+            return Err("operate.store needs operate.enabled = true".into());
+        }
+        None
+    };
     Ok(ServeConfig {
         tunnel_id: t.id,
         api_key_file: t.api_key_file,
@@ -289,6 +321,7 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, String> {
         targets_file: raw.mcp.targets_file,
         skills,
         skills_registry: raw.mcp.skills_registry,
+        operate_store,
     })
 }
 
@@ -310,9 +343,9 @@ fn describe_toml_error(text: &str, e: &toml::de::Error) -> String {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if plausible {
-            format!("unknown key \"{field}\" (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry)")
+            format!("unknown key \"{field}\" (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry; [operate] enabled, store)")
         } else {
-            "unknown key (its name is not shown) (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry)".to_string()
+            "unknown key (its name is not shown) (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry; [operate] enabled, store)".to_string()
         }
     } else if let Some(rest) = msg.strip_prefix("missing field `") {
         let field: String = rest.chars().take_while(|c| *c != '`').collect();
@@ -490,6 +523,18 @@ pub fn preflight(cfg: &ServeConfig, sinter_exe: &Path) -> Result<String, SinterE
             .map_err(|e| invalid(format!("mcp.targets_file: {}", e.message)))?;
     }
     check_client(&cfg.client)?;
+    if let Some(store) = &cfg.operate_store {
+        // Fail closed before the tunnel starts: the operate profile's own
+        // start-up checks (policy enabled, identity, store layout, read
+        // profiles), exactly as the child will run them.
+        let reg = crate::targets::TargetRegistry::load(
+            cfg.targets_file
+                .as_deref()
+                .ok_or_else(|| invalid("operate needs mcp.targets_file"))?,
+        )?;
+        crate::operate::tools::open(store, &reg)
+            .map_err(|e| invalid(format!("operate: {}", e.message)))?;
+    }
     if cfg.skills {
         // Fail closed before the tunnel starts: a broken registry or a
         // built-in Skill that does not validate stops `serve` here.
@@ -515,6 +560,16 @@ pub fn mcp_command_for(sinter_exe: &Path, cfg: &ServeConfig) -> Result<String, S
             cmd.push_str(" --skills-registry ");
             cmd.push_str(&r.display().to_string());
         }
+    }
+    if let Some(store) = &cfg.operate_store {
+        if !path_is_command_safe(store) {
+            return Err(invalid(format!(
+                "operate.store {} contains characters that cannot be passed safely in --mcp.command (allowed: A-Z a-z 0-9 / . _ - + , @ = :)",
+                store.display()
+            )));
+        }
+        cmd.push_str(" --profile operate --store ");
+        cmd.push_str(&store.display().to_string());
     }
     Ok(cmd)
 }
@@ -763,6 +818,38 @@ pub fn serve(config_path: &Path, max: Option<Duration>) -> Result<u8, SinterErro
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn operate_is_off_by_default_and_passed_only_when_enabled() {
+        let base = "[tunnel]\nid = \"tunnel_abc\"\napi_key_file = \"/k\"\nclient = \"/c\"\n[mcp]\ntargets_file = \"/etc/sinter/targets.toml\"\n";
+        let exe = Path::new("/usr/local/bin/sinter");
+        let off = parse_config(base).unwrap();
+        assert_eq!(off.operate_store, None);
+        let plain = mcp_command_for(exe, &off).unwrap();
+        assert_eq!(
+            plain,
+            "/usr/local/bin/sinter mcp --targets-file /etc/sinter/targets.toml"
+        );
+        let disabled = parse_config(&format!("{base}[operate]\nenabled = false\n")).unwrap();
+        assert_eq!(
+            mcp_command_for(exe, &disabled).unwrap(),
+            plain,
+            "byte-identical when disabled"
+        );
+        let on = parse_config(&format!("{base}[operate]\nenabled = true\n")).unwrap();
+        assert_eq!(
+            mcp_command_for(exe, &on).unwrap(),
+            "/usr/local/bin/sinter mcp --targets-file /etc/sinter/targets.toml --profile operate --store /var/lib/sinter-apply"
+        );
+        assert!(parse_config(&format!("{base}[operate]\nstore = \"/x\"\n")).is_err());
+        assert!(parse_config(&format!(
+            "{base}[operate]\nenabled = true\nstore = \"rel\"\n"
+        ))
+        .is_err());
+        let no_targets = "[tunnel]\nid = \"tunnel_abc\"\napi_key_file = \"/k\"\nclient = \"/c\"\n[operate]\nenabled = true\n";
+        assert!(parse_config(no_targets).is_err());
+        assert!(parse_config(&format!("{base}[operate]\nenabled = true\nsudo = true\n")).is_err());
+    }
 
     #[test]
     fn skills_setting_is_tunnel_only_and_explicit() {
@@ -1157,6 +1244,7 @@ mod tests {
                 targets_file: Some(bad),
                 skills: false,
                 skills_registry: None,
+                operate_store: None,
             };
             let e = preflight(&cfg, Path::new("/usr/local/bin/sinter")).unwrap_err();
             assert_eq!(e.kind.exit_code(), 2);
@@ -1165,6 +1253,7 @@ mod tests {
                 targets_file: Some(d.path().join("none.toml")),
                 skills: false,
                 skills_registry: None,
+                operate_store: None,
                 ..cfg.clone()
             };
             assert_eq!(
@@ -1178,6 +1267,7 @@ mod tests {
                 targets_file: None,
                 skills: false,
                 skills_registry: None,
+                operate_store: None,
                 ..cfg
             };
             assert_eq!(
