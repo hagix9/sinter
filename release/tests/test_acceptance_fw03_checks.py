@@ -150,6 +150,24 @@ if a[:3] == ["-o", "link", "show"]:
 sys.exit(99)
 '''
 
+NMCLI = r'''#!/usr/bin/env python3
+"""A stand-in for NetworkManager's nmcli: the two forms the section calls. FAKE_DEFECT=nm-refuses refuses
+`device set`. Every call is logged in the fake state (nm_calls), so a test can see that this fake (and not a
+host's real nmcli) was called."""
+import json, os, sys
+st_path = os.environ["FAKE_FW"]; st = json.load(open(st_path)); a = sys.argv[1:]
+st.setdefault("nm_calls", []).append(" ".join(a)); json.dump(st, open(st_path, "w"))
+if a == ["-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show"]:
+    print("Wired connection 1:00000000-0000-4000-8000-000000000001:802-3-ethernet:ens4"); sys.exit(0)
+if a[:2] == ["device", "set"] and len(a) == 5 and a[3] == "managed" and a[4] in ("no", "yes"):
+    if os.environ.get("FAKE_DEFECT") == "nm-refuses":
+        sys.stderr.write("Error: not authorized\n"); sys.exit(1)
+    if a[2] not in st["links"]:
+        sys.stderr.write("Error: Device '%s' not found.\n" % a[2]); sys.exit(10)
+    sys.exit(0)
+sys.stderr.write("fake nmcli: unsupported %r\n" % (a,)); sys.exit(99)
+'''
+
 SSH = r'''#!/usr/bin/env python3
 import json, os, sys
 st = json.load(open(os.environ["FAKE_FW"]))
@@ -357,8 +375,21 @@ def initial_state(**over):
     return st
 
 
+def hermetic(body, etc, nmcli):
+    """The section with its two host paths replaced by test paths. Each assignment must be found exactly once,
+    so the section never reaches the host's /etc/firewalld or the host's nmcli (a host with a running
+    NetworkManager made the section call the real nmcli: FW03_PREP nm=FAIL)."""
+    for old, new in (("\nFWETC=/etc/firewalld\n", "\nFWETC='%s'\n" % etc),
+                     ("\nFWNMCLI=/usr/bin/nmcli   #", "\nFWNMCLI='%s'   #" % nmcli)):
+        assert body.count(old) == 1, old
+        body = body.replace(old, new)
+    return body
+
+
 class Fw03Checks(unittest.TestCase):
-    def run_section(self, defect="", state=None, extra_files=()):
+    def run_section(self, defect="", state=None, extra_files=(), nm=False):
+        """nm: True puts a fake nmcli at the section's nmcli path (a host with NetworkManager), False a path
+        that does not exist (a host without it). Either way the host's own nmcli is never reached."""
         with tempfile.TemporaryDirectory() as d:
             os.chmod(d, 0o700)
             s = os.path.join(d, "x"); os.mkdir(s)
@@ -367,7 +398,8 @@ class Fw03Checks(unittest.TestCase):
             open(os.path.join(etc, "firewalld.conf"), "w").write("DefaultZone=public\n")
             for rel, body in extra_files:
                 open(os.path.join(etc, rel), "w").write(body)
-            for name, body in (("firewall-cmd", FIREWALL_CMD), ("ip", IP), ("ssh", SSH), ("sinter", SINTER)):
+            fakes = [("firewall-cmd", FIREWALL_CMD), ("ip", IP), ("ssh", SSH), ("sinter", SINTER)] + ([("nmcli", NMCLI)] if nm else [])
+            for name, body in fakes:
                 p = os.path.join(bin_, name)
                 with open(p, "w") as f:
                     f.write(body)
@@ -384,7 +416,8 @@ class Fw03Checks(unittest.TestCase):
                 EXE="{bin_}/sinter"; S="{s}"; WORK="{d}"; LABEL=rocky9
                 SSHUSER=sinter; SSHKEY="{d}/id_ed25519"
                 """)
-            body = section("fw03-checks").replace("FWETC=/etc/firewalld", "FWETC='%s'" % etc)
+            nmcli = os.path.join(bin_ if nm else os.path.join(d, "no-networkmanager"), "nmcli")
+            body = hermetic(section("fw03-checks"), etc, nmcli)
             env = dict(os.environ, FAKE_DEFECT=defect, FAKE_FW=fwst, FAKE_ETC=etc,
                        PATH=bin_ + os.pathsep + os.environ["PATH"])
             env.pop("XDG_STATE_HOME", None)
@@ -398,13 +431,30 @@ class Fw03Checks(unittest.TestCase):
             return ok, bad, p.stdout + p.stderr, final, left
 
     def test_the_documented_behavior_passes_every_check(self):
-        ok, bad, log, final, left = self.run_section()
-        self.assertEqual(bad, [], log)
-        self.assertEqual(sorted(ok), sorted(IDS), log)
-        self.assertNotIn("sintacc", final["perm"]); self.assertNotIn("sintacc", final["rt"])
-        self.assertEqual(final["links"], ["lo", "ens4"])
-        self.assertEqual(final["perm"]["public"]["service"], ["ssh", "dhcpv6-client"])
-        self.assertFalse([x for x in left if x.startswith(("fw03-state", "fw03-pr", "fw03-pb")) or x.endswith(".req")], left)
+        # with and without NetworkManager; the host's own nmcli (if any) is never reached
+        for nm in (False, True):
+            with self.subTest(networkmanager=nm):
+                ok, bad, log, final, left = self.run_section(nm=nm)
+                self.assertEqual(bad, [], log)
+                self.assertEqual(sorted(ok), sorted(IDS), log)
+                self.assertIn("FW03_PREP install=0 dummy=0 nm=%s\n" % ("unmanaged" if nm else "absent"), log)
+                self.assertNotIn("sintacc", final["perm"]); self.assertNotIn("sintacc", final["rt"])
+                self.assertEqual(final["links"], ["lo", "ens4"])
+                self.assertEqual(final["perm"]["public"]["service"], ["ssh", "dhcpv6-client"])
+                self.assertFalse([x for x in left if x.startswith(("fw03-state", "fw03-pr", "fw03-pb")) or x.endswith(".req")], left)
+                if nm:
+                    # the dummy device is set unmanaged before the checks, and managed again by the restore
+                    self.assertIn("device set sintacc0 managed no", final["nm_calls"])
+                    self.assertEqual([c for c in final["nm_calls"] if c.startswith("device set")][-1],
+                                     "device set sintacc0 managed yes")
+                else:
+                    self.assertNotIn("nm_calls", final)
+
+    def test_networkmanager_refusing_the_dummy_device_fails_the_interface_check(self):
+        ok, bad, log, _, _ = self.run_section("nm-refuses", nm=True)
+        self.assertIn("FW03_PREP install=0 dummy=0 nm=FAIL", log)
+        self.assertIn("fw03-interface", bad, log)
+        self.assertNotIn("fw03-interface", ok, log)
 
     def test_each_defect_fails_its_check(self):
         cases = {
@@ -487,6 +537,9 @@ class Fw03Checks(unittest.TestCase):
         self.assertNotRegex(code, r"--zone=(public|\$z\b.*--(add|remove|change))")
         # restore only what the section created
         self.assertIn('if [ "$FWRAN" = yes ]; then', text)
+        # NetworkManager's client only through the one path the tests replace (hermetic())
+        self.assertEqual(code.count("/usr/bin/nmcli"), 1, "FWNMCLI=/usr/bin/nmcli only")
+        self.assertNotRegex(code, r"(?<![\w/\"$])nmcli\b(?!=)", "nmcli called by name, not by $FWNMCLI")
 
     def test_the_new_ids_are_expected(self):
         ids = [l.strip() for l in open(os.path.join(HARNESS, "expected-check-ids.txt")) if l.strip()]

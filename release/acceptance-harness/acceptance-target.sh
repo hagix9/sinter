@@ -592,7 +592,7 @@ PLG_SHA=e5819cfe0e2c017648f628a27d0ed6e4a18ed402f3ff6de072e61a724f0aa99a   # plu
 CATF="$PR/catalogs/firewalld-0.2.0.catalog.toml"; PLGF="$PR/plugins/firewalld-0.2.0.plugin.toml"
 case "${XDG_CONFIG_HOME:-}" in /*) DEFROOT="$XDG_CONFIG_HOME/sinter/plugins" ;; *) DEFROOT="$HOME/.config/sinter/plugins" ;; esac
 [ -e "$DEFROOT" ] && DEF_BEFORE=present || DEF_BEFORE=absent
-STATE_BEFORE=$(ls -1A /opt/sinter-acceptance/state 2>/dev/null | sort | tr '\n' ' ')
+STATE_BEFORE=$(ls -1A "/opt/sinter-acceptance/state" 2>/dev/null | sort | tr '\n' ' ')
 echo "PLUGIN_DEFAULT_ROOT_BEFORE=$DEF_BEFORE"
 
 "$EXE" plugin list --plugin-root "$PR" --json > "$S/pl1.json" 2> "$S/pl1.err"; R=$?
@@ -723,7 +723,7 @@ else check plugin-remove FAIL "rc=$R $V left=$LEFT verify=$R2 $V2"; fi
 
 rm -rf "$PB"
 [ -e "$DEFROOT" ] && DEF_AFTER=present || DEF_AFTER=absent
-STATE_AFTER=$(ls -1A /opt/sinter-acceptance/state 2>/dev/null | sort | tr '\n' ' ')
+STATE_AFTER=$(ls -1A "/opt/sinter-acceptance/state" 2>/dev/null | sort | tr '\n' ' ')
 echo "PLUGIN_DEFAULT_ROOT_AFTER=$DEF_AFTER"
 if [ ! -e "$PB" ] && [ "$DEF_AFTER" = "$DEF_BEFORE" ] && [ "$STATE_AFTER" = "$STATE_BEFORE" ]; then
   check plugin-no-residue ok "plugin roots removed; default root and managed state untouched"
@@ -773,7 +773,7 @@ chmod 644 "$RVD"/recipes/*.yaml "$RVD"/vars/*.yaml "$RVD/site.yaml" "$RVD/sinter
 chmod 755 "$RVD/recipes" "$RVD/vars"
 rv_body() { sudo cat "/opt/sinter-acceptance/state/rv-$1.txt" 2>/dev/null | tr -d '\n'; }
 rv_bodies() { echo "a=$(rv_body a) b=$(rv_body b) c=$(rv_body c)"; }
-rv_none() { [ ! -e /opt/sinter-acceptance/state/rv-a.txt ] && [ ! -e /opt/sinter-acceptance/state/rv-b.txt ] && [ ! -e /opt/sinter-acceptance/state/rv-c.txt ]; }
+rv_none() { [ ! -e "/opt/sinter-acceptance/state/rv-a.txt" ] && [ ! -e "/opt/sinter-acceptance/state/rv-b.txt" ] && [ ! -e "/opt/sinter-acceptance/state/rv-c.txt" ]; }
 rv_clean() { (cd "$RVD" && "$EXE" apply clean.yaml --sudo --no-config --format json > "$S/rvc.json" 2> "$S/rvc.err"); }
 
 (cd "$RVD" && "$EXE" apply site.yaml --sudo --format json > "$S/rv1.json" 2> "$S/rv1.err"); R=$?
@@ -2255,6 +2255,7 @@ rm -rf "$V6"
 FWZ=sintacc; FWIF=sintacc0; FWSRC=198.51.100.0/24; FWRS=192.0.2.0/24; FWRS2=203.0.113.0/24
 FWP=8472/tcp; FWPP=8471/tcp
 FWETC=/etc/firewalld
+FWNMCLI=/usr/bin/nmcli   # NetworkManager's client, probed and called by this path only
 FWKH=/opt/sinter-acceptance/ssh/known_hosts
 FWST="$WORK/fw03-state"; FWPB="$WORK/fw03-pb"; FWPR="$FWPB/pr"   # under WORK (0700), as the plugin section: $S may be 0775 under umask 002, and every ancestor of a plugin root is checked (measured in P7-R1)
 FWSSH="--host 127.0.0.1 --port 22 --user $SSHUSER --identity $SSHKEY --known-hosts $FWKH --management-path loopback"
@@ -2282,7 +2283,7 @@ fw_snap() { # every zone's configuration (runtime, permanent), policies, direct 
   { for w in "" --permanent; do sudo firewall-cmd $w --get-zones; sudo firewall-cmd $w --list-all-zones; sudo firewall-cmd $w --get-ipsets; done
     sudo firewall-cmd --get-active-policies; sudo firewall-cmd --permanent --get-policies; sudo firewall-cmd --direct --get-all-rules
     sudo find "$FWETC" -type f -exec sha256sum {} + | sort
-    [ -x /usr/bin/nmcli ] && sudo nmcli -t -f NAME,UUID,TYPE,DEVICE connection show
+    [ -x "$FWNMCLI" ] && sudo "$FWNMCLI" -t -f NAME,UUID,TYPE,DEVICE connection show
     ip -o link show "$FWIF" 2>&1 | cut -d' ' -f2; } 2>&1 | sha256sum | cut -c1-16; }
 fw_others() { # every zone except the disposable one, runtime and permanent, plus policies and direct rules; part of
   # fw_mgmt, so a change the product makes outside the disposable zone fails the step that made it (a later
@@ -2387,7 +2388,7 @@ else
   sudo ip link add "$FWIF" type dummy > /dev/null 2>&1; FWDL=$?
   # NetworkManager may hold a device's permanent zone (DESIGN §44.7): the
   # dummy device is set unmanaged so that the rule can judge its binding.
-  FWNM=absent; if [ -x /usr/bin/nmcli ]; then sudo nmcli device set "$FWIF" managed no > /dev/null 2>&1 && FWNM=unmanaged || FWNM=FAIL; fi
+  FWNM=absent; if [ -x "$FWNMCLI" ]; then sudo "$FWNMCLI" device set "$FWIF" managed no > /dev/null 2>&1 && FWNM=unmanaged || FWNM=FAIL; fi
   echo "FW03_PREP install=$FWPI dummy=$FWDL nm=$FWNM"
 
   # ---- fw03-zone, part 1: a permanent zone (N: no approval), idempotent
@@ -2517,7 +2518,7 @@ fi
 if [ "$FWRAN" = yes ]; then
   FW_OTH1=$(fw_others)
   fw03_restore
-  [ -x /usr/bin/nmcli ] && sudo nmcli device set "$FWIF" managed yes > /dev/null 2>&1
+  [ -x "$FWNMCLI" ] && sudo "$FWNMCLI" device set "$FWIF" managed yes > /dev/null 2>&1
   FW_SNAP1=$(fw_snap); FW_MGMT1=$(fw_mgmt)
   echo "FW03_AFTER others_before_restore=$FW_OTH1 snap=$FW_SNAP1 mgmt=[$FW_MGMT1]"
   if [ "$FW_OTH1" = "$FW_OTH0" ] && [ "$FW_SNAP1" = "$FW_SNAP0" ] && [ "$FW_MGMT1" = "$FW_MGMT0" ]; then
