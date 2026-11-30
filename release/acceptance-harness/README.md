@@ -268,3 +268,129 @@ verdict of the resulting logs;
 `test_acceptance_v190_checks.py` and `test_acceptance_v1120_checks.py` run the
 check sections against a fake `sinter` with one defect at a time, and the
 plugin section against a built binary when `SINTER_ACCEPTANCE_REAL_BIN` is set).
+
+## Local drivers, compatibility profiles and result classes (v1.17.0)
+
+`docs/design/v1.17.0/acceptance-model.md` §2–§7. The checks stay the shared
+kit-14 harness above (`acceptance-target.sh`, 105 ids, unchanged); what is new
+is a driver that needs no cloud and a way to record a smaller scope honestly.
+`run-target.sh` (GCE) is unchanged.
+
+### `run-target-ssh.sh`: any running host over plain ssh
+
+`run-target-ssh.sh <label> <out> <make_cache yes|no> [run_id]` performs steps
+1 and 3–7 of the flow above against a host that is already running: the local
+tarball hash, upload over the ssh channel with a hash check on the target for
+every file, `target-prep.sh`, the optional `dnf makecache`, the frozen
+`acceptance-target.sh` in a private per-run directory, the raw-log hash round
+trip, `raw-verdict.py` and the cleanup of only its own directory. It creates,
+starts and stops nothing.
+
+| Variable | Meaning |
+|----------|---------|
+| `SINTER_SSH_HOST`, `SINTER_SSH_PORT`, `SINTER_SSH_USER` | the target |
+| `SINTER_SSH_IDENTITY` | the client key for that user |
+| `SINTER_SSH_KNOWN_HOSTS` | a known_hosts file that already pins the target's host key |
+| `SINTER_SSH_JUMP` | optional jump host (`ssh -W`, StrictHostKeyChecking=yes against the controller's own known_hosts) |
+| `SINTER_ARTIFACT`, `SINTER_RC_COMMIT`, `SINTER_EXP_ART`, `SINTER_EXP_EXE`, `SINTER_EXP_VER` | as for `run-target.sh`; the tarball may be `…-linux-x86_64.tar.gz` or `…-linux-aarch64.tar.gz` |
+| `SINTER_PROFILE` | optional compatibility profile name (below); absent = full |
+
+Every connection is `ssh -F /dev/null` with `StrictHostKeyChecking=yes`, the
+pinned file only (no global known hosts, no host key update) and one identity;
+no `limactl shell` and no Lima-generated ssh config (which turns host key
+checking off). The run directory is created exclusively: a run id never runs
+twice. Exit 0 only for `PASS` or `PASS_PROFILE`.
+
+### `run-lima-target.sh`: a fresh Lima instance per run
+
+`run-lima-target.sh run <out> <label> <image-file> <image-sha256> [make_cache]`
+runs on the controller and drives a VM host over ssh (the host's own key
+checked by the controller's known_hosts). `lima-host.sh` is copied to the host
+per run and checked by SHA-256; it only manages instances named `sacc-*` and
+refuses any other name, so long-lived VMs on the same host are never touched.
+`up` keeps the instance after step 7 (for a build); `down <run-dir>` removes it.
+
+| Variable | Meaning |
+|----------|---------|
+| `SINTER_LIMA_SSH` | ssh destination of the VM host |
+| `SINTER_LIMA_VOLUME`, `SINTER_LIMA_VOLUME_UUID` | mount point and recorded volume UUID of the dedicated volume |
+| `SINTER_LIMA_WS`, `SINTER_LIMA_HOME`, `SINTER_LIMA_BASE_DIR` | project workspace on that volume, its `LIMA_HOME` and the read-only base images |
+| `SINTER_LIMA_LIMACTL` | path of `limactl` on the host |
+| `SINTER_LIMA_ARCH` | `aarch64` (Lima `vz`, native) or `x86_64` (Lima `qemu`, `cpuType: max`, emulated) |
+| `SINTER_LIMA_CPUS`, `SINTER_LIMA_MEM_GIB`, `SINTER_LIMA_DISK_GIB` | instance size (2, 3, 20) |
+| `SINTER_LIMA_MAX_VMS`, `SINTER_LIMA_MAX_X86`, `SINTER_LIMA_MIN_FREE_GIB` | host limits (2, 1, 40) |
+
+Per run: precheck on the host (the volume mounted with the recorded UUID, free
+space, available memory, running project VMs) and a lock directory per
+instance; an instance from the digest-pinned base image with `mounts: []`,
+guest port forwards ignored, Lima's loading of the host user's public keys off,
+a per-run client key (generated on the controller, removed after the run) and a
+provisioning script that prints the guest's host keys to the serial console
+between `SINTER-HOSTKEYS-BEGIN <nonce>` / `END <nonce>` lines (the nonce is
+per run). `hostkey-pin.py` takes the trusted keys only from that console log
+(also from cloud-init's `BEGIN SSH HOST KEY KEYS` block when the image prints
+it there; both must agree), compares every key `ssh-keyscan` returns for the
+forwarded port and writes the pinned known_hosts; anything else is `HOLD`.
+Pilot finding: on Lima `vz` the kernel console is not the serial console, so
+cloud-init's fingerprint block does not appear in the serial log; the nonce
+block does. `env-record.sh` records from inside the guest the §4.2 platform
+facts (architecture, virtualization, CPU, kernel, systemd, SELinux, firewalld,
+every mount) and, after the run, the repository metadata timestamps from the
+package manager's cache; a host share in the guest's mount table (9p,
+virtiofs, sshfs, NFS, SMB and similar) makes the run ineligible (`HOLD`) before
+any check runs. The harness then runs through `run-target-ssh.sh` with the host
+as jump host. The serial log and the host's view are fetched, the instance is
+stopped and deleted, the lock released, the host's per-run directory removed
+and `SHA256SUMS` written over the run directory. A run interrupted at any point
+is `INFRA_FAILURE` (unless it is already `HOLD`) and is never re-run by the
+driver. Not verified by the driver: services on the host's loopback that a
+user-mode-networked guest could reach (recorded `NOT VERIFIED`).
+
+### Architecture
+
+The expected architecture is taken from the artifact name: `x86_64` needs
+`x86-64` in `file` output and `uname -m` = `x86_64` (as before); `aarch64`
+needs `ARM aarch64` and `aarch64`. Any other name fails `artifact-arch`. The
+released artifact is x86_64; an aarch64 build of the same commit verifies OS
+behaviour on native aarch64 VMs and never replaces an x86_64 result.
+
+### Compatibility profiles (`compat-profiles.json`)
+
+Versioned and digest-pinned: `acceptance-target.sh` takes the profile file and
+name as optional arguments 6 and 7 (passed by `run-acceptance-wrapper.sh`
+arguments 7 and 8) and prints `== acceptance profile <name> version=<v>
+sha256=<digest> not_run_blocks=<list>`. The harness blocks are marked
+`if acc_run <block>; then … fi # acc_run <block>`; a block that the profile
+lists does not run and each of its checks prints `== check <id> NOT_RUN
+<profile>`; every block that runs keeps its own prerequisites; without a
+profile every block runs. `compat-alma` (alma9, alma10) runs 45 checks and
+`compat-rhel` (rhel9, rhel10) 48 (Alma's 45 plus the tuned block), as in the
+design's §2.2. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
+when the profile line names that file's digest, the label is the profile's and
+the NOT_RUN set is exactly the profile's; its verdict is `PASS_PROFILE`, never
+`PASS`. `collect-evidence.py` re-verifies a `PASS_PROFILE` run and lists its
+NOT_RUN count, but does not accept it as PASS (RELEASE.md Tier F is unchanged).
+
+### Result classes (`classify-results.py`)
+
+`results.json` gives every check one class of the design's §3: `PASS-NATIVE`
+or `PASS-EMULATED` (only when the verdict is `PASS`/`PASS_PROFILE`, by the
+recorded execution mode), `N/A`, `NOT-RUN` (out of the profile or not reached;
+never counted as passed), `PRODUCT_FAILURE` (a `FAIL` line, to be triaged),
+`INFRA_FAILURE` (no verifiable log) and `HOLD` (host identity, raw-log hash,
+ineligible environment). `PASS-REUSED` is a release-record decision and is
+never produced by the drivers.
+
+### Impact-based scope (`release/acceptance-impact.toml`)
+
+`python3 release/acceptance_impact.py <base>..<head> [--json]` maps the changed
+paths to impact areas and lists the selected checks per label. An unmatched
+path, a change of the table, the tool, the harness checks or the profiles, a
+Cargo.lock change of an SSH/crypto/libc/filesystem crate, or an unknown crate
+diff selects the full scope; every check must belong to at least one group.
+
+Tests: `test_acceptance_local.py` (profiles, profile verdicts, result classes,
+host-key pinning, the SSH driver and the Lima driver against fake `ssh`,
+`limactl`, `diskutil` and `ssh-keyscan`: host key mismatch and missing
+fingerprint are HOLD, a hash mismatch stops, a host share is ineligible,
+NOT_RUN is never a pass) and `test_acceptance_impact.py`.
