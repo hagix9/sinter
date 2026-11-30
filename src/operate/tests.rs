@@ -1404,6 +1404,13 @@ fn store_with_an_acl_is_refused() {
         .unwrap_err()
         .message
         .contains("ACL"));
+    // Remove the ACL again, or the temporary store could not be deleted.
+    let st = Command::new("/bin/chmod")
+        .arg("-N")
+        .arg(e.file("approvals"))
+        .status()
+        .unwrap();
+    assert!(st.success());
 }
 
 #[test]
