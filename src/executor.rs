@@ -1200,6 +1200,23 @@ pub struct SshExecutor {
     cfg: Box<SshConfig>,
 }
 
+impl Drop for SshExecutor {
+    /// End the SSH session explicitly (SSH_MSG_DISCONNECT) instead of only
+    /// closing the socket: behind a port forwarder that does not pass the TCP
+    /// close on (Lima's host agent), the target's sshd otherwise keeps an idle
+    /// session per run until the forwarder stops answering. Best effort and
+    /// bounded: the result is ignored and a stalled peer cannot delay the
+    /// process by more than the short timeout.
+    fn drop(&mut self) {
+        self.session.set_timeout(2000);
+        let _ = self.session.disconnect(
+            Some(ssh2::DisconnectCode::ByApplication),
+            "sinter: done",
+            None,
+        );
+    }
+}
+
 impl SshExecutor {
     pub fn connect(cfg: &SshConfig, sudo: bool) -> Result<Self> {
         let setup_deadline = Instant::now() + Duration::from_secs(SSH_SETUP_BUDGET_SECS);
@@ -1331,8 +1348,9 @@ impl SshExecutor {
     /// configuration; the host key must be the one verified before.
     fn reconnect(&mut self) -> bool {
         match SshExecutor::connect(&self.cfg, self.sudo) {
-            Ok(e) if e.host_key_sha256 == self.host_key_sha256 => {
-                self.session = e.session;
+            Ok(mut e) if e.host_key_sha256 == self.host_key_sha256 => {
+                // The old session goes to `e` and is disconnected when it drops.
+                std::mem::swap(&mut self.session, &mut e.session);
                 true
             }
             _ => false,
