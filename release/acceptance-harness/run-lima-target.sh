@@ -35,9 +35,12 @@
 #   SINTER_LIMA_VOLUME_UUID  its recorded volume UUID
 #   SINTER_LIMA_LIMACTL      path of limactl on the host
 #   SINTER_LIMA_BASE_DIR     directory of the read-only base images on the host
-#   SINTER_LIMA_ARCH (aarch64|x86_64, default aarch64), SINTER_LIMA_CPUS (2),
-#   SINTER_LIMA_MEM_GIB (3), SINTER_LIMA_DISK_GIB (20), SINTER_LIMA_MAX_VMS (2),
-#   SINTER_LIMA_MAX_X86 (1), SINTER_LIMA_MIN_FREE_GIB (40), SINTER_LIMA_START_TIMEOUT (15m)
+#   SINTER_LIMA_ARCH (aarch64|x86_64, default aarch64), SINTER_LIMA_CPUS (2; 4 for x86_64),
+#   SINTER_LIMA_MEM_GIB (3; 4 for x86_64), SINTER_LIMA_DISK_GIB (20), SINTER_LIMA_MAX_VMS (2),
+#   SINTER_LIMA_MAX_X86 (1), SINTER_LIMA_MIN_FREE_GIB (40), SINTER_LIMA_START_TIMEOUT (15m; 40m for x86_64)
+#   SINTER_LIMA_TIMEOUT_FACTOR (1 native; 4 for x86_64 under TCG): multiplies the
+#   driver's own waits (instance start, prep, ssh, acceptance poll); never a pass criterion,
+#   and the caps inside acceptance-target.sh are not scaled (recorded in eligibility.txt)
 #   run mode also: the run-target-ssh.sh settings SINTER_ARTIFACT SINTER_RC_COMMIT
 #   SINTER_EXP_ART SINTER_EXP_EXE SINTER_EXP_VER [SINTER_PROFILE]
 # ============================================================================
@@ -63,10 +66,16 @@ load_config() {
     case "${!v}" in /*) : ;; *) die "$v must be an absolute path" ;; esac
     case "${!v}" in *[\'\"\\\$\`]*|*$'\n'*) die "$v contains a character that is not allowed" ;; esac
   done
-  ARCH=${SINTER_LIMA_ARCH:-aarch64}; CPUS=${SINTER_LIMA_CPUS:-2}; MEM=${SINTER_LIMA_MEM_GIB:-3}; DISK=${SINTER_LIMA_DISK_GIB:-20}
-  MAXV=${SINTER_LIMA_MAX_VMS:-2}; MAXX=${SINTER_LIMA_MAX_X86:-1}; MINFREE=${SINTER_LIMA_MIN_FREE_GIB:-40}; STMO=${SINTER_LIMA_START_TIMEOUT:-15m}
-  case "$ARCH" in aarch64) VMTYPE=vz; EXECUTION=native ;; x86_64) VMTYPE=qemu; EXECUTION=emulated ;; *) die "SINTER_LIMA_ARCH must be aarch64 or x86_64" ;; esac
+  ARCH=${SINTER_LIMA_ARCH:-aarch64}
+  # aarch64: Lima vz (native). x86_64: Lima qemu with TCG full-system emulation, cpuType max (x86-64-v3 for EL10)
+  case "$ARCH" in aarch64) VMTYPE=vz; EXECUTION=native; d_cpu=2; d_mem=3; d_stmo=15m; d_fac=1 ;;
+    x86_64) VMTYPE=qemu; EXECUTION=emulated; d_cpu=4; d_mem=4; d_stmo=40m; d_fac=4 ;;
+    *) die "SINTER_LIMA_ARCH must be aarch64 or x86_64" ;; esac
+  CPUS=${SINTER_LIMA_CPUS:-$d_cpu}; MEM=${SINTER_LIMA_MEM_GIB:-$d_mem}; DISK=${SINTER_LIMA_DISK_GIB:-20}
+  MAXV=${SINTER_LIMA_MAX_VMS:-2}; MAXX=${SINTER_LIMA_MAX_X86:-1}; MINFREE=${SINTER_LIMA_MIN_FREE_GIB:-40}; STMO=${SINTER_LIMA_START_TIMEOUT:-$d_stmo}
+  FACTOR=${SINTER_LIMA_TIMEOUT_FACTOR:-$d_fac}
   for v in "$CPUS" "$MEM" "$DISK" "$MAXV" "$MAXX" "$MINFREE"; do printf '%s' "$v" | grep -qE '^[0-9]{1,4}$' || die "sizes and limits must be whole numbers"; done
+  printf '%s' "$FACTOR" | grep -qE '^[1-9][0-9]?$' || die "SINTER_LIMA_TIMEOUT_FACTOR must be a whole number 1-99"
   printf '%s' "$STMO" | grep -qE '^[0-9]{1,3}m$' || die "SINTER_LIMA_START_TIMEOUT must look like 15m"
   HOSTENV="LIMA_HOME='$SINTER_LIMA_HOME' SINTER_LIMA_VOLUME='$SINTER_LIMA_VOLUME' SINTER_LIMA_VOLUME_UUID='$SINTER_LIMA_VOLUME_UUID' SINTER_LIMA_WS='$SINTER_LIMA_WS' LIMACTL='$SINTER_LIMA_LIMACTL' PATH='$(dirname "$SINTER_LIMA_LIMACTL")':/usr/bin:/bin:/usr/sbin:/sbin"
 }
@@ -235,9 +244,10 @@ provision:
     # fails on EL10 ("Can't get unique subordinate UID range"); give it the distribution's default count instead
     for f in /etc/subuid /etc/subgid; do [ -f "\$f" ] && sed -i 's/^$GUSER:\([0-9]*\):1073741824\$/$GUSER:\1:65536/' "\$f"; done
     i=0; while [ ! -s /etc/ssh/ssh_host_ed25519_key.pub ] && [ \$i -lt 120 ]; do sleep 1; i=\$((i+1)); done
-    for c in /dev/hvc0 /dev/ttyS0 /dev/console; do
+    # every serial console the guest has (vz: hvc0; qemu: ttyS0 and hvc0); the host collects all serial logs
+    for c in /dev/hvc0 /dev/ttyS0; do
       [ -w "\$c" ] || continue
-      { printf '\\r\\n'; echo "SINTER-HOSTKEYS-BEGIN $NONCE"; for k in /etc/ssh/ssh_host_*_key.pub; do awk '{print \$1, \$2}' "\$k"; done; echo "SINTER-HOSTKEYS-END $NONCE"; } > "\$c" 2>/dev/null && break
+      { printf '\\r\\n'; echo "SINTER-HOSTKEYS-BEGIN $NONCE"; for k in /etc/ssh/ssh_host_*_key.pub; do awk '{print \$1, \$2}' "\$k"; done; echo "SINTER-HOSTKEYS-END $NONCE"; } > "\$c" 2>/dev/null
     done
     exit 0
 YAML
@@ -249,7 +259,7 @@ hctl 900 create "$INST" "$HOSTDIR/instance.yaml" | tee "$RUN_DIR/create.txt"
 grep -qx 'CREATE=ok' "$RUN_DIR/create.txt" || { grep -q '^CREATE=' "$RUN_DIR/create.txt" && CREATED=1; record_final INFRA_FAILURE "create"; exit 3; }
 CREATED=1
 phase boot
-hctl 1200 start "$INST" "$STMO" | tee "$RUN_DIR/start.txt"
+hctl $(( 1200 * FACTOR )) start "$INST" "$STMO" | tee "$RUN_DIR/start.txt"
 grep -q '^START_RC=0 ' "$RUN_DIR/start.txt" || { record_final INFRA_FAILURE "start"; exit 3; }
 hctl 60 info "$INST" > "$RUN_DIR/info.txt"
 PORT=$(sed -n 's/^SSH_PORT=//p' "$RUN_DIR/info.txt")
@@ -260,7 +270,7 @@ state_set PORT "$PORT"
 # ---- 6: host key from the serial console, checked against ssh-keyscan -------
 phase hostkey
 KOK=0
-for i in $(seq 1 24); do
+for i in $(seq 1 $(( 24 * FACTOR ))); do
   hctl 60 serial "$INST" > "$RUN_DIR/serial-at-pin.log" 2>/dev/null
   grep -q "SINTER-HOSTKEYS-END $NONCE\|END SSH HOST KEY KEYS" "$RUN_DIR/serial-at-pin.log" && { KOK=1; break; }
   sleep 5
@@ -270,16 +280,17 @@ PIN=$(python3 -I "$HERE/hostkey-pin.py" "$RUN_DIR/serial-at-pin.log" "$RUN_DIR/k
 echo "$PIN" | tee "$RUN_DIR/hostkey-pin.txt"
 if [ "$PRC" != 0 ]; then hold "host key: $(printf '%s' "$PIN" | sed -n 's/^HOLD=//p') (console block seen=$KOK)"; exit 2; fi
 gssh_opts
-[ "$(gssh 'echo GUEST_READY' 60)" = GUEST_READY ] || { record_final INFRA_FAILURE "pinned ssh to the guest failed"; exit 3; }
+[ "$(gssh 'echo GUEST_READY' $(( 60 * FACTOR )))" = GUEST_READY ] || { record_final INFRA_FAILURE "pinned ssh to the guest failed"; exit 3; }
 
 # ---- 7: environment record and eligibility ---------------------------------
 phase env-pre
-gssh 'bash -s pre' 120 < "$HERE/env-record.sh" > "$RUN_DIR/env-pre.txt"
+gssh 'bash -s pre' $(( 120 * FACTOR )) < "$HERE/env-record.sh" > "$RUN_DIR/env-pre.txt"
 grep -qx 'env_record=done' "$RUN_DIR/env-pre.txt" || { record_final INFRA_FAILURE "environment record"; exit 3; }
 SHARES=$(grep '^mount=' "$RUN_DIR/env-pre.txt" | awk '{print $3, $1}' | grep -E '^(9p|virtiofs|fuse\.sshfs|sshfs|nfs|nfs4|cifs|smb3|smbfs|vboxsf|fuse\.lima[a-z-]*|davfs|fuse\.rclone) ' || true)
 GARCH=$(sed -n 's/^arch=//p' "$RUN_DIR/env-pre.txt")
 {
   echo "execution=$EXECUTION"
+  echo "timeout_factor=$FACTOR (driver waits only; acceptance-target.sh caps and every pass criterion unchanged)"
   echo "vm_type=$VMTYPE"
   echo "guest_arch=$GARCH"
   echo "image=$IMAGE"
@@ -307,6 +318,8 @@ phase harness
 SINTER_SSH_HOST=127.0.0.1 SINTER_SSH_PORT="$PORT" SINTER_SSH_USER="$GUSER" SINTER_SSH_IDENTITY="$KEYDIR/id" \
 SINTER_SSH_KNOWN_HOSTS="$RUN_DIR/known_hosts" SINTER_SSH_JUMP="$SINTER_LIMA_SSH" \
 SINTER_SOURCE_IMAGE="$IMAGE" SINTER_SOURCE_IMAGE_SHA256="$IMAGE_SHA" \
+SINTER_SSH_TIMEOUT=$(( 120 * FACTOR )) SINTER_PREP_TIMEOUT=$(( 1200 * FACTOR )) SINTER_SCP_TIMEOUT=$(( 240 * FACTOR )) \
+SINTER_ACCEPT_POLL_TRIES=$(( 280 * FACTOR )) \
   bash "$HERE/run-target-ssh.sh" "$LABEL" "$RUN_DIR/harness" "$MAKE_CACHE" "$RUN_ID"
 HRC=$?
 echo "run-target-ssh rc=$HRC"
@@ -315,7 +328,7 @@ VERDICT=$(cat "$HRUN/result" 2>/dev/null || echo ERROR)
 
 # ---- 9: post record and per-check classes ----------------------------------
 phase env-post
-gssh 'bash -s post' 300 < "$HERE/env-record.sh" > "$RUN_DIR/env-post.txt" || echo "WARN: post record failed"
+gssh 'bash -s post' $(( 300 * FACTOR )) < "$HERE/env-record.sh" > "$RUN_DIR/env-post.txt" || echo "WARN: post record failed"
 RAW="$HRUN/raw.log"; [ -s "$RAW" ] || RAW=-
 python3 -I "$HERE/classify-results.py" "$RAW" "$HERE/expected-check-ids.txt" "$VERDICT" "$RUN_DIR/eligibility.txt" "$RUN_DIR/results.json" | tee "$RUN_DIR/results.txt"
 RCLASS=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_class"])' "$RUN_DIR/results.json" 2>/dev/null || echo INFRA_FAILURE)

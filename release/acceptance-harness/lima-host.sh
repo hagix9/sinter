@@ -116,7 +116,9 @@ DISK={{.Disk}}' "$N" 2>/dev/null
   exit 0 ;;
 serial)
   N=${1:-}; name_ok "$N" || { echo "ERROR=name"; exit 64; }
-  for f in serialv.log serial.log; do [ -f "$LIMA_HOME/$N/$f" ] && { cat "$LIMA_HOME/$N/$f"; exit 0; }; done
+  found=0   # every serial log of the instance (vz: serialv.log; qemu: serial.log, serialv.log, serialp.log)
+  for f in serialv.log serial.log serialp.log; do [ -f "$LIMA_HOME/$N/$f" ] && { cat "$LIMA_HOME/$N/$f"; echo; found=1; }; done
+  [ "$found" = 1 ] && exit 0
   exit 3 ;;
 keyscan)
   P=${1:-}; printf '%s' "$P" | grep -qE '^[0-9]{2,5}$' || { echo "ERROR=port"; exit 64; }
