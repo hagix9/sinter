@@ -383,6 +383,9 @@ class V1120Checks(unittest.TestCase):
         # v1.16.0 adds the v1160-checks section, 29 v116-* checks (test_acceptance_v1160.py)
         v1150 += [i for i in ids if i.startswith("v116-")]
         self.assertEqual(len([i for i in ids if i.startswith("v116-")]), 29)
+        # v1.17.0 adds the v117-checks section, 7 v117-* checks (test_acceptance_v117.py)
+        v1150 += [i for i in ids if i.startswith("v117-")]
+        self.assertEqual(len([i for i in ids if i.startswith("v117-")]), 7)
         self.assertEqual(set(ids) - set(ORIGINAL_39), set(new) | set(v1150))
         self.assertEqual(len(ids), 39 + len(new) + len(v1150))
         for new_id in new:
