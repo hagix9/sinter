@@ -547,7 +547,7 @@ detached review (`--export`, `--review`, `--import`, §4.2 channel 2); bundles
 in one request (request per recipe); `--continue-from`; signed ledger
 checkpoints and `chattr +a` (L-6: the head export is the control);
 `sinter runs kill`; the tunnel relay verification with ChatGPT (ADR 0002
-§14); the docs site page (at release).
+§14); the docs site page (written for the release, §12.2).
 
 NOT VERIFIED: `sk-*` approver keys end to end (no FIDO2 hardware: the
 default policy's refusal of non-`sk` keys, the flag parsing on synthetic
@@ -605,3 +605,23 @@ The audit's verdict was CONDITIONAL GO with conditions C-1..C-4. Changes:
   it; the store root's entries are checked at start only (documented). L-6
   (skills lock contention in an unrelated test) is outside this phase.
 
+### 12.2 Deferral ledger (v1.17.0 RC, 2026-12-01)
+
+The items below are **not implemented in v1.17.0** and are not
+approximated: each is refused or absent, and the user documentation says
+so. The target versions are proposals for the Owner's release planning, not
+decisions.
+
+| Item | ADR reference | Behaviour in v1.17.0 | Reason for deferral | Proposed target |
+|---|---|---|---|---|
+| Detached review / remote approval (`sinter approve --export`, `--review`, `--import`) | §4.2 channel 2 | absent: approvals are made on the controller terminal (`sinter approve --sign`) | a second channel for approval bytes needs its own threat review (clock of the review machine, §11 L-8; transport of the request snapshot) | v1.18.0 or later, after an independent review of the channel |
+| Bundles in one request (several recipes approved together) | §4.1, §11 M-4 | refused: one request covers one published recipe; a bundle is requested per recipe | a later recipe of a bundle is planned with deferred or unknown resources, so the exact-set approval cannot cover it (DESIGN §43.7) | not before a bundle re-plan design that makes later recipes decidable |
+| `--continue-from` (resume a partial run) | §4.4 | absent: after `failed`, `indeterminate` or `cancelled_partial`, re-plan, request and approve again | resuming needs proven partial-state semantics; a fresh plan and approval is the safe path | later; not before real-host evidence of interrupted runs |
+| `sinter runs kill` | §4.5, §11 L-7 | absent: force stop is `systemctl stop sinter-runner` (the run becomes `indeterminate`; a remote command may continue) | needs a privilege design (root or `sinter-runner` only, `KillMode=control-group`) | v1.18.0 |
+| Signed ledger checkpoints, `chattr +a` | §6, §11 L-6 | absent: the ledger is hash-chained (tamper-evident); export `sinter runs ledger-head` off the host regularly | checkpoints signed with the runner's own key add nothing against a compromised runner; the off-host head export is the control | not planned; reconsider only with an off-host signer |
+| Connection-risk resources through the tunnel (`nm_connection`, DESIGN §43 classes above N) | §4.4, I-7 | refused | the §43.6 guarded procedures are not wired into the runner | later, with real-host acceptance of the guarded procedures |
+| Tunnel relay of the operate tools with ChatGPT | ADR 0002 §14 | not verified (local relay-equivalent tests only) | a real-host step with the OpenAI tunnel needs a separate Owner approval | release acceptance, if approved |
+
+The documentation-site pages for MCP, Skills and Tunnel Apply (EN and JA)
+were written for v1.17.0 (`docs-site/src/content/docs/{en,ja}/guides/`);
+they are published with the release, not before.

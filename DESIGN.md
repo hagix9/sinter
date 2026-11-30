@@ -4738,4 +4738,3 @@ A direction, not a design: nothing here is scheduled, specified or implemented, 
 68.3 Engine hooks. `Engine::with_stop(StopControl)`: in apply, a raised stop is checked before each resource and again right after it is announced; the resource is then reported blocked and never runs; handlers of applied changes and the manager synchronization still run unless `skip_handlers` is set. `RiskContext::expect_host_key`: a host key other than the approved one stops the run before anything else happens on the target. Both are `None` for every other caller.
 
 68.4 §64 and §67.2 describe the released product; this section describes the development line until v1.17.0 is released.
-

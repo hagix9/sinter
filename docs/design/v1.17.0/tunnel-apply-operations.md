@@ -233,3 +233,12 @@ is detected at the next start.
 
 The ledger is tamper-evident only: export `sinter runs ledger-head` to the
 Owner or an off-host store regularly (ADR 0005 §11 L-6).
+
+## 6. Not supported in v1.17.0
+
+Detached review (`sinter approve --export/--review/--import`), several
+recipes in one request (bundles), `--continue-from`, `sinter runs kill`,
+signed ledger checkpoints and connection-risk resources through the tunnel
+are not implemented; each is refused or absent. Reasons and proposed target
+versions: ADR 0005 §12.2. User guide: `docs-site/src/content/docs/en/guides/tunnel-apply.md`
+(Japanese: `.../ja/guides/tunnel-apply.md`).
