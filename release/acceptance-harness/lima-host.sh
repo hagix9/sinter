@@ -94,7 +94,7 @@ create)
   [ ! -e "$LIMA_HOME/$N" ] || { echo "REFUSED=instance exists: $N"; exit 2; }
   [ -s "$Y" ] || { echo "ERROR=yaml"; exit 64; }
   grep -qx 'mounts: \[\]' "$Y" || { echo "REFUSED=yaml has mounts"; exit 2; }
-  "$L" create --name "$N" --tty=false "$Y" > /dev/null 2>&1 || { echo "CREATE=failed"; exit 3; }
+  out=$("$L" create --name "$N" --tty=false "$Y" 2>&1) || { printf '%s\n' "$out" | tail -5 | sed 's/^/CREATE_ERR=/'; echo "CREATE=failed"; exit 3; }
   echo "CREATE=ok"; exit 0 ;;
 start)
   N=${1:-}; T=${2:-10m}
@@ -124,8 +124,9 @@ serial)
   [ "$found" = 1 ] && exit 0
   exit 3 ;;
 keyscan)
-  P=${1:-}; printf '%s' "$P" | grep -qE '^[0-9]{2,5}$' || { echo "ERROR=port"; exit 64; }
-  ssh-keyscan -T 10 -p "$P" -t ed25519,ecdsa,rsa 127.0.0.1 2>/dev/null | grep -v '^#'
+  P=${1:-}; T=${2:-10}   # T: per-connection timeout (scaled under emulation)
+  printf '%s' "$P" | grep -qE '^[0-9]{2,5}$' && printf '%s' "$T" | grep -qE '^[0-9]{1,3}$' || { echo "ERROR=port or timeout"; exit 64; }
+  for kt in ed25519 ecdsa rsa; do ssh-keyscan -T "$T" -p "$P" -t "$kt" 127.0.0.1 2>/dev/null | grep -v '^#'; done
   exit 0 ;;
 delete)
   N=${1:-}; name_ok "$N" || { echo "ERROR=name"; exit 64; }

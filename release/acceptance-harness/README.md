@@ -327,7 +327,10 @@ refuses any other name, so long-lived VMs on the same host are never touched.
 
 Per run: precheck on the host (the volume mounted with the recorded UUID, free
 space, available memory, running project VMs) and a lock directory per
-instance; an instance from the digest-pinned base image with `mounts: []`,
+instance (x86_64 also the host-wide `locks/x86.lock`); a per-run APFS clone
+(`cp -c`) of the read-only base image, checked against its digest, is what
+Lima copies (it keeps the file mode, so the 0444 base itself would give qemu a
+read-only disk); an instance from the digest-pinned base image with `mounts: []`,
 guest port forwards ignored, Lima's loading of the host user's public keys off,
 a per-run client key (generated on the controller, removed after the run) and a
 provisioning script that prints the guest's host keys to the serial console

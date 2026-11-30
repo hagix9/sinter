@@ -206,7 +206,13 @@ hctl 60 lock "$INST" "$RUN_ID" | grep -qx 'LOCK=held' || { record_final INFRA_FA
 LOCKED=1
 
 # ---- 5: instance -----------------------------------------------------------
-IMG_PATH="$SINTER_LIMA_BASE_DIR/$IMAGE"
+BASE_PATH="$SINTER_LIMA_BASE_DIR/$IMAGE"
+# The read-only (0444) base image is never handed to Lima: Lima keeps the file mode when it copies a local
+# qcow2, so the qemu instance disk would be read-only. A per-run copy-on-write clone (APFS clonefile, cp -c)
+# in the host's per-run directory, made writable and checked against the pinned digest, is used instead; it is
+# removed with the per-run directory.
+IMG_PATH="$HOSTDIR/base-$IMAGE"
+hsh "cp -c '$BASE_PATH' '$IMG_PATH' && chmod 0644 '$IMG_PATH'" 600 || { record_final INFRA_FAILURE "per-run clone of the base image"; exit 3; }
 HSHA=$(hsh "shasum -a 256 '$IMG_PATH' | cut -d' ' -f1" 600)
 [ "$HSHA" = "$IMAGE_SHA" ] || { record_final INFRA_FAILURE "base image digest on the host differs ($HSHA)"; exit 3; }
 CPUTYPE=""; [ "$ARCH" = x86_64 ] && CPUTYPE=$'vmOpts:\n  qemu:\n    cpuType:\n      x86_64: max'
@@ -283,7 +289,7 @@ for i in $(seq 1 $(( 24 * FACTOR ))); do
   grep -q "SINTER-HOSTKEYS-END $NONCE\|END SSH HOST KEY KEYS" "$RUN_DIR/serial-at-pin.log" && { KOK=1; break; }
   sleep 5
 done
-hctl 60 keyscan "$PORT" > "$RUN_DIR/keyscan.txt"
+hctl $(( 120 * FACTOR )) keyscan "$PORT" $(( 10 * FACTOR )) > "$RUN_DIR/keyscan.txt"
 PIN=$(python3 -I "$HERE/hostkey-pin.py" "$RUN_DIR/serial-at-pin.log" "$RUN_DIR/keyscan.txt" "$NONCE" "$RUN_DIR/known_hosts" "[127.0.0.1]:$PORT"); PRC=$?
 echo "$PIN" | tee "$RUN_DIR/hostkey-pin.txt"
 if [ "$PRC" != 0 ]; then hold "host key: $(printf '%s' "$PIN" | sed -n 's/^HOLD=//p') (console block seen=$KOK)"; exit 2; fi
