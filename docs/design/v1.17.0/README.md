@@ -19,6 +19,7 @@ step.
 | AWS Emulator status table, AWS resource plan, emulator integration scenario | `aws-provider-and-emulator.md` |
 | Resource Plugin foundation, 4 proof plugins, Squid extensibility test | `resource-plugin-foundation.md` |
 | Performance baseline and candidates; CI improvement | `performance-ci-acceptance.md` |
+| SSH observation batching for plan/audit (S1; implemented, not released) | `ssh-observation-batching.md` |
 | Formal acceptance model (Rocky representative, local VMs, Mac mini, impact-based scope, GCE conditions) | `acceptance-model.md` |
 | Inventory of every unimplemented/future item and the v1.17.0 decision | `inventory.md` |
 | Research evidence (read-only, not in the repository) | `audit-artifacts/v1.17.0-design-2026-11-30/` (project records) |

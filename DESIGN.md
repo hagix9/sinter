@@ -4764,3 +4764,9 @@ A direction, not a design: nothing here is scheduled, specified or implemented, 
 68.3 Engine hooks. `Engine::with_stop(StopControl)`: in apply, a raised stop is checked before each resource and again right after it is announced; the resource is then reported blocked and never runs; handlers of applied changes and the manager synchronization still run unless `skip_handlers` is set. `RiskContext::expect_host_key`: a host key other than the approved one stops the run before anything else happens on the target. Both are `None` for every other caller.
 
 68.4 §64 and §67.2 describe the released product; this section describes the development line until v1.17.0 is released.
+
+69. SSH observation batching for plan and audit (v1.17.0 performance S1; IMPLEMENTED, NOT RELEASED)
+
+69.1 Read-only runs over SSH (`sinter plan`, `sinter audit`, the MCP host plan/audit tools) run the first fixed read-only query of package, service, user, group and sysctl resources, the `lstat` of path resources (after the walk of their directory opened it as the invocation's own identity) and `test -x` once per program, as framed batches inside one remote `/bin/sh` call. Each item is the unchanged command of the resource, its output is rebuilt exactly and consumed once by the identical request; the existing interpretation decides. Any anomaly of a batch falls back to the ordinary per-resource command. Design, safety properties, tests and measurements: `docs/design/v1.17.0/ssh-observation-batching.md`.
+
+69.2 Never batched: apply (all of it, including pre-mutation checks, TOCTOU re-checks, backup and restore), local targets, sensitive or conditional resources, the runner's re-plan of an approved Tunnel apply and the re-observation of `apply --approval`. `SINTER_OBSERVATION_BATCH=0` turns batching off.

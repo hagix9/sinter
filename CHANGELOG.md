@@ -97,6 +97,20 @@ All notable changes to Sinter are documented in this file.
   and absence still needs rpm's exact `is not installed` answer. APT is
   unchanged.
 
+### Changed
+
+- **Faster `plan` and `audit` over SSH (observation batching).** Read-only runs
+  batch the first query of package, service, user, group and sysctl resources
+  and the `lstat` of file, template, directory and link paths into framed
+  `/bin/sh` calls (each item is the unchanged command; its exit status, output
+  and error output are rebuilt exactly and interpreted by the existing code),
+  and ask `test -x` once per program. Any malformed, partial or failed batch
+  falls back to the ordinary per-resource commands. Apply, local targets,
+  sensitive or conditional resources and the re-observation of approved
+  applies are never batched; `SINTER_OBSERVATION_BATCH=0` turns it off. On a
+  local Rocky 10 VM, 1,000 mixed resources: plan p50 16.6 s → 8.9 s, audit
+  10.2 s → 3.3 s (remote commands 1,759 → 767 and 1,009 → 17; DESIGN §69).
+
 ### Security
 
 - An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through
