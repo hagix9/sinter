@@ -66,7 +66,8 @@
       "parameters": {
         "name": "パッケージ名。",
         "state": "present または absent。必須。",
-        "creates_accounts": "このパッケージのインストールで作られるアカウント: { users: [...], groups: [...] }。パッケージがインストール予定の間、それらが所有するものを plan が apply まで保留できます。v1.16.0 から。"
+        "creates_accounts": "このパッケージのインストールで作られるアカウント: { users: [...], groups: [...] }。パッケージがインストール予定の間、それらが所有するものを plan が apply まで保留できます。v1.16.0 から。",
+        "timeout_seconds": "パッケージを変更するコマンドそのもの（apt-get/dnf のインストール、dpkg/rpm/dnf の削除）の実行時間の上限（秒、1〜3600）。plan、audit、準備の手順には効きません。上限に達すると結果は不確定（indeterminate）になり、実行は止まります（ターゲット上ではコマンドがまだ動いている可能性があります）。v1.17.0 から。"
       }
     },
     "service": {

@@ -1814,6 +1814,8 @@ name: required static package name
 
 state: present | absent, required
 
+timeout_seconds: optional integer 1..3600, default 300 (since v1.17.0; §27.3)
+
 v0.1 does not support version pinning.
 
 Plan:
@@ -1847,7 +1849,7 @@ Package observation distinguishes cleanly installed, absent, and unsupported/inc
 
 If dpkg/apt reports a half-configured, unpacked-but-not-configured, broken, or otherwise non-clean state, v0.1 fails and does not attempt automatic repair.
 
-Sinter does not run an explicit apt lock retry loop. Each apt mutation is bounded by the general operation timeout of 300 seconds; a lock-related non-success or timeout is reported according to normal failure/indeterminate rules.
+Sinter does not run an explicit apt lock retry loop. Each apt mutation is bounded by the package mutation timeout (`timeout_seconds`, default 300 seconds, §27.3); a lock-related non-success or timeout is reported according to normal failure/indeterminate rules.
 
 Package maintainer scripts may have side effects outside Sinter's complete predictive control.
 
@@ -1872,6 +1874,16 @@ Several distinct records are a valid installed set: several versions of one arch
 `absent` with more than one installed instance is refused before anything is dispatched past the observation: a plan error in plan, a failed result with no change in apply, on DNF4 and DNF5 alike. The DNF4 exact removal (`rpm -e` on one NEVRA) removes exactly one installed package, and the DNF5 `dnf remove NAME` asks dnf to remove every installed instance of the name (for kernels, a set that contains the running kernel, which dnf protects), so neither can honestly remove a set; the operator removes the extra instances first. With exactly one instance `absent` behaves as before.
 
 Absence keeps the narrow positive contract (exit 1, stdout exactly `package NAME is not installed\n`, stderr empty); an rpm database error, a signal or an indeterminate completion stays an observation error. The APT observation is unchanged (one `${Status}` record; several installed architectures are refused as before). Audit uses the same observation; the Tunnel Apply change record carries only the installed/absent summary, so its digest is unaffected.
+
+27.3 Package mutation timeout (since v1.17.0)
+
+`timeout_seconds` is the execution limit, in seconds, of the one command that changes packages: `apt-get install` / `dnf -C install` for present; `dpkg --remove`, the DNF4 `rpm -e` lock wrapper, or the DNF5 `dnf remove` for absent. It is a literal YAML integer in 1..3600 (the `command` handler ceiling); omitted means 300, the value of every earlier release. A string (also a quoted number or an expression), a float, a boolean, null, zero, a negative value or a larger value is a schema error at load, and the value is checked again before the resource runs, before anything is dispatched. The limit is the same on apt and dnf.
+
+It does not apply to plan or audit (which never run a mutation), to package queries, or to the preparation steps, which keep their fixed limits (dnf snapshot check, dry run and removal preview 120 s; `dnf makecache` and the payload download 600 s; the exact removal's dependency verifications 300 s each).
+
+When the limit runs out the mutation's completion is Indeterminate: the result is execution indeterminate, change possible, verification unknown, with a note that the package command may still be running on the target. Nothing else is sent to that target (R2-02), the command is never re-run, and fail-fast stops the run. The next run re-observes the package from scratch.
+
+The field is part of the resource's `with`, so it is in the Tunnel Apply model and change digests (ADR 0005 §4.2): a different value is a different approval. The runner has no run-wide deadline; its signed cancellation still stops a run before the next resource, and the per-resource limit cannot exceed 3600 s.
 
 28. Service resource
 

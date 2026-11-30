@@ -41,6 +41,7 @@ not configure a persistent host-wide environment.
 | `state` | yes | string | — | `present` or `absent`. Required. |
 | `env` | no | map of strings | empty | Environment variables for this package operation. |
 | `creates_accounts` | no | map | empty | Accounts that installing this package creates: `{ users: [...], groups: [...] }`. See [Accounts a package creates](#accounts-a-package-creates). |
+| `timeout_seconds` | no | integer | `300` | Seconds the package mutation command may run, `1`–`3600`. See [Time limit](#time-limit). Since v1.17.0. |
 
 ## Expected behavior
 
@@ -204,8 +205,9 @@ Other cases that refuse or fail instead of removing:
   line: dpkg then removes the package although a dependent needs it, and only
   the check afterwards (`apt-get -s check`) reports the broken dependency.
 - A maintainer script of the removed package that itself runs `dnf` or `yum`
-  waits for the lock Sinter holds while `rpm` runs; after 300 seconds Sinter
-  kills the whole command, which can leave a half-finished rpm transaction.
+  waits for the lock Sinter holds while `rpm` runs; when the time limit
+  (`timeout_seconds`, default 300 seconds) runs out Sinter kills the whole
+  command, which can leave a half-finished rpm transaction.
 - If the Sinter process itself is killed (SIGTERM or SIGKILL) while the removal
   runs, the `dpkg` / `rpm` command is not stopped: it runs to the end and the
   package database stays consistent, but nobody reports the result. Run the
@@ -253,6 +255,40 @@ been verified on them. The v1.16.0 release acceptance did remove one package (`s
 on Ubuntu, `tree` on the Red Hat family) on all eight labels, confirmed with the
 native package tool. Removal has not been verified on Rocky Linux 8 or Oracle
 Linux. Fedora is not a supported target.
+
+## Time limit
+
+`timeout_seconds` (seconds, a plain YAML integer from `1` to `3600`; default
+`300`, the limit every earlier release used) bounds the **one command that
+changes packages**: `apt-get install` / `dnf install` for `present`, and
+`dpkg --remove`, `rpm -e` (DNF4) or `dnf remove` (DNF5) for `absent`. Raise it
+for a large package or a slow host (for example an emulated VM) whose install
+takes longer than five minutes.
+
+```yaml
+- id: kernel
+  type: package
+  with:
+    name: kernel
+    state: present
+    timeout_seconds: 1800
+```
+
+- `0`, a negative number, a value above `3600`, a quoted number, a decimal, a
+  boolean, `null` and an expression are refused when the recipe is loaded.
+- It does not change `plan` or `audit` (they never run a mutation), the package
+  queries, or the preparation steps, which keep their own limits: the dnf
+  snapshot check, dry run and removal preview 120 s, `dnf makecache` and the
+  payload download 600 s, the removal's dependency verifications 300 s each.
+- When the limit runs out the result is **indeterminate** (`change: possible`,
+  `verification: unknown`) and the run stops: no other command is sent to that
+  host and later resources are not run. **The package command may still be
+  running on the target**; Sinter never runs it again. The next run observes
+  the package afresh, so check the target (for example that no `dnf` or `apt`
+  process is left) before running again.
+- The value is part of the recipe, so it is part of what a Tunnel Apply
+  approval covers. The runner has no overall time limit of its own; a signed
+  cancellation still stops the run before the next resource.
 
 ## Idempotency
 

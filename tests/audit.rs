@@ -2294,6 +2294,7 @@ fn record(program: &str, args: &[&str]) -> AuditReport {
             env: std::collections::BTreeMap::new(),
             sudo: false,
             sensitive: false,
+            timeout_secs: 0,
         }],
     }
 }

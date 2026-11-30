@@ -224,6 +224,7 @@ fn the_mutation_detector_knows_the_mutating_commands() {
         env: Default::default(),
         sudo: false,
         sensitive: false,
+        timeout_secs: 0,
     };
     for (p, a) in [
         ("/usr/bin/systemctl", vec!["start", "--", "x.service"]),

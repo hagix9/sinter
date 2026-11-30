@@ -1329,6 +1329,7 @@ fn validate_declaration_shape(
             if let Some(v) = d.with.get("env") {
                 validate_env_map(v, ctx)?;
             }
+            validate_package_timeout(&d.with, ctx)?;
             package_accounts(&d.with, ctx)?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
             if let Some(Value::Str(s)) = d.with.get("name") {
@@ -2369,6 +2370,7 @@ fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Mo
                         if let Some(v) = r.with.get("env") {
                             validate_env_map(v, &resource_ctx)?;
                         }
+                        validate_package_timeout(&r.with, &resource_ctx)?;
                         package_accounts(&r.with, &resource_ctx)?;
                         Ok(())
                     })?;
@@ -4240,7 +4242,49 @@ pub const COMMAND_FIELDS: &[&str] = &[
     "changed_when",
     "register",
 ];
-pub const PACKAGE_FIELDS: &[&str] = &["name", "state", "env", "creates_accounts"];
+pub const PACKAGE_FIELDS: &[&str] = &[
+    "name",
+    "state",
+    "env",
+    "creates_accounts",
+    "timeout_seconds",
+];
+/// Seconds a package mutation (the install or removal command itself) may
+/// run when the recipe gives no `timeout_seconds`, and the ceiling of that
+/// field. The default is the value every release before v1.17.0 used.
+pub const PACKAGE_DEFAULT_TIMEOUT_SECS: u64 = 300;
+pub const PACKAGE_MAX_TIMEOUT_SECS: u64 = 3600;
+
+/// Validate a package resource's optional `timeout_seconds`: a literal YAML
+/// integer in `1..=PACKAGE_MAX_TIMEOUT_SECS`. A string (also a quoted number
+/// or an expression), a float, a boolean, `null`, zero, a negative value or
+/// anything larger is refused, so the value that runs is the value written.
+pub(crate) fn validate_package_timeout(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+    package_timeout_from(with)
+        .map(|_| ())
+        .map_err(|_| package_timeout_error(ctx))
+}
+
+fn package_timeout_error(ctx: &str) -> SinterError {
+    SinterError::schema(format!(
+        "{}: timeout_seconds must be an integer in 1..{} (seconds)",
+        ctx, PACKAGE_MAX_TIMEOUT_SECS
+    ))
+}
+
+fn package_timeout_from(with: &BTreeMap<String, Value>) -> std::result::Result<u64, ()> {
+    match with.get("timeout_seconds") {
+        None => Ok(PACKAGE_DEFAULT_TIMEOUT_SECS),
+        Some(Value::Int(n)) if (1..=PACKAGE_MAX_TIMEOUT_SECS as i64).contains(n) => Ok(*n as u64),
+        Some(_) => Err(()),
+    }
+}
+
+/// The package mutation timeout of a frozen package resource (validated at
+/// load; checked again here so an unvalidated value can never run).
+pub(crate) fn package_timeout_secs(res: &FrozenResource) -> Result<u64> {
+    package_timeout_from(&res.with).map_err(|_| package_timeout_error(&res.id))
+}
 pub const SERVICE_FIELDS: &[&str] = &["name", "state", "enabled"];
 pub const SYSTEMD_TIMER_FIELDS: &[&str] = &[
     "name",

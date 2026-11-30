@@ -208,6 +208,9 @@ pub struct CommandRecord {
     /// True when the recorded invocation may carry sensitive values. The stored
     /// program/args are then a redacted placeholder, never the raw command line.
     pub sensitive: bool,
+    /// The request's execution limit in seconds (not sensitive: a number the
+    /// recipe or the code chose, kept even for a redacted record).
+    pub timeout_secs: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +683,7 @@ impl Executor {
                 env: BTreeMap::from([("[redacted]".to_string(), "[redacted]".to_string())]),
                 sudo,
                 sensitive: true,
+                timeout_secs: req.timeout_secs,
             }
         } else {
             CommandRecord {
@@ -689,6 +693,7 @@ impl Executor {
                 env: req.env.clone(),
                 sudo,
                 sensitive: false,
+                timeout_secs: req.timeout_secs,
             }
         };
         match self {

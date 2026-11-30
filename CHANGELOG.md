@@ -57,6 +57,14 @@ All notable changes to Sinter are documented in this file.
   the screening boundary) and Tunnel Apply (setup, request, approval, run,
   cancel, reconnect, indeterminate runs, what is not supported). Not
   deployed; published with the release.
+- **`timeout_seconds` on `package`.** The time limit of the package mutation
+  command itself (`apt-get`/`dnf` install, `dpkg --remove`, `rpm -e`,
+  `dnf remove`) is configurable from 1 to 3600 seconds; the default stays 300.
+  Plan, audit, package queries and the preparation steps keep their fixed
+  limits. A mutation that runs out of time is still indeterminate and stops
+  the run (fail-fast, never re-run); the result now notes that the command may
+  still be running on the target. The value is covered by Tunnel Apply
+  approval digests.
 
 ### Changed
 
@@ -74,8 +82,6 @@ All notable changes to Sinter are documented in this file.
   guide.
 - ADR 0004 records how the implementation differs from the approved design
   (§6: per-request era selection, `--skills`, Phase 1b, open items).
-
-### Changed
 
 - **Packages with several installed versions (RA2-01 revision).** The rpm
   observation now reads one terminated `NAME|EPOCH|VERSION|RELEASE|ARCH`

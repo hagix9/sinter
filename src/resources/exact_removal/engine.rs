@@ -40,10 +40,10 @@ const PASSED_ENV: [&str; 4] = [
     "NEEDRESTART_SUSPEND",
 ];
 
-/// Seconds for a read-only step and for the removing command.
+/// Seconds for a read-only step. The removing command uses the resource's
+/// `timeout_seconds` (`crate::model::package_timeout_secs`).
 const QUERY_TIMEOUT: u64 = 120;
 const VERIFY_TIMEOUT: u64 = 300;
-const MUTATION_TIMEOUT: u64 = 300;
 
 struct Run<'a> {
     res: &'a FrozenResource,
@@ -420,7 +420,8 @@ impl Engine {
             PackageBackend::Dnf => "rpm",
         };
         let mut req = self.exact_request(run, program, args);
-        req.timeout_secs = MUTATION_TIMEOUT;
+        // The package resource's `timeout_seconds` (default 300).
+        req.timeout_secs = crate::model::package_timeout_secs(run.res)?;
         let out = if self.fs.fault() == Some("package_mutation_dispatch_fail") {
             Err(SinterError::apply(format!(
                 "injected {} remove dispatch failure",
@@ -453,6 +454,8 @@ impl Engine {
                     run.backend.label(),
                     reason
                 ));
+                r.notes
+                    .push(crate::resources::PACKAGE_MUTATION_UNFINISHED_NOTE.to_string());
                 return Ok(r);
             }
             Completion::Signaled(s) => {

@@ -3403,6 +3403,9 @@ impl Engine {
             )));
         }
         let sensitive = res.sensitive || res.derived_sensitive || env_sensitive;
+        // Read before anything is dispatched: an unusable value (refused at
+        // load already) can never surface half-way through a mutation.
+        let mutation_timeout = crate::model::package_timeout_secs(res)?;
         // The backend was selected from detected /etc/os-release identity at
         // capability detection (DESIGN §8 phase F, §27). A package resource
         // with no supported backend is a capability error, not a guess.
@@ -3569,7 +3572,9 @@ impl Engine {
             req.args
                 .insert(0, "--disableplugin=generate_completion_cache".into());
         }
-        req.timeout_secs = 300;
+        // `with.timeout_seconds` (default 300, at most 3600) bounds this one
+        // mutation command; preparation steps keep their own fixed limits.
+        req.timeout_secs = mutation_timeout;
         let action = if want_installed { "install" } else { "remove" };
         let pkg_disp = if sensitive {
             "[redacted]"
@@ -3662,6 +3667,7 @@ impl Engine {
                     backend.label(),
                     reason
                 ));
+                r.notes.push(PACKAGE_MUTATION_UNFINISHED_NOTE.to_string());
                 return Ok(r);
             }
             Completion::Signaled(s) => {
@@ -8471,6 +8477,14 @@ fn post_mutation_failure_sensitive(
     r.reason = Some(e.message);
     r
 }
+
+/// Attached to a package mutation whose completion is unknown (its time
+/// limit, `with.timeout_seconds`, ran out, or the connection was lost). The
+/// command is never run again by Sinter, and nothing else is sent to the
+/// target in this run (fail-fast).
+pub(crate) const PACKAGE_MUTATION_UNFINISHED_NOTE: &str =
+    "the package command may still be running on the target; Sinter did not run it again. \
+     Check the target before the next run, which observes the package again";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageState {
