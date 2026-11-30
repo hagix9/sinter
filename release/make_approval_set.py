@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Assemble an Owner approval set (schema sinter-approval-set/2, or /3 with the
-docs commit D) and print its digest.
+"""Assemble an Owner approval set (schema sinter-approval-set/2, /3 with the
+docs commit D, or /4 for Tier R and Owner exceptions) and print its digest.
 
 RELEASE.md step 13. The set binds the three acceptance assets, the collector
 that tallied the acceptance runs and every result it produced, and the
@@ -40,6 +40,26 @@ Usage:
 With --docs-commit (schema sinter-approval-set/3, v1.15.0 step 12b/13) the set
 also holds docs-commit/D.patch (`git format-patch -1 --stdout D`) and META
 docs_commit / docs_tree; D's only parent must be the manifest's source commit.
+
+Schema sinter-approval-set/4 (v1.17.0, RELEASE.md step 13) is chosen, never
+requested, when the manifest is a Tier R manifest (acceptance_scope
+representative) or lists NOT-RUN targets under an Owner exceptions decision
+(Tier F or Tier R); it is a /3 set (so it needs --docs-commit) plus:
+
+  META acceptance                  the approved acceptance record from the
+                                   manifest: scope, verdict, required targets,
+                                   Tier R target_levels and compat_profile,
+                                   per target level, profile, verdict and
+                                   environment (native/emulated, driver), the
+                                   NOT-RUN targets with their reasons and the
+                                   Owner exceptions decision's SHA-256
+  owner-exceptions/owner-exceptions.json
+                                   (with NOT-RUN targets) the decision, copied
+                                   from the bundle's owner/owner-exceptions.json;
+                                   its SHA-256 must equal the manifest's and the
+                                   one the last collector run names
+
+Every other manifest keeps the /2 or /3 layout unchanged.
 """
 import argparse
 import hashlib
@@ -49,12 +69,17 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 LIST = "APPROVAL-SET.sha256"
 META = "APPROVAL-SET-META.json"
 SCHEMA = "sinter-approval-set/2"
 SCHEMA3 = "sinter-approval-set/3"
+SCHEMA4 = "sinter-approval-set/4"
+ALL_LABELS = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"]
+OWNER_EXCEPTIONS_PATH = "owner/owner-exceptions.json"
+OWNER_EXCEPTIONS_MEMBER = "owner-exceptions/owner-exceptions.json"
 
 
 def git(repo, *args):
@@ -140,8 +165,65 @@ def build_record(cr, collector, record, finals):
     return run_meta, digest
 
 
+def not_run_of(man):
+    """{label: reason} of the manifest's NOT-RUN targets (fails closed)."""
+    nrt, oe = man.get("not_run_targets"), man.get("owner_exceptions")
+    if nrt is None and oe is None:
+        return {}
+    if man.get("acceptance_scope") not in ("full", "representative"):
+        die("NOT-RUN targets are only for a full or representative manifest")
+    if not isinstance(nrt, list) or not nrt or not isinstance(oe, dict) or oe.get("path") != OWNER_EXCEPTIONS_PATH \
+            or not re.fullmatch(r"[0-9a-f]{64}", str(oe.get("sha256", ""))):
+        die(f"the manifest's not_run_targets need owner_exceptions naming {OWNER_EXCEPTIONS_PATH} and its SHA-256")
+    out = {}
+    for e in nrt:
+        lb = e.get("label") if isinstance(e, dict) else None
+        reason = e.get("reason") if isinstance(e, dict) else None
+        if lb not in (man.get("required_targets") or []) or lb in out or not isinstance(reason, str) or not reason.strip():
+            die("the manifest's not_run_targets: each entry names a distinct required label with a reason")
+        out[lb] = reason
+    return out
+
+
+def acceptance_record(man, not_run):
+    """META acceptance of a /4 set (verify_approval_set.py recomputes it)."""
+    rep = man.get("acceptance_scope") == "representative"
+    by_label = {t.get("label"): t for t in man.get("targets", []) if isinstance(t, dict)}
+    targets = []
+    for lb in ALL_LABELS:
+        t = by_label.get(lb)
+        if t is None:
+            continue
+        env = t.get("environment") if isinstance(t.get("environment"), dict) else {}
+        prof = t.get("profile") if isinstance(t.get("profile"), dict) else {}
+        targets.append({"label": lb, "level": t.get("level") if rep else "full", "profile": prof.get("name"),
+                        "verdict": t.get("verdict"), "execution": env.get("execution"), "driver": env.get("driver")})
+    oe = man.get("owner_exceptions") if not_run else None
+    return {
+        "manifest_schema": man.get("schema"),
+        "scope": man.get("acceptance_scope"),
+        "verdict": man.get("verdict"),
+        "required_targets": man.get("required_targets"),
+        "target_levels": man.get("target_levels") if rep else None,
+        "compat_profile": man.get("compat_profile") if rep else None,
+        "targets": targets,
+        "not_run_targets": [{"label": lb, "reason": not_run[lb]} for lb in sorted(not_run)],
+        "owner_exceptions": {"member": OWNER_EXCEPTIONS_MEMBER, "sha256": oe.get("sha256")} if oe else None,
+    }
+
+
+def bundled_decision(bundle_path, stem):
+    """The bytes of owner/owner-exceptions.json in the evidence bundle."""
+    want = f"{stem}/{OWNER_EXCEPTIONS_PATH}"
+    with tarfile.open(bundle_path, mode="r:gz") as tf:
+        hits = [m for m in tf.getmembers() if m.name == want]
+        if len(hits) != 1 or not hits[0].isreg():
+            die(f"the evidence bundle must hold exactly one regular {OWNER_EXCEPTIONS_PATH}")
+        return tf.extractfile(hits[0]).read()
+
+
 def main(argv):
-    ap = argparse.ArgumentParser(description="Assemble a sinter-approval-set/2 directory.")
+    ap = argparse.ArgumentParser(description="Assemble a sinter-approval-set/2, /3 or /4 directory.")
     ap.add_argument("out", nargs="?")
     ap.add_argument("--collector-fragment", action="store_true",
                     help="print the post_acceptance_collector object for harness/PROVENANCE.json and exit")
@@ -188,6 +270,14 @@ def main(argv):
     c = man["candidate"]
     if man.get("schema") == "sinter-acceptance-manifest/2" and not a.docs_commit:
         die("a sinter-acceptance-manifest/2 needs the docs commit D (--docs-commit, --rc-repo): schema /3")
+    not_run = {}
+    if man.get("schema") == "sinter-acceptance-manifest/2":
+        if man.get("acceptance_scope") not in ("full", "representative", "patch"):
+            die("the manifest's acceptance_scope is not full, representative or patch")
+        not_run = not_run_of(man)
+    v4 = man.get("acceptance_scope") == "representative" or bool(not_run)
+    if v4 and man.get("verdict") != ("GO_WITH_OWNER_EXCEPTIONS" if not_run else "GO"):
+        die("the manifest verdict must be GO_WITH_OWNER_EXCEPTIONS with NOT-RUN targets and GO otherwise")
     v = c["version"]
     if mans[0] != f"sinter-v{v}-acceptance-manifest.json":
         die("the manifest file name and candidate.version disagree")
@@ -196,9 +286,22 @@ def main(argv):
     for n in assets:
         if not os.path.isfile(os.path.join(a.acceptance, n)):
             die(f"missing acceptance asset {n}")
+    decision = None
+    if not_run:
+        decision = bundled_decision(os.path.join(a.acceptance, assets[1]), assets[1][:-len(".tar.gz")])
+        if hashlib.sha256(decision).hexdigest() != man["owner_exceptions"]["sha256"]:
+            die("the bundled Owner exceptions decision differs from the manifest's owner_exceptions.sha256")
+        lastrun = os.path.join(a.collector_run[-1], "collect.txt")
+        named = (last(lastrun, "owner exceptions: ") if os.path.isfile(lastrun) else None) or ""
+        if f"(decision sha256 {hashlib.sha256(decision).hexdigest()})" not in named:
+            die("the last collector run was not given this Owner exceptions decision (--owner-exceptions)")
     os.makedirs(os.path.join(a.out, "acceptance"))
     for n in assets:
         shutil.copyfile(os.path.join(a.acceptance, n), os.path.join(a.out, "acceptance", n))
+    if decision is not None:
+        os.makedirs(os.path.join(a.out, "owner-exceptions"))
+        with open(os.path.join(a.out, OWNER_EXCEPTIONS_MEMBER), "wb") as f:
+            f.write(decision)
     docs = None
     if a.docs_commit:
         parents = git(a.rc_repo, "rev-list", "--parents", "-n", "1", a.docs_commit).decode().split()
@@ -220,7 +323,7 @@ def main(argv):
     cr = os.path.join(a.out, "collector-record")
     run_meta, digest = build_record(cr, a.collector, record, a.collector_run)
     meta = {
-        "schema": SCHEMA3 if docs else SCHEMA,
+        "schema": SCHEMA4 if v4 else SCHEMA3 if docs else SCHEMA,
         "version": v, "tag": c["tag"],
         "rc_commit": c["source_commit"], "rc_tree": a.rc_tree,
         "artifact": c["artifact"], "executable_sha256": c["executable_sha256"],
@@ -237,6 +340,8 @@ def main(argv):
         meta["docs_commit"], meta["docs_tree"] = docs
         if a.docs_base:
             meta["docs_base"] = a.docs_base
+    if v4:
+        meta["acceptance"] = acceptance_record(man, not_run)
     with open(os.path.join(a.out, META), "w", encoding="utf-8", newline="\n") as f:
         json.dump(meta, f, indent=2, sort_keys=True)
         f.write("\n")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an Owner approval set (schema sinter-approval-set/2 or /3).
+"""Verify an Owner approval set (schema sinter-approval-set/2, /3 or /4).
 
 RELEASE.md step 13. This complements release/check_acceptance_manifest.py; it
 does not replace it. The checker proves the three acceptance assets are
@@ -60,9 +60,37 @@ or inconsistent part makes the set invalid.
      merge-tree); D's only parent is then docs_base, the patch applies to
      docs_base's tree and the allow-list is checked against docs_base.
 
-Exit: 0  set valid AND its digest equals --approved-digest
-      3  set valid, no approved digest given: PENDING_OWNER_APPROVAL (never GO)
-      1  set invalid, or its digest differs from --approved-digest
+  X  (schema /4, v1.17.0; RELEASE.md step 13 and §Required targets that
+     cannot run) a /4 set is a /3 set (docs commit D included) for a Tier R
+     manifest (acceptance_scope representative) or for a Tier F or Tier R
+     manifest with Owner exceptions (not_run_targets). A /3 set never carries
+     either, and a /4 set is refused for anything else. META "acceptance"
+     records what the Owner approves and must equal what the manifest and
+     the bundle say: the scope, the manifest verdict, the required targets,
+     the Tier R target levels (the fixed matrix) and the pinned compatibility
+     profile (version and SHA-256 == the bundled
+     harness/compat-profiles.json == the file at rc_commit with --rc-repo),
+     every target's level, profile, verdict and environment (native or
+     emulated, driver), the NOT-RUN targets with their reasons and the
+     Owner exceptions decision. That decision is a member of the set
+     (owner-exceptions/owner-exceptions.json, byte-identical to the bundled
+     owner/owner-exceptions.json, its SHA-256 == manifest owner_exceptions ==
+     META == the decision the last collector run names) and names this
+     candidate, scope, targets and reasons with the fixed statement. With
+     exceptions the manifest verdict is GO_WITH_OWNER_EXCEPTIONS and the last
+     collector run PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS, never GO or
+     PENDING_OWNER_APPROVAL; the collector's scope and environment lines
+     equal the manifest's. NOT-RUN targets have no run, no row and no log.
+     An approved digest of a set with exceptions is accepted only together
+     with --approved-owner-exceptions-sha256 naming exactly that decision;
+     J then expects the checker's exit 3 (GO_WITH_OWNER_EXCEPTIONS).
+
+Exit: 0  set valid AND its digest equals --approved-digest (with Owner
+         exceptions: AND --approved-owner-exceptions-sha256 names the decision)
+      3  set valid, no approved digest given: PENDING_OWNER_APPROVAL, or
+         PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS (never GO)
+      1  set invalid, or its digest differs from --approved-digest, or the
+         approval does not name the set's Owner exceptions decision
       2  usage error
 """
 import argparse
@@ -82,35 +110,73 @@ sys.dont_write_bytecode = True  # keep the evidence directories free of caches
 
 SCHEMA = "sinter-approval-set/2"
 SCHEMA3 = "sinter-approval-set/3"
+SCHEMA4 = "sinter-approval-set/4"
 DOCS_PATCH = "docs-commit/D.patch"
 LIST = "APPROVAL-SET.sha256"
 META = "APPROVAL-SET-META.json"
 CR = "collector-record/"
 LABELS = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"]
 ALL_LABELS = list(LABELS)
+# The labels that ran: LABELS without the NOT-RUN targets of an Owner
+# exceptions decision (schema /4). The scope of a /2 manifest (None for /1).
+RUN_LABELS = list(LABELS)
+SCOPE = None
+# Tier R (v1.17.0): the same fixed matrix as check_acceptance_manifest.py
+# REPRESENTATIVE_LEVELS and the collector (a test keeps them equal).
+REPRESENTATIVE_LEVELS = {
+    "ubuntu2404": "full", "ubuntu2604": "full", "rocky9": "full", "rocky10": "full",
+    "alma9": "compat", "alma10": "compat", "rhel9": "compat", "rhel10": "compat",
+}
+COMPAT_PROFILE_OF = {"alma9": "compat-alma", "alma10": "compat-alma", "rhel9": "compat-rhel", "rhel10": "compat-rhel"}
+PROFILES_PATH = "harness/compat-profiles.json"
+OWNER_EXCEPTIONS_PATH = "owner/owner-exceptions.json"
+OWNER_EXCEPTIONS_MEMBER = "owner-exceptions/owner-exceptions.json"
+OWNER_EXCEPTIONS_SCHEMA = "sinter-acceptance-owner-exceptions/1"
+OWNER_EXCEPTIONS_STATEMENT = (
+    "The listed required targets were not run for this candidate. They are recorded NOT-RUN, never PASS, "
+    "and I accept the publication of this candidate without them.")
+VERDICT_EXCEPTIONS = "GO_WITH_OWNER_EXCEPTIONS"
+PENDING = "PENDING_OWNER_APPROVAL"
+PENDING_EXCEPTIONS = "PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS"
+PLATFORM_RE = re.compile(r"^== observe platform arch=([a-z0-9_]+) virt=([a-z0-9-]+) cpu_tcg=(yes|no)$")
 
 
 # The acceptance end line. Harnesses up to v1.14 end it at `skipped=<n>`; the
 # v1.15.0 harness always appends ` not_applicable=<n>` (DESIGN §47.3). Both
 # forms are read by the one pattern below, with no trailing text allowed, so
 # checks G, K and M cannot disagree about what an end line is.
-_END_COUNTS = r"passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?"
+_END_COUNTS = r"passed=(\d+) failed=(\d+) skipped=(\d+)(?: not_applicable=(\d+))?(?: not_run=(\d+))?"
 END_LINE_RE = re.compile(r"(?m)^== acceptance end \S+ " + _END_COUNTS + r"$")
 # A PASS row of collect.txt: every count but `passed` and `not_applicable`
 # must be zero.
 G_ROW_RE = re.compile(r"^[a-z0-9]+\t\S+\tPASS\tPASS\tyes\tyes\t"
                       r"== acceptance end \S+ passed=\d+ failed=0 skipped=0(?: not_applicable=\d+)?$")
+# A PASS_PROFILE row (Tier R compatibility-profile run, schema /4 only, for a
+# label whose manifest level is compat): the NOT_RUN count is never a pass.
+G_PROFILE_ROW_RE = re.compile(r"^[a-z0-9]+\t\S+\tPASS_PROFILE\tPASS_PROFILE\tyes\tyes\t"
+                              r"== acceptance end \S+ passed=\d+ failed=0 skipped=0 not_applicable=\d+ not_run=\d+$")
 
 
-def end_line_checks(groups):
+def end_line_checks(groups, rep=False):
     """The manifest `checks` object one end line stands for.
 
     An end line without the field stands for the four-key object, one with
     the field for the five-key object whose total includes it. The two are
     never interchangeable: a manifest that adds or drops `not_applicable`
-    against its raw log does not match.
+    against its raw log does not match. A Tier R manifest (rep) always
+    records `not_run` (0 for a full run); outside Tier R an end line with
+    `not_run` stands for no valid object (None).
     """
+    groups = tuple(groups) + ("",) * (5 - len(groups))
     p_, f_, s_ = (int(x) for x in groups[:3])
+    if rep:
+        if groups[3] == "":
+            return None
+        n_, r_ = int(groups[3]), int(groups[4] or 0)
+        return {"total": p_ + f_ + s_ + n_ + r_, "passed": p_, "failed": f_, "skipped": s_,
+                "not_applicable": n_, "not_run": r_}
+    if groups[4] != "":
+        return None
     if groups[3] == "":
         return {"total": p_ + f_ + s_, "passed": p_, "failed": f_, "skipped": s_}
     n_ = int(groups[3])
@@ -176,6 +242,8 @@ class V:
     def __init__(self):
         self.errors = []
         self.passed = []
+        self.not_run = {}
+        self.acceptance = None
 
     def ok(self, cond, label, why=""):
         if cond:
@@ -234,9 +302,11 @@ def verify(a):
     if META not in members:
         raise Fail(f"B: {META} missing")
     meta = json.loads(rd(root, META))
-    if meta.get("schema") not in (SCHEMA, SCHEMA3):
-        raise Fail(f"C: META schema is not {SCHEMA} or {SCHEMA3}")
-    v3 = meta.get("schema") == SCHEMA3
+    if meta.get("schema") not in (SCHEMA, SCHEMA3, SCHEMA4):
+        raise Fail(f"C: META schema is not {SCHEMA}, {SCHEMA3} or {SCHEMA4}")
+    # A /4 set is a /3 set (with D) plus the Tier R / Owner exceptions record.
+    v4 = meta.get("schema") == SCHEMA4
+    v3 = meta.get("schema") in (SCHEMA3, SCHEMA4)
     if v3 and (not HEX40.match(str(meta.get("docs_commit", ""))) or not HEX40.match(str(meta.get("docs_tree", "")))):
         raise Fail("C: META docs_commit / docs_tree are not full 40-hex ids")
     if "docs_base" in meta and (not v3 or not HEX40.match(str(meta.get("docs_base", "")))):
@@ -266,6 +336,13 @@ def verify(a):
     want = {META} | {"acceptance/" + x for x in assets} | {CR + x for x in rec_files} | {CR + "SHA256SUMS"}
     if v3:
         want.add(DOCS_PATCH)
+    acc = meta.get("acceptance") if v4 else None
+    if v4 and not isinstance(acc, dict):
+        raise Fail("X: META acceptance missing (a sinter-approval-set/4 records the approved acceptance)")
+    if not v4 and "acceptance" in meta:
+        raise Fail("X: META acceptance is only allowed in a sinter-approval-set/4")
+    if v4 and acc.get("owner_exceptions") is not None:
+        want.add(OWNER_EXCEPTIONS_MEMBER)
     if set(members) != want:
         raise Fail(f"B: member set differs: missing={sorted(want - set(members))} "
                    f"extra={sorted(set(members) - want)}")
@@ -277,26 +354,44 @@ def verify(a):
     c = man["candidate"]
     # The labels this acceptance requires: the eight (schema /1, and /2 full
     # scope) or the approved patch set (/2 patch scope).
-    global LABELS
+    global LABELS, RUN_LABELS, SCOPE
     LABELS = ALL_LABELS
+    RUN_LABELS = ALL_LABELS
+    SCOPE = None
+    not_run = {}
     if man.get("schema") == "sinter-acceptance-manifest/2":
         rt = man.get("required_targets")
         if not isinstance(rt, list) or not rt or not all(x in ALL_LABELS for x in rt) or len(set(rt)) != len(rt):
             raise Fail("C: manifest required_targets is not a list of distinct target labels")
-        if man.get("acceptance_scope") not in ("full", "patch"):
-            raise Fail("C: manifest acceptance_scope is not full or patch")
-        if man.get("acceptance_scope") == "full" and sorted(rt) != sorted(ALL_LABELS):
-            raise Fail("C: a full-scope manifest must require the eight targets")
+        SCOPE = man.get("acceptance_scope")
+        if SCOPE not in ("full", "patch", "representative"):
+            raise Fail("C: manifest acceptance_scope is not full, patch or representative")
+        if SCOPE in ("full", "representative") and sorted(rt) != sorted(ALL_LABELS):
+            raise Fail(f"C: a {SCOPE}-scope manifest must require the eight targets")
         LABELS = [x for x in ALL_LABELS if x in rt]
-        # From v1.15.0 the docs commit D is part of the approval (§4.3).
-        v.ok(meta.get("schema") == SCHEMA3, "C a sinter-acceptance-manifest/2 needs a sinter-approval-set/3 (with D)")
+        not_run = manifest_not_run(man, LABELS)
+        RUN_LABELS = [x for x in LABELS if x not in not_run]
+        # From v1.15.0 the docs commit D is part of the approval (§4.3); a
+        # Tier R or Owner exceptions acceptance needs the /4 record (v1.17.0).
+        needs4 = SCOPE == "representative" or bool(not_run)
+        if needs4:
+            v.ok(v4, "X a Tier R or Owner exceptions acceptance needs a sinter-approval-set/4", str(meta.get("schema")))
+        else:
+            v.ok(meta.get("schema") == SCHEMA3, "C a sinter-acceptance-manifest/2 needs a sinter-approval-set/3 (with D)")
+    elif v4:
+        v.ok(False, "X a sinter-approval-set/4 needs a sinter-acceptance-manifest/2 with Tier R or Owner exceptions")
     # ---- C: META vs manifest --------------------------------------------------
     v.ok(meta.get("tag") == "v" + ver, "C tag == v<version>")
     for k, mv in (("version", c.get("version")), ("tag", c.get("tag")), ("rc_commit", c.get("source_commit")),
                   ("artifact", c.get("artifact")), ("executable_sha256", c.get("executable_sha256"))):
         v.ok(meta.get(k) == mv, f"C META.{k} == manifest candidate.{k}", "differs")
     v.ok(man.get("evidence_bundle") == bun_name, "C manifest names this bundle")
-    v.ok(man.get("verdict") == "GO", "C manifest verdict is GO (the acceptance claim; not the release decision)")
+    if not_run:
+        v.ok(man.get("verdict") == VERDICT_EXCEPTIONS,
+             f"C manifest verdict is {VERDICT_EXCEPTIONS} (NOT-RUN targets under an Owner decision; never GO)",
+             repr(man.get("verdict")))
+    else:
+        v.ok(man.get("verdict") == "GO", "C manifest verdict is GO (the acceptance claim; not the release decision)")
     if a.expect_rc is not None:
         v.ok(meta.get("rc_commit") == a.expect_rc, "C rc_commit == --expect-rc",
              "the set belongs to another release candidate")
@@ -335,8 +430,9 @@ def verify(a):
     hf = {x["path"]: x["sha256"] for x in man["harness"]["files"]}
     if len(hf) != len(man["harness"]["files"]):
         raise Fail("E: manifest harness.files lists a path twice")
-    v.ok(sorted(t.get("label") for t in man.get("targets", [])) == sorted(LABELS),
-         "C manifest has exactly the eight target labels")
+    v.ok(sorted(t.get("label") for t in man.get("targets", [])) == sorted(RUN_LABELS),
+         "C manifest has exactly the eight target labels" if RUN_LABELS == ALL_LABELS
+         else "C manifest targets are exactly the required labels that ran (NOT-RUN targets have no entry)")
     v.ok(prov.get("schema") == "sinter-harness-provenance/1", "E PROVENANCE schema")
     v.ok(hf.get("harness/PROVENANCE.json") == H(prov_raw), "E PROVENANCE listed in harness.files with its hash")
     v.ok(prov.get("source_commit") == c.get("source_commit"), "E PROVENANCE.source_commit == candidate")
@@ -388,6 +484,9 @@ def verify(a):
          "E collector record digest (PROVENANCE == META == record)")
     v.ok([r.get("result") for r in pc.get("results", [])] == [r.get("verdict") for r in col["runs"]],
          "E collector results (PROVENANCE == META)")
+    # ---- X: Tier R / Owner exceptions record (schema /4) ------------------------
+    if v4:
+        check_acceptance_record(v, a, root, meta, man, bundle, not_run)
     # ---- F: collector record sums ---------------------------------------------
     crs = parse_sums(cr("SHA256SUMS").decode("utf-8"), "collector-record/SHA256SUMS")
     v.ok(set(crs) == rec_files, "F collector SHA256SUMS lists exactly the record files",
@@ -402,17 +501,26 @@ def verify(a):
         v.ok(verdict == last(sum_t, "overall verdict: ") == r.get("verdict"),
              f"G run {rid}: verdict consistent (collect.txt == summary.txt == META)")
         if i < len(col["runs"]):
-            v.ok(verdict in ("NO-GO", "PENDING_OWNER_APPROVAL"), f"G run {rid}: an earlier run is never GO", repr(verdict))
+            v.ok(verdict in ("NO-GO", PENDING, PENDING_EXCEPTIONS), f"G run {rid}: an earlier run is never GO",
+                 repr(verdict))
             continue
-        v.ok(verdict == "PENDING_OWNER_APPROVAL" and cr(f"runs/{rid}/VERDICT.txt").decode("utf-8").strip() == verdict,
-             f"G run {rid} (last): PENDING_OWNER_APPROVAL in collect.txt, summary.txt and VERDICT.txt", repr(verdict))
+        want_v = PENDING_EXCEPTIONS if not_run else PENDING
+        v.ok(verdict == want_v and cr(f"runs/{rid}/VERDICT.txt").decode("utf-8").strip() == verdict,
+             f"G run {rid} (last): {want_v} in collect.txt, summary.txt and VERDICT.txt", repr(verdict))
         plines = [ln for ln in out_t.splitlines() if ln.startswith("problems:")]
         v.ok(plines == ["problems: none"] and not any(ln.startswith("  - ") for ln in out_t.splitlines()),
              f"G run {rid} (last): no problems")
-        rows = [ln.split("\t") for ln in out_t.splitlines()
-                if G_ROW_RE.match(ln)]
-        v.ok(sorted(x[0] for x in rows) == sorted(LABELS), f"G run {rid} (last): one PASS row per label",
+        if v4:
+            rows = g_rows_v4(out_t, man)
+        else:
+            rows = [ln.split("\t") for ln in out_t.splitlines()
+                    if G_ROW_RE.match(ln)]
+        v.ok(sorted(x[0] for x in rows) == sorted(RUN_LABELS),
+             f"G run {rid} (last): one PASS row per label" if not v4
+             else f"G run {rid} (last): one row per label that ran, PASS or (compat level) PASS_PROFILE",
              str(sorted(x[0] for x in rows)))
+        if v4:
+            check_collector_lines(v, rid, out_t, man, not_run, acc)
         dig = {last(out_t, "evidence_digest: "), last(sum_t, "evidence_digest: "),
                col.get("evidence_digest"), pc.get("evidence_digest")}
         v.ok(len(dig) == 1 and None not in dig, f"G run {rid} (last): one evidence_digest across output, META, PROVENANCE")
@@ -421,8 +529,11 @@ def verify(a):
         lp = t.get("log", {}).get("path")
         ends = END_LINE_RE.findall(bundle.get(lp, b"").decode("utf-8", "replace"))
         ch = t.get("checks", {})
-        want_k = [ch.get("passed"), ch.get("failed"), ch.get("skipped"), ch.get("not_applicable", 0)]
-        v.ok(len(ends) == 1 and [int(x) if x else 0 for x in ends[0]] == want_k,
+        want_k = [ch.get("passed"), ch.get("failed"), ch.get("skipped"), ch.get("not_applicable", 0),
+                  ch.get("not_run", 0)]
+        # outside Tier R an end line never carries not_run (a profile run)
+        v.ok(len(ends) == 1 and (SCOPE == "representative" or ends[0][4] == "")
+             and [int(x) if x else 0 for x in ends[0]] == want_k,
              f"K {t.get('label')}: bundle log end line == manifest checks")
     if a.gate_log:
         with open(a.gate_log, "rb") as f:
@@ -465,13 +576,192 @@ def verify(a):
              and ah == art.get("sha256"), "R artifact name, size and SHA-256 == META")
     # ---- J: official checker --------------------------------------------------------
     if a.checker:
+        exc_sha = ((acc or {}).get("owner_exceptions") or {}).get("sha256") if not_run else None
         p = subprocess.run([sys.executable, "-I", a.checker, os.path.join(root, "acceptance", man_name),
                             "--bundle-archive", os.path.join(root, "acceptance", bun_name),
                             "--artifact", a.artifact, "--sums", os.path.join(root, "acceptance", sums_name),
-                            "--repo", a.rc_repo], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        v.ok(p.returncode == 0 and b"(verdict GO)" in p.stdout, "J official checker full mode",
-             f"exit={p.returncode} {p.stderr.decode(errors='replace').strip()[:400]}")
+                            "--repo", a.rc_repo] + (["--owner-exceptions-sha256", str(exc_sha)] if exc_sha else []),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if exc_sha:
+            # with Owner exceptions the checker's only success is exit 3 with
+            # the distinct verdict; exit 0 / "(verdict GO)" is refused
+            v.ok(p.returncode == 3 and f"(verdict {VERDICT_EXCEPTIONS};".encode() in p.stdout
+                 and b"(verdict GO)" not in p.stdout,
+                 f"J official checker full mode (exit 3, verdict {VERDICT_EXCEPTIONS})",
+                 f"exit={p.returncode} {p.stderr.decode(errors='replace').strip()[:400]}")
+        else:
+            v.ok(p.returncode == 0 and b"(verdict GO)" in p.stdout, "J official checker full mode",
+                 f"exit={p.returncode} {p.stderr.decode(errors='replace').strip()[:400]}")
+    v.not_run = not_run
+    v.acceptance = acc
     return v, digest
+
+
+# ---- schema /4: Tier R and Owner exceptions (v1.17.0) ------------------------
+def manifest_not_run(man, labels):
+    """{label: reason} of the manifest's NOT-RUN targets (empty without them).
+    Anything malformed fails closed before the labels are used further."""
+    nrt, oe = man.get("not_run_targets"), man.get("owner_exceptions")
+    if nrt is None and oe is None:
+        return {}
+    if man.get("acceptance_scope") not in ("full", "representative"):
+        raise Fail("X: only a full or representative manifest lists NOT-RUN targets")
+    if not isinstance(nrt, list) or not nrt:
+        raise Fail("X: manifest not_run_targets must be a non-empty list with owner_exceptions")
+    out = {}
+    for e in nrt:
+        lb = e.get("label") if isinstance(e, dict) else None
+        reason = e.get("reason") if isinstance(e, dict) else None
+        if lb not in labels or lb in out or not isinstance(reason, str) or not reason.strip():
+            raise Fail("X: manifest not_run_targets: each entry names a distinct required label with a reason")
+        out[lb] = reason
+    if (not isinstance(oe, dict) or oe.get("path") != OWNER_EXCEPTIONS_PATH
+            or not HEX64.match(str(oe.get("sha256", "")))):
+        raise Fail(f"X: manifest owner_exceptions must name {OWNER_EXCEPTIONS_PATH} and its SHA-256")
+    return out
+
+
+def expected_acceptance(man, not_run):
+    """The META "acceptance" record of a /4 set, derived from the manifest
+    only (make_approval_set.py writes the same; the verifier recomputes it)."""
+    rep = man.get("acceptance_scope") == "representative"
+    targets = []
+    by_label = {t.get("label"): t for t in man.get("targets", []) if isinstance(t, dict)}
+    for lb in ALL_LABELS:
+        t = by_label.get(lb)
+        if t is None:
+            continue
+        env = t.get("environment") if isinstance(t.get("environment"), dict) else {}
+        prof = t.get("profile") if isinstance(t.get("profile"), dict) else {}
+        targets.append({"label": lb, "level": t.get("level") if rep else "full", "profile": prof.get("name"),
+                        "verdict": t.get("verdict"), "execution": env.get("execution"), "driver": env.get("driver")})
+    oe = man.get("owner_exceptions") if not_run else None
+    return {
+        "manifest_schema": man.get("schema"),
+        "scope": man.get("acceptance_scope"),
+        "verdict": man.get("verdict"),
+        "required_targets": man.get("required_targets"),
+        "target_levels": man.get("target_levels") if rep else None,
+        "compat_profile": man.get("compat_profile") if rep else None,
+        "targets": targets,
+        "not_run_targets": [{"label": lb, "reason": not_run[lb]} for lb in sorted(not_run)],
+        "owner_exceptions": {"member": OWNER_EXCEPTIONS_MEMBER, "sha256": oe.get("sha256")} if oe else None,
+    }
+
+
+def check_acceptance_record(v, a, root, meta, man, bundle, not_run):
+    """X: META acceptance == the manifest's acceptance record; the Tier R
+    matrix, the pinned profile and the Owner exceptions decision."""
+    acc = meta["acceptance"]
+    v.ok(acc == expected_acceptance(man, not_run),
+         "X META acceptance == the manifest's scope, verdict, levels, profile, targets, environments and exceptions",
+         "differs")
+    if man.get("acceptance_scope") == "representative":
+        v.ok(man.get("target_levels") == REPRESENTATIVE_LEVELS,
+             "X target_levels are the Tier R matrix (Rocky Linux and Ubuntu full, AlmaLinux and RHEL compat)")
+        cp = man.get("compat_profile") if isinstance(man.get("compat_profile"), dict) else {}
+        prof_raw = bundle.get(PROFILES_PATH)
+        try:
+            pversion = str(json.loads(prof_raw)["version"]) if prof_raw is not None else None
+        except (ValueError, KeyError, TypeError):
+            pversion = None
+        v.ok(prof_raw is not None and HEX64.match(str(cp.get("sha256", ""))) and cp.get("sha256") == H(prof_raw)
+             and cp.get("version") == pversion,
+             f"X compat_profile (version, SHA-256) == the bundled {PROFILES_PATH}")
+        if a.rc_repo:
+            rc_prof = git(a.rc_repo, "show", f"{meta['rc_commit']}:{HARNESS_DIR}compat-profiles.json")
+            v.ok(rc_prof is not None and rc_prof == prof_raw,
+                 f"X the bundled {PROFILES_PATH} == {HARNESS_DIR}compat-profiles.json at rc_commit")
+        for t in man.get("targets", []):
+            lb = t.get("label")
+            level = t.get("level")
+            env = t.get("environment") if isinstance(t.get("environment"), dict) else {}
+            ok = level in ("full", "compat") and not (REPRESENTATIVE_LEVELS.get(lb) == "full" and level != "full")
+            if level == "compat":
+                pr = t.get("profile") if isinstance(t.get("profile"), dict) else {}
+                ok = ok and pr.get("name") == COMPAT_PROFILE_OF.get(lb) and pr.get("version") == cp.get("version") \
+                    and pr.get("sha256") == cp.get("sha256") and t.get("verdict") == "PASS_PROFILE"
+            else:
+                ok = ok and "profile" not in t and t.get("verdict") == "PASS"
+            v.ok(ok, f"X {lb}: level {level} at least the matrix level, with its profile and verdict")
+            v.ok(env.get("execution") in ("native", "emulated") and isinstance(env.get("driver"), str),
+                 f"X {lb}: environment records native or emulated execution and the driver")
+    oe = man.get("owner_exceptions") if not_run else None
+    if oe:
+        raw = rd(root, OWNER_EXCEPTIONS_MEMBER)
+        v.ok(bundle.get(OWNER_EXCEPTIONS_PATH) == raw,
+             f"X {OWNER_EXCEPTIONS_MEMBER} == the bundled {OWNER_EXCEPTIONS_PATH} (byte for byte)")
+        v.ok(H(raw) == oe.get("sha256"), "X Owner exceptions decision SHA-256 == manifest owner_exceptions")
+        check_decision(v, raw, man, not_run)
+
+
+def check_decision(v, raw, man, not_run):
+    """X: the Owner exceptions decision names this candidate, scope, targets
+    and reasons with the fixed statement (the checker's rules)."""
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        d = None
+    if not v.ok(isinstance(d, dict), "X Owner exceptions decision is a JSON object"):
+        return
+    c = man.get("candidate", {})
+    dc = d.get("candidate") if isinstance(d.get("candidate"), dict) else {}
+    lst = d.get("not_run_targets")
+    got = sorted((e.get("label"), e.get("reason")) for e in lst if isinstance(e, dict)) if isinstance(lst, list) else None
+    v.ok(d.get("schema") == OWNER_EXCEPTIONS_SCHEMA and dc.get("version") == c.get("version")
+         and dc.get("source_commit") == c.get("source_commit")
+         and dc.get("artifact_sha256") == (c.get("artifact") or {}).get("sha256")
+         and d.get("acceptance_scope") == man.get("acceptance_scope") and d.get("decided_by") == "Owner"
+         and d.get("statement") == OWNER_EXCEPTIONS_STATEMENT and isinstance(d.get("decided_at"), str),
+         "X Owner exceptions decision names this candidate, artifact and scope with the fixed statement")
+    v.ok(got is not None and len(got) == len(lst) and got == sorted(not_run.items()),
+         "X Owner exceptions decision names exactly the manifest's NOT-RUN targets and reasons")
+
+
+def g_rows_v4(out_t, man):
+    """The PASS / PASS_PROFILE rows of a /4 set's last collector run that
+    agree with the manifest target (a PASS_PROFILE row only for a compat
+    level in Tier R)."""
+    by_label = {t.get("label"): t for t in man.get("targets", []) if isinstance(t, dict)}
+    rows = []
+    for ln in out_t.splitlines():
+        f = ln.split("\t")
+        t = by_label.get(f[0], {})
+        if G_ROW_RE.match(ln) and t.get("verdict") == "PASS":
+            rows.append(f)
+        elif (G_PROFILE_ROW_RE.match(ln) and SCOPE == "representative" and t.get("level") == "compat"
+              and t.get("verdict") == "PASS_PROFILE"):
+            rows.append(f)
+    return rows
+
+
+def check_collector_lines(v, rid, out_t, man, not_run, acc):
+    """X: the last collector run's scope, environment and Owner exceptions
+    lines equal the manifest's (and META's) record."""
+    v.ok(last(out_t, "scope: ") == SCOPE, f"X run {rid} (last): collector scope == manifest acceptance_scope",
+         repr(last(out_t, "scope: ")))
+    envs = []
+    for t in sorted(man.get("targets", []), key=lambda x: str(x.get("label"))):
+        env = t.get("environment") if isinstance(t.get("environment"), dict) else {}
+        envs.append(f"{t.get('label')}={env.get('execution') or 'not-recorded'}")
+    v.ok(last(out_t, "environment: ") == (", ".join(envs) or "none"),
+         f"X run {rid} (last): collector environment (native/emulated per label) == manifest environment")
+    exc_lines = [ln for ln in out_t.splitlines() if ln.startswith("owner exceptions: ")]
+    if not_run:
+        sha = ((acc or {}).get("owner_exceptions") or {}).get("sha256")
+        want = f"owner exceptions: {', '.join(sorted(not_run))} (decision sha256 {sha}); NOT-RUN, never PASS"
+        v.ok(exc_lines == [want], f"X run {rid} (last): the collector was given exactly this Owner exceptions decision")
+    else:
+        v.ok(not exc_lines, f"X run {rid} (last): no Owner exceptions decision was given to the collector")
+
+
+def execution_of(text):
+    """native / emulated from a raw log's one platform observation, or None."""
+    lines = re.findall(r"(?m)^== observe platform.*$", text)
+    m = PLATFORM_RE.match(lines[0]) if len(lines) == 1 else None
+    if not m or m.group(2) == "unknown":
+        return None
+    return "emulated" if (m.group(2) == "qemu" or m.group(3) == "yes") else "native"
 
 
 def check_docs_commit(v, a, root, meta, ver, man_raw):
@@ -552,7 +842,8 @@ def index_matches_runs(v, ev, tallies):
          and all(recorded.get(r[1]) == (r[2], r[3], r[5]) for r in rows if len(r) == 6),
          "I INDEX.tsv lists exactly the recorded runs (id, label, verdict, raw SHA-256)")
     labels = [r[2] for r in rows if len(r) == 6]
-    v.ok(sorted(labels) == sorted(LABELS), "I INDEX.tsv: one run per target label (no failed run removed)", str(labels))
+    v.ok(sorted(labels) == sorted(RUN_LABELS), "I INDEX.tsv: one run per target label (no failed run removed)",
+         str(labels))
     seen = set()
     for t in tallies:
         for ln in t.splitlines():
@@ -576,6 +867,14 @@ def reproduce(v, a, root, meta, col, collector):
                 return
             with open(os.path.join(hd, n), "wb") as f:
                 f.write(g)
+        # the pinned profiles the collector reads next to itself (v1.17.0)
+        g = git(a.rc_repo, "show", f"{rc}:release/acceptance-harness/compat-profiles.json")
+        if g is not None:
+            with open(os.path.join(hd, "compat-profiles.json"), "wb") as f:
+                f.write(g)
+        elif SCOPE == "representative":
+            v.ok(False, "I compat-profiles.json available at rc_commit")
+            return
         with open(os.path.join(hd, "collect-evidence.py"), "wb") as f:
             f.write(collector)
         ev = os.path.join(t, "evidence")
@@ -589,8 +888,14 @@ def reproduce(v, a, root, meta, col, collector):
             # a patch-scope set (manifest /2): the collector gates on the
             # approved target set, never on the runs it finds
             env.update(SINTER_ACCEPTANCE_SCOPE="patch", SINTER_P5_TARGETS=",".join(LABELS))
-        p = subprocess.run([sys.executable, "-I", os.path.join(hd, "collect-evidence.py"), ev, "--write-verdict"],
-                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        elif SCOPE == "representative":
+            env.update(SINTER_ACCEPTANCE_SCOPE="representative")
+        extra = []
+        if (meta.get("acceptance") or {}).get("owner_exceptions"):
+            # the decision the Owner approves, from the set (== the bundled copy)
+            extra = ["--owner-exceptions", os.path.join(root, OWNER_EXCEPTIONS_MEMBER)]
+        p = subprocess.run([sys.executable, "-I", os.path.join(hd, "collect-evidence.py"), ev, *extra,
+                            "--write-verdict"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         v.ok(p.returncode == 0 and p.stdout == rd(root, CR + f"runs/{last_id}/collect.txt"),
              "I collector reproduces the last run's output")
         v.ok(os.path.exists(os.path.join(ev, "summary.txt"))
@@ -616,7 +921,7 @@ def resanitize(v, a, meta, bundle, runtime_raw):
                                                          "SINTER_SANITIZE_PATTERNS") if k in os.environ})
         for d in sorted(os.listdir(runs)):
             label = json.loads(rd(os.path.join(runs, d), "run.json")).get("label")
-            if not v.ok(label in LABELS, f"I run {d}: label is a target label", repr(label)):
+            if not v.ok(label in RUN_LABELS, f"I run {d}: label is a target label", repr(label)):
                 continue
             seen[label] = seen.get(label, 0) + 1
             out = os.path.join(t, f"{label}.log")
@@ -625,10 +930,14 @@ def resanitize(v, a, meta, bundle, runtime_raw):
             v.ok(p.returncode == 0 and os.path.exists(out) and bundle.get(f"logs/{label}.log") == rd(t, f"{label}.log"),
                  f"I {label}: bundle log == RC sanitize.py applied to the recorded raw log",
                  p.stderr.decode(errors="replace").strip()[:200])
-    v.ok(sorted(seen) == sorted(LABELS) and set(seen.values()) == {1}, "I exactly one recorded run per target label",
+    v.ok(sorted(seen) == sorted(RUN_LABELS) and set(seen.values()) == {1}, "I exactly one recorded run per target label",
          str(seen))
     v.ok(all(rd(os.path.join(runs, d, "scripts"), "SHA256SUMS") == runtime_raw for d in os.listdir(runs)),
          "I every recorded run's scripts/SHA256SUMS == the runtime record in the set")
+
+
+def not_run_set(man):
+    return bool(man.get("not_run_targets"))
 
 
 def record_fields(v, ev, man):
@@ -660,9 +969,21 @@ def record_fields(v, ev, man):
                 "finished_at": rj.get("finished_at"), "image": rj.get("source_image") or None}
         for k, w in want.items():
             v.ok(w is not None and t.get(k) == w, f"M {lb}: {k} == recorded value")
-        v.ok(rj.get("verdict") == "PASS" and t.get("verdict") == "PASS", f"M {lb}: recorded run and manifest PASS")
+        rep = SCOPE == "representative"
+        if rep and t.get("level") == "compat":
+            pr = t.get("profile") if isinstance(t.get("profile"), dict) else {}
+            v.ok(rj.get("verdict") == "PASS_PROFILE" and t.get("verdict") == "PASS_PROFILE"
+                 and rj.get("profile") == pr.get("name") and rj.get("profile_sha256") == pr.get("sha256"),
+                 f"M {lb}: recorded run and manifest PASS_PROFILE with the pinned profile")
+        else:
+            v.ok(rj.get("verdict") == "PASS" and t.get("verdict") == "PASS", f"M {lb}: recorded run and manifest PASS")
+        if rep or not_run_set(man):
+            env = t.get("environment") if isinstance(t.get("environment"), dict) else {}
+            ex = execution_of(raw)
+            v.ok((ex or None) == (env.get("execution") or None) and (ex is not None or not rep),
+                 f"M {lb}: environment.execution == the raw log's platform observation", f"log={ex}")
         if len(end) == 1:
-            v.ok(t.get("checks") == end_line_checks(end[0]), f"M {lb}: checks == raw end line")
+            v.ok(t.get("checks") == end_line_checks(end[0], rep), f"M {lb}: checks == raw end line")
         else:
             v.ok(False, f"M {lb}: checks == raw end line", "no single end line")
         starts.append(rj.get("started_at") or "")
@@ -673,9 +994,12 @@ def record_fields(v, ev, man):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description="Verify a sinter-approval-set/2 or /3 directory.")
+    ap = argparse.ArgumentParser(description="Verify a sinter-approval-set/2, /3 or /4 directory.")
     ap.add_argument("set")
     ap.add_argument("--approved-digest", help="the APPROVAL_SET_DIGEST the Owner approved")
+    ap.add_argument("--approved-owner-exceptions-sha256", metavar="HEX",
+                    help="the SHA-256 of the Owner exceptions decision the Owner's approval names (schema /4 with "
+                         "NOT-RUN targets; required with --approved-digest for such a set, refused for any other)")
     ap.add_argument("--expect-rc", help="the RC_COMMIT this set must belong to")
     ap.add_argument("--expect-version", help="the version this set must belong to")
     ap.add_argument("--rc-repo", help="git repository containing rc_commit (enables H; needed by --evidence)")
@@ -689,6 +1013,9 @@ def main(argv):
         return 2
     if a.approved_digest is not None and not HEX64.match(a.approved_digest):
         print("usage: --approved-digest must be 64 lowercase hex", file=sys.stderr)
+        return 2
+    if a.approved_owner_exceptions_sha256 is not None and not HEX64.match(a.approved_owner_exceptions_sha256):
+        print("usage: --approved-owner-exceptions-sha256 must be 64 lowercase hex", file=sys.stderr)
         return 2
     if a.expect_rc is not None and not HEX40.match(a.expect_rc):
         print("usage: --expect-rc must be a full 40-hex commit id", file=sys.stderr)
@@ -711,19 +1038,50 @@ def main(argv):
         return 1
     for p in v.passed:
         print(f"PASS {p}")
+    exc_sha = ((v.acceptance or {}).get("owner_exceptions") or {}).get("sha256") if v.not_run else None
+    if exc_sha:
+        if a.approved_owner_exceptions_sha256 is not None and a.approved_owner_exceptions_sha256 != exc_sha:
+            v.errors.append(f"approved Owner exceptions decision {a.approved_owner_exceptions_sha256} != the set's {exc_sha}")
+        elif a.approved_digest is not None and a.approved_owner_exceptions_sha256 is None:
+            v.errors.append("the set has NOT-RUN targets under an Owner exceptions decision; an approval covers it only "
+                            "when it names the decision: --approved-owner-exceptions-sha256 " + exc_sha)
+    elif a.approved_owner_exceptions_sha256 is not None:
+        v.errors.append("--approved-owner-exceptions-sha256: the set records no Owner exceptions decision")
     for e in v.errors:
         print(f"FAIL {e}", file=sys.stderr)
+    if v.acceptance is not None and not v.errors:
+        # what the Owner approves, in the terms of the approval (schema /4)
+        acc = v.acceptance
+        cp = acc.get("compat_profile") or {}
+        print(f"ACCEPTANCE scope={acc.get('scope')} verdict={acc.get('verdict')}"
+              + (f" compat_profile={cp.get('version')} {cp.get('sha256')}" if cp else ""))
+        for t in acc.get("targets", []):
+            print(f"TARGET {t['label']} level={t['level']} profile={t['profile'] or '-'} verdict={t['verdict']} "
+                  f"execution={t['execution'] or 'not-recorded'} driver={t['driver'] or '-'}")
+        for t in acc.get("not_run_targets", []):
+            print(f"NOT-RUN {t['label']} (never PASS) reason: {t['reason']}")
+        if exc_sha:
+            print(f"OWNER_EXCEPTIONS_SHA256 {exc_sha} ({OWNER_EXCEPTIONS_MEMBER})")
     print(f"APPROVAL_SET_DIGEST {digest}")
     if v.errors:
         print("RESULT: APPROVAL SET INVALID")
         return 1
+    names = ", ".join(sorted(v.not_run))
     if a.approved_digest is None:
-        print("RESULT: PENDING_OWNER_APPROVAL (set valid; no Owner-approved digest supplied; this is not GO)")
+        if exc_sha:
+            print(f"RESULT: {PENDING_EXCEPTIONS} (set valid; NOT-RUN under the Owner decision {exc_sha}: {names}; "
+                  "no Owner-approved digest supplied; this is not GO)")
+        else:
+            print("RESULT: PENDING_OWNER_APPROVAL (set valid; no Owner-approved digest supplied; this is not GO)")
         return 3
     if a.approved_digest != digest:
         print(f"FAIL approved digest {a.approved_digest} != current {digest}", file=sys.stderr)
         print("RESULT: APPROVAL SET DIFFERS FROM THE OWNER-APPROVED SET")
         return 1
+    if exc_sha:
+        print(f"RESULT: APPROVAL SET MATCHES THE OWNER-APPROVED DIGEST AND OWNER EXCEPTIONS DECISION "
+              f"({VERDICT_EXCEPTIONS}, never GO; NOT-RUN: {names}; release still requires RELEASE.md steps 13-17)")
+        return 0
     print("RESULT: APPROVAL SET MATCHES THE OWNER-APPROVED DIGEST (release GO still requires RELEASE.md steps 13-17)")
     return 0
 
