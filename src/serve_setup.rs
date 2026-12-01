@@ -924,9 +924,14 @@ pub fn init(
     }
     // The key directory's identity, recorded right after root created it
     // (it is still root's 0700 directory here); handed over last.
-    let key_dir_id: Option<(u64, u64)> = match (svc, &key_dir) {
+    // The descriptor is held until the hand-over, so the inode cannot be
+    // reused by a replacement (re-audit: ext4 inode reuse).
+    let key_dir_id: Option<std::fs::File> = match (svc, &key_dir) {
         (Some(_), Some(kd)) => {
-            let m = std::fs::symlink_metadata(kd)
+            let held = crate::securefile::open_dir_nofollow(kd)
+                .map_err(|e| invalid(format!("cannot open {}: {e}", kd.display())))?;
+            let m = held
+                .metadata()
                 .map_err(|e| invalid(format!("cannot inspect {}: {e}", kd.display())))?;
             if !m.is_dir() || m.uid() != 0 {
                 return Err(invalid(format!(
@@ -934,7 +939,7 @@ pub fn init(
                     kd.display()
                 )));
             }
-            Some((m.dev(), m.ino()))
+            Some(held)
         }
         _ => None,
     };
@@ -974,7 +979,7 @@ pub fn init(
         ))
     })?;
     rb.files.push(opts.config.clone());
-    if let (Some(ids), Some(kd), Some(id)) = (svc, &key_dir, key_dir_id) {
+    if let (Some(ids), Some(kd), Some(id)) = (svc, &key_dir, key_dir_id.as_ref()) {
         // Last: the key directory goes to the service user (descriptor
         // opened without following a link, identity re-checked). Root makes
         // no further path change inside it (a rollback only unlinks).

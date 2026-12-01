@@ -160,26 +160,31 @@ pub(crate) fn publish_new_owned_hooked(
     Ok(())
 }
 
-/// `fchown` a directory through a descriptor opened without following a
-/// link, after checking that it is still the directory identified by
-/// `expect` (device, inode) when it was created.
-pub fn chown_dir_verified(
-    dir: &Path,
-    expect: (u64, u64),
-    owner: (u32, u32),
-) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let d = OpenOptions::new()
+/// Open a directory without following a link, to hold it from creation
+/// until [`chown_dir_verified`]. While the descriptor is open the directory's
+/// inode cannot be freed, so its (device, inode) cannot be reused by a
+/// replacement (ext4 reuses a freed inode number at once).
+pub fn open_dir_nofollow(dir: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)?;
-    let m = d.metadata()?;
-    if !m.is_dir() || (m.dev(), m.ino()) != expect {
+        .open(dir)
+}
+
+/// `fchown` the directory `held` (opened by [`open_dir_nofollow`] right
+/// after it was created) after checking that `dir`, opened again without
+/// following a link, is still that same directory (device, inode). The
+/// change goes to the held descriptor, never through the name.
+pub fn chown_dir_verified(dir: &Path, held: &File, owner: (u32, u32)) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let h = held.metadata()?;
+    let now = open_dir_nofollow(dir)?.metadata()?;
+    if !h.is_dir() || !now.is_dir() || (now.dev(), now.ino()) != (h.dev(), h.ino()) {
         return Err(std::io::Error::other(
             "the directory was replaced after it was created",
         ));
     }
-    fchown_fd(&d, owner.0, owner.1)
+    fchown_fd(held, owner.0, owner.1)
 }
 
 fn sync_dir(out: &Path) {
@@ -301,23 +306,27 @@ mod tests {
 
     #[test]
     fn directory_chown_refuses_a_replaced_directory() {
-        use std::os::unix::fs::MetadataExt;
         let d = tempfile::tempdir().unwrap();
         let a = d.path().join("a");
         std::fs::create_dir(&a).unwrap();
-        let m = std::fs::symlink_metadata(&a).unwrap();
-        let id = (m.dev(), m.ino());
-        chown_dir_verified(&a, id, me()).unwrap();
+        let held = open_dir_nofollow(&a).unwrap();
+        chown_dir_verified(&a, &held, me()).unwrap();
         // Replaced by a symbolic link to another directory: refused.
         let other = d.path().join("other");
         std::fs::create_dir(&other).unwrap();
         std::fs::remove_dir(&a).unwrap();
         std::os::unix::fs::symlink(&other, &a).unwrap();
-        assert!(chown_dir_verified(&a, id, me()).is_err());
-        // Replaced by another directory: refused.
+        assert!(chown_dir_verified(&a, &held, me()).is_err());
+        // Replaced by another directory: refused. The held descriptor keeps
+        // the removed inode allocated, so even a file system that reuses
+        // inode numbers at once (ext4) gives the new directory another one.
         std::fs::remove_file(&a).unwrap();
         std::fs::create_dir(&a).unwrap();
-        assert!(chown_dir_verified(&a, id, me()).is_err());
+        assert!(chown_dir_verified(&a, &held, me()).is_err());
+        // A symbolic link cannot be held either.
+        let l = d.path().join("l");
+        std::os::unix::fs::symlink(&other, &l).unwrap();
+        assert!(open_dir_nofollow(&l).is_err());
     }
 
     #[test]
