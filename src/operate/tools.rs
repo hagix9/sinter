@@ -107,19 +107,15 @@ pub fn open(
     open_checked(store, reg, Box::new(SshRead))
 }
 
-/// An administrator's check of an operate store as root (`sinter serve
-/// check --name/--all`, ADR 0007): the same checks as [`open`] except the
-/// `sinter-mcp` identity, which only the tunnel's own start can satisfy.
-/// Refused unless this process is root. Serves nothing.
+/// An administrator's check of an operate store (`sinter serve check|start
+/// --name/--all`, ADR 0007): the same checks as [`open`] except the
+/// `sinter-mcp` identity, which only the tunnel's own start can satisfy (and
+/// does: `sinter serve --name` and `sinter mcp` use [`open`]). The context is
+/// used for checks only; nothing is served from it.
 pub fn open_unattended(
     store_path: &std::path::Path,
     reg: &TargetRegistry,
 ) -> crate::error::Result<OperateContext> {
-    if super::euid() != 0 {
-        return Err(super::err(
-            "the administrator's store check runs as root only",
-        ));
-    }
     let boot = approve::bootstrap_policy(store_path)?;
     if !boot.operate.enabled {
         return Err(super::err(

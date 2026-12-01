@@ -718,7 +718,7 @@ pub struct Preflight {
     pub profile: Option<String>,
     /// Who must own the key file; `None`: the user running this process.
     pub key_owner: Option<KeyOwner>,
-    /// An administrator's check as root (`serve check --name/--all`): the
+    /// An administrator's check (`serve check|start --name/--all`): the
     /// operate store is checked without the `sinter-mcp` identity check
     /// that the tunnel's own start performs.
     pub admin: bool,
@@ -751,7 +751,7 @@ pub fn preflight_with(
                 .as_deref()
                 .ok_or_else(|| invalid("operate needs mcp.targets_file"))?,
         )?;
-        let ctx = if how.admin && unsafe { libc::geteuid() } == 0 {
+        let ctx = if how.admin {
             crate::operate::tools::open_unattended(store, &reg)
         } else {
             crate::operate::tools::open(store, &reg)

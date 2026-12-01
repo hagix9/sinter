@@ -113,7 +113,8 @@ address or `user@host` is an unknown target), and every unexpected argument
 is refused (`unexpected parameter`; operate tools likewise). Tested for both
 host tools and every operate request tool.
 
-**Skills.** Shared, immutable, digest-checked registry snapshots are reused
+**Skills.** Each profile may also name its own `[mcp] skills_registry`.
+Shared, immutable, digest-checked registry snapshots are reused
 by every profile; nothing is copied per profile (the 136 AWS Skills exist
 once). Scripts are still never executed; scope `local` never reaches a
 tunnel; credentials are never served (registry screening unchanged).
@@ -121,7 +122,8 @@ tunnel; credentials are never served (registry screening unchanged).
 ### 3.4 Operate per profile (D4)
 
 Each profile with operate has its own store (e.g.
-`/var/lib/sinter-apply-<name>`) with its own `policy.toml`,
+`/var/lib/sinter-apply-<name>`) with its own `policy.toml` (and so its own
+recipe roots, target allowlists and approval policy),
 `allowed_signers`, `executor.toml` (distinct `runner_id` and write key), its
 own MCP account and run-view group, and its own runner instance
 (`sinter-runner@<name>.service` = `sinter runner --store
@@ -198,8 +200,8 @@ enabled` in the policy). `serve stop` says so.
 | Command | Behaviour |
 |---|---|
 | `sinter serve [--name X [--profiles-dir D]]` | Run a profile (Linux): load + enabled + `service_user` (and never as root) + preflight + start. |
-| `serve init --name X [--systemd] [--service-user U]` | Write `<dir>/X.toml` **disabled** and the key; as root the key and its directory `<dir>/keys/X/` belong to `U` (must exist; never root), the profile is root 0644; `--systemd` prints the drop-in and the filled template. Never installs, enables or starts. |
-| `serve check --name X \| --all` | Preflight as an administrator (as root: key checked against the profile's `service_user`, the store checked without the `sinter-mcp` identity), `tunnel-client doctor`, and with `--all` the cross-profile refusals; per-profile results, a broken profile never hides the others. Exit 0/2/3. |
+| `serve init --name X [--systemd] [--service-user U]` | Write `<dir>/X.toml` **disabled** and the key; as root `--service-user` is required and the key and its directory `<dir>/keys/X/` belong to `U` (must exist; never root), the profile is root 0644; `--systemd` prints the drop-in and the filled template. Never installs, enables or starts. |
+| `serve check --name X \| --all` | Preflight as an administrator (the key checked against the profile's `service_user` when set; the operate store checked without the `sinter-mcp` identity, which only the tunnel's own start can satisfy and does check), `tunnel-client doctor`, and with `--all` the cross-profile refusals; per-profile results, a broken profile never hides the others. Exit 0/2/3. |
 | `serve start --name X \| --all` | `/usr/bin/systemctl start sinter-tunnel@X.service` (absolute path, cleared environment). Disabled: refused (exit 2). `--all`: only enabled profiles passing the static checks and the cross-profile refusals (no client is run as root here). |
 | `serve stop --name X \| --all` | `systemctl stop sinter-tunnel@X.service`; `--all` stops every loaded `sinter-tunnel@*.service`. Needs no valid profile file. |
 | `serve status [--name X]` | `systemctl show` (LoadState, ActiveState, SubState, Result, NRestarts, ExecMainStartTimestamp, UnitFileState) and `connection: not reported`. |
@@ -272,6 +274,18 @@ untouched.
 - A profile file edited by root takes effect at the next start; a running
   tunnel keeps the configuration it started with.
 - The host lock serialises only runners sharing one lock directory.
+- Upgrade within the v1.17.0 development line: a `sinter-runner.service`
+  written by an earlier development build (before this change) lacks the
+  host lock directory in `ReadWritePaths=`, and the runner now refuses to
+  start without `/var/lib/sinter-apply-hostlocks` (owner the runner account,
+  0700). Re-run `sinter runner init` (it never overwrites the unit: edit
+  `ReadWritePaths=` by hand) or create the directory and extend the unit. No
+  released version is affected (tunnel apply is new in v1.17.0).
+- The runner logs `HostBusy` for a waiting approval at every poll (every 5 s
+  by default) in its journal; the ledger records only claims and outcomes.
+- The `--mcp.command` flags are `--skills-namespaces <list>` /
+  `--no-registry-skills` (D3 named `--skills-namespace`; an explicit empty
+  list needed its own flag).
 - `check --all` and `start --all` see only the profiles directory; a tunnel
   started by hand with `--config` elsewhere is invisible to them.
 - `status` cannot show whether ChatGPT is connected.

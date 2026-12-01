@@ -1644,6 +1644,11 @@ fn serve_setup_command(cmd: ServeCommand) -> Result<u8, SinterError> {
                 }
                 None => None,
             };
+            if profile.is_some() && a.service_user.is_none() && unsafe { libc::geteuid() } == 0 {
+                return Err(SinterError::schema(
+                    "serve: init --name as root needs --service-user <account> (each profile runs as its own account)",
+                ));
+            }
             let config = match &profile {
                 Some((n, d)) => d.profile_path(n),
                 None => serve_config_or_default(a.config)?,
