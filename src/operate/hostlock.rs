@@ -103,11 +103,63 @@ impl HostLockDir {
             }
             Err(e) => return Err(err(format!("host_lock_dir {}: {}", shown, e))),
         }
-        Ok(HostLockDir {
+        let d = HostLockDir {
             path: path.to_path_buf(),
             dir,
             uid: acc.runner_uid,
-        })
+        };
+        // Audit L-3: prove at start that a lock file can be created and
+        // locked here (a unit whose ReadWritePaths= lacks the directory sees
+        // it read-only and would otherwise fail only at the first claim).
+        d.probe()?;
+        Ok(d)
+    }
+
+    fn probe(&self) -> Result<()> {
+        // A new entry must be creatable (a lock file for a host not seen
+        // before is created at its first claim) and removable.
+        let fresh = format!("runner-probe-{}.tmp", super::fsx::random_hex(8)?);
+        match self.dir.create_excl(&fresh, b"", 0o600, None) {
+            Ok(true) => self.dir.remove_file(&fresh)?,
+            Ok(false) => {}
+            Err(e) => {
+                return Err(err(format!(
+                    "host_lock_dir {}: cannot create a lock file ({}); is it writable for the runner (systemd ReadWritePaths=)?",
+                    self.dir.shown,
+                    e.message.trim_start_matches("operate: ")
+                )))
+            }
+        }
+        let name = "runner-probe.lock";
+        let shown = format!("{}/{}", self.dir.shown, name);
+        let (f, st) = self.dir.open_lock(name).map_err(|e| {
+            err(format!(
+                "host_lock_dir {}: cannot create a lock file ({}); is it writable for the runner (systemd ReadWritePaths=)?",
+                self.dir.shown,
+                e.message.trim_start_matches("operate: ")
+            ))
+        })?;
+        if st.kind != Kind::File || st.uid != self.uid || st.nlink != 1 || st.mode & 0o077 != 0 {
+            return Err(err(format!(
+                "{}: a lock file must be a regular file of the runner account with mode 0600 and one link; refused",
+                shown
+            )));
+        }
+        // SAFETY: flock on a descriptor we own; released when `f` is dropped.
+        let rc = unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&f),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        if rc != 0 {
+            let e = std::io::Error::last_os_error();
+            // Another runner probing at this instant: locking works.
+            if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(err(format!("{}: flock: {}", shown, e)));
+            }
+        }
+        Ok(())
     }
 
     /// Take every lock of `keys` (host key SHA-256 values, deduplicated and
@@ -175,4 +227,166 @@ pub fn keys_for(body: &serde_json::Value, exec: &super::policy::Executor) -> Vec
     out.sort();
     out.dedup();
     out
+}
+
+/// One pinned target, for the consistency rules below.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    /// Where it comes from (store path), for messages.
+    pub store: String,
+    pub target: String,
+    pub host: String,
+    pub port: u16,
+    pub host_key_sha256: String,
+}
+
+/// The pins of an executor configuration.
+pub fn pins_of(store: &str, exec: &super::policy::Executor) -> Vec<Pin> {
+    exec.targets
+        .iter()
+        .map(|(n, t)| Pin {
+            store: store.to_string(),
+            target: n.clone(),
+            host: t.host.trim().to_ascii_lowercase(),
+            port: t.port,
+            host_key_sha256: t.host_key_sha256.clone(),
+        })
+        .collect()
+}
+
+/// Audit M-2: the same host name and port (as written, before name
+/// resolution) must carry the same pinned host key everywhere; two pins
+/// for one name mean the lock keys would differ for one host.
+pub fn pin_conflicts(pins: &[Pin]) -> Vec<String> {
+    pin_conflict_pairs(pins)
+        .into_iter()
+        .map(|(i, j)| pin_conflict_message(&pins[i], &pins[j]))
+        .collect()
+}
+
+/// The index pairs of [`pin_conflicts`].
+pub fn pin_conflict_pairs(pins: &[Pin]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (i, a) in pins.iter().enumerate() {
+        for (j, b) in pins.iter().enumerate().skip(i + 1) {
+            if a.host == b.host && a.port == b.port && a.host_key_sha256 != b.host_key_sha256 {
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+pub fn pin_conflict_message(a: &Pin, b: &Pin) -> String {
+    format!(
+        "{}:{} is pinned with different host keys (target {} in {} and target {} in {}); every name of one host must pin the same key",
+        a.host, a.port, a.target, a.store, b.target, b.store
+    )
+}
+
+/// Audit M-2, runner side: other operate stores next to this one (the
+/// conventional `<dir>/sinter-apply` and `<dir>/sinter-apply-<name>`) must
+/// use the same host lock directory and must not pin one host name and
+/// port with another key. A sibling whose executor.toml cannot be read or
+/// parsed is reported in the returned notes (its own runner refuses to
+/// start); a conflict is an error. Stores elsewhere are not seen here
+/// (`sinter serve check --all` checks every profile's store).
+pub fn check_sibling_stores(store: &Path, own: &super::policy::Executor) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let Some(parent) = store.parent() else {
+        return Ok(notes);
+    };
+    let own_name = store.file_name().map(|n| n.to_os_string());
+    let mut pins = pins_of(&store.display().to_string(), own);
+    let mut problems = Vec::new();
+    let rd = match std::fs::read_dir(parent) {
+        Ok(r) => r,
+        Err(e) => {
+            notes.push(format!("cannot list {}: {}", parent.display(), e));
+            return Ok(notes);
+        }
+    };
+    let mut names: Vec<std::ffi::OsString> =
+        rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect();
+    names.sort();
+    for n in names {
+        let Some(s) = n.to_str() else { continue };
+        if !(s == "sinter-apply" || s.starts_with("sinter-apply-")) || Some(&n) == own_name.as_ref()
+        {
+            continue;
+        }
+        let dir = parent.join(&n);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            _ => continue,
+        }
+        let ex = dir.join(super::layout::EXECUTOR);
+        let bytes = match std::fs::symlink_metadata(&ex) {
+            Ok(m) if m.is_file() && m.len() <= 1024 * 1024 => match std::fs::read(&ex) {
+                Ok(b) => b,
+                Err(e) => {
+                    notes.push(format!("{}: {}", ex.display(), e));
+                    continue;
+                }
+            },
+            Ok(_) => {
+                notes.push(format!(
+                    "{}: not a regular file of at most 1 MiB",
+                    ex.display()
+                ));
+                continue;
+            }
+            Err(_) => continue, // not a store (e.g. the host lock directory)
+        };
+        let other = match super::policy::Executor::parse(&bytes) {
+            Ok(e) => e,
+            Err(e) => {
+                notes.push(format!("{}: {}", ex.display(), e.message));
+                continue;
+            }
+        };
+        if other.host_lock_dir() != own.host_lock_dir() {
+            problems.push(format!(
+                "store {} uses host_lock_dir {}, this store {}; every runner must share one host lock directory",
+                dir.display(),
+                other.host_lock_dir().display(),
+                own.host_lock_dir().display()
+            ));
+        }
+        pins.extend(pins_of(&dir.display().to_string(), &other));
+    }
+    problems.extend(pin_conflicts(&pins));
+    if !problems.is_empty() {
+        return Err(err(format!(
+            "host lock consistency (ADR 0007): {}",
+            problems.join("; ")
+        )));
+    }
+    Ok(notes)
+}
+
+/// Audit M-2: the runner's known_hosts must hold exactly one key for the
+/// target's connection identity, and it must be the pinned one. With one
+/// known key the runner's host-key preference negotiates exactly that key,
+/// so the lock key (the pin) is the key of the connection.
+pub fn check_known_hosts_pin(exec: &super::policy::Executor, target: &str) -> Result<()> {
+    let t = exec.target(target)?;
+    let keys = crate::executor::known_host_keys(Path::new(&exec.known_hosts), &t.host, t.port)
+        .map_err(|e| err(format!("target {}: {}", target, e.message)))?;
+    match keys.as_slice() {
+        [(_, sha)] if *sha == t.host_key_sha256 => Ok(()),
+        [(_, _)] => Err(err(format!(
+            "target {}: the key in known_hosts for this host is not the pinned host_key_sha256",
+            target
+        ))),
+        [] => Err(err(format!(
+            "target {}: known_hosts holds no key for this host",
+            target
+        ))),
+        many => Err(err(format!(
+            "target {}: known_hosts holds {} keys for this host; keep exactly the pinned one so that the negotiated key is the pinned key (ADR 0007)",
+            target,
+            many.len()
+        ))),
+    }
 }

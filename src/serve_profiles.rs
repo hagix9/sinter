@@ -351,6 +351,11 @@ pub struct StoreFacts {
     pub runner_id: Option<String>,
     pub mcp_user: Option<String>,
     pub runview_group: Option<String>,
+    /// executor.toml `host_lock_dir` (default applied).
+    pub host_lock_dir: Option<PathBuf>,
+    /// The pinned executor targets (host, port, host key).
+    #[cfg(unix)]
+    pub pins: Vec<crate::operate::hostlock::Pin>,
     pub problems: Vec<String>,
 }
 
@@ -370,7 +375,19 @@ pub fn store_facts(store: &Path) -> StoreFacts {
     match std::fs::symlink_metadata(&ex) {
         Ok(m) if m.is_file() && m.len() <= 1024 * 1024 => match std::fs::read(&ex) {
             Ok(b) => match crate::operate::policy::Executor::parse(&b) {
-                Ok(e) => f.runner_id = Some(e.runner_id),
+                Ok(e) => {
+                    f.host_lock_dir = Some(e.host_lock_dir());
+                    f.pins = crate::operate::hostlock::pins_of(&store.display().to_string(), &e);
+                    // The runner will refuse a target whose known_hosts does
+                    // not hold exactly the pinned key (audit M-2).
+                    for name in e.targets.keys() {
+                        if let Err(x) = crate::operate::hostlock::check_known_hosts_pin(&e, name) {
+                            f.problems
+                                .push(x.message.trim_start_matches("operate: ").to_string());
+                        }
+                    }
+                    f.runner_id = Some(e.runner_id)
+                }
                 Err(e) => f.problems.push(format!("executor.toml: {}", e.message)),
             },
             Err(e) => f.problems.push(format!(
@@ -391,7 +408,90 @@ pub fn store_facts(store: &Path) -> StoreFacts {
 /// profile involved gets its own problem line. `facts` gives the store facts
 /// for each profile with an operate store (same order as `profiles`).
 pub fn cross_check(profiles: &[Profile], facts: &[Option<StoreFacts>]) -> Vec<CrossProblem> {
+    cross_check_with(profiles, facts, false)
+}
+
+/// [`cross_check`]; with `strict_accounts` (the root-owned default profiles
+/// directory) two profiles whose key files belong to the same account are
+/// refused too, whether or not they set `service_user` (audit L-1).
+pub fn cross_check_with(
+    profiles: &[Profile],
+    facts: &[Option<StoreFacts>],
+    strict_accounts: bool,
+) -> Vec<CrossProblem> {
     let mut out = Vec::new();
+    #[cfg(unix)]
+    {
+        // Audit M-2: every operate store must use one host lock directory,
+        // and one host name and port must carry one pinned key everywhere.
+        let mut dirs: Vec<(&str, &PathBuf)> = Vec::new();
+        let mut pins = Vec::new();
+        let mut owner_of_pin: Vec<&str> = Vec::new();
+        for (p, f) in profiles.iter().zip(facts) {
+            if let Some(f) = f {
+                if let Some(d) = &f.host_lock_dir {
+                    dirs.push((&p.name, d));
+                }
+                for x in &f.pins {
+                    let mut x = x.clone();
+                    x.store = format!("profile {}", p.name);
+                    pins.push(x);
+                    owner_of_pin.push(&p.name);
+                }
+            }
+        }
+        for (i, (na, da)) in dirs.iter().enumerate() {
+            for (nb, db) in &dirs[i + 1..] {
+                if da != db {
+                    for (who, other) in [(na, nb), (nb, na)] {
+                        out.push(CrossProblem {
+                            profile: who.to_string(),
+                            message: format!(
+                                "its store uses another host_lock_dir than profile {other}; every runner must share one host lock directory"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        for (i, j) in crate::operate::hostlock::pin_conflict_pairs(&pins) {
+            let m = crate::operate::hostlock::pin_conflict_message(&pins[i], &pins[j]);
+            let mut who = vec![owner_of_pin[i]];
+            if owner_of_pin[j] != owner_of_pin[i] {
+                who.push(owner_of_pin[j]);
+            }
+            for w in who {
+                out.push(CrossProblem {
+                    profile: w.to_string(),
+                    message: m.clone(),
+                });
+            }
+        }
+        if strict_accounts {
+            use std::os::unix::fs::MetadataExt;
+            let owners: Vec<Option<u32>> = profiles
+                .iter()
+                .map(|p| {
+                    std::fs::symlink_metadata(&p.cfg.api_key_file)
+                        .ok()
+                        .map(|m| m.uid())
+                })
+                .collect();
+            for (i, a) in profiles.iter().enumerate() {
+                for (j, b) in profiles.iter().enumerate() {
+                    if i != j && owners[i].is_some() && owners[i] == owners[j] {
+                        out.push(CrossProblem {
+                            profile: a.name.clone(),
+                            message: format!(
+                                "its key file belongs to the same account as profile {}'s; each profile runs as its own account",
+                                b.name
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
     let mut add = |p: &str, m: String| {
         out.push(CrossProblem {
             profile: p.to_string(),

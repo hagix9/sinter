@@ -341,6 +341,20 @@ impl Dir {
         }
     }
 
+    /// Remove a file entry (never follows a link: the entry itself goes).
+    pub fn remove_file(&self, name: &str) -> Result<()> {
+        let c = cname(name)?;
+        // SAFETY: valid NUL-terminated name relative to our descriptor.
+        if unsafe { libc::unlinkat(self.raw(), c.as_ptr(), 0) } != 0 {
+            return Err(err(format!(
+                "{}: cannot remove: {}",
+                self.shown_of(name),
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
+    }
+
     /// Open (creating with 0600 if missing) a lock file for `flock`: never a
     /// symbolic link, never blocking on a FIFO; returns the descriptor and
     /// its status (checked by the caller). Nothing is written to it.

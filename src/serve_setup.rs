@@ -259,22 +259,48 @@ fn user_ids(user: &str) -> Option<(u32, u32)> {
     Some((pw.pw_uid, pw.pw_gid))
 }
 
-/// An existing key directory of a service user: a real directory owned by
-/// that user with no group or other permission bits.
-fn check_owned_private_dir(dir: &Path, uid: u32) -> Result<(), SinterError> {
-    let m = std::fs::symlink_metadata(dir)
-        .map_err(|e| invalid(format!("cannot inspect {}: {e}", dir.display())))?;
-    if m.file_type().is_symlink() || !m.is_dir() {
-        return Err(invalid(format!(
-            "{} is not a real directory",
-            dir.display()
-        )));
+/// Whether only `uid` controls the executable `client`: every component of
+/// the configured path and of its resolved path (a symbolic link included)
+/// is owned by `uid`, every directory is not writable by group or others,
+/// and the resolved file is a regular file owned by `uid` and not writable
+/// by group or others. `stop_at` ends the walk upwards (tests only; `None`:
+/// up to `/`). The reason names no file content.
+pub fn client_controlled_by(client: &Path, uid: u32, stop_at: Option<&Path>) -> Result<(), String> {
+    fn chain(p: &Path, uid: u32, stop_at: Option<&Path>) -> Result<(), String> {
+        let mut cur = Some(p);
+        while let Some(c) = cur {
+            if c.as_os_str().is_empty() {
+                break;
+            }
+            let m = std::fs::symlink_metadata(c)
+                .map_err(|e| format!("cannot inspect {}: {e}", c.display()))?;
+            if m.uid() != uid {
+                return Err(format!("{} is not owned by uid {uid}", c.display()));
+            }
+            if m.is_dir() && m.permissions().mode() & 0o022 != 0 {
+                return Err(format!("{} is writable by group or others", c.display()));
+            }
+            if stop_at == Some(c) {
+                break;
+            }
+            cur = c.parent();
+        }
+        Ok(())
     }
-    if m.uid() != uid || m.permissions().mode() & 0o077 != 0 {
-        return Err(invalid(format!(
-            "{} must belong to the service user with mode 0700",
-            dir.display()
-        )));
+    if !client.is_absolute() {
+        return Err("tunnel.client is not an absolute path".into());
+    }
+    chain(client, uid, stop_at)?;
+    let real = std::fs::canonicalize(client)
+        .map_err(|e| format!("cannot resolve {}: {e}", client.display()))?;
+    chain(&real, uid, stop_at)?;
+    let m =
+        std::fs::metadata(&real).map_err(|e| format!("cannot inspect {}: {e}", real.display()))?;
+    if !m.is_file() || m.permissions().mode() & 0o022 != 0 {
+        return Err(format!(
+            "{} is not a regular file closed to group and others",
+            real.display()
+        ));
     }
     Ok(())
 }
@@ -572,6 +598,18 @@ fn diagnose(
         out,
         "check: configuration, key file (not read), client and targets file: OK"
     );
+    // Audit M-3: a named profile checked as root runs `tunnel-client doctor`
+    // only if root alone controls the client (the file, the path to it and
+    // what a symbolic link resolves to). Otherwise doctor is not run.
+    if how.profile.is_some() && euid() == 0 {
+        if let Err(why) = client_controlled_by(&cfg.client, 0, None) {
+            let _ = writeln!(
+                out,
+                "check: tunnel-client doctor NOT RUN as root: {why}; install the client root-owned and not writable by group or others (or run the check as the profile's service user)"
+            );
+            return Ok(crate::serve::EXIT_CONFIG);
+        }
+    }
     match run_client(&cfg.client, &doctor_args(cfg, &mcp)) {
         Ok((Some(0), so, _)) => {
             let _ = writeln!(out, "check: tunnel-client doctor: OK");
@@ -838,8 +876,13 @@ pub fn init(
         }
         let is_svc_dir = svc.is_some() && Some(d) == key_dir.as_ref();
         if is_svc_dir && std::fs::symlink_metadata(d).is_ok() {
-            check_owned_private_dir(d, svc.map(|x| x.0).unwrap_or(0))?;
-            continue;
+            // Audit M-1: root never writes into a directory the service
+            // user already controls; init creates the key directory itself
+            // and hands it over last.
+            return Err(invalid(format!(
+                "{} already exists; init creates the service user's key directory itself (remove it, or name a --key-file in a directory that does not exist yet)",
+                d.display()
+            )));
         }
         if check_dir_or_parent(d)? {
             to_create.push(d.clone());
@@ -868,17 +911,29 @@ pub fn init(
                 .map_err(|e| invalid(format!("cannot set mode 0755 on {}: {e}", d.display())))?;
         }
     }
-    if let (Some((uid, gid)), Some(kd)) = (svc, &key_dir) {
-        if to_create.iter().any(|x| x == kd) {
-            std::os::unix::fs::chown(kd, Some(uid), Some(gid)).map_err(|e| {
-                invalid(format!(
-                    "cannot hand {} to the service user: {e}",
+    // The key directory's identity, recorded right after root created it
+    // (it is still root's 0700 directory here); handed over last.
+    let key_dir_id: Option<(u64, u64)> = match (svc, &key_dir) {
+        (Some(_), Some(kd)) => {
+            let m = std::fs::symlink_metadata(kd)
+                .map_err(|e| invalid(format!("cannot inspect {}: {e}", kd.display())))?;
+            if !m.is_dir() || m.uid() != 0 {
+                return Err(invalid(format!(
+                    "{} is not the directory init created",
                     kd.display()
-                ))
-            })?;
+                )));
+            }
+            Some((m.dev(), m.ino()))
         }
-    }
-    match crate::securefile::publish_new(&key_file, key.as_bytes(), 0o600) {
+        _ => None,
+    };
+    // Audit M-1: with a service user, ownership is set on the descriptors
+    // before the names appear (never chown through a path).
+    let written = match svc {
+        Some(ids) => crate::securefile::publish_new_owned(&key_file, key.as_bytes(), 0o600, ids),
+        None => crate::securefile::publish_new(&key_file, key.as_bytes(), 0o600),
+    };
+    match written {
         Ok(()) => rb.files.push(key_file.clone()),
         Err(e) => {
             return Err(invalid(format!(
@@ -890,27 +945,32 @@ pub fn init(
     }
     drop(key);
     let config_mode = if named.is_some() { 0o644 } else { 0o600 };
-    crate::securefile::publish_new(&opts.config, config_text.as_bytes(), config_mode).map_err(
-        |e| {
-            invalid(format!(
-                "cannot write {}: {}",
-                opts.config.display(),
-                e.kind()
-            ))
-        },
-    )?;
+    let written = if svc.is_some() {
+        crate::securefile::publish_new_owned(
+            &opts.config,
+            config_text.as_bytes(),
+            config_mode,
+            (0, 0),
+        )
+    } else {
+        crate::securefile::publish_new(&opts.config, config_text.as_bytes(), config_mode)
+    };
+    written.map_err(|e| {
+        invalid(format!(
+            "cannot write {}: {}",
+            opts.config.display(),
+            e.kind()
+        ))
+    })?;
     rb.files.push(opts.config.clone());
-    if let Some((uid, gid)) = svc {
-        std::os::unix::fs::chown(&key_file, Some(uid), Some(gid)).map_err(|e| {
+    if let (Some(ids), Some(kd), Some(id)) = (svc, &key_dir, key_dir_id) {
+        // Last: the key directory goes to the service user (descriptor
+        // opened without following a link, identity re-checked). Root makes
+        // no further path change inside it (a rollback only unlinks).
+        crate::securefile::chown_dir_verified(kd, id, ids).map_err(|e| {
             invalid(format!(
                 "cannot hand {} to the service user: {e}",
-                key_file.display()
-            ))
-        })?;
-        std::os::unix::fs::chown(&opts.config, Some(0), Some(0)).map_err(|e| {
-            invalid(format!(
-                "cannot set root:root on {}: {e}",
-                opts.config.display()
+                kd.display()
             ))
         })?;
     } else if opts.systemd {
@@ -1252,7 +1312,7 @@ pub fn check_profiles(
         let _ = writeln!(out, "ignored: {i}");
     }
     let cross = if *sel == Selection::All {
-        profiles::cross_check(&ok, &facts_of(&ok))
+        profiles::cross_check_with(&ok, &facts_of(&ok), !dir.explicit)
     } else {
         Vec::new()
     };
@@ -1323,7 +1383,7 @@ pub fn start(
         worst = worst.max(crate::serve::EXIT_CONFIG);
     }
     let cross = if *sel == Selection::All {
-        profiles::cross_check(&ok, &facts_of(&ok))
+        profiles::cross_check_with(&ok, &facts_of(&ok), !dir.explicit)
     } else {
         Vec::new()
     };

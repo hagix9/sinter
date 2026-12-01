@@ -72,6 +72,17 @@ fn parent_of(out: &Path) -> PathBuf {
 
 /// A synced temporary file next to `out`, mode `mode`, holding `data`.
 fn write_temp(out: &Path, data: &[u8], mode: u32) -> std::io::Result<TempFile> {
+    write_temp_file(out, data, mode, None).map(|(t, _)| t)
+}
+
+/// [`write_temp`], optionally handing the file to `owner` (uid, gid) through
+/// its descriptor (`fchown`) before it is synced; returns the open file too.
+fn write_temp_file(
+    out: &Path,
+    data: &[u8],
+    mode: u32,
+    owner: Option<(u32, u32)>,
+) -> std::io::Result<(TempFile, File)> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -84,9 +95,91 @@ fn write_temp(out: &Path, data: &[u8], mode: u32) -> std::io::Result<TempFile> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&path)?;
     let tmp = TempFile { path, armed: true };
+    if let Some((uid, gid)) = owner {
+        fchown_fd(&f, uid, gid)?;
+        // fchown may clear mode bits on some systems: set the mode again.
+        if unsafe { libc::fchmod(f.as_raw_fd(), mode as libc::mode_t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
     f.write_all(data)?;
     full_sync(&f)?;
-    Ok(tmp)
+    Ok((tmp, f))
+}
+
+fn fchown_fd(f: &File, uid: u32, gid: u32) -> std::io::Result<()> {
+    // SAFETY: an open descriptor; never follows a path.
+    if unsafe { libc::fchown(f.as_raw_fd(), uid as libc::uid_t, gid as libc::gid_t) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// [`publish_new`] for a file that belongs to another account (a profile's
+/// service user, ADR 0007): the ownership is set on the temporary file's
+/// descriptor before the name appears, never through a path, so a symbolic
+/// link planted in the directory can never redirect a `chown`. After the
+/// hard link the final name must be that very file (device and inode
+/// compared with the descriptor); otherwise the name is removed (unlinking
+/// never follows a link) and the call fails. No fallback without hard links.
+pub fn publish_new_owned(
+    out: &Path,
+    data: &[u8],
+    mode: u32,
+    owner: (u32, u32),
+) -> std::io::Result<()> {
+    publish_new_owned_hooked(out, data, mode, owner, &|_| {})
+}
+
+pub(crate) fn publish_new_owned_hooked(
+    out: &Path,
+    data: &[u8],
+    mode: u32,
+    owner: (u32, u32),
+    before_link: &dyn Fn(&Path),
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let (tmp, f) = write_temp_file(out, data, mode, Some(owner))?;
+    before_link(&tmp.path);
+    std::fs::hard_link(&tmp.path, out)?;
+    let mine = f.metadata()?;
+    let ok = std::fs::symlink_metadata(out).is_ok_and(|m| {
+        m.file_type().is_file()
+            && m.dev() == mine.dev()
+            && m.ino() == mine.ino()
+            && m.uid() == owner.0
+    });
+    drop(tmp);
+    if !ok {
+        let _ = std::fs::remove_file(out);
+        return Err(std::io::Error::other(
+            "the published file is not the file that was written (replaced while it was written)",
+        ));
+    }
+    sync_dir(out);
+    Ok(())
+}
+
+/// `fchown` a directory through a descriptor opened without following a
+/// link, after checking that it is still the directory identified by
+/// `expect` (device, inode) when it was created.
+pub fn chown_dir_verified(
+    dir: &Path,
+    expect: (u64, u64),
+    owner: (u32, u32),
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let d = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?;
+    let m = d.metadata()?;
+    if !m.is_dir() || (m.dev(), m.ino()) != expect {
+        return Err(std::io::Error::other(
+            "the directory was replaced after it was created",
+        ));
+    }
+    fchown_fd(&d, owner.0, owner.1)
 }
 
 fn sync_dir(out: &Path) {
@@ -130,6 +223,102 @@ pub fn replace(out: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn me() -> (u32, u32) {
+        unsafe { (libc::geteuid(), libc::getegid()) }
+    }
+
+    /// Audit M-1: a temporary name replaced by a symbolic link between the
+    /// write and the link never redirects ownership or content; the
+    /// published name is removed and the call fails.
+    #[test]
+    fn owned_publish_is_descriptor_based_and_refuses_a_swapped_temp() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("key");
+        publish_new_owned(&ok, b"secret", 0o600, me()).unwrap();
+        let m = std::fs::metadata(&ok).unwrap();
+        assert_eq!((m.uid(), m.permissions().mode() & 0o777), (me().0, 0o600));
+        assert_eq!(std::fs::read(&ok).unwrap(), b"secret");
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, b"untouched").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let out = d.path().join("key2");
+        let v2 = victim.clone();
+        let e = publish_new_owned_hooked(&out, b"secret", 0o600, me(), &move |tmp| {
+            std::fs::remove_file(tmp).unwrap();
+            std::os::unix::fs::symlink(&v2, tmp).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("not the file that was written"),
+            "{e}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&out).is_err(),
+            "the bad name is removed"
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        // An existing name is never replaced.
+        assert!(publish_new_owned(&ok, b"x", 0o600, me()).is_err());
+    }
+
+    /// As root (Linux evidence): the file is handed to another account
+    /// through its descriptor, and a swapped temporary name never changes
+    /// the owner of the link's target.
+    #[test]
+    fn owned_publish_as_root_never_chowns_through_a_link() {
+        use std::os::unix::fs::MetadataExt;
+        if me().0 != 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("key");
+        publish_new_owned(&ok, b"secret", 0o600, (65534, 65534)).unwrap();
+        let m = std::fs::symlink_metadata(&ok).unwrap();
+        assert_eq!((m.uid(), m.gid(), m.mode() & 0o777), (65534, 65534, 0o600));
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, b"root file").unwrap();
+        let v2 = victim.clone();
+        assert!(publish_new_owned_hooked(
+            &d.path().join("k2"),
+            b"s",
+            0o600,
+            (65534, 65534),
+            &move |tmp| {
+                std::fs::remove_file(tmp).unwrap();
+                std::os::unix::fs::symlink(&v2, tmp).unwrap();
+            }
+        )
+        .is_err());
+        let v = std::fs::metadata(&victim).unwrap();
+        assert_eq!((v.uid(), v.gid()), (0, 0), "the link target stays root's");
+    }
+
+    #[test]
+    fn directory_chown_refuses_a_replaced_directory() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a");
+        std::fs::create_dir(&a).unwrap();
+        let m = std::fs::symlink_metadata(&a).unwrap();
+        let id = (m.dev(), m.ino());
+        chown_dir_verified(&a, id, me()).unwrap();
+        // Replaced by a symbolic link to another directory: refused.
+        let other = d.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::remove_dir(&a).unwrap();
+        std::os::unix::fs::symlink(&other, &a).unwrap();
+        assert!(chown_dir_verified(&a, id, me()).is_err());
+        // Replaced by another directory: refused.
+        std::fs::remove_file(&a).unwrap();
+        std::fs::create_dir(&a).unwrap();
+        assert!(chown_dir_verified(&a, id, me()).is_err());
+    }
 
     #[test]
     fn publish_new_never_replaces_and_leaves_no_temp() {

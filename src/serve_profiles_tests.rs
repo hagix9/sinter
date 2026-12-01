@@ -5,7 +5,7 @@
 //! `tunnel-client doctor`; nothing contacts a network.
 
 use super::*;
-use crate::serve_profiles::{cross_check, StoreFacts, Systemctl};
+use crate::serve_profiles::{cross_check, cross_check_with, StoreFacts, Systemctl};
 use std::cell::RefCell;
 use std::os::unix::fs::PermissionsExt;
 use zeroize::Zeroizing;
@@ -245,7 +245,7 @@ fn facts(runner: &str, mcp: &str, rv: &str) -> Option<StoreFacts> {
         runner_id: Some(runner.into()),
         mcp_user: Some(mcp.into()),
         runview_group: Some(rv.into()),
-        problems: vec![],
+        ..Default::default()
     })
 }
 
@@ -670,4 +670,121 @@ fn shipped_templates_render_without_placeholders() {
     assert!(render_template_unit(Path::new("/opt/my tools/sinter")).is_err());
     // The legacy unit is unchanged: still no [Install] section.
     assert!(!UNIT_TEMPLATE.lines().any(|l| l.trim() == "[Install]"));
+}
+
+/// Audit M-3: the rule that decides whether root may run a profile's client.
+#[test]
+fn root_runs_a_client_only_if_root_alone_controls_it() {
+    let d = tempfile::tempdir().unwrap();
+    let base = d.path().canonicalize().unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let me = unsafe { libc::geteuid() };
+    let bin = base.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tc = bin.join("tc");
+    write(&tc, "#!/bin/sh\n", 0o755);
+    client_controlled_by(&tc, me, Some(&base)).unwrap();
+    // Owned by someone else (here: a uid that is not the file's owner).
+    let e = client_controlled_by(&tc, me + 1, Some(&base)).unwrap_err();
+    assert!(e.contains("is not owned by"), "{e}");
+    // A group-writable directory on the path.
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(client_controlled_by(&tc, me, Some(&base))
+        .unwrap_err()
+        .contains("writable by group"));
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A group-writable file.
+    std::fs::set_permissions(&tc, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(client_controlled_by(&tc, me, Some(&base)).is_err());
+    std::fs::set_permissions(&tc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A symbolic link whose target sits in an open directory.
+    let open = base.join("open");
+    std::fs::create_dir(&open).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    write(&open.join("tc2"), "#!/bin/sh\n", 0o755);
+    std::os::unix::fs::symlink(open.join("tc2"), bin.join("link")).unwrap();
+    assert!(client_controlled_by(&bin.join("link"), me, Some(&base))
+        .unwrap_err()
+        .contains("writable by group or others"));
+    assert!(client_controlled_by(Path::new("rel/tc"), me, None).is_err());
+}
+
+fn pin(host: &str, sha: char) -> crate::operate::hostlock::Pin {
+    crate::operate::hostlock::Pin {
+        store: "s".into(),
+        target: "t".into(),
+        host: host.into(),
+        port: 22,
+        host_key_sha256: sha.to_string().repeat(64),
+    }
+}
+
+/// Audit M-2 and L-1: check --all refuses stores with different host lock
+/// directories, one host name pinned with two keys, and (default profiles
+/// directory) two profiles whose keys belong to one account.
+#[test]
+fn cross_check_refuses_lock_dir_pin_and_account_sharing() {
+    let e = Env::new();
+    e.profile("prod", 1, "enabled = true\n", "");
+    e.profile("staging", 2, "enabled = true\n", "");
+    let d = e.dir();
+    let ps = vec![d.load("prod").unwrap(), d.load("staging").unwrap()];
+    let f = |dir: &str, pins: Vec<crate::operate::hostlock::Pin>, r: &str, m: &str| {
+        Some(StoreFacts {
+            runner_id: Some(r.into()),
+            mcp_user: Some(m.into()),
+            runview_group: Some(format!("rv-{m}")),
+            host_lock_dir: Some(PathBuf::from(dir)),
+            pins,
+            problems: vec![],
+        })
+    };
+    let ok = [
+        f("/l", vec![pin("db.example", 'a')], "r1", "m1"),
+        f(
+            "/l",
+            vec![pin("db.example", 'a'), pin("other", 'b')],
+            "r2",
+            "m2",
+        ),
+    ];
+    assert!(
+        cross_check(&ps, &ok).is_empty(),
+        "{:?}",
+        cross_check(&ps, &ok)
+    );
+    let dirs = [f("/l", vec![], "r1", "m1"), f("/other", vec![], "r2", "m2")];
+    let c = cross_check(&ps, &dirs);
+    assert_eq!(
+        c.iter()
+            .filter(|x| x.message.contains("another host_lock_dir"))
+            .count(),
+        2,
+        "{c:?}"
+    );
+    let pins = [
+        f("/l", vec![pin("db.example", 'a')], "r1", "m1"),
+        f("/l", vec![pin("db.example", 'c')], "r2", "m2"),
+    ];
+    let c = cross_check(&ps, &pins);
+    assert!(
+        c.iter().any(|x| x.profile == "prod"
+            && x.message
+                .contains("db.example:22 is pinned with different host keys")),
+        "{c:?}"
+    );
+    assert!(c.iter().any(|x| x.profile == "staging"), "{c:?}");
+    // Both keys are owned by this user: refused only for the default
+    // (root-owned) profiles directory, where each profile has its account.
+    assert!(cross_check_with(&ps, &[None, None], false).is_empty());
+    let strict = cross_check_with(&ps, &[None, None], true);
+    assert_eq!(
+        strict
+            .iter()
+            .filter(|x| x.message.contains("same account"))
+            .count(),
+        2,
+        "{strict:?}"
+    );
 }

@@ -2708,3 +2708,241 @@ fn mt_runner_init_for_a_profile_uses_the_template_and_its_own_key() {
     assert!(super::init::unit(&legacy)
         .contains("ReadWritePaths=/var/lib/sinter-apply /var/lib/sinter-apply-hostlocks"));
 }
+
+// ---------------------------------------------------------------------------
+// Audit remediation M-2 / L-3 (AUDIT-MULTI-TUNNEL)
+// ---------------------------------------------------------------------------
+
+fn host_key(dir: &Path, name: &str, kind: &str) -> (String, String, String) {
+    let k = dir.join(name);
+    let st = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", kind, "-N", "", "-C", "host", "-f"])
+        .arg(&k)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let pubtext = std::fs::read_to_string(k.with_extension("pub")).unwrap();
+    let mut it = pubtext.split_whitespace();
+    let t = it.next().unwrap().to_string();
+    let b64 = it.next().unwrap().to_string();
+    let blob = crate::targetfs::b64_decode(&b64).unwrap();
+    (t, b64, super::sha256_hex(&blob))
+}
+
+fn exec_with(known: &Path, host: &str, port: u16, sha: &str) -> Executor {
+    Executor::parse(
+        format!(
+            "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"{}\"\n[targets.web01]\nhost = \"{}\"\nport = {}\nssh_user = \"w\"\nhost_key_sha256 = \"{}\"\n",
+            "b".repeat(64),
+            known.display(),
+            host,
+            port,
+            sha
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+/// The runner's known_hosts must hold exactly the pinned key for the
+/// target identity (so the negotiated key is the pinned one).
+#[test]
+fn m2_known_hosts_must_hold_exactly_the_pinned_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (t1, b1, s1) = host_key(d.path(), "ed", "ed25519");
+    let (t2, b2, s2) = host_key(d.path(), "ec", "ecdsa");
+    let kh = d.path().join("known_hosts");
+    let check = |host: &str, port: u16, sha: &str| {
+        super::hostlock::check_known_hosts_pin(&exec_with(&kh, host, port, sha), "web01")
+    };
+    std::fs::write(&kh, format!("db.example,192.0.2.10 {} {}\n", t1, b1)).unwrap();
+    check("db.example", 22, &s1).unwrap();
+    check("192.0.2.10", 22, &s1).unwrap();
+    assert!(check("db.example", 22, &s2)
+        .unwrap_err()
+        .message
+        .contains("not the pinned"));
+    assert!(check("other.example", 22, &s1)
+        .unwrap_err()
+        .message
+        .contains("no key"));
+    // A second key type for the same name: refused (the negotiated type
+    // would not be fixed).
+    std::fs::write(
+        &kh,
+        format!("db.example {} {}\ndb.example {} {}\n", t1, b1, t2, b2),
+    )
+    .unwrap();
+    assert!(check("db.example", 22, &s1)
+        .unwrap_err()
+        .message
+        .contains("2 keys"));
+    // A non-default port uses [host]:port only.
+    std::fs::write(&kh, format!("[db.example]:2222 {} {}\n", t2, b2)).unwrap();
+    check("db.example", 2222, &s2).unwrap();
+    assert!(check("db.example", 22, &s2).is_err());
+    // Hashed entries are matched too.
+    std::fs::write(&kh, format!("db.example {} {}\n", t1, b1)).unwrap();
+    let st = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-H", "-f"])
+        .arg(&kh)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(std::fs::read_to_string(&kh).unwrap().starts_with("|1|"));
+    check("db.example", 22, &s1).unwrap();
+}
+
+#[test]
+fn m2_pin_conflicts_and_sibling_stores() {
+    let d = tempfile::tempdir().unwrap();
+    let kh = d.path().join("kh");
+    std::fs::write(&kh, "").unwrap();
+    let a = "a".repeat(64);
+    let c = "c".repeat(64);
+    let base = d.path().join("lib");
+    for s in [
+        "sinter-apply-prod",
+        "sinter-apply-staging",
+        "sinter-apply-hostlocks",
+        "unrelated",
+    ] {
+        std::fs::create_dir_all(base.join(s)).unwrap();
+    }
+    let write_exec = |store: &str, host: &str, sha: &str, lock: Option<&str>| {
+        let mut t = format!(
+            "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"{}\"\n",
+            "b".repeat(64),
+            kh.display()
+        );
+        if let Some(l) = lock {
+            t.push_str(&format!("host_lock_dir = \"{}\"\n", l));
+        }
+        t.push_str(&format!(
+            "[targets.t1]\nhost = \"{}\"\nssh_user = \"w\"\nhost_key_sha256 = \"{}\"\n",
+            host, sha
+        ));
+        std::fs::write(base.join(store).join("executor.toml"), &t).unwrap();
+        Executor::parse(t.as_bytes()).unwrap()
+    };
+    let own = write_exec("sinter-apply-prod", "DB.example", &a, None);
+    write_exec("sinter-apply-staging", "db.example", &a, None);
+    std::fs::write(base.join("unrelated/executor.toml"), "garbage").unwrap();
+    let store = base.join("sinter-apply-prod");
+    assert!(super::hostlock::check_sibling_stores(&store, &own)
+        .unwrap()
+        .is_empty());
+    // Another lock directory in a neighbouring store: refused.
+    write_exec(
+        "sinter-apply-staging",
+        "db.example",
+        &a,
+        Some("/var/lib/elsewhere"),
+    );
+    let e = super::hostlock::check_sibling_stores(&store, &own)
+        .unwrap_err()
+        .message;
+    assert!(e.contains("host_lock_dir"), "{e}");
+    // The same host name and port pinned with another key: refused (case
+    // of the name is ignored).
+    write_exec("sinter-apply-staging", "db.example", &c, None);
+    let e = super::hostlock::check_sibling_stores(&store, &own)
+        .unwrap_err()
+        .message;
+    assert!(
+        e.contains("db.example:22 is pinned with different host keys"),
+        "{e}"
+    );
+    // An unreadable neighbour is a note, not a silent pass of a conflict.
+    std::fs::write(base.join("sinter-apply-staging/executor.toml"), "broken").unwrap();
+    let notes = super::hostlock::check_sibling_stores(&store, &own).unwrap();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    // Within one store.
+    let pins = vec![
+        super::hostlock::Pin {
+            store: "s".into(),
+            target: "x".into(),
+            host: "h".into(),
+            port: 22,
+            host_key_sha256: a.clone(),
+        },
+        super::hostlock::Pin {
+            store: "s".into(),
+            target: "y".into(),
+            host: "h".into(),
+            port: 22,
+            host_key_sha256: c.clone(),
+        },
+        super::hostlock::Pin {
+            store: "s".into(),
+            target: "z".into(),
+            host: "h".into(),
+            port: 2222,
+            host_key_sha256: c.clone(),
+        },
+    ];
+    assert_eq!(super::hostlock::pin_conflict_pairs(&pins), vec![(0, 1)]);
+}
+
+/// A connector whose pin check fails (the production check reads the
+/// runner's known_hosts).
+struct PinFails(FakeWrite);
+impl Connector for PinFails {
+    fn options(&self, exec: &Executor, t: &str, mode: Mode) -> crate::error::Result<RunOptions> {
+        self.0.options(exec, t, mode)
+    }
+    fn check_pin(&self, _exec: &Executor, t: &str) -> crate::error::Result<()> {
+        Err(super::err(format!(
+            "target {}: known_hosts holds 2 keys for this host",
+            t
+        )))
+    }
+}
+
+#[test]
+fn m2_runner_refuses_before_any_claim_when_the_pin_is_not_fixed() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let r = eventually(|| {
+        Runner::with_store(
+            e.open(),
+            Box::new(PinFails(FakeWrite {
+                fake: e.write_fake.clone(),
+                applies: e.applies.clone(),
+            })),
+            Box::new(super::now),
+        )
+        .ok()
+    })
+    .unwrap();
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(!e.file(&format!("used/{}", d)).exists(), "never claimed");
+    assert_eq!(e.applies(), 0);
+    // Pins of one host name with two keys inside the store: refused too.
+    drop(r);
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    rewrite(&e, "executor.toml", |t| {
+        t + "[targets.web02]\nhost = \"fake.invalid\"\nssh_user = \"sinter-w\"\nhost_key_sha256 = \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"\n"
+    });
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(!e.file(&format!("used/{}", d)).exists());
+    assert_eq!(e.applies(), 0);
+}
+
+#[test]
+fn l3_lock_dir_is_probed_for_writing_at_start() {
+    let e = env();
+    std::os::unix::fs::symlink("/etc/passwd", e.hostlocks.join("runner-probe.lock")).unwrap();
+    let m = runner_error(&e);
+    assert!(
+        m.contains("cannot create a lock file") || m.contains("probe"),
+        "{m}"
+    );
+    std::fs::remove_file(e.hostlocks.join("runner-probe.lock")).unwrap();
+    assert_eq!(runner_error(&e), "started");
+}

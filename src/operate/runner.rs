@@ -59,12 +59,21 @@ use crate::progress::{ProgressEvent, ProgressSink, Stage};
 pub trait Connector: Send + Sync {
     /// Engine options for `target` in `mode` with the executor's identity.
     fn options(&self, exec: &Executor, target: &str, mode: Mode) -> Result<RunOptions>;
+    /// Before the host lock and the claim: the connection will present
+    /// exactly the pinned host key (ADR 0007, audit M-2). Test connectors
+    /// keep the default.
+    fn check_pin(&self, _exec: &Executor, _target: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Production: SSH with the write identity of `executor.toml`, agent off.
 pub struct SshConnector;
 
 impl Connector for SshConnector {
+    fn check_pin(&self, exec: &Executor, target: &str) -> Result<()> {
+        super::hostlock::check_known_hosts_pin(exec, target)
+    }
     fn options(&self, exec: &Executor, target: &str, mode: Mode) -> Result<RunOptions> {
         let t = exec.target(target)?;
         Ok(RunOptions {
@@ -194,6 +203,19 @@ impl Runner {
         }
         let mut r = Runner::with_store(store, Box::new(SshConnector), Box::new(super::now))?;
         let live = r.live()?;
+        // ADR 0007 (audit M-2): neighbouring stores share the host lock
+        // directory and pin each host name with one key.
+        for n in super::hostlock::check_sibling_stores(store_path, &live.exec)? {
+            eprintln!("sinter runner: note: {}", n);
+        }
+        for name in live.exec.targets.keys() {
+            if let Err(e) = super::hostlock::check_known_hosts_pin(&live.exec, name) {
+                eprintln!(
+                    "sinter runner: warning: {} (approvals for it will be refused)",
+                    e.message
+                );
+            }
+        }
         let blob = sshsig::public_blob_of(&r.keygen, Path::new(&live.exec.write_key))?;
         if sshsig::fingerprint(&blob) != live.exec.write_key_sha256 {
             return Err(err(
@@ -540,6 +562,17 @@ impl Runner {
             return Err(err(
                 "executor.toml names another host_lock_dir than at start; restart the runner (nothing was claimed)",
             ));
+        }
+        let mut pins = super::hostlock::pins_of("this store", &live.exec);
+        pins.dedup();
+        if let Some(c) = super::hostlock::pin_conflicts(&pins).first() {
+            return self.refuse_unclaimed(digest, "refused", c, Some(&rid));
+        }
+        for t in body["targets"].as_array().into_iter().flatten() {
+            let name = t["name"].as_str().unwrap_or("");
+            if let Err(e) = self.connector.check_pin(&live.exec, name) {
+                return self.refuse_unclaimed(digest, "refused", &e.message, Some(&rid));
+            }
         }
         let _host_guard = match self
             .host_locks

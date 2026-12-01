@@ -2248,6 +2248,53 @@ fn cfg_identity(cfg: &SshConfig) -> String {
     known_hosts_identity(&cfg.host, cfg.port, cfg.host_key_alias.as_deref())
 }
 
+/// The distinct keys a known_hosts file holds for the connection identity of
+/// `host`/`port` (hashed entries included, matched by libssh2): each as
+/// (wire key type, SHA-256 hex of the key blob). Reads the file only; no
+/// connection is made. Used by the tunnel-apply runner to require that the
+/// key it will negotiate is exactly the pinned one (ADR 0007, audit M-2).
+pub fn known_host_keys(known_hosts: &Path, host: &str, port: u16) -> Result<Vec<(String, String)>> {
+    use sha2::Digest;
+    let session = ssh2::Session::new()
+        .map_err(|e| SinterError::connect(format!("cannot create an SSH session: {}", e)))?;
+    let mut known = session
+        .known_hosts()
+        .map_err(|e| SinterError::connect(format!("cannot read known hosts: {}", e)))?;
+    known
+        .read_file(known_hosts, ssh2::KnownHostFileKind::OpenSSH)
+        .map_err(|e| {
+            SinterError::connect(format!(
+                "cannot read known_hosts file {}: {}",
+                known_hosts.display(),
+                e
+            ))
+        })?;
+    let identity = known_hosts_identity(host, port, None);
+    let entries = known
+        .iter()
+        .map_err(|e| SinterError::connect(format!("cannot enumerate known hosts: {}", e)))?;
+    let mut out: Vec<(String, String)> = Vec::new();
+    for h in &entries {
+        let Some(blob) = crate::targetfs::b64_decode(h.key()) else {
+            continue;
+        };
+        let Some(t) = ssh_key_type(&blob) else {
+            continue;
+        };
+        if !matches!(known.check(&identity, &blob), ssh2::CheckResult::Match) {
+            continue;
+        }
+        let sha = sha2::Sha256::digest(&blob)
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>();
+        if !out.iter().any(|(_, x)| *x == sha) {
+            out.push((t.to_string(), sha));
+        }
+    }
+    Ok(out)
+}
+
 /// SSH wire key type (`ssh-ed25519`, `ecdsa-sha2-nistp256`, `ssh-rsa`, ...)
 /// from a public key blob.
 pub fn ssh_key_type(blob: &[u8]) -> Option<&str> {
