@@ -671,6 +671,9 @@ class LimaDriver(FakeTransport):
         # lima-host.sh reads hw.pagesize/hw.memsize (macOS sysctl names); a fake
         # keeps the precheck host-independent (Linux gate: procps sysctl fails).
         wr(os.path.join(self.bin, "sysctl"), "#!/bin/sh\ncase \"$2\" in hw.pagesize) echo 16384 ;; hw.memsize) echo 17179869184 ;; *) exit 1 ;; esac\n", 0o755)
+        # run-lima-target.sh clones the base image with `cp -c` (APFS clonefile);
+        # GNU cp has no -c, so the fake drops it and copies (Linux gate).
+        wr(os.path.join(self.bin, "cp"), "#!/bin/sh\nfor a do shift; [ \"$a\" = -c ] || set -- \"$@\" \"$a\"; done\nexec /bin/cp \"$@\"\n", 0o755)
         wr(os.path.join(self.bin, "df"), "#!/bin/sh\necho head\necho \"x 1 1 ${FAKE_FREE:-500} x\"\n", 0o755)
         hk = keypair(self.d, "hostkey"); wr(os.path.join(self.fake, "hostkey.pub"), "%s %s\n" % hk)
         other = keypair(self.d, "otherkey")
