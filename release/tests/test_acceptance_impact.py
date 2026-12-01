@@ -146,7 +146,7 @@ class Inconsistent(unittest.TestCase):
 
     def test_bad_range_is_a_clear_error(self):
         # audit L-7: never a traceback
-        for rng in ("main;reboot", "a..b..c", "a...b", "..b", "a..", "a..b.."):
+        for rng in ("main;reboot", "a..b..c", "a...b", "..b", "a..", "a..b..", "-p..HEAD", "HEAD..-p"):
             with self.subTest(rng=rng):
                 r = subprocess.run([sys.executable, TOOL, rng], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 2, r.stderr); self.assertIn("INVALID RANGE", r.stderr)

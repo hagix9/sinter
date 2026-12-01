@@ -235,9 +235,9 @@ def main(argv):
         if opt["--lock-crates"] is not None:
             lock = [c for c in opt["--lock-crates"].split(",") if c]
     elif rng is not None:
-        # exactly <base>..<head>; anything else (a..b..c, a...b, an empty side) is refused (exit 2)
+        # exactly <base>..<head>; anything else (a..b..c, a...b, an empty side, a side starting with "-") is refused (exit 2)
         parts = rng.split("..")
-        if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_/^~-][A-Za-z0-9._/^~-]*", x) for x in parts) \
+        if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_/^~][A-Za-z0-9._/^~-]*", x) for x in parts) \
                 or any(x.endswith(".") or x.startswith(".") for x in parts):
             print("INVALID RANGE: expected <base>..<head>", file=sys.stderr); return 2
         base, head = parts
