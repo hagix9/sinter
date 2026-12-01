@@ -1310,6 +1310,9 @@ fn ssh_stdin_backpressure_deadline_indeterminate_once() {
     let started = std::time::Instant::now();
     let out = ex.run(&req).expect("backpressure run must return");
     let elapsed = started.elapsed();
+    // Always print the timing so a slow environment (for example x86_64 under
+    // emulation) leaves evidence of where the time went.
+    eprintln!("T-8 elapsed {:?}, completion {:?}", elapsed, out.completion);
     match &out.completion {
         sinter::executor::Completion::Indeterminate { started, reason } => {
             assert!(*started, "dispatch happened: started must be true");

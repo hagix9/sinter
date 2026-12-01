@@ -668,6 +668,9 @@ class LimaDriver(FakeTransport):
         uuid = "01234567-89AB-CDEF-0123-456789ABCDEF"
         wr(os.path.join(self.bin, "diskutil"), "#!/bin/sh\necho \"   Volume UUID:               ${FAKE_UUID:-%s}\"\necho \"   Mount Point:               %s\"\n" % (uuid, self.vol), 0o755)
         wr(os.path.join(self.bin, "vm_stat"), "#!/bin/sh\necho 'Pages free:    1000000.'\n", 0o755)
+        # lima-host.sh reads hw.pagesize/hw.memsize (macOS sysctl names); a fake
+        # keeps the precheck host-independent (Linux gate: procps sysctl fails).
+        wr(os.path.join(self.bin, "sysctl"), "#!/bin/sh\ncase \"$2\" in hw.pagesize) echo 16384 ;; hw.memsize) echo 17179869184 ;; *) exit 1 ;; esac\n", 0o755)
         wr(os.path.join(self.bin, "df"), "#!/bin/sh\necho head\necho \"x 1 1 ${FAKE_FREE:-500} x\"\n", 0o755)
         hk = keypair(self.d, "hostkey"); wr(os.path.join(self.fake, "hostkey.pub"), "%s %s\n" % hk)
         other = keypair(self.d, "otherkey")
