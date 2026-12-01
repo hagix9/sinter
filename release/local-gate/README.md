@@ -125,6 +125,13 @@ by `down`; the SSH test inputs of the gate never leave the VM.
 
 ## Limits
 
+Measured in the first dry runs (4 vCPU, emulated; functional reference only):
+VM create and boot 1.5-2.5 min, gate preparation about 5 min, root-clippy
+10-11 min, root-test about 47 min, checker-test about 3.9 h (GCE: 41 min),
+the whole gate about 5 h; the builder's release build about 20 min and the
+whole build run about 26 min. Wall-clock bounds in tests can fail under
+emulation; such a failure is reported and classified, never skipped.
+
 - Emulated x86_64 only on an Apple silicon host: functional evidence, not a
   native x86_64 result, not performance.
 - The guest gets the network through Lima's user-mode networking (apt, dnf,
