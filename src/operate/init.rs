@@ -227,6 +227,9 @@ pub fn steps(n: &InitNames, runner_id: &str) -> Vec<Step> {
         // store's run-view group too.
         Step::Run(s(&["/usr/sbin/usermod", "--append", "--groups", &n.runview, &n.runner])),
         Step::Run(s(&["/usr/sbin/useradd", "--system", "--user-group", "--home-dir", &format!("/var/lib/{}", n.mcp), "--create-home", "--shell", "/usr/sbin/nologin", "--groups", &n.runview, &n.mcp])),
+        // An existing MCP account (a tunnel profile's service user) joins
+        // this store's run-view group too.
+        Step::Run(s(&["/usr/sbin/usermod", "--append", "--groups", &n.runview, &n.mcp])),
         Step::Run(s(&["/usr/sbin/usermod", "--append", "--groups", &format!("{},{}", n.runview, n.runner), &n.approver])),
         Step::Run(s(&["/usr/bin/chmod", "0700", &home, &format!("/var/lib/{}", n.mcp)])),
         Step::Dir { path: format!("{}/.ssh", home), owner: n.runner.clone(), group: n.runner.clone(), mode: 0o700 },

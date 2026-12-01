@@ -2673,6 +2673,10 @@ fn mt_runner_init_for_a_profile_uses_the_template_and_its_own_key() {
         d.contains("usermod --append --groups sinter-runview-prod sinter-runner"),
         "{d}"
     );
+    assert!(
+        d.contains("usermod --append --groups sinter-runview-prod sinter-mcp-prod"),
+        "{d}"
+    );
     assert!(d.contains("id_ed25519-prod"), "{d}");
     let t = super::init::template_unit(&n);
     assert!(
