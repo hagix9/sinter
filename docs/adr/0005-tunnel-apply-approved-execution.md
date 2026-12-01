@@ -71,6 +71,15 @@ irrelevant to safety; what was approved is exactly what runs.
   three accounts created by `sinter runner init` (documented), or the Owner
   can keep W1 only (approve and apply on the terminal, ADR 0003 §5.1).
 
+> ADR 0007 (2026-12-01): one store per tunnel profile is supported
+> (`/var/lib/sinter-apply-<name>`, `[operate] profile = "<name>"` in
+> `policy.toml`, bound into approvals through the policy digest; own MCP
+> account, run-view group, `runner_id`, write key and `sinter-runner@<name>`
+> instance). The runner now takes a cross-store host lock
+> (`executor.toml` `host_lock_dir`, keyed by `host_key_sha256`) before the
+> claim and holds it until the run ends; a busy host means no claim and a
+> retry at the next poll. The approval schema is unchanged.
+
 ## 4. Lifecycle
 
 ```

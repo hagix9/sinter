@@ -615,6 +615,12 @@ model. Where people need different access, they need separate tunnels, separate
 targets files and separate OS users. Real per-user authorization needs an
 HTTP MCP surface with OAuth, which is out of scope.
 
+> ADR 0007 (2026-12-01): named tunnel profiles (`/etc/sinter/tunnels/<name>.toml`,
+> `sinter serve --name`) make "separate tunnels, separate targets files and
+> separate OS users" a supported configuration, with per-profile tool and
+> Skills allowlists and per-profile operate stores. Per-user authorization
+> inside one tunnel is still impossible.
+
 ### 8.5 One instance per tunnel ID
 
 The official documentation states that more than one active `tunnel-client`
@@ -625,6 +631,10 @@ lock for this. Under systemd, the unit name prevents a second instance on one
 host. In the foreground, the administrator does not start a second one, and
 checks with §7.1 after an abnormal end. A duplicate on another host or in another
 user account cannot be detected by Sinter in any case.
+
+> ADR 0007 (2026-12-01): `sinter serve check --all` and `start --all` refuse two
+> profiles with the same tunnel ID; the template unit `sinter-tunnel@<name>`
+> allows one instance per profile.
 
 ### 8.6 Local listener
 

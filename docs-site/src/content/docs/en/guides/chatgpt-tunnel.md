@@ -58,7 +58,8 @@ can use the tunnel from ChatGPT gets the same read-only authority over the
 same targets file; Sinter adds no authentication or authorization of ChatGPT
 users. The boundary is OpenAI's (the organization's Tunnels Use permission and
 the tunnel's workspace). Where people need different access, use separate
-tunnels, separate targets files and separate OS users.
+tunnels, separate targets files and separate OS users: from v1.17.0, named
+profiles make that a supported setup ([Multiple tunnels](/en/guides/multi-tunnel/)).
 
 ## Set up and run
 
@@ -100,6 +101,11 @@ with an allowlist only, so no key reaches the client or `sinter mcp` through
 the environment.
 
 ## Under systemd
+
+For several tunnels on one controller, the template unit
+`sinter-tunnel@.service` runs one named profile per instance
+(`sinter serve --name %i`); see [Multiple tunnels](/en/guides/multi-tunnel/).
+The single unit below is unchanged.
 
 `contrib/systemd/sinter-tunnel.service` runs the official client directly
 (without `sinter serve`), with the key handed over as a systemd credential.

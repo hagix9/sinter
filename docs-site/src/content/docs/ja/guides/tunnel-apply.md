@@ -209,6 +209,16 @@ sudo -u sinter-runner sinter runner --once  # 保留分を 1 回だけ処理（�
 `indeterminate` と記録され、決して再実行されません。`sinter runs kill` は
 ありません。
 
+**複数の tunnel プロファイル。** [名前付き tunnel プロファイル](/ja/guides/multi-tunnel/)
+では、プロファイルごとにストア（`/var/lib/sinter-apply-<name>`、`policy.toml` に
+`profile = "<name>"`）と runner インスタンス（`sinter-runner@<name>`）を持ちます。
+runner は `sinter-runner` アカウントとホストロック用ディレクトリ
+`/var/lib/sinter-apply-hostlocks`（`executor.toml` の `host_lock_dir`）を共有
+します。2 つのストアから届くホストに、両方が同時に適用することはありません。
+2 つ目の承認は、ホストが空くか承認の期限が切れるまで claim されずに待ちます。
+runner の起動にはこのディレクトリ（所有者 `sinter-runner`、モード 0700。
+`sinter runner init` が作成）が必要です。
+
 ## 実行が indeterminate になったら
 
 1. 同じ変更をむやみに依頼し直さないでください。

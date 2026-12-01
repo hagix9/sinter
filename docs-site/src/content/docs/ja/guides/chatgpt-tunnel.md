@@ -57,7 +57,8 @@ ChatGPT からこの tunnel を使える人は全員、同じ targets file に�
 専用の権限を持ちます。Sinter は ChatGPT ユーザーの認証も認可も追加しません。
 境界は OpenAI 側にあります（組織の Tunnels Use 権限と、tunnel のワークスペース）。
 利用者ごとに権限を分けたい場合は、tunnel、targets file、OS ユーザーを分けて
-ください。
+ください。v1.17.0 からは名前付きプロファイルでこの構成を扱えます
+（[複数の tunnel](/ja/guides/multi-tunnel/)）。
 
 ## 設定と実行
 
@@ -97,6 +98,11 @@ ChatGPT からこの tunnel を使える人は全員、同じ targets file に�
 を通じてクライアントや `sinter mcp` に届くことはありません。
 
 ## systemd で動かす
+
+1 台の controller で複数の tunnel を動かす場合は、テンプレートユニット
+`sinter-tunnel@.service` がインスタンスごとに名前付きプロファイルを 1 つ動かし
+ます（`sinter serve --name %i`）。[複数の tunnel](/ja/guides/multi-tunnel/) を参照してください。
+以下の単一ユニットは変わりません。
 
 `contrib/systemd/sinter-tunnel.service` は、`sinter serve` を使わずに公式
 クライアントを直接動かし、鍵は systemd の credential として渡します。`[Install]`

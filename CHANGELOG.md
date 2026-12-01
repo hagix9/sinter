@@ -41,6 +41,33 @@ All notable changes to Sinter are documented in this file.
   runs` lists runs, signs cancellations and exports the ledger head; `sinter
   runner init` sets up accounts, store and unit. `sinter serve` passes the
   profile only with `[operate] enabled = true`.
+- **Named multi-tunnel profiles (ADR 0007).** `sinter serve --name <name>`
+  runs `/etc/sinter/tunnels/<name>.toml` (root-owned, no symbolic link, one
+  hard link; `--profiles-dir` for tests and personal setups) as its
+  `[profile] service_user`, never as root, and only with `[profile] enabled =
+  true` (new profiles start disabled). New: `serve list`, `serve check --all`
+  (per-profile results; refuses duplicate tunnel IDs and shared key files,
+  service users, operate stores, runner IDs, MCP accounts and run-view
+  groups), `serve start|stop --name|--all` (via `/usr/bin/systemctl`;
+  `--all` starts only enabled profiles that pass the checks), `serve status`
+  (systemd process state; the connection is never reported as connected),
+  and `--name` for `serve init` and `serve rotate-key`. Optional `[mcp] tools`
+  is enforced by `sinter mcp --allow-tools` on `tools/list` and every
+  `tools/call` of both protocol revisions; optional `[mcp] skills_namespaces`
+  narrows the Skills catalog (shared snapshots, nothing copied). Operate per
+  profile: one store each with `[operate] profile = "<name>"` in its policy,
+  bound into approvals through the policy digest and the runner ID (no
+  approval schema change); `sinter runner init --profile`. The runner takes
+  a cross-store host lock keyed by the pinned host key before every claim
+  (`executor.toml` `host_lock_dir`, default
+  `/var/lib/sinter-apply-hostlocks`, owner the runner account, mode 0700,
+  checked at start: the runner refuses to start without it); a busy host
+  means no claim and a retry until the approval expires. New template units
+  `contrib/systemd/sinter-tunnel@.service` and `sinter-runner@.service`; the
+  legacy `sinter-tunnel.service` and every legacy `serve` command and file
+  are unchanged. Verified on macOS (unit/integration) and on Linux with a
+  fixture tunnel client; not verified with the official client on a real
+  tunnel.
 - **MCP conformance suite** (`tests/mcp_conformance.rs`): the real `sinter
   mcp` process is driven as a 2025-03-26 client, a 2026-07-28 client and a
   dual-era probing client, including the Skills extension as a host uses it
@@ -55,8 +82,9 @@ All notable changes to Sinter are documented in this file.
 - Documentation site guides (English and Japanese) for `sinter mcp` with
   both protocol revisions, Skills (enabling, importing, AWS official Skills,
   the screening boundary) and Tunnel Apply (setup, request, approval, run,
-  cancel, reconnect, indeterminate runs, what is not supported). Not
-  deployed; published with the release.
+  cancel, reconnect, indeterminate runs, what is not supported), and
+  Multiple tunnels (named profiles, small team and multiple environments,
+  operations). Not deployed; published with the release.
 - **`timeout_seconds` on `package`.** The time limit of the package mutation
   command itself (`apt-get`/`dnf` install, `dpkg --remove`, `rpm -e`,
   `dnf remove`) is configurable from 1 to 3600 seconds; the default stays 300.

@@ -214,6 +214,16 @@ may still finish on the host). After any restart, an unfinished run is
 marked `indeterminate` and is never re-executed. There is no `sinter runs
 kill`.
 
+**Several tunnel profiles.** With [named tunnel profiles](/en/guides/multi-tunnel/),
+each profile has its own store (`/var/lib/sinter-apply-<name>`, with
+`profile = "<name>"` in its `policy.toml`) and its own runner instance
+(`sinter-runner@<name>`). The runners share the `sinter-runner` account and
+the host lock directory `/var/lib/sinter-apply-hostlocks` (`host_lock_dir`
+in `executor.toml`): a host reachable from two stores is never applied by
+both at once; the second approval waits unclaimed until the host is free or
+the approval expires. The runner needs that directory (owner
+`sinter-runner`, mode 0700; `sinter runner init` creates it) to start.
+
 ## When a run is indeterminate
 
 1. Do not request the same change again blindly.

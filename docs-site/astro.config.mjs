@@ -100,6 +100,7 @@ export default defineConfig({
             { slug: 'guides/rhel' },
             { slug: 'guides/almalinux' },
             { slug: 'guides/chatgpt-tunnel' },
+            { slug: 'guides/multi-tunnel' },
             { slug: 'guides/chatgpt-plugin' },
             { slug: 'guides/mcp-clients' },
             { slug: 'guides/skills' },
