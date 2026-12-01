@@ -207,6 +207,12 @@ else counts as reached), for Tier P `first_available_newer` and
 `full8_triggers.{major_shared_core_change, representative_compat_difference,
 arch_specific_defect, audit_requests_full}`. Exit 2 on any input error
 (including an impact file made for another diff); nothing is assumed.
+`--full8-manifest` must belong to a real earlier release: its version is not
+after the last tag, `candidate.tag` is `v<version>` and exists in the
+repository, and its `candidate.source_commit` lies in that tag's history,
+which lies in the last tag's history. Minor releases since it are counted by
+version number as well as by tags, so missing local tags never lower the
+count (a major-version gap counts as the full Tier F interval).
 
 `--source-candidate` names the commit that raises the version (`RC_COMMIT`;
 the diff is taken from the last release tag to it): the tool refuses a commit

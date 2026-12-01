@@ -628,10 +628,16 @@ class TierAssessR(unittest.TestCase):
                           "changed_paths": sorted(paths if paths is not None else self.paths), "targets": {}}))
         return p
 
-    def manifest(self, version="1.5.0", scope="full", verdict="GO"):
+    def manifest(self, version="1.5.0", scope="full", verdict="GO", tag="same", source_commit="tag"):
         p = tempfile.mktemp(prefix="m-", suffix=".json", dir=self.t)
+        if source_commit == "tag":
+            try:
+                source_commit = v115.git(self.repo, "rev-parse", f"v{version}^{{commit}}").strip()
+            except Exception:
+                source_commit = "0" * 40
+        cand = {"version": version, "tag": "v" + version if tag == "same" else tag, "source_commit": source_commit}
         wr(p, json.dumps({"schema": "sinter-acceptance-manifest/2", "acceptance_scope": scope, "verdict": verdict,
-                          "candidate": {"version": version}, "run": {"finished_at": "2026-11-01T02:00:00Z"},
+                          "candidate": cand, "run": {"finished_at": "2026-11-01T02:00:00Z"},
                           "abi": {"dt_needed": ["libc.so.6", "libgcc_s.so.1", "libm.so.6"],
                                   "max_glibc": "GLIBC_2.34", "max_openssl": "none"}}))
         return p
@@ -694,12 +700,26 @@ class TierAssessR(unittest.TestCase):
                 if name != "F requested":
                     self.assertTrue(res["full8_reasons"], name)
 
+    def test_every_minor_number_counts_without_relying_on_tags(self):
+        # Base 1.4.0: 1.5.0 and 1.6.0 count by number, not only through local tags.
+        p, res = self.assess(full8=self.manifest(version="1.4.0"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(res["facts"]["full8"]["minors_since"], ["1.5.0", "1.6.0", "1.7.0"])
+        self.assertEqual(res["tier"], "F")
+
     def test_inputs_fail_closed(self):
         bad = {
             "impact for another diff": dict(impact=self.impact(paths=["src/other.rs"])),
             "full8 is not a full GO": dict(full8=self.manifest(scope="representative")),
             "full8 NO-GO": dict(full8=self.manifest(verdict="NO-GO")),
             "reference with exceptions": dict(reference=self.manifest(verdict="GO_WITH_OWNER_EXCEPTIONS")),
+            # re-audit M-A: the full 8-OS manifest must be a real earlier release
+            "full8 for the candidate's own version": dict(full8=self.manifest(version="1.7.0")),
+            "full8 for a future version": dict(full8=self.manifest(version="9.9.9")),
+            "full8 for a version without a tag": dict(full8=self.manifest(version="1.6.5")),
+            "full8 with another tag": dict(full8=self.manifest(tag="v1.6.0")),
+            "full8 without a source commit": dict(full8=self.manifest(source_commit=None)),
+            "full8 source commit outside the tag": dict(full8=self.manifest(source_commit=self.cand)),
         }
         for name, kw in bad.items():
             with self.subTest(name):

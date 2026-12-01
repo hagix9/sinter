@@ -310,10 +310,27 @@ def minors_since(repo, base, new_v, kind):
             v = tuple(int(x) for x in m.groups())
             if v[2] == 0 and base < v < new_v:
                 found.add(v)
-    out = [".".join(map(str, v)) for v in sorted(found)]
+    # Missing local tags must not lower the count (re-audit M-A): every
+    # minor number between the base and the candidate counts as released,
+    # and a major-version gap counts as at least the Tier F interval.
+    if base[0] == new_v[0]:
+        for minor in range(base[1] + 1, new_v[1]):
+            found.add((base[0], minor, 0))
+    else:
+        found.update((new_v[0], -1 - i, 0) for i in range(FULL8_MAX_MINORS))
+    out = [".".join(map(str, v)) if v[1] >= 0 else f"{v[0]}.x.0(major gap)" for v in sorted(found)]
     if kind in ("minor", "major"):
         out.append(".".join(map(str, new_v)))
     return out
+
+
+def is_ancestor(repo, a, b):
+    """True when commit `a` is `b` or an ancestor of it."""
+    p = subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", a, b], capture_output=True,
+                       env={"PATH": "/usr/bin:/bin:/usr/local/bin", "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0"})
+    if p.returncode not in (0, 1):
+        raise Bad(f"git merge-base failed for {a[:12]}")
+    return p.returncode == 0
 
 
 def main(argv):
@@ -398,8 +415,24 @@ def main(argv):
             v8 = d8["candidate"]["version"]
             if not re.fullmatch(r"\d+\.\d+\.\d+", v8):
                 raise Bad("--full8-manifest has no X.Y.Z version")
+            v8t = tuple(int(x) for x in v8.split("."))
+            # The manifest must belong to a real, earlier release (re-audit
+            # M-A): released no later than the last tag, its tag present, its
+            # source commit inside that tag's history and the tag inside the
+            # last tag's history. Anything else is refused, not trusted.
+            c8 = d8.get("candidate") or {}
+            if v8t > old_v:
+                raise Bad("--full8-manifest is for a version after the last tag (not a released full 8-OS run)")
+            if c8.get("tag") != "v" + v8 or not re.fullmatch(r"[0-9a-f]{40}", str(c8.get("source_commit") or "")):
+                raise Bad("--full8-manifest does not name its release tag and full source commit")
+            try:
+                tag8 = git(a.repo, "rev-parse", f"v{v8}^{{commit}}").strip()
+            except Bad:
+                raise Bad(f"--full8-manifest release tag v{v8} does not exist in --repo")
+            if not (is_ancestor(a.repo, c8["source_commit"], tag8) and is_ancestor(a.repo, tag8, tag_commit)):
+                raise Bad("--full8-manifest source commit / release tag is not in the history of the last tag")
             full8 = {"version": v8, "manifest_sha256": hashlib.sha256(raw8).hexdigest(),
-                     "minors_since": minors_since(a.repo, tuple(int(x) for x in v8.split(".")), new_v, kind)}
+                     "minors_since": minors_since(a.repo, v8t, new_v, kind)}
         facts = {
             "impact": impact, "full8": full8,
             "last_tag": a.last_tag, "tag_commit": tag_commit, "source_candidate": a.source_candidate,
