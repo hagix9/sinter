@@ -184,7 +184,7 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
 areas = ["local"]
 
 [[path]]
-globs = ["src/mcp.rs", "src/mcp_*.rs", "src/serve.rs", "src/serve_setup.rs", "src/skills/**", "src/skills_cli.rs", "skills/**"]
+globs = ["src/mcp.rs", "src/mcp_*.rs", "src/serve.rs", "src/serve_setup.rs", "src/serve_profiles.rs", "src/serve_profiles_tests.rs", "src/skills/**", "src/skills_cli.rs", "skills/**"]
 areas = ["mcp"]
 
 [[path]]
