@@ -62,7 +62,13 @@ All notable changes to Sinter are documented in this file.
   (`executor.toml` `host_lock_dir`, default
   `/var/lib/sinter-apply-hostlocks`, owner the runner account, mode 0700,
   checked at start: the runner refuses to start without it); a busy host
-  means no claim and a retry until the approval expires. New template units
+  means no claim and a retry until the approval expires. The lock serialises
+  one host's runs when every runner shares the lock directory (checked by
+  `check --all` and at runner start), the runner's `known_hosts` holds
+  exactly the pinned key for each target (checked before every claim) and
+  every name of a host pins the same key type (administrator rule). As root,
+  `check` runs `tunnel-client doctor` only for a root-controlled client, and
+  `init --name` sets the key's ownership through descriptors. New template units
   `contrib/systemd/sinter-tunnel@.service` and `sinter-runner@.service`; the
   legacy `sinter-tunnel.service` and every legacy `serve` command and file
   are unchanged. Verified on macOS (unit/integration) and on Linux with a

@@ -220,8 +220,11 @@ each profile has its own store (`/var/lib/sinter-apply-<name>`, with
 (`sinter-runner@<name>`). The runners share the `sinter-runner` account and
 the host lock directory `/var/lib/sinter-apply-hostlocks` (`host_lock_dir`
 in `executor.toml`): a host reachable from two stores is never applied by
-both at once; the second approval waits unclaimed until the host is free or
-the approval expires. The runner needs that directory (owner
+both at once, provided the runners share that directory and every name of
+the host pins the same key type with exactly that key in the runner's
+`known_hosts` (see [Multiple tunnels](/en/guides/multi-tunnel/)); the second
+approval waits unclaimed until the host is free or the approval expires. If
+you change `host_lock_dir`, change the unit's `ReadWritePaths=` too. The runner needs that directory (owner
 `sinter-runner`, mode 0700; `sinter runner init` creates it) to start.
 
 ## When a run is indeterminate

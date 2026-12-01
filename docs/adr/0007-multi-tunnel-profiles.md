@@ -160,7 +160,10 @@ own MCP account and run-view group, and its own runner instance
 ### 3.5 Cross-store host lock (D5)
 
 Several stores can reach the same host, under the same or different target
-names. The runner now takes, for every approval, `flock(LOCK_EX|LOCK_NB)` on
+names. The lock key is the pinned host key, not the host itself: two names
+of one host collide only if they pin the **same** key (the same key type).
+The preconditions under which the lock serialises every run on one host
+are listed below (audit M-2). The runner now takes, for every approval, `flock(LOCK_EX|LOCK_NB)` on
 `<host_lock_dir>/<host_key_sha256>.lock` for every target (keys: the
 approved targets' pinned host keys plus the live executor's for the same
 names; deduplicated and sorted) **before the claim**, and holds them until
@@ -180,9 +183,33 @@ re-plan catches drift a preceding apply caused (mismatch, no change).
   `host_lock_dir` while running stops processing (no claim) until restart.
 - Default: all profile runners share the account `sinter-runner` (separate
   stores and write keys), which the 0700 directory enforces: a runner of
-  another account cannot open it and refuses to start. Runners that use
-  different `host_lock_dir` values are not serialised — that is an
-  administrator error Sinter cannot detect across stores (documented).
+  another account cannot open it and refuses to start. At start the runner
+  also creates and locks a probe file there, so a directory that the unit
+  sees read-only refuses the start (audit L-3).
+- **Preconditions of serialisation (audit M-2), and how they are enforced:**
+  1. Every runner uses the same `host_lock_dir`. Enforced by `sinter serve
+     check --all` (every profile's store) and at runner start (the
+     neighbouring stores `<dir>/sinter-apply` and `<dir>/sinter-apply-*`);
+     a store elsewhere that names another directory is not seen by the
+     runner.
+  2. The key a connection negotiates is the pinned key. Enforced before the
+     lock and the claim: the runner's `known_hosts` must hold exactly one key
+     for the target's connection identity (`host` or `[host]:port`), and it
+     must be the pinned `host_key_sha256`; with one known key the runner's
+     host-key preference negotiates exactly that key. Otherwise the approval
+     is refused before any claim.
+  3. One host name and port carries one pin everywhere. Enforced by `check
+     --all` (across stores), at runner start (own and neighbouring stores)
+     and before each claim (own store).
+  4. **Every name of one host pins the same key type** (ssh-ed25519
+     recommended). Sinter cannot see that two different names are one host,
+     so this one is the administrator's: if `web01.example` pins the host's
+     ed25519 key and `192.0.2.10` its ecdsa key, the two pins are different
+     lock keys and the runs are **not** serialised.
+- Not covered by the lock: a manual `sinter apply` by an administrator (it
+  does not go through the runner), and remote commands that continue on a
+  host after a run was cancelled or timed out (the lock ends with the run;
+  the next run's re-plan then sees any change and ends `mismatch`).
 - The same lock also serialises two targets of one store naming one host.
 - The units' `ReadWritePaths` include the lock directory.
 
@@ -273,7 +300,27 @@ untouched.
 - Per-person authorization inside one tunnel remains impossible (§2).
 - A profile file edited by root takes effect at the next start; a running
   tunnel keeps the configuration it started with.
-- The host lock serialises only runners sharing one lock directory.
+- The host lock serialises runs on one host only under the preconditions of
+  §3.5 (same lock directory, enforced where Sinter can see the stores; one
+  known and pinned key per connection identity, enforced; the same key type
+  for every name of a host, the administrator's responsibility).
+- All profile runners share one runner account by default: a compromise of
+  that account exposes every store's write key and `executor.toml` (the
+  price of the shared host lock directory; separate runner accounts would
+  need separate lock directories and lose the serialisation).
+- The profiles directory's ancestors are not walked (only the directory and
+  the file are checked, the file on its descriptor); keep `/etc/sinter`
+  root-owned and not writable by others.
+- `sinter-tunnel@.service` has the hardening of the legacy unit plus
+  `UMask=0077`; stronger sandboxing (`ProtectSystem=strict`, `PrivateDevices`,
+  ...) needs a verification with the official client and is future work.
+- `serve check --name/--all` as root runs `tunnel-client doctor` only when
+  root alone controls the client (the file, its path and a symbolic link's
+  target are root-owned and not writable by group or others); otherwise it
+  reports `doctor NOT RUN` (exit 2) (audit M-3). `serve init --name` as root
+  writes the key with descriptor-based ownership and hands the key directory
+  to the service user last (audit M-1); an existing key directory is
+  refused.
 - Upgrade within the v1.17.0 development line: a `sinter-runner.service`
   written by an earlier development build (before this change) lacks the
   host lock directory in `ReadWritePaths=`, and the runner now refuses to

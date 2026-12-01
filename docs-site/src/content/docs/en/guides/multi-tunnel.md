@@ -168,13 +168,25 @@ account and the host lock directory `/var/lib/sinter-apply-hostlocks`.
 The store's MCP account must be the profile's service user. Start the
 runner with `systemctl start sinter-runner@prod`.
 
-**One host in several stores.** If production and staging both reach a
-shared host (even under different target names), the runners never apply
-to it at the same time: each run locks the host (by its pinned host key)
-before it claims the approval. A busy host means the approval waits, is not
-claimed, and is retried at the next poll until it expires. The second run
-re-plans the host after the first one, so a change made in between is seen
-and refuses the run (`mismatch`).
+**One host in several stores.** Before it claims an approval, each run
+locks every target host by its **pinned host key**. A busy host means the
+approval waits, is not claimed, and is retried at the next poll until it
+expires; the second run re-plans the host after the first one, so a change
+made in between refuses the run (`mismatch`). Two stores that reach one
+shared host (even under different target names) are serialised **only if**:
+
+- every runner uses the same `host_lock_dir` (checked by `sinter serve
+  check --all` and at runner start);
+- the runner's `known_hosts` holds exactly one key for each target name,
+  the pinned one (checked before every claim; otherwise the approval is
+  refused);
+- every name of that host pins **the same key type** (use the host's
+  ssh-ed25519 key everywhere). Sinter cannot see that two names are one
+  host: an ed25519 pin under one name and an ecdsa pin under another are
+  two different locks.
+
+A manual `sinter apply` does not take the lock. The runners share one
+account, so that account can read every store's write key.
 
 **An approval is bound to its store.** It names the store's runner and the
 SHA-256 of its policy (which names the profile). Copied into another store,
@@ -186,7 +198,7 @@ approval refuses the run; approve again.
 | Task | How |
 |---|---|
 | List profiles | `sinter serve list` (no keys; tunnel IDs shortened) |
-| Check everything | `sinter serve check --all` (as root). Refuses duplicate tunnel IDs, shared key files, shared service users, shared stores, runner IDs, MCP accounts or run-view groups. One broken profile never hides the others. |
+| Check everything | `sinter serve check --all` (as root). Refuses duplicate tunnel IDs, shared key files or key-owning accounts, shared service users, shared stores, runner IDs, MCP accounts or run-view groups, different host lock directories, and one host name pinned with two keys. One broken profile never hides the others. As root it runs `tunnel-client doctor` only if the client is root-owned and not writable by group or others (path included); otherwise it reports `doctor NOT RUN`. |
 | Start / stop one | `sinter serve start --name prod` / `sinter serve stop --name prod` |
 | Start all enabled | `sinter serve start --all` (only enabled profiles that pass the checks) |
 | Stop all | `sinter serve stop --all` |

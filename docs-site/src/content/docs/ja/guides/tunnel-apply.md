@@ -214,8 +214,11 @@ sudo -u sinter-runner sinter runner --once  # 保留分を 1 回だけ処理（�
 `profile = "<name>"`）と runner インスタンス（`sinter-runner@<name>`）を持ちます。
 runner は `sinter-runner` アカウントとホストロック用ディレクトリ
 `/var/lib/sinter-apply-hostlocks`（`executor.toml` の `host_lock_dir`）を共有
-します。2 つのストアから届くホストに、両方が同時に適用することはありません。
+します。runner がこのディレクトリを共有し、ホストのすべての名前で同じ鍵種を固定し、
+runner の `known_hosts` にその鍵だけがある場合、2 つのストアから届くホストに両方が
+同時に適用することはありません（[複数の tunnel](/ja/guides/multi-tunnel/) を参照）。
 2 つ目の承認は、ホストが空くか承認の期限が切れるまで claim されずに待ちます。
+`host_lock_dir` を変えたら、ユニットの `ReadWritePaths=` も変えてください。
 runner の起動にはこのディレクトリ（所有者 `sinter-runner`、モード 0700。
 `sinter runner init` が作成）が必要です。
 
