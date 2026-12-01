@@ -100,6 +100,10 @@ sinter serve init --name staging --systemd --service-user sinter-tun-staging \
   --targets-file /etc/sinter/targets-staging.toml
 ```
 
+Run as root, `init` creates the profile's key directory itself and refuses
+one that already exists (remove a leftover directory first); it never starts,
+enables or installs anything.
+
 `init` prints a drop-in (`User=`/`Group=`) and the filled
 `sinter-tunnel@.service` template. Install them, review the profile, then
 enable it:

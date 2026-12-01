@@ -99,6 +99,10 @@ sinter serve init --name staging --systemd --service-user sinter-tun-staging \
   --targets-file /etc/sinter/targets-staging.toml
 ```
 
+root で実行した `init` はプロファイルの鍵ディレクトリを自分で作成し、既に
+存在するディレクトリは拒否します（残っている場合は先に削除してください）。
+何も起動・有効化・インストールしません。
+
 `init` は drop-in（`User=`/`Group=`）と、値を埋めた `sinter-tunnel@.service`
 テンプレートを表示します。それらをインストールし、プロファイルを確認してから
 有効にします:
