@@ -684,7 +684,8 @@ fn root_runs_a_client_only_if_root_alone_controls_it() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let tc = bin.join("tc");
     write(&tc, "#!/bin/sh\n", 0o755);
-    client_controlled_by(&tc, me, Some(&base)).unwrap();
+    let real = client_controlled_by(&tc, me, Some(&base)).unwrap();
+    assert_eq!(real, std::fs::canonicalize(&tc).unwrap());
     // Owned by someone else (here: a uid that is not the file's owner).
     let e = client_controlled_by(&tc, me + 1, Some(&base)).unwrap_err();
     assert!(e.contains("is not owned by"), "{e}");

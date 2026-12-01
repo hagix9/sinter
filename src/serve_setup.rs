@@ -264,8 +264,14 @@ fn user_ids(user: &str) -> Option<(u32, u32)> {
 /// is owned by `uid`, every directory is not writable by group or others,
 /// and the resolved file is a regular file owned by `uid` and not writable
 /// by group or others. `stop_at` ends the walk upwards (tests only; `None`:
-/// up to `/`). The reason names no file content.
-pub fn client_controlled_by(client: &Path, uid: u32, stop_at: Option<&Path>) -> Result<(), String> {
+/// up to `/`). The reason names no file content. Returns the resolved path,
+/// which the caller executes instead of the configured one, so an
+/// intermediate link swapped after the check is never followed (re-audit N-1).
+pub fn client_controlled_by(
+    client: &Path,
+    uid: u32,
+    stop_at: Option<&Path>,
+) -> Result<PathBuf, String> {
     fn chain(p: &Path, uid: u32, stop_at: Option<&Path>) -> Result<(), String> {
         let mut cur = Some(p);
         while let Some(c) = cur {
@@ -302,7 +308,7 @@ pub fn client_controlled_by(client: &Path, uid: u32, stop_at: Option<&Path>) -> 
             real.display()
         ));
     }
-    Ok(())
+    Ok(real)
 }
 
 /// The shipped `sinter-tunnel@.service` template with the sinter path
@@ -601,16 +607,21 @@ fn diagnose(
     // Audit M-3: a named profile checked as root runs `tunnel-client doctor`
     // only if root alone controls the client (the file, the path to it and
     // what a symbolic link resolves to). Otherwise doctor is not run.
+    let mut client_to_run = cfg.client.clone();
     if how.profile.is_some() && euid() == 0 {
-        if let Err(why) = client_controlled_by(&cfg.client, 0, None) {
-            let _ = writeln!(
-                out,
-                "check: tunnel-client doctor NOT RUN as root: {why}; install the client root-owned and not writable by group or others (or run the check as the profile's service user)"
-            );
-            return Ok(crate::serve::EXIT_CONFIG);
+        match client_controlled_by(&cfg.client, 0, None) {
+            // Run the resolved file, not the configured path (re-audit N-1).
+            Ok(real) => client_to_run = real,
+            Err(why) => {
+                let _ = writeln!(
+                    out,
+                    "check: tunnel-client doctor NOT RUN as root: {why}; install the client root-owned and not writable by group or others (or run the check as the profile's service user)"
+                );
+                return Ok(crate::serve::EXIT_CONFIG);
+            }
         }
     }
-    match run_client(&cfg.client, &doctor_args(cfg, &mcp)) {
+    match run_client(&client_to_run, &doctor_args(cfg, &mcp)) {
         Ok((Some(0), so, _)) => {
             let _ = writeln!(out, "check: tunnel-client doctor: OK");
             for l in so.lines().filter_map(check_name_and_verdict) {
