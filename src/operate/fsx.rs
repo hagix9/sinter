@@ -341,6 +341,23 @@ impl Dir {
         }
     }
 
+    /// Open (creating with 0600 if missing) a lock file for `flock`: never a
+    /// symbolic link, never blocking on a FIFO; returns the descriptor and
+    /// its status (checked by the caller). Nothing is written to it.
+    pub fn open_lock(&self, name: &str) -> Result<(File, Stat)> {
+        let c = cname(name)?;
+        let shown = self.shown_of(name);
+        let fd = openat_raw(
+            self.raw(),
+            &c,
+            libc::O_RDONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            0o600,
+        )
+        .map_err(|e| err(format!("{}: cannot open: {}", shown, e)))?;
+        let st = fstat_fd(fd.as_raw_fd()).map_err(|e| err(format!("{}: {}", shown, e)))?;
+        Ok((File::from(fd), st))
+    }
+
     /// Read a regular file of at most `limit` bytes (never a symbolic link,
     /// never a FIFO), returning its bytes and the status checked on the open
     /// descriptor. The identity must be the same before and after the read.

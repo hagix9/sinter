@@ -45,6 +45,13 @@ pub struct Operate {
     pub approver_user: String,
     #[serde(default = "default_runview")]
     pub runview_group: String,
+    /// The tunnel profile this store belongs to (ADR 0007): `sinter serve
+    /// --name <profile>` starts the operate tools only when this equals its
+    /// name, and a store that names a profile is never served by an unnamed
+    /// tunnel. Bound into every approval through the policy digest. Absent:
+    /// the single store of ADR 0005.
+    #[serde(default)]
+    pub profile: Option<String>,
     /// Administrator-published recipe roots (absolute; root-owned).
     #[serde(default)]
     pub recipe_roots: Vec<String>,
@@ -185,6 +192,13 @@ impl Policy {
                 "policy: allow_inline_proposals is not available in v1.17.0 (only published recipes)",
             ));
         }
+        if let Some(p) = &o.profile {
+            if !crate::serve_profiles::name_is_wellformed(p) {
+                return Err(err(
+                    "policy: [operate] profile must match ^[a-z][a-z0-9-]{0,31}$",
+                ));
+            }
+        }
         for r in &o.recipe_roots {
             if !r.starts_with('/') || r.contains("/../") || r.ends_with("/..") {
                 return Err(err(format!("policy: recipe root {:?} must be absolute", r)));
@@ -316,6 +330,11 @@ pub struct Executor {
     pub write_key_sha256: String,
     /// The known_hosts file the runner verifies against.
     pub known_hosts: String,
+    /// The cross-store host lock directory (ADR 0007 D5); default
+    /// `/var/lib/sinter-apply-hostlocks`. Every runner that can reach the
+    /// same hosts must use the same directory.
+    #[serde(default)]
+    pub host_lock_dir: Option<String>,
     pub targets: BTreeMap<String, ExecTarget>,
 }
 
@@ -351,6 +370,11 @@ impl Executor {
                 "executor.toml: write_key_sha256 must be 64 lowercase hex digits",
             ));
         }
+        if let Some(d) = &e.host_lock_dir {
+            if !d.starts_with('/') || d.split('/').any(|c| c == "..") {
+                return Err(err("executor.toml: host_lock_dir must be absolute"));
+            }
+        }
         if !e.write_key.starts_with('/') || !e.known_hosts.starts_with('/') {
             return Err(err(
                 "executor.toml: write_key and known_hosts must be absolute",
@@ -380,6 +404,15 @@ impl Executor {
         self.targets
             .get(name)
             .ok_or_else(|| err(format!("target {} is not in executor.toml", name)))
+    }
+
+    /// The host lock directory (ADR 0007 D5).
+    pub fn host_lock_dir(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(
+            self.host_lock_dir
+                .as_deref()
+                .unwrap_or(super::hostlock::DEFAULT_HOST_LOCK_DIR),
+        )
     }
 
     /// §11 H-1, runner and approver side: the executor's remote account is the

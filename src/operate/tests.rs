@@ -84,7 +84,11 @@ fn policy_text(root: &Path, opt_in_non_sk: bool, extra: &str) -> String {
     )
 }
 
-const EXECUTOR: &str = "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/nonexistent/write_key\"\nwrite_key_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\nknown_hosts = \"/nonexistent/known_hosts\"\n[targets.web01]\nhost = \"fake.invalid\"\nssh_user = \"sinter-w\"\nsudo = true\nhost_key_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n";
+const EXECUTOR: &str = "host_lock_dir = \"@HOSTLOCKS@\"\nrunner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/nonexistent/write_key\"\nwrite_key_sha256 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\nknown_hosts = \"/nonexistent/known_hosts\"\n[targets.web01]\nhost = \"fake.invalid\"\nssh_user = \"sinter-w\"\nsudo = true\nhost_key_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n";
+
+fn executor_with_locks(dir: &Path) -> String {
+    EXECUTOR.replace("@HOSTLOCKS@", &dir.display().to_string())
+}
 
 type Fake = Arc<Mutex<FakeTarget>>;
 
@@ -135,6 +139,8 @@ impl Connector for FakeWrite {
 struct Env {
     _base: tempfile::TempDir,
     base: PathBuf,
+    /// The host lock directory named by executor.toml (ADR 0007 D5).
+    hostlocks: PathBuf,
     store: PathBuf,
     acc: Accounts,
     key: PathBuf,
@@ -163,7 +169,14 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
     std::fs::write(recipes.join("app.vars.yaml"), "vars: {}\n").unwrap();
     let store = base.join("store");
     std::fs::create_dir(&store).unwrap();
+    let hostlocks = base.join("hostlocks");
+    std::fs::create_dir(&hostlocks).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hostlocks, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let acc = Accounts::single_user_for_tests();
+    std::os::unix::fs::chown(&hostlocks, Some(acc.runner_uid), Some(acc.runner_gid)).unwrap();
     let signers = format!(
         "owner namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\nsecond namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\nthird namespaces=\"sinter-approval@1,sinter-cancel@1\" ssh-ed25519 {}\n",
         pub1, pub2, pub3
@@ -173,7 +186,7 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
         &acc,
         policy_text(&recipes, opt_in, extra_policy).as_bytes(),
         signers.as_bytes(),
-        EXECUTOR.as_bytes(),
+        executor_with_locks(&hostlocks).as_bytes(),
     )
     .unwrap();
     let reg_path = base.join("targets.toml");
@@ -185,6 +198,7 @@ fn env_with(opt_in: bool, extra_policy: &str, recipe: &str) -> Env {
     Env {
         _base: b,
         base,
+        hostlocks,
         store,
         acc,
         key,
@@ -220,6 +234,7 @@ impl Env {
             targets: self.reg(),
             skills: None,
             operate: Some(ctx),
+            allowed_tools: None,
         }
     }
     fn call(&self, st: &crate::mcp::modern::ServerState, tool: &str, args: J) -> J {
@@ -1359,7 +1374,8 @@ fn executor_using_the_read_account_is_refused() {
     let p = e.file("executor.toml");
     std::fs::write(
         &p,
-        EXECUTOR.replace("ssh_user = \"sinter-w\"", "ssh_user = \"sinter-ro\""),
+        executor_with_locks(&e.hostlocks)
+            .replace("ssh_user = \"sinter-w\"", "ssh_user = \"sinter-ro\""),
     )
     .unwrap();
     let err = Runner::with_store(
@@ -1395,6 +1411,7 @@ fn disabled_operate_is_refused() {
         targets: e.reg(),
         skills: None,
         operate: None,
+        allowed_tools: None,
     };
     let f = crate::mcp::process_frame(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}), &st);
     assert_eq!(f[0]["result"]["tools"].as_array().unwrap().len(), 8);
@@ -1609,6 +1626,7 @@ fn init_plan_and_unit_are_hardened() {
         runview: "sinter-runview".into(),
         store: "/var/lib/sinter-apply".into(),
         sinter: "/usr/local/bin/sinter".into(),
+        profile: None,
     };
     let u = super::init::unit(&n);
     for k in [
@@ -2132,4 +2150,557 @@ fn l5_approval_file_with_an_acl_is_refused() {
         .status()
         .unwrap()
         .success());
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0007: per-profile stores, the profile binding and the host lock
+// ---------------------------------------------------------------------------
+
+/// A lock just released can still be held for a moment by a child process
+/// that another test running in parallel forked at that instant (until its
+/// exec closes the inherited descriptor; see `runner_at`). Retry briefly.
+fn eventually<T>(mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    for _ in 0..60 {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    None
+}
+
+/// `try_runner`'s error, retried while only the inherited runner.lock race
+/// (see `runner_at`) is seen.
+fn runner_error(e: &Env) -> String {
+    eventually(|| match e.try_runner() {
+        Ok(_) => Some("started".to_string()),
+        Err(x) if x.message.contains("runner.lock is held") => None,
+        Err(x) => Some(x.message),
+    })
+    .unwrap()
+}
+
+/// Rewrite a store configuration file of `e` (mode and owner are kept).
+fn rewrite(e: &Env, name: &str, f: impl FnOnce(String) -> String) {
+    let p = e.file(name);
+    let t = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, f(t)).unwrap();
+}
+
+/// Copy an approval (snapshot and signatures) of store `a` into store `b`
+/// with the layout's owner and mode, as someone with access to both could.
+fn copy_approval(a: &Env, b: &Env, d: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    for ext in ["json", "sig", "sig2"] {
+        let from = a.file(&format!("approvals/{}.{}", d, ext));
+        if !from.exists() {
+            continue;
+        }
+        let to = b.file(&format!("approvals/{}.{}", d, ext));
+        std::fs::write(&to, std::fs::read(&from).unwrap()).unwrap();
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::chown(&to, Some(b.acc.approver_uid), Some(b.acc.runner_gid)).unwrap();
+    }
+}
+
+/// A second store whose only target is `alias`, the same host (same pinned
+/// host key) as `a`'s `web01`, using `a`'s host lock directory and its own
+/// runner id.
+fn alias_store(a: &Env, alias: &str) -> Env {
+    let b = env();
+    for f in ["policy.toml", "executor.toml"] {
+        rewrite(&b, f, |t| t.replace("web01", alias));
+    }
+    rewrite(&b, "executor.toml", |t| {
+        t.replace(
+            &b.hostlocks.display().to_string(),
+            &a.hostlocks.display().to_string(),
+        )
+        .replace(
+            "0123456789abcdef0123456789abcdef",
+            "fedcba9876543210fedcba9876543210",
+        )
+    });
+    let r = std::fs::read_to_string(&b.reg_path)
+        .unwrap()
+        .replace("web01", alias);
+    std::fs::write(&b.reg_path, r).unwrap();
+    b
+}
+
+fn request_on(e: &Env, target: &str) -> String {
+    let st = e.mcp();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": [target]}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    v["request_id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn mt_requests_runs_withdrawals_and_cancels_of_another_store_are_not_found() {
+    let a = env();
+    let b = env();
+    let id_b = b.request();
+    let d_b = b.sign(&id_b, &b.key).unwrap();
+    assert_eq!(
+        outcome_state(&b.runner().process_once().unwrap(), &d_b),
+        "succeeded"
+    );
+    let id_b2 = b.request();
+    let st_a = a.mcp();
+    let list = |e: &Env| {
+        let mut v: Vec<String> = std::fs::read_dir(e.file("requests"))
+            .unwrap()
+            .map(|x| x.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let b_requests = list(&b);
+    let b_state = b.state(&d_b);
+    for (tool, args) in [
+        ("sinter_get_request", json!({"request_id": id_b})),
+        ("sinter_withdraw_request", json!({"request_id": id_b2})),
+        ("sinter_get_run", json!({"run_id": &d_b[..32]})),
+    ] {
+        let v = a.call(&st_a, tool, args);
+        assert_eq!(v["_is_error"], true, "{tool}: {v}");
+        assert!(!v["_raw"].as_str().unwrap().contains(MARKER));
+    }
+    // A cancel wish naming B's run id is only an inert record in A's own
+    // requests/ (wishes are never read by any runner, ADR 0005): store B
+    // is untouched and its run unchanged.
+    let v = a.call(
+        &st_a,
+        "sinter_request_cancel",
+        json!({"run_id": &d_b[..32]}),
+    );
+    assert!(
+        v["effect"]
+            .as_str()
+            .unwrap_or("")
+            .contains("none until the Owner signs"),
+        "{v}"
+    );
+    assert_eq!(list(&b), b_requests, "nothing written into store B");
+    assert_eq!(b.state(&d_b), b_state);
+    let lr = a.call(&st_a, "sinter_list_requests", json!({}));
+    assert!(!lr["_raw"].as_str().unwrap().contains(&id_b));
+    let lu = a.call(&st_a, "sinter_list_runs", json!({}));
+    assert!(!lu["_raw"].as_str().unwrap().contains(&d_b[..32]));
+    // Store B's request is untouched by A's withdraw attempt.
+    let st_b = b.mcp();
+    let g = b.call(&st_b, "sinter_get_request", json!({"request_id": id_b2}));
+    assert_eq!(g["_is_error"], false, "{g}");
+    assert!(!g["status"].as_str().unwrap().contains("withdrawn"), "{g}");
+    // No operate tool takes a profile, store or host argument.
+    for extra in ["profile", "store", "tunnel_profile", "host"] {
+        let mut args = json!({"recipe": "app.yaml", "targets": ["web01"]});
+        args[extra] = json!("other");
+        let v = a.call(&st_a, "sinter_request_apply", args);
+        assert_eq!(v["_is_error"], true, "{extra}: {v}");
+    }
+}
+
+#[test]
+fn mt_profile_binding_of_the_store() {
+    let e = env();
+    let st = e.mcp();
+    let ctx = st.operate.as_ref().unwrap();
+    tools::check_tunnel_profile(ctx, None).unwrap();
+    assert!(tools::check_tunnel_profile(ctx, Some("prod"))
+        .unwrap_err()
+        .message
+        .contains("no [operate] profile"));
+    rewrite(&e, "policy.toml", |t| {
+        t.replacen("[operate]\n", "[operate]\nprofile = \"prod\"\n", 1)
+    });
+    let st = e.mcp();
+    let ctx = st.operate.as_ref().unwrap();
+    tools::check_tunnel_profile(ctx, Some("prod")).unwrap();
+    let m = tools::check_tunnel_profile(ctx, Some("staging"))
+        .unwrap_err()
+        .message;
+    assert!(
+        m.contains("another tunnel profile") && !m.contains("prod"),
+        "{m}"
+    );
+    assert!(tools::check_tunnel_profile(ctx, None).is_err());
+    for bad in ["Prod", "../x", "a b", ""] {
+        let t = policy_text(Path::new("/r"), true, "").replacen(
+            "[operate]\n",
+            &format!("[operate]\nprofile = \"{}\"\n", bad),
+            1,
+        );
+        assert!(Policy::parse(t.as_bytes()).is_err(), "{bad}");
+    }
+    // The approver sees the profile.
+    let id = e.request();
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    assert!(
+        p.rendering.contains("tunnel profile: prod"),
+        "{}",
+        p.rendering
+    );
+}
+
+#[test]
+fn mt_profile_change_after_approval_is_refused() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    rewrite(&e, "policy.toml", |t| {
+        t.replacen("[operate]\n", "[operate]\nprofile = \"prod\"\n", 1)
+    });
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(e.state(&d)["reason"]
+        .as_str()
+        .unwrap()
+        .contains("policy changed"));
+    assert_eq!(e.applies(), 0);
+}
+
+/// An approval made for store A, copied into store B, never runs there:
+/// another runner id, another policy (another profile) or other
+/// allowed_signers each refuse it, and no host is contacted.
+#[test]
+fn mt_approval_from_another_store_is_refused() {
+    // Same policy and signers, another runner id.
+    let a = env();
+    let id = a.request();
+    let d = a.sign(&id, &a.key).unwrap();
+    let b = env();
+    std::fs::write(
+        b.file("policy.toml"),
+        std::fs::read(a.file("policy.toml")).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        b.file("allowed_signers"),
+        std::fs::read(a.file("allowed_signers")).unwrap(),
+    )
+    .unwrap();
+    rewrite(&b, "executor.toml", |t| {
+        t.replace(
+            "0123456789abcdef0123456789abcdef",
+            "fedcba9876543210fedcba9876543210",
+        )
+    });
+    copy_approval(&a, &b, &d);
+    let out = b.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(
+        b.state(&d)["reason"]
+            .as_str()
+            .unwrap()
+            .contains("another runner"),
+        "{}",
+        b.state(&d)
+    );
+    assert_eq!(b.applies(), 0);
+
+    // Same runner id and signers, another policy (the profile key).
+    let c = env();
+    let pa = std::fs::read_to_string(a.file("policy.toml")).unwrap();
+    std::fs::write(
+        c.file("policy.toml"),
+        pa.replacen("[operate]\n", "[operate]\nprofile = \"staging\"\n", 1),
+    )
+    .unwrap();
+    std::fs::write(
+        c.file("allowed_signers"),
+        std::fs::read(a.file("allowed_signers")).unwrap(),
+    )
+    .unwrap();
+    copy_approval(&a, &c, &d);
+    let out = c.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(
+        c.state(&d)["reason"]
+            .as_str()
+            .unwrap()
+            .contains("policy changed"),
+        "{}",
+        c.state(&d)
+    );
+    assert_eq!(c.applies(), 0);
+
+    // Same policy and runner id, other allowed_signers: refused before any claim.
+    let f = env();
+    std::fs::write(
+        f.file("policy.toml"),
+        std::fs::read(a.file("policy.toml")).unwrap(),
+    )
+    .unwrap();
+    copy_approval(&a, &f, &d);
+    let out = f.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    assert!(!f.file(&format!("used/{}", d)).exists(), "never claimed");
+    assert_eq!(f.applies(), 0);
+    // The approval still runs in its own store.
+    assert_eq!(
+        outcome_state(&a.runner().process_once().unwrap(), &d),
+        "succeeded"
+    );
+}
+
+/// Two stores reach the same host under different target names (same
+/// pinned host key): while A applies, B's approval is not claimed and B
+/// contacts nothing; after A's run B runs (its live re-plan sees A's change
+/// as the current state).
+#[test]
+fn mt_host_lock_serialises_two_stores_on_one_host_under_two_aliases() {
+    let a = env();
+    let b = alias_store(&a, "db-alias");
+    let id_a = a.request();
+    let d_a = a.sign(&id_a, &a.key).unwrap();
+    let id_b = request_on(&b, "db-alias");
+    let d_b = b.sign(&id_b, &b.key).unwrap();
+    let rb = b.runner();
+    type Seen = Option<Vec<(String, Outcome)>>;
+    let seen: Arc<Mutex<Seen>> = Arc::new(Mutex::new(None));
+    let seen2 = seen.clone();
+    let ra = a.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            *seen2.lock().unwrap() = Some(rb.process_once().unwrap());
+        }),
+    );
+    let out_a = ra.process_once().unwrap();
+    assert_eq!(outcome_state(&out_a, &d_a), "succeeded");
+    let during = seen.lock().unwrap().take().unwrap();
+    assert_eq!(during, vec![(d_b.clone(), Outcome::HostBusy)]);
+    assert_eq!(b.applies(), 0, "B contacted nothing while A applied");
+    assert!(
+        !b.file(&format!("used/{}", d_b)).exists(),
+        "B claimed nothing"
+    );
+    assert!(!b.file(&format!("runs/{}", &d_b[..32])).exists());
+    drop(ra);
+    // A's locks are released after its run: B runs now.
+    let out_b = eventually(|| {
+        let o = b.runner().process_once().unwrap();
+        (o != vec![(d_b.clone(), Outcome::HostBusy)]).then_some(o)
+    })
+    .unwrap();
+    assert_eq!(outcome_state(&out_b, &d_b), "succeeded", "{:?}", out_b);
+    assert_eq!(b.applies(), 1);
+    // And B released its lock too.
+    let acc = Accounts::single_user_for_tests();
+    let dir = super::hostlock::HostLockDir::open(&a.hostlocks, &acc).unwrap();
+    assert!(eventually(|| dir.try_lock_all(&[HOST_KEY.to_string()]).unwrap()).is_some());
+}
+
+/// A host lock held by someone else: no claim, retried every poll until the
+/// approval expires, then refused as expired (never run late).
+#[test]
+fn mt_busy_host_is_retried_until_expiry_without_a_claim() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let dir = super::hostlock::HostLockDir::open(&e.hostlocks, &e.acc).unwrap();
+    let held = eventually(|| dir.try_lock_all(&[HOST_KEY.to_string()]).unwrap()).unwrap();
+    let r = e.runner();
+    for _ in 0..3 {
+        assert_eq!(
+            r.process_once().unwrap(),
+            vec![(d.clone(), Outcome::HostBusy)]
+        );
+    }
+    assert!(!e.file(&format!("used/{}", d)).exists());
+    assert_eq!(e.applies(), 0);
+    drop(r);
+    fn later() -> u64 {
+        super::now() + 25 * 3600
+    }
+    let out = e.runner_at(later).process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "expired");
+    drop(held);
+    assert_eq!(e.applies(), 0);
+}
+
+#[test]
+fn mt_host_locks_are_all_or_nothing_sorted_and_stale_files_are_fine() {
+    let e = env();
+    let acc = &e.acc;
+    let k1 = "1".repeat(64);
+    let k2 = "2".repeat(64);
+    // A stale lock file without a holder is harmless.
+    std::fs::write(e.hostlocks.join(format!("{}.lock", k1)), b"").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            e.hostlocks.join(format!("{}.lock", k1)),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let d1 = super::hostlock::HostLockDir::open(&e.hostlocks, acc).unwrap();
+    let d2 = super::hostlock::HostLockDir::open(&e.hostlocks, acc).unwrap();
+    let g = d1
+        .try_lock_all(&[k2.clone(), k1.clone(), k2.clone()])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        g.keys,
+        vec![k1.clone(), k2.clone()],
+        "deduplicated and sorted"
+    );
+    drop(g);
+    // Holding k2: asking for [k2, k1] gets nothing and keeps nothing (k1
+    // stays free), so two runners can never wait on each other.
+    let h2 = eventually(|| d1.try_lock_all(std::slice::from_ref(&k2)).unwrap()).unwrap();
+    assert!(d2
+        .try_lock_all(&[k2.clone(), k1.clone()])
+        .unwrap()
+        .is_none());
+    let h1 = eventually(|| d2.try_lock_all(std::slice::from_ref(&k1)).unwrap());
+    assert!(h1.is_some(), "k1 was released by the failed attempt");
+    drop((h1, h2));
+    // Concurrent attempts in opposite orders terminate (no deadlock) and
+    // never both hold the pair.
+    let both = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hl = e.hostlocks.clone();
+    let threads: Vec<_> = (0..2)
+        .map(|i| {
+            let hl = hl.clone();
+            let both = both.clone();
+            let (x, y) = if i == 0 {
+                (k1.clone(), k2.clone())
+            } else {
+                (k2.clone(), k1.clone())
+            };
+            let acc = Accounts::single_user_for_tests();
+            std::thread::spawn(move || {
+                let d = super::hostlock::HostLockDir::open(&hl, &acc).unwrap();
+                let mut got = 0;
+                for _ in 0..200 {
+                    if let Some(g) = d.try_lock_all(&[x.clone(), y.clone()]).unwrap() {
+                        let n = both.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(n, 0, "two holders of the same host locks");
+                        both.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        drop(g);
+                        got += 1;
+                    }
+                }
+                got
+            })
+        })
+        .collect();
+    let total: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
+    assert!(total > 0);
+    // Bad keys and a planted symbolic link are refused.
+    assert!(d1.try_lock_all(&["x".to_string()]).is_err());
+    let k3 = "3".repeat(64);
+    std::os::unix::fs::symlink("/etc/passwd", e.hostlocks.join(format!("{}.lock", k3))).unwrap();
+    assert!(d1.try_lock_all(&[k3]).is_err());
+}
+
+#[test]
+fn mt_host_lock_dir_is_checked_fail_closed_at_runner_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    // Mode 0755: refused.
+    std::fs::set_permissions(&e.hostlocks, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let m = runner_error(&e);
+    assert!(m.contains("host_lock_dir") && m.contains("mode"), "{m}");
+    std::fs::set_permissions(&e.hostlocks, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A symbolic link: refused.
+    let link = e.base.join("hl-link");
+    std::os::unix::fs::symlink(&e.hostlocks, &link).unwrap();
+    rewrite(&e, "executor.toml", |t| {
+        t.replace(
+            &e.hostlocks.display().to_string(),
+            &link.display().to_string(),
+        )
+    });
+    assert!(e
+        .try_runner()
+        .err()
+        .unwrap()
+        .message
+        .contains("symbolic link"));
+    // Missing: refused with the setup hint.
+    rewrite(&e, "executor.toml", |t| {
+        t.replace(&link.display().to_string(), "/nonexistent/sinter-hostlocks")
+    });
+    assert!(e
+        .try_runner()
+        .err()
+        .unwrap()
+        .message
+        .contains("host_lock_dir"));
+    // Relative: a configuration error.
+    rewrite(&e, "executor.toml", |t| {
+        t.replace("/nonexistent/sinter-hostlocks", "rel")
+    });
+    let m = runner_error(&e);
+    assert!(m.contains("absolute"), "{m}");
+}
+
+#[test]
+fn mt_runner_init_for_a_profile_uses_the_template_and_its_own_key() {
+    let n = super::init::InitNames {
+        runner: "sinter-runner".into(),
+        mcp: "sinter-mcp-prod".into(),
+        approver: "owner".into(),
+        runview: "sinter-runview-prod".into(),
+        store: super::init::profile_store("prod"),
+        sinter: "/usr/local/bin/sinter".into(),
+        profile: Some("prod".into()),
+    };
+    assert_eq!(n.store, "/var/lib/sinter-apply-prod");
+    let steps = super::init::steps(&n, &"0".repeat(32));
+    let d = super::init::describe(&steps);
+    assert!(
+        d.contains("/etc/systemd/system/sinter-runner@.service"),
+        "{d}"
+    );
+    assert!(
+        !d.contains("/etc/systemd/system/sinter-runner.service"),
+        "{d}"
+    );
+    assert!(
+        d.contains("/var/lib/sinter-apply-hostlocks sinter-runner:sinter-runner 0700"),
+        "{d}"
+    );
+    assert!(
+        d.contains("usermod --append --groups sinter-runview-prod sinter-runner"),
+        "{d}"
+    );
+    assert!(d.contains("id_ed25519-prod"), "{d}");
+    let t = super::init::template_unit(&n);
+    assert!(
+        t.contains("ExecStart=/usr/local/bin/sinter runner --store /var/lib/sinter-apply-%i"),
+        "{t}"
+    );
+    assert!(
+        t.contains("ReadWritePaths=/var/lib/sinter-apply-%i /var/lib/sinter-apply-hostlocks"),
+        "{t}"
+    );
+    assert!(t.contains("ProtectSystem=strict") && t.contains("NoNewPrivileges=yes"));
+    let pol = super::init::policy_template(&n);
+    assert!(pol.contains("profile = \"prod\""), "{pol}");
+    assert_eq!(
+        Policy::parse(pol.as_bytes())
+            .unwrap()
+            .policy
+            .operate
+            .profile
+            .as_deref(),
+        Some("prod")
+    );
+    // The single-store unit names the host lock directory too.
+    let legacy = super::init::InitNames {
+        profile: None,
+        store: "/var/lib/sinter-apply".into(),
+        ..n
+    };
+    assert!(super::init::unit(&legacy)
+        .contains("ReadWritePaths=/var/lib/sinter-apply /var/lib/sinter-apply-hostlocks"));
 }

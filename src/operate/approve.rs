@@ -390,8 +390,24 @@ pub struct Prepared {
 
 /// Render a verified request and its approval body (one renderer, §10 M-5).
 pub fn render(req: &Request, body: &J, digest: &str) -> (String, bool) {
+    render_with(req, body, digest, None)
+}
+
+/// [`render`] with the store's tunnel profile (ADR 0007): the profile is
+/// bound into the approval through the policy digest (the policy names it),
+/// and shown here so that the approver sees which tunnel the request came
+/// through.
+pub fn render_with(req: &Request, body: &J, digest: &str, profile: Option<&str>) -> (String, bool) {
     let mut r = Renderer::new();
     r.line("", "Sinter tunnel apply: approval review (ADR 0005)");
+    r.line(
+        "tunnel profile: ",
+        profile.unwrap_or("(none: single store without [operate] profile)"),
+    );
+    r.line(
+        "policy: ",
+        &format!("sha256={}", body["policy_digest"].as_str().unwrap_or("?")),
+    );
     r.line("request: ", &req.request_id);
     r.line("operation: ", "apply");
     r.line("sinter: ", &req.sinter_version);
@@ -549,7 +565,12 @@ pub fn prepare(ctx: &Ctx, id: &str, expires_minutes: Option<u64>) -> Result<Prep
     )?;
     body_matches_request(&b, &req)?;
     let digest = super::digest(&b);
-    let (rendering, truncated) = render(&req, &b, &digest);
+    let (rendering, truncated) = render_with(
+        &req,
+        &b,
+        &digest,
+        ctx.policy.policy.operate.profile.as_deref(),
+    );
     Ok(Prepared {
         request: req,
         request_bytes: bytes,
@@ -759,7 +780,12 @@ pub fn cosign(
     let (b, req) = parse_snapshot(&snap, digest)?;
     verify_request_locally(&req, &ctx.policy.policy, true)?;
     body_matches_request(&b, &req)?;
-    let (rendering, truncated) = render(&req, &b, digest);
+    let (rendering, truncated) = render_with(
+        &req,
+        &b,
+        digest,
+        ctx.policy.policy.operate.profile.as_deref(),
+    );
     if truncated {
         return Err(err(
             "the rendering was truncated; this approval cannot be co-signed here",

@@ -45,6 +45,15 @@ pub struct InitNames {
     pub runview: String,
     pub store: String,
     pub sinter: String,
+    /// `--profile <name>` (ADR 0007): the store of one tunnel profile,
+    /// `/var/lib/sinter-apply-<name>`, run by the template unit
+    /// `sinter-runner@<name>.service` with its own write key.
+    pub profile: Option<String>,
+}
+
+/// The store of a tunnel profile (ADR 0007 D4).
+pub fn profile_store(profile: &str) -> String {
+    format!("{}-{}", super::DEFAULT_STORE, profile)
 }
 
 fn s(v: &[&str]) -> Vec<String> {
@@ -72,7 +81,7 @@ RestartSec=10\n\
 KillMode=control-group\n\
 NoNewPrivileges=yes\n\
 ProtectSystem=strict\n\
-ReadWritePaths={store}\n\
+ReadWritePaths={store} {hostlocks}\n\
 ProtectHome=yes\n\
 PrivateTmp=yes\n\
 PrivateDevices=yes\n\
@@ -97,8 +106,19 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n\
 WantedBy=multi-user.target\n",
         runner = n.runner,
         sinter = n.sinter,
-        store = n.store
+        store = n.store,
+        hostlocks = super::hostlock::DEFAULT_HOST_LOCK_DIR
     )
+}
+
+/// The runner template unit of tunnel profiles (ADR 0007 D9): the shipped
+/// `contrib/systemd/sinter-runner@.service` with the sinter path and the
+/// runner account filled in (the same hardening as [`unit`]).
+pub fn template_unit(n: &InitNames) -> String {
+    include_str!("../../contrib/systemd/sinter-runner@.service")
+        .replace("<SINTER_BIN>", &n.sinter)
+        .replace("User=sinter-runner\n", &format!("User={}\n", n.runner))
+        .replace("Group=sinter-runner\n", &format!("Group={}\n", n.runner))
 }
 
 /// Templates (operate disabled until the Owner enables it).
@@ -112,7 +132,7 @@ runner_user = \"{}\"\n\
 mcp_user = \"{}\"\n\
 approver_user = \"{}\"\n\
 runview_group = \"{}\"\n\
-recipe_roots = [\"/etc/sinter/recipes\"]\n\
+{profile}recipe_roots = [\"/etc/sinter/recipes\"]\n\
 \n\
 [approval]\n\
 # Default: FIDO2 (sk-*) approver keys for every class, PIN for high-risk.\n\
@@ -127,19 +147,47 @@ require_verify_required = [\"high\"]\n\
 # packages = []\n\
 # services = []\n\
 # principals = [\"owner\"]\n",
-        n.runner, n.mcp, n.approver, n.runview
+        n.runner,
+        n.mcp,
+        n.approver,
+        n.runview,
+        profile = n
+            .profile
+            .as_ref()
+            .map(|p| format!(
+                "# The tunnel profile this store belongs to (ADR 0007).\nprofile = \"{}\"\n",
+                p
+            ))
+            .unwrap_or_default()
     )
 }
 
 pub fn executor_template(runner_id: &str, runner_home: &str) -> String {
+    executor_template_with(runner_id, runner_home, &write_key_path(runner_home, None))
+}
+
+/// The write key of a store: `<home>/.ssh/id_ed25519`, or for a tunnel
+/// profile `<home>/.ssh/id_ed25519-<profile>` (one write key per store).
+pub fn write_key_path(runner_home: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => format!("{}/.ssh/id_ed25519-{}", runner_home, p),
+        None => format!("{}/.ssh/id_ed25519", runner_home),
+    }
+}
+
+/// [`executor_template`] with an explicit write key path.
+pub fn executor_template_with(runner_id: &str, runner_home: &str, write_key: &str) -> String {
     format!(
         "# Sinter executor manifest and write targets (ADR 0005 §10 M-2).\n\
 # Owned by root, group sinter-runner, mode 0640.\n\
 runner_id = \"{}\"\n\
-write_key = \"{}/.ssh/id_ed25519\"\n\
+write_key = \"{}\"\n\
 # SHA-256 (hex) of the write key's public blob: printed by `sinter runner init`.\n\
 write_key_sha256 = \"{}\"\n\
 known_hosts = \"{}/.ssh/known_hosts\"\n\
+# Cross-store host lock (ADR 0007); every runner reaching the same hosts\n\
+# must use the same directory (default shown).\n\
+# host_lock_dir = \"{}\"\n\
 \n\
 [targets]\n\
 # [targets.web01]\n\
@@ -149,9 +197,10 @@ known_hosts = \"{}/.ssh/known_hosts\"\n\
 # sudo = true\n\
 # host_key_sha256 = \"<64 hex>\"\n",
         runner_id,
-        runner_home,
+        write_key,
         "0".repeat(64),
-        runner_home
+        runner_home,
+        super::hostlock::DEFAULT_HOST_LOCK_DIR
     )
 }
 
@@ -160,24 +209,39 @@ pub fn steps(n: &InitNames, runner_id: &str) -> Vec<Step> {
     let home = format!("/var/lib/{}", n.runner);
     let store = n.store.clone();
     let st = |p: &str| format!("{}/{}", store, p);
+    let key = write_key_path(&home, n.profile.as_deref());
+    let (unit_path, unit_text) = match &n.profile {
+        Some(_) => (
+            "/etc/systemd/system/sinter-runner@.service".to_string(),
+            template_unit(n),
+        ),
+        None => (
+            "/etc/systemd/system/sinter-runner.service".to_string(),
+            unit(n),
+        ),
+    };
     vec![
         Step::Run(s(&["/usr/sbin/groupadd", "--system", &n.runview])),
         Step::Run(s(&["/usr/sbin/useradd", "--system", "--user-group", "--home-dir", &home, "--create-home", "--shell", "/usr/sbin/nologin", "--groups", &n.runview, &n.runner])),
+        // An existing runner account (another profile's store) joins this
+        // store's run-view group too.
+        Step::Run(s(&["/usr/sbin/usermod", "--append", "--groups", &n.runview, &n.runner])),
         Step::Run(s(&["/usr/sbin/useradd", "--system", "--user-group", "--home-dir", &format!("/var/lib/{}", n.mcp), "--create-home", "--shell", "/usr/sbin/nologin", "--groups", &n.runview, &n.mcp])),
         Step::Run(s(&["/usr/sbin/usermod", "--append", "--groups", &format!("{},{}", n.runview, n.runner), &n.approver])),
         Step::Run(s(&["/usr/bin/chmod", "0700", &home, &format!("/var/lib/{}", n.mcp)])),
         Step::Dir { path: format!("{}/.ssh", home), owner: n.runner.clone(), group: n.runner.clone(), mode: 0o700 },
-        Step::Run(s(&["/usr/sbin/runuser", "-u", &n.runner, "--", "/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "sinter-runner-write", "-f", &format!("{}/.ssh/id_ed25519", home)])),
+        Step::Run(s(&["/usr/sbin/runuser", "-u", &n.runner, "--", "/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "sinter-runner-write", "-f", &key])),
+        Step::Dir { path: super::hostlock::DEFAULT_HOST_LOCK_DIR.into(), owner: n.runner.clone(), group: n.runner.clone(), mode: 0o700 },
         Step::Dir { path: store.clone(), owner: "root".into(), group: "root".into(), mode: 0o755 },
         Step::File { path: st("policy.toml"), owner: "root".into(), group: "root".into(), mode: 0o644, content: policy_template(n) },
         Step::File { path: st("allowed_signers"), owner: "root".into(), group: "root".into(), mode: 0o644, content: "# principal namespaces=\"sinter-approval@1,sinter-cancel@1\" sk-ssh-ed25519@openssh.com AAAA...\n".into() },
-        Step::File { path: st("executor.toml"), owner: "root".into(), group: n.runner.clone(), mode: 0o640, content: executor_template(runner_id, &home) },
+        Step::File { path: st("executor.toml"), owner: "root".into(), group: n.runner.clone(), mode: 0o640, content: executor_template_with(runner_id, &home, &key) },
         Step::Dir { path: st("requests"), owner: n.mcp.clone(), group: n.approver.clone(), mode: 0o750 },
         Step::Dir { path: st("approvals"), owner: n.approver.clone(), group: n.runner.clone(), mode: 0o750 },
         Step::Dir { path: st("used"), owner: n.runner.clone(), group: n.runner.clone(), mode: 0o700 },
         Step::Dir { path: st("runs"), owner: n.runner.clone(), group: n.runview.clone(), mode: 0o750 },
         Step::Dir { path: st("ledger"), owner: n.runner.clone(), group: n.runview.clone(), mode: 0o750 },
-        Step::File { path: "/etc/systemd/system/sinter-runner.service".into(), owner: "root".into(), group: "root".into(), mode: 0o644, content: unit(n) },
+        Step::File { path: unit_path, owner: "root".into(), group: "root".into(), mode: 0o644, content: unit_text },
         Step::Run(s(&["/usr/bin/systemctl", "daemon-reload"])),
     ]
 }
@@ -326,7 +390,7 @@ pub fn report(n: &InitNames) -> String {
         )),
         Err(e) => out.push_str(&format!("OpenSSH version: {}\n", e.message)),
     }
-    let key = format!("/var/lib/{}/.ssh/id_ed25519", n.runner);
+    let key = write_key_path(&format!("/var/lib/{}", n.runner), n.profile.as_deref());
     match super::sshsig::public_blob_of(Path::new(super::SSH_KEYGEN), Path::new(&key)) {
         Ok(b) => out.push_str(&format!(
             "write_key_sha256 = \"{}\"\n",
@@ -337,7 +401,7 @@ pub fn report(n: &InitNames) -> String {
     out.push_str(
         "Next: fill in policy.toml, executor.toml (host_key_sha256 per target) and allowed_signers; \
 give the read key `restrict` in authorized_keys and check that `sudo -n true` fails for the read account; \
-then set [operate] enabled = true and `systemctl enable --now sinter-runner`.\n",
+then set [operate] enabled = true and start the runner (sinter-runner.service, or sinter-runner@<profile>.service for a tunnel profile store).\n",
     );
     out
 }

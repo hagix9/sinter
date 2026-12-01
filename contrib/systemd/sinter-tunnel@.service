@@ -1,0 +1,56 @@
+# systemd template unit: one named Sinter tunnel profile per instance
+# (ADR 0007). Instance <name> runs `sinter serve --name <name>`, which reads
+# /etc/sinter/tunnels/<name>.toml (root-owned, no key inside), checks it and
+# starts the official tunnel-client with `sinter mcp` as its stdio child.
+# Guide: https://sinter.fulltrust.co.jp/en/guides/multi-tunnel/
+#
+# Replace <SINTER_BIN> (absolute path of the sinter binary) before installing;
+# `sinter serve init --name <name> --systemd` prints this file filled in.
+#
+# Each profile runs as its own unprivileged account, set in a drop-in
+# (printed by `sinter serve init --name <name> --systemd`):
+#   /etc/systemd/system/sinter-tunnel@<name>.service.d/user.conf
+#     [Service]
+#     User=<account>
+#     Group=<account>
+# Without a drop-in the account is sinter-tunnel-<name>; if it does not exist
+# the unit fails to start (nothing runs as root: `sinter serve --name` also
+# refuses root).
+#
+# Install (as root):
+#   install -m 0644 sinter-tunnel@.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   sinter serve start --name <name>   # = systemctl start sinter-tunnel@<name>
+#   sinter serve stop --name <name>    # = systemctl stop sinter-tunnel@<name>
+#
+# Autostart at boot is a separate, explicit act: `systemctl enable
+# sinter-tunnel@<name>`. Nothing in Sinter enables or starts a unit by itself.
+#
+# Restart=on-failure restarts the profile after the client ended by itself
+# (sinter serve exit 3), at most 5 times in 300 s; a configuration refusal
+# (exit 2: invalid, disabled, wrong account) is not restarted. Stopping a
+# tunnel never stops an approved or running tunnel apply (ADR 0005); that
+# needs a signed cancellation.
+
+[Unit]
+Description=Sinter tunnel profile %i (read-only MCP over OpenAI Secure MCP Tunnel)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=sinter-tunnel-%i
+ExecStart=<SINTER_BIN> serve --name %i
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+KillMode=control-group
+TimeoutStopSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

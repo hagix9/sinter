@@ -68,6 +68,7 @@ pub mod secrets_cli;
 #[cfg(unix)]
 pub mod securefile;
 pub mod serve;
+pub mod serve_profiles;
 #[cfg(unix)]
 pub mod serve_setup;
 pub mod skills;

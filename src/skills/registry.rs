@@ -841,9 +841,19 @@ impl Registry {
 
     /// Skills of every enabled namespace visible to `audience`.
     pub fn served(&self, audience: Scope) -> Result<Vec<Skill>, SkillError> {
+        self.served_where(audience, &|_| true)
+    }
+
+    /// [`Self::served`] for the namespaces `keep` accepts only (a tunnel
+    /// profile's allowlist, ADR 0007); the others are not even loaded.
+    pub fn served_where(
+        &self,
+        audience: Scope,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<Skill>, SkillError> {
         let mut out = Vec::new();
         for ns in self.load()?.namespace {
-            if ns.enabled && Scope::parse(&ns.scope)?.visible_to(audience) {
+            if ns.enabled && keep(&ns.name) && Scope::parse(&ns.scope)?.visible_to(audience) {
                 out.extend(self.skills_of(&ns)?);
             }
         }

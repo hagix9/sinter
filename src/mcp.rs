@@ -981,23 +981,68 @@ fn tools() -> Vec<Value> {
     tools
 }
 
+/// Every tool name `sinter mcp` can serve: the eight read-only tools and
+/// the operate tools (for validating `--allow-tools` and `[mcp] tools`).
+pub fn all_tool_names() -> Vec<&'static str> {
+    let mut v = tool_names();
+    v.extend_from_slice(crate::operate::tools::NAMES);
+    v
+}
+
+/// Tool allowlist of a server (ADR 0007 `--allow-tools`); `None`: all tools.
+pub type ToolAllowlist = std::collections::BTreeSet<String>;
+
+/// Parse `--allow-tools`: at least one name, every name a tool `sinter mcp`
+/// has, none twice. An unknown name stops start-up (fail closed).
+pub fn parse_allowlist(names: &[String]) -> Result<ToolAllowlist, SinterError> {
+    let known = all_tool_names();
+    let mut out = ToolAllowlist::new();
+    if names.is_empty() || names.iter().any(|n| n.is_empty()) {
+        return Err(SinterError::schema(
+            "--allow-tools needs at least one tool name",
+        ));
+    }
+    for n in names {
+        if !known.contains(&n.as_str()) {
+            return Err(SinterError::schema(
+                "--allow-tools names a tool sinter mcp does not have",
+            ));
+        }
+        if !out.insert(n.clone()) {
+            return Err(SinterError::schema("--allow-tools names a tool twice"));
+        }
+    }
+    Ok(out)
+}
+
 /// The tool list of a server: the eight read-only tools, plus the operate
-/// tools when the operate profile is active (ADR 0005 §4.1).
-pub(crate) fn tools_for(operate: Option<&crate::operate::tools::OperateContext>) -> Vec<Value> {
+/// tools when the operate profile is active (ADR 0005 §4.1), narrowed to the
+/// allowlist when one is set (ADR 0007).
+pub(crate) fn tools_for(
+    operate: Option<&crate::operate::tools::OperateContext>,
+    allow: Option<&ToolAllowlist>,
+) -> Vec<Value> {
     let mut t = tools();
     if operate.is_some() {
         t.extend(crate::operate::tools::definitions());
     }
+    if let Some(a) = allow {
+        t.retain(|d| d["name"].as_str().is_some_and(|n| a.contains(n)));
+    }
     t
 }
 
-/// Whether `name` is a tool of this server.
+/// Whether `name` is a tool of this server: a tool it has and, with an
+/// allowlist, one that the allowlist names. Checked on every call, so a
+/// tool that is not listed cannot be called either.
 pub(crate) fn tool_known(
     operate: Option<&crate::operate::tools::OperateContext>,
+    allow: Option<&ToolAllowlist>,
     name: &str,
 ) -> bool {
-    tool_names().contains(&name)
-        || (operate.is_some() && crate::operate::tools::NAMES.contains(&name))
+    (tool_names().contains(&name)
+        || (operate.is_some() && crate::operate::tools::NAMES.contains(&name)))
+        && allow.is_none_or(|a| a.contains(name))
 }
 
 /// Call a tool of this server.
@@ -1051,13 +1096,14 @@ fn result_error(e: &ToolError) -> Value {
 /// None for notifications.
 #[cfg(test)]
 fn handle(msg: &Value, reg: &TargetRegistry) -> Option<Value> {
-    handle_with(msg, reg, None)
+    handle_with(msg, reg, None, None)
 }
 
 fn handle_with(
     msg: &Value,
     reg: &TargetRegistry,
     operate: Option<&crate::operate::tools::OperateContext>,
+    allow: Option<&ToolAllowlist>,
 ) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
@@ -1080,11 +1126,11 @@ fn handle_with(
             "serverInfo": { "name": "sinter-mcp", "version": env!("CARGO_PKG_VERSION") },
         })),
         "ping" => response(json!({})),
-        "tools/list" => response(json!({ "tools": tools_for(operate) })),
+        "tools/list" => response(json!({ "tools": tools_for(operate, allow) })),
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() || !tool_known(operate, name) {
+            if name.is_empty() || !tool_known(operate, allow, name) {
                 return error(-32602, "invalid params: unknown or missing tool name");
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -1115,6 +1161,7 @@ pub fn serve(targets: TargetRegistry) -> Result<(), SinterError> {
         targets,
         skills: None,
         operate: None,
+        allowed_tools: None,
     })
 }
 
@@ -1175,9 +1222,12 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
                         if let Some(r) = modern::batch_refusal(item) {
                             responses.push(r);
                         }
-                    } else if let Some(r) =
-                        handle_with(item, &state.targets, state.operate.as_ref())
-                    {
+                    } else if let Some(r) = handle_with(
+                        item,
+                        &state.targets,
+                        state.operate.as_ref(),
+                        state.allowed_tools.as_ref(),
+                    ) {
                         responses.push(r);
                     }
                 }
@@ -1192,7 +1242,12 @@ pub fn process_frame(msg: Value, state: &modern::ServerState) -> Vec<Value> {
             frames.extend(emitted);
             frames.extend(reply);
         }
-        msg => frames.extend(handle_with(&msg, &state.targets, state.operate.as_ref())),
+        msg => frames.extend(handle_with(
+            &msg,
+            &state.targets,
+            state.operate.as_ref(),
+            state.allowed_tools.as_ref(),
+        )),
     }
     frames
 }

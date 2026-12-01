@@ -107,6 +107,52 @@ pub fn open(
     open_checked(store, reg, Box::new(SshRead))
 }
 
+/// An administrator's check of an operate store as root (`sinter serve
+/// check --name/--all`, ADR 0007): the same checks as [`open`] except the
+/// `sinter-mcp` identity, which only the tunnel's own start can satisfy.
+/// Refused unless this process is root. Serves nothing.
+pub fn open_unattended(
+    store_path: &std::path::Path,
+    reg: &TargetRegistry,
+) -> crate::error::Result<OperateContext> {
+    if super::euid() != 0 {
+        return Err(super::err(
+            "the administrator's store check runs as root only",
+        ));
+    }
+    let boot = approve::bootstrap_policy(store_path)?;
+    if !boot.operate.enabled {
+        return Err(super::err(
+            "--profile operate: tunnel apply is disabled ([operate] enabled = false in policy.toml)",
+        ));
+    }
+    let acc = super::accounts::Accounts::resolve(&boot.names())?;
+    let store = layout::open(store_path, &acc)?;
+    open_checked(store, reg, Box::new(SshRead))
+}
+
+/// ADR 0007: the store's `[operate] profile` must equal the tunnel profile
+/// that serves it. A named tunnel needs a store that names it; an unnamed
+/// (legacy) tunnel is refused a store that names a profile.
+pub fn check_tunnel_profile(
+    ctx: &OperateContext,
+    tunnel_profile: Option<&str>,
+) -> crate::error::Result<()> {
+    match (ctx.policy.policy.operate.profile.as_deref(), tunnel_profile) {
+        (None, None) => Ok(()),
+        (Some(a), Some(b)) if a == b => Ok(()),
+        (None, Some(_)) => Err(super::err(
+            "the store's policy.toml has no [operate] profile; a named tunnel profile serves only a store whose policy names it",
+        )),
+        (Some(_), None) => Err(super::err(
+            "the store's policy.toml names a tunnel profile; start it with sinter serve --name <that profile>",
+        )),
+        (Some(_), Some(_)) => Err(super::err(
+            "the store's policy.toml names another tunnel profile",
+        )),
+    }
+}
+
 /// The checks after the identity: policy and read profiles.
 pub fn open_checked(
     store: Store,

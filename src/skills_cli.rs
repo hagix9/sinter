@@ -270,15 +270,34 @@ pub fn catalog_for(
     audience: &str,
     registry: Option<&Path>,
 ) -> Result<crate::skills::Catalog, SinterError> {
+    catalog_for_namespaces(audience, registry, None)
+}
+
+/// [`catalog_for`] narrowed to registry namespaces (ADR 0007, `[mcp]
+/// skills_namespaces` of a tunnel profile): `None` serves every enabled
+/// namespace of the audience, `Some(list)` only those of them that are in
+/// `list` (an empty list: built-in Skills only). The built-in Skills are
+/// always served. A listed namespace can only narrow: it must still be
+/// enabled and have the audience's scope. The snapshots are the registry's
+/// shared, digest-checked ones; nothing is copied per profile.
+pub fn catalog_for_namespaces(
+    audience: &str,
+    registry: Option<&Path>,
+    namespaces: Option<&[String]>,
+) -> Result<crate::skills::Catalog, SinterError> {
     let aud = Scope::parse(audience).map_err(se)?;
     if aud == Scope::None {
         return Err(SinterError::schema("--skills must be local or tunnel"));
     }
     let mut skills = builtin_skills().map_err(se)?;
+    if namespaces.is_some_and(|n| n.is_empty()) {
+        return crate::skills::Catalog::new(skills).map_err(se);
+    }
     let root = registry_root(registry)?;
     if root.exists() {
         let reg = Registry::open(&root).map_err(se)?;
-        skills.extend(reg.served(aud).map_err(se)?);
+        let keep = |name: &str| namespaces.is_none_or(|ns| ns.iter().any(|n| n == name));
+        skills.extend(reg.served_where(aud, &keep).map_err(se)?);
     }
     crate::skills::Catalog::new(skills).map_err(se)
 }

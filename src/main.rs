@@ -244,6 +244,12 @@ enum RunnerCommand {
         sinter: String,
         #[arg(long)]
         apply: bool,
+        /// Set up the store of a tunnel profile (ADR 0007): store
+        /// /var/lib/sinter-apply-<NAME>, `[operate] profile = "<NAME>"`, its
+        /// own write key and the template unit sinter-runner@.service. Give
+        /// each profile its own --mcp-user and --runview-group.
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
     },
 }
 
@@ -527,6 +533,29 @@ struct McpArgs {
     /// The operate store (default /var/lib/sinter-apply).
     #[arg(long, requires = "profile")]
     store: Option<PathBuf>,
+    /// Serve only these tools (comma-separated names). Enforced on
+    /// tools/list and on every tools/call of both protocol revisions; any
+    /// other tool is answered as unknown. Omitted: every tool.
+    #[arg(long, value_delimiter = ',', value_name = "TOOLS")]
+    allow_tools: Option<Vec<String>>,
+    /// Serve only these Skills registry namespaces (comma-separated) besides
+    /// the built-in Skills; each must still be enabled with the audience's
+    /// scope. Omitted: every such namespace.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        requires = "skills",
+        conflicts_with = "no_registry_skills"
+    )]
+    skills_namespaces: Option<Vec<String>>,
+    /// Serve the built-in Skills only (no registry namespace).
+    #[arg(long, requires = "skills")]
+    no_registry_skills: bool,
+    /// The named tunnel profile this server runs for (set by `sinter serve
+    /// --name`; ADR 0007). With --profile operate the store's policy must
+    /// name the same profile. Never taken from MCP input.
+    #[arg(long, value_name = "NAME")]
+    tunnel_profile: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -617,12 +646,39 @@ struct ServeArgs {
     command: Option<ServeCommand>,
     /// Configuration file (TOML). Default: $XDG_CONFIG_HOME/sinter/serve.toml
     /// when XDG_CONFIG_HOME is absolute, else ~/.config/sinter/serve.toml.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "name")]
     config: Option<PathBuf>,
+    /// Run the named tunnel profile <profiles dir>/<NAME>.toml (ADR 0007):
+    /// it must be enabled, owned by root, and run as its service_user
+    /// (never as root). systemd runs `sinter serve --name %i`.
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+    /// Profiles directory (default /etc/sinter/tunnels); with this option
+    /// the directory and profiles may also be owned by you.
+    #[arg(long, value_name = "DIR", requires = "name")]
+    profiles_dir: Option<PathBuf>,
     /// Stop after this time, e.g. 90s, 30m, 1h, 1h30m (at most 720h).
     /// Default: no limit.
     #[arg(long, value_parser = sinter::serve::parse_duration)]
     max_duration: Option<std::time::Duration>,
+}
+
+/// `--name` / `--all` of the multi-profile subcommands.
+#[derive(Args, Debug)]
+struct ProfileSelect {
+    /// The named profile.
+    #[arg(long, value_name = "NAME", conflicts_with = "all")]
+    name: Option<String>,
+    /// Every profile (start: only enabled profiles that pass the checks).
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(Args, Debug)]
+struct ProfilesDirArg {
+    /// Profiles directory (default /etc/sinter/tunnels).
+    #[arg(long, value_name = "DIR")]
+    profiles_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -650,6 +706,43 @@ enum ServeCommand {
     /// key is read on the terminal with echo off and replaces it atomically;
     /// the old key is not kept. Revoke the old key in the OpenAI Platform.
     RotateKey(ServeRotateKeyArgs),
+    /// List the named tunnel profiles (never shows a key)
+    List {
+        #[command(flatten)]
+        dir: ProfilesDirArg,
+    },
+    /// Show systemd's process state of profiles (never claims a connection)
+    ///
+    /// Reports ActiveState, SubState, Result, NRestarts and the start time
+    /// of sinter-tunnel@<name>.service; "connection: not reported", because
+    /// tunnel-client gives Sinter no trusted connection state.
+    Status {
+        /// One profile (default: every profile).
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        #[command(flatten)]
+        dir: ProfilesDirArg,
+    },
+    /// Ask systemd to start profiles (sinter-tunnel@<name>.service)
+    ///
+    /// A disabled profile is refused. --all starts only enabled profiles
+    /// that pass the static checks and the cross-profile refusals. Uses
+    /// /usr/bin/systemctl; the authority is systemd's. Never enables
+    /// autostart. Exit: 0 requested, 2 refused, 3 systemctl failed.
+    Start {
+        #[command(flatten)]
+        select: ProfileSelect,
+        #[command(flatten)]
+        dir: ProfilesDirArg,
+    },
+    /// Ask systemd to stop profiles (--all: every sinter-tunnel@ unit)
+    ///
+    /// Stopping a tunnel never stops an approved or running tunnel apply;
+    /// that needs a signed cancellation (sinter runs cancel --sign).
+    Stop {
+        #[command(flatten)]
+        select: ProfileSelect,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -673,32 +766,52 @@ struct ServeInitArgs {
     /// filled unit (run as root; the unit is not installed).
     #[arg(long)]
     systemd: bool,
-    /// User in the printed systemd unit.
-    #[arg(long, default_value = "sinter-tunnel")]
-    service_user: String,
+    /// User in the printed systemd unit (default sinter-tunnel); for a
+    /// named profile set up as root, the existing account the profile runs
+    /// as, which then owns its key file.
+    #[arg(long)]
+    service_user: Option<String>,
     /// Also check online that this key can read this tunnel (via tunnel-client).
     #[arg(long)]
     check_online: bool,
+    /// Create the named profile <profiles dir>/<NAME>.toml instead of
+    /// --config (written disabled; key default <profiles dir>/keys/<NAME>/runtime-key).
+    #[arg(long, value_name = "NAME", conflicts_with = "config")]
+    name: Option<String>,
+    /// Profiles directory (default /etc/sinter/tunnels).
+    #[arg(long, value_name = "DIR", requires = "name")]
+    profiles_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
 struct ServeCheckArgs {
     /// Configuration file. Default: as for `sinter serve`.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["name", "all"])]
     config: Option<PathBuf>,
     /// Also check online that the key can read the tunnel (via tunnel-client).
     #[arg(long)]
     online: bool,
+    #[command(flatten)]
+    select: ProfileSelect,
+    /// Profiles directory (default /etc/sinter/tunnels).
+    #[arg(long, value_name = "DIR")]
+    profiles_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
 struct ServeRotateKeyArgs {
     /// Configuration file. Default: as for `sinter serve`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "name")]
     config: Option<PathBuf>,
     /// Also check online that the new key can read the tunnel.
     #[arg(long)]
     check_online: bool,
+    /// Rotate the key of this named profile (run as its service user).
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+    /// Profiles directory (default /etc/sinter/tunnels).
+    #[arg(long, value_name = "DIR", requires = "name")]
+    profiles_dir: Option<PathBuf>,
 }
 
 /// Execution-target options shared by validate, plan, apply and audit.
@@ -1351,28 +1464,62 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
                 Some(p) => sinter::targets::TargetRegistry::load(p)?,
                 None => sinter::targets::TargetRegistry::default(),
             };
+            if let Some(p) = &a.tunnel_profile {
+                if !sinter::serve_profiles::name_is_wellformed(p) {
+                    return Err(SinterError::schema(
+                        "--tunnel-profile must match ^[a-z][a-z0-9-]{0,31}$",
+                    ));
+                }
+            }
+            let allowed_tools = match &a.allow_tools {
+                Some(list) => Some(sinter::mcp::parse_allowlist(list)?),
+                None => None,
+            };
+            let namespaces: Option<Vec<String>> = if a.no_registry_skills {
+                Some(Vec::new())
+            } else {
+                a.skills_namespaces.clone()
+            };
+            if let Some(ns) = &namespaces {
+                if ns.iter().any(|n| !sinter::skills::valid_namespace(n)) {
+                    return Err(SinterError::schema(
+                        "--skills-namespaces names an invalid namespace",
+                    ));
+                }
+            }
             let skills = match &a.skills {
-                Some(aud) => Some(sinter::skills_cli::catalog_for(
+                Some(aud) => Some(sinter::skills_cli::catalog_for_namespaces(
                     aud,
                     a.skills_registry.as_deref(),
+                    namespaces.as_deref(),
                 )?),
                 None => None,
             };
             // ADR 0005: the operate profile only when asked for and enabled
             // in the store's policy; any check failure stops startup.
             let operate = match a.profile.as_deref() {
-                Some("operate") => Some(sinter::operate::tools::open(
-                    &a.store
-                        .clone()
-                        .unwrap_or_else(|| PathBuf::from(sinter::operate::DEFAULT_STORE)),
-                    &targets,
-                )?),
+                Some("operate") => {
+                    let ctx = sinter::operate::tools::open(
+                        &a.store
+                            .clone()
+                            .unwrap_or_else(|| PathBuf::from(sinter::operate::DEFAULT_STORE)),
+                        &targets,
+                    )?;
+                    // ADR 0007: the store must belong to this tunnel profile
+                    // (checked again here; serve checks it before start).
+                    sinter::operate::tools::check_tunnel_profile(
+                        &ctx,
+                        a.tunnel_profile.as_deref(),
+                    )?;
+                    Some(ctx)
+                }
                 _ => None,
             };
             sinter::mcp::serve_with(sinter::mcp::modern::ServerState {
                 targets,
                 skills,
                 operate,
+                allowed_tools,
             })?;
             Ok(0)
         }
@@ -1443,6 +1590,20 @@ fn serve_config_or_default(p: Option<PathBuf>) -> Result<PathBuf, SinterError> {
 /// `sinter serve` and its setup subcommands (ADR 0002 §6, §18).
 fn serve_command(a: ServeArgs) -> Result<u8, SinterError> {
     let Some(cmd) = a.command else {
+        if let Some(name) = a.name {
+            #[cfg(unix)]
+            {
+                let dir = sinter::serve_profiles::ProfilesDir::new(a.profiles_dir);
+                return sinter::serve::serve_named(&dir, &name, a.max_duration);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = name;
+                return Err(SinterError::schema(
+                    "serve: named profiles need a Unix controller",
+                ));
+            }
+        }
         let config = serve_config_or_default(a.config)?;
         return sinter::serve::serve(&config, a.max_duration);
     };
@@ -1450,7 +1611,17 @@ fn serve_command(a: ServeArgs) -> Result<u8, SinterError> {
 }
 
 #[cfg(unix)]
+fn profile_selection(s: ProfileSelect) -> Result<sinter::serve_setup::Selection, SinterError> {
+    match (s.name, s.all) {
+        (Some(n), false) => Ok(sinter::serve_setup::Selection::One(n)),
+        (None, true) => Ok(sinter::serve_setup::Selection::All),
+        _ => Err(SinterError::schema("serve: give --name <profile> or --all")),
+    }
+}
+
+#[cfg(unix)]
 fn serve_setup_command(cmd: ServeCommand) -> Result<u8, SinterError> {
+    use sinter::serve_profiles::ProfilesDir;
     use sinter::serve_setup;
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
@@ -1462,29 +1633,88 @@ fn serve_setup_command(cmd: ServeCommand) -> Result<u8, SinterError> {
     let mut out = std::io::stdout();
     match cmd {
         ServeCommand::Init(a) => {
+            let profile = match a.name {
+                Some(n) => {
+                    if !sinter::serve_profiles::name_is_wellformed(&n) {
+                        return Err(SinterError::schema(
+                            "serve: a profile name must match ^[a-z][a-z0-9-]{0,31}$",
+                        ));
+                    }
+                    Some((n, ProfilesDir::new(a.profiles_dir)))
+                }
+                None => None,
+            };
+            let config = match &profile {
+                Some((n, d)) => d.profile_path(n),
+                None => serve_config_or_default(a.config)?,
+            };
             let opts = serve_setup::InitOptions {
-                config: serve_config_or_default(a.config)?,
+                config,
                 key_file: a.key_file,
                 client: a.client,
                 targets_file: a.targets_file,
                 tunnel_id: a.tunnel_id,
                 systemd: a.systemd,
-                service_user: a.service_user,
+                service_user: a.service_user.unwrap_or_else(|| "sinter-tunnel".into()),
                 check_online: a.check_online,
+                profile,
             };
             serve_setup::init(&opts, &mut sinter::secrets_cli::TtyPrompter, &exe, &mut out)
         }
-        ServeCommand::Check(a) => serve_setup::check(
-            &serve_config_or_default(a.config)?,
-            &exe,
-            a.online,
+        ServeCommand::Check(a) => {
+            if a.select.name.is_some() || a.select.all {
+                let dir = ProfilesDir::new(a.profiles_dir);
+                let sel = profile_selection(a.select)?;
+                return serve_setup::check_profiles(&dir, &sel, &exe, a.online, &mut out);
+            }
+            if a.profiles_dir.is_some() {
+                return Err(SinterError::schema(
+                    "serve: --profiles-dir needs --name or --all",
+                ));
+            }
+            serve_setup::check(
+                &serve_config_or_default(a.config)?,
+                &exe,
+                a.online,
+                &mut out,
+            )
+        }
+        ServeCommand::RotateKey(a) => match a.name {
+            Some(n) => serve_setup::rotate_key_named(
+                &ProfilesDir::new(a.profiles_dir),
+                &n,
+                &mut sinter::secrets_cli::TtyPrompter,
+                &exe,
+                a.check_online,
+                &mut out,
+            ),
+            None => serve_setup::rotate_key(
+                &serve_config_or_default(a.config)?,
+                &mut sinter::secrets_cli::TtyPrompter,
+                &exe,
+                a.check_online,
+                &mut out,
+            ),
+        },
+        ServeCommand::List { dir } => {
+            serve_setup::list(&ProfilesDir::new(dir.profiles_dir), &mut out)
+        }
+        ServeCommand::Status { name, dir } => serve_setup::status(
+            &ProfilesDir::new(dir.profiles_dir),
+            name.as_deref(),
+            &sinter::serve_profiles::RealSystemctl,
             &mut out,
         ),
-        ServeCommand::RotateKey(a) => serve_setup::rotate_key(
-            &serve_config_or_default(a.config)?,
-            &mut sinter::secrets_cli::TtyPrompter,
+        ServeCommand::Start { select, dir } => serve_setup::start(
+            &ProfilesDir::new(dir.profiles_dir),
+            &profile_selection(select)?,
             &exe,
-            a.check_online,
+            &sinter::serve_profiles::RealSystemctl,
+            &mut out,
+        ),
+        ServeCommand::Stop { select } => serve_setup::stop(
+            &profile_selection(select)?,
+            &sinter::serve_profiles::RealSystemctl,
             &mut out,
         ),
     }
@@ -4432,9 +4662,27 @@ fn runner_command(a: RunnerArgs) -> Result<u8, SinterError> {
         runview_group,
         sinter,
         apply,
+        profile,
     }) = a.command
     {
         use sinter::operate::init;
+        let store = match &profile {
+            Some(p) => {
+                if !sinter::serve_profiles::name_is_wellformed(p) {
+                    return Err(SinterError::schema(
+                        "runner init: --profile must match ^[a-z][a-z0-9-]{0,31}$",
+                    ));
+                }
+                let ps = PathBuf::from(init::profile_store(p));
+                if a.store.as_ref().is_some_and(|s| *s != ps) {
+                    return Err(SinterError::schema(
+                        "runner init: with --profile the store is /var/lib/sinter-apply-<profile> (the template unit names it); omit --store",
+                    ));
+                }
+                ps
+            }
+            None => store,
+        };
         let n = init::InitNames {
             runner: runner_user,
             mcp: mcp_user,
@@ -4442,6 +4690,7 @@ fn runner_command(a: RunnerArgs) -> Result<u8, SinterError> {
             runview: runview_group,
             store: store.display().to_string(),
             sinter,
+            profile,
         };
         let id = sinter::operate::fsx::random_hex(16)?;
         let steps = init::steps(&n, &id);

@@ -27,8 +27,10 @@
 use crate::error::SinterError;
 use crate::secrets_cli::Prompter;
 use crate::serve::{
-    check_client, client_env, load_config, mcp_command_for, parse_config, preflight, ServeConfig,
+    check_client, client_env, load_config, mcp_command_for, mcp_command_for_profile, parse_config,
+    preflight_with, KeyOwner, Preflight, ServeConfig,
 };
+use crate::serve_profiles::{self as profiles, Profile, ProfilesDir, Systemctl};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::io::Write;
@@ -94,19 +96,24 @@ pub fn tunnel_id_matches_client_form(id: &str) -> bool {
 }
 
 /// A plausible Linux user name for the systemd unit.
-pub fn service_user_is_wellformed(u: &str) -> bool {
-    !u.is_empty()
-        && u.len() <= 32
-        && u.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-        && u.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
+pub use crate::serve::service_user_is_wellformed;
 
 #[derive(Serialize)]
 struct OutConfig<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<OutProfile<'a>>,
     tunnel: OutTunnel<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp: Option<OutMcp<'a>>,
+}
+#[derive(Serialize)]
+struct OutProfile<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_user: Option<&'a str>,
 }
 #[derive(Serialize)]
 struct OutTunnel<'a> {
@@ -122,7 +129,13 @@ struct OutMcp<'a> {
 /// The configuration text `init` writes (serialized, so paths are escaped);
 /// it is parsed back with the `serve` parser before it is written.
 pub fn render_config(cfg: &ServeConfig) -> Result<String, SinterError> {
+    let pr = &cfg.profile;
     let out = OutConfig {
+        profile: (pr != &crate::serve::ProfileSettings::default()).then_some(OutProfile {
+            enabled: pr.enabled,
+            description: pr.description.as_deref(),
+            service_user: pr.service_user.as_deref(),
+        }),
         tunnel: OutTunnel {
             id: &cfg.tunnel_id,
             api_key_file: &cfg.api_key_file,
@@ -214,6 +227,8 @@ pub fn render_unit(
 /// Options of `sinter serve init`.
 #[derive(Debug, Clone)]
 pub struct InitOptions {
+    /// The configuration file to create (for a named profile:
+    /// `<profiles dir>/<name>.toml`).
     pub config: PathBuf,
     pub key_file: Option<PathBuf>,
     pub client: Option<PathBuf>,
@@ -222,10 +237,76 @@ pub struct InitOptions {
     pub systemd: bool,
     pub service_user: String,
     pub check_online: bool,
+    /// A named profile (ADR 0007): its name and the profiles directory.
+    pub profile: Option<(String, ProfilesDir)>,
 }
 
 fn euid() -> u32 {
     unsafe { libc::geteuid() }
+}
+
+/// uid and primary gid of an account.
+fn user_ids(user: &str) -> Option<(u32, u32)> {
+    let c = std::ffi::CString::new(user).ok()?;
+    let mut buf = vec![0 as libc::c_char; 16384];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let rc =
+        unsafe { libc::getpwnam_r(c.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() {
+        return None;
+    }
+    Some((pw.pw_uid, pw.pw_gid))
+}
+
+/// An existing key directory of a service user: a real directory owned by
+/// that user with no group or other permission bits.
+fn check_owned_private_dir(dir: &Path, uid: u32) -> Result<(), SinterError> {
+    let m = std::fs::symlink_metadata(dir)
+        .map_err(|e| invalid(format!("cannot inspect {}: {e}", dir.display())))?;
+    if m.file_type().is_symlink() || !m.is_dir() {
+        return Err(invalid(format!(
+            "{} is not a real directory",
+            dir.display()
+        )));
+    }
+    if m.uid() != uid || m.permissions().mode() & 0o077 != 0 {
+        return Err(invalid(format!(
+            "{} must belong to the service user with mode 0700",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The shipped `sinter-tunnel@.service` template with the sinter path
+/// filled in (ADR 0007 D9).
+pub fn render_template_unit(sinter_exe: &Path) -> Result<String, SinterError> {
+    if !crate::serve::path_is_command_safe(sinter_exe) {
+        return Err(invalid(
+            "the path of this sinter executable cannot be placed in a unit file safely",
+        ));
+    }
+    Ok(include_str!("../contrib/systemd/sinter-tunnel@.service")
+        .replace("<SINTER_BIN>", &sinter_exe.display().to_string()))
+}
+
+/// The per-profile drop-in of the `sinter-tunnel@.service` template (ADR
+/// 0007 D9): the OS account the profile runs as.
+pub fn render_dropin(name: &str, service_user: &str) -> Result<String, SinterError> {
+    if !profiles::name_is_wellformed(name) {
+        return Err(invalid("the profile name is not well-formed"));
+    }
+    if !service_user_is_wellformed(service_user) {
+        return Err(invalid("--service-user is not a plausible user name"));
+    }
+    Ok(format!(
+        "# Drop-in for sinter-tunnel@{name}.service, written by `sinter serve init --name {name} --systemd`.\n\
+# The profile runs as this dedicated account, which owns its runtime key (0600).\n\
+[Service]\n\
+User={service_user}\n\
+Group={service_user}\n"
+    ))
 }
 
 fn exists_no_follow(p: &Path) -> bool {
@@ -482,10 +563,11 @@ fn check_name_and_verdict(line: &str) -> Option<String> {
 fn diagnose(
     cfg: &ServeConfig,
     sinter_exe: &Path,
+    how: &Preflight,
     online: bool,
     out: &mut dyn Write,
 ) -> Result<u8, SinterError> {
-    let mcp = preflight(cfg, sinter_exe)?;
+    let mcp = preflight_with(cfg, sinter_exe, how)?;
     let _ = writeln!(
         out,
         "check: configuration, key file (not read), client and targets file: OK"
@@ -549,7 +631,7 @@ pub fn check(
     out: &mut dyn Write,
 ) -> Result<u8, SinterError> {
     let cfg = load_config(config)?;
-    diagnose(&cfg, sinter_exe, online, out)
+    diagnose(&cfg, sinter_exe, &Preflight::default(), online, out)
 }
 
 /// `sinter serve init`.
@@ -565,12 +647,45 @@ pub fn init(
             "serve init reads the key on a terminal only (/dev/tty); none is available",
         ));
     }
+    let named = opts.profile.as_ref().map(|(n, _)| n.as_str());
     if opts.systemd && euid() != 0 {
-        return Err(invalid("serve init --systemd stores the key for systemd's LoadCredential= and must run as root"));
+        return Err(invalid(if named.is_some() {
+            "serve init --name --systemd writes a root-owned profile and a key owned by the service user, and must run as root"
+        } else {
+            "serve init --systemd stores the key for systemd's LoadCredential= and must run as root"
+        }));
     }
-    let key_file = match &opts.key_file {
-        Some(k) => k.clone(),
-        None => opts
+    // A named profile set up as root runs as its service user: the key file
+    // and its directory belong to that account (ADR 0007 D8), the profile
+    // file to root (0644, it holds no key).
+    let svc: Option<(u32, u32)> = match named {
+        Some(_) if euid() == 0 => {
+            if !service_user_is_wellformed(&opts.service_user) {
+                return Err(invalid("--service-user is not a plausible user name"));
+            }
+            match user_ids(&opts.service_user) {
+                Some((0, _)) => {
+                    return Err(invalid("--service-user must not be root"))
+                }
+                Some(ids) => Some(ids),
+                None => {
+                    return Err(invalid(
+                        "--service-user does not exist; create the account first (useradd --system ...)",
+                    ))
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some((_, dir)) = &opts.profile {
+        if dir.path.exists() {
+            dir.check()?;
+        }
+    }
+    let key_file = match (&opts.key_file, &opts.profile) {
+        (Some(k), _) => k.clone(),
+        (None, Some((n, dir))) => dir.path.join("keys").join(n).join("runtime-key"),
+        (None, None) => opts
             .config
             .parent()
             .map(|d| d.join("runtime-key"))
@@ -597,6 +712,20 @@ pub fn init(
     }
     if opts.systemd && !service_user_is_wellformed(&opts.service_user) {
         return Err(invalid("--service-user is not a plausible user name"));
+    }
+    if let (Some(_), Some(key_dir)) = (svc, key_file.parent()) {
+        // The key's directory must be the service user's own (rotate-key
+        // runs as that user and writes next to the key), so it may not be
+        // the profiles directory itself.
+        if opts
+            .profile
+            .as_ref()
+            .is_some_and(|(_, d)| d.path == key_dir)
+        {
+            return Err(invalid(
+                "--key-file must not be inside the profiles directory itself; use a directory of the service user",
+            ));
+        }
     }
 
     // 2. The tunnel ID (an identifier, shown) and the client.
@@ -644,17 +773,28 @@ pub fn init(
         skills_registry: None,
         operate_store: None,
         targets_file: opts.targets_file.clone(),
+        tools: None,
+        skills_namespaces: None,
+        profile: match named {
+            // Written disabled: enabling is a separate, explicit act.
+            Some(_) => crate::serve::ProfileSettings {
+                enabled: Some(false),
+                description: None,
+                service_user: svc.map(|_| opts.service_user.clone()),
+            },
+            None => crate::serve::ProfileSettings::default(),
+        },
     };
     if let Some(t) = &cfg.targets_file {
         crate::targets::TargetRegistry::load(t)
             .map_err(|e| invalid(format!("--targets-file: {}", e.message)))?;
     }
-    mcp_command_for(sinter_exe, &cfg)?;
+    mcp_command_for_profile(sinter_exe, &cfg, named)?;
     let config_text = render_config(&cfg)?;
-    let unit = if opts.systemd {
-        Some(render_unit(&cfg, sinter_exe, &opts.service_user)?)
-    } else {
-        None
+    let unit = match (opts.systemd, named) {
+        (true, None) => Some(render_unit(&cfg, sinter_exe, &opts.service_user)?),
+        (true, Some(n)) => Some(render_dropin(n, &opts.service_user)?),
+        (false, _) => None,
     };
 
     // 3. Directories (created with 0700 only where missing).
@@ -666,12 +806,43 @@ pub fn init(
     // Checked before the key is asked for; created only after it was read, so
     // that interrupting the prompt (Ctrl-C ends the process) leaves nothing.
     let mut to_create: Vec<PathBuf> = Vec::new();
-    for d in [key_file.parent(), opts.config.parent()]
-        .into_iter()
-        .flatten()
-    {
-        if !to_create.iter().any(|x| x == d) && check_dir_or_parent(d)? {
-            to_create.push(d.to_path_buf());
+    // The service user's key directory (named profile as root): its parent
+    // (keys/) belongs to root; the directory itself is created for, or must
+    // already belong to, the service user.
+    let key_dir = key_file.parent().map(Path::to_path_buf);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if named.is_some() {
+        if let Some(kd) = &key_dir {
+            if let Some(kp) = kd.parent() {
+                if opts.config.parent() != Some(kp) {
+                    dirs.push(kp.to_path_buf());
+                }
+            }
+        }
+        dirs.extend(opts.config.parent().map(Path::to_path_buf));
+        dirs.extend(key_dir.clone());
+    } else {
+        dirs.extend(key_dir.clone());
+        dirs.extend(opts.config.parent().map(Path::to_path_buf));
+    }
+    // Parents first (a missing keys/ before keys/<name>).
+    dirs.sort_by_key(|d| d.components().count());
+    for d in &dirs {
+        if to_create.iter().any(|x| x == d) {
+            continue;
+        }
+        let parent_planned = d.parent().is_some_and(|p| to_create.iter().any(|x| x == p));
+        if parent_planned {
+            to_create.push(d.clone());
+            continue;
+        }
+        let is_svc_dir = svc.is_some() && Some(d) == key_dir.as_ref();
+        if is_svc_dir && std::fs::symlink_metadata(d).is_ok() {
+            check_owned_private_dir(d, svc.map(|x| x.0).unwrap_or(0))?;
+            continue;
+        }
+        if check_dir_or_parent(d)? {
+            to_create.push(d.clone());
         }
     }
 
@@ -690,6 +861,22 @@ pub fn init(
     }
     for d in &to_create {
         create_private_dir(d, &mut rb.dirs)?;
+        if named.is_some() && Some(d) != key_dir.as_ref() {
+            // The profiles directory and keys/ must be readable (not
+            // writable) by the service users.
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| invalid(format!("cannot set mode 0755 on {}: {e}", d.display())))?;
+        }
+    }
+    if let (Some((uid, gid)), Some(kd)) = (svc, &key_dir) {
+        if to_create.iter().any(|x| x == kd) {
+            std::os::unix::fs::chown(kd, Some(uid), Some(gid)).map_err(|e| {
+                invalid(format!(
+                    "cannot hand {} to the service user: {e}",
+                    kd.display()
+                ))
+            })?;
+        }
     }
     match crate::securefile::publish_new(&key_file, key.as_bytes(), 0o600) {
         Ok(()) => rb.files.push(key_file.clone()),
@@ -702,15 +889,31 @@ pub fn init(
         }
     }
     drop(key);
-    crate::securefile::publish_new(&opts.config, config_text.as_bytes(), 0o600).map_err(|e| {
-        invalid(format!(
-            "cannot write {}: {}",
-            opts.config.display(),
-            e.kind()
-        ))
-    })?;
+    let config_mode = if named.is_some() { 0o644 } else { 0o600 };
+    crate::securefile::publish_new(&opts.config, config_text.as_bytes(), config_mode).map_err(
+        |e| {
+            invalid(format!(
+                "cannot write {}: {}",
+                opts.config.display(),
+                e.kind()
+            ))
+        },
+    )?;
     rb.files.push(opts.config.clone());
-    if opts.systemd {
+    if let Some((uid, gid)) = svc {
+        std::os::unix::fs::chown(&key_file, Some(uid), Some(gid)).map_err(|e| {
+            invalid(format!(
+                "cannot hand {} to the service user: {e}",
+                key_file.display()
+            ))
+        })?;
+        std::os::unix::fs::chown(&opts.config, Some(0), Some(0)).map_err(|e| {
+            invalid(format!(
+                "cannot set root:root on {}: {e}",
+                opts.config.display()
+            ))
+        })?;
+    } else if opts.systemd {
         // A setgid parent directory would hand its group to the new files.
         for f in [&key_file, &opts.config] {
             std::os::unix::fs::chown(f, Some(0), Some(0))
@@ -719,8 +922,19 @@ pub fn init(
     }
 
     // 5. The written setup must pass the serve preflight; otherwise undo it.
-    let back = load_config(&opts.config)?;
-    preflight(&back, sinter_exe)?;
+    let (back, how) = match &opts.profile {
+        Some((n, dir)) => {
+            let p = dir.load(n)?;
+            let how = Preflight {
+                profile: Some(n.clone()),
+                key_owner: Some(profiles::key_owner_for(&p)?),
+                admin: true,
+            };
+            (p.cfg, how)
+        }
+        None => (load_config(&opts.config)?, Preflight::default()),
+    };
+    preflight_with(&back, sinter_exe, &how)?;
     rb.armed = false;
     for f in [&key_file, &opts.config] {
         if let Ok(m) = std::fs::symlink_metadata(f) {
@@ -736,10 +950,58 @@ pub fn init(
     }
 
     // 6. Diagnosis (files are kept whatever it says: they are valid).
-    let code = diagnose(&back, sinter_exe, opts.check_online, out)?;
+    let code = diagnose(&back, sinter_exe, &how, opts.check_online, out)?;
 
     // 7. Next steps.
     let _ = writeln!(out, "\nnext steps:");
+    if let Some(n) = named {
+        let _ = writeln!(
+            out,
+            "  the profile is written DISABLED; review it, then set [profile] enabled = true in {}",
+            opts.config.display()
+        );
+        match &unit {
+            Some(d) => {
+                let _ = writeln!(out, "  install the template once (sinter-tunnel@.service below) and this profile's drop-in as root:");
+                let _ = writeln!(
+                    out,
+                    "    install -m 0644 sinter-tunnel@.service /etc/systemd/system/"
+                );
+                let _ = writeln!(out, "    install -d /etc/systemd/system/sinter-tunnel@{n}.service.d && install -m 0644 user.conf /etc/systemd/system/sinter-tunnel@{n}.service.d/ && systemctl daemon-reload");
+                let _ = writeln!(out, "  start it when you want the connection:  sinter serve start --name {n}   (autostart at boot only after an explicit systemctl enable sinter-tunnel@{n})\n");
+                let _ = write!(
+                    out,
+                    "----- sinter-tunnel@{n}.service.d/user.conf -----\n{d}----- end -----\n"
+                );
+                if let Ok(t) = render_template_unit(sinter_exe) {
+                    let _ = write!(
+                        out,
+                        "----- sinter-tunnel@.service -----\n{t}----- end -----\n"
+                    );
+                }
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "  start the connection in the foreground:  sinter serve --name {n}{}",
+                    if opts.profile.as_ref().is_some_and(|(_, d)| d.explicit) {
+                        format!(
+                            " --profiles-dir {}",
+                            opts.profile
+                                .as_ref()
+                                .map(|(_, d)| d.path.display().to_string())
+                                .unwrap_or_default()
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+            }
+        }
+        let _ = writeln!(out, "  in ChatGPT: Add custom MCP server -> Connection: Tunnel -> this tunnel (the workspace admin must allow custom MCP servers)");
+        let _ = writeln!(out, "  to revoke the key: delete it in the OpenAI Platform (removing the file does not revoke it)");
+        return Ok(code);
+    }
     match &unit {
         None => {
             let _ = writeln!(
@@ -772,6 +1034,41 @@ pub fn rotate_key(
     out: &mut dyn Write,
 ) -> Result<u8, SinterError> {
     let cfg = load_config(config)?;
+    rotate_key_cfg(&cfg, &Preflight::default(), p, sinter_exe, online, out)
+}
+
+/// `sinter serve rotate-key --name <profile>` (ADR 0007 D8): runs as the
+/// profile's service user (never as root) and replaces only that profile's
+/// key file, which must pass the checks `serve` applies (regular file, one
+/// link, owned by this user, 0600).
+pub fn rotate_key_named(
+    dir: &ProfilesDir,
+    name: &str,
+    p: &mut dyn Prompter,
+    sinter_exe: &Path,
+    online: bool,
+    out: &mut dyn Write,
+) -> Result<u8, SinterError> {
+    let prof = dir.load(name)?;
+    profiles::check_service_user(&prof)?;
+    crate::serve::check_key_file_as(&prof.cfg.api_key_file, KeyOwner::Euid, true)?;
+    let how = Preflight {
+        profile: Some(name.to_string()),
+        key_owner: None,
+        admin: false,
+    };
+    rotate_key_cfg(&prof.cfg, &how, p, sinter_exe, online, out)
+}
+
+fn rotate_key_cfg(
+    cfg: &ServeConfig,
+    how: &Preflight,
+    p: &mut dyn Prompter,
+    sinter_exe: &Path,
+    online: bool,
+    out: &mut dyn Write,
+) -> Result<u8, SinterError> {
+    let cfg = cfg.clone();
     if !p.interactive() {
         return Err(invalid(
             "serve rotate-key reads the key on a terminal only (/dev/tty); none is available",
@@ -808,9 +1105,343 @@ pub fn rotate_key(
         "replaced {} (mode 0600); the old key is not kept",
         cfg.api_key_file.display()
     );
-    let code = diagnose(&cfg, sinter_exe, online, out)?;
-    let _ = writeln!(out, "next: restart a running `sinter serve` (or `systemctl restart`), then revoke the old key in the OpenAI Platform");
+    let code = diagnose(&cfg, sinter_exe, how, online, out)?;
+    match &how.profile {
+        Some(n) => {
+            let _ = writeln!(out, "next: restart the tunnel (sinter serve stop --name {n} && sinter serve start --name {n}, as an administrator), then revoke the old key in the OpenAI Platform");
+        }
+        None => {
+            let _ = writeln!(out, "next: restart a running `sinter serve` (or `systemctl restart`), then revoke the old key in the OpenAI Platform");
+        }
+    }
     Ok(code)
+}
+
+/// Which profiles a command acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    One(String),
+    All,
+}
+
+/// Load every profile of the directory; a broken one is reported, never
+/// hides the others.
+/// Loaded profiles, broken ones (name, reason) and ignored file names.
+type Loaded = (Vec<Profile>, Vec<(String, String)>, Vec<String>);
+
+fn load_all(dir: &ProfilesDir) -> Result<Loaded, SinterError> {
+    let (names, ignored) = dir.names()?;
+    let mut ok = Vec::new();
+    let mut bad = Vec::new();
+    for n in names {
+        match dir.load(&n) {
+            Ok(p) => ok.push(p),
+            Err(e) => bad.push((n, e.message)),
+        }
+    }
+    Ok((ok, bad, ignored))
+}
+
+fn facts_of(ps: &[Profile]) -> Vec<Option<profiles::StoreFacts>> {
+    ps.iter()
+        .map(|p| p.cfg.operate_store.as_deref().map(profiles::store_facts))
+        .collect()
+}
+
+fn admin_preflight(p: &Profile) -> Result<Preflight, SinterError> {
+    Ok(Preflight {
+        profile: Some(p.name.clone()),
+        key_owner: Some(profiles::key_owner_for(p)?),
+        admin: true,
+    })
+}
+
+/// `sinter serve list`: every profile with its state; never a key.
+pub fn list(dir: &ProfilesDir, out: &mut dyn Write) -> Result<u8, SinterError> {
+    let (ok, bad, ignored) = load_all(dir)?;
+    if ok.is_empty() && bad.is_empty() {
+        let _ = writeln!(out, "no profiles in {}", dir.path.display());
+    }
+    let mut rows: Vec<(String, String)> = ok
+        .iter()
+        .map(|p| {
+            let c = &p.cfg;
+            (
+                p.name.clone(),
+                format!(
+                    "{:<10} user={} tunnel={} targets={} operate={} skills={} tools={}{}",
+                    if c.profile.is_enabled(true) {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    c.profile.service_user.as_deref().unwrap_or("-"),
+                    profiles::short_tunnel_id(&c.tunnel_id),
+                    c.targets_file
+                        .as_ref()
+                        .map(|t| t.display().to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    c.operate_store
+                        .as_ref()
+                        .map(|t| t.display().to_string())
+                        .unwrap_or_else(|| "-".into()),
+                    match (c.skills, &c.skills_namespaces) {
+                        (false, _) => "off".to_string(),
+                        (true, None) => "tunnel".to_string(),
+                        (true, Some(n)) if n.is_empty() => "built-in only".to_string(),
+                        (true, Some(n)) => format!("built-in+{}", n.join(",")),
+                    },
+                    c.tools
+                        .as_ref()
+                        .map(|t| t.len().to_string())
+                        .unwrap_or_else(|| "all".into()),
+                    c.profile
+                        .description
+                        .as_ref()
+                        .map(|d| format!(" -- {d}"))
+                        .unwrap_or_default(),
+                ),
+            )
+        })
+        .collect();
+    rows.extend(
+        bad.iter()
+            .map(|(n, m)| (n.clone(), format!("INVALID    {m}"))),
+    );
+    rows.sort();
+    for (n, r) in rows {
+        let _ = writeln!(out, "{n:<16} {r}");
+    }
+    for i in ignored {
+        let _ = writeln!(
+            out,
+            "ignored: {i} (not <name>.toml with a valid profile name)"
+        );
+    }
+    Ok(if bad.is_empty() {
+        0
+    } else {
+        crate::serve::EXIT_CONFIG
+    })
+}
+
+/// `sinter serve check --name <profile> | --all`: the serve checks of each
+/// profile as an administrator (as root the key is checked against the
+/// profile's service user and the operate store without the tunnel's own
+/// identity), `tunnel-client doctor` (and the online lookup with --online),
+/// and with --all the cross-profile refusals. Writes nothing; one broken
+/// profile never hides the others. Exit: 0 all OK, 2 a configuration or
+/// cross-profile problem, 3 a client check failed.
+pub fn check_profiles(
+    dir: &ProfilesDir,
+    sel: &Selection,
+    sinter_exe: &Path,
+    online: bool,
+    out: &mut dyn Write,
+) -> Result<u8, SinterError> {
+    let (ok, bad, ignored) = match sel {
+        Selection::One(n) => (vec![dir.load(n)?], Vec::new(), Vec::new()),
+        Selection::All => load_all(dir)?,
+    };
+    let mut worst = 0u8;
+    for (n, m) in &bad {
+        let _ = writeln!(out, "profile {n}: INVALID: {m}");
+        worst = worst.max(crate::serve::EXIT_CONFIG);
+    }
+    for i in &ignored {
+        let _ = writeln!(out, "ignored: {i}");
+    }
+    let cross = if *sel == Selection::All {
+        profiles::cross_check(&ok, &facts_of(&ok))
+    } else {
+        Vec::new()
+    };
+    for p in &ok {
+        let _ = writeln!(
+            out,
+            "profile {}: {}",
+            p.name,
+            if p.cfg.profile.is_enabled(true) {
+                "enabled"
+            } else {
+                "disabled (it will not start)"
+            }
+        );
+        let mine: Vec<_> = cross.iter().filter(|c| c.profile == p.name).collect();
+        for c in &mine {
+            let _ = writeln!(out, "  REFUSED: {}", c.message);
+        }
+        if !mine.is_empty() {
+            worst = worst.max(crate::serve::EXIT_CONFIG);
+        }
+        let mut buf = Vec::new();
+        let r =
+            admin_preflight(p).and_then(|how| diagnose(&p.cfg, sinter_exe, &how, online, &mut buf));
+        for l in String::from_utf8_lossy(&buf).lines() {
+            let _ = writeln!(out, "  {l}");
+        }
+        match r {
+            Ok(code) => worst = worst.max(code),
+            Err(e) => {
+                let _ = writeln!(out, "  FAILED: {}", e.message);
+                worst = worst.max(crate::serve::EXIT_CONFIG);
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "check: {}",
+        match worst {
+            0 => "all profiles OK",
+            2 => "problems found (exit 2)",
+            _ => "a client check failed (exit 3)",
+        }
+    );
+    Ok(worst)
+}
+
+/// `sinter serve start --name <profile> | --all` (ADR 0007 D7): asks
+/// systemd to start `sinter-tunnel@<name>.service`. A disabled profile is
+/// refused; --all starts only enabled profiles that pass the static checks
+/// and the cross-profile refusals (no client is run as root here). The
+/// authority is systemd's/polkit's. Exit: 0 started, 2 refused, 3 systemctl
+/// failed.
+pub fn start(
+    dir: &ProfilesDir,
+    sel: &Selection,
+    sinter_exe: &Path,
+    sc: &dyn Systemctl,
+    out: &mut dyn Write,
+) -> Result<u8, SinterError> {
+    let (ok, bad, _) = match sel {
+        Selection::One(n) => (vec![dir.load(n)?], Vec::new(), Vec::new()),
+        Selection::All => load_all(dir)?,
+    };
+    let mut worst = 0u8;
+    for (n, m) in &bad {
+        let _ = writeln!(out, "profile {n}: not started: invalid configuration: {m}");
+        worst = worst.max(crate::serve::EXIT_CONFIG);
+    }
+    let cross = if *sel == Selection::All {
+        profiles::cross_check(&ok, &facts_of(&ok))
+    } else {
+        Vec::new()
+    };
+    for p in &ok {
+        if !p.cfg.profile.is_enabled(true) {
+            if *sel == Selection::All {
+                let _ = writeln!(out, "profile {}: skipped (disabled)", p.name);
+                continue;
+            }
+            let _ = writeln!(
+                out,
+                "profile {}: refused: the profile is disabled ([profile] enabled = true allows it to start)",
+                p.name
+            );
+            worst = worst.max(crate::serve::EXIT_CONFIG);
+            continue;
+        }
+        if let Some(c) = cross.iter().find(|c| c.profile == p.name) {
+            let _ = writeln!(out, "profile {}: not started: {}", p.name, c.message);
+            worst = worst.max(crate::serve::EXIT_CONFIG);
+            continue;
+        }
+        if let Err(e) = admin_preflight(p).and_then(|how| preflight_with(&p.cfg, sinter_exe, &how))
+        {
+            let _ = writeln!(out, "profile {}: not started: {}", p.name, e.message);
+            worst = worst.max(crate::serve::EXIT_CONFIG);
+            continue;
+        }
+        let unit = profiles::unit_name(&p.name);
+        match sc.run(&["start", &unit]) {
+            Ok((0, _)) => {
+                let _ = writeln!(out, "profile {}: start requested ({unit}); see sinter serve status --name {} (the connection itself is not reported)", p.name, p.name);
+            }
+            Ok((c, _)) => {
+                let _ = writeln!(
+                    out,
+                    "profile {}: systemctl start {unit} failed (exit {c})",
+                    p.name
+                );
+                worst = worst.max(crate::serve::EXIT_CLIENT);
+            }
+            Err(e) => {
+                let _ = writeln!(out, "profile {}: {}", p.name, e.message);
+                worst = worst.max(crate::serve::EXIT_CLIENT);
+            }
+        }
+    }
+    Ok(worst)
+}
+
+/// `sinter serve stop --name <profile> | --all`: asks systemd to stop the
+/// unit(s). Stopping needs no valid profile file (a broken or removed
+/// profile can always be stopped); --all stops every loaded
+/// `sinter-tunnel@*.service`. A stopped tunnel never stops an approved or
+/// running tunnel apply: that needs a signed cancellation (ADR 0005).
+pub fn stop(sel: &Selection, sc: &dyn Systemctl, out: &mut dyn Write) -> Result<u8, SinterError> {
+    let unit = match sel {
+        Selection::One(n) => {
+            if !profiles::name_is_wellformed(n) {
+                return Err(invalid("a profile name must match ^[a-z][a-z0-9-]{0,31}$"));
+            }
+            profiles::unit_name(n)
+        }
+        Selection::All => "sinter-tunnel@*.service".to_string(),
+    };
+    match sc.run(&["stop", &unit])? {
+        (0, _) => {
+            let _ = writeln!(out, "stop requested: {unit}");
+            let _ = writeln!(out, "note: approved or running tunnel applies are not stopped by this; they need a signed cancellation (sinter runs cancel --sign)");
+            Ok(0)
+        }
+        (c, _) => {
+            let _ = writeln!(out, "systemctl stop {unit} failed (exit {c})");
+            Ok(crate::serve::EXIT_CLIENT)
+        }
+    }
+}
+
+/// `sinter serve status [--name <profile>]`: systemd's process state of
+/// each profile's unit; the connection is never reported as connected.
+pub fn status(
+    dir: &ProfilesDir,
+    name: Option<&str>,
+    sc: &dyn Systemctl,
+    out: &mut dyn Write,
+) -> Result<u8, SinterError> {
+    let mut entries: Vec<(String, Option<bool>)> = Vec::new();
+    match name {
+        Some(n) => {
+            if !profiles::name_is_wellformed(n) {
+                return Err(invalid("a profile name must match ^[a-z][a-z0-9-]{0,31}$"));
+            }
+            entries.push((
+                n.to_string(),
+                dir.load(n).ok().map(|p| p.cfg.profile.is_enabled(true)),
+            ));
+        }
+        None => {
+            let (ok, bad, _) = load_all(dir)?;
+            entries.extend(
+                ok.iter()
+                    .map(|p| (p.name.clone(), Some(p.cfg.profile.is_enabled(true)))),
+            );
+            entries.extend(bad.into_iter().map(|(n, _)| (n, None)));
+            entries.sort();
+        }
+    }
+    for (n, en) in entries {
+        let unit = profiles::unit_name(&n);
+        let prop = format!("--property={}", profiles::SHOW_PROPERTIES);
+        let (_, text) = sc.run(&["show", &unit, &prop])?;
+        let _ = write!(
+            out,
+            "{}",
+            profiles::render_status(&n, en, &profiles::parse_show(&text))
+        );
+    }
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -887,6 +1518,7 @@ mod tests {
                 systemd: false,
                 service_user: "sinter-tunnel".into(),
                 check_online: false,
+                profile: None,
             }
         }
     }
@@ -1215,6 +1847,9 @@ mod tests {
             skills: false,
             skills_registry: None,
             operate_store: None,
+            tools: None,
+            skills_namespaces: None,
+            profile: Default::default(),
             targets_file: None,
         };
         let a: Vec<String> = online_args(&cfg)
@@ -1249,6 +1884,9 @@ mod tests {
             skills: false,
             skills_registry: None,
             operate_store: None,
+            tools: None,
+            skills_namespaces: None,
+            profile: Default::default(),
             targets_file: Some("/etc/sinter/targets.toml".into()),
         };
         let u = render_unit(&cfg, Path::new(EXE), "sinter-tunnel").unwrap();
@@ -1266,6 +1904,9 @@ mod tests {
             skills: false,
             skills_registry: None,
             operate_store: None,
+            tools: None,
+            skills_namespaces: None,
+            profile: Default::default(),
             targets_file: None,
             ..cfg.clone()
         };
@@ -1363,3 +2004,7 @@ mod tests {
         assert!(!String::from_utf8(out).unwrap().contains(KEY));
     }
 }
+
+#[cfg(test)]
+#[path = "serve_profiles_tests.rs"]
+mod profile_tests;

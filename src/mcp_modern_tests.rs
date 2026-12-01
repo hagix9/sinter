@@ -13,6 +13,7 @@ fn state(skills: Option<Catalog>) -> ServerState {
         targets: TargetRegistry::default(),
         skills,
         operate: None,
+        allowed_tools: None,
     }
 }
 
@@ -536,4 +537,168 @@ fn bounded_line_reader() {
         read_bounded_line(&mut r, 16).unwrap(),
         Some(BoundedLine::NotUtf8)
     );
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0007: the per-profile tool allowlist, on list AND call, both eras
+// ---------------------------------------------------------------------------
+
+fn allow(names: &[&str]) -> ServerState {
+    let mut st = state(None);
+    st.allowed_tools = Some(
+        super::parse_allowlist(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap(),
+    );
+    st
+}
+
+fn listed(frames: Vec<Value>) -> Vec<String> {
+    let r = one(frames);
+    r["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn tool_allowlist_narrows_tools_list_on_both_eras() {
+    let st = allow(&["sinter_get_version", "sinter_list_targets"]);
+    let legacy = listed(process_frame(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        &st,
+    ));
+    assert_eq!(legacy, vec!["sinter_get_version", "sinter_list_targets"]);
+    let m = listed(process_frame(modern(2, "tools/list", json!({})), &st));
+    assert_eq!(m, legacy);
+    // Without an allowlist: the eight tools, exactly as before.
+    assert_eq!(
+        listed(process_frame(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            &state(None)
+        ))
+        .len(),
+        8
+    );
+}
+
+#[test]
+fn tool_allowlist_is_enforced_at_call_time_on_both_eras_and_in_batches() {
+    let st = allow(&["sinter_get_version"]);
+    let unknown = |frames: Vec<Value>| {
+        let r = one(frames);
+        assert_eq!(r["error"]["code"], -32602, "{r}");
+        assert_eq!(
+            r["error"]["message"],
+            "invalid params: unknown or missing tool name"
+        );
+        r
+    };
+    // A real tool outside the list is answered exactly like a tool that does
+    // not exist (nothing about other profiles or the list is revealed).
+    let a = unknown(process_frame(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sinter_list_targets", "arguments": {}}}),
+        &st,
+    ));
+    let b = unknown(process_frame(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sinter_no_such_tool", "arguments": {}}}),
+        &st,
+    ));
+    assert_eq!(a, b);
+    unknown(process_frame(
+        modern(
+            3,
+            "tools/call",
+            json!({"name": "sinter_plan", "arguments": {}}),
+        ),
+        &st,
+    ));
+    let batch = process_frame(
+        json!([{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sinter_list_targets", "arguments": {}}}]),
+        &st,
+    );
+    assert_eq!(batch[0][0]["error"]["code"], -32602, "{batch:?}");
+    // The allowed tool works on both eras.
+    let ok = one(process_frame(
+        json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "sinter_get_version", "arguments": {}}}),
+        &st,
+    ));
+    assert_eq!(ok["result"]["isError"], false, "{ok}");
+    let ok = one(process_frame(
+        modern(
+            6,
+            "tools/call",
+            json!({"name": "sinter_get_version", "arguments": {}}),
+        ),
+        &st,
+    ));
+    assert_eq!(ok["result"]["isError"], false, "{ok}");
+}
+
+#[test]
+fn tool_allowlist_parsing_fails_closed() {
+    let p =
+        |v: &[&str]| super::parse_allowlist(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert!(p(&[]).is_err());
+    assert!(p(&[""]).is_err());
+    assert!(p(&["sinter_apply"]).is_err(), "no such tool");
+    assert!(p(&["sinter_plan", "sinter_plan"]).is_err());
+    assert!(
+        p(&["sinter_request_apply"]).is_ok(),
+        "operate tools may be named"
+    );
+}
+
+/// No MCP argument can name a host, an address, a user or a profile: the
+/// host tools take an opaque target name of the administrator's targets
+/// file, and every unexpected argument is refused.
+#[test]
+fn no_mcp_argument_can_name_an_arbitrary_host_or_profile() {
+    let st = state(None);
+    for target in [
+        "192.0.2.10",
+        "203.0.113.5:22",
+        "user@host.invalid",
+        "host.invalid",
+        "[::1]",
+        "../etc/passwd",
+        "web-b",
+    ] {
+        for tool in ["sinter_plan_host", "sinter_audit_host"] {
+            let r = one(process_frame(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {"manifest": "version: 1\nresources: []\n", "target": target}}}),
+                &st,
+            ));
+            assert_eq!(r["result"]["isError"], true, "{target}: {r}");
+            let t = r["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                t.contains("unknown target") || t.contains("invalid target name"),
+                "{t}"
+            );
+        }
+    }
+    for extra in [
+        "host",
+        "port",
+        "user",
+        "profile",
+        "tunnel_profile",
+        "identity_file",
+        "known_hosts",
+    ] {
+        let mut args = json!({"manifest": "version: 1\nresources: []\n", "target": "web"});
+        args[extra] = json!("x");
+        let r = one(process_frame(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "sinter_plan_host", "arguments": args}}),
+            &st,
+        ));
+        assert_eq!(r["result"]["isError"], true, "{extra}: {r}");
+        assert!(
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unexpected parameter"),
+            "{extra}"
+        );
+    }
 }

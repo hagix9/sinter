@@ -40,6 +40,11 @@ pub struct ServerState {
     /// `Some` with `--profile operate` (ADR 0005): the operate tools are
     /// listed and callable. `None` (the default): exactly as before.
     pub operate: Option<crate::operate::tools::OperateContext>,
+    /// `--allow-tools` (ADR 0007): the tools this server lists and calls.
+    /// `None` (the default): every tool of the server. Enforced on
+    /// `tools/list` and on every `tools/call` of both protocol eras; a tool
+    /// outside the list is answered exactly like an unknown tool.
+    pub allowed_tools: Option<std::collections::BTreeSet<String>>,
 }
 
 /// Whether a request carries the modern `_meta` protocol version.
@@ -204,7 +209,7 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
         ))),
         "tools/list" => match cursor(&params) {
             Ok(0) => Some(ok(cached(
-                json!({ "tools": super::tools_for(state.operate.as_ref()) }),
+                json!({ "tools": super::tools_for(state.operate.as_ref(), state.allowed_tools.as_ref()) }),
                 "public",
             ))),
             Ok(_) => Some(fail(-32602, "invalid params: unknown cursor", None)),
@@ -212,7 +217,9 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
         },
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() || !super::tool_known(state.operate.as_ref(), name) {
+            if name.is_empty()
+                || !super::tool_known(state.operate.as_ref(), state.allowed_tools.as_ref(), name)
+            {
                 return Some(fail(
                     -32602,
                     "invalid params: unknown or missing tool name",

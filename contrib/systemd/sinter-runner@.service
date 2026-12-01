@@ -1,0 +1,54 @@
+# systemd template unit: the Sinter runner of one tunnel profile's operate
+# store (ADR 0005, ADR 0007). Instance <name> runs
+# `sinter runner --store /var/lib/sinter-apply-<name>`. All instances run as
+# the one runner account and share the host lock directory
+# /var/lib/sinter-apply-hostlocks (so one host is never applied by two
+# stores at once); each has its own store, runner_id and write key.
+#
+# `sinter runner init --profile <name> --approver <account> \
+#    --mcp-user <account> --runview-group <group>` prints (and with --apply
+# installs) this unit with <SINTER_BIN> filled in.
+#
+# Start: systemctl start sinter-runner@<name>; autostart only after an
+# explicit systemctl enable sinter-runner@<name>.
+
+[Unit]
+Description=Sinter runner for tunnel profile %i (approved tunnel applies)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=sinter-runner
+Group=sinter-runner
+ExecStart=<SINTER_BIN> runner --store /var/lib/sinter-apply-%i
+Restart=on-failure
+RestartSec=10
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sinter-apply-%i /var/lib/sinter-apply-hostlocks
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

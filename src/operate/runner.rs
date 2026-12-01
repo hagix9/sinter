@@ -125,6 +125,8 @@ pub struct Runner {
     /// `used/runner.lock`, held (flock) for the runner's lifetime: one runner
     /// per store (audit M-1).
     _lock: std::fs::File,
+    /// The cross-store host lock directory (ADR 0007 D5), checked at start.
+    pub host_locks: super::hostlock::HostLockDir,
     #[cfg(test)]
     pub faults: Faults,
 }
@@ -138,6 +140,10 @@ pub enum Outcome {
     Done,
     /// A terminal state of a run.
     State(String),
+    /// A target host is locked by another run (this or another store, ADR
+    /// 0007 D5): nothing was claimed and no host contacted; looked at again
+    /// at the next poll until the approval expires.
+    HostBusy,
 }
 
 fn ensure_private_dir(parent: &Dir, name: &str, acc: &Accounts) -> Result<Dir> {
@@ -229,6 +235,9 @@ impl Runner {
             0o640,
             Some(store.acc.runview_gid),
         );
+        // The host lock directory is checked at start (fail closed).
+        let (_, exec, _) = approve::load_config(&store)?;
+        let host_locks = super::hostlock::HostLockDir::open(&exec.host_lock_dir(), &store.acc)?;
         let r = Runner {
             store,
             keygen: PathBuf::from(super::SSH_KEYGEN),
@@ -237,6 +246,7 @@ impl Runner {
             ledger,
             key_checked: false,
             _lock: lock,
+            host_locks,
             #[cfg(test)]
             faults: Faults::default(),
         };
@@ -523,6 +533,21 @@ impl Runner {
                 Some(&rid),
             );
         }
+        // ADR 0007 D5: every target host is locked across stores before the
+        // claim and stays locked until this run has ended. Busy: nothing is
+        // claimed or contacted; the approval is looked at again next poll.
+        if live.exec.host_lock_dir() != self.host_locks.path {
+            return Err(err(
+                "executor.toml names another host_lock_dir than at start; restart the runner (nothing was claimed)",
+            ));
+        }
+        let _host_guard = match self
+            .host_locks
+            .try_lock_all(&super::hostlock::keys_for(&body, &live.exec))?
+        {
+            Some(g) => g,
+            None => return Ok(Outcome::HostBusy),
+        };
         // Last look for a signed cancellation immediately before the claim:
         // a cancelled approval is never claimed and no host is contacted.
         if self.cancelled_before_claim(appr, digest)? {

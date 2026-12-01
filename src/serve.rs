@@ -89,6 +89,37 @@ pub struct ServeConfig {
     /// request-only tools `sinter mcp --profile operate` adds. `None` (the
     /// default): the MCP command is exactly as without operate.
     pub operate_store: Option<PathBuf>,
+    /// `[mcp] tools` (ADR 0007): allowlist of MCP tool names passed to
+    /// `sinter mcp --allow-tools`, enforced there on tools/list and
+    /// tools/call. `None` (absent): today's tool set.
+    pub tools: Option<Vec<String>>,
+    /// `[mcp] skills_namespaces` (ADR 0007): the registry namespaces this
+    /// tunnel may serve (built-in Skills are always served when Skills are
+    /// on). `None` (absent): every enabled namespace of tunnel scope.
+    pub skills_namespaces: Option<Vec<String>>,
+    /// `[profile]` (ADR 0007).
+    pub profile: ProfileSettings,
+}
+
+/// The `[profile]` section (ADR 0007 D2). Every key is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileSettings {
+    /// `[profile] enabled`. `None` when absent: a named profile is then
+    /// disabled, a legacy configuration file enabled.
+    pub enabled: Option<bool>,
+    /// `[profile] description` (free text, shown by `serve list`).
+    pub description: Option<String>,
+    /// `[profile] service_user`: `sinter serve` refuses unless it runs as
+    /// this OS account.
+    pub service_user: Option<String>,
+}
+
+impl ProfileSettings {
+    /// Whether this configuration may start: a named profile needs
+    /// `enabled = true`; a legacy file is enabled unless it says otherwise.
+    pub fn is_enabled(&self, named: bool) -> bool {
+        self.enabled.unwrap_or(!named)
+    }
 }
 
 #[derive(Deserialize)]
@@ -99,6 +130,16 @@ struct FileConfig {
     mcp: McpSection,
     #[serde(default)]
     operate: OperateSection,
+    #[serde(default)]
+    profile: ProfileSection,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ProfileSection {
+    enabled: Option<bool>,
+    description: Option<String>,
+    service_user: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -123,6 +164,8 @@ struct McpSection {
     targets_file: Option<PathBuf>,
     skills: Option<String>,
     skills_registry: Option<PathBuf>,
+    tools: Option<Vec<String>>,
+    skills_namespaces: Option<Vec<String>>,
 }
 
 fn invalid(msg: impl Into<String>) -> SinterError {
@@ -314,6 +357,59 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, String> {
         }
         None
     };
+    if let Some(tools) = &raw.mcp.tools {
+        if tools.is_empty() {
+            return Err(
+                "mcp.tools must name at least one tool (omit it for the default set)".into(),
+            );
+        }
+        let known = crate::mcp::all_tool_names();
+        let mut seen = std::collections::BTreeSet::new();
+        for t in tools {
+            if !known.contains(&t.as_str()) {
+                // Only a well-formed name is repeated (it may be a typo).
+                return Err(if tool_name_is_plausible(t) {
+                    format!("mcp.tools names an unknown tool \"{t}\"")
+                } else {
+                    "mcp.tools names an unknown tool (its name is not shown)".to_string()
+                });
+            }
+            if !seen.insert(t.as_str()) {
+                return Err(format!("mcp.tools names \"{t}\" twice"));
+            }
+        }
+    }
+    if let Some(ns) = &raw.mcp.skills_namespaces {
+        if !skills {
+            return Err("mcp.skills_namespaces needs mcp.skills = \"tunnel\"".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for n in ns {
+            if !crate::skills::valid_namespace(n) {
+                return Err(
+                    "mcp.skills_namespaces names an invalid namespace (its name is not shown)"
+                        .into(),
+                );
+            }
+            if !seen.insert(n.as_str()) {
+                return Err(format!("mcp.skills_namespaces names \"{n}\" twice"));
+            }
+        }
+    }
+    let p = raw.profile;
+    if let Some(u) = &p.service_user {
+        if !service_user_is_wellformed(u) {
+            return Err("profile.service_user is not a plausible user name".into());
+        }
+    }
+    if let Some(d) = &p.description {
+        if d.chars().count() > 200 || d.chars().any(char::is_control) {
+            return Err(
+                "profile.description must be at most 200 characters without control characters"
+                    .into(),
+            );
+        }
+    }
     Ok(ServeConfig {
         tunnel_id: t.id,
         api_key_file: t.api_key_file,
@@ -322,8 +418,35 @@ pub fn parse_config(text: &str) -> Result<ServeConfig, String> {
         skills,
         skills_registry: raw.mcp.skills_registry,
         operate_store,
+        tools: raw.mcp.tools,
+        skills_namespaces: raw.mcp.skills_namespaces,
+        profile: ProfileSettings {
+            enabled: p.enabled,
+            description: p.description,
+            service_user: p.service_user,
+        },
     })
 }
+
+fn tool_name_is_plausible(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= 64
+        && t.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// A plausible Linux user name (for `[profile] service_user` and the systemd
+/// unit): lowercase letters, digits, `_` and `-`, starting with a letter or
+/// `_`, at most 32 characters.
+pub fn service_user_is_wellformed(u: &str) -> bool {
+    !u.is_empty()
+        && u.len() <= 32
+        && u.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && u.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+const ALLOWED_KEYS: &str = "allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry, tools, skills_namespaces; [operate] enabled, store; [profile] enabled, description, service_user";
 
 fn describe_toml_error(text: &str, e: &toml::de::Error) -> String {
     let line = e
@@ -343,9 +466,9 @@ fn describe_toml_error(text: &str, e: &toml::de::Error) -> String {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
         if plausible {
-            format!("unknown key \"{field}\" (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry; [operate] enabled, store)")
+            format!("unknown key \"{field}\" ({ALLOWED_KEYS})")
         } else {
-            "unknown key (its name is not shown) (allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry; [operate] enabled, store)".to_string()
+            format!("unknown key (its name is not shown) ({ALLOWED_KEYS})")
         }
     } else if let Some(rest) = msg.strip_prefix("missing field `") {
         let field: String = rest.chars().take_while(|c| *c != '`').collect();
@@ -371,6 +494,28 @@ fn mode_of(meta: &std::fs::Metadata) -> u32 {
 /// permission bits, and readable.
 #[cfg(unix)]
 pub fn check_key_file(p: &Path) -> Result<(), SinterError> {
+    check_key_file_as(p, KeyOwner::Euid, false)
+}
+
+/// Who must own the runtime key file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOwner {
+    /// The user running this process (`sinter serve`, `rotate-key`).
+    Euid,
+    /// A given uid: an administrator's `serve check --name` as root checks
+    /// the key of a profile against its `service_user`.
+    Uid(u32),
+    /// Not checked (a profile without `service_user`, checked as root); the
+    /// tunnel's own start still checks it against its user.
+    Unchecked,
+}
+
+/// [`check_key_file`] with an explicit expected owner. With `single_link`
+/// (named profiles, ADR 0007) more than one hard link is refused too: a
+/// second name could sit in a directory someone else can reach. The legacy
+/// configuration keeps the v1.16.0 checks unchanged.
+#[cfg(unix)]
+pub fn check_key_file_as(p: &Path, owner: KeyOwner, single_link: bool) -> Result<(), SinterError> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(p).map_err(|e| {
         invalid(format!(
@@ -403,12 +548,23 @@ pub fn check_key_file(p: &Path) -> Result<(), SinterError> {
             KEY_MAX_BYTES
         )));
     }
-    let euid = unsafe { libc::geteuid() };
-    if meta.uid() != euid {
-        return Err(invalid(format!(
-            "tunnel.api_key_file {} is not owned by the user running sinter serve",
-            p.display()
-        )));
+    let expected = match owner {
+        KeyOwner::Euid => Some(unsafe { libc::geteuid() }),
+        KeyOwner::Uid(u) => Some(u),
+        KeyOwner::Unchecked => None,
+    };
+    if let Some(uid) = expected {
+        if meta.uid() != uid {
+            return Err(invalid(format!(
+                "tunnel.api_key_file {} is not owned by {}",
+                p.display(),
+                if owner == KeyOwner::Euid {
+                    "the user running sinter serve".to_string()
+                } else {
+                    format!("the profile's service_user (uid {uid})")
+                }
+            )));
+        }
     }
     if mode_of(&meta) & 0o077 != 0 {
         return Err(invalid(format!(
@@ -417,14 +573,49 @@ pub fn check_key_file(p: &Path) -> Result<(), SinterError> {
             mode_of(&meta)
         )));
     }
-    // Opened only to prove it is readable; not a single byte is read.
-    std::fs::File::open(p).map_err(|e| {
+    if single_link && meta.nlink() != 1 {
+        return Err(invalid(format!(
+            "tunnel.api_key_file {} has more than one hard link",
+            p.display()
+        )));
+    }
+    // Opened only to prove it is readable; not a single byte is read. The
+    // open does not follow a symbolic link planted after the check above.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags_nofollow()
+        .open(p)
+        .map_err(|e| {
+            invalid(format!(
+                "cannot open tunnel.api_key_file {}: {e}",
+                p.display()
+            ))
+        })?;
+    let m2 = f.metadata().map_err(|e| {
         invalid(format!(
-            "cannot open tunnel.api_key_file {}: {e}",
+            "cannot inspect tunnel.api_key_file {}: {e}",
             p.display()
         ))
     })?;
+    if m2.dev() != meta.dev() || m2.ino() != meta.ino() {
+        return Err(invalid(format!(
+            "tunnel.api_key_file {} changed while it was checked",
+            p.display()
+        )));
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+trait NoFollow {
+    fn custom_flags_nofollow(&mut self) -> &mut Self;
+}
+#[cfg(unix)]
+impl NoFollow for std::fs::OpenOptions {
+    fn custom_flags_nofollow(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    }
 }
 
 /// `tunnel.client`: an executable regular file (a symbolic link to one is
@@ -517,7 +708,35 @@ where
 /// `--mcp.command` value. Nothing is contacted and no process is started.
 #[cfg(unix)]
 pub fn preflight(cfg: &ServeConfig, sinter_exe: &Path) -> Result<String, SinterError> {
-    check_key_file(&cfg.api_key_file)?;
+    preflight_with(cfg, sinter_exe, &Preflight::default())
+}
+
+/// How [`preflight_with`] checks.
+#[derive(Debug, Clone, Default)]
+pub struct Preflight {
+    /// The named profile (ADR 0007); `None` for a legacy configuration.
+    pub profile: Option<String>,
+    /// Who must own the key file; `None`: the user running this process.
+    pub key_owner: Option<KeyOwner>,
+    /// An administrator's check as root (`serve check --name/--all`): the
+    /// operate store is checked without the `sinter-mcp` identity check
+    /// that the tunnel's own start performs.
+    pub admin: bool,
+}
+
+/// [`preflight`] for a named profile or an administrator's check.
+#[cfg(unix)]
+pub fn preflight_with(
+    cfg: &ServeConfig,
+    sinter_exe: &Path,
+    how: &Preflight,
+) -> Result<String, SinterError> {
+    let named = how.profile.is_some();
+    check_key_file_as(
+        &cfg.api_key_file,
+        how.key_owner.unwrap_or(KeyOwner::Euid),
+        named,
+    )?;
     if let Some(t) = &cfg.targets_file {
         crate::targets::TargetRegistry::load(t)
             .map_err(|e| invalid(format!("mcp.targets_file: {}", e.message)))?;
@@ -532,21 +751,45 @@ pub fn preflight(cfg: &ServeConfig, sinter_exe: &Path) -> Result<String, SinterE
                 .as_deref()
                 .ok_or_else(|| invalid("operate needs mcp.targets_file"))?,
         )?;
-        crate::operate::tools::open(store, &reg)
+        let ctx = if how.admin && unsafe { libc::geteuid() } == 0 {
+            crate::operate::tools::open_unattended(store, &reg)
+        } else {
+            crate::operate::tools::open(store, &reg)
+        }
+        .map_err(|e| invalid(format!("operate: {}", e.message)))?;
+        crate::operate::tools::check_tunnel_profile(&ctx, how.profile.as_deref())
             .map_err(|e| invalid(format!("operate: {}", e.message)))?;
     }
     if cfg.skills {
         // Fail closed before the tunnel starts: a broken registry or a
         // built-in Skill that does not validate stops `serve` here.
-        crate::skills_cli::catalog_for("tunnel", cfg.skills_registry.as_deref())
-            .map_err(|e| invalid(format!("mcp.skills: {}", e.message)))?;
+        crate::skills_cli::catalog_for_namespaces(
+            "tunnel",
+            cfg.skills_registry.as_deref(),
+            cfg.skills_namespaces.as_deref(),
+        )
+        .map_err(|e| invalid(format!("mcp.skills: {}", e.message)))?;
     }
-    mcp_command_for(sinter_exe, cfg)
+    mcp_command_for_profile(sinter_exe, cfg, how.profile.as_deref())
 }
 
 /// The `--mcp.command` value for a configuration: [`mcp_command`] plus
 /// `--skills tunnel [--skills-registry <dir>]` when `[mcp] skills = "tunnel"`.
 pub fn mcp_command_for(sinter_exe: &Path, cfg: &ServeConfig) -> Result<String, SinterError> {
+    mcp_command_for_profile(sinter_exe, cfg, None)
+}
+
+/// [`mcp_command_for`] for a named profile (ADR 0007): additionally
+/// `--tunnel-profile <name>`. The tool allowlist (`--allow-tools`) and the
+/// Skills namespace allowlist (`--skills-namespaces` / `--no-registry-skills`)
+/// are added whenever the configuration sets them, for a named profile and
+/// a legacy file alike; a configuration without them gives exactly the
+/// command of v1.16.0.
+pub fn mcp_command_for_profile(
+    sinter_exe: &Path,
+    cfg: &ServeConfig,
+    profile: Option<&str>,
+) -> Result<String, SinterError> {
     let mut cmd = mcp_command(sinter_exe, cfg.targets_file.as_deref())?;
     if cfg.skills {
         cmd.push_str(" --skills tunnel");
@@ -560,6 +803,15 @@ pub fn mcp_command_for(sinter_exe: &Path, cfg: &ServeConfig) -> Result<String, S
             cmd.push_str(" --skills-registry ");
             cmd.push_str(&r.display().to_string());
         }
+        match &cfg.skills_namespaces {
+            None => {}
+            Some(ns) if ns.is_empty() => cmd.push_str(" --no-registry-skills"),
+            Some(ns) => {
+                // Namespace names are a-z 0-9 - . only (checked at parse).
+                cmd.push_str(" --skills-namespaces ");
+                cmd.push_str(&ns.join(","));
+            }
+        }
     }
     if let Some(store) = &cfg.operate_store {
         if !path_is_command_safe(store) {
@@ -570,6 +822,30 @@ pub fn mcp_command_for(sinter_exe: &Path, cfg: &ServeConfig) -> Result<String, S
         }
         cmd.push_str(" --profile operate --store ");
         cmd.push_str(&store.display().to_string());
+    }
+    if let Some(tools) = &cfg.tools {
+        // Tool names are a-z 0-9 _ only (checked against the known set).
+        cmd.push_str(" --allow-tools ");
+        cmd.push_str(&tools.join(","));
+    }
+    if let Some(name) = profile {
+        if !crate::serve_profiles::name_is_wellformed(name) {
+            return Err(invalid("the profile name is not well-formed"));
+        }
+        cmd.push_str(" --tunnel-profile ");
+        cmd.push_str(name);
+    }
+    if !cmd.bytes().all(|b| {
+        b == b' '
+            || b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'/' | b'.' | b'_' | b'-' | b'+' | b',' | b'@' | b'=' | b':'
+            )
+    }) {
+        return Err(invalid(
+            "the --mcp.command value would contain characters that cannot be passed safely",
+        ));
     }
     Ok(cmd)
 }
@@ -786,8 +1062,63 @@ mod run_linux {
 /// and return the exit code (ADR 0002 §6.1).
 pub fn serve(config_path: &Path, max: Option<Duration>) -> Result<u8, SinterError> {
     let cfg = load_config(config_path)?;
+    run_checked(&cfg, None, max)
+}
+
+/// `sinter serve --name <profile>` (ADR 0007): the profile must load from
+/// the profiles directory (root-owned file, no symbolic link), be enabled,
+/// and run as its `service_user` (never as root); then exactly as `serve`,
+/// with the profile's tool and Skills allowlists and its name passed to
+/// `sinter mcp`, and an operate store only if its policy names this profile.
+#[cfg(unix)]
+pub fn serve_named(
+    dir: &crate::serve_profiles::ProfilesDir,
+    name: &str,
+    max: Option<Duration>,
+) -> Result<u8, SinterError> {
+    let p = dir.load(name)?;
+    if !p.cfg.profile.is_enabled(true) {
+        return Err(invalid(format!(
+            "profile {name} is disabled; set [profile] enabled = true in {} to allow it to start",
+            p.path.display()
+        )));
+    }
+    crate::serve_profiles::check_service_user(&p)?;
+    run_checked(&p.cfg, Some(name), max)
+}
+
+/// `[profile]` of a legacy configuration file: it may switch itself off
+/// (`enabled = false`) and name its OS account; without `[profile]` it is
+/// enabled exactly as before.
+#[cfg(unix)]
+fn check_legacy_profile(cfg: &ServeConfig) -> Result<(), SinterError> {
+    if !cfg.profile.is_enabled(false) {
+        return Err(invalid(
+            "this configuration is disabled ([profile] enabled = false)",
+        ));
+    }
+    if let Some(u) = &cfg.profile.service_user {
+        let me = unsafe { libc::geteuid() };
+        if crate::serve_profiles::uid_of(u) != Some(me) {
+            return Err(invalid(format!(
+                "this configuration runs as service_user {u}, not as the user running sinter serve"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn run_checked(
+    cfg: &ServeConfig,
+    profile: Option<&str>,
+    max: Option<Duration>,
+) -> Result<u8, SinterError> {
+    let cfg = cfg.clone();
     #[cfg(unix)]
     {
+        if profile.is_none() {
+            check_legacy_profile(&cfg)?;
+        }
         let exe = std::env::current_exe()
             .and_then(|p| p.canonicalize())
             .map_err(|e| {
@@ -795,7 +1126,15 @@ pub fn serve(config_path: &Path, max: Option<Duration>) -> Result<u8, SinterErro
                     "cannot determine the path of this sinter executable: {e}"
                 ))
             })?;
-        let mcp = preflight(&cfg, &exe)?;
+        let mcp = preflight_with(
+            &cfg,
+            &exe,
+            &Preflight {
+                profile: profile.map(str::to_string),
+                key_owner: None,
+                admin: false,
+            },
+        )?;
         #[cfg(target_os = "linux")]
         {
             Ok(run_linux::run(&cfg, &mcp, max))
@@ -811,7 +1150,7 @@ pub fn serve(config_path: &Path, max: Option<Duration>) -> Result<u8, SinterErro
     }
     #[cfg(not(unix))]
     {
-        let _ = (cfg, max);
+        let _ = (cfg, max, profile);
         Err(invalid("sinter serve runs on Linux only"))
     }
 }
@@ -849,6 +1188,87 @@ mod tests {
         let no_targets = "[tunnel]\nid = \"tunnel_abc\"\napi_key_file = \"/k\"\nclient = \"/c\"\n[operate]\nenabled = true\n";
         assert!(parse_config(no_targets).is_err());
         assert!(parse_config(&format!("{base}[operate]\nenabled = true\nsudo = true\n")).is_err());
+    }
+
+    /// ADR 0007: the new keys are optional; a configuration without them
+    /// gives exactly the v1.16.0 command, and every new key narrows only.
+    #[test]
+    fn profile_keys_are_optional_validated_and_narrow_only() {
+        let base = "[tunnel]\nid = \"tunnel_abc\"\napi_key_file = \"/k\"\nclient = \"/c\"\n[mcp]\ntargets_file = \"/etc/sinter/targets.toml\"\n";
+        let exe = Path::new("/usr/local/bin/sinter");
+        let legacy = parse_config(base).unwrap();
+        assert_eq!(legacy.profile, ProfileSettings::default());
+        assert!(
+            legacy.profile.is_enabled(false),
+            "legacy without [profile]: enabled"
+        );
+        assert!(
+            !legacy.profile.is_enabled(true),
+            "named without enabled: disabled"
+        );
+        assert_eq!(
+            mcp_command_for(exe, &legacy).unwrap(),
+            "/usr/local/bin/sinter mcp --targets-file /etc/sinter/targets.toml"
+        );
+        let t = parse_config(&format!(
+            "{base}tools = [\"sinter_list_targets\", \"sinter_plan_host\"]\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            mcp_command_for_profile(exe, &t, Some("prod")).unwrap(),
+            "/usr/local/bin/sinter mcp --targets-file /etc/sinter/targets.toml --allow-tools sinter_list_targets,sinter_plan_host --tunnel-profile prod"
+        );
+        for (extra, want) in [
+            ("tools = []\n", "at least one tool"),
+            (
+                "tools = [\"sinter_apply\"]\n",
+                "unknown tool \"sinter_apply\"",
+            ),
+            ("tools = [\"sinter_plan\", \"sinter_plan\"]\n", "twice"),
+            (
+                "tools = [\"sk-SYNTHETIC Pasted\"]\n",
+                "its name is not shown",
+            ),
+            ("skills_namespaces = [\"aws\"]\n", "needs mcp.skills"),
+        ] {
+            let e = parse_config(&format!("{base}{extra}")).unwrap_err();
+            assert!(e.contains(want), "{extra}: {e}");
+            assert!(!e.contains("SYNTHETIC"), "{e}");
+        }
+        let sk = parse_config(&format!(
+            "{base}skills = \"tunnel\"\nskills_namespaces = [\"aws.core\", \"team-a\"]\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            mcp_command_for(exe, &sk).unwrap(),
+            "/usr/local/bin/sinter mcp --targets-file /etc/sinter/targets.toml --skills tunnel --skills-namespaces aws.core,team-a"
+        );
+        let none = parse_config(&format!(
+            "{base}skills = \"tunnel\"\nskills_namespaces = []\n"
+        ))
+        .unwrap();
+        assert!(mcp_command_for(exe, &none)
+            .unwrap()
+            .ends_with("--skills tunnel --no-registry-skills"));
+        assert!(parse_config(&format!(
+            "{base}skills = \"tunnel\"\nskills_namespaces = [\"Bad NS\"]\n"
+        ))
+        .unwrap_err()
+        .contains("invalid namespace"));
+        let p = parse_config(&format!(
+            "[profile]\nenabled = true\ndescription = \"Production\"\nservice_user = \"sinter-tun-prod\"\n{base}"
+        ))
+        .unwrap();
+        assert_eq!(p.profile.enabled, Some(true));
+        assert_eq!(p.profile.service_user.as_deref(), Some("sinter-tun-prod"));
+        assert!(parse_config(&format!("[profile]\nservice_user = \"Root User\"\n{base}")).is_err());
+        assert!(parse_config(&format!("[profile]\ndescription = \"a\\nb\"\n{base}")).is_err());
+        assert!(parse_config(&format!("[profile]\nname = \"x\"\n{base}"))
+            .unwrap_err()
+            .contains("unknown key \"name\""));
+        // A profile name that is not well-formed never reaches the command.
+        assert!(mcp_command_for_profile(exe, &legacy, Some("../x")).is_err());
+        assert!(mcp_command_for_profile(exe, &legacy, Some("a b")).is_err());
     }
 
     #[test]
@@ -1245,6 +1665,9 @@ mod tests {
                 skills: false,
                 skills_registry: None,
                 operate_store: None,
+                tools: None,
+                skills_namespaces: None,
+                profile: Default::default(),
             };
             let e = preflight(&cfg, Path::new("/usr/local/bin/sinter")).unwrap_err();
             assert_eq!(e.kind.exit_code(), 2);
@@ -1254,6 +1677,9 @@ mod tests {
                 skills: false,
                 skills_registry: None,
                 operate_store: None,
+                tools: None,
+                skills_namespaces: None,
+                profile: Default::default(),
                 ..cfg.clone()
             };
             assert_eq!(
@@ -1268,6 +1694,9 @@ mod tests {
                 skills: false,
                 skills_registry: None,
                 operate_store: None,
+                tools: None,
+                skills_namespaces: None,
+                profile: Default::default(),
                 ..cfg
             };
             assert_eq!(

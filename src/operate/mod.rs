@@ -27,6 +27,7 @@
 //! - [`request`]: requests (MCP side) and their strict reading;
 //! - [`approve`]: the approver CLI (show, sign, signed cancel);
 //! - [`runner`]: claim, preflight, apply, sweep, cancel;
+//! - [`hostlock`]: the cross-store host lock of the runners (ADR 0007);
 //! - [`runs`]: the run store and its views;
 //! - [`tools`]: the operate MCP tools;
 //! - [`init`]: `sinter runner init` and the systemd unit.
@@ -34,6 +35,7 @@
 pub mod accounts;
 pub mod approve;
 pub mod fsx;
+pub mod hostlock;
 pub mod init;
 pub mod layout;
 pub mod ledger;
