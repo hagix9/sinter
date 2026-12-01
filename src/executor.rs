@@ -1496,6 +1496,12 @@ impl SshExecutor {
                         req.timeout_secs
                     )));
                 }
+                // One libssh2 call must never wait out the whole remaining
+                // budget (the session timeout set at channel open): a stall
+                // inside one call is cut to one slice, so the deadline checks
+                // around the calls hold (x86_64 gate T-8: 6.2 s for a 3 s
+                // deadline).
+                bound_session_timeout(&self.session, deadline);
                 let mut progressed = false;
 
                 // Drain stdout/stderr while writing so backpressure cannot stall
@@ -2110,6 +2116,19 @@ fn wait_readable_until(fd: std::os::raw::c_int, deadline: Instant) {
     if !remaining.is_zero() {
         wait_readable(fd, remaining.min(Duration::from_millis(200)));
     }
+}
+
+/// Longest single libssh2 wait after dispatch (see `exec_ssh`).
+const IO_SLICE: Duration = Duration::from_millis(200);
+
+/// Set the session timeout to the remaining budget, at most [`IO_SLICE`]
+/// (at least 1 ms), so one call cannot outlast the operation deadline.
+fn bound_session_timeout(session: &ssh2::Session, deadline: Instant) {
+    let slice = deadline
+        .checked_duration_since(Instant::now())
+        .unwrap_or_default()
+        .min(IO_SLICE);
+    session.set_timeout(slice.as_millis().clamp(1, u32::MAX as u128) as u32);
 }
 
 fn refresh_session_timeout(session: &ssh2::Session, deadline: Instant) -> Result<()> {
