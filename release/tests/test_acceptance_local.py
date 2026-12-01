@@ -687,6 +687,7 @@ class LimaDriver(FakeTransport):
                   "SINTER_LIMA_LIMACTL": os.path.join(self.bin, "limactl"), "SINTER_LIMA_BASE_DIR": self.base})
         for k in ("SINTER_SSH_HOST", "SINTER_SSH_PORT", "SINTER_SSH_USER", "SINTER_SSH_IDENTITY", "SINTER_SSH_KNOWN_HOSTS"):
             e.pop(k, None)
+        e["PATH"] = self.bin + os.pathsep + e.get("PATH", "")
         for k, v in over.items():
             if v is None: e.pop(k, None)
             else: e[k] = v
