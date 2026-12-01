@@ -1481,10 +1481,11 @@ impl SshExecutor {
         // Incremental stdin state for full-duplex progress. Writing all stdin
         // before draining can deadlock once the SSH channel window fills
         // (e.g. large payload to /bin/cat).
-        let stdin_data = req
-            .stdin
-            .as_ref()
-            .map(|b| zeroize::Zeroizing::new(b.clone()));
+        // Borrowed, not copied: `ExecRequest` zeroizes its stdin when it is
+        // dropped, and a per-call copy (with its zeroizing drop) put the cost
+        // of copying and wiping the whole payload inside the operation
+        // deadline (x86_64 gate T-8, 4 MiB payload).
+        let stdin_data: Option<&[u8]> = req.stdin.as_deref();
         let mut stdin_off = 0usize;
         let mut stdin_eof_sent = false;
 
@@ -1496,11 +1497,11 @@ impl SshExecutor {
                         req.timeout_secs
                     )));
                 }
-                // One libssh2 call must never wait out the whole remaining
-                // budget (the session timeout set at channel open): a stall
-                // inside one call is cut to one slice, so the deadline checks
-                // around the calls hold (x86_64 gate T-8: 6.2 s for a 3 s
-                // deadline).
+                // Defensive: keep the session timeout at most one short slice
+                // after dispatch. libssh2 consults it only for blocking waits,
+                // which this non-blocking loop does not make; it bounds any
+                // blocking path a future change might add (x86_64 gate T-8
+                // measured 5.2 s -> 4.7 s with it, cause not isolated).
                 bound_session_timeout(&self.session, deadline);
                 let mut progressed = false;
 
@@ -1560,7 +1561,7 @@ impl SshExecutor {
 
                 // Incremental stdin write / EOF under the same deadline.
                 if !stdin_eof_sent {
-                    match stdin_data.as_ref() {
+                    match stdin_data {
                         Some(data) if stdin_off < data.len() => {
                             if Instant::now() >= deadline {
                                 return Err(SinterError::indeterminate(format!(
