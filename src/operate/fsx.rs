@@ -68,7 +68,12 @@ fn stat_of(st: &libc::stat) -> Stat {
         kind,
         uid: st.st_uid,
         gid: st.st_gid,
+        // mode_t and nlink_t differ by platform (u16/u32 on macOS, u32/u32 on
+        // Linux aarch64, u32/u64 on Linux x86_64): the cast is needed on some
+        // and a no-op on others.
+        #[allow(clippy::unnecessary_cast)]
         mode: (st.st_mode as u32) & 0o7777,
+        #[allow(clippy::unnecessary_cast)]
         nlink: st.st_nlink as u64,
         size: st.st_size as u64,
     }
