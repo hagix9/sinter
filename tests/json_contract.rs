@@ -9,6 +9,8 @@
 //! production engine/renderer path against the scripted in-process target
 //! (FakeTarget), so they run on any controller.
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use common::*;
 use serde_json::Value;
@@ -414,7 +416,7 @@ fn ssh_config_rejection_before_report_writes_no_json_to_stdout() {
     std::fs::write(&known, "").unwrap();
     let calls = dir.join("ssh-calls");
     let ssh = bin_dir.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\ncase \"$*\" in '-G -l nobody -p 1 -- 127.0.0.1') ;; *) exit 97 ;; esac\nprintf 'called\\n' >> \"$SINTER_FAKE_SSH_CALLS\"\nprintf 'proxycommand /bin/false\\n'\n").unwrap();
+    exec_stub::write_executable(&ssh, "#!/bin/sh\ncase \"$*\" in '-G -l nobody -p 1 -- 127.0.0.1') ;; *) exit 97 ;; esac\nprintf 'called\\n' >> \"$SINTER_FAKE_SSH_CALLS\"\nprintf 'proxycommand /bin/false\\n'\n");
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
     for cmd in ["plan", "apply", "audit"] {
         let out = Command::new(env!("CARGO_BIN_EXE_sinter"))

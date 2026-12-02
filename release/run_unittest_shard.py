@@ -10,25 +10,40 @@ assignment does not depend on discovery order.
 
     run_unittest_shard.py --list                         # every test id
     run_unittest_shard.py --shards N --index K [--times F] [--record R]
-    run_unittest_shard.py --shards N --plan [--times F]  # show the split
-    run_unittest_shard.py --verify-records R1 R2 ...     # union == suite?
+    run_unittest_shard.py --shards N --plan [--times F]  # show the split (proves nothing)
+    run_unittest_shard.py --verify-records R1 R2 ... [--expect-shards N]
+        [--expect-commit SHA] [--expected-skips FILE]    # union == suite?
 
-`--record R` writes, as JSON, the id, duration and outcome of every test the
-shard actually ran. `--verify-records` then proves, from what ran rather than
-from the selection logic, that every discovered test ran exactly once and
-passed. Nothing is skipped or filtered by this tool.
+`--record R` writes, as JSON (schema sinter-unittest-shard-record/2), the
+commit, the shard count and index, the number of discovered tests and the id,
+duration and outcome of every test the shard actually ran.
+`--verify-records` then proves, from what ran rather than from the selection
+logic, that the records are one complete set (same commit and shard count,
+indices exactly 0..N-1, the commit of this checkout and of --expect-commit)
+and that every discovered test ran exactly once: it reports and fails on
+tests not run, tests run twice, tests not in the suite, failures, and skips
+that the expected-skips file does not list (an id with a reason; a listed
+test may also pass, since skips depend on the host). A missing record file
+fails. Nothing is skipped or filtered by this tool.
+Exit codes: 0 ok; 1 a test failed or the records do not prove coverage;
+2 usage error or unreadable input.
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = os.path.join(HERE, "tests")
+DEFAULT_EXPECTED_SKIPS = os.path.join(HERE, "expected-skips.txt")
+RECORD_SCHEMA = "sinter-unittest-shard-record/2"
+SUCCESS = ("pass", "skip", "expected-failure")
 
 
 def _flatten(suite):
@@ -139,6 +154,155 @@ def _load_times(path):
     return {k: float(v) for k, v in data.items()}
 
 
+def head_commit():
+    """The commit of this checkout, or None when git cannot tell."""
+    try:
+        p = subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True)
+    except OSError:
+        return None
+    out = p.stdout.strip()
+    return out if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", out) else None
+
+
+def load_expected_skips(path):
+    """{test id: reason}. One line per test: `<id> <reason>`; # starts a comment.
+    An entry without a reason is an error."""
+    out = {}
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) != 2 or not parts[1].strip():
+                raise ValueError("%s:%d: an expected skip needs a test id and a reason" % (path, n))
+            if parts[0] in out:
+                raise ValueError("%s:%d: %s listed twice" % (path, n, parts[0]))
+            out[parts[0]] = parts[1].strip()
+    return out
+
+
+def read_record(path):
+    """(metadata or None for the old id -> outcome format, {test id: record})."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("%s: not a JSON object" % path)
+    if data.get("schema") == RECORD_SCHEMA:
+        meta = {k: data.get(k) for k in ("commit", "shards", "index", "discovered")}
+        tests = data.get("tests")
+        if not isinstance(tests, dict):
+            raise ValueError("%s: no tests object" % path)
+    elif "schema" in data:
+        raise ValueError("%s: unknown record schema %r" % (path, data.get("schema")))
+    else:
+        meta, tests = None, data
+    for tid, rec in tests.items():
+        if not isinstance(rec, dict) or not isinstance(rec.get("outcome"), str):
+            raise ValueError("%s: bad record for %s" % (path, tid))
+    return meta, tests
+
+
+def verify_records(ids, paths, expect_shards=None, expect_commit=None, skips_path=None, here_commit=None):
+    """(exit code, report lines). Report lines starting with "FAIL" are failures."""
+    lines, fail = [], False
+
+    def bad(msg):
+        nonlocal fail
+        fail = True
+        lines.append("FAIL " + msg)
+
+    metas, ran, dup = [], {}, []
+    for path in paths:
+        if not os.path.isfile(path):
+            bad("record missing: %s" % path)
+            continue
+        meta, tests = read_record(path)
+        metas.append((path, meta))
+        for tid, rec in tests.items():
+            if tid in ran:
+                dup.append(tid)
+            ran[tid] = rec
+    old = [p for p, m in metas if m is None]
+    for p in old:
+        lines.append("WARN %s: old record format (no commit, shard count or index); accepted for one release" % p)
+    new = [(p, m) for p, m in metas if m is not None]
+    if old and (expect_commit or expect_shards is not None):
+        bad("old-format record(s) cannot prove the commit or the shard set: %s" % ", ".join(old))
+    commits = sorted({m["commit"] for _, m in new})
+    shard_counts = sorted({m["shards"] for _, m in new}, key=str)
+    if len(commits) > 1:
+        bad("records name different commits: %s" % ", ".join(map(str, commits)))
+    if len(shard_counts) > 1:
+        bad("records name different shard counts: %s" % ", ".join(map(str, shard_counts)))
+    if new and len(shard_counts) == 1:
+        n = shard_counts[0]
+        if expect_shards is not None and n != expect_shards:
+            bad("records are for %s shards, expected %d" % (n, expect_shards))
+        idx = sorted((m["index"] for _, m in new), key=str)
+        if not isinstance(n, int) or idx != list(range(n)) or len(new) != n:
+            bad("shard indices %s are not exactly 0..%s" % (idx, (n - 1) if isinstance(n, int) else "?"))
+        for p, m in new:
+            if m["discovered"] != len(ids):
+                bad("%s: the shard discovered %s tests, this checkout %d" % (p, m["discovered"], len(ids)))
+    if expect_shards is not None and len(paths) != expect_shards:
+        bad("%d record file(s) given, expected %d" % (len(paths), expect_shards))
+    if len(commits) == 1:
+        c = commits[0]
+        if expect_commit and c != expect_commit:
+            bad("records are for commit %s, expected %s" % (c, expect_commit))
+        if here_commit and c != here_commit:
+            bad("records are for commit %s but this checkout is %s (the suite is re-discovered here)" % (c, here_commit))
+        if not c:
+            bad("records name no commit")
+    expected = {}
+    if skips_path:
+        expected = load_expected_skips(skips_path)
+        for tid in sorted(set(expected) - set(ids)):
+            bad("expected skip not in the suite (stale entry): %s" % tid)
+    missing = sorted(set(ids) - set(ran))
+    extra = sorted(set(ran) - set(ids))
+    failed = sorted(t for t, r in ran.items() if r["outcome"] not in SUCCESS)
+    skipped = sorted(t for t, r in ran.items() if r["outcome"] == "skip")
+    unexpected_skips = [t for t in skipped if t not in expected]
+    for t in sorted(set(dup)):
+        bad("ran twice: %s" % t)
+    for t in missing:
+        bad("not run: %s" % t)
+    for t in extra:
+        bad("ran but not in the suite: %s" % t)
+    for t in failed:
+        bad("%s: %s" % (ran[t]["outcome"], t))
+    for t in skipped:
+        if t in expected:
+            lines.append("skip (expected: %s): %s" % (expected[t], t))
+        else:
+            bad("unexpected skip: %s" % t)
+    lines.append("coverage: %d discovered, %d ran, %d missing, %d duplicate, %d extra, %d failed, "
+                 "%d skipped (%d expected, %d unexpected)"
+                 % (len(ids), len(ran), len(missing), len(set(dup)), len(extra), len(failed), len(skipped),
+                    len(skipped) - len(unexpected_skips), len(unexpected_skips)))
+    return (1 if fail else 0), lines
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="run_unittest_shard.py", description=__doc__.splitlines()[0])
+    p.add_argument("--shards", type=int, default=1)
+    p.add_argument("--index", type=int)
+    p.add_argument("--times", help="JSON file: test id -> seconds")
+    p.add_argument("--record", help="write the tests this shard ran, with commit, shards and index (JSON)")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--plan", action="store_true")
+    p.add_argument("--verify-records", nargs="+", metavar="RECORD")
+    p.add_argument("--expect-shards", type=int, help="--verify-records: the shard count the records must form")
+    p.add_argument("--expect-commit", help="--verify-records: the commit every record must name")
+    p.add_argument("--expected-skips", default=None,
+                   help="--verify-records: skips allowed, one `<id> <reason>` per line "
+                        "(default: release/expected-skips.txt)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p
+
+
 def main(argv=None):
     # Shards run concurrently in one checkout. No process may write
     # __pycache__ into the tree (tests check that the harness directory holds
@@ -146,18 +310,14 @@ def main(argv=None):
     # interpreter and every Python it starts.
     sys.dont_write_bytecode = True
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--shards", type=int, default=1)
-    p.add_argument("--index", type=int)
-    p.add_argument("--times", help="JSON file: test id -> seconds")
-    p.add_argument("--record", help="write the tests this shard ran (JSON)")
-    p.add_argument("--list", action="store_true")
-    p.add_argument("--plan", action="store_true")
-    p.add_argument("--verify-records", nargs="+", metavar="RECORD")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p = build_parser()
     a = p.parse_args(argv)
     if a.shards < 1:
         p.error("--shards must be >= 1")
+    if a.expect_shards is not None and a.expect_shards < 1:
+        p.error("--expect-shards must be >= 1")
+    if (a.expect_shards is not None or a.expect_commit or a.expected_skips) and not a.verify_records:
+        p.error("--expect-shards, --expect-commit and --expected-skips go with --verify-records")
 
     tests = discover()
     ids = sorted(t.id() for t in tests)
@@ -180,27 +340,18 @@ def main(argv=None):
         return 0
 
     if a.verify_records:
-        ran = {}
-        for path in a.verify_records:
-            with open(path, encoding="utf-8") as f:
-                for tid, rec in json.load(f).items():
-                    if tid in ran:
-                        print("test ran twice: %s" % tid, file=sys.stderr)
-                        return 1
-                    ran[tid] = rec
-        missing = sorted(set(ids) - set(ran))
-        extra = sorted(set(ran) - set(ids))
-        bad = sorted(t for t, r in ran.items() if r["outcome"] not in ("pass", "skip", "expected-failure"))
-        skipped = sorted(t for t, r in ran.items() if r["outcome"] == "skip")
-        for t in missing:
-            print("not run: %s" % t, file=sys.stderr)
-        for t in extra:
-            print("ran but not in the suite: %s" % t, file=sys.stderr)
-        for t in bad:
-            print("%s: %s" % (ran[t]["outcome"], t), file=sys.stderr)
-        print("coverage: %d discovered, %d ran, %d missing, %d failed, %d skipped"
-              % (len(ids), len(ran), len(missing), len(bad), len(skipped)))
-        return 0 if not missing and not extra and not bad else 1
+        skips = a.expected_skips
+        if skips is None and os.path.isfile(DEFAULT_EXPECTED_SKIPS):
+            skips = DEFAULT_EXPECTED_SKIPS
+        try:
+            rc, lines = verify_records(ids, a.verify_records, a.expect_shards, a.expect_commit, skips,
+                                       here_commit=head_commit())
+        except (OSError, ValueError) as e:
+            print("cannot verify the records: %s" % e, file=sys.stderr)
+            return 2
+        for line in lines:
+            print(line, file=sys.stderr if line.startswith("FAIL") else sys.stdout)
+        return rc
 
     if a.index is None or not 0 <= a.index < a.shards:
         p.error("--index must be in [0, --shards)")
@@ -209,8 +360,10 @@ def main(argv=None):
     runner = unittest.TextTestRunner(verbosity=2 if a.verbose else 1, resultclass=_Recorder)
     result = runner.run(unittest.TestSuite(chosen))
     if a.record:
+        record = {"schema": RECORD_SCHEMA, "commit": head_commit(), "shards": a.shards, "index": a.index,
+                  "discovered": len(ids), "tests": result.records}
         with open(a.record, "w", encoding="utf-8") as f:
-            json.dump(result.records, f, indent=1, sort_keys=True)
+            json.dump(record, f, indent=1, sort_keys=True)
     return 0 if result.wasSuccessful() else 1
 
 

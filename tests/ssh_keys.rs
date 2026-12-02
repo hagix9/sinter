@@ -12,6 +12,8 @@
 //! also counts as success.
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use sinter::engine::AgentSource;
 use sinter::executor::{SshConfig, SshExecutor};
@@ -214,7 +216,7 @@ fn encrypted_key_file_needs_the_agent() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     let askpass = lab.p("askpass.sh");
-    std::fs::write(&askpass, format!("#!/bin/sh\necho {PASS}\n")).unwrap();
+    exec_stub::write_executable(&askpass, format!("#!/bin/sh\necho {PASS}\n"));
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o700)).unwrap();
     for k in ["ed25519_enc", "rsa_enc"] {

@@ -14,6 +14,8 @@
 //!   `_KNOWN_HOSTS` (host key verification stays on).
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use sinter::executor::{build_remote_command_with, Completion, ExecRequest, Output};
 use sinter::obsbatch;
 
@@ -225,11 +227,10 @@ fn local_shell_conformance() {
         .is_ok_and(|o| o.stdout == b"YWI=");
     let dir = tempfile::tempdir().unwrap();
     let shim = dir.path().join("b64");
-    std::fs::write(
+    exec_stub::write_executable(
         &shim,
         "#!/bin/sh\n/usr/bin/base64 \"$@\" | /usr/bin/tr -d '\\n'\n",
-    )
-    .unwrap();
+    );
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut ran = 0;

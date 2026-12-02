@@ -2,6 +2,51 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+### Release engineering
+
+- **Built-in Skills no longer name a "current" release.** The built-in
+  resource reference (`skills/builtin/sinter-resource-reference/references/resources.json`)
+  is the documentation data without its `"version"` field, and the Skill
+  texts state only stable facts ("since vX", "vX+", "fixed in vX"). The
+  served Skill files therefore change: their bytes and SHA-256 digests in
+  `skills/list` / `resources/read` differ from v1.17.0, the resource
+  reference has no `version` key, and several Skill descriptions no longer
+  end in a release number. The release a binary serves is still
+  `serverInfo.version` and the Skill `origin`.
+- **`release/check_versions.py`** with the table `release/version-points.toml`:
+  `--stage rc` (the RC names the new version, embedded data none, the docs
+  still the previous release), `--stage docs` (the docs commit changes only
+  its allow-list and names the new version), `--inventory` (every
+  version-bearing file and every test that reads docs data is known) and
+  `--skills` (allow-list check of version wording in the built-in Skills).
+- **CI runs `release/verify-local.sh --only ...`**, so hosted and local
+  verification use the same commands, steps and pass criteria; the root unit
+  tests now also run in the hosted `checks` job. A contract test
+  (`release/check_workflow_contract.py`) checks every script option used in
+  the workflows, in `verify-local.sh` and in script headers; `verify-local.sh`
+  rejects unknown step names.
+- **Release unittest coverage is proved from records.** Each shard writes a
+  record with its commit, shard count and index; `--verify-records` checks one
+  complete set for the expected commit and fails on tests not run, run twice,
+  failed, or skipped outside `release/expected-skips.txt`. The hosted CI has a
+  `release-tests-coverage` job for this.
+- **Impact table covers every tracked path**: `release/local-gate/` is
+  classified by role (build inputs, artifact inspection and shared scripts
+  select the full scope), `install.sh` is full scope, `.devcontainer/` and
+  `.agents/` are documentation; a release test fails on any unmapped path.
+- **RELEASE.md**: version check at step 2, a candidate docs commit `Dc` with
+  the docs-dependent product tests before the RC is frozen (step 2c), the
+  tier assessment at step 2 with a provisional executable, and the full
+  Linux verification of `D` before approval (step 12b).
+- **Intermittent `ETXTBSY` in tests that write and run stub programs**
+  (`gateway/tests/assembly.rs::child_contract` and the same pattern in 26
+  more test files): a process started by another test thread inherited the
+  stub's write descriptor. Stubs are now written by a separate short-lived
+  process (`tests/common/exec_stub.rs`), so the test process never holds one.
+  Test code only; no retry, sleep or skip was added.
+
 ## [1.17.0] - 2026-12-02
 
 ### Added

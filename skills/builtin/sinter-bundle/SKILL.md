@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Bundles, inventories and partial runs
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 These features are CLI features: MCP tools take one inline recipe and named
 targets only, with no bundles, inventories or variables files.
 

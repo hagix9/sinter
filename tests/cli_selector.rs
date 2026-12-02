@@ -7,6 +7,8 @@
 //! call, so a test can tell whether `ssh -G` ran.
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use std::net::TcpListener;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -39,14 +41,13 @@ impl Fx {
     /// A scripted `ssh`: logs its arguments, runs `extra`, answers like `ssh -G`.
     fn set_ssh(&self, extra: &str) {
         let p = self.path("fakebin/ssh");
-        std::fs::write(
+        exec_stub::write_executable(
             &p,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{extra}\nprintf 'hostname 127.0.0.1\\n'\n",
                 self.path("fakebin/ssh.log").display()
             ),
-        )
-        .unwrap();
+        );
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 

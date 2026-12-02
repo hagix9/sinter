@@ -5,6 +5,8 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -33,14 +35,13 @@ impl Fx {
             std::fs::set_permissions(f.path(d), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let ssh = f.path("fakebin/ssh");
-        std::fs::write(
+        exec_stub::write_executable(
             &ssh,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'hostname 127.0.0.1\\n'\nexit 0\n",
                 f.path("fakebin/ssh.log").display()
             ),
-        )
-        .unwrap();
+        );
         std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let host =
             |n: &str, p: u16| format!("  {n}: {{ address: 127.0.0.1, port: {p}, user: u }}\n");

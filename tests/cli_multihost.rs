@@ -9,6 +9,8 @@
 //! every host it was asked about.
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -124,15 +126,14 @@ impl Fx {
         let out = self.write("ssh_g.txt", g);
         let log = self.path("ssh.log");
         let p = bin_dir.join("ssh");
-        std::fs::write(
+        exec_stub::write_executable(
             &p,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat '{}'\n",
                 log.display(),
                 out
             ),
-        )
-        .unwrap();
+        );
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -936,11 +937,10 @@ fn failing_ssh_config_evaluation_is_a_connect_error() {
     let bin_dir = f.path("fakebin");
     std::fs::create_dir_all(&bin_dir).unwrap();
     let p = bin_dir.join("ssh");
-    std::fs::write(
+    exec_stub::write_executable(
         &p,
         "#!/bin/sh\necho 'bad configuration option' >&2\nexit 255\n",
-    )
-    .unwrap();
+    );
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     let o = f.run(&["plan", &r, "--host", "web01"]);

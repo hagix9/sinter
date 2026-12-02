@@ -1572,13 +1572,12 @@ mod tests {
                 .tempdir_in("/tmp")
                 .unwrap();
             std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-            let c = d.path().join("tc");
-            std::fs::write(
-                &c,
+            // the stand-in client is executed: write it in a separate process
+            // (no writable descriptor in this test binary, V117-L29)
+            crate::exec_stub::write_executable(
+                d.path().join("tc"),
                 "#!/bin/sh\necho 'CHECK x PASS y'\necho 'RESULT ok'\nexit 0\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             Env { d }
         }
         fn p(&self, n: &str) -> PathBuf {
@@ -1777,11 +1776,10 @@ mod tests {
     #[test]
     fn init_reports_a_failing_doctor_but_keeps_the_valid_files() {
         let e = Env::new();
-        std::fs::write(
+        crate::exec_stub::write_executable(
             e.p("tc"),
             "#!/bin/sh\necho 'CHECK control_plane_api_key FAIL missing'\nexit 2\n",
-        )
-        .unwrap();
+        );
         let mut out = Vec::new();
         let code = init(
             &e.opts(),
@@ -1882,7 +1880,7 @@ mod tests {
     #[test]
     fn init_output_never_contains_client_text_on_failure() {
         let e = Env::new();
-        std::fs::write(e.p("tc"), "#!/bin/sh\necho 'CHECK control_plane_api_key FAIL sk-SYNTHETIC-LEAK'\necho 'error: 401 Incorrect API key provided: sk-SYNT****LEAK org-SYNTHETIC' >&2\nexit 1\n").unwrap();
+        crate::exec_stub::write_executable(e.p("tc"), "#!/bin/sh\necho 'CHECK control_plane_api_key FAIL sk-SYNTHETIC-LEAK'\necho 'error: 401 Incorrect API key provided: sk-SYNT****LEAK org-SYNTHETIC' >&2\nexit 1\n");
         let mut out = Vec::new();
         let code = init(
             &e.opts(),
@@ -1906,7 +1904,7 @@ mod tests {
     #[test]
     fn a_client_with_a_lot_of_output_does_not_block() {
         let e = Env::new();
-        std::fs::write(e.p("tc"), "#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do echo \"CHECK filler_$i PASS xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; i=$((i+1)); done\necho 'RESULT ok'\nexit 0\n").unwrap();
+        crate::exec_stub::write_executable(e.p("tc"), "#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do echo \"CHECK filler_$i PASS xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"; i=$((i+1)); done\necho 'RESULT ok'\nexit 0\n");
         let t = std::time::Instant::now();
         let r = run_client(&e.p("tc"), &[OsString::from("doctor")]).unwrap();
         assert_eq!(r.0, Some(0));

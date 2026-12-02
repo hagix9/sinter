@@ -7,6 +7,8 @@
 //! wrote empty values and exited 0 when openssl was missing or failed.
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -115,7 +117,7 @@ impl Fx {
         fs::create_dir_all(d.join("os/tools")).unwrap();
         fs::copy(SCRIPT, d.join("os/tools/gen-secrets.sh")).unwrap();
         fs::create_dir_all(d.join("fake")).unwrap();
-        fs::write(d.join("fake/openssl"), FAKE_OPENSSL).unwrap();
+        exec_stub::write_executable(d.join("fake/openssl"), FAKE_OPENSSL);
         fs::set_permissions(d.join("fake/openssl"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(d.join("tools")).unwrap();
         for t in TOOLS {
@@ -445,7 +447,7 @@ fn the_real_openssl_gives_distinct_values_of_the_checked_shape() {
 fn a_signal_right_after_a_link_never_leaves_a_lone_file() {
     for (name, both) in [("compute.yaml", false), ("controller.yaml", true)] {
         let fx = Fx::new();
-        fs::write(fx.p("fake/ln"), FAKE_LN).unwrap();
+        exec_stub::write_executable(fx.p("fake/ln"), FAKE_LN);
         fs::set_permissions(fx.p("fake/ln"), fs::Permissions::from_mode(0o755)).unwrap();
         let real_ln = fx.p("tools/ln");
         let out = fx.run_with(

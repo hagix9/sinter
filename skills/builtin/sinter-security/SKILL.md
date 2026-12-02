@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Security
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## Authority
 
@@ -69,10 +69,11 @@ below. Use clearly marked placeholders (`<path-to-secret.age>`).
   is plaintext in the repository.
 - Variables files (`--vars-file`) are plain text and cannot set sensitive
   variables.
-- Redaction can have defects: v1.16.0 fixed the text `plan` diff of
-  `systemd_timer` (released in v1.15.0), which showed a value derived from a
-  sensitive variable. If saved v1.15.0 plan output of such a recipe used a
-  real secret, treat that secret as exposed and replace it.
+- Redaction can have defects: the text `plan` diff of `systemd_timer`
+  (released in v1.15.0) showed a value derived from a sensitive variable;
+  this was fixed in v1.16.0. If plan output of such a recipe was saved
+  from v1.15.0 and used a real secret, treat that secret as exposed and
+  replace it.
 
 ## Targets, host keys and connections
 

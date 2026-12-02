@@ -6,6 +6,8 @@
 //! `tests/backup_tree_real.rs`, on Linux as root.
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -111,11 +113,10 @@ impl Fx {
         std::fs::create_dir(&bin).unwrap();
         for (name, body) in TOOLS {
             let p = bin.join(name);
-            std::fs::write(
+            exec_stub::write_executable(
                 &p,
                 format!("#!/usr/bin/env python3\nimport os, sys\n{body}\n"),
-            )
-            .unwrap();
+            );
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::create_dir(f.path("store")).unwrap();
@@ -380,7 +381,7 @@ fn bad_arguments_and_a_non_root_shell_are_refused() {
         let o = f.run_args(&args, &[]);
         assert_eq!(o.status.code(), Some(3), "{args:?}: {}", err(&o));
     }
-    std::fs::write(f.path("bin/id"), "#!/bin/sh\necho 1000\n").unwrap();
+    exec_stub::write_executable(f.path("bin/id"), "#!/bin/sh\necho 1000\n");
     let o = f.copy(&src, "0", &[]);
     assert_refused(&f, &o, "not running as root");
 }

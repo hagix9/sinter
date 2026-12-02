@@ -1,0 +1,8 @@
+# Release unittest skips that `run_unittest_shard.py --verify-records` accepts
+# (v1.18.0, docs/design/v1.18.0/release-hardening.md §4.2, V117-L28).
+# One line per test: `<test id> <reason>`. Any other skip fails the coverage
+# step; an entry whose test no longer exists fails too. A listed test may
+# also pass (a skip can depend on the host or the environment).
+test_acceptance_v1120_checks.V1120Checks.test_the_plugin_section_against_a_real_binary runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)
+test_acceptance_v1160.RealBinaryLoadsEveryRecipe.test_validate runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)
+test_acceptance_v117.V117Checks.test_real_binary_mcp_and_timeout runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)

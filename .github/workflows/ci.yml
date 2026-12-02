@@ -1,19 +1,26 @@
 name: CI
 
 # Per-commit checks that do not change the host: formatting, clippy, building
-# the root test binaries without running them, the gateway tests, the
-# installer and release-checker tests, the public-tree guard, and schema
-# validation of the examples and the docs' recipes. The root test suite changes the host it
-# runs on (apt, systemd units, the host's SSH service) and runs only in the
-# release gate (RELEASE.md step 4) on a dedicated, disposable Linux host.
-# Failures are fixed forward; nothing is retried automatically.
+# every root test binary, the Rust tests that do not change the host (unit
+# tests, MCP and PTY integration tests), the installer, version-consistency and
+# release-checker tests, the gateway tests, the public-tree guard, and schema
+# validation of the examples and the docs' recipes. The root integration suite
+# changes the host it runs on (apt, systemd units, the host's SSH service) and
+# runs only in the release gate (RELEASE.md step 4) on a dedicated, disposable
+# Linux host. Failures are fixed forward; nothing is retried automatically.
 #
 # Started by hand only (workflow_dispatch): ordinary pushes and pull requests
-# start no GitHub-hosted runner (AGENTS test-infrastructure policy). The same
-# checks run locally or on a Linux VM with release/verify-local.sh, which is
-# the primary evidence; this workflow is an optional hosted run of them. The
-# jobs run in parallel, each with its own time limit; the release unittest
-# suite is split into shards whose union is checked to be the whole suite.
+# start no GitHub-hosted runner (AGENTS test-infrastructure policy). Every job
+# runs its checks through release/verify-local.sh --only <steps>, the single
+# source of the commands that also runs on a developer machine or a local
+# Linux VM (the primary evidence); release/tests/test_workflow_contract.py
+# checks that the jobs together cover every verify-local step except
+# `advisories` (advisories.yml) and that every script option used here exists.
+# The release unittest suite runs as four shard jobs that each record what
+# they ran (commit, shard count, index, outcome of every test); the coverage
+# job then verifies the four records: same commit as this run, shards exactly
+# 0..3, every discovered test exactly once, no failure, no skip outside
+# release/expected-skips.txt. A missing record fails the coverage job.
 on:
   workflow_dispatch:
 
@@ -29,9 +36,9 @@ env:
 
 jobs:
   checks:
-    name: fmt, clippy, root test build, installer, gateway lint, examples, tutorial
+    name: fmt, clippy, root test build, unit tests, installer, versions, gateway lint, examples, tutorial
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Require a GitHub-hosted runner
         env:
@@ -50,42 +57,8 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy
 
-      - name: Record the environment
-        run: |
-          cat /etc/os-release; uname -m; rustc --version; cargo --version
-
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      # Compile and link every root test binary without running it.
-      - run: cargo test --locked --all-targets --all-features --no-run
-      - run: python3 tests/installer/test_install.py
-      - run: cargo fmt --manifest-path gateway/Cargo.toml --check
-      - run: cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
-      # gateway/tests/assembly.rs runs the bridge against ../target/debug/sinter.
-      # In the release gate the root tests build it first; here it is built
-      # explicitly.
-      - name: Build the sinter binary for the gateway tests
-        run: cargo build --locked --all-features
-      # The public tree: no local work product is committable and no tracked
-      # file matches an ignore rule.
-      - run: .github/scripts/check-public-tree.sh
-      # Every example recipe and every complete recipe in the docs validates
-      # against the schema (no target, no network, placeholder secrets). The
-      # self-test first proves that an invalid recipe makes the check fail.
-      - run: .github/scripts/validate-examples.sh target/debug/sinter --self-test
-      - run: .github/scripts/validate-examples.sh target/debug/sinter
-      # The OpenStack example's tools/gen-secrets.sh. Unlike the root suite this test changes
-      # nothing on the host (a temporary directory and a stand-in openssl), so it runs here;
-      # /bin/sh is dash on this runner.
-      - run: cargo test --locked --all-features --test openstack_gen_secrets
-      # The OpenStack tutorial's shell commands: bash syntax, en/ja parity, and
-      # every recipe file, option, object name, path and unit they use exists
-      # (node built-ins only); the sample `sinter validate` counts are checked
-      # against this build. The tests first prove each check rejects a mistake.
-      - run: node --test docs-site/scripts/check-tutorial-commands.test.mjs
-      # TUTORIAL_REQUIRE_PIN: the commit the tutorial checks out must be in the history (hence
-      # fetch-depth 0) and carry the same examples/openstack as this commit.
-      - run: SINTER_BIN="$PWD/target/debug/sinter" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
+      # Every check of this job, with the same commands as a local run.
+      - run: release/verify-local.sh --tee --only env,fmt,clippy,test-build,unit-tests,installer,versions,gateway-fmt,gateway-clippy,build,public-tree,examples-selftest,examples,openstack-secrets,tutorial-tests,tutorial-commands
 
   release-tests:
     name: release unittest shard ${{ matrix.shard }}/4
@@ -105,9 +78,45 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      # Proves that the four shards together are exactly the discovered suite.
-      - run: python3 release/run_unittest_shard.py --shards 4 --plan
-      - run: python3 release/run_unittest_shard.py --shards 4 --index ${{ matrix.shard }}
+      # Runs one shard and records what it ran; proves nothing about coverage
+      # by itself (release-tests-coverage does).
+      - run: release/verify-local.sh --tee --only release-tests --jobs 4 --shard ${{ matrix.shard }} --records "$RUNNER_TEMP/release-records"
+      # A failing shard still uploads its record, so the coverage report is complete.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/release-records/release-tests.shard${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  release-tests-coverage:
+    name: release unittest coverage (records of all four shards)
+    needs: release-tests
+    # run even when a shard failed, so the report is complete; a missing record fails here
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require a GitHub-hosted runner
+        env:
+          RUNNER_ENVIRONMENT_CONTEXT: ${{ runner.environment }}
+        run: |
+          if [ "$RUNNER_ENVIRONMENT_CONTEXT" != github-hosted ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::this job runs only on GitHub-hosted runners (runner.environment=$RUNNER_ENVIRONMENT_CONTEXT, RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset})"
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-shard-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-records
+      # The suite is re-discovered here, so this job checks out the same commit
+      # the shards ran (every record must name it).
+      - env:
+          EXPECT_COMMIT: ${{ github.sha }}
+        run: release/verify-local.sh --tee --only release-coverage --jobs 4 --records "$RUNNER_TEMP/release-records" --expect-commit "$EXPECT_COMMIT"
 
   gateway-tests:
     name: gateway tests
@@ -125,6 +134,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Install Rust
         run: rustup toolchain install 1.98.1 --profile minimal
-      # gateway/tests/assembly.rs runs the bridge against ../target/debug/sinter.
-      - run: cargo build --locked --all-features
-      - run: cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+      # gateway/tests/assembly.rs runs the bridge against the sinter binary the
+      # build step makes.
+      - run: release/verify-local.sh --tee --only build,gateway-tests

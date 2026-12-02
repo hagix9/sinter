@@ -148,6 +148,33 @@ Stage explicitly (`git add CHANGELOG.md Cargo.toml Cargo.lock README.md
 README.ja.md`), never `git add .` / `-A`; verify with
 `git diff --cached --name-only` before committing.
 
+From v1.18.0 (`docs/design/v1.18.0/release-hardening.md` §7):
+
+- **Step 1** — `SOURCE_CANDIDATE` has the release unit tests green (they
+  include the workflow contract test `release/tests/test_workflow_contract.py`,
+  the version tests `release/tests/test_check_versions.py` with the built-in
+  Skill wording allow-list, the shard-record tests and the impact-table
+  coverage test) and `cargo test` green with the separate-process stub writer
+  (`tests/common/exec_stub.rs`).
+- **Step 2** — right after `RC_COMMIT` is made, and before anything else:
+
+  ```sh
+  python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV}   # exit 0
+  ```
+
+  It checks that `Cargo.toml`, `Cargo.lock` and the `CHANGELOG.md` entry name
+  `${VERSION}`, that the data built into the binary carries no version
+  (`skills/builtin/**`: the resource reference has no `"version"` and the Skill
+  texts name no current release), and that every point the docs commit `D`
+  owns (`release/version-points.toml`) still names `${PREV}` and that the
+  files of those points name `${VERSION}` only as a stable fact (`(vX+)`,
+  `since vX`, `added in vX`). Mentions of `${VERSION}` in the documentation
+  prose are printed as `review:` lines for step 3 (pages written during
+  development may describe the coming release; they are published only with
+  `D`). Then record the tier assessment **now**, with a
+  provisional executable (§Tier assessment (step 2)), and note the digest of
+  `TIER_ASSESSMENT.json`.
+
 ### Acceptance tier (Tier F / Tier R / Tier P)
 
 Owner decision of 2026-12-01 (v1.17.0; design
@@ -261,6 +288,68 @@ or Tier F: every required target runs its whole level on the frozen artifact.
 Tier P notes name the reference release and its manifest SHA-256 and list
 every other supported target as NOT RUN. The supported targets stay the
 eight in every tier.
+
+**The step-2 record is made at step 2, with a provisional executable** (from
+v1.18.0; V117-L21, design `release-hardening.md` §6.2). Do not wait for the
+builder (steps 5–6): `--executable` names a local build of `RC_COMMIT` for the
+release target, made either with the documented x86_64 cross build or on the
+Linux gate image (§Gate host) with the pinned toolchain, and recorded as
+provisional:
+
+```sh
+# a build of RC_COMMIT for x86_64-unknown-linux-gnu, outside the repository
+sha256sum <provisional sinter>          # record: "provisional", path, SHA-256, how it was built
+python3 release/tier_assess.py ... --executable <provisional sinter> --out <STAGING_ROOT>/tier
+sha256sum <STAGING_ROOT>/tier/TIER_ASSESSMENT.json   # the tier record digest of step 2
+```
+
+- The provisional binary comes from another toolchain path than the builder,
+  so its ABI triggers (`DT_NEEDED`, highest `GLIBC_` and OpenSSL versions) may
+  differ from the frozen executable's. The post-freeze re-assessment (§Build,
+  freeze, and package) stays mandatory and records every difference from the
+  step-2 record explicitly; a difference that changes the tier is handled as
+  described there.
+- A cross build needs its OpenSSL sysroot in a persistent toolchain area, not
+  in a temporary directory; if it is not there, build the provisional binary
+  on the Linux gate image instead.
+- The step-2 `TIER_ASSESSMENT.json` must have been written before the builder
+  started: the review compares its `recorded_at` with the builder record's
+  start time, and its SHA-256 is quoted in the builder record. A tier record
+  later than the builder start is refused unless the Owner records an
+  exception. (A mechanical check of this order in `make_approval_set.py` /
+  `verify_approval_set.py` is not implemented yet; until then the human
+  review checks it.)
+- Changing `release/acceptance-impact.toml` is itself a full-scope change, so
+  the first release after a table change is Tier F.
+
+### Step 2c — Candidate docs commit `Dc` (from v1.18.0)
+
+The docs commit `D` changes only the docs allow-list (§Step 12b), but product
+tests read some of those paths (the built-in resource reference test, the
+model walkers over `docs-site/src`, `tests/file_merge.rs`, the installer copy
+test). A failure there must be found **before the RC is frozen**, not after
+publication. Right after step 2:
+
+1. Create a candidate docs commit `Dc` whose only parent is `RC_COMMIT`, with
+   the same allow-list as `D` (by hand; no helper exists yet). `Dc` is never
+   pushed and is not the approved `D`.
+2. In a temporary worktree on the external disk, checked out at `Dc`:
+
+   ```sh
+   python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}   # exit 0
+   (cd docs-site && npm ci && npm run check && npm run webmcp:check && npm run tutorial:check && npm run build)
+   cargo test --locked --all-features --lib -- skills::tests::m5 model::
+   cargo test --locked --all-features --test file_merge
+   python3 tests/installer/test_install.py
+   ```
+
+   plus every test that `python3 release/check_versions.py --inventory` lists
+   as D-impacted, and on the local Linux VM
+   `release/verify-local.sh --only unit-tests,installer,examples,tutorial-commands`
+   (with `build` first when the binary is not built). Record the logs with
+   the `Dc` SHA.
+3. A red product test on `Dc` means a product test depends on docs data: the
+   fix goes into the RC (return to step 1 or 2), never into `D`.
 
 #### Architecture
 
@@ -378,13 +467,24 @@ cargo metadata --locked | jq '.packages[] | select(.name=="sinter") | .version'
 CARGO_TARGET_DIR=/tmp/sinter-${TAG}-check/target cargo build --locked --release
 /tmp/sinter-${TAG}-check/target/release/sinter --version   # sinter ${VERSION}
 
+# Version points, inventory, Skill wording and the workflow contract (v1.18.0+)
+python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV}
+python3 release/check_versions.py --inventory      # every version-bearing file is in the table
+python3 release/check_versions.py --skills         # built-in Skills name no current release
+python3 release/check_workflow_contract.py --report-docs   # exit 0; review the report lines
+
 # Gates (any host; step 4 is still mandatory on Linux)
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets --all-features
 python3 release/check_acceptance_manifest.py --template release/acceptance-manifest.template.json
+release/verify-local.sh --only versions,release-tests,release-coverage   # shards + record coverage
 git diff --check
 ```
+
+When a dispatched CI run is offered as evidence, its job list must contain
+the four shard jobs and `release-tests-coverage`, all green (a hosted test
+job must never be skipped silently).
 
 Also review: `CHANGELOG.md` accuracy vs evidence, `README.md` /
 `README.ja.md` consistency, supported-platform claims scoped to actual
@@ -414,6 +514,12 @@ distributions are covered by the acceptance of the built artifact (steps
 A macOS or other non-Linux PASS is **not** a substitute. On macOS the
 Linux-only suites (`#![cfg(target_os = "linux")]`) compile to zero tests
 and the installer tests need GNU `tar`, `stat`, and `sha256sum`.
+
+From v1.18.0 the gateway suite writes its stub programs through the
+separate-process helper `tests/common/exec_stub.rs` (the ETXTBSY race,
+V117-L29). Record once per release, on the gate host, a repeat loop of the
+gateway `assembly` test binary (`--test-threads 4`, at least 200 runs) with
+the number of runs and of `ETXTBSY` failures (must be 0).
 
 ```sh
 git rev-parse HEAD                    # == RC_COMMIT
@@ -860,7 +966,14 @@ allow-list): `docs-site/**`, `README.md`, `README.ja.md`,
 
 Check `D` locally only: the documentation `check`, `webmcp:check`,
 `tutorial:check` and `build`, and the CI checks that need no Release
-(examples, public tree). Do **not** push `D` anywhere before the Release
+(examples, public tree). From v1.18.0 also, before step 13:
+`python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}`
+(exit 0), the D-impacted product tests of step 2c on the real `D` (the
+final manifest copy changes it), and the full `release/verify-local.sh` on
+the local Linux VM checked out at `D`. Record the log with the `D` SHA and
+its SHA-256 in the review record (the approval set does not carry this
+digest yet). A product test that fails on `D` sends the release back to
+step 1 or 2; `D` never carries a product fix. Do **not** push `D` anywhere before the Release
 exists: it announces the new version, and its dev-container change starts
 `start.yml`, which downloads the Release asset and must fail before
 publication. Never use the documentation workflow's manual dispatch on a

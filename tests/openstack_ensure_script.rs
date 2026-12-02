@@ -8,6 +8,8 @@
 //! Real behaviour of the real tools is verified only on a Rocky Linux host (see the GCE readiness report).
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -226,7 +228,7 @@ impl Env {
         fs::create_dir_all(&bin).unwrap();
         for (name, body) in STUBS {
             let p = bin.join(name);
-            fs::write(&p, format!("#!/bin/bash\n{body}")).unwrap();
+            exec_stub::write_executable(&p, format!("#!/bin/bash\n{body}"));
             make_exec(&p);
         }
         let etc = s.join("etc");
@@ -533,17 +535,15 @@ fn image_digest_mismatch_is_refused_before_upload() {
     fs::create_dir_all(&imgs).unwrap();
     fs::write(imgs.join("cirros.img"), "not the image").unwrap();
     // the stand-in `curl` writes other bytes, so the digest cannot match
-    fs::write(
+    exec_stub::write_executable(
         e.s().join("bin/curl"),
         "#!/bin/bash\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo other > \"$2\"; shift; done\n",
-    )
-    .unwrap();
+    );
     make_exec(&e.s().join("bin/curl"));
-    fs::write(
+    exec_stub::write_executable(
         e.s().join("bin/sha256sum"),
         "#!/bin/bash\nprintf '%s  %s\\n' deadbeef \"$1\"\n",
-    )
-    .unwrap();
+    );
     make_exec(&e.s().join("bin/sha256sum"));
     let (code, _, err) = e.run(&["os-image", "cirros", "http://x/cirros.img", "00ff"]);
     assert_ne!(code, 0);
@@ -646,11 +646,10 @@ fn an_image_that_never_finished_uploading_is_replaced_and_an_active_one_is_left(
     fs::write(e.s().join("os/image-cirros.state"), "queued\n").unwrap();
     fs::create_dir_all(e.s().join("state/images")).unwrap();
     fs::write(e.s().join("state/images/cirros.img"), "bytes").unwrap();
-    fs::write(
+    exec_stub::write_executable(
         e.s().join("bin/sha256sum"),
         "#!/bin/bash\nprintf '%s  %s\\n' 00ff \"$1\"\n",
-    )
-    .unwrap();
+    );
     make_exec(&e.s().join("bin/sha256sum"));
     assert_eq!(
         e.verdict(&["os-image", "cirros", "http://x/cirros.img", "00ff"]),

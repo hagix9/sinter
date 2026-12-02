@@ -1186,7 +1186,6 @@ fn the_erase_command_is_a_fixed_script_with_the_nevra_as_a_positional_parameter(
 #[cfg(unix)]
 mod wrapper {
     use super::super::rpm::erase_script;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -1212,9 +1211,9 @@ mod wrapper {
             self.dir.join(name)
         }
         fn script(&self, name: &str, body: &str) {
-            let p = self.path(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{}", body)).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // written by a separate process: no writable descriptor in this
+            // test binary, so a concurrent spawn cannot cause ETXTBSY (V117-L29)
+            crate::exec_stub::write_executable(self.path(name), format!("#!/bin/sh\n{}", body));
         }
         fn run(&self, operand: &str) -> (i32, bool) {
             self.run_with_fd_path(operand, None)

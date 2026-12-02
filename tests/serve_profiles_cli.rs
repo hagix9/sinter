@@ -9,6 +9,8 @@
 //! name to `sinter mcp` and the served tool list is narrowed.
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -70,8 +72,13 @@ impl Env {
     }
     fn file(&self, n: &str, body: &str, mode: u32) -> PathBuf {
         let p = self.p(n);
-        std::fs::write(&p, body).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        if body.starts_with("#!") {
+            // a stand-in program: written by a separate process (V117-L29)
+            exec_stub::write_executable_mode(&p, body, mode);
+        } else {
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
         p
     }
     fn profile(&self, name: &str, n: u8, profile: &str, mcp: &str) {

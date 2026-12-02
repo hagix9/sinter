@@ -1,7 +1,5 @@
 # リソースリファレンス
 
-Sinter v1.16.0 を対象とします。
-
 ## 原則
 
 このリファレンスに載っているタイプとフィールドだけを使います。未知の `with`
@@ -12,16 +10,16 @@ Sinter v1.16.0 を対象とします。
 
 ## 同梱ファイル
 
-- [resources.json](resources.json): ドキュメントサイトの `resources.json` の
-  そのままのコピー（`"version": "1.16.0"`）。
+- [resources.json](resources.json): ドキュメントサイトの `resources.json` から
+  `"version"` フィールドを除いたコピー（組み込みのコピーはリリースを名乗りません。
+  提供しているバイナリは `sinter --version` と MCP の `serverInfo.version` で分かります）。
 - [resources.ja.json](resources.ja.json): その日本語テキスト（概要とパラメータの
   説明のみ）。
 
 `resources.json` の形:
 
 ```text
-{ "version": "1.16.0",
-  "resourceTypes": [
+{ "resourceTypes": [
     { "type", "summary", "docPath",
       "parameters": [ { "name", "required", "type", "default", "description" } ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
@@ -42,7 +40,7 @@ Sinter v1.16.0 を対象とします。
 MCP での扱いは下の表に、詳細は各タイプのリファレンスページ
 （ドキュメントサイトの `reference/resources/<type>`）にあります。
 
-## すべての組み込みタイプ（v1.16.0）
+## すべての組み込みタイプ
 
 対象システム: 「全」= Ubuntu 24.04 / 26.04 と Rocky Linux、RHEL、AlmaLinux 9 / 10。
 MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
@@ -73,7 +71,7 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `kernel_module` | v1.16.0 | 今すぐ・起動時に読み込むモジュール、またはブラックリスト | `name`、`state`、`runtime`、`persist` | 全 | 不可 |
 | `tuned` | v1.16.0 | 選択する TuneD プロファイル | `profile` / `recommended` / `state: off`、`verify` | RHEL 系 9 / 10、`tuned` 導入済みの Ubuntu | 不可 |
 
-「v1.0.0」は最初の安定版から存在することを示します。新しいタイプの中には、
+「v1.0.0 から」は最初の安定版から存在することを示します。新しいタイプの中には、
 スクリプト化されたターゲットでのみテストされたもの、実ホストで一部しか測定されて
 いないものがあります。未検証の点は各リファレンスページに記載されています。動作を
 約束せず、その制限を伝えてください。

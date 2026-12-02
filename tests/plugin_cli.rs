@@ -2,6 +2,8 @@
 //! default root, and fail-closed loading. No host is contacted: every case
 //! is `validate`, or a plan whose recipe is refused before connecting.
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -578,14 +580,13 @@ fn sinter_recording_ssh(args: &[&str], d: &Path) -> (Output, usize) {
     std::fs::create_dir_all(&bin).unwrap();
     let log = d.join("ssh.log");
     let ssh = bin.join("ssh");
-    std::fs::write(
+    exec_stub::write_executable(
         &ssh,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'hostname 127.0.0.1\\n'\n",
             log.display()
         ),
-    )
-    .unwrap();
+    );
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_sinter"))
         .args(args)

@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Troubleshooting
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## First principles
 
@@ -58,7 +58,7 @@ Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
 - `cannot inspect PATH: permission denied` (v1.5.2+): a parent directory is
   not searchable by the target user.
 - `user.password_hash`, `postgresql_role`, `ca_trust` handlers, firewalld
-  operations and many v1.16.0 types need root.
+  operations and many of the types added in v1.16.0 need root.
 
 ## Platform
 

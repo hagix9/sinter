@@ -1,7 +1,5 @@
 # Resource Plugins
 
-Sinter v1.16.0 を対象とします。
-
 ## 現状の要約
 
 プラグインは**データのみ**です（v1.9.0+）。プラグインのコードが Sinter 内で実行
@@ -122,7 +120,7 @@ sinter plugin remove firewalld@0.3.0
 
 ## 計画中（利用不可）
 
-v1.17.0 の設計文書より（提案段階、未実装、未リリース）:
+設計文書（`docs/design/v1.17.0/`）より（提案段階、未実装、未リリース）:
 
 - Core のエディタ（`config.ini`、`config.directive`、`config.block`）、staging
   ファイルへの validate フック、include を考慮した読み取り、型付きの SQL チャネル、
