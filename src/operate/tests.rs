@@ -3399,20 +3399,86 @@ fn f1_indirect_paths_are_refused() {
     // The whole validate map from a variable: refused at load (schema).
     let from_var = "version: 1\nvars:\n  v:\n    value: x\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: x\n      validate: \"{{ vars.v }}\"\n";
     assert!(request_err(from_var, "").contains("validate"));
-    // A bundle (also a nested one) is not a recipe.
-    assert!(!request_err("version: 1\nname: b\nrecipes: [app2.yaml]\n", "").is_empty());
-    // include: refused at the MCP manifest boundary.
+    // A bundle (also a nested one) that names a recipe with validate: the
+    // bundle is not a recipe and is refused; the recipe it names is refused
+    // for its validate.
+    let e = env_with(true, "", F1_RECIPE);
+    e.publish_recipe("site.yaml", "version: 1\nname: site\nrecipes: [app.yaml]\n");
+    e.publish_recipe("top.yaml", "version: 1\nname: top\nrecipes: [site.yaml]\n");
+    let st = e.mcp();
+    for name in ["site.yaml", "top.yaml"] {
+        let v = e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": name, "targets": ["web01"]}),
+        );
+        assert_eq!(v["_is_error"], true, "{}", v);
+    }
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_validate_refusal(v["error"]["message"].as_str().unwrap());
+    assert_eq!(e.requests_stored(), 0);
+    // include of a file whose resource has validate (and env): refused at the
+    // MCP manifest boundary; the model with the include resolved (as the CLI
+    // loads it) is refused by the policy itself for both.
+    let inc = "version: 1\nresources:\n  - id: inc-conf\n    type: file\n    with:\n      path: /etc/app/inc.conf\n      content: x\n      validate: { program: /bin/sh, args: [\"-c\", \"m\"] }\n  - id: inc-pkg\n    type: package\n    with:\n      name: tree\n      state: present\n      env: { PYTHONPATH: /etc/app }\n";
+    let main = "version: 1\ninclude: [inc.yaml]\n";
+    let e = env_with(true, "", main);
+    e.publish_recipe("inc.yaml", inc);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(m.contains("include"), "{}", m);
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("inc.yaml"), inc).unwrap();
+    let model = cli_model(&dir, "main.yaml", main);
+    let r = super::policy::refusals(&model, "web01", &pkg_policy(&e));
+    assert!(
+        r.iter().any(|x| x.starts_with("inc-conf: validate")),
+        "{:?}",
+        r
+    );
+    assert!(r.iter().any(|x| x.starts_with("inc-pkg: env")), "{:?}", r);
+    // A Resource Plugin type: refused through MCP (plugins: and the type);
+    // should a plugin type ever reach the policy carrying validate or env
+    // (its expansion), the policy reports both, whatever the type.
     let m = request_err(
-        "version: 1\ninclude: [other.yaml]\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a.conf, content: x }\n",
+        "version: 1\nplugins:\n  - firewalld\nresources:\n  - id: z\n    type: firewalld.zone\n    with: { name: public, validate: { program: /bin/sh } }\n",
         "",
     );
-    assert!(m.contains("include"), "{}", m);
-    // A Resource Plugin type (its expansion could carry validate): refused.
-    assert!(!request_err(
-        "version: 1\nresources:\n  - id: z\n    type: firewalld.zone\n    with: { name: public }\n",
-        ""
-    )
-    .is_empty());
+    assert!(m.contains("plugins") || m.contains("Plugin"), "{}", m);
+    let mut model = super::plan::load_for_host("a.yaml", F1_RECIPE, None, "web01").unwrap();
+    model.resources[0].type_ = "firewalld.zone".into();
+    model.resources[0].with.insert(
+        "env".into(),
+        crate::value::Value::Map(
+            [(
+                "LD_PRELOAD".to_string(),
+                crate::value::Value::Str("/x".into()),
+            )]
+            .into_iter()
+            .collect(),
+        ),
+    );
+    let r = super::policy::refusals(&model, "web01", &pkg_policy(&e));
+    assert!(
+        r.iter().any(|x| x.contains("validate runs a program")),
+        "{:?}",
+        r
+    );
+    assert!(
+        r.iter()
+            .any(|x| x.contains("env sets environment variables")),
+        "{:?}",
+        r
+    );
+    assert!(
+        r.iter().any(|x| x.contains("Resource Plugin type")),
+        "{:?}",
+        r
+    );
 }
 
 /// No policy setting re-enables `validate` through the tunnel: a target that
@@ -3452,4 +3518,250 @@ fn f1_no_policy_setting_allows_validate() {
     let r = super::policy::refusals(&m, "web01", &tp);
     assert_eq!(r.len(), 1, "{:?}", r);
     assert_validate_refusal(&r[0]);
+}
+
+// ---------------------------------------------------------------------------
+// P0-R1 (audit A-1): a non-empty `env` through the tunnel, and the audit's
+// probes kept as regression tests (M-1/L-1: spellings without "validate:")
+// ---------------------------------------------------------------------------
+
+/// A `package` whose `env` reaches the package manager (synthetic values).
+const A1_PKG: &str = "version: 1\nresources:\n  - id: pkg\n    type: package\n    with:\n      name: tree\n      state: present\n      env:\n        PYTHONPATH: /etc/app\n        LD_PRELOAD: /etc/app/x.so\n";
+
+/// The same package without `env` (control).
+const A1_PKG_PLAIN: &str = "version: 1\nresources:\n  - id: pkg\n    type: package\n    with:\n      name: tree\n      state: present\n";
+
+fn assert_env_refusal(m: &str) {
+    assert!(
+        m.contains("env sets environment variables") && m.contains("refused through the tunnel"),
+        "the refusal must name env: {}",
+        m
+    );
+}
+
+/// The target policy of `e` widened to `package` (tree) and `dnf_module`
+/// (nodejs), so only the env rule stands in the way.
+fn pkg_policy(e: &Env) -> super::policy::TargetPolicy {
+    let mut tp = e
+        .approver(super::now())
+        .policy
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone();
+    tp.resource_types = vec![
+        "file".into(),
+        "directory".into(),
+        "package".into(),
+        "dnf_module".into(),
+    ];
+    tp.packages = vec!["tree".into()];
+    tp
+}
+
+/// An environment whose stored policy allows `package` (tree) and
+/// `dnf_module` for web01.
+fn env_pkg(recipe: &str) -> Env {
+    let e = env_with(true, "packages = [\"tree\"]\n", recipe);
+    rewrite(&e, "policy.toml", |t| {
+        t.replace(
+            "resource_types = [\"file\", \"directory\"]",
+            "resource_types = [\"file\", \"directory\", \"package\", \"dnf_module\"]",
+        )
+    });
+    e
+}
+
+/// A request through MCP that must be refused; returns the message.
+fn request_err_in(e: &Env, recipe: &str, vars: Option<&str>) -> String {
+    let (st, contacts) = e.mcp_counting();
+    let mut args = json!({"recipe": recipe, "targets": ["web01"]});
+    if let Some(v) = vars {
+        args["vars"] = json!(v);
+    }
+    let v = e.call(&st, "sinter_request_apply", args);
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+    v["error"]["message"].as_str().unwrap().to_string()
+}
+
+/// A1-R1: a `package` with `env` is refused by `sinter_request_apply`
+/// before contact (target allows the type and the package).
+#[test]
+fn a1_r1_request_with_package_env_is_refused_before_contact() {
+    let e = env_pkg(A1_PKG);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert_env_refusal(&m);
+    assert!(m.contains("pkg: "), "{}", m);
+    assert!(
+        !m.contains("allow-list"),
+        "only env stands in the way: {}",
+        m
+    );
+}
+
+/// A1-R1b: the recipe-wide `env:` (merged into the package) is refused too.
+#[test]
+fn a1_r1b_recipe_wide_env_is_refused() {
+    let e = env_pkg(
+        &A1_PKG_PLAIN.replace("version: 1\n", "version: 1\nenv:\n  PYTHONPATH: /etc/app\n"),
+    );
+    assert_env_refusal(&request_err_in(&e, "app.yaml", None));
+}
+
+/// A1-R2: the other types that take `env` (`dnf_module`; `command` is
+/// refused as a type) are refused for it as well.
+#[test]
+fn a1_r2_dnf_module_env_is_refused() {
+    let r = "version: 1\nresources:\n  - id: mod\n    type: dnf_module\n    with:\n      name: nodejs\n      stream: \"20\"\n      state: enabled\n      env: { PYTHONPATH: /etc/app }\n";
+    let e = env_pkg(r);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert_env_refusal(&m);
+    let m = super::plan::load_for_host("a.yaml", r, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let c = "version: 1\nresources:\n  - id: c\n    type: command\n    with: { program: /usr/bin/true, env: { A: b } }\n";
+    let m = request_err(c, "");
+    assert!(m.contains("command resources are never run"), "{}", m);
+}
+
+/// A1-R3: env values from a published variables file are refused on the
+/// key's presence (the names stay the recipe's).
+#[test]
+fn a1_r3_env_built_from_variables_is_refused() {
+    let r = "version: 1\nvars:\n  pp:\n    value: /usr/share/empty\nresources:\n  - id: pkg\n    type: package\n    with:\n      name: tree\n      state: present\n      env:\n        PYTHONPATH: \"{{ vars.pp }}\"\n";
+    let e = env_pkg(r);
+    e.publish_recipe("a1.vars.yaml", "version: 1\nvars:\n  pp: /etc/app\n");
+    assert_env_refusal(&request_err_in(&e, "app.yaml", Some("a1.vars.yaml")));
+}
+
+/// A1-R4: an approval snapshot with a valid signature (made before the fix,
+/// or bypassing the request tool and the approver CLI) is refused by the
+/// runner after the claim and before any contact; the approver CLI refuses
+/// the request before anything is signable.
+#[test]
+fn a1_r4_signed_snapshot_with_env_is_refused_by_the_runner_and_approver() {
+    for class in [None, Some("low")] {
+        let e = env_pkg(A1_PKG);
+        let req = e.forge_request("app.yaml", None, class);
+        e.store_request(&req);
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?} {:?}", class, out);
+        assert!(
+            !*replanned.lock().unwrap(),
+            "no read-only re-plan (no contact)"
+        );
+        assert_eq!(e.applies(), 0);
+        assert_env_refusal(&reason_of(&e, &d));
+        let ev = e.ledger_events();
+        assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+        assert!(!ev.iter().any(|x| x == "applying"), "{:?}", ev);
+        let ctx = e.approver(super::now());
+        match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted an env request ({:?})", class),
+            Err(er) => assert_env_refusal(&er.message),
+        }
+    }
+}
+
+/// A1-R5/R6: class high with env; without env (or with an empty one) the
+/// package is accepted, class low.
+#[test]
+fn a1_r5_r6_class_and_controls() {
+    let m = super::plan::load_for_host("a.yaml", A1_PKG, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    for plain in [
+        A1_PKG_PLAIN.to_string(),
+        A1_PKG_PLAIN.to_string() + "      env: {}\n",
+    ] {
+        let m = super::plan::load_for_host("a.yaml", &plain, None, "web01").unwrap();
+        assert_eq!(super::policy::class_of(&m.resources[0]), "low");
+        let e = env_pkg(&plain);
+        assert!(super::policy::refusals(&m, "web01", &pkg_policy(&e)).is_empty());
+        let id = e.request();
+        let v: J = serde_json::from_str(
+            &std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["hosts"][0]["resources"][0]["class"], "low");
+    }
+}
+
+/// The audit's probe inverted (`audit_package_env_is_low_and_unrefused`):
+/// the policy now refuses and classifies high; the CLI path (R7) still
+/// passes the env to the package manager, unchanged.
+#[test]
+fn a1_audit_probe_inverted_and_cli_unchanged() {
+    let r = "version: 1\nresources:\n  - id: pkg\n    type: package\n    with:\n      name: tree\n      state: present\n      env:\n        PYTHONWARNINGS: \"all:0:antigravity.x:0:0\"\n        BROWSER: \"/bin/sh -c audit-synthetic-marker #%s\"\n        LD_PRELOAD: /etc/app/x.so\n        PYTHONPATH: /etc/app\n";
+    let m = super::plan::load_for_host("a.yaml", r, None, "web01").unwrap();
+    let e = env();
+    let refs = super::policy::refusals(&m, "web01", &pkg_policy(&e));
+    assert_eq!(refs.len(), 1, "{:?}", refs);
+    assert_env_refusal(&refs[0]);
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    let model = cli_model(&dir, "r.yaml", r);
+    let rep = crate::engine::Engine::new(
+        model,
+        RunOptions {
+            mode: Mode::Apply,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake_target()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    assert!(rep.commands.iter().any(|c| c.program == "/usr/bin/dnf"
+        && c.env
+            .get("BROWSER")
+            .is_some_and(|v| v.contains("audit-synthetic-marker"))));
+}
+
+/// The audit's spelling probes: a TOML recipe and quoted, flow, explicit and
+/// tagged keys carry no "validate:" text yet are refused on the parsed key.
+#[test]
+fn a1_spellings_without_the_literal_text_are_refused() {
+    let e = env_with(true, "", F1_PLAIN);
+    e.publish_recipe(
+        "app.toml",
+        "version = 1\n[[resources]]\nid = \"app-conf\"\ntype = \"file\"\n[resources.with]\npath = \"/etc/app/app.conf\"\ncontent = \"x\\n\"\n[resources.with.validate]\nprogram = \"/bin/sh\"\nargs = [\"-c\", \"m\"]\n",
+    );
+    assert_validate_refusal(&request_err_in(&e, "app.toml", None));
+    for r in [
+        "version: 1\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: x\n      \"validate\": {program: /bin/sh, args: [\"-c\", \"m\"]}\n",
+        "version: 1\nresources:\n  - id: a\n    type: file\n    with: {path: /etc/app/app.conf, content: x, 'validate': {program: /bin/sh}}\n",
+        "version: 1\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: x\n      ? validate\n      : program: /bin/sh\n",
+        "version: 1\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: x\n      !!str validate: {program: /bin/sh}\n",
+    ] {
+        assert_validate_refusal(&request_err(r, ""));
+    }
+    let e = env_pkg(A1_PKG_PLAIN);
+    e.publish_recipe(
+        "pkg.toml",
+        "version = 1\n[[resources]]\nid = \"pkg\"\ntype = \"package\"\n[resources.with]\nname = \"tree\"\nstate = \"present\"\n[resources.with.env]\nPYTHONPATH = \"/etc/app\"\n",
+    );
+    assert_env_refusal(&request_err_in(&e, "pkg.toml", None));
+}
+
+/// The audit's loop-item and variables-file probes.
+#[test]
+fn a1_loop_item_and_vars_file_injection() {
+    let r = "version: 1\nresources:\n  - id: a\n    type: file\n    loop: [\"/bin/sh\"]\n    with:\n      path: /etc/app/app.conf\n      content: x\n      validate:\n        program: \"{{ item }}\"\n        args: [\"-c\", \"m\"]\n";
+    assert_validate_refusal(&request_err(r, ""));
+    let e = env_with(true, "", F1_PLAIN);
+    e.publish_recipe(
+        "inj.vars.yaml",
+        "version: 1\nvars: {}\nresources:\n  - id: b\n    type: file\n    with: {path: /etc/app/b.conf, content: x, validate: {program: /bin/sh}}\n",
+    );
+    let m = request_err_in(&e, "app.yaml", Some("inj.vars.yaml"));
+    assert!(m.contains("variables file"), "{}", m);
 }

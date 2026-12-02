@@ -10,9 +10,12 @@
 //! sensitive resource, `postgresql_role`, every Resource Plugin type and
 //! `plugin` handlers, connection-risk resources (DESIGN §43 class above N,
 //! and `nm_connection`), the built-in types MCP does not offer, resources
-//! whose plan is unknown, and (v1.18.0 P0, finding F-1) every resource that
-//! declares `validate` (its program runs on the target, so it is
-//! command-equivalent; DESIGN §24.4, ADR 0003 §5.3).
+//! whose plan is unknown. Since v1.18.0 also every resource that declares
+//! `validate` (P0, finding F-1: its program runs on the target, so it is
+//! command-equivalent; DESIGN §24.4) and every resource whose frozen `env`
+//! is not empty (P0-R1, audit A-1: free environment variables reach a
+//! program run with the write identity, such as the package manager; the
+//! recipe-wide `env:` is merged into it), both ADR 0003 §5.3.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -529,6 +532,30 @@ pub fn declares_validate(r: &FrozenResource) -> bool {
     r.with.contains_key(VALIDATE_KEY)
 }
 
+/// The `with` key of the environment of a program Sinter runs for a
+/// resource (`package`, `dnf_module`, `command`; the recipe-wide `env:` is
+/// merged into it when the model is loaded). Its names are free apart from a
+/// few reserved ones and it is set after `sudo` (`env -i … K=V program`), so
+/// it reaches a program run as root: `LD_PRELOAD`, `PYTHONPATH`,
+/// `APT_CONFIG` and the like make it command-equivalent (audit A-1). A name
+/// deny-list would miss names, so any non-empty value is refused through the
+/// tunnel; an empty map or `null` adds nothing and is accepted.
+pub const ENV_KEY: &str = "env";
+
+/// The refusal of a resource whose frozen [`ENV_KEY`] is not empty.
+pub const ENV_REFUSAL: &str = "env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)";
+
+/// Whether a resource passes environment variables to a program (its own
+/// `env` or the recipe-wide `env:` merged into it). Anything but absent,
+/// `null` or an empty map counts (fail closed on an unexpected shape).
+pub fn declares_env(r: &FrozenResource) -> bool {
+    match r.with.get(ENV_KEY) {
+        None | Some(Value::Null) => false,
+        Some(Value::Map(m)) => !m.is_empty(),
+        Some(_) => true,
+    }
+}
+
 /// Types in the high-risk class (§4.2, §11 M-7).
 const HIGH_TYPES: &[&str] = &[
     "user",
@@ -636,9 +663,9 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     if HIGH_TYPES.contains(&r.type_.as_str()) {
         return "high";
     }
-    // F-1, defence in depth: refused by `refusals`; should that ever be
-    // relaxed, the high-risk signature rules still apply.
-    if declares_validate(r) {
+    // F-1 and A-1, defence in depth: refused by `refusals`; should that
+    // ever be relaxed, the high-risk signature rules still apply.
+    if declares_validate(r) || declares_env(r) {
         return "high";
     }
     if str_field(r, "state") == Some("absent") {
@@ -693,6 +720,10 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
         // `template` accept it).
         if declares_validate(r) {
             out.push(format!("{}: {}", id, VALIDATE_REFUSAL));
+        }
+        // A-1 (P0-R1): likewise first and independent.
+        if declares_env(r) {
+            out.push(format!("{}: {}", id, ENV_REFUSAL));
         }
         if let Some((_, why)) = ALWAYS_REFUSED.iter().find(|(t, _)| *t == r.type_) {
             out.push(format!("{}: {}", id, why));
