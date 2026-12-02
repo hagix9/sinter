@@ -158,8 +158,12 @@ fetch_raw() {
 record_scripts() {
   mkdir -p "$RUN_DIR/scripts" || { save_fail "cannot create scripts dir"; return 1; }
   local f b
+  # The post-acceptance collector and its helpers are recorded too (as by
+  # run-target.sh): the approval set requires the collector to be the one in
+  # this runtime record (release/verify_approval_set.py, MAY_BE_NOT_INCLUDED).
   for f in "$HERE/run-target-ssh.sh" "$HERE/raw-verdict.py" "$HERE/run-acceptance-wrapper.sh" "$HERE/remote-cleanup.sh" \
-           "$HERE/classify-results.py" "$H/acceptance-target.sh" "$H/target-prep.sh" "$EXPECTED_IDS" \
+           "$HERE/classify-results.py" "$HERE/collect-evidence.py" "$HERE/finalize-verdict.sh" \
+           "$HERE/derive-expected-checks.sh" "$H/acceptance-target.sh" "$H/target-prep.sh" "$EXPECTED_IDS" \
            "$H/applicability.json" "$PROFILES"; do
     [ -f "$f" ] || continue
     b=$(basename "$f")

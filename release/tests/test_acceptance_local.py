@@ -570,6 +570,11 @@ class SshDriver(FakeTransport):
             self.assertNotIn("StrictHostKeyChecking=no", j)
             self.assertNotIn("limactl", j)
             self.assertNotIn("UserKnownHostsFile=/dev/null", j)
+        # the runtime record names the collector and its helpers (approval set /4)
+        sums = rd(os.path.join(self.run_dir, "scripts", "SHA256SUMS"))
+        for name in ("collect-evidence.py", "finalize-verdict.sh", "derive-expected-checks.sh"):
+            want = sha(rd(os.path.join(HARNESS, name), "rb"))
+            self.assertIn("%s  ./%s" % (want, name), sums)
 
     def test_profile_run_is_pass_profile(self):
         p = self.run_driver(label="alma10", run_id="fixture-ssh-alma", SINTER_PROFILE="compat-alma")
