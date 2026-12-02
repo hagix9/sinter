@@ -25,8 +25,11 @@ fn concurrent_full_lifecycle_no_double_completion() {
         let completed = completed.clone();
         handles.push(std::thread::spawn(move || {
             // Queue cap is 8 — submissions contend for admission; retry
-            // backpressure (a correct rejection), bounded.
-            for _ in 0..500 {
+            // backpressure (a correct rejection), bounded by time rather
+            // than by a retry count: on a fast native CPU 500 yields can
+            // pass before the consumer drains the queue (seen on x86_64).
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
                 match c.submit(&acc, json!({"jsonrpc":"2.0","id":1,"method":"ping"}), None) {
                     Ok((_rid, rx)) => {
                         if let Ok(Outcome::Mcp(_)) = rx.recv_timeout(Duration::from_secs(30)) {
