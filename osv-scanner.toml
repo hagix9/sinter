@@ -4,44 +4,24 @@
 #
 # RUSTSEC-2026-0374 (basic-toml is unmaintained) is excepted for the root
 # lockfile only. basic-toml has no patched version and is reachable only at
-# build time: age 0.12.1 -> i18n-embed-fl/i18n-embed-impl (proc-macro) ->
+# build time: age 0.13.0 -> i18n-embed-fl / i18n-embed-impl (proc-macro) ->
 # i18n-config 0.4.8 -> basic-toml. It is not linked into the sinter binary and
 # Sinter does not parse TOML with it (recipes use toml 0.8). ignoreUntil is
 # exclusive: the scan fails from that date on, and the exception must then be
 # reviewed and renewed or removed.
 #
-# RUSTSEC-2026-0387 (crypto-bigint < 0.7.6) is excepted for the root lockfile
-# only, until 2027-01-31 (re-evaluated by 2027-01-24). It is an accepted risk,
-# not a fix. Path: crypto-bigint 0.5.5 <- elliptic-curve 0.13.8 <- primeorder /
-# p256 0.13.2 <- age 0.12.1, and <- hpke 0.12.0 <- age / age-core. Re-evaluated
-# on 2026-11-13: age 0.12.1 (2026-07-14) is still the latest release, and no
-# patched crypto-bigint exists on the 0.5 line. The reachability judgement in
-# the reason below is a static review, not a proof of safety. When the date
-# passes, the scan fails again (fail closed) until the exception is reviewed.
-# Each exception names one id exactly; any other advisory still fails the scan.
-#
-# RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend scalar multiplication,
-# fixed in 5.1.0) is excepted for the root lockfile only, until 2027-01-31
-# (re-evaluated by 2027-01-24). It is an accepted risk, not a fix of the
-# dependency. Path: curve25519-dalek 4.1.3 <- x25519-dalek 2.0.1 <- age 0.12.1
-# <- sinter. gateway/Cargo.lock has no curve25519-dalek and no exception.
-# Assessed on 2026-11-30 by static review; see the reason below.
+# The former RUSTSEC-2026-0387 (crypto-bigint < 0.7.6) and RUSTSEC-2026-0620
+# (curve25519-dalek AVX-512 backend) exceptions were removed on 2026-12-02:
+# age 0.13.0 (published 2026-12-01) moved to p256 0.14 / elliptic-curve 0.14.3
+# (crypto-bigint 0.7.11) and x25519-dalek 3 / curve25519-dalek 5.1.0, the
+# fixed versions.
 #
 # The former GHSA-qwgh-2vcv-g2f7 exception (block-buffer) was removed on
 # 2026-11-13: the advisory now affects only block-buffer >= 0.11.0, < 0.12.1
 # (GHSA/OSV updated 2026-10-30), and this lockfile has only block-buffer 0.10.4
 # (not affected) and 0.12.1 (fixed).
+
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0374"
 ignoreUntil = 2027-01-31
-reason = "basic-toml 0.1.10 is unmaintained (RustSec INFO, no patched version). It is reachable only at build time: age 0.12.1 -> i18n-embed-fl/i18n-embed-impl (proc-macro) -> i18n-config 0.4.8 -> basic-toml; it is not linked into the sinter binary and Sinter does not parse TOML with it (recipes use toml 0.8). age is pinned at =0.12.1 (latest) and i18n-config 0.4.8 (latest) still requires basic-toml; cargo-i18n master has switched to toml but has not published i18n-config > 0.4.8. Re-evaluate when i18n-config > 0.4.8 is published, when age updates, a new advisory appears, or this exception expires."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0387"
-ignoreUntil = 2027-01-31
-reason = "crypto-bigint 0.5.5 (fixed only in 0.7.6+; no patched 0.5.x) is pulled in through p256 0.13 / elliptic-curve 0.13 by age 0.12.1 (the latest age release) and its hpke dependency. In age it is used only by the P-256 tag / tagpq recipients (encryption only) and the disabled ssh feature. Sinter uses age only for x25519 recipients and identities, scrypt and armor, and never references age::tag, age::tagpq or plugins, so the timing issues are not expected to be reachable. This is a static review, not a proof of safety. Re-evaluate when a new stable age is released, rage PR #648/#649 is merged, a patched crypto-bigint is reachable from age, Sinter starts using tag/tagpq/plugins, a new related advisory appears, at the 2027-01-24 review, or when this exception expires (re-evaluated 2026-11-13: no age release since 0.12.1)."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0620"
-ignoreUntil = 2027-01-31
-reason = "curve25519-dalek 4.1.3 (fixed only in 5.1.0; no patched 4.x) is reachable only through age 0.12.1 (the latest age release, pinned =0.12.1 with default features off and only armor enabled) -> x25519-dalek 2.0.1. The advisory affects the AVX-512 backend for scalar multiplication on attacker-chosen Edwards or Ristretto points and states that the x-only multiplication used by x25519-dalek is unaffected. In 4.1.3 the AVX-512 backend is compiled only on a nightly compiler (cfg nightly set by its build script); the advisory names compiling on stable as the workaround for 4.0.0-4.1.3. The v1.16.0 release binary was built with stable rustc 1.98.1 via cargo build --locked --release, and CI uses 1.98.1. Sinter uses age only for x25519 recipients and identities, scrypt and armor, and never calls Ed25519, Edwards or Ristretto APIs itself; ed25519-dalek is not in the lockfile. Inside x25519-dalek 2.0.1, key agreement is Montgomery x-only (mul_clamped) and public-key derivation is a fixed-basepoint Edwards multiplication (mul_base_clamped), not a multiplication on an attacker-chosen point. This is a static review, not a proof of safety for every use, and the exception does not fix the dependency. Re-evaluate when a new stable age or x25519-dalek allows curve25519-dalek >= 5.1.0, the advisory scope changes, Sinter starts using Edwards, Ristretto or Ed25519 operations, the Rust toolchain, backend or build flags change (nightly, curve25519_dalek_backend cfg, target-cpu or target-feature), a related advisory appears, at the 2027-01-24 review, or when this exception expires."
+reason = "basic-toml 0.1.10 is unmaintained (RustSec INFO, no patched version). It is reachable only at build time: age 0.13.0 -> i18n-embed-fl/i18n-embed-impl (proc-macro) -> i18n-config 0.4.8 -> basic-toml; it is not linked into the sinter binary and Sinter does not parse TOML with it (recipes use toml 0.8). age is pinned at =0.13.0 (latest, re-evaluated 2026-12-02 after the age update) and i18n-config 0.4.8 (latest) still requires basic-toml; cargo-i18n master has switched to toml but has not published i18n-config > 0.4.8. Re-evaluate when i18n-config > 0.4.8 is published, when age updates, a new advisory appears, at the 2027-01-24 review, or when this exception expires."

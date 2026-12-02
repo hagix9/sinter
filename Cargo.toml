@@ -27,7 +27,7 @@ tempfile = "3"
 # features (no plugins, SSH keys, async, CLI helpers). Exact pin: the version was
 # reviewed when the secrets feature was introduced (v1.2.0) and moves only by a
 # deliberate change.
-age = { version = "=0.12.1", default-features = false, features = ["armor"] }
+age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 zeroize = "1"
 
 [dev-dependencies]

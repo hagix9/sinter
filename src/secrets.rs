@@ -27,6 +27,14 @@
 //! Nothing here reads files, prompts, or touches the CLI; those are later
 //! phases. Callers hand in bytes and keys.
 
+// age 0.13 deprecates the classic X25519 recipient and identity generation in
+// favour of its post-quantum types. Sinter keeps X25519 on purpose: existing
+// recipient files, identities and encrypted secrets must keep working, and
+// the file format stays the age v1 X25519 stanza. Moving to `age::pq` is a
+// separate, planned change (it changes the keys users hold), so the
+// deprecation is allowed in this module only.
+#![allow(deprecated)]
+
 use age::secrecy::{ExposeSecret, SecretString};
 use age::{scrypt, x25519, Decryptor, Encryptor};
 use std::fmt;
