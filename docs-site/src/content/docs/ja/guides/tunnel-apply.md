@@ -18,6 +18,34 @@ systemd         ──► sinter runner          （アカウント sinter-runne
                       署名を検証 → 1 回だけ claim → 読み取り専用で再 plan → 承認どおりの変更だけ適用
 ```
 
+:::caution[F-1 の修正版が公開されるまで：公開するレシピに `validate` を書かない]
+Sinter v1.17.0 は、`file` リソースの `validate` ブロックを tunnel 経由で拒否
+しません（指摘 F-1）。`validate` にプログラムを指定した公開レシピは依頼でき、
+クラスは `low` と表示され、あなたが署名すると、runner がそのプログラムを
+書き込み用の identity（sudo あり）でターゲット上で実行します。修正は v1.18.0 で
+予定しており、まだ公開していません。修正を含む版を使うまでは、次を守って
+ください。
+
+- `validate:` を含むリソースがあるレシピ（およびそのレシピと一緒に使う変数
+  ファイル）を公開しない（公開ディレクトリを確認する。例:
+  `grep -rln 'validate:' /etc/sinter/recipes`）
+- `sinter approve --show` で依頼を確認するとき、レシピ本文に `validate:` が
+  含まれていれば署名しない
+- そのようなレシピは、端末で `sinter apply` を使って適用する（動作は変わり
+  ません）
+
+`template` リソースは `source:` を使うため、すでに tunnel 経由では拒否されます。
+修正後は、`sinter_request_apply`、`sinter approve`、runner のいずれも、
+このようなリソースを次の理由で拒否し、クラスは high になります。修正前に署名
+した承認も、ホストに接続せずに `refused` で終わります。
+
+`<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+
+（意味：「`validate` はターゲット上でプログラムを実行するため、`command`
+リソースと同じく tunnel 経由では拒否します（ADR 0003 §5.3）」。Sinter の
+エラーメッセージは英語だけで表示されます。）
+:::
+
 ## 保証すること、しないこと
 
 - 権限はあなたの署名からだけ生まれます。署名に使う鍵は、tunnel から到達できる
@@ -239,7 +267,9 @@ tunnel 経由で拒否するもの: `command` リソースと handler、`include
 秘密の参照と機微なリソース、`postgresql_role`、Resource Plugin の type と
 `plugin` handler、接続リスクのあるリソース（`nm_connection`）、`sinter mcp` が
 提供しない type（`systemd_timer`、`file_merge`、`crypto_policy`、`hostname`、
-`kernel_module`、`tuned`）、plan が不明または失敗したもの。
+`kernel_module`、`tuned`）、plan が不明または失敗したもの。F-1 の修正を含む版
+（v1.18.0 で予定）からは、`validate` を宣言した `file` と `template` の
+リソースもすべて拒否します（このページ冒頭の注意を参照）。
 
 実装していないもの: 別のマシンでの承認（`sinter approve --export`、`--review`、
 `--import`）、1 つの依頼での複数レシピ（bundle はレシピごとに依頼）、

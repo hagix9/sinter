@@ -106,7 +106,12 @@ Applied when a proposal is accepted and again when it is applied:
 
 - Resource types: an allow-list per target. Refused always: `command`
   resources, `command` handlers, `plugin` handlers and plugin mutate
-  operations, `include`, `source`, secret references, `postgresql_role`.
+  operations, `include`, `source`, secret references, `postgresql_role`,
+  and the `validate` block of `file`/`template` resources (any value, on the
+  key's presence; its program and arguments are free, so it is
+  command-equivalent — finding F-1, refused since v1.18.0 P0, DESIGN §24.4).
+  A fixed validator defined by Core is a separate future form that needs its
+  own Owner decision; a validator named by the recipe stays refused.
 - Paths: an allow-list per target; refused always: `/etc/sudoers*`,
   `/etc/ssh/**`, `**/.ssh/**`, `/etc/passwd`, `/etc/shadow`, `/etc/group`,
   `/etc/gshadow`, systemd units that run as root unless allow-listed, and any

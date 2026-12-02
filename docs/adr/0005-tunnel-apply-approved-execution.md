@@ -284,7 +284,8 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Always refused through the tunnel in v1.17.0 (ADR 0003 §5.3 unchanged,
   §10): `command` resources and handlers, `include`, `source`, secret
   references, `postgresql_role`, plugin mutate ops and `plugin` handlers, any
-  path in ADR 0003 §5.3's deny list. (Possible later relaxations — secrets
+  path in ADR 0003 §5.3's deny list, and (since v1.18.0 P0, finding F-1, §11)
+  the `validate` block of `file`/`template` resources. (Possible later relaxations — secrets
   decrypted only by the runner, allow-listed plugin mutate ops — need their
   own Owner decision.)
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
@@ -392,7 +393,9 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   plugin mutate ops, `source` inside published roots) are **not adopted in
   v1.17.0**: through the tunnel, secret references, plugin mutate operations,
   `plugin` handlers, `source`, `include`, `command` resources/handlers and
-  `postgresql_role` remain refused, exactly as ADR 0003 §5.3. Each relaxation
+  `postgresql_role` remain refused, exactly as ADR 0003 §5.3; since v1.18.0
+  P0 (finding F-1, §11) so is the `validate` block of `file`/`template`
+  resources. Each relaxation
   is a future change that needs its own Owner decision and an update of ADR
   0003. (The §5 bullets on secrets and plugin mutate ops describe that future
   option only.)
@@ -518,6 +521,29 @@ Governs over §10 and earlier sections.
   high-risk.
 - **Plugins (M-8).** All plugin resource types are refused through the tunnel
   for apply in v1.17.0.
+- **Pre-publication `validate` (F-1, v1.18.0 P0).** The `validate` block of a
+  `file`/`template` resource names a free absolute program with free
+  arguments and runs it on the target with the write identity at
+  publication: it is command-equivalent. v1.17.0 neither refused it nor
+  classified it high (the independent audit reproduced a request, signature
+  and runner execution of `/bin/sh -c …` from a published recipe). The
+  operate policy (`src/operate/policy.rs` `refusals`) refuses every resource
+  whose `with` contains the key `validate`, whatever its value, on the key's
+  presence before any evaluation, with "`<id>: validate runs a program on the
+  target and is refused through the tunnel like a command resource (ADR 0003
+  §5.3)`"; `class_of` makes it high (defence in depth). The refusal is
+  enforced at every point the policy runs: `sinter_request_apply` (before any
+  host is contacted and before a request is stored), `sinter approve`
+  (`verify_request_locally`, before anything is signable) and the runner
+  (`verify_request_locally` after the claim and before any contact: a
+  validly signed approval made before the fix ends `refused`, ledger
+  `refused`, no re-plan, no apply). No policy key can re-enable it. The
+  terminal (`sinter apply`) is unchanged, and the read-only plan (request
+  tool, read-only MCP tools) never runs the validator. A fixed, Core-defined
+  validator for a first-party program profile is a different form and needs
+  its own Owner decision before it is accepted through the tunnel.
+  Regression tests R1–R7 and the indirect paths (loops, `when`, variables,
+  bundles, `include`, plugin types) are in `src/operate/tests.rs` (`f1_*`).
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
   are never deleted (L-2); any live policy digest difference → refused (L-3);
   strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is

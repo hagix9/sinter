@@ -9,8 +9,10 @@
 //! resources and handlers, `include`, `source`, secret references, every
 //! sensitive resource, `postgresql_role`, every Resource Plugin type and
 //! `plugin` handlers, connection-risk resources (DESIGN §43 class above N,
-//! and `nm_connection`), the built-in types MCP does not offer, and resources
-//! whose plan is unknown.
+//! and `nm_connection`), the built-in types MCP does not offer, resources
+//! whose plan is unknown, and (v1.18.0 P0, finding F-1) every resource that
+//! declares `validate` (its program runs on the target, so it is
+//! command-equivalent; DESIGN §24.4, ADR 0003 §5.3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -510,6 +512,23 @@ const BUILTIN: &[&str] = &[
     "postgresql_role",
 ];
 
+/// The `with` key of a `file`/`template` pre-publication check (DESIGN
+/// §24.4). Its program and arguments are free, so it is command-equivalent
+/// and refused through the tunnel (finding F-1). The test is on the key's
+/// presence in the declaration, whatever its value (also `null`, also built
+/// from variables), before and independent of any evaluation. A future
+/// fixed, Core-defined validator form is a separate Owner decision; it is not
+/// accepted here.
+pub const VALIDATE_KEY: &str = "validate";
+
+/// The refusal of a resource that declares [`VALIDATE_KEY`].
+pub const VALIDATE_REFUSAL: &str = "validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)";
+
+/// Whether a resource declares a pre-publication `validate` program.
+pub fn declares_validate(r: &FrozenResource) -> bool {
+    r.with.contains_key(VALIDATE_KEY)
+}
+
 /// Types in the high-risk class (§4.2, §11 M-7).
 const HIGH_TYPES: &[&str] = &[
     "user",
@@ -617,6 +636,11 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     if HIGH_TYPES.contains(&r.type_.as_str()) {
         return "high";
     }
+    // F-1, defence in depth: refused by `refusals`; should that ever be
+    // relaxed, the high-risk signature rules still apply.
+    if declares_validate(r) {
+        return "high";
+    }
     if str_field(r, "state") == Some("absent") {
         return "high";
     }
@@ -664,6 +688,12 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
     let allowed: BTreeSet<&str> = tp.resource_types.iter().map(String::as_str).collect();
     for r in &model.resources {
         let id = &r.id;
+        // F-1: first and independent of every other check, so the reason is
+        // reported for any type that carries the key (only `file` and
+        // `template` accept it).
+        if declares_validate(r) {
+            out.push(format!("{}: {}", id, VALIDATE_REFUSAL));
+        }
         if let Some((_, why)) = ALWAYS_REFUSED.iter().find(|(t, _)| *t == r.type_) {
             out.push(format!("{}: {}", id, why));
             continue;

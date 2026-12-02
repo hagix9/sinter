@@ -23,6 +23,7 @@ use super::fsx::Dir;
 use super::layout;
 use super::ledger::Ledger;
 use super::policy::{Executor, Policy};
+use super::request::{HostPlan, Request, TextFile};
 use super::runner::{Connector, Outcome, Runner};
 use super::sshsig;
 use super::tools::{self, ReadConnector};
@@ -2945,4 +2946,510 @@ fn l3_lock_dir_is_probed_for_writing_at_start() {
     );
     std::fs::remove_file(e.hostlocks.join("runner-probe.lock")).unwrap();
     assert_eq!(runner_error(&e), "started");
+}
+
+// ---------------------------------------------------------------------------
+// F-1 (v1.18.0 P0): `validate` through the tunnel (plugin-platform §13.1,
+// R1–R7; the independent audit's reproduction inverted)
+// ---------------------------------------------------------------------------
+
+/// A `file` whose `validate` names a shell with free arguments, in a path the
+/// policy allows. The arguments are synthetic: the fake target never runs
+/// anything, and no test runs the program on this machine.
+const F1_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting=f1\\n\"\n      validate:\n        program: /bin/sh\n        args: [\"-c\", \"f1-synthetic-validate-marker\", \"{{ staged }}\"]\n";
+
+/// The same file without `validate` (control R6).
+const F1_PLAIN: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting=f1\\n\"\n";
+
+/// The refusal names the field and the rule (one text through MCP, the
+/// approver CLI and the runner).
+fn assert_validate_refusal(m: &str) {
+    assert!(
+        m.contains("validate") && m.contains("refused through the tunnel"),
+        "the refusal must name validate: {}",
+        m
+    );
+}
+
+/// A read connector that counts every contact of a target (read profile).
+struct CountRead(Fake, Arc<Mutex<usize>>);
+impl ReadConnector for CountRead {
+    fn options(&self, reg: &TargetRegistry, t: &str) -> Result<RunOptions, SinterError> {
+        *self.1.lock().unwrap() += 1;
+        FakeRead(self.0.clone()).options(reg, t)
+    }
+}
+
+impl Env {
+    /// The operate MCP state with a read connector that counts contacts.
+    fn mcp_counting(&self) -> (crate::mcp::modern::ServerState, Arc<Mutex<usize>>) {
+        let n = Arc::new(Mutex::new(0));
+        let ctx = tools::open_checked(
+            self.open(),
+            &self.reg(),
+            Box::new(CountRead(self.read_fake.clone(), n.clone())),
+        )
+        .unwrap();
+        (
+            crate::mcp::modern::ServerState {
+                targets: self.reg(),
+                skills: None,
+                operate: Some(ctx),
+                allowed_tools: None,
+            },
+            n,
+        )
+    }
+
+    fn publish_recipe(&self, name: &str, text: &str) {
+        std::fs::write(self.base.join("recipes").join(name), text).unwrap();
+    }
+
+    fn requests_stored(&self) -> usize {
+        std::fs::read_dir(self.file("requests")).unwrap().count()
+    }
+
+    /// A request built exactly as `sinter_request_apply` builds one, but
+    /// without the operate policy (as a request made before the F-1 fix, or
+    /// written into `requests/` by something other than the request tool).
+    /// `class` overrides the class of every record (`None`: the current
+    /// `class_of`), with the change digests recomputed, so the request is
+    /// consistent in every other respect.
+    fn forge_request(&self, recipe: &str, vars: Option<&str>, class: Option<&str>) -> Request {
+        let rtext = std::fs::read_to_string(self.base.join("recipes").join(recipe)).unwrap();
+        let vtext =
+            vars.map(|v| std::fs::read_to_string(self.base.join("recipes").join(v)).unwrap());
+        let model = super::plan::load_for_host(recipe, &rtext, vars.zip(vtext.as_deref()), "web01")
+            .unwrap();
+        let report = crate::engine::Engine::new(
+            model.clone(),
+            RunOptions {
+                mode: Mode::Plan,
+                sudo: false,
+                target: TargetSpec { ssh: None },
+                verbose: false,
+                fault: None,
+                fake_target: Some(self.read_fake.lock().unwrap().clone()),
+            },
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        let mut hp = super::plan::host_plan("web01", &model, &report).unwrap();
+        if let Some(c) = class {
+            for r in hp["resources"].as_array_mut().unwrap() {
+                r["class"] = json!(c);
+                let d = super::plan::change_digest(r);
+                r["change_digest"] = json!(d);
+            }
+        }
+        let hp: HostPlan = serde_json::from_value(hp).unwrap();
+        let ctx = self.approver(super::now());
+        Request {
+            schema: super::REQUEST_SCHEMA.into(),
+            request_id: super::fsx::random_hex(16).unwrap(),
+            created_at: super::now(),
+            sinter_version: env!("CARGO_PKG_VERSION").into(),
+            operation: "apply".into(),
+            recipe: TextFile {
+                name: recipe.into(),
+                sha256: super::sha256_hex(rtext.as_bytes()),
+                text: rtext,
+            },
+            vars: vars.zip(vtext).map(|(n, t)| TextFile {
+                name: n.into(),
+                sha256: super::sha256_hex(t.as_bytes()),
+                text: t,
+            }),
+            targets: vec!["web01".into()],
+            hosts: vec![hp],
+            policy_digest: ctx.policy.digest.clone(),
+        }
+    }
+
+    /// Store a forged request where `sinter mcp` stores requests.
+    fn store_request(&self, req: &Request) {
+        let reqs = self.open().dir(layout::REQUESTS).unwrap();
+        assert!(reqs
+            .publish_excl(
+                &format!("{}.json", req.request_id),
+                &req.canonical_bytes(),
+                layout::REQUEST_FILE_MODE,
+                None,
+            )
+            .unwrap());
+    }
+
+    /// An approval snapshot of `req` with a VALID signature of the owner's
+    /// test key, published in `approvals/` without the approver CLI (audit
+    /// L-1: only a valid signature lets the test reach the policy check).
+    fn signed_snapshot(&self, req: &Request) -> String {
+        let ctx = self.approver(super::now());
+        let now = super::now();
+        let body = approve::body(
+            req,
+            &ctx.exec,
+            &ctx.policy.policy.operate.runner_user,
+            &ctx.policy.digest,
+            &super::fsx::random_hex(16).unwrap(),
+            now,
+            now + 300,
+        )
+        .unwrap();
+        approve::body_matches_request(&body, req).unwrap();
+        let d = super::digest(&body);
+        let snap = json!({
+            "schema": super::SNAPSHOT_SCHEMA,
+            "approval": body,
+            "request": req.to_json(),
+        });
+        let sig = sign_bytes(
+            &self.key,
+            super::NS_APPROVAL,
+            super::canonical(&snap["approval"]).as_bytes(),
+        );
+        let appr = ctx.store.dir(layout::APPROVALS).unwrap();
+        assert!(appr
+            .publish_excl(&format!("{}.sig", d), &sig, 0o640, None)
+            .unwrap());
+        assert!(appr
+            .publish_excl(
+                &format!("{}.json", d),
+                super::canonical(&snap).as_bytes(),
+                0o640,
+                None,
+            )
+            .unwrap());
+        d
+    }
+}
+
+/// The model of `text` loaded the way the CLI loads a recipe (no MCP
+/// manifest boundary), for the policy functions themselves.
+fn cli_model(dir: &Path, name: &str, text: &str) -> crate::model::Model {
+    let p = dir.join(name);
+    std::fs::write(&p, text).unwrap();
+    crate::model::load_model(&p).unwrap_or_else(|e| panic!("{}", e.message))
+}
+
+/// R1: a published recipe with a `file` whose `validate` names `/bin/sh -c`
+/// is refused by `sinter_request_apply` before any host is contacted; no
+/// request is stored.
+#[test]
+fn f1_r1_request_with_file_validate_is_refused_before_contact() {
+    let e = env_with(true, "", F1_RECIPE);
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_validate_refusal(v["error"]["message"].as_str().unwrap());
+    assert!(v["error"]["message"].as_str().unwrap().contains("app-conf"));
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+}
+
+/// R2: the same with `template`. Through MCP a template is refused already
+/// by the `source:` boundary; the policy itself refuses its `validate` too
+/// (checked on the model the CLI loads), so a later relaxation of `source`
+/// cannot open the path.
+#[test]
+fn f1_r2_template_validate_is_refused() {
+    let tmpl = "version: 1\nresources:\n  - id: app-tmpl\n    type: template\n    with:\n      path: /etc/app/app.conf\n      source: app.conf.tmpl\n      validate:\n        program: /bin/sh\n        args: [\"-c\", \"f1-synthetic-validate-marker\", \"{{ staged }}\"]\n";
+    let m = request_err(tmpl, "");
+    assert!(m.contains("source"), "{}", m);
+    let e = env();
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("app.conf.tmpl"), "x={{ vars.x }}\n").unwrap();
+    let model = cli_model(
+        &dir,
+        "t.yaml",
+        &tmpl.replace("version: 1\n", "version: 1\nvars:\n  x:\n    value: 1\n"),
+    );
+    assert_eq!(model.resources[0].type_, "template");
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter()
+            .any(|x| x.starts_with("app-tmpl: ") && x.contains("validate")),
+        "{:?}",
+        r
+    );
+    assert_eq!(super::policy::class_of(&model.resources[0]), "high");
+}
+
+/// R3: `validate` whose program and arguments come from variables, with a
+/// published variables file: refused on the field's presence (no
+/// evaluation needed).
+#[test]
+fn f1_r3_validate_built_from_variables_is_refused() {
+    let recipe = "version: 1\nvars:\n  vprog:\n    value: /usr/bin/true\n  varg:\n    value: \"--x\"\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting=f1\\n\"\n      validate:\n        program: \"{{ vars.vprog }}\"\n        args: [\"{{ vars.varg }}\", \"f1-synthetic-validate-marker\", \"{{ staged }}\"]\n";
+    let e = env_with(true, "", recipe);
+    e.publish_recipe(
+        "f1.vars.yaml",
+        "version: 1\nvars:\n  vprog: /bin/sh\n  varg: \"-c\"\n",
+    );
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"], "vars": "f1.vars.yaml"}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_validate_refusal(v["error"]["message"].as_str().unwrap());
+    assert_eq!(e.requests_stored(), 0);
+    assert_eq!(*contacts.lock().unwrap(), 0);
+}
+
+/// R4: an approval snapshot with a valid signature of an allowed key,
+/// created directly in `approvals/` (as one made before the fix, or by
+/// something bypassing the request tool and the approver CLI): the runner
+/// refuses it before any host is contacted, the ledger records `refused`,
+/// and the reason names `validate`. Both a snapshot consistent with the
+/// current classes (only the refusal stands in the way) and one with the
+/// pre-fix class `low` are refused.
+#[test]
+fn f1_r4_signed_snapshot_with_validate_is_refused_by_the_runner() {
+    for class in [None, Some("low")] {
+        let e = env_with(true, "", F1_RECIPE);
+        let req = e.forge_request("app.yaml", None, class);
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?} {:?}", class, out);
+        assert!(
+            !*replanned.lock().unwrap(),
+            "no read-only re-plan (no contact)"
+        );
+        assert_eq!(e.applies(), 0, "nothing applied");
+        let why = reason_of(&e, &d);
+        assert_validate_refusal(&why);
+        let ev = e.ledger_events();
+        assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+        assert!(!ev.iter().any(|x| x == "applying"), "{:?}", ev);
+        assert_no_principal(&serde_json::to_string(&e.state(&d)).unwrap());
+    }
+}
+
+/// The approver CLI refuses such a request before anything is shown as
+/// signable (a request written into `requests/` without the request tool).
+#[test]
+fn f1_approver_prepare_refuses_validate() {
+    for class in [None, Some("low")] {
+        let e = env_with(true, "", F1_RECIPE);
+        let req = e.forge_request("app.yaml", None, class);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let p = approve::prepare(&ctx, &req.request_id, None);
+        let m = match p {
+            Ok(_) => panic!("prepare accepted a validate request ({:?})", class),
+            Err(er) => er.message,
+        };
+        assert_validate_refusal(&m);
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+    }
+}
+
+/// R5: the class of a `file` (or `template`) with `validate` is `high`,
+/// whatever its value (also `null`).
+#[test]
+fn f1_r5_validate_is_high_class() {
+    let m = super::plan::load_for_host("a.yaml", F1_RECIPE, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let null = F1_PLAIN.to_string() + "      validate: null\n";
+    let m = super::plan::load_for_host("a.yaml", &null, None, "web01").unwrap();
+    assert!(m.resources[0].with.contains_key("validate"));
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let e = env();
+    let tp = e
+        .approver(super::now())
+        .policy
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone();
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert!(r.iter().any(|x| x.contains("validate")), "{:?}", r);
+}
+
+/// R6: the same `file` without `validate` is accepted, class unchanged.
+#[test]
+fn f1_r6_file_without_validate_is_accepted() {
+    let m = super::plan::load_for_host("a.yaml", F1_PLAIN, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "low");
+    let e = env_with(true, "", F1_PLAIN);
+    let id = e.request();
+    let req = std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap();
+    let v: J = serde_json::from_str(&req).unwrap();
+    assert_eq!(v["hosts"][0]["resources"][0]["class"], "low");
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+}
+
+/// R7: the CLI path (`sinter apply`: recipe loaded by the ordinary loader,
+/// engine in apply mode) is unchanged: the validator of the same recipe runs
+/// against the staged file; a validator the target accepts publishes.
+#[test]
+fn f1_r7_cli_apply_still_runs_validate() {
+    let e = env();
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    let run = |text: &str, t: FakeTarget| {
+        let model = cli_model(&dir, "r.yaml", text);
+        crate::engine::Engine::new(
+            model,
+            RunOptions {
+                mode: Mode::Apply,
+                sudo: true,
+                target: TargetSpec { ssh: None },
+                verbose: false,
+                fault: None,
+                fake_target: Some(t),
+            },
+        )
+        .unwrap()
+        .run()
+        .unwrap()
+    };
+    // The same recipe: the validator is dispatched (the fake target does not
+    // model /bin/sh -c, so it refuses the content, as a failing validator).
+    let rep = run(F1_RECIPE, fake_target());
+    let v: Vec<_> = rep
+        .commands
+        .iter()
+        .filter(|c| {
+            c.program == "/bin/sh" && c.args.iter().any(|a| a == "f1-synthetic-validate-marker")
+        })
+        .collect();
+    assert_eq!(v.len(), 1, "the validator ran once");
+    assert!(
+        v[0].args.last().unwrap().ends_with("/payload"),
+        "{:?}",
+        v[0].args
+    );
+    // A validator the target accepts: published, as before the fix.
+    let ok = F1_RECIPE.replace(
+        "program: /bin/sh\n        args: [\"-c\", \"f1-synthetic-validate-marker\", \"{{ staged }}\"]",
+        "program: /usr/sbin/app-check\n        args: [\"-t\"]",
+    );
+    let rep = run(&ok, fake_target().with_executable("/usr/sbin/app-check"));
+    assert_eq!(
+        rep.status,
+        crate::engine::AggregateStatus::Success,
+        "{:?}",
+        rep.resources[0].reason
+    );
+    assert_eq!(
+        rep.commands
+            .iter()
+            .filter(|c| c.program == "/usr/sbin/app-check")
+            .count(),
+        1
+    );
+}
+
+/// A read-only plan (the read-only MCP tools, and the request tool's plan)
+/// never dispatches the validator: it runs only at publication.
+#[test]
+fn f1_read_only_plan_never_runs_validate() {
+    let m = super::plan::load_for_host("a.yaml", F1_RECIPE, None, "web01").unwrap();
+    let rep = crate::engine::Engine::new(
+        m,
+        RunOptions {
+            mode: Mode::Plan,
+            sudo: false,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake_target()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    assert!(!rep
+        .commands
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == "f1-synthetic-validate-marker")));
+}
+
+/// Indirect paths: loops, `when`, a `validate` value from a variable, a
+/// bundle or an include in place of a recipe, a Resource Plugin type. Each is
+/// refused, and no request is stored.
+#[test]
+fn f1_indirect_paths_are_refused() {
+    // A loop expands into several resources, each refused.
+    let looped = "version: 1\nresources:\n  - id: confs\n    type: file\n    loop: [a, b]\n    with:\n      path: \"/etc/app/{{ item }}.conf\"\n      content: \"x\\n\"\n      validate:\n        program: /usr/bin/true\n";
+    let m = request_err(looped, "");
+    assert_validate_refusal(&m);
+    assert!(m.matches("validate runs a program").count() >= 2, "{}", m);
+    // A resource that would be skipped at run time is still refused.
+    let when = F1_RECIPE.replace("    type: file\n", "    type: file\n    when: \"false\"\n");
+    assert_validate_refusal(&request_err(&when, ""));
+    // The whole validate map from a variable: refused at load (schema).
+    let from_var = "version: 1\nvars:\n  v:\n    value: x\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: x\n      validate: \"{{ vars.v }}\"\n";
+    assert!(request_err(from_var, "").contains("validate"));
+    // A bundle (also a nested one) is not a recipe.
+    assert!(!request_err("version: 1\nname: b\nrecipes: [app2.yaml]\n", "").is_empty());
+    // include: refused at the MCP manifest boundary.
+    let m = request_err(
+        "version: 1\ninclude: [other.yaml]\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a.conf, content: x }\n",
+        "",
+    );
+    assert!(m.contains("include"), "{}", m);
+    // A Resource Plugin type (its expansion could carry validate): refused.
+    assert!(!request_err(
+        "version: 1\nresources:\n  - id: z\n    type: firewalld.zone\n    with: { name: public }\n",
+        ""
+    )
+    .is_empty());
+}
+
+/// No policy setting re-enables `validate` through the tunnel: a target that
+/// allows every offered type and the path still refuses it.
+#[test]
+fn f1_no_policy_setting_allows_validate() {
+    let e = env_with(true, "", F1_RECIPE);
+    let mut ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.targets.get_mut("web01").unwrap();
+    tp.resource_types = [
+        "file",
+        "directory",
+        "link",
+        "template",
+        "package",
+        "service",
+        "systemd_timer",
+        "file_merge",
+        "dnf_repository",
+        "dnf_module",
+        "crypto_policy",
+        "sysctl",
+        "hostname",
+        "timezone",
+        "locale",
+        "kernel_module",
+        "tuned",
+        "group",
+        "user",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    tp.paths = vec!["/**".into()];
+    let tp = tp.clone();
+    let m = super::plan::load_for_host("a.yaml", F1_RECIPE, None, "web01").unwrap();
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert_eq!(r.len(), 1, "{:?}", r);
+    assert_validate_refusal(&r[0]);
 }
