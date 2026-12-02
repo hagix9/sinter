@@ -284,10 +284,13 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Always refused through the tunnel in v1.17.0 (ADR 0003 §5.3 unchanged,
   §10): `command` resources and handlers, `include`, `source`, secret
   references, `postgresql_role`, plugin mutate ops and `plugin` handlers, any
-  path in ADR 0003 §5.3's deny list, and (since v1.18.0 P0, finding F-1, §11)
-  the `validate` block of `file`/`template` resources. (Possible later relaxations — secrets
+  path in ADR 0003 §5.3's deny list. (Possible later relaxations — secrets
   decrypted only by the runner, allow-listed plugin mutate ops — need their
   own Owner decision.)
+- Also always refused through the tunnel since v1.18.0 (§11): the `validate`
+  block of `file`/`template` resources (P0, finding F-1) and a non-empty
+  `env` of any resource, including the recipe-wide `env:` merged into
+  `package`, `dnf_module` and `command` (P0-R1, audit A-1).
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
 - Inline proposals (`allow_inline_proposals`) are off by default: only
   administrator-published recipes can be requested.
@@ -393,11 +396,10 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   plugin mutate ops, `source` inside published roots) are **not adopted in
   v1.17.0**: through the tunnel, secret references, plugin mutate operations,
   `plugin` handlers, `source`, `include`, `command` resources/handlers and
-  `postgresql_role` remain refused, exactly as ADR 0003 §5.3; since v1.18.0
-  P0 (finding F-1, §11) so is the `validate` block of `file`/`template`
-  resources. Each relaxation
+  `postgresql_role` remain refused, exactly as ADR 0003 §5.3. Each relaxation
   is a future change that needs its own Owner decision and an update of ADR
-  0003. (The §5 bullets on secrets and plugin mutate ops describe that future
+  0003. Since v1.18.0 the `validate` block (F-1) and a non-empty `env` (A-1)
+  are refused too (§11). (The §5 bullets on secrets and plugin mutate ops describe that future
   option only.)
 - **Safe rendering (M-5).** One renderer for the terminal and `--review`:
   every control, ANSI/OSC escape, carriage return, bidi and zero-width
@@ -544,6 +546,22 @@ Governs over §10 and earlier sections.
   its own Owner decision before it is accepted through the tunnel.
   Regression tests R1–R7 and the indirect paths (loops, `when`, variables,
   bundles, `include`, plugin types) are in `src/operate/tests.rs` (`f1_*`).
+- **Environment of root-run programs (A-1, v1.18.0 P0-R1).** The `env` of a
+  `package`, `dnf_module` or `command` resource (and the recipe-wide `env:`,
+  merged into it when the model is loaded) has free names apart from `PATH`,
+  `LANG`, `LC_ALL` and `HOME`, and is set after `sudo` (`env -i … K=V
+  program`), so it reaches the package manager run as root: `LD_PRELOAD`,
+  `PYTHONPATH`, `APT_CONFIG` and the like make it command-equivalent. v1.17.0
+  neither refused it nor classified it high. The operate policy refuses every
+  resource whose frozen `env` is not empty (absent, `null` and `{}` add
+  nothing and are accepted; any other shape is refused), with "`<id>: env
+  sets environment variables of a program run with the write identity on the
+  target (for example the package manager) and is refused through the tunnel
+  like a command resource (ADR 0003 §5.3)`", at the same three points as
+  `validate` and before any contact; `class_of` makes it high. A deny-list of
+  names was rejected (it would miss names); an allow-list of harmless names
+  (for example a proxy variable) would need its own Owner decision. The
+  terminal is unchanged. Tests `a1_*` in `src/operate/tests.rs`.
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
   are never deleted (L-2); any live policy digest difference → refused (L-3);
   strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is

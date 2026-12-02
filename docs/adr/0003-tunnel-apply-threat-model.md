@@ -112,6 +112,10 @@ Applied when a proposal is accepted and again when it is applied:
   command-equivalent — finding F-1, refused since v1.18.0 P0, DESIGN §24.4).
   A fixed validator defined by Core is a separate future form that needs its
   own Owner decision; a validator named by the recipe stays refused.
+  Likewise a non-empty `env` of any resource, including the recipe-wide
+  `env:` merged into `package`, `dnf_module` and `command` (it sets the
+  environment of a program run as root, for example the package manager —
+  audit A-1, refused since v1.18.0 P0-R1).
 - Paths: an allow-list per target; refused always: `/etc/sudoers*`,
   `/etc/ssh/**`, `**/.ssh/**`, `/etc/passwd`, `/etc/shadow`, `/etc/group`,
   `/etc/gshadow`, systemd units that run as root unless allow-listed, and any

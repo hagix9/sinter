@@ -20,8 +20,20 @@ All notable changes to Sinter are documented in this file.
   policy setting re-enables it. The reason reads `<id>: validate runs a program on the target and
   is refused through the tunnel like a command resource (ADR 0003 §5.3)`. `sinter apply` on the
   terminal and read-only plans are unchanged. Until this fix is installed, do not publish recipes
-  containing `validate:` for tunnel apply, and do not sign requests whose recipe contains it
-  (see the Tunnel Apply guide).
+  containing the word `validate` (YAML or TOML, quoted or not) for tunnel apply, and do not sign
+  requests whose recipe contains it (see the Tunnel Apply guide).
+- **Tunnel apply refuses a non-empty `env` (audit A-1, same class as F-1).** The `env` of a
+  `package` or `dnf_module` resource (and the recipe-wide `env:` merged into it) has free names
+  and is set after `sudo` for the package manager run with the write identity; v1.17.0 accepted
+  it through the tunnel as class `low`, so names such as `LD_PRELOAD`, `PYTHONPATH` or
+  `APT_CONFIG` in a published recipe could make the package manager run code as root once the
+  Owner signed. Every resource whose `env` is not empty is now refused through the tunnel at the
+  same three points and before any contact, with `<id>: env sets environment variables of a
+  program run with the write identity on the target (for example the package manager) and is
+  refused through the tunnel like a command resource (ADR 0003 §5.3)`; its class is high. An
+  empty `env` is accepted. `sinter apply` on the terminal is unchanged. Until the fix is
+  installed, do not publish recipes with `env` for tunnel apply and do not sign requests whose
+  recipe contains it.
 
 ## [1.17.0] - 2026-12-02
 

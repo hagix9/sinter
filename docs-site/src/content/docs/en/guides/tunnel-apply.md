@@ -18,27 +18,45 @@ systemd    ──► sinter runner          (account sinter-runner, write SSH id
                 verify signature → claim once → re-plan read-only → apply exact changes
 ```
 
-:::caution[Until the F-1 fix is released: no `validate` in published recipes]
-Sinter v1.17.0 does not refuse the `validate` block of a `file` resource
-through the tunnel (finding F-1). A published recipe whose `validate` names a
-program can be requested, is shown as class `low`, and once you sign it the
-runner runs that program on the target with the write identity (with sudo).
-The fix is planned for v1.18.0 and is not released yet. Until you run a
-release with the fix:
+:::caution[Until the F-1 and A-1 fixes are released: no `validate` or `env` in published recipes]
+Sinter v1.17.0 does not refuse two fields through the tunnel that let a
+published recipe run code as root on the target once you sign it:
+
+- the `validate` block of a `file` resource (finding F-1): it names any
+  program, which the runner runs with the write identity (with sudo);
+- the `env` of a `package` or `dnf_module` resource, and the recipe-wide
+  `env:` that is merged into it (finding A-1): names such as `LD_PRELOAD`,
+  `PYTHONPATH` or `APT_CONFIG` reach the package manager the runner runs as
+  root.
+
+Both are shown as class `low`. The fixes are planned for v1.18.0 and are not
+released yet. Until you run a release with them:
 
 - do not publish a recipe, or a variables file used with one, that contains
-  `validate:` in any resource (check your recipe roots, for example
-  `grep -rln 'validate:' /etc/sinter/recipes`);
+  the word `validate` or `env` anywhere. Recipes can be YAML or TOML and keys
+  can be quoted (`"validate":`, `validate =`, `[resources.with.env]`), so
+  search for the words, not for `validate:`:
+
+  ```sh
+  grep -rlnwiE 'validate|env' /etc/sinter/recipes
+  ```
+
+  (check every directory in `recipe_roots`; a match is a reason to look, and
+  each match must be removed or the recipe kept out of the published roots);
 - when you review a request with `sinter approve --show`, do not sign it if
-  its recipe text contains `validate:`;
+  the recipe text contains the word `validate` or `env` in any spelling;
 - apply such recipes on the terminal with `sinter apply` instead (unchanged).
 
 `template` resources are already refused through the tunnel because they use
-`source:`. With the fix, `sinter_request_apply`, `sinter approve` and the
-runner refuse such a resource with
-`<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`,
+`source:`, and `command` resources are always refused. With the fixes,
+`sinter_request_apply`, `sinter approve` and the runner refuse such a
+resource with one of
+
+- `<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+- `<id>: env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+
 and its class is high; an approval signed before the fix ends `refused`
-without contacting the host.
+without contacting the host. An empty `env: {}` is accepted.
 :::
 
 ## What it guarantees, and what it does not
@@ -269,9 +287,10 @@ Refused through the tunnel: `command` resources and handlers, `include`,
 Resource Plugin types and `plugin` handlers, connection-risk resources
 (`nm_connection`), the types `sinter mcp` does not offer (`systemd_timer`,
 `file_merge`, `crypto_policy`, `hostname`, `kernel_module`, `tuned`), and
-anything whose plan is unknown or failed. From the release with the F-1 fix
+anything whose plan is unknown or failed. From the release with the F-1 and A-1 fixes
 (planned v1.18.0), also every `file` or `template` resource that declares
-`validate` (see the caution at the top of this page).
+`validate`, and every resource with a non-empty `env` (including the
+recipe-wide `env:`; see the caution at the top of this page).
 
 Not implemented: approving on another machine (`sinter approve --export`,
 `--review`, `--import`), several recipes in one request (request a bundle
