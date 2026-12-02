@@ -561,6 +561,16 @@ class Sanitizer(HarnessCase):
         for kept in ["label rocky9 stays", "12:34:56", "::1", "<target>", "<project>", "<zone>"]:
             self.assertIn(kept, out)
 
+    def test_check_lines_naming_hostname_are_kept(self):
+        text = ("== check v116-hostname ok\n"
+                "hostname=fixture-host-1\nhostname: fixture-host-2\nHostname fixture-host-3\n")
+        p = self.sanitize(text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = read(self.sanitized)
+        self.assertIn("== check v116-hostname ok\n", out)
+        for leaked in ["fixture-host-1", "fixture-host-2", "fixture-host-3"]:
+            self.assertNotIn(leaked, out)
+
 
 if __name__ == "__main__":
     unittest.main()

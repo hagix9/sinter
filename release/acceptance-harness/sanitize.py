@@ -70,7 +70,9 @@ subs = [(re.compile(re.escape(v)), rep) for v, rep in literals] + local + [
     # GCE internal DNS names of any instance, zone and project
     (re.compile(r"\b[a-z0-9-]+\.[a-z]+-[a-z]+[0-9]+-[a-z]\.c\.[a-z0-9-]+\.internal\b", re.I), "<target>"),
     (re.compile(r"\b[a-z0-9-]+\.c\.[a-z0-9-]+\.internal\b", re.I), "<target>"),
-    (re.compile(r"\bhostname[=:\s]+[A-Za-z0-9][A-Za-z0-9.-]*", re.I), "hostname=<target>"),
+    # "hostname=<name>" / "hostname: <name>", but not a check id such as
+    # "== check v116-hostname ok" (the checker matches check lines exactly)
+    (re.compile(r"(?<![\w-])hostname[=:\s]+[A-Za-z0-9][A-Za-z0-9.-]*", re.I), "hostname=<target>"),
     (re.compile(r"\bRunning on (?:host )?[A-Za-z0-9][A-Za-z0-9.-]*"), "Running on <target>"),
     (re.compile(r"--project[= ][A-Za-z0-9._:-]+"), "--project <project>"),
     (re.compile(r"--zone[= ][A-Za-z0-9._:-]+"), "--zone <zone>"),

@@ -1038,7 +1038,7 @@ def check_rep_bundle(files, facts, errors):
                 errors.append(f"{w}: a full run has no profile line and no NOT_RUN check")
             elif ok | na != expected:
                 errors.append(f"{w}: a full run must run every expected check "
-                              f"(missing {len(expected - ok - na)}, unknown {len(ok | na - expected)})")
+                              f"(missing {len(expected - ok - na)}, unknown {len((ok | na) - expected)})")
         elif level == "compat":
             name = COMPAT_PROFILE_OF[label]
             version, sha, skip, pnr, run = profs[name]
