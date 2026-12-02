@@ -2,6 +2,27 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- **Tunnel apply refuses `validate` (finding F-1).** In v1.17.0 the operate policy neither
+  refused nor classified as high the `validate` block of a `file` or `template` resource,
+  although its program and arguments are free: a published recipe (or a published variables
+  file it interpolates) whose `validate` names a program could be requested through
+  `sinter_request_apply`, was shown as class `low`, and after the Owner's signature the runner
+  ran that program on the target with the write identity. Every resource whose `with` contains
+  `validate` (any value, also `null` or built from variables) is now refused through the tunnel
+  like a `command` resource, on the key's presence before any evaluation: by
+  `sinter_request_apply` (before any host is contacted; no request is stored), by
+  `sinter approve` (before anything is signable) and by the runner (after the claim, before any
+  contact; an approval signed before the fix ends `refused`). Its operate class is high. No
+  policy setting re-enables it. The reason reads `<id>: validate runs a program on the target and
+  is refused through the tunnel like a command resource (ADR 0003 §5.3)`. `sinter apply` on the
+  terminal and read-only plans are unchanged. Until this fix is installed, do not publish recipes
+  containing `validate:` for tunnel apply, and do not sign requests whose recipe contains it
+  (see the Tunnel Apply guide).
+
 ## [1.17.0] - 2026-12-02
 
 ### Added

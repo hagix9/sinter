@@ -18,6 +18,29 @@ systemd    ──► sinter runner          (account sinter-runner, write SSH id
                 verify signature → claim once → re-plan read-only → apply exact changes
 ```
 
+:::caution[Until the F-1 fix is released: no `validate` in published recipes]
+Sinter v1.17.0 does not refuse the `validate` block of a `file` resource
+through the tunnel (finding F-1). A published recipe whose `validate` names a
+program can be requested, is shown as class `low`, and once you sign it the
+runner runs that program on the target with the write identity (with sudo).
+The fix is planned for v1.18.0 and is not released yet. Until you run a
+release with the fix:
+
+- do not publish a recipe, or a variables file used with one, that contains
+  `validate:` in any resource (check your recipe roots, for example
+  `grep -rln 'validate:' /etc/sinter/recipes`);
+- when you review a request with `sinter approve --show`, do not sign it if
+  its recipe text contains `validate:`;
+- apply such recipes on the terminal with `sinter apply` instead (unchanged).
+
+`template` resources are already refused through the tunnel because they use
+`source:`. With the fix, `sinter_request_apply`, `sinter approve` and the
+runner refuse such a resource with
+`<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`,
+and its class is high; an approval signed before the fix ends `refused`
+without contacting the host.
+:::
+
 ## What it guarantees, and what it does not
 
 - Authority comes only from your signature, made with a key no process
@@ -246,7 +269,9 @@ Refused through the tunnel: `command` resources and handlers, `include`,
 Resource Plugin types and `plugin` handlers, connection-risk resources
 (`nm_connection`), the types `sinter mcp` does not offer (`systemd_timer`,
 `file_merge`, `crypto_policy`, `hostname`, `kernel_module`, `tuned`), and
-anything whose plan is unknown or failed.
+anything whose plan is unknown or failed. From the release with the F-1 fix
+(planned v1.18.0), also every `file` or `template` resource that declares
+`validate` (see the caution at the top of this page).
 
 Not implemented: approving on another machine (`sinter approve --export`,
 `--review`, `--import`), several recipes in one request (request a bundle
