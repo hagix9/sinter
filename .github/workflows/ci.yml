@@ -106,7 +106,7 @@ jobs:
           fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # Proves that the four shards together are exactly the discovered suite.
-      - run: python3 release/run_unittest_shard.py --shards 4 --check
+      - run: python3 release/run_unittest_shard.py --shards 4 --plan
       - run: python3 release/run_unittest_shard.py --shards 4 --index ${{ matrix.shard }}
 
   gateway-tests:
