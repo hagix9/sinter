@@ -11,8 +11,8 @@ description: Platform, architecture, and package-backend support matrix.
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested |
+| RHEL 9 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0 |
+| RHEL 10 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0 |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
@@ -24,9 +24,10 @@ Hat-family implementation, but it is not currently part of Sinter's
 real-host acceptance matrix.
 
 **Package removal (`state: absent`, since v1.8.0)** was verified at two
-depths. The v1.16.0 release acceptance removed one package (`sl` on Ubuntu, `tree`
-on the Red Hat family) on all eight labels and confirmed it with the native
-package tool. The wider cases (dependency refusal, lock contention, script
+depths. The v1.17.0 release acceptance removed one package (`sl` on Ubuntu, `tree`
+on the Red Hat family) on Ubuntu 24.04/26.04, Rocky Linux 9/10 and AlmaLinux 9/10
+and confirmed it with the native package tool; on RHEL 9/10 this removal was
+last verified in the v1.16.0 release acceptance. The wider cases (dependency refusal, lock contention, script
 failure, cancellation) were exercised on real hosts only on Ubuntu 24.04, Rocky
 Linux 9.8 and Rocky Linux 10.2. Ubuntu 26.04, RHEL and AlmaLinux use the same tools
 but those cases are not verified on them. Oracle Linux and Rocky Linux 8 are not
@@ -41,52 +42,76 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.16.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.17.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
 Each release from v1.0.0 on is acceptance-tested as its exact release
-artifact on the eight supported targets before it is published; the
-acceptance manifest, raw logs, and checksums are published as release assets
+artifact before it is published; the acceptance manifest, raw logs, and
+checksums are published as release assets
 (see [acceptance evidence](https://github.com/hagix9/sinter/blob/main/release/ACCEPTANCE_EVIDENCE.md)).
+From v1.17.0 the scope follows the change impact: the full scope (every check
+on every supported target) or, when no full-scope trigger applies, a
+representative scope with a compatibility profile on AlmaLinux and RHEL.
 
-The current release, Sinter v1.16.0, passed the Linux x86_64 validation gate
+The current release, Sinter v1.17.0, passed the Linux x86_64 validation gate
 and was then acceptance-tested as its exact release artifact,
-`sinter-v1.16.0-linux-x86_64.tar.gz`, on eight real x86_64 Linux hosts. The
-tested point releases were Ubuntu 24.04, Ubuntu 26.04, Rocky
-Linux 9.8, Rocky Linux 10.2, RHEL 9.8, RHEL 10.2, AlmaLinux 9.8, and
-AlmaLinux 10.2, all x86_64. On every host the tarball and the extracted
-executable were verified byte-identical (SHA-256) and ran the release
-acceptance scenario: artifact identity, platform detection, SSH command
-execution, `package` install and remove with independent native verification
-and idempotency, package progress output, `file`, `service`, `command` guards, a
-pre-mutation failure, secret redaction, `audit` (including the strict and default
-audit policies), the plugin commands (`list`, `verify`, `install`, `remove`, their refusals and the
-partial mutate gate), `recipe_vars`, `systemd_timer`, the connection-risk refusal
-and an approved apply, firewalld 0.3.0 on disposable objects, an inactive
-`nm_connection` profile, `sinter discover`, the v1.16.0 checks (nested
-bundles, the plan carry across recipes, `parents: true`, the audit of a fresh
-host, an undeclared template variable, the backups of a partial run,
-`allow_writable_parents`, `file_merge`, `dnf_repository`, `dnf_module`,
-`crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale`,
-`kernel_module`, `sinter secrets keygen` and the shipped PostgreSQL bundle),
-and a no-residue check.
-**Result: 827 of 840 checks passed, 0 failed, 0 skipped, 13 not applicable (105
-per target; not applicable: the `nm_connection` check and the four PostgreSQL
-bundle checks on the two Ubuntu targets, where NetworkManager is not installed
-and the bundle needs DNF, and the `dnf_module` check on the three EL 10 targets,
-which have no module streams)** (see the
-[v1.16.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.16.0) and its
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.16.0/acceptance-manifest.json)).
+`sinter-v1.17.0-linux-x86_64.tar.gz`, with the **full scope**, each target on a
+fresh local x86_64 virtual machine (native hardware virtualization, not
+emulation).
+
+| Target | v1.17.0 release acceptance |
+|--------|----------------------------|
+| Ubuntu 24.04 x86_64 | every check |
+| Ubuntu 26.04 x86_64 | every check |
+| Rocky Linux 9.9 x86_64 | every check |
+| Rocky Linux 10.3 x86_64 | every check |
+| AlmaLinux 9.9 x86_64 | every check |
+| AlmaLinux 10.3 x86_64 | every check |
+| RHEL 9 x86_64 | **not run** (Owner exception until 2027-01-31) |
+| RHEL 10 x86_64 | **not run** (Owner exception until 2027-01-31) |
+
+v1.16.0 ran the same full scope on eight cloud x86_64 hosts including RHEL.
+v1.17.0 ran it on six targets, on local virtual machines. **RHEL 9 and RHEL 10
+were not run**: no approved Red Hat subscription path was available for the
+acceptance, and the release is published under a written, time-limited Owner
+exception (until 2027-01-31) that names both targets. The Rocky Linux and
+AlmaLinux results are not RHEL results: **RHEL-specific behaviour and
+compatibility are not verified for v1.17.0.**
+
+On every target the tarball and the extracted executable were verified
+byte-identical (SHA-256) and ran the release acceptance scenario: the scenario
+of v1.16.0 (artifact identity, platform detection, SSH command execution,
+`package` install and remove with independent native verification and
+idempotency, package progress output, `file`, `service`, `command` guards, a
+pre-mutation failure, secret redaction, `audit` including the strict and
+default audit policies, the plugin commands, `recipe_vars`, `systemd_timer`,
+the connection-risk refusal and an approved apply, firewalld 0.3.0 on
+disposable objects, an inactive `nm_connection` profile, `sinter discover`, the
+v1.16.0 resource and bundle checks) plus the v1.17.0 checks: `sinter mcp` over
+stdio with the `2025-03-26` and `2026-07-28` protocols and the built-in Skills,
+the `timeout_seconds` value of `package` (validation only), several installed
+`kernel-core` versions, and SSH observation batching in `plan` and `audit`.
+The per-target results, with the checks that were not applicable and why, are
+in the [v1.17.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.17.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.17.0/acceptance-manifest.json).
 This result covers that scenario on those point releases. It is not a guarantee
-for other point releases or for every environment. The scenario applies
+for other point releases or for every environment. Not verified by the release
+acceptance: a real ChatGPT connection or the official Secure MCP Tunnel client,
+Tunnel Apply (`sinter runner`, signed approvals, FIDO2 hardware keys), named
+multi-tunnel profiles, Skills import, a package command that runs longer than
+300 seconds, and any aarch64 hardware (the released artifact is x86_64 only).
+The scenario applies
 [Resource Plugin](/en/reference/resource-plugins/) resources only as firewalld 0.3.0 on disposable objects (a zone, a
 dummy interface, a source network) over a declared loopback management path (it installs, verifies and removes the
 firewalld 0.2.0 plugin but applies none of its rules); it does not run `nm_connection` activation, deactivation or the
 NetworkManager checkpoint, nor the features new in v1.11.0 (bundles by directory name,
 the recipe search below `recipe_paths`, the `inventory.*` names) or those new in v1.10.0 (selectors,
 inventory detection, the project file, several variables files, the backup store, partial runs).
+Sinter v1.16.0 passed the earlier eight-host acceptance (827 of 840 checks, 0 failed, 13 not applicable;
+[v1.16.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.16.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.16.0/acceptance-manifest.json)).
 Sinter v1.15.0 passed the earlier eight-host acceptance (606 of 608 checks, 0 failed, 2 not applicable;
 [v1.15.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0) and its
 [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.15.0/acceptance-manifest.json)).

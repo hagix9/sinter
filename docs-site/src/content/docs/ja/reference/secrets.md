@@ -228,6 +228,14 @@ identity は自分だけが読めて（`chmod 600`）自分の所有である必
 決して使われません**。リポジトリ内の `identity.age` がシンボリックリンクの場合も
 拒否されます。
 
+**鍵の大文字・小文字（v1.17.0 から、age 0.13.0）。** 鍵は厳格に解析されます。
+`age-keygen` と `sinter secrets keygen` が書くとおり、受信者（recipient）は小文字
+（`age1…`）、identity は大文字（`AGE-SECRET-KEY-1…`）でなければなりません。手で
+逆の大文字・小文字に書き換えた鍵は拒否されます（`recipient #N is not a valid age
+recipient`、`no valid age identity was found`）。元の大文字・小文字に戻してください。
+以前のリリースで作った identity、受信者ファイル、シークレットはそのまま使えます
+（従来の X25519 鍵、age v1 のファイル形式）。
+
 `encrypt` の対話メニュー（2 番目の選択肢）で鍵ペアを作るとき、秘密鍵の置き場所を
 尋ねます。秘密鍵は常にパスフレーズで保護され、置き場所は:
 

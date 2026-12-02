@@ -28,13 +28,13 @@ subcommand, and [Resource Plugins](/en/reference/resource-plugins/#install-a-plu
 `sinter plugin list`, `verify`, `install` and `remove` (from v1.12.0).
 `sinter serve` (from v1.14.0) is described in
 [ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/), and its named
-profiles (`serve --name`, `serve list|check --all|start|stop|status`, unreleased)
+profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
 in [Multiple tunnels](/en/guides/multi-tunnel/); `approve` and
-`approvals` (from v1.15.0), `discover` (from v1.15.0) and `skills` (unreleased)
+`approvals` (from v1.15.0), `discover` (from v1.15.0) and `skills` (since v1.17.0)
 have their own sections below. `help` prints the list above or the help of a
 subcommand.
 
-`sinter --version` prints the version (e.g. `sinter 1.16.0`).
+`sinter --version` prints the version (e.g. `sinter 1.17.0`).
 
 ## validate
 
@@ -275,7 +275,7 @@ Two interactions with the commands above:
   `postgresql_role` (since v1.5.1), whose `psql` runs as the
   cluster owner through `setpriv`.
 
-## skills (unreleased, v1.17.0 development)
+## skills (since v1.17.0)
 
 ```sh
 sinter skills [--registry <DIR>] list

@@ -26,11 +26,11 @@ Commands:
 `secrets`サブコマンドについては[sinter secrets](/ja/reference/secrets/)を、
 `sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）については
 [Resource Plugins](/ja/reference/resource-plugins/#プラグインをインストールする)を参照してください。
-`sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、未公開）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
-`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（未公開）は
+`sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
+`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
-`sinter --version` はバージョンを表示します（例: `sinter 1.16.0`）。
+`sinter --version` はバージョンを表示します（例: `sinter 1.17.0`）。
 
 ## validate
 
@@ -237,7 +237,7 @@ sinter secrets keygen  -y <IDENTITY | ->
   （v1.5.1 から）も同じで、`psql` を `setpriv` でクラスタの所有者と
   して実行します。
 
-## skills（未公開、v1.17.0 開発中）
+## skills（v1.17.0 から）
 
 ```sh
 sinter skills [--registry <DIR>] list

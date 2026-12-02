@@ -3,7 +3,7 @@ title: Resources
 description: The resource model — common fields, ordering, dependencies, notifications.
 ---
 
-Resources are the unit of desired state. v1.16.0 implements twenty-two built-in types:
+Resources are the unit of desired state. v1.17.0 implements twenty-two built-in types:
 `file`, `directory`, `link`, `template`, `command`, `package`, `service`,
 [`systemd_timer`](/en/reference/resources/systemd_timer/) and
 [`nm_connection`](/en/reference/resources/nm_connection/) (both new in v1.15.0),

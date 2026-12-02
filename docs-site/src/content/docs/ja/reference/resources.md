@@ -1,9 +1,9 @@
 ---
 title: リソースリファレンス
-description: v1.16.0 に実装されているすべての組み込み Sinter リソースタイプ。
+description: v1.17.0 に実装されているすべての組み込み Sinter リソースタイプ。
 ---
 
-Sinter v1.16.0 は 22 の組み込みリソースタイプを実装しています（`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
+Sinter v1.17.0 は 22 の組み込みリソースタイプを実装しています（`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
 パラメータはサポートされる完全なセットであり、未知の `with`
 フィールドはスキーマエラーです。
 

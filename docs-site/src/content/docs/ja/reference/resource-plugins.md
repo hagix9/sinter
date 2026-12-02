@@ -10,7 +10,7 @@ Resource Plugin は、`<plugin>.<name>` という名前のリソースタイプ�
 すべて capability catalog から来ます。catalog には、固定のプログラム、オペランドを検査する
 引数テンプレート、各終了ステータスの意味が記載されています。
 
-Sinter v1.16.0 は、公式プラグインを 3 つ（それぞれの catalog とともに）持っています。
+Sinter v1.17.0 は、公式プラグインを 3 つ（それぞれの catalog とともに）持っています。
 
 | プラグイン | リソースタイプ | リリース |
 |------------|----------------|----------|
@@ -202,11 +202,13 @@ firewalld 0.3.0 の終了コードは、同じ 3 つのシステムと Ubuntu 26
 検証していないこと:
 
 - ほかの OS と firewalld の版。Sinter は版を確認しません。
-- 8 ラベルの[リリース受入](/ja/compatibility/platforms/)は、v1.12.0 から `sinter plugin` の
+- [リリース受入](/ja/compatibility/platforms/)は、v1.12.0 から `sinter plugin` の
   コマンドと、mutate の許可がない場合の `plan` と `apply` の拒否を確認します。v1.15.0 からは、
   宣言した loopback の管理経路で、使い捨ての対象（zone、ダミーの interface、source のネットワーク、
   reload の handler）にだけ firewalld 0.3.0 を実行します。firewalld 0.1.0 と 0.2.0 の変更と、
-  実際の管理経路での変更は行いません。
+  実際の管理経路での変更は行いません。v1.17.0 では、どちらも
+  Ubuntu 24.04/26.04、Rocky Linux 9/10、AlmaLinux 9/10 で実行しました。RHEL 9/10 は
+  実行していません。
 - 実機での Sinter 自身のタイムアウト（結果が分からない変更で、indeterminate として報告されます）。
   テストでだけ確認しています。
 - ハードリンクのないファイルシステムのコントローラーへのインストール（その場合 install は

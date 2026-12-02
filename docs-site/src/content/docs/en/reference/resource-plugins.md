@@ -11,7 +11,7 @@ from a plugin runs in Sinter. Every program a plugin can run comes from a
 capability catalog that lists fixed programs, argument templates with checked
 operands, and the meaning of each exit status.
 
-Sinter v1.16.0 carries three first-party plugins, each with its catalog:
+Sinter v1.17.0 carries three first-party plugins, each with its catalog:
 
 | Plugin | Resource types | Releases |
 |--------|----------------|----------|
@@ -226,12 +226,14 @@ Ubuntu 26.04 (firewalld 2.3.1).
 Not verified:
 
 - Other OS and firewalld versions. Sinter does not check the version.
-- The eight-label [release acceptance](/en/compatibility/platforms/) checks, from
+- The [release acceptance](/en/compatibility/platforms/) checks, from
   v1.12.0, the `sinter plugin` commands and the refusal of `plan` and `apply`
   without a mutate permission. From v1.15.0 it also runs firewalld 0.3.0 on
   disposable objects only (a zone, a dummy interface, a source network, the
   reload handler) over a declared loopback management path. It makes no
   firewalld 0.1.0 or 0.2.0 change and no change on a real management path.
+  In v1.17.0 both ran on Ubuntu 24.04/26.04, Rocky Linux 9/10 and AlmaLinux
+  9/10; RHEL 9/10 were not run.
 - Sinter's own timeout on a real host (a mutation whose outcome is unknown, reported
   as indeterminate). It is covered by tests only.
 - Installing plugins on controllers whose file systems have no hard links (install

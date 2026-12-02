@@ -100,14 +100,14 @@ export function buildWebmcp(locale: Locale) {
           name: 'RHEL 9',
           arch: 'x86_64',
           packageBackend: 'dnf',
-          status: 'supported, acceptance-tested',
+          status: 'supported; acceptance-tested up to v1.16.0, not run for v1.17.0 (Owner exception until 2027-01-31); RHEL-specific behaviour not verified for v1.17.0',
           acceptanceReference: 'RHEL 9.8 x86_64',
         },
         {
           name: 'RHEL 10',
           arch: 'x86_64',
           packageBackend: 'dnf',
-          status: 'supported, acceptance-tested',
+          status: 'supported; acceptance-tested up to v1.16.0, not run for v1.17.0 (Owner exception until 2027-01-31); RHEL-specific behaviour not verified for v1.17.0',
           acceptanceReference: 'RHEL 10.2 x86_64',
         },
         {
@@ -134,12 +134,12 @@ export function buildWebmcp(locale: Locale) {
       requirements: requirementsI18n[locale],
     },
     installation: {
-      release: 'v1.16.0',
+      release: 'v1.17.0',
       artifacts: [
-        'sinter-v1.16.0-linux-x86_64.tar.gz',
+        'sinter-v1.17.0-linux-x86_64.tar.gz',
         'SHA256SUMS',
       ],
-      releaseUrl: 'https://github.com/hagix9/sinter/releases/tag/v1.16.0',
+      releaseUrl: 'https://github.com/hagix9/sinter/releases/tag/v1.17.0',
     },
   };
 }

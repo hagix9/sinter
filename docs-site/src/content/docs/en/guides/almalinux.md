@@ -12,6 +12,10 @@ resources over real SSH with `sudo -n`. AlmaLinux 9/10 are the supported
 version lines; 9.8 and 10.2 are the verified references, not independent
 evidence for every other minor release.
 
+**v1.17.0:** AlmaLinux 9.9 and AlmaLinux 10.3 ran the full-scope release
+acceptance (every check). These are AlmaLinux results, not RHEL results. See
+[Supported Platforms](/en/compatibility/platforms/).
+
 ## Requirements
 
 | Requirement | Notes |

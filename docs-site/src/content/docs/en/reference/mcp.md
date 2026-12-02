@@ -23,7 +23,7 @@ sinter mcp --targets-file targets.toml
 Transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. stdout
 carries protocol frames only; diagnostics go to stderr.
 
-Protocol revisions (unreleased, v1.17.0 development): the server answers
+Protocol revisions (since v1.17.0): the server answers
 both eras in one process.
 
 - **Legacy `2025-03-26`** (unchanged): `initialize`, `ping`, `tools/list`,
@@ -256,7 +256,7 @@ evidence is the scripted-target boundary tests.
   to remote clients requires a separate transport bridge operated outside
   Sinter.
 - Sequential request handling; the server is a single stdio process.
-- The Skills extension and the `2026-07-28` path are unreleased (v1.17.0
-  development); whether the Secure MCP Tunnel relays them is not verified.
+- The Skills extension (Beta) and the `2026-07-28` path are new in v1.17.0;
+  whether the Secure MCP Tunnel relays them is not verified.
 - Sinter distributes Linux x86_64 artifacts only; `sinter mcp` on other
   platforms is a build-from-source capability, not a shipped artifact.

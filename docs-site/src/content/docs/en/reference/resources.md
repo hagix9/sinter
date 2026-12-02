@@ -1,9 +1,9 @@
 ---
 title: Resource Reference
-description: All built-in Sinter resource types implemented in v1.16.0.
+description: All built-in Sinter resource types implemented in v1.17.0.
 ---
 
-Sinter v1.16.0 implements twenty-two built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
+Sinter v1.17.0 implements twenty-two built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
 complete supported set — unknown `with` fields are schema errors.
 
 | Type | Purpose | Key parameters |

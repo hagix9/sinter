@@ -23,7 +23,7 @@ sinter mcp --targets-file targets.toml
 トランスポートはstdin/stdout上のnewline-delimited JSON-RPC 2.0です。
 stdoutはプロトコルフレームのみを運び、diagnosticはstderrへ出力されます。
 
-プロトコルリビジョン（未公開、v1.17.0 開発中）: 1つのプロセスで両方の世代に
+プロトコルリビジョン（v1.17.0 から）: 1つのプロセスで両方の世代に
 応答します。
 
 - **従来の `2025-03-26`**（変更なし）: `initialize`、`ping`、`tools/list`、
@@ -258,7 +258,7 @@ scripted targetに対するboundary testです。
   リモートクライアントへの公開には、Sinterの外で運用する別の
   トランスポートブリッジが必要です。
 - リクエストは逐次処理。サーバは単一のstdioプロセスです。
-- Skills 拡張と `2026-07-28` の経路は未公開です（v1.17.0 開発中）。Secure MCP
+- Skills 拡張（Beta）と `2026-07-28` の経路は v1.17.0 で加わりました。Secure MCP
   Tunnel がこれらを中継するかは確認していません。
 - SinterはLinux x86_64アーティファクトのみを配布します。他の
   プラットフォームでの`sinter mcp`はソースビルドのcapabilityであり、

@@ -237,6 +237,14 @@ identity must be readable only by you (`chmod 600`) and owned by you, otherwise
 it is refused. A plaintext `identity.age` found inside a repository is **never**
 used automatically; an `identity.age` symlink in a repository is refused.
 
+**Key case (since v1.17.0, age 0.13.0).** Keys are parsed strictly: a recipient
+must be lowercase (`age1…`) and an identity uppercase (`AGE-SECRET-KEY-1…`),
+as `age-keygen` and `sinter secrets keygen` write them. A key hand-edited into
+the other case is refused (`recipient #N is not a valid age recipient`,
+`no valid age identity was found`); restore its original case. Identities,
+recipient files and secrets made with earlier releases keep working unchanged
+(classic X25519 keys, age v1 file format).
+
 When you create a key pair interactively (the second menu choice of
 `encrypt`), Sinter asks where to keep the private key. It is always protected by
 a passphrase, and:
