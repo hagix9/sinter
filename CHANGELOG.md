@@ -2,7 +2,7 @@
 
 All notable changes to Sinter are documented in this file.
 
-## [Unreleased]
+## [1.17.0] - 2026-12-02
 
 ### Added
 
@@ -107,7 +107,7 @@ All notable changes to Sinter are documented in this file.
   protocol eras; before, the first got no answer and the second `-32601`.
   A 2026-07-28 request with a `null` id is `-32600`. Valid requests are
   answered exactly as before.
-- Skills import screening (unreleased feature) refuses credential-store file
+- Skills import screening (new in this release) refuses credential-store file
   names (`.netrc`, `.pgpass`, `.git-credentials`, `.htpasswd`, SSH private
   key names, key stores), reads `.netrc` and `.pgpass` line syntax, applies
   its rules again after decoding `%XX` punctuation and `\uXXXX` / `\xXX`
@@ -176,15 +176,26 @@ All notable changes to Sinter are documented in this file.
   accepts an approved digest of such a set only together with the decision's
   SHA-256 (`--approved-owner-exceptions-sha256`); `/2` and `/3` sets verify
   unchanged.
+- The local SSH target driver (`run-target-ssh.sh`) records the post-acceptance collector and its
+  helpers in each run's runtime record, as the GCE driver does, so that a local Tier R or Tier F
+  acceptance can be approved through an approval set `/4`.
 
 ### Security
 
-- An advisory exception for RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, fixed in 5.1.0, through
-  `age` 0.12.1 and x25519-dalek 2.0.1) is added for the root lockfile until 2027-01-31
-  (re-evaluated by 2027-01-24). The advisory concerns the AVX-512 backend for Edwards and
-  Ristretto scalar multiplication and states that x25519-dalek's x-only multiplication is
-  unaffected; in 4.1.3 that backend is built only on nightly, and releases are built with stable
-  rustc 1.98.1. It is an accepted risk based on a static review, not a fix.
+- `age` is updated from 0.12.1 to 0.13.0 (released 2026-12-01). Its new dependencies use the
+  fixed curve25519-dalek 5.1.0 (through x25519-dalek 3) and crypto-bigint 0.7.11 (through
+  p256 0.14), so RUSTSEC-2026-0620 and RUSTSEC-2026-0387 no longer apply and their advisory
+  exceptions are removed from `osv-scanner.toml`; the RUSTSEC-2026-0620 exception added after
+  v1.16.0 is thereby closed. The RUSTSEC-2026-0374 exception (basic-toml, unmaintained, build
+  time only through `age`'s localization macros) remains until 2027-01-31.
+- Secrets keep the classic age X25519 recipients and the age v1 file format: identities, recipient
+  files and secrets written with age 0.12.1 work unchanged with age 0.13.0 and the reverse
+  (checked across both builds and with the Go-age test fixtures). age 0.13.0 parses keys more
+  strictly: a recipient must be lowercase (`age1...`) and an identity uppercase
+  (`AGE-SECRET-KEY-1...`), as `age-keygen` and `sinter secrets keygen` write them, and a key with
+  nonzero trailing padding bits is refused (as age 0.11 did). A hand-edited key in the other case
+  is now refused (`recipient #N is not a valid age recipient`, `no valid age identity was found`);
+  restore its original case.
 
 ## [1.16.0] - 2026-11-28
 
