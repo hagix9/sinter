@@ -1500,8 +1500,9 @@ impl SshExecutor {
                 // Defensive: keep the session timeout at most one short slice
                 // after dispatch. libssh2 consults it only for blocking waits,
                 // which this non-blocking loop does not make; it bounds any
-                // blocking path a future change might add (x86_64 gate T-8
-                // measured 5.2 s -> 4.7 s with it, cause not isolated).
+                // blocking path a future change might add. (The T-8 overshoot
+                // on the emulated x86_64 gate came from a per-call zeroizing
+                // stdin copy, removed separately.)
                 bound_session_timeout(&self.session, deadline);
                 let mut progressed = false;
 

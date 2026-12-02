@@ -562,13 +562,19 @@ class Sanitizer(HarnessCase):
             self.assertIn(kept, out)
 
     def test_check_lines_naming_hostname_are_kept(self):
-        text = ("== check v116-hostname ok\n"
-                "hostname=fixture-host-1\nhostname: fixture-host-2\nHostname fixture-host-3\n")
-        p = self.sanitize(text)
+        kept = ["== check v116-hostname ok", "== check v116-hostname FAIL",
+                "== check v116-hostname NOT_APPLICABLE reason"]
+        names = {"hostname=fixtureone": "fixtureone", "hostname: fixturetwo": "fixturetwo",
+                 "Hostname fixturethree": "fixturethree", "x-hostname: fixturefour": "fixturefour",
+                 "hostnamectl set-hostname fixturefive": "fixturefive",
+                 "--hostname fixturesix": "fixturesix", "--hostname=fixtureseven": "fixtureseven",
+                 "hostname\tfixtureeight": "fixtureeight"}
+        p = self.sanitize("\n".join(kept + list(names)) + "\n")
         self.assertEqual(p.returncode, 0, p.stderr)
         out = read(self.sanitized)
-        self.assertIn("== check v116-hostname ok\n", out)
-        for leaked in ["fixture-host-1", "fixture-host-2", "fixture-host-3"]:
+        for line in kept:
+            self.assertIn(line + "\n", out)
+        for leaked in names.values():
             self.assertNotIn(leaked, out)
 
 
