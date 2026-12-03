@@ -109,7 +109,7 @@ sinter approvals list                                         # unused, used, ex
   `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
   after a cut connection is never guaranteed.**
 
-## Tunnel apply: what is refused before anything runs (v1.18.0)
+## Tunnel apply: what is refused before anything runs (v1.18.0+)
 
 A request through the tunnel is refused at the request, again when the Owner
 prepares the approval and again by the runner, before any connection, and a
@@ -127,8 +127,8 @@ signed approval does not lift the refusal. Refused through the tunnel:
 High-risk paths (for example `/etc/sudoers*`, `/etc/systemd/`, PAM, cron,
 `/root`) are class high and need the high-risk signing rules. The refused
 resources stay available on the controller with `sinter apply`, decided by a
-person. v1.17.0 does not refuse them through the tunnel: keep them out of
-recipes published to a v1.17.0 tunnel.
+person. These tunnel refusals were added in v1.18.0; an older tunnel does
+not refuse them, so keep them out of recipes published to it.
 
 ## Reading apply results
 
