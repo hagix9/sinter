@@ -15,6 +15,8 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -199,7 +201,7 @@ impl Lab {
         let shim_dir = d.join("shim");
         std::fs::create_dir(&shim_dir).unwrap();
         let shim = shim_dir.join("ssh");
-        std::fs::write(
+        exec_stub::write_executable(
             &shim,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}/ssh-calls.log'\nexec '{}' -F '{}/ssh_config' \"$@\"\n",
@@ -207,8 +209,7 @@ impl Lab {
                 real_ssh().display(),
                 d.display()
             ),
-        )
-        .unwrap();
+        );
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         Some(Lab { dir, web, db })
     }

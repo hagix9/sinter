@@ -1,0 +1,222 @@
+# Version-bearing points of the repository (v1.18.0,
+# docs/design/v1.18.0/release-hardening.md §2.1 and §2.3).
+#
+# release/check_versions.py reads this table. Every point names its paths, how
+# the version is read (extract) and which step owns it (owner):
+#   rc       changed at step 2 (RC_COMMIT): must name the release version at the
+#            RC and in the docs commit D
+#   docs     changed only in the docs commit D (RELEASE.md step 12b): must still
+#            name the previous release at the RC and must not mention the new
+#            version there (unless announce = "split"); must name the release
+#            version in D
+#   embedded built into the binary and owned by no step: must carry no version
+#            (option A of §2.2); the prose of the built-in Skills is checked by
+#            `check_versions.py --skills` (allow-list, §2.2.1)
+#   known    names versions as stable history or as data of its own version
+#            line; recognised by the inventory, never value-checked
+# extract: regex (pattern with one group; match = "first" takes the first hit,
+# otherwise every hit must name the same version), json-key / absent-json-key
+# (key), path-exists ({version} is replaced), none.
+# Only the TOML subset of release/acceptance_impact.py is accepted: tables,
+# arrays of tables, strings and arrays of strings; patterns are single-line
+# basic strings kept verbatim (no escapes are processed in them).
+
+schema = "sinter-version-points/1"
+
+# ---- rc-owned (step 2) --------------------------------------------------------
+[[point]]
+id = "V1"
+paths = ["Cargo.toml"]
+owner = "rc"
+extract = "regex"
+match = "first"
+pattern = "(?m)^version = \"(\d+\.\d+\.\d+)\""
+
+[[point]]
+id = "V2"
+paths = ["Cargo.lock"]
+owner = "rc"
+extract = "regex"
+pattern = "name = \"sinter\"\nversion = \"(\d+\.\d+\.\d+)\""
+
+[[point]]
+id = "V3"
+paths = ["CHANGELOG.md"]
+owner = "rc"
+extract = "regex"
+match = "first"
+pattern = "(?m)^## \[(\d+\.\d+\.\d+)\] - "
+
+# ---- embedded in the binary (no step; must carry no version) ------------------
+[[point]]
+id = "V5"
+paths = ["skills/builtin/sinter-resource-reference/references/resources.json"]
+owner = "embedded"
+extract = "absent-json-key"
+key = "version"
+
+[[point]]
+id = "V16"
+paths = ["skills/builtin/**"]
+owner = "known"
+note = "built-in Skills prose: checked by check_versions.py --skills (allow-list), never by value"
+
+# ---- docs-owned (docs commit D, step 12b) -------------------------------------
+[[point]]
+id = "V6"
+paths = ["docs-site/src/data/resources.json"]
+owner = "docs"
+extract = "json-key"
+key = "version"
+
+[[point]]
+id = "V8"
+paths = ["docs-site/src/data/build-webmcp.ts"]
+owner = "docs"
+extract = "regex"
+pattern = "release: 'v(\d+\.\d+\.\d+)'"
+
+[[point]]
+id = "V8b"
+paths = ["docs-site/src/data/build-webmcp.ts"]
+owner = "docs"
+extract = "regex"
+pattern = "releases/tag/v(\d+\.\d+\.\d+)'"
+
+[[point]]
+id = "V8c"
+paths = ["docs-site/src/data/build-webmcp.ts"]
+owner = "docs"
+extract = "regex"
+pattern = "'sinter-v(\d+\.\d+\.\d+)-linux-x86_64\.tar\.gz'"
+
+[[point]]
+id = "V9"
+paths = ["docs-site/public/llms.txt"]
+owner = "docs"
+extract = "regex"
+pattern = "release: v(\d+\.\d+\.\d+) \("
+
+[[point]]
+id = "V10"
+paths = ["docs-site/src/data/doc-index.json"]
+owner = "docs"
+extract = "regex"
+pattern = "Recipe examples based on v(\d+\.\d+\.\d+) functionality"
+
+[[point]]
+id = "V10ja"
+paths = ["docs-site/src/data/doc-index.ja.json"]
+owner = "docs"
+extract = "regex"
+pattern = "v(\d+\.\d+\.\d+) の機能に基づくレシピ例"
+
+[[point]]
+id = "V11"
+paths = ["docs-site/**"]
+owner = "docs"
+note = "the documentation site (pages, data, public files, scripts): no mention of the new version before publication"
+
+[[point]]
+id = "V12"
+paths = [".devcontainer/install-sinter.sh"]
+owner = "docs"
+extract = "regex"
+pattern = "SINTER_VERSION=v(\d+\.\d+\.\d+) "
+
+[[point]]
+id = "V13"
+paths = [".github/workflows/start.yml"]
+owner = "docs"
+extract = "regex"
+pattern = "= \"sinter (\d+\.\d+\.\d+)\""
+
+[[point]]
+id = "V14"
+paths = ["examples/start/README.md"]
+owner = "docs"
+extract = "regex"
+pattern = "v(\d+\.\d+\.\d+) release into"
+
+[[point]]
+id = "V14ja"
+paths = ["examples/start/README.ja.md"]
+owner = "docs"
+extract = "regex"
+pattern = "公開済みの Sinter v(\d+\.\d+\.\d+)"
+
+[[point]]
+id = "V15"
+paths = ["release/evidence/v{version}/acceptance-manifest.json"]
+owner = "docs"
+extract = "path-exists"
+
+[[point]]
+id = "V4"
+paths = ["README.md"]
+owner = "docs"
+announce = "split"
+extract = "regex"
+pattern = "Sinter \*\*v(\d+\.\d+\.\d+)\*\* is the current release"
+
+[[point]]
+id = "V4ja"
+paths = ["README.ja.md"]
+owner = "docs"
+announce = "split"
+extract = "regex"
+pattern = "Sinter \*\*v(\d+\.\d+\.\d+)\*\* は現在のリリース"
+
+# ---- known: stable history, own version lines, sources reviewed at step 3 ----
+[[point]]
+id = "H-history"
+paths = ["CHANGELOG.md", "DESIGN.md", "RELEASE.md", "docs/design/**", "docs/adr/**", "release/evidence/**",
+  "release/ACCEPTANCE_EVIDENCE.md", "release/acceptance-harness/README.md", "release/local-gate/README.md"]
+owner = "known"
+note = "release history and designs: name the release a fact belongs to"
+
+[[point]]
+id = "H-release-tools"
+paths = ["release/acceptance-harness/**", "release/local-gate/**", "release/*.py", "release/acceptance-impact.toml",
+  "release/tests/**"]
+owner = "known"
+note = "release tooling and its tests: check ids and fixtures named after the release that added them"
+
+[[point]]
+id = "H-sources"
+paths = ["src/locale.rs", "src/main.rs", "src/mcp.rs", "src/mcp_boundary_tests.rs", "src/model.rs", "src/operate/plan.rs",
+  "src/operate/policy.rs", "src/operate/runner.rs", "src/serve.rs", "src/skills/mod.rs", "tests/cli.rs", "tests/locale.rs",
+  "tests/mcp.rs", "tests/mcp_conformance.rs", "tests/package_accounts.rs", "tests/fixtures/removal_r1/*.tsv"]
+owner = "known"
+note = "sources: comments and messages that name the release a behaviour came with; reviewed at step 3 (a new file fails the inventory)"
+
+[docs]
+# RELEASE.md step 12b: the only paths D may change
+allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
+  "examples/start/README.md", "examples/start/README.ja.md", "release/evidence/v*/acceptance-manifest.json"]
+# data built into the binary: byte-identical between RC and D
+embedded = ["skills/builtin/**"]
+
+[inventory]
+ignore = []
+# test sources that read a path of the docs allow-list (D-impacted product tests, §2.4)
+d_impact_pattern = "docs-site|(?<![\w/.-])README(\.ja)?\.md|\.devcontainer|workflows/start\.yml|examples/start|release/evidence"
+d_impact_sources = ["src/**/*.rs", "tests/**/*.rs", "tests/**/*.py", "release/tests/*.py", "gateway/tests/*.rs"]
+# reads the repository's docs data or pages (run on Dc and D, RELEASE.md steps 2c and 12b):
+#   src/skills/tests.rs (m5: embedded resource reference = docs data), src/model.rs (recipe walkers over
+#   docs-site/src), tests/file_merge.rs (two docs pages), tests/installer/test_install.py (install.sh copy)
+# names a docs path only in comments or synthetic fixtures (kept listed so a new reader is noticed):
+#   src/progress_tty/tests.rs, tests/platform_next.rs, release/tests/test_acceptance_impact.py,
+#   release/tests/test_acceptance_v1150.py, release/tests/test_approval_set_tier_r.py,
+#   release/tests/test_check_versions.py
+# reads docs-site/package.json (the npm scripts a workflow may call): release/tests/test_workflow_contract.py
+d_impact_tests = ["src/skills/tests.rs", "src/model.rs", "tests/file_merge.rs", "tests/installer/test_install.py",
+  "src/progress_tty/tests.rs", "tests/platform_next.rs", "release/tests/test_acceptance_impact.py",
+  "release/tests/test_acceptance_v1150.py", "release/tests/test_approval_set_tier_r.py",
+  "release/tests/test_check_versions.py", "release/tests/test_workflow_contract.py"]
+
+[skills]
+# built-in Skills are embedded in the binary: an unallowed version wording fails
+fail_roots = ["skills/builtin"]
+# the repository's agent skill is a snapshot pinned to the release it names; listed for the step-3 review
+report_roots = [".agents/skills"]

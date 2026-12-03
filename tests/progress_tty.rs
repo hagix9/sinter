@@ -19,6 +19,8 @@
 //! host belongs to the later full WP-PROGRESS gate.
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::FromRawFd;
@@ -80,7 +82,7 @@ impl Fx {
         std::fs::create_dir_all(&bin_dir).unwrap();
         let out = self.write("ssh_g.txt", g);
         let p = bin_dir.join("ssh");
-        std::fs::write(&p, format!("#!/bin/sh\ncat '{out}'\n")).unwrap();
+        exec_stub::write_executable(&p, format!("#!/bin/sh\ncat '{out}'\n"));
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }

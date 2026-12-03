@@ -17,6 +17,30 @@ local-gate scripts classified by role, count 20), M-11 (§2.2.1, allow-list
 check applied to the real files, evidence `residual/m11/`), L-12 to L-14
 (§5.2, §5.3), L-15 (§3.2), L-16 (§6.2), L-17 (§6.3).
 
+Implementation note (2026-12-03, branch `work/v1.18.0-hardening`, self-reviewed
+only): L26 option A, L27, L28, L29 (separate-process writer
+`tests/common/exec_stub.rs`), the L20 table and coverage test and the L21
+step-2 procedure are implemented as designed, with these differences:
+`.agents/skills/**` is scanned in report mode (it is a snapshot pinned to
+v1.5.1; rewriting it is out of scope); at `--stage rc` a mention of the new
+version outside a stable form fails in the files of the docs-owned machine
+points and is a review note in the documentation prose (development pages
+legitimately describe the coming release and are published only with `D`;
+the v1.17.0 RC had 26 such lines); the expected skips are a committed list
+(`release/expected-skips.txt`); not implemented: `release/make_docs_commit.py`,
+the `D` log digest in the approval set and the mechanical tier-record order
+check in `make_approval_set.py` (the review checks both by hand).
+Audit remediation r1 (2026-12-03, `AUDIT-HARDENING.md` M-1..M-3 and LOW
+L-1..L-4, L-7, L-9): `--skills` honours `--rev` and both stages run the Skill
+wording check; `--stage docs` requires `RC_COMMIT` to be the only parent;
+shard record metadata is type-checked and indices sort numerically;
+`--print-steps-json` reports `linux_only` and the commands of function steps;
+`--shard` needs `--only release-tests` and `--expect-commit` a full SHA; a
+shard removes its old record first; the contract check refuses
+`continue-on-error` other than false and `if:` other than `always()` in
+`ci.yml`; `release-tests` stops with a reason when `shasum` is missing
+(RELEASE.md §Step 12b lists the Linux VM prerequisites).
+
 ## 1. What went wrong in v1.17.0 (facts this design starts from)
 
 1. **Version split between embedded and docs data (L26).** The unit test

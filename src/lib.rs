@@ -90,3 +90,10 @@ pub(crate) mod tuned_engine;
 pub mod value;
 pub mod varsfile;
 pub mod yaml;
+
+/// Test-only helper shared with the integration and gateway tests: writes an
+/// executable stub in a separate process so that no test thread holds a
+/// writable descriptor of it (ETXTBSY race, V117-L29).
+#[cfg(test)]
+#[path = "../tests/common/exec_stub.rs"]
+pub(crate) mod exec_stub;

@@ -119,6 +119,56 @@ class Table(unittest.TestCase):
         # every matching rule adds its areas: a test file inside a resource directory also selects that resource
         self.assertEqual(self.sel(["src/plugin/run_tests.rs"])["areas"], ["local", "plugin"])
 
+    def test_every_tracked_path_is_mapped_or_full(self):
+        # V117-L20 (release-hardening.md §6.1): no tracked path is "unknown" at HEAD, so a new
+        # top-level directory fails here instead of forcing Tier F at release time
+        repo = os.path.dirname(REL)
+        p = subprocess.run(["git", "-C", repo, "ls-files", "-z"], capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        paths = [x for x in p.stdout.decode("utf-8").split("\0") if x]
+        self.assertGreater(len(paths), 500)
+        unknown = [x for x in paths if not any(r.match(x) for r in self.t["full_scope_re"])
+                   and not any(any(g.match(x) for g in rx) for rx, _ in self.t["rules"])]
+        self.assertEqual(unknown, [])
+
+    def test_local_gate_scripts_are_classified_by_role(self):
+        # audit M-10: build inputs, artifact inspection and shared scripts change what is built or
+        # accepted, so they select the full scope; only the gate-only scripts are local
+        full = ["make-source-archive.sh", "vm/builder-source-verify.sh", "vm/builder-prepare.sh", "vm/build-remote.sh",
+                "vm/relv-remap.sh", "verify-artifact.sh", "vm/builder-inspect.sh", "vm/b9-inspect.py",
+                "vm/builder-record.sh", "vm/builder-collect.sh", "vm/remote-sha256-manifest.sh", "run-local-gate.sh",
+                "vm/relv-host-lib.sh", "vm/lg-step.sh", "vm/lg-exec.sh"]
+        gate_only = ["gate-record.py", "vm/gate-checkout.sh", "vm/gate-host-prepare.sh",
+                     "vm/gate-host-postreboot-check.sh", "vm/linux-gate.sh"]
+        self.assertEqual(len(full) + len(gate_only), 20)
+        for f in full:
+            with self.subTest(f):
+                self.assertTrue(self.sel(["release/local-gate/" + f])["full_scope"])
+        for f in gate_only:
+            with self.subTest(f):
+                r = self.sel(["release/local-gate/" + f])
+                self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["local"])
+        self.assertEqual(self.sel(["release/local-gate/README.md"])["areas"], ["docs"])
+        # a new script there is unknown (full scope) until it is classified
+        r = self.sel(["release/local-gate/vm/new-step.sh"])
+        self.assertTrue(r["full_scope"]); self.assertIn("unknown", r["areas"])
+        tracked = subprocess.run(["git", "-C", os.path.dirname(REL), "ls-files", "release/local-gate"],
+                                 capture_output=True, text=True).stdout.split()
+        self.assertEqual(sorted(tracked), sorted(["release/local-gate/" + f for f in full + gate_only]
+                                                 + ["release/local-gate/README.md"]))
+
+    def test_installer_devcontainer_and_agents(self):
+        self.assertTrue(self.sel(["install.sh"])["full_scope"])
+        for p in (".devcontainer/devcontainer.json", ".devcontainer/install-sinter.sh",
+                  ".agents/skills/sinter/agents/openai.yaml", ".agents/skills/sinter/assets/sinter-icon.png"):
+            with self.subTest(p):
+                r = self.sel([p])
+                self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["docs"])
+        for p in ("release/check_versions.py", "release/check_workflow_contract.py", "release/version-points.toml",
+                  "release/expected-skips.txt", "tests/common/exec_stub.rs"):
+            with self.subTest(p):
+                self.assertEqual(self.sel([p])["areas"], ["local"])
+
 
 class Inconsistent(unittest.TestCase):
     def run_tool(self, text, *args):

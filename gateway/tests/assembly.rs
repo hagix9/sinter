@@ -5,13 +5,15 @@
 //! contract negatives. Run requires the root `sinter` binary:
 //! `cargo build` in the repo root (or SINTER_BIN env).
 
-use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+#[path = "../../tests/common/exec_stub.rs"]
+mod exec_stub;
 
 fn gw_bin() -> &'static str {
     env!("CARGO_BIN_EXE_sinter-gateway")
@@ -476,16 +478,13 @@ fn version_reports_test_auth_flag() {
     );
 }
 
-/// Write an executable stub `sinter` script; returns its path.
+/// Write an executable stub `sinter` script; returns its path. The file is
+/// written by a separate process (`exec_stub`, V117-L29): this test binary
+/// never holds a writable descriptor of a stub, so a process another test
+/// starts meanwhile cannot make the stub's execve fail with ETXTBSY.
 fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
-    let mut f = std::fs::File::create(&p).unwrap();
-    write!(f, "#!/bin/sh\n{body}").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    exec_stub::write_executable(&p, format!("#!/bin/sh\n{body}"));
     p
 }
 

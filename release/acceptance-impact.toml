@@ -42,6 +42,20 @@ full_scope = [
   "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/securefile.rs", "src/paths.rs",
+  # the installer (an `installer` area is not decided yet; release-hardening.md §6.1)
+  "install.sh",
+  # release/local-gate by role (v1.18.0, release-hardening.md §6.1, audit M-10). Explicit paths, never a
+  # glob: a new file in the directory is "unknown" (full scope) until it is classified.
+  # build inputs: source transport, build environment, pinned toolchain, build command and rustflags
+  "release/local-gate/make-source-archive.sh", "release/local-gate/vm/builder-source-verify.sh",
+  "release/local-gate/vm/builder-prepare.sh", "release/local-gate/vm/build-remote.sh", "release/local-gate/vm/relv-remap.sh",
+  # frozen-artifact identity and inspection: decide whether the built bytes are accepted
+  "release/local-gate/verify-artifact.sh", "release/local-gate/vm/builder-inspect.sh", "release/local-gate/vm/b9-inspect.py",
+  "release/local-gate/vm/builder-record.sh", "release/local-gate/vm/builder-collect.sh",
+  "release/local-gate/vm/remote-sha256-manifest.sh",
+  # shared by the builder and the gate (controller, sourced library, step runners)
+  "release/local-gate/run-local-gate.sh", "release/local-gate/vm/relv-host-lib.sh", "release/local-gate/vm/lg-step.sh",
+  "release/local-gate/vm/lg-exec.sh",
 ]
 
 [deps]
@@ -166,7 +180,9 @@ targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "
 
 # ---- path rules (every match adds its areas; no match = unknown = full) ------
 [[path]]
-globs = ["docs/**", "docs-site/**", "*.md", "submission/**", "assets/**", "LICENSE-*", "**/*.md"]
+# .devcontainer and .agents are documentation-side helpers the shipped binary does not contain (§6.1)
+globs = ["docs/**", "docs-site/**", "*.md", "submission/**", "assets/**", "LICENSE-*", "**/*.md", ".devcontainer/**",
+  ".agents/**"]
 areas = ["docs"]
 
 [[path]]
@@ -179,7 +195,10 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   "release/acceptance-harness/collect-evidence.py", "release/acceptance-harness/finalize-verdict.sh",
   "release/acceptance-harness/approve.py", "release/acceptance-harness/sanitize.py",
   "release/acceptance-harness/derive-expected-checks.sh", "release/acceptance-harness/remote-cleanup.sh",
-  "release/acceptance-harness/harness.env.example", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
+  "release/acceptance-harness/harness.env.example", "release/expected-skips.txt", "release/version-points.toml",
+  # release/local-gate, step-4 gate only (the gate runs on every release; these scripts do not build the binary)
+  "release/local-gate/gate-record.py", "release/local-gate/vm/gate-checkout.sh", "release/local-gate/vm/gate-host-prepare.sh",
+  "release/local-gate/vm/gate-host-postreboot-check.sh", "release/local-gate/vm/linux-gate.sh", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
   "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**"]
 areas = ["local"]
 

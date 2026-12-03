@@ -7,6 +7,8 @@
 //! records every call.
 
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -29,14 +31,13 @@ impl Fx {
         let bin = f.path("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         let p = bin.join("ssh");
-        std::fs::write(
+        exec_stub::write_executable(
             &p,
             format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf 'hostname 127.0.0.1\\n'\n",
                 f.path("ssh.log").display()
             ),
-        )
-        .unwrap();
+        );
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         f

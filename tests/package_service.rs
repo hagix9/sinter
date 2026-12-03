@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 mod common;
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 
 use common::*;
 use sinter::engine::Mode;
@@ -439,11 +441,10 @@ fn unremoved_unit_after_removal_fails_under_strict_mode() {
     // The removal "succeeds" but systemd still reports the unit as loaded.
     let dir = trusted_root("f03-still-loaded");
     let query = dir.join("systemctl-still-loaded");
-    std::fs::write(
+    exec_stub::write_executable(
         &query,
         "#!/bin/sh\necho LoadState=loaded\necho ActiveState=active\n",
-    )
-    .unwrap();
+    );
     std::fs::set_permissions(&query, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_unit_precondition_fails_unless_strict(
         "unit not absent after removal",

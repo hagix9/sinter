@@ -5,6 +5,8 @@
 //! `--dest` paths with spaces).
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,18 +40,16 @@ impl Fx {
         // a fake "remote": ssh runs the command locally, sudo is transparent
         let bin = d.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        fs::write(
+        exec_stub::write_executable(
             bin.join("ssh"),
             "#!/bin/bash\nwhile [ $# -gt 0 ]; do case \"$1\" in -o|-i|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done\nshift\nexec bash -c \"$*\"\n",
-        )
-        .unwrap();
-        fs::write(bin.join("sudo"), "#!/bin/sh\nexec \"$@\"\n").unwrap();
+        );
+        exec_stub::write_executable(bin.join("sudo"), "#!/bin/sh\nexec \"$@\"\n");
         // the "target" may be a macOS developer machine without GNU coreutils
-        fs::write(
+        exec_stub::write_executable(
             bin.join("sha256sum"),
             "#!/bin/sh\nif [ -x /usr/bin/sha256sum ]; then exec /usr/bin/sha256sum \"$@\"; else exec shasum -a 256 \"$@\"; fi\n",
-        )
-        .unwrap();
+        );
         sh(d, "chmod +x bin/ssh bin/sudo bin/sha256sum");
         // an archive laid out like the release: top/repo/{noarch,repodata}, top/SHA256SUMS.repo
         sh(
@@ -195,11 +195,10 @@ fn a_file_corrupted_inside_a_valid_archive_is_refused() {
 fn corruption_in_transit_is_caught_by_the_check_on_the_target() {
     let f = Fx::new();
     // a transport that damages one file while extracting on the "remote"
-    fs::write(
+    exec_stub::write_executable(
         f.p("bin/ssh"),
         "#!/bin/bash\nwhile [ $# -gt 0 ]; do case \"$1\" in -o|-i|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done\nshift\nbash -c \"$*\"; rc=$?\ncase \"$*\" in *' -xf -'*) printf x >> \"$DAMAGE\" ;; esac\nexit $rc\n",
-    )
-    .unwrap();
+    );
     let damage = f.p("dest/noarch/a-1.noarch.rpm");
     let path = format!("{}:/usr/bin:/bin", f.p("bin").display());
     let out = Command::new("/bin/bash")

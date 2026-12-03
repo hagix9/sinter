@@ -15,6 +15,8 @@
 //! `tests/fs2_script_real.rs`, on Linux (its root-only cases as root).
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use sinter::executor::{Completion, Output};
 use sinter::fsstage::{parse_cleanup, Cleanup, SCRIPT, UNSHOWN_PATH};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -280,7 +282,7 @@ impl Fx {
         std::fs::create_dir(&bin).unwrap();
         for (name, body) in TOOLS {
             let p = bin.join(name);
-            std::fs::write(&p, format!("{PRELUDE}\n{body}\n")).unwrap();
+            exec_stub::write_executable(&p, format!("{PRELUDE}\n{body}\n"));
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         std::fs::write(f.path("state"), "{}").unwrap();

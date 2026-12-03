@@ -1,6 +1,6 @@
 ---
 name: sinter-aws-emulator
-description: "The planned AWS Emulator mode of Sinter. Nothing here is implemented in the current release (v1.16.0). Explains that the AWS Emulator is not AWS and not a security test, the planned emulator-only safety boundary (loopback endpoint, emulator CA only, emulator credentials only, expected account check, no fallback to real AWS), how emulator results must be labelled, and what emulator success does and does not prove. Use when someone asks about testing Sinter against AWS, the AWS Emulator, or whether an emulator result means something works on AWS."
+description: "The planned AWS Emulator mode of Sinter. Nothing here is implemented in Sinter yet. Explains that the AWS Emulator is not AWS and not a security test, the planned emulator-only safety boundary (loopback endpoint, emulator CA only, emulator credentials only, expected account check, no fallback to real AWS), how emulator results must be labelled, and what emulator success does and does not prove. Use when someone asks about testing Sinter against AWS, the AWS Emulator, or whether an emulator result means something works on AWS."
 license: Apache-2.0 OR MIT
 ---
 
@@ -10,7 +10,7 @@ Japanese: [references/ja.md](references/ja.md).
 
 ## Status
 
-- **Not implemented in the current release (v1.16.0).** Sinter has no AWS
+- **Not implemented.** Sinter has no AWS
   provider and no emulator mode today. Everything in this Skill is the
   planned design (ADR 0006, `docs/design/v1.17.0/aws-provider-and-emulator.md`,
   status Proposed). See `sinter-aws` for the overall picture.
@@ -70,6 +70,6 @@ against another endpoint.
 ## Today
 
 There is nothing to run. If asked to test AWS resources with Sinter now,
-answer that AWS support (including emulator mode) is not implemented in the
-current release, and offer what exists: managing the OS of reachable Linux
+answer that AWS support (including emulator mode) is not implemented in
+Sinter, and offer what exists: managing the OS of reachable Linux
 instances with the ordinary recipe, plan, apply and audit model.

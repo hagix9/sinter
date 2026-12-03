@@ -6,6 +6,8 @@
 //! `tunnel-client` (no OpenAI contact).
 #![cfg(unix)]
 
+#[path = "common/exec_stub.rs"]
+mod exec_stub;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,8 +82,8 @@ impl Env {
         std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let e = Env { d };
         let c = e.p("tunnel-client");
-        std::fs::write(&c, client_body).unwrap();
-        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // the stand-in client is executed: written by a separate process (V117-L29)
+        exec_stub::write_executable(&c, client_body);
         e
     }
     fn p(&self, n: &str) -> PathBuf {

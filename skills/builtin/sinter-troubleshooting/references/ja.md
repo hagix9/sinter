@@ -1,7 +1,5 @@
 # トラブルシューティング
 
-Sinter v1.16.0 を対象とします。
-
 ## 基本原則
 
 - 終了コードが権威です。stderr の文言は安定したインタフェースではありません。
@@ -50,7 +48,7 @@ Sinter v1.16.0 を対象とします。
 - `cannot inspect PATH: permission denied`（v1.5.2+）: 親ディレクトリをターゲット
   ユーザが検索できません。
 - `user.password_hash`、`postgresql_role`、`ca_trust` ハンドラ、firewalld の操作、
-  v1.16.0 の多くのタイプは root が必要です。
+  v1.16.0 で追加された多くのタイプは root が必要です。
 
 ## プラットフォーム
 
