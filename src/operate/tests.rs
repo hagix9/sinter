@@ -4084,3 +4084,215 @@ fn s3_s4_values_from_variables_are_refused() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P0-R3 (re-check S-5): dnf_repository is refused through the tunnel
+// ---------------------------------------------------------------------------
+
+const S5_REPO: &str = "version: 1\nresources:\n  - id: repo\n    type: dnf_repository\n    with:\n      name: example\n      baseurl: \"https://repo.example.invalid/el9/\"\n      gpgcheck: true\n      gpgkey: \"https://repo.example.invalid/RPM-GPG-KEY\"\n";
+
+fn assert_repo_refusal(m: &str) {
+    assert!(
+        m.contains("dnf_repository is refused through the tunnel"),
+        "the refusal must name dnf_repository: {}",
+        m
+    );
+}
+
+/// A fake target with the repository directory and the dnf link.
+fn repo_fake() -> FakeTarget {
+    let mut t = fake_target()
+        .with_fs_dir("/etc/yum.repos.d")
+        .with_fs_dir("/usr/bin");
+    t.fs.as_mut()
+        .unwrap()
+        .put_symlink("/usr/bin/dnf", "dnf-3", 0, 0);
+    t
+}
+
+/// An environment whose policy allows `dnf_repository` (so only the type
+/// rule stands in the way) with repository-capable fakes.
+fn env_repo(recipe: &str) -> Env {
+    let e = env_with(true, "", recipe);
+    rewrite(&e, "policy.toml", |t| {
+        t.replace(
+            "resource_types = [\"file\", \"directory\"]",
+            "resource_types = [\"file\", \"directory\", \"dnf_repository\"]",
+        )
+    });
+    *e.read_fake.lock().unwrap() = repo_fake();
+    *e.write_fake.lock().unwrap() = repo_fake();
+    e
+}
+
+/// S5-R1: a published recipe with a `dnf_repository` is refused by the
+/// request tool before contact even where the policy allows the type.
+#[test]
+fn s5_r1_dnf_repository_is_refused_before_contact() {
+    let e = env_repo(S5_REPO);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert_repo_refusal(&m);
+    assert!(!m.contains("allow-list"), "only the type rule: {}", m);
+}
+
+/// S5-R2/R3: also with values from a published variables file, and next to
+/// an allowed resource (the whole request is refused).
+#[test]
+fn s5_r2_r3_variables_and_mixed_recipes_are_refused() {
+    let r = "version: 1\nvars:\n  u:\n    value: \"https://repo.example.invalid/\"\nresources:\n  - id: repo\n    type: dnf_repository\n    with:\n      name: example\n      baseurl: \"{{ vars.u }}\"\n      gpgcheck: true\n";
+    let e = env_repo(r);
+    e.publish_recipe(
+        "u.vars.yaml",
+        "version: 1\nvars:\n  u: \"https://other.example.invalid/\"\n",
+    );
+    assert_repo_refusal(&request_err_in(&e, "app.yaml", Some("u.vars.yaml")));
+    let mixed = F1_PLAIN.to_string() + &S5_REPO["version: 1\nresources:\n".len()..];
+    let e = env_repo(&mixed);
+    assert_repo_refusal(&request_err_in(&e, "app.yaml", None));
+}
+
+/// S5-R4: a validly signed snapshot with a `dnf_repository` is refused by
+/// the runner after the claim and before any contact, and by the approver
+/// CLI.
+#[test]
+fn s5_r4_signed_snapshot_with_dnf_repository_is_refused() {
+    let e = env_repo(S5_REPO);
+    let req = e.forge_request("app.yaml", None, None);
+    e.store_request(&req);
+    let d = e.signed_snapshot(&req);
+    let replanned = Arc::new(Mutex::new(false));
+    let flag = replanned.clone();
+    let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    assert!(
+        !*replanned.lock().unwrap(),
+        "no read-only re-plan (no contact)"
+    );
+    assert_eq!(e.applies(), 0);
+    assert_repo_refusal(&reason_of(&e, &d));
+    let ev = e.ledger_events();
+    assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+    let ctx = e.approver(super::now());
+    match approve::prepare(&ctx, &req.request_id, None) {
+        Ok(_) => panic!("prepare accepted a dnf_repository request"),
+        Err(er) => assert_repo_refusal(&er.message),
+    }
+}
+
+/// S5-R5: still high (defence in depth), and no policy setting re-enables
+/// the type.
+#[test]
+fn s5_r5_class_and_no_policy_setting() {
+    let m = super::plan::load_for_host("a.yaml", S5_REPO, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let e = env();
+    let mut tp = wide_policy(&e);
+    tp.resource_types.push("dnf_repository".into());
+    tp.paths = vec!["/**".into()];
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert_eq!(r.len(), 1, "{:?}", r);
+    assert_repo_refusal(&r[0]);
+}
+
+/// S5-R7: the CLI is unchanged: `sinter apply` writes the repository file.
+#[test]
+fn s5_r7_cli_still_applies_dnf_repository() {
+    let e = env();
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    let model = cli_model(&dir, "r.yaml", S5_REPO);
+    let rep = crate::engine::Engine::new(
+        model,
+        RunOptions {
+            mode: Mode::Apply,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(repo_fake()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    assert_eq!(
+        rep.status,
+        crate::engine::AggregateStatus::Success,
+        "{:?}",
+        rep.resources[0].reason
+    );
+    let fs = rep.fake_fs.as_ref().expect("scripted filesystem");
+    assert!(
+        fs.nodes.contains_key("/etc/yum.repos.d/example.repo"),
+        "the repository file is written"
+    );
+}
+
+/// The LOW additions of re-check 2: kmem/video groups, binfmt_misc and
+/// unprivileged userfaultfd.
+#[test]
+fn r3_low_additions_are_refused() {
+    let e = env();
+    let tp = wide_policy(&e);
+    for g in ["kmem", "video"] {
+        let m = super::plan::load_for_host(
+            "a.yaml",
+            &user_recipe(&format!("      groups: [{}]\n", g)),
+            None,
+            "web01",
+        )
+        .unwrap();
+        let r = super::policy::refusals(&m, "web01", &tp);
+        assert!(
+            r.iter().any(|x| x.contains("privileged group")),
+            "{}: {:?}",
+            g,
+            r
+        );
+    }
+    for n in [
+        "fs.binfmt_misc.register",
+        "fs.binfmt_misc.status",
+        "vm.unprivileged_userfaultfd",
+    ] {
+        let text = format!(
+            "version: 1\nresources:\n  - id: k\n    type: sysctl\n    with: {{ name: {}, value: \"1\", persist: false }}\n",
+            n
+        );
+        let m = super::plan::load_for_host("a.yaml", &text, None, "web01").unwrap();
+        let r = super::policy::refusals(&m, "web01", &tp);
+        assert!(
+            r.iter().any(|x| x.contains("kernel parameter")),
+            "{}: {:?}",
+            n,
+            r
+        );
+    }
+}
+
+/// S-2 additions of re-check 2 are classed high (a file there through the
+/// tunnel needs the high-risk signature rules).
+#[test]
+fn r3_more_high_paths_are_high_class() {
+    for p in [
+        "/etc/anacrontab",
+        "/etc/rsyslog.d/x.conf",
+        "/etc/dbus-1/system.d/x.conf",
+        "/etc/xinetd.d/x",
+        "/etc/kernel/postinst.d/x",
+        "/etc/acpi/events/x",
+        "/etc/network/if-up.d/x",
+        "/etc/dhcp/dhclient.conf",
+        "/etc/pki/ca-trust/source/anchors/x.pem",
+        "/etc/ssl/certs/x.pem",
+        "/usr/local/lib/x.so",
+    ] {
+        let text = format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: {}\n      content: x\n",
+            p
+        );
+        let m = super::plan::load_for_host("a.yaml", &text, None, "web01").unwrap();
+        assert_eq!(super::policy::class_of(&m.resources[0]), "high", "{}", p);
+    }
+}

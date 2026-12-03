@@ -76,14 +76,19 @@ root への道を残します。修正を含む版（v1.18.0 で予定）を使�
   `content` がなくても既存のファイルを変更します
 - `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
   `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
-  `systemd-journal`、`tty`、`input`、`staff`、`sys` を指定するもの、通常と
+  `systemd-journal`、`tty`、`input`、`kmem`、`video`、`staff`、`sys` を指定するもの、通常と
   違うログインシェルを指定するもの、`root` という名前の `user`/`group` を
   公開しない
 - `kernel.core_pattern`、`kernel.modprobe`、`kernel.hotplug`、
   `kernel.poweroff_cmd`、`kernel.usermodehelper.*`、`fs.suid_dumpable`、
   `fs.protected_*`、`kernel.yama.ptrace_scope`、
-  `kernel.unprivileged_bpf_disabled` など、保護を弱めるカーネルパラメータの
+  `kernel.unprivileged_bpf_disabled`、`fs.binfmt_misc.*`、
+  `vm.unprivileged_userfaultfd` など、保護を弱めるカーネルパラメータの
   `sysctl` を公開しない
+- `dnf_repository` を tunnel apply 用に公開せず、`resource_types` にも
+  書かない（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` でパッケージ
+  マネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
+  スクリプトを実行します）
 - `sinter approve --show` で、署名する内容に同じ値がないか確認する
 
 修正後は、これらを理由付きで tunnel 経由では拒否します（例：
@@ -171,13 +176,13 @@ controller 1 台、ターゲット `web01`、承認者アカウント `owner`、
    する root のプログラムのファイルを、公開レシピが書けるようになります。
    `/etc/**` のような glob は logrotate、udev、polkit などの設定も含みます。
    広すぎる glob や高リスクのパスを含む glob には、runner（起動時）と
-   `sinter approve`（署名の前）が警告を出します。`user`、`group`、`sysctl`、
-   `dnf_repository` を許可することは、そのターゲットで root に近い権限を
-   与えることになります。**既知の制限：** `dnf_repository` の値（`baseurl`、
-   `mirrorlist`、`metalink`、`gpgkey`、`gpgcheck`）は tunnel 経由でも制限
-   しません。公開レシピがパッケージマネージャを別のリポジトリと鍵に向け、
-   そのパッケージが root でスクリプトを実行できます。これを受け入れる
-   ターゲットでだけ、この型を許可してください。
+   `sinter approve`（署名の前）が警告を出します。高リスクのパスの一覧は
+   完全にはなりえないため、許可したパスはどれも、そこを読む root の
+   プログラムへの権限を与えるものとして扱ってください。`user`、`group`、
+   `sysctl` を許可することは、そのターゲットで root に近い権限を与える
+   ことになります。`dnf_repository` は、policy の設定にかかわらず tunnel
+   経由では拒否します（リポジトリの URL と鍵を自由に指定できるため）。
+   リポジトリの定義は端末で `sinter apply` を使って行ってください。
 
 4. **署名鍵**を `/var/lib/sinter-apply/allowed_signers`（root、0644）に、
    principal ごとに 1 行で書きます。
@@ -329,7 +334,9 @@ tunnel 経由で拒否するもの: `command` リソースと handler、`include
 `kernel_module`、`tuned`）、plan が不明または失敗したもの。F-1 と A-1 の修正を含む版
 （v1.18.0 で予定）からは、`validate` を宣言した `file` と `template` の
 リソース、および空でない `env`（レシピ全体の `env:` を含む）を持つリソースも
-すべて拒否します（このページ冒頭の注意を参照）。
+すべて拒否します（このページ冒頭の注意を参照）。次の修正からは、
+`dnf_repository`、setuid/setgid の mode、特権グループとシェル、`root`
+アカウント、2 つ目の注意に挙げたカーネルパラメータも拒否します。
 
 実装していないもの: 別のマシンでの承認（`sinter approve --export`、`--review`、
 `--import`）、1 つの依頼での複数レシピ（bundle はレシピごとに依頼）、

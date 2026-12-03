@@ -21,7 +21,8 @@
 //! group or with a shell outside a fixed list, a `user`/`group` named
 //! `root`, and a `sysctl` of a fixed list of keys that run programs as root
 //! or weaken kernel protections. Every value these rules read must be a
-//! literal (fail closed).
+//! literal (fail closed). Since P0-R3 (re-check S-5) `dnf_repository` is
+//! refused as a type (its URLs and key are free).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -492,6 +493,14 @@ const ALWAYS_REFUSED: &[(&str, &str)] = &[
         "nm_connection",
         "connection-risk resources are refused through the tunnel in v1.17.0; apply them on the terminal",
     ),
+    // P0-R3 (re-check S-5): baseurl, mirrorlist, metalink and gpgkey are
+    // free, so a repository and key of the recipe's choice can replace an
+    // allowed package, whose scriptlets run as root. A per-target
+    // allow-list of repository URLs is future work (ADR 0005 §11).
+    (
+        "dnf_repository",
+        "dnf_repository is refused through the tunnel: its repository URLs and signing key are free, so packages from another source could run scripts as root (apply it on the terminal)",
+    ),
 ];
 
 /// Built-in types the operate policy knows; anything else (a Resource Plugin
@@ -671,6 +680,52 @@ const HIGH_PATHS: &[&str] = &[
     "/lib64/**",
     "/usr/libexec/**",
     "/root/**",
+    // P0-R3 (re-check-2 S-2): further configuration that root runs, loads
+    // or trusts.
+    "/etc/anacrontab",
+    "/etc/incron.d/**",
+    "/etc/at.allow",
+    "/etc/at.deny",
+    "/var/spool/at/**",
+    "/etc/rsyslog.conf",
+    "/etc/rsyslog.d/**",
+    "/etc/syslog-ng/**",
+    "/etc/dbus-1/**",
+    "/usr/share/dbus-1/**",
+    "/etc/xinetd.conf",
+    "/etc/xinetd.d/**",
+    "/etc/inetd.conf",
+    "/etc/kernel/**",
+    "/etc/initramfs-tools/**",
+    "/etc/depmod.d/**",
+    "/usr/lib/modprobe.d/**",
+    "/usr/lib/sysctl.d/**",
+    "/etc/acpi/**",
+    "/etc/network/**",
+    "/etc/NetworkManager/**",
+    "/usr/lib/NetworkManager/**",
+    "/etc/dhcp/**",
+    "/etc/dhclient*",
+    "/etc/ppp/**",
+    "/etc/openvpn/**",
+    "/etc/resolv.conf",
+    "/etc/hosts",
+    "/etc/exports",
+    "/etc/exports.d/**",
+    "/etc/firewalld/**",
+    "/etc/nftables*",
+    "/etc/iptables/**",
+    "/etc/apparmor.d/**",
+    "/etc/snmp/**",
+    "/etc/yum/**",
+    "/etc/pki/**",
+    "/usr/share/pki/**",
+    "/etc/ssl/**",
+    "/etc/ca-certificates*",
+    "/usr/local/share/ca-certificates/**",
+    "/usr/local/lib/**",
+    "/usr/local/lib64/**",
+    "/usr/local/libexec/**",
 ];
 
 /// Re-check S-2: the warnings of a target's path allow-list. A glob that
@@ -761,6 +816,8 @@ pub const PRIVILEGED_GROUPS: &[&str] = &[
     "systemd-journal",
     "tty",
     "input",
+    "kmem",
+    "video",
     // Debian: writes /usr/local (searched before /usr in root's PATH)
     "staff",
     "sys",
@@ -824,13 +881,19 @@ pub const REFUSED_SYSCTLS: &[&str] = &[
     "user.max_user_namespaces",
     "dev.tty.ldisc_autoload",
     "dev.tty.legacy_tiocsti",
+    "vm.unprivileged_userfaultfd",
     "net.core.bpf_jit_enable",
     "net.core.bpf_jit_harden",
     "net.core.bpf_jit_kallsyms",
 ];
 
 /// Prefixes of refused kernel parameters (every key below them).
-const REFUSED_SYSCTL_PREFIXES: &[&str] = &["kernel.usermodehelper.", "kernel.keys."];
+const REFUSED_SYSCTL_PREFIXES: &[&str] = &[
+    "kernel.usermodehelper.",
+    "kernel.keys.",
+    // P0-R3: `register` adds an interpreter the kernel runs for any match.
+    "fs.binfmt_misc.",
+];
 
 /// Whether a dotted kernel parameter name is refused through the tunnel.
 pub fn sysctl_refused(name: &str) -> bool {
@@ -1227,6 +1290,24 @@ mod glob_tests {
             "/etc/bash.bashrc",
             "/etc/sudo.conf",
             "/etc/xdg/autostart/x.desktop",
+            // P0-R3
+            "/etc/anacrontab",
+            "/etc/rsyslog.conf",
+            "/etc/rsyslog.d/x.conf",
+            "/etc/dbus-1/system.d/x.conf",
+            "/usr/share/dbus-1/system-services/x.service",
+            "/etc/xinetd.d/x",
+            "/etc/kernel/postinst.d/x",
+            "/etc/acpi/events/x",
+            "/etc/network/if-up.d/x",
+            "/etc/network/interfaces",
+            "/etc/dhcp/dhclient-exit-hooks.d/x",
+            "/etc/pki/ca-trust/source/anchors/x.pem",
+            "/etc/ssl/certs/x.pem",
+            "/usr/local/lib/x.so",
+            "/usr/local/share/ca-certificates/x.crt",
+            "/etc/resolv.conf",
+            "/etc/hosts",
         ] {
             assert!(super::HIGH_PATHS.iter().any(|g| glob_match(g, p)), "{}", p);
         }
@@ -1238,6 +1319,11 @@ mod glob_tests {
         assert!(sysctl_refused("kernel.core_pattern"));
         assert!(sysctl_refused("kernel/core_pattern"));
         assert!(sysctl_refused("kernel.usermodehelper.inheritable"));
+        assert!(sysctl_refused("fs.binfmt_misc.register"));
+        assert!(sysctl_refused("fs.binfmt_misc.status"));
+        assert!(sysctl_refused("vm.unprivileged_userfaultfd"));
+        assert!(super::PRIVILEGED_GROUPS.contains(&"kmem"));
+        assert!(super::PRIVILEGED_GROUPS.contains(&"video"));
         assert!(!sysctl_refused("vm.swappiness"));
         assert!(!sysctl_refused("kernel.core_patterns"));
     }
