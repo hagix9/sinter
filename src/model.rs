@@ -1037,8 +1037,9 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
 
 /// A resource expanded from a plugin may not manage what another resource
 /// of the recipe manages (plugin-platform §6.1.1; no silent co-management).
-/// Compared on the static object a part manages: the package or the unit.
-/// Recipes without plugin resources are unaffected.
+/// Compared on the static object a part manages: the package name, or the
+/// unit name after systemctl's `.service` completion. Recipes without plugin
+/// resources are unaffected.
 fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
     fn object(r: &FrozenResource) -> Option<(&'static str, String)> {
         let lit = |k: &str| match r.with.get(k) {
@@ -1055,8 +1056,32 @@ fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
                 .service_name
                 .clone()
                 .or_else(|| lit("name"))
-                .map(|n| ("service", n)),
+                .map(|n| ("service", canonical_unit(&n))),
             _ => None,
+        }
+    }
+    /// The unit systemctl acts on for a name: a name without a unit type
+    /// suffix means `<name>.service` (`nginx` and `nginx.service` are one
+    /// unit).
+    fn canonical_unit(name: &str) -> String {
+        const UNIT_TYPES: &[&str] = &[
+            "service",
+            "socket",
+            "target",
+            "device",
+            "mount",
+            "automount",
+            "swap",
+            "timer",
+            "path",
+            "slice",
+            "scope",
+        ];
+        match name.rsplit_once('.') {
+            Some((stem, suffix)) if !stem.is_empty() && UNIT_TYPES.contains(&suffix) => {
+                name.to_string()
+            }
+            _ => format!("{}.service", name),
         }
     }
     for (i, a) in frozen.iter().enumerate() {
@@ -1099,6 +1124,19 @@ fn expand_plugin_resource(
             .map(|(i, item)| (format!("{}[{}]", decl.id, i), Some(i), Some(item.clone())))
             .collect(),
     };
+    // The plugin resource id joins the resource id namespace before it is
+    // expanded (a later resource with the same id is refused in `freeze`).
+    let taken = |id: &str| {
+        state.resources.iter().any(|r| r.id == id)
+            || state.declarations.iter().any(|d| d.id == id)
+            || state.expanded.contains_key(id)
+    };
+    if let Some(id) = std::iter::once(&decl.id)
+        .chain(instances.iter().map(|(i, _, _)| i))
+        .find(|id| taken(id))
+    {
+        return Err(plugin_id_collision(id));
+    }
     let mut part_decls: Vec<Declaration> = Vec::new();
     for (inst_id, loop_index, loop_item) in &instances {
         let parts = crate::plugin::expand::expand(set, inst_id, &decl.type_, &decl.with, inst_id)?
@@ -1995,7 +2033,35 @@ fn merge_recipe_env(
     out
 }
 
+/// The refusal of an id that a plugin resource shares with another
+/// resource, plugin resource, expanded part or handler.
+fn plugin_id_collision(id: &str) -> SinterError {
+    crate::plugin::reason::ReasonCode::SchemaRefused.schema_error(format!(
+        "duplicate resource id: {} (a plugin resource shares this id with another resource, plugin resource, expanded part or handler; these ids are one namespace)",
+        id
+    ))
+}
+
+/// Resource ids, plugin resource ids (and their loop instance ids) and the
+/// ids of expanded parts are one namespace (plugin-platform §6.1.1): a
+/// `depends_on` naming an id must resolve to exactly one thing. Checked on
+/// the complete recipe (every include loaded), before a dependency on a
+/// plugin resource is rewritten to its parts. Recipes without plugin
+/// resources are unaffected.
+fn check_plugin_id_namespace(state: &LoadState) -> Result<()> {
+    for key in state.expanded.keys() {
+        if state.resources.iter().any(|r| &r.id == key)
+            || state.declarations.iter().filter(|d| &d.id == key).count() > 1
+            || state.handlers.iter().any(|h| &h.id == key)
+        {
+            return Err(plugin_id_collision(key));
+        }
+    }
+    Ok(())
+}
+
 fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+    check_plugin_id_namespace(&state)?;
     // A dependency on a plugin resource that was expanded is a dependency on
     // every part it expanded into (plugin-platform §6.1.1).
     if !state.expanded.is_empty() {

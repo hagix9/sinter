@@ -36,6 +36,11 @@ pub struct OsProfilesFile {
 pub struct ProfileDef {
     /// `facts.os.family` (`redhat`, `debian`, ...).
     pub family: String,
+    /// The distributions this profile is for: an allow list of the `ID` of
+    /// `/etc/os-release` (`rocky`, `almalinux`, `rhel`, `ubuntu`, ...).
+    /// Required and never empty: the family alone puts Fedora, Amazon Linux
+    /// and CentOS Stream under `redhat` and Debian with Ubuntu.
+    pub os_id: Vec<String>,
     /// Inclusive range of `facts.os.version_major`: `[min, max]`.
     pub version_major: Vec<u32>,
     /// Supported architectures (`facts.arch`); at least one.
@@ -53,6 +58,8 @@ pub struct ProfileDef {
 pub struct OsProfile {
     pub name: String,
     pub family: String,
+    /// Allowed os-release `ID` values (sorted, distinct, never empty).
+    pub os_ids: Vec<String>,
     pub major_min: u32,
     pub major_max: u32,
     pub arch: Vec<String>,
@@ -72,6 +79,8 @@ pub struct OsProfiles {
 /// The facts a selection reads (from [`crate::facts::Facts`]).
 #[derive(Debug, Clone, Copy)]
 pub struct HostFacts<'a> {
+    /// The os-release `ID` exactly as the target printed it (may be empty).
+    pub os_id: &'a str,
     pub family: &'a str,
     pub version: &'a str,
     pub arch: &'a str,
@@ -80,6 +89,7 @@ pub struct HostFacts<'a> {
 impl<'a> HostFacts<'a> {
     pub fn of(f: &'a crate::facts::Facts) -> HostFacts<'a> {
         HostFacts {
+            os_id: &f.os_id,
             family: &f.os_family,
             version: &f.os_version,
             arch: &f.arch,
@@ -94,6 +104,18 @@ fn lower_ident(s: &str, max: usize) -> bool {
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// An os-release `ID`: lower-case `0-9 a-z . _ -` (os-release(5)), starting
+/// with a letter or digit.
+pub fn os_release_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+        })
 }
 
 /// A systemd unit name with a unit suffix.
@@ -151,6 +173,22 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
         if !lower_ident(&d.family, 32) {
             return Err(bad(shown, format!("{}: invalid family", ctx)));
         }
+        let mut os_ids = d.os_id.clone();
+        os_ids.sort();
+        os_ids.dedup();
+        if os_ids.is_empty()
+            || os_ids.len() != d.os_id.len()
+            || os_ids.len() > MAX_TABLE_ENTRIES
+            || !os_ids.iter().all(|i| os_release_id_ok(i))
+        {
+            return Err(bad(
+                shown,
+                format!(
+                    "{}: os_id is a non-empty list of distinct os-release ID values",
+                    ctx
+                ),
+            ));
+        }
         let (min, max) = match d.version_major.as_slice() {
             [a, b] if *a >= 1 && a <= b && *b <= 9999 => (*a, *b),
             _ => {
@@ -197,6 +235,7 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
             OsProfile {
                 name,
                 family: d.family,
+                os_ids,
                 major_min: min,
                 major_max: max,
                 arch,
@@ -212,6 +251,7 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
     for (i, a) in list.iter().enumerate() {
         for b in &list[i + 1..] {
             if a.family == b.family
+                && a.os_ids.iter().any(|x| b.os_ids.contains(x))
                 && a.major_min <= b.major_max
                 && b.major_min <= a.major_max
                 && a.arch.iter().any(|x| b.arch.contains(x))
@@ -231,12 +271,15 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
 }
 
 impl OsProfile {
-    /// Whether this profile matches the facts.
+    /// Whether this profile matches the facts. A target without an
+    /// os-release `ID`, or with one the profile does not list, never matches.
     pub fn matches(&self, f: HostFacts<'_>) -> bool {
         let Some(major) = crate::facts::version_major(f.version) else {
             return false;
         };
-        f.family == self.family
+        !f.os_id.is_empty()
+            && self.os_ids.iter().any(|i| i == f.os_id)
+            && f.family == self.family
             && major >= i64::from(self.major_min)
             && major <= i64::from(self.major_max)
             && self.arch.iter().any(|a| a == f.arch)
@@ -267,7 +310,8 @@ impl OsSupport {
         match found.as_slice() {
             [one] => Ok(one),
             [] => Err(ReasonCode::OsUnsupported.msg(format!(
-                "no OS profile of this type matches the target (family {}, version {}, arch {}); supported: {}",
+                "no OS profile of this type matches the target (id {}, family {}, version {}, arch {}); supported: {}",
+                crate::diff::sanitize_line(f.os_id),
                 crate::diff::sanitize_line(f.family),
                 crate::diff::sanitize_line(f.version),
                 crate::diff::sanitize_line(f.arch),
@@ -279,14 +323,15 @@ impl OsSupport {
         }
     }
 
-    /// `el9 (redhat 9..9, x86_64/aarch64), ...`.
+    /// `el9 (redhat almalinux/rhel/rocky 9..9, x86_64/aarch64), ...`.
     pub fn describe_supported(&self) -> String {
         self.supported()
             .map(|p| {
                 format!(
-                    "{} ({} {}..{}, {})",
+                    "{} ({} {} {}..{}, {})",
                     p.name,
                     p.family,
+                    p.os_ids.join("/"),
                     p.major_min,
                     p.major_max,
                     p.arch.join("/")

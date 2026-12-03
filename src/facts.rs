@@ -9,6 +9,10 @@ pub struct Facts {
     pub os_family: String,
     pub os_version: String,
     pub arch: String,
+    /// The `ID` of `/etc/os-release` exactly as printed (empty when absent).
+    /// Read from the same os-release read as the other facts; used by the
+    /// OS profiles of format-2 plugin types and not (yet) a recipe fact.
+    pub os_id: String,
 }
 
 impl Facts {
@@ -131,6 +135,7 @@ impl Facts {
             os_family: derive_family(&id, &id_like),
             os_version: version,
             arch,
+            os_id: id,
         })
     }
 }
@@ -154,6 +159,7 @@ mod tests {
             os_family: "redhat".into(),
             os_version: v.into(),
             arch: "x86_64".into(),
+            os_id: "rocky".into(),
         }
     }
 

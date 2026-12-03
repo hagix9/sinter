@@ -11,12 +11,14 @@ All notable changes to Sinter are documented in this file.
   contact), first-party registry data resolved only from data compiled into Sinter, documented
   types and fields (`doc = { en, ja }`), new field kinds (`name`, `int`, `bool`, `size`,
   `path_under`, `list`, `secret`, `optional` with `default`), validated examples, and OS profiles
-  (`family`, major version range, architecture): a resource whose type supports no profile that
-  matches the target fails with `os_unsupported`, with no change and nothing run for it. A
+  (`family`, an allow list of os-release `ID` values, major version range, architecture): a
+  resource whose type supports no profile that matches the target, or a target without an
+  os-release `ID`, fails with `os_unsupported`, with no change and nothing run for it. A
   format-2 type either uses format-1 facets over a first-party catalog or expands, at load, into
   built-in `package` and `service` resources (`<id>/<part>`) that carry a Core-set origin record;
-  a recipe cannot write that record (`plugin_origin` is refused at load), and a part that would
-  manage what another resource manages is refused. New messages start with a stable reason code
+  a recipe cannot write that record (`plugin_origin` is refused at load), a part that would
+  manage what another resource manages is refused (`nginx` and `nginx.service` are one unit), and
+  a plugin resource id shared with any other resource, part or handler id is refused. New messages start with a stable reason code
   (`plugin_refused`, `schema_refused`, `os_unsupported`). `sinter plugin describe ID@VERSION
   [TYPE] [--lang en|ja] [--json]` shows a first-party plugin of this Sinter from its embedded
   files; `sinter plugin list --json` reports `plugin_format` and `types`. No format-2 plugin is

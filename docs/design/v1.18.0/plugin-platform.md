@@ -3,7 +3,8 @@
 Status: **DESIGN, 2026-12-02 (Track A), revision R1 2026-12-03 after the
 independent audit `AUDIT-PLUGIN-PLATFORM.md` (CONDITIONAL GO; conditions
 C-1…C-4 and the LOW items answered in §14). P0 (F-1) implemented and
-audited; P1 implemented, not released (§15). Phases P2 and later are not
+audited; P1 implemented and independently audited (CONDITIONAL GO, findings
+remediated in R1, §15.3), not released (§15). Phases P2 and later are not
 implemented.** Base: main
 `729164f` (v1.17.0 + post-release fix). Decision record: ADR 0008. Threat
 model: `plugin-threat-model.md`. Builds on
@@ -55,7 +56,7 @@ still valid), **new**.
 | Identifier | `[a-z][a-z0-9_]*` ≤32 B; type `<id>.<name>`, never a built-in name | same | keep |
 | Version | exact `MAJOR.MINOR.PATCH`; each version its own trust entry | same; plugin also declares `format = 2` | keep/extend |
 | Compatibility with Core | implicit (catalog class names unknown to an older Sinter fail closed) | `requires_core = ["publish@1", "config.block.nginx@1", "probe.worker_generation@1", ...]`; Core exposes its capability set; missing or newer → refused before contact (exit 2); `sinter plugin verify` reports it | new |
-| Supported OS / arch | none (catalog programs absolute under `/usr/bin`/`/usr/sbin`) | `[os.<profile>]` tables in first-party registry data: `family`, `version` range, optional `arch` list; selects paths, units, packages, validator and probe templates; chosen from facts; no match → resource refused before contact | new |
+| Supported OS / arch | none (catalog programs absolute under `/usr/bin`/`/usr/sbin`) | `[os.<profile>]` tables in first-party registry data: `family`, required `os_id` allow list (os-release `ID`; P1 audit M-2), `version` range, optional `arch` list; selects paths, units, packages, validator and probe templates; chosen from facts; no match → resource refused before contact | new |
 | Resource registration | `[[type]]` with fields, prechecks, facets (observe/want/ensure) | format 2 adds `[[type.config]]` (renderer/editor facet), `[[type.sql]]` (typed SQL facet), `validator`, `handler`, `probe` references; format-1 facets still allowed | extend |
 | Input schema | field kinds `ident`, `port_spec`, `port_single`, `enum`; all fields required | adds `name`, `int(range)`, `size`, `bool`, `path_under(root)`, `list<scalar>` (bounded), `secret`, `optional` + `default`; each field has `doc` (EN/JA) for generated Skills and `describe` | extend |
 | Dependencies | none between plugins; resources use `depends_on`/`notify` | unchanged for resources; a plugin references registry data **by digest** (profiles, schemas); no plugin-to-plugin dependency in v1.18.0 | keep/extend |
@@ -924,16 +925,16 @@ a later phase):
 
 | Item | P1 | Where |
 |---|---|---|
-| Format 2, `requires_core` (E-1), unknown keys refused | yes; Core provides `describe@1`, `expand@1`, `facet@1`, `fields@1`, `os_profile@1`; unknown name or newer version → `plugin_refused`, exit 2 | `src/plugin/v2.rs` |
+| Format 2, `requires_core` (E-1), unknown keys refused | yes; Core provides `describe@1`, `expand@1`, `facet@1`, `fields@1`, `os_profile@1`; `describe@1` and `fields@1` always declared (R1); unknown name or newer version → `plugin_refused`, exit 2 | `src/plugin/v2.rs` |
 | Registry data (E-5) | resolved only against the data registry compiled into Sinter (file + SHA-256); kind `os_profiles` only | `src/plugin/v2.rs`, `src/plugin/osprofile.rs` |
 | First-party only (OD-P1, OD-P3) | a format-2 plugin must also be listed in the first-party format-2 registry; both release registries are **empty** (no product measured) | `src/plugin/v2.rs` |
 | Field kinds (§2), pure check (E-3), `secret` (E-4) | `name`, `int`, `bool`, `size`, `path_under`, `list`, `secret`, `optional` + `default`, `doc` EN/JA; `path_under` must be below the root of **every** supported profile (per-host selection is P2) | `src/plugin/fields.rs` |
-| OS profiles (§2), lookup by facts (E-2), per-resource error (E-6) | family + major version range + arch; overlap refused; no match → `os_unsupported` at the resource, nothing observed (also not by prefetch); audit error | `src/plugin/osprofile.rs`, `src/engine.rs`, `src/audit.rs` |
+| OS profiles (§2), lookup by facts (E-2), per-resource error (E-6) | family + required `os_id` allow list (os-release `ID`, exact; no `ID` matches nothing) + major version range + arch; overlap refused; no match → `os_unsupported` at the resource, nothing observed (also not by prefetch); audit error; expansion types need profiles and an unresolvable origin fails closed (R1) | `src/plugin/osprofile.rs`, `src/engine.rs`, `src/audit.rs` |
 | Facet types in format 2 | format-1 rules reused unchanged (C1 included); format-1 field kinds only | `src/plugin/verify.rs` `verify_type` |
-| Expansion + origin record (§6.1, §6.1.1, C-3) | parts `package` / `service` only; values literal or `{field}`; `{os.*}` references, embedded braces and `{{ }}` refused (P2 adds OS-profile substitution with the publication pipeline); ids `<id>/<part>`, inheritance of `when`/`depends_on`/`notify`/`sensitive`, `depends_on` rewrite, collision refusal | `src/plugin/expand.rs`, `src/model.rs` |
+| Expansion + origin record (§6.1, §6.1.1, C-3) | parts `package` / `service` only; values literal or `{field}`; `{os.*}` references, embedded braces and `{{ }}` refused (P2 adds OS-profile substitution with the publication pipeline); ids `<id>/<part>`, inheritance of `when`/`depends_on`/`notify`/`sensitive`, `depends_on` rewrite, collision refusal (units after `.service` completion), one id namespace for resources, plugin resources and parts (R1) | `src/plugin/expand.rs`, `src/model.rs` |
 | Origin key not writable | the document parser refuses `plugin_origin` at resource level and in `with`, every type (also MCP) | `src/document.rs` |
 | Boundaries (§6.1.1 table) | operate `refusals` and `class_of` (request, approver, runner claim share them); approval digest `desired.plugin_origin`; MCP model-level check; provenance note on every result | `src/operate/policy.rs`, `src/operate/plan.rs`, `src/mcp.rs`, `src/engine.rs`, `src/audit.rs` |
-| Reason codes (§2.1) | closed set; P1 emits `plugin_refused`, `schema_refused`, `os_unsupported`; format-1 messages unchanged | `src/plugin/reason.rs` |
+| Reason codes (§2.1) | closed set; P1 emits `plugin_refused`, `schema_refused`, `os_unsupported`; format-1 messages unchanged (R1: also for an unsupported format and invalid TOML) | `src/plugin/reason.rs` |
 | `describe` (§3.4) | embedded first-party data only (no `--plugin-root` in P1); text EN labels, `--lang en|ja` for plugin docs, JSON both | `src/plugin/describe.rs`, `src/main.rs` |
 | `list` (§2) | `plugin_format` and `types` added to the JSON of embedded plugins | `src/plugin/manage.rs` |
 
@@ -942,3 +943,35 @@ not enabled), `sinter plugin verify` reporting of format-2 specifics,
 `describe --plugin-root`, generated Skills (P8), registration of
 `plugins/registry/**` in `release/acceptance-impact.toml` (V117-L20; the
 file is outside this change's scope and is left to the lead).
+
+### 15.2 P1 provisional constraints
+
+The independent audit of P1 (`AUDIT-P1.md` §5) found the four P1 scopes
+below safe (fail-closed) and correct for P1. They are **provisional
+constraints of P1**, not the design's final form; each is lifted by a
+later phase with its own design and audit, never by widening P1 code in
+place.
+
+| # | P1 constraint | Why in P1 | How it is lifted |
+|---|---|---|---|
+| 1 | Expansion parts are built-in `package` (`name`, `state`) and `service` (`name`, `state`, `enabled`) only; a part value is a literal or exactly `{field}`; `{os.*}` references and embedded braces are refused | the only parts whose built-in rules are complete without the publication pipeline | P2 adds OS-profile substitution and further part types under a **new capability version `expand@2`**. `expand@1` keeps exactly the P1 meaning, so a P1 Sinter refuses a plugin that needs more with `requires_core` (E-1), not with an unrelated "not a field of the type" message |
+| 2 | The values of a plugin resource of an expansion type must be literals; `{{ }}` is refused (`schema_refused`) | expansion runs at load, so collision detection, the origin record and the approval digest need static values | **Conflicts with §9** (consuming `{{ outputs.<recipe>.<id>.<field> }}` from KVM/AWS resources). Lifting it needs a decision on when expansion runs (load or after evaluation) and a redesign of collision detection and the approval digest; reported to the Owner, decided with the outputs interface |
+| 3 | A part that manages the same package or unit (after `.service` completion) as another resource of the recipe is refused; ids of resources, plugin resources and parts are one namespace | no silent co-management; a `depends_on` resolves to exactly one thing | stays for parts; a recipe that must also manage the plugin's package itself (for example to pin a version) needs a designed option in a later phase |
+| 4 | `path_under` must be strictly below the named root of **every** OS profile the type supports | no per-host selection before P2 | P2 selects the root of the profile chosen for the host; the check moves from load (exit 2) to the resource (`path_refused`, exit 5), as §2.1 already allows |
+
+### 15.3 P1 independent audit and remediation (R1)
+
+Audit: `audit-artifacts/v1.18.0-impl/independent-audit/AUDIT-P1.md`
+(CONDITIONAL GO; BLOCKER 0, HIGH 0, MEDIUM 2, LOW 6). Remediated on
+`work/v1.18.0` after `00331bb`:
+
+| Finding | Remediation | Tests |
+|---|---|---|
+| M-1 (condition C-1) id of a recipe resource equal to a plugin resource id accepted; `depends_on` silently retargeted | one namespace: a plugin resource id (and loop instance ids) may not equal any other resource, loop, part or handler id; checked when the plugin resource is expanded and again on the complete recipe (includes loaded) before `depends_on` is rewritten | `a_plugin_resource_id_is_in_one_namespace_with_every_other_id` (audit PROBE05 reproduction, before/after order, loop, empty loop, instance id, handler, include) |
+| M-2 OS profiles matched by family and major version only | profiles require `os_id` (os-release `ID` allow list, exact); facts keep the `ID` from the same os-release read; no `ID` or an unlisted `ID` matches nothing; overlap needs a shared `ID` | `os_profile_selection_is_a_pure_lookup_by_facts` (no ID, Fedora, Amazon, CentOS Stream, case), `an_os_profile_matches_only_the_distributions_it_lists` (Debian vs Ubuntu), `a_distribution_the_family_admits_but_the_profile_does_not_list_is_unsupported` (engine, from os-release), profile verification negatives |
+| L-1 `nginx` vs `nginx.service` | units compared after `.service` completion | `a_unit_name_without_suffix_collides_with_the_same_unit` |
+| L-2 `fields@1`, `describe@1` optional | always required in format 2 | `format2_plugins_declare_fields_and_describe` |
+| L-3 unresolvable origin or no profiles = no OS restriction | expansion types require an os_profiles file; an origin whose OS support cannot be resolved fails `os_unsupported` | `an_expansion_type_without_os_profiles_is_refused`, `an_origin_whose_os_support_cannot_be_resolved_is_refused` |
+| L-4 format-1 messages changed for unsupported format / invalid TOML | only `format = 2` takes the format-2 path; everything else keeps the format-1 path and message | `unsupported_plugin_formats_are_refused` |
+| L-5 list/describe/example checks not wired to the format-2 registry | open, P2-or-later LOW: the release registry is empty, so nothing is unlisted or unchecked today; wire `list`, `describe` and an example-validation test to one embedded list **before the first format-2 registration** (P3), together with that registration | — |
+| L-6 `describe` labels English | open, record only: matches the CLI's English labels; Japanese text comes with the generated Skills (P8) | — |

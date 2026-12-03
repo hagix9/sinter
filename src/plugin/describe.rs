@@ -72,6 +72,8 @@ pub struct OpDesc {
 pub struct OsProfileDesc {
     pub name: String,
     pub family: String,
+    /// The os-release `ID` values the profile is for.
+    pub os_id: Vec<String>,
     pub version_major: [u32; 2],
     pub arch: Vec<String>,
 }
@@ -383,6 +385,7 @@ fn describe_v2(src: &Sources<'_>, id: &str, version: &str, bytes: &[u8]) -> Resu
                 .map(|p| OsProfileDesc {
                     name: p.name.clone(),
                     family: p.family.clone(),
+                    os_id: p.os_ids.clone(),
                     version_major: [p.major_min, p.major_max],
                     arch: p.arch.clone(),
                 })
@@ -526,9 +529,10 @@ pub fn render_text(r: &Report, lang: Lang) -> String {
     }
     for o in &p.os_profiles {
         out.push_str(&format!(
-            "  os profile {}: {} {}..{} ({})\n",
+            "  os profile {}: {} {} {}..{} ({})\n",
             o.name,
             o.family,
+            o.os_id.join("/"),
             o.version_major[0],
             o.version_major[1],
             o.arch.join(", ")

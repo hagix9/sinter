@@ -1361,15 +1361,31 @@ impl Engine {
 
     /// `os_unsupported: …` when the resource is subject to a format-2 type's
     /// OS profiles and none matches this target's facts (pure lookup, E-2).
+    /// A resource expanded from a plugin whose OS support cannot be resolved
+    /// (the plugin, the type or its profiles missing from the model) is
+    /// refused too: never "no OS restriction" (fail closed).
     pub(crate) fn plugin_os_refusal(&self, res: &FrozenResource) -> Option<String> {
-        if res.plugin_origin.is_none() && !crate::plugin::run::is_plugin_type(&res.type_) {
+        let facts = crate::plugin::osprofile::HostFacts::of(&self.facts);
+        if let Some(origin) = &res.plugin_origin {
+            let support = self
+                .model
+                .plugins
+                .as_deref()
+                .and_then(|set| set.os_support(&res.type_, Some(origin)));
+            return match support {
+                Some(s) => s.select(facts).err(),
+                None => Some(crate::plugin::reason::ReasonCode::OsUnsupported.msg(format!(
+                    "the OS support of plugin type {} ({}@{}) this resource was expanded from cannot be resolved",
+                    origin.plugin_type, origin.plugin_id, origin.plugin_version
+                ))),
+            };
+        }
+        if !crate::plugin::run::is_plugin_type(&res.type_) {
             return None;
         }
         let set = self.model.plugins.as_deref()?;
-        let support = set.os_support(&res.type_, res.plugin_origin.as_ref())?;
-        support
-            .select(crate::plugin::osprofile::HostFacts::of(&self.facts))
-            .err()
+        let support = set.os_support(&res.type_, None)?;
+        support.select(facts).err()
     }
 
     pub(crate) fn scope<'a>(

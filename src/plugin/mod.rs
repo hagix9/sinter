@@ -530,16 +530,16 @@ pub(crate) fn load_with_v2(
                 shown
             )));
         }
-        let format = v2::header_format(&loaded.bytes, &shown)?;
-        if format != format::FORMAT_VERSION && format != v2::FORMAT_V2 {
-            return Err(reason::ReasonCode::PluginRefused.schema_error(format!(
-                "{}: unsupported format {} (this Sinter reads plugin formats 1 and 2)",
-                shown, format
-            )));
-        }
-        let cref = match format {
-            v2::FORMAT_V2 => v2::catalog_ref_of_v2(&loaded.bytes, &shown)?,
-            _ => Some(catalog_ref_of(&loaded.bytes, &shown)?),
+        // Only a file whose header reads `format = 2` takes the format-2
+        // path. Every other file (format 1, an unsupported format, invalid
+        // TOML) takes the format-1 path unchanged, so its refusal keeps the
+        // format-1 message (an unsupported format is refused by
+        // `verify::parse`).
+        let is_v2 = matches!(v2::header_format(&loaded.bytes, &shown), Ok(v2::FORMAT_V2));
+        let cref = if is_v2 {
+            v2::catalog_ref_of_v2(&loaded.bytes, &shown)?
+        } else {
+            Some(catalog_ref_of(&loaded.bytes, &shown)?)
         };
         if let Some(cref) = &cref {
             let key = (cref.id.clone(), cref.version.clone());
@@ -569,7 +569,7 @@ pub(crate) fn load_with_v2(
                 )?);
             }
         }
-        let vp = if format == v2::FORMAT_V2 {
+        let vp = if is_v2 {
             v2::verify_plugin_v2(
                 &loaded.bytes,
                 &loaded.sha256,

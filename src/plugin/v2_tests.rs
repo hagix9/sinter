@@ -25,6 +25,7 @@ id = "demo"
 
 [profile.el9]
 family = "redhat"
+os_id = ["rocky", "almalinux", "rhel"]
 version_major = [9, 9]
 arch = ["x86_64", "aarch64"]
 paths = { web_root = "/srv/www" }
@@ -33,12 +34,14 @@ packages = { main = "nginx" }
 
 [profile.el10]
 family = "redhat"
+os_id = ["rocky", "almalinux", "rhel"]
 version_major = [10, 10]
 arch = ["x86_64", "aarch64"]
 paths = { web_root = "/srv/www" }
 
 [profile.deb]
 family = "debian"
+os_id = ["debian"]
 version_major = [12, 13]
 arch = ["x86_64"]
 paths = { web_root = "/var/www" }
@@ -617,8 +620,32 @@ fn unsupported_plugin_formats_are_refused() {
         demo_plugin(&sha256_hex(PROFILES.as_bytes())).replacen("format = 2", "format = 3", 1);
     s.add("demo", "0.1.0", &body, true);
     let e = msg(s.load(&[("demo", "0.1.0")]));
+    // L-4: a file that is not format 2 takes the format-1 path, so the
+    // refusal is the format-1 message of v1.17 (here: no catalog).
     assert!(
-        e.contains("unsupported format 3 (this Sinter reads plugin formats 1 and 2)"),
+        e.ends_with("invalid format: missing or invalid catalog reference"),
+        "{}",
+        e
+    );
+    // A format-1 file with an unsupported format keeps the format-1 text,
+    // `plugin: ` prefix included.
+    let mut s = Setup::new();
+    let fw3 = FW_PLUGIN.replacen("format = 1", "format = 3", 1);
+    assert_ne!(fw3, FW_PLUGIN);
+    s.add("firewalld", "0.1.0", &fw3, false);
+    let e = msg(s.load(&[("firewalld", "0.1.0")]));
+    assert!(e.starts_with("plugin: "), "{}", e);
+    assert!(
+        e.ends_with("unsupported format 3 (this Sinter reads format 1)"),
+        "{}",
+        e
+    );
+    // Invalid TOML: the format-1 catalog-reference message.
+    let mut s = Setup::new();
+    s.add("firewalld", "0.1.0", "format = 1\n[[[\n", false);
+    let e = msg(s.load(&[("firewalld", "0.1.0")]));
+    assert!(
+        e.ends_with("invalid format: missing or invalid catalog reference"),
         "{}",
         e
     );
@@ -874,6 +901,33 @@ fn os_profiles_are_verified_and_must_not_overlap() {
             PROFILES.replace("kind = \"os_profiles\"", "kind = \"x\""),
             "not a format-2 os_profiles file",
         ),
+        // M-2: the distribution allow list is required, non-empty, distinct
+        // and in the os-release ID alphabet.
+        (
+            "os_id missing",
+            PROFILES.replace("os_id = [\"debian\"]\n", ""),
+            "invalid format",
+        ),
+        (
+            "os_id empty",
+            PROFILES.replace("os_id = [\"debian\"]", "os_id = []"),
+            "os_id is a non-empty list",
+        ),
+        (
+            "os_id twice",
+            PROFILES.replace("os_id = [\"debian\"]", "os_id = [\"debian\", \"debian\"]"),
+            "os_id is a non-empty list",
+        ),
+        (
+            "os_id upper case",
+            PROFILES.replace("os_id = [\"debian\"]", "os_id = [\"Debian\"]"),
+            "os_id is a non-empty list",
+        ),
+        (
+            "os_id space",
+            PROFILES.replace("os_id = [\"debian\"]", "os_id = [\"deb ian\"]"),
+            "os_id is a non-empty list",
+        ),
     ] {
         let e = verify(text.as_bytes(), "f", "s", "t")
             .expect_err(what)
@@ -888,28 +942,90 @@ fn os_profile_selection_is_a_pure_lookup_by_facts() {
     let s = Setup::with_demo();
     let set = s.load(&[("demo", "0.1.0")]).unwrap();
     let os = set.os_support("demo.server", None).expect("os support");
-    let f = |family, version, arch| super::osprofile::HostFacts {
+    let f = |os_id, family, version, arch| super::osprofile::HostFacts {
+        os_id,
         family,
         version,
         arch,
     };
-    assert_eq!(os.select(f("redhat", "9.4", "x86_64")).unwrap().name, "el9");
     assert_eq!(
-        os.select(f("redhat", "10.0", "aarch64")).unwrap().name,
+        os.select(f("rocky", "redhat", "9.4", "x86_64"))
+            .unwrap()
+            .name,
+        "el9"
+    );
+    assert_eq!(
+        os.select(f("rhel", "redhat", "10.0", "aarch64"))
+            .unwrap()
+            .name,
         "el10"
     );
+    assert_eq!(
+        os.select(f("almalinux", "redhat", "9.6", "aarch64"))
+            .unwrap()
+            .name,
+        "el9"
+    );
     // Not among the type's profiles (deb exists in the file but the type
-    // names el9 and el10 only), wrong arch, unparseable version.
-    for (fam, ver, arch) in [
-        ("debian", "12", "x86_64"),
-        ("redhat", "8.10", "x86_64"),
-        ("redhat", "9.4", "s390x"),
-        ("redhat", "9-stream", "x86_64"),
+    // names el9 and el10 only), wrong arch, unparseable version, and (M-2)
+    // a distribution the family alone would admit: no ID, Fedora, Amazon
+    // Linux, CentOS Stream, an ID in another case.
+    for (id, fam, ver, arch) in [
+        ("debian", "debian", "12", "x86_64"),
+        ("rocky", "redhat", "8.10", "x86_64"),
+        ("rocky", "redhat", "9.4", "s390x"),
+        ("rocky", "redhat", "9-stream", "x86_64"),
+        ("", "redhat", "9.4", "x86_64"),
+        ("fedora", "redhat", "9", "x86_64"),
+        ("fedora", "redhat", "10", "x86_64"),
+        ("amzn", "redhat", "9", "x86_64"),
+        ("centos", "redhat", "9", "x86_64"),
+        ("Rocky", "redhat", "9.4", "x86_64"),
     ] {
-        let e = os.select(f(fam, ver, arch)).expect_err("unsupported");
+        let e = os.select(f(id, fam, ver, arch)).expect_err("unsupported");
         assert!(e.starts_with("os_unsupported: "), "{}", e);
         assert!(e.contains("supported: el9"), "{}", e);
     }
+}
+
+#[test]
+fn an_os_profile_matches_only_the_distributions_it_lists() {
+    // M-2: the family `debian` covers Debian and Ubuntu; a profile for
+    // Debian does not select Ubuntu (and the other way round).
+    use super::osprofile::{verify, HostFacts};
+    let pf = verify(PROFILES.as_bytes(), "f", "s", "t").unwrap();
+    let deb = &pf.profiles["deb"];
+    let f = |os_id, version| HostFacts {
+        os_id,
+        family: "debian",
+        version,
+        arch: "x86_64",
+    };
+    assert!(deb.matches(f("debian", "12")));
+    assert!(deb.matches(f("debian", "13")));
+    for (id, ver) in [
+        ("ubuntu", "12"),
+        ("ubuntu", "13"),
+        ("", "12"),
+        ("linuxmint", "12"),
+    ] {
+        assert!(!deb.matches(f(id, ver)), "{} {}", id, ver);
+    }
+    // Two profiles of one family, overlapping versions and arch, but
+    // different distributions do not overlap.
+    let two = PROFILES.replace(
+        "[profile.deb]",
+        "[profile.ubu]\nfamily = \"debian\"\nos_id = [\"ubuntu\"]\nversion_major = [12, 30]\narch = [\"x86_64\"]\n\n[profile.deb]",
+    );
+    let pf2 = verify(two.as_bytes(), "f", "s", "t").unwrap();
+    assert!(pf2.profiles["ubu"].matches(f("ubuntu", "24.04")));
+    assert!(!pf2.profiles["ubu"].matches(f("debian", "13")));
+    // ... and sharing one ID they do.
+    let clash = two.replace("os_id = [\"ubuntu\"]", "os_id = [\"ubuntu\", \"debian\"]");
+    let e = verify(clash.as_bytes(), "f", "s", "t")
+        .expect_err("overlap")
+        .message;
+    assert!(e.contains("overlap"), "{}", e);
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1190,232 @@ fn expanded_resources_may_not_collide_with_other_resources() {
 }
 
 #[test]
+fn a_plugin_resource_id_is_in_one_namespace_with_every_other_id() {
+    // M-1 (audit PROBE05 "same id"): a recipe resource with the id of a
+    // plugin resource was accepted and `depends_on: [web]` silently became
+    // a dependency on the plugin's parts only.
+    let s = Setup::with_demo();
+    let same_after = format!(
+        "{}  - id: web\n    type: service\n    with: {{ name: cron.service, state: running }}\n  - id: after\n    type: service\n    depends_on: [web]\n    with: {{ name: crond.service, state: running }}\n",
+        WEB
+    );
+    let same_before = format!(
+        "  - id: web\n    type: service\n    with: {{ name: cron.service, state: running }}\n{}  - id: after\n    type: service\n    depends_on: [web]\n    with: {{ name: crond.service, state: running }}\n",
+        WEB
+    );
+    // A loop of recipe resources with the plugin resource's id.
+    let loop_same = format!(
+        "{}  - id: web\n    type: service\n    loop: [a.service, b.service]\n    with: {{ name: \"{{{{ item }}}}\", state: running }}\n",
+        WEB
+    );
+    // A plugin loop instance id, and a handler with the plugin id.
+    let instance = "  - id: web\n    type: demo.server\n    loop: [a]\n    with: { package: nginx }\n  - id: \"web[0]\"\n    type: service\n    with: { name: cron.service, state: running }\n".to_string();
+    let handler = format!(
+        "{}handlers:\n  - id: web\n    service: cron.service\n    action: restart\n",
+        WEB
+    );
+    // A loop that expands to nothing still declares its id.
+    let empty_loop = format!(
+        "{}  - id: web\n    type: service\n    loop: []\n    with: {{ name: \"{{{{ item }}}}\", state: running }}\n",
+        WEB
+    );
+    for (what, resources) in [
+        ("recipe resource after", same_after),
+        ("recipe resource before", same_before),
+        ("loop", loop_same),
+        ("instance id", instance),
+        ("handler", handler),
+        ("empty loop", empty_loop),
+    ] {
+        let r = s.model(&demo_recipe(&resources));
+        let e = match r {
+            Ok(m) => panic!(
+                "{}: accepted: {:?}",
+                what,
+                m.resources
+                    .iter()
+                    .map(|r| format!("{} deps={:?}", r.id, r.depends_on))
+                    .collect::<Vec<_>>()
+            ),
+            Err(e) => e.message,
+        };
+        assert!(
+            e.starts_with("schema_refused: duplicate resource id: web")
+                || e.contains("duplicate resource id: web")
+                || e.contains("collides with a resource id"),
+            "{}: {}",
+            what,
+            e
+        );
+    }
+    // The same id in an included file, on either side.
+    s.recipe(
+        "inc-user.yml",
+        "version: 1\nresources:\n  - id: web\n    type: service\n    with: { name: cron.service, state: running }\n",
+    );
+    let e = msg(s.model(&format!(
+        "version: 1\nplugins:\n  - {{ id: demo, version: 0.1.0 }}\ninclude:\n  - inc-user.yml\nresources:\n{}  - id: after\n    type: service\n    depends_on: [web]\n    with: {{ name: crond.service, state: running }}\n",
+        WEB
+    )));
+    assert!(e.contains("duplicate resource id: web"), "{}", e);
+    // Distinct ids still load, and `depends_on: [web]` names the parts.
+    let m = s
+        .model(&demo_recipe(&format!(
+            "{}  - id: cron\n    type: service\n    with: {{ name: cron.service, state: running }}\n  - id: after\n    type: service\n    depends_on: [web, cron]\n    with: {{ name: crond.service, state: running }}\n",
+            WEB
+        )))
+        .expect("distinct ids");
+    let after = m.resources.iter().find(|r| r.id == "after").unwrap();
+    assert_eq!(after.depends_on, vec!["web/package", "web/service", "cron"]);
+}
+
+#[test]
+fn a_unit_name_without_suffix_collides_with_the_same_unit() {
+    // L-1: `nginx` and `nginx.service` are one unit for systemctl.
+    let s = Setup::with_demo();
+    for name in ["nginx", "nginx.service"] {
+        let e = msg(s.model(&demo_recipe(&format!(
+            "{}  - id: svc\n    type: service\n    with: {{ name: {}, state: stopped }}\n",
+            WEB, name
+        ))));
+        assert!(
+            e.starts_with("schema_refused: ")
+                && e.contains("service nginx.service is also managed by svc"),
+            "{}: {}",
+            name,
+            e
+        );
+    }
+    // Other unit types and other names are distinct units.
+    for name in ["nginx.socket", "nginx.timer", "nginx-extra"] {
+        s.model(&demo_recipe(&format!(
+            "{}  - id: svc\n    type: service\n    with: {{ name: {}, state: stopped }}\n",
+            WEB, name
+        )))
+        .unwrap_or_else(|e| panic!("{}: {}", name, e.message));
+    }
+}
+
+#[test]
+fn format2_plugins_declare_fields_and_describe() {
+    // L-2: every format-2 plugin carries doc text and fields, so both
+    // capabilities are always declared.
+    for (cap, edit) in [
+        (
+            "describe",
+            Box::new(|b: String| b.replacen(", \"describe@1\"", "", 1)) as Edit,
+        ),
+        (
+            "fields",
+            Box::new(|b: String| b.replacen("\"fields@1\", ", "", 1)) as Edit,
+        ),
+    ] {
+        let s = variant(&*edit);
+        let e = msg(s.load(&[("demo", "0.1.0")]));
+        assert!(e.starts_with("plugin_refused: "), "{}: {}", cap, e);
+        assert!(
+            e.contains(&format!("needs requires_core to list {}@1", cap)),
+            "{}: {}",
+            cap,
+            e
+        );
+    }
+}
+
+#[test]
+fn an_expansion_type_without_os_profiles_is_refused() {
+    // L-3: "no profiles" must not mean "every OS".
+    let s = variant(|b| {
+        b.replacen(
+            &format!(
+                "registry = [{{ file = \"{}\", sha256 = \"{}\" }}]\n",
+                PROFILES_FILE,
+                sha256_hex(PROFILES.as_bytes())
+            ),
+            "",
+            1,
+        )
+        .replacen("os = [\"el9\", \"el10\"]\n", "", 1)
+        .replacen(", \"os_profile@1\"", "", 1)
+        .replace(
+            "fields.docroot = { kind = \"path_under\", root = \"web_root\", optional = true, doc = { en = \"Document root.\", ja = \"ドキュメント ルート。\" } }\n",
+            "",
+        )
+    });
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.starts_with("plugin_refused: "), "{}", e);
+    assert!(
+        e.contains("an expansion type needs an os_profiles registry file"),
+        "{}",
+        e
+    );
+}
+
+#[test]
+fn an_origin_whose_os_support_cannot_be_resolved_is_refused() {
+    // L-3 (audit PROBE08 last line): an origin naming a plugin version
+    // that is not loaded, or a model whose plugins were dropped, is
+    // os_unsupported, not "no OS restriction".
+    let s = Setup::with_demo();
+    let base = s.model(&demo_recipe(WEB)).unwrap();
+    let mut unknown_version = base.clone();
+    for r in unknown_version.resources.iter_mut() {
+        if let Some(o) = r.plugin_origin.as_mut() {
+            o.plugin_version = "9.9.9".into();
+        }
+    }
+    let mut no_plugins = base.clone();
+    no_plugins.plugins = None;
+    let mut unknown_type = base;
+    for r in unknown_type.resources.iter_mut() {
+        if let Some(o) = r.plugin_origin.as_mut() {
+            o.plugin_type = "demo.other".into();
+        }
+    }
+    for (what, m) in [
+        ("unknown version", unknown_version),
+        ("no plugins", no_plugins),
+        ("unknown type", unknown_type),
+    ] {
+        let report = Engine::new(m, run_opts(Mode::Plan, FakeTarget::rocky9().as_root()))
+            .unwrap()
+            .run()
+            .unwrap();
+        let r = report
+            .resources
+            .iter()
+            .find(|r| r.id == "web/package")
+            .unwrap();
+        assert_eq!(r.execution, Execution::Failed, "{}", what);
+        assert_eq!(r.change, Change::None, "{}", what);
+        let reason = r.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("os_unsupported: ") && reason.contains("cannot be resolved"),
+            "{}: {}",
+            what,
+            reason
+        );
+        // The second part depends on the first and is not run either.
+        let r = report
+            .resources
+            .iter()
+            .find(|r| r.id == "web/service")
+            .unwrap();
+        assert_ne!(r.execution, Execution::Succeeded, "{}", what);
+        assert_eq!(r.change, Change::None, "{}", what);
+        // Nothing was asked of the target about the package or the unit.
+        assert!(
+            !report
+                .commands
+                .iter()
+                .any(|c| c.args.iter().any(|a| a.contains("nginx"))),
+            "{}",
+            what
+        );
+    }
+}
+
+#[test]
 fn unknown_plugins_and_types_fail_closed() {
     let s = Setup::with_demo();
     // A type no enabled plugin provides.
@@ -1120,7 +1462,7 @@ fn a_format2_facet_type_reuses_the_format1_rules() {
     let body = r#"format = 2
 id = "fwdoc"
 version = "0.1.0"
-requires_core = ["facet@1"]
+requires_core = ["facet@1", "fields@1", "describe@1"]
 catalog = { id = "firewalld", version = "0.1.0" }
 doc = { en = "Documented firewalld service.", ja = "説明付きの firewalld サービス。" }
 
@@ -1166,12 +1508,7 @@ with = { zone = "public", service = "http" }
     assert!(e.contains("format-1 field kinds only"), "{}", e);
     // facets without facet@1.
     let mut s3 = Setup::new();
-    s3.add(
-        "fwdoc",
-        "0.1.0",
-        &body.replace("[\"facet@1\"]", "[\"fields@1\"]"),
-        true,
-    );
+    s3.add("fwdoc", "0.1.0", &body.replace("[\"facet@1\", ", "["), true);
     let e = msg(s3.load(&[("fwdoc", "0.1.0")]));
     assert!(e.contains("needs requires_core to list facet@1"), "{}", e);
 }
@@ -1321,6 +1658,65 @@ fn plan_and_apply_run_the_parts_as_builtins_with_provenance() {
 }
 
 #[test]
+fn a_distribution_the_family_admits_but_the_profile_does_not_list_is_unsupported() {
+    // M-2 end to end: the facts come from the target's /etc/os-release.
+    // Each target here is `redhat` with major version 9 or 10 by family and
+    // VERSION_ID, which the el9/el10 profiles accepted before the os_id
+    // allow list; none of them is listed.
+    let s = Setup::with_demo();
+    let m = s.model(&demo_recipe(WEB)).unwrap();
+    for (what, os_release) in [
+        ("no ID", "NAME=\"Rocky Linux\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.4\"\n"),
+        ("Fedora", "NAME=\"Fedora Linux\"\nID=fedora\nVERSION_ID=10\n"),
+        ("Amazon", "NAME=\"Amazon Linux\"\nID=\"amzn\"\nID_LIKE=\"centos rhel fedora\"\nVERSION_ID=\"9\"\n"),
+        ("CentOS Stream", "NAME=\"CentOS Stream\"\nID=\"centos\"\nID_LIKE=\"rhel fedora\"\nVERSION_ID=\"9\"\n"),
+    ] {
+        let mut fake = FakeTarget::rocky9().as_root();
+        fake.os_release = os_release.to_string();
+        let report = Engine::new(m.clone(), run_opts(Mode::Plan, fake))
+            .unwrap()
+            .run()
+            .unwrap();
+        let r = report
+            .resources
+            .iter()
+            .find(|r| r.id == "web/package")
+            .unwrap();
+        assert_eq!(r.execution, Execution::Failed, "{}", what);
+        assert_eq!(r.change, Change::None, "{}", what);
+        let reason = r.reason.as_deref().unwrap();
+        assert!(reason.starts_with("os_unsupported: "), "{}: {}", what, reason);
+    }
+    // Debian is not Ubuntu: a Debian 12 target is `debian` by family, and
+    // the type supports no Debian profile.
+    let mut fake = FakeTarget::ubuntu2404().as_root();
+    fake.os_release = "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID=\"12\"\n".to_string();
+    let report = Engine::new(m.clone(), run_opts(Mode::Plan, fake))
+        .unwrap()
+        .run()
+        .unwrap();
+    let r = report
+        .resources
+        .iter()
+        .find(|r| r.id == "web/package")
+        .unwrap();
+    assert!(r.reason.as_deref().unwrap().starts_with("os_unsupported: "));
+    // A listed distribution still runs.
+    let mut fake = FakeTarget::rocky9().as_root();
+    fake.os_release = "NAME=\"AlmaLinux\"\nID=\"almalinux\"\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=\"9.6\"\n".to_string();
+    let report = Engine::new(m, run_opts(Mode::Plan, fake))
+        .unwrap()
+        .run()
+        .unwrap();
+    let r = report
+        .resources
+        .iter()
+        .find(|r| r.id == "web/package")
+        .unwrap();
+    assert_ne!(r.execution, Execution::Failed, "{:?}", r.reason);
+}
+
+#[test]
 fn an_unsupported_os_fails_the_resource_with_no_change_and_nothing_run() {
     let s = Setup::with_demo();
     let m = s.model(&demo_recipe(WEB)).unwrap();
@@ -1336,7 +1732,7 @@ fn an_unsupported_os_fails_the_resource_with_no_change_and_nothing_run() {
         assert_eq!(r.execution, Execution::Failed);
         assert_eq!(r.change, Change::None);
         let reason = r.reason.as_deref().unwrap();
-        assert!(reason.starts_with("os_unsupported: no OS profile of this type matches the target (family debian, version 24.04, arch x86_64)"), "{}", reason);
+        assert!(reason.starts_with("os_unsupported: no OS profile of this type matches the target (id ubuntu, family debian, version 24.04, arch x86_64)"), "{}", reason);
         // Provenance still names the plugin resource.
         assert!(
             r.notes.iter().any(|n| n.contains("expanded_from=web")),
@@ -1454,6 +1850,13 @@ fn describe_shows_a_format2_plugin_in_english_and_japanese() {
     assert_eq!(r.plugin.mcp, "refused");
     assert_eq!(r.plugin.tunnel, "refused");
     assert_eq!(r.plugin.os_profiles.len(), 3);
+    let el9 = r
+        .plugin
+        .os_profiles
+        .iter()
+        .find(|o| o.name == "el9")
+        .unwrap();
+    assert_eq!(el9.os_id, ["almalinux", "rhel", "rocky"]);
     let t = &r.plugin.types[0];
     assert_eq!(t.kind, "expansion");
     assert_eq!(t.os, ["el9", "el10"]);
@@ -1462,6 +1865,11 @@ fn describe_shows_a_format2_plugin_in_english_and_japanese() {
     assert_eq!(t.examples[0].title, "nginx");
     let en = render_text(&r, Lang::En);
     let ja = render_text(&r, Lang::Ja);
+    assert!(
+        en.contains("os profile el9: redhat almalinux/rhel/rocky 9..9"),
+        "{}",
+        en
+    );
     assert!(
         en.contains("A web server package and its unit.")
             && !en.contains("Web サーバーのパッケージ"),

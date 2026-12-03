@@ -42,14 +42,15 @@ pub const FORMAT_V2: u32 = 2;
 /// The Core capabilities this Sinter provides to format-2 plugins, with the
 /// highest version of each (plugin-platform §2 "Compatibility with Core").
 pub const CORE_CAPABILITIES: &[(&str, u32)] = &[
-    // `doc`, `[[type.example]]` and `sinter plugin describe`.
+    // `doc`, `[[type.example]]` and `sinter plugin describe` (every format-2
+    // plugin declares it).
     ("describe", 1),
     // `[[type.expand]]`: expansion into built-in `package` and `service`
     // resources with an origin record.
     ("expand", 1),
     // Format-1 facets over a first-party catalog.
     ("facet", 1),
-    // The field kinds of `fields.rs`.
+    // The field kinds of `fields.rs` (every format-2 plugin declares it).
     ("fields", 1),
     // `kind = "os_profiles"` registry data and per-type `os`.
     ("os_profile", 1),
@@ -697,6 +698,17 @@ pub(crate) fn verify_plugin_v2(
             )));
         }
     }
+    // Every format-2 plugin carries doc text (describe@1) and every type
+    // declares fields (fields@1), so both are always declared: a Sinter
+    // without them refuses the plugin by its declaration (E-1), not by an
+    // unknown key or field kind.
+    require(
+        &declared,
+        "describe",
+        "the doc text of a format-2 plugin",
+        shown,
+    )?;
+    require(&declared, "fields", "the fields of a format-2 type", shown)?;
     // Registry data (E-5): resolved only against this Sinter's data registry.
     if p.registry.len() > MAX_REGISTRY {
         return Err(refuse(format!(
@@ -929,6 +941,14 @@ pub(crate) fn verify_plugin_v2(
             facet_types.insert(t.name.clone(), rt);
         } else {
             require(&declared, "expand", "an expansion type", shown)?;
+            // An expansion type always has OS support: its parts act on
+            // the host directly, and "no profiles" must not mean "every OS".
+            if os.is_none() {
+                return Err(refuse(format!(
+                    "{}: an expansion type needs an os_profiles registry file (its parts run only on the operating systems it supports)",
+                    ctx
+                )));
+            }
             if !t.precheck.is_empty() || !t.deny.is_empty() {
                 return Err(refuse(format!(
                     "{}: precheck and deny apply to facet types only",
