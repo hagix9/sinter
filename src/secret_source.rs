@@ -149,7 +149,7 @@ pub(crate) fn resolve_reference_with(
 }
 
 /// The reference *text* rules: pure, no filesystem access.
-fn check_reference_text(reference: &str) -> std::result::Result<(), &'static str> {
+pub(crate) fn check_reference_text(reference: &str) -> std::result::Result<(), &'static str> {
     if reference.is_empty() || reference.len() > MAX_REFERENCE_BYTES {
         return Err("secret reference must be a non-empty path");
     }

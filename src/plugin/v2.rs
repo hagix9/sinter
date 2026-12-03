@@ -1,0 +1,1146 @@
+//! Plugin file format 2 (v1.18.0 P1; plugin-platform §2, §3, ADR 0008).
+//!
+//! A format-2 plugin is data, like format 1: it names no program, argv,
+//! environment, working directory, standard input or file path. It adds:
+//!
+//! - `requires_core`: the Core capabilities it needs (`name@N`). A name this
+//!   Sinter does not know, or a newer version, refuses the plugin before
+//!   anything is contacted (exit 2). Future names (for example
+//!   `discover.collect@1`) parse and are refused cleanly (discover-enroll
+//!   E-1).
+//! - `registry`: first-party registry data files by file name and SHA-256
+//!   (P1: OS profiles). They are resolved only against the data registry
+//!   compiled into this Sinter; there is no other trust path (E-5).
+//! - documented types (`doc = { en, ja }` on the plugin, every type and
+//!   every field), new field kinds (`fields.rs`), optional fields with
+//!   defaults, validated examples, and per-type OS support (`os`).
+//! - two kinds of type: a **facet type** (format-1 facets over a first-party
+//!   catalog, verified by the format-1 rules) or an **expansion type**
+//!   (`[[type.expand]]`), which Core expands at load into built-in resources
+//!   that carry a Core-set origin record (plugin-platform §6.1.1;
+//!   `expand.rs`).
+//!
+//! Every table denies unknown keys (E-1). A format-2 plugin file is used only
+//! when its exact bytes are listed in this Sinter's first-party format-2
+//! registry (Owner decisions OD-P1, OD-P3: embedded first-party plugins
+//! only; no third-party format-2 plugins in v1.18.0) **and** the Owner's trust
+//! file pins them, as for every plugin.
+
+use super::fields::{check, FieldError, Kind, NoRoots, RootLookup, Scalar, INT_MAX, INT_MIN};
+use super::format::{CatalogRef, FacetDef, FieldDef, PrecheckDef, TrustedPlugin, TypeDef};
+use super::osprofile::{OsProfiles, OsSupport};
+use super::reason::ReasonCode;
+use super::verify::{ResourceType, VerifiedCatalog, VerifiedPlugin, BUILTIN_RESOURCE_TYPES};
+use crate::error::{Result, SinterError};
+use crate::value::Value;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub const FORMAT_V2: u32 = 2;
+
+/// The Core capabilities this Sinter provides to format-2 plugins, with the
+/// highest version of each (plugin-platform §2 "Compatibility with Core").
+pub const CORE_CAPABILITIES: &[(&str, u32)] = &[
+    // `doc`, `[[type.example]]` and `sinter plugin describe`.
+    ("describe", 1),
+    // `[[type.expand]]`: expansion into built-in `package` and `service`
+    // resources with an origin record.
+    ("expand", 1),
+    // Format-1 facets over a first-party catalog.
+    ("facet", 1),
+    // The field kinds of `fields.rs`.
+    ("fields", 1),
+    // `kind = "os_profiles"` registry data and per-type `os`.
+    ("os_profile", 1),
+];
+
+/// Built-in types an expansion part may be, and the `with` keys a part may
+/// set (P1). Everything else (files, commands, units of other types) is the
+/// publication pipeline's (P2) or refused.
+pub const EXPAND_PART_TYPES: &[(&str, &[&str])] = &[
+    ("package", &["name", "state"]),
+    ("service", &["name", "state", "enabled"]),
+];
+
+/// The key of the origin record. No user schema has it; a recipe that
+/// names it is refused at load (plugin-platform §6.1.1).
+pub const ORIGIN_KEY: &str = "plugin_origin";
+
+const MAX_TYPES: usize = 16;
+const MAX_FIELDS: usize = 16;
+const MAX_REQUIRES: usize = 16;
+const MAX_REGISTRY: usize = 8;
+const MAX_PARTS: usize = 8;
+const MAX_EXAMPLES: usize = 8;
+const MAX_DOC: usize = 512;
+const MAX_ENUM_VALUES: usize = 32;
+
+// ---------------------------------------------------------------------------
+// Registries compiled into this Sinter
+// ---------------------------------------------------------------------------
+
+/// First-party format-2 plugins of this release: `(id, version, sha256 of
+/// the plugin file)`. Empty in v1.18.0 P1: a product plugin is registered
+/// only after its real-host measurement (plugin-platform §11 P3+).
+pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[];
+
+/// First-party registry data files of this release: `(file, sha256, bytes)`.
+/// Empty in v1.18.0 P1 for the same reason.
+pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[];
+
+/// The format-2 registries one load uses: the release's, or a test's.
+#[derive(Debug, Clone, Default)]
+pub struct V2Registry {
+    pub plugins: Vec<(String, String, String)>,
+    pub data: Vec<(String, String, Vec<u8>)>,
+}
+
+impl V2Registry {
+    pub fn release() -> V2Registry {
+        V2Registry {
+            plugins: FIRST_PARTY_PLUGINS_V2
+                .iter()
+                .map(|(i, v, s)| (i.to_string(), v.to_string(), s.to_string()))
+                .collect(),
+            data: FIRST_PARTY_DATA
+                .iter()
+                .map(|(f, s, b)| (f.to_string(), s.to_string(), b.to_vec()))
+                .collect(),
+        }
+    }
+
+    fn lists_plugin(&self, id: &str, version: &str, sha256: &str) -> bool {
+        self.plugins
+            .iter()
+            .any(|(i, v, s)| i == id && v == version && s == sha256)
+    }
+
+    fn data(&self, file: &str, sha256: &str) -> Option<&[u8]> {
+        self.data
+            .iter()
+            .find(|(f, s, _)| f == file && s == sha256)
+            .map(|(_, _, b)| b.as_slice())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// On-disk format
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginFileV2 {
+    pub format: u32,
+    pub id: String,
+    pub version: String,
+    pub requires_core: Vec<String>,
+    #[serde(default)]
+    pub registry: Vec<RegistryRef>,
+    #[serde(default)]
+    pub catalog: Option<CatalogRef>,
+    pub doc: Doc,
+    #[serde(rename = "type")]
+    pub types: Vec<TypeDefV2>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryRef {
+    pub file: String,
+    pub sha256: String,
+}
+
+/// English and Japanese text for users (both required).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Doc {
+    pub en: String,
+    pub ja: String,
+}
+
+impl Doc {
+    pub fn get(&self, lang: Lang) -> &str {
+        match lang {
+            Lang::En => &self.en,
+            Lang::Ja => &self.ja,
+        }
+    }
+}
+
+/// The language of user-facing plugin text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Ja,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeDefV2 {
+    pub name: String,
+    pub doc: Doc,
+    pub fields: BTreeMap<String, FieldDefV2>,
+    /// Supported OS profiles (names from the plugin's profiles file); empty:
+    /// every profile of that file.
+    #[serde(default)]
+    pub os: Vec<String>,
+    #[serde(default)]
+    pub precheck: Vec<PrecheckDef>,
+    #[serde(default)]
+    pub facet: Vec<FacetDef>,
+    #[serde(default)]
+    pub deny: Vec<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub expand: Vec<ExpandDef>,
+    #[serde(default)]
+    pub example: Vec<ExampleDef>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldDefV2 {
+    pub kind: String,
+    #[serde(default)]
+    pub values: Vec<String>,
+    pub max_len: Option<usize>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub of: Option<String>,
+    pub max_items: Option<usize>,
+    pub root: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+    pub default: Option<toml::Value>,
+    pub doc: Doc,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpandDef {
+    pub part: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    pub with: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExampleDef {
+    pub title: String,
+    pub with: BTreeMap<String, toml::Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Verified model
+// ---------------------------------------------------------------------------
+
+/// One verified format-2 field.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldSpec {
+    pub kind: Kind,
+    pub optional: bool,
+    pub default: Option<Value>,
+    pub doc: Doc,
+}
+
+/// The value of one `with` key of an expansion part.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PartValue {
+    Literal(Value),
+    /// The whole value of this field of the plugin resource.
+    Field(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpandPart {
+    pub part: String,
+    pub type_: String,
+    pub with: BTreeMap<String, PartValue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Example {
+    pub title: String,
+    pub with: BTreeMap<String, Value>,
+}
+
+/// What a format-2 type declares beyond a format-1 type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeInfoV2 {
+    pub name: String,
+    pub doc: Doc,
+    pub fields: BTreeMap<String, FieldSpec>,
+    /// `None`: no OS restriction (the plugin has no profiles file).
+    pub os: Option<OsSupport>,
+    /// Non-empty exactly for an expansion type.
+    pub expand: Vec<ExpandPart>,
+    pub examples: Vec<Example>,
+}
+
+impl TypeInfoV2 {
+    pub fn is_expansion(&self) -> bool {
+        !self.expand.is_empty()
+    }
+
+    fn roots(&self) -> &dyn RootLookup {
+        match &self.os {
+            Some(o) => o,
+            None => &NoRoots,
+        }
+    }
+
+    /// Check a declaration's `with` against this type and return the values
+    /// with defaults applied. Every value must be a literal (v1.18.0 P1: an
+    /// expansion is computed at load, before any value is evaluated). Errors
+    /// start with `schema_refused`, name the field and never the value.
+    pub fn check_values(
+        &self,
+        with: &BTreeMap<String, Value>,
+        ctx: &str,
+    ) -> Result<BTreeMap<String, Value>> {
+        let refuse = |m: String| ReasonCode::SchemaRefused.schema_error(format!("{}: {}", ctx, m));
+        for k in with.keys() {
+            if !self.fields.contains_key(k) {
+                return Err(refuse(format!(
+                    "unknown field {} for type {}",
+                    printable(k),
+                    self.name
+                )));
+            }
+        }
+        let mut out = BTreeMap::new();
+        for (name, spec) in &self.fields {
+            match with.get(name) {
+                Some(v) => {
+                    if value_has_interpolation(v) {
+                        return Err(refuse(format!(
+                            "field {} must be a literal value for type {} ({{{{ }}}} is not accepted by format-2 types in this Sinter)",
+                            name, self.name
+                        )));
+                    }
+                    check(&spec.kind, v, self.roots()).map_err(|e| {
+                        refuse(format!(
+                            "field {}: {} (the value is not shown)",
+                            name,
+                            e.as_str()
+                        ))
+                    })?;
+                    out.insert(name.clone(), v.clone());
+                }
+                None if spec.optional => {
+                    if let Some(d) = &spec.default {
+                        out.insert(name.clone(), d.clone());
+                    }
+                }
+                None => return Err(refuse(format!("missing field {}", name))),
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn value_has_interpolation(v: &Value) -> bool {
+    match v {
+        Value::Str(s) => s.contains("{{") || s.contains("}}"),
+        Value::List(l) => l.iter().any(value_has_interpolation),
+        Value::Map(m) => m.values().any(value_has_interpolation),
+        _ => false,
+    }
+}
+
+fn printable(s: &str) -> String {
+    crate::diff::sanitize_line(s)
+}
+
+/// The format-2 part of a verified plugin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct V2Info {
+    pub requires_core: Vec<String>,
+    pub registry: Vec<RegistryRef>,
+    pub os_profiles: Option<Arc<OsProfiles>>,
+    pub doc: Doc,
+    pub types: BTreeMap<String, TypeInfoV2>,
+}
+
+// ---------------------------------------------------------------------------
+// Verification
+// ---------------------------------------------------------------------------
+
+fn refuse(m: impl AsRef<str>) -> SinterError {
+    ReasonCode::PluginRefused.schema_error(m)
+}
+
+fn lower_ident(s: &str, max: usize) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= max
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+fn sha_ok(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn doc_ok(d: &Doc) -> bool {
+    [&d.en, &d.ja].iter().all(|t| {
+        !t.trim().is_empty() && t.chars().count() <= MAX_DOC && !t.chars().any(char::is_control)
+    })
+}
+
+/// A `requires_core` entry: `name@N`, name `[a-z][a-z0-9_]*(.[a-z][a-z0-9_]*)*`
+/// (at most 64 bytes), N a decimal 1..=9999 without leading zero.
+pub fn parse_capability(s: &str) -> Option<(&str, u32)> {
+    let (name, ver) = s.split_once('@')?;
+    let name_ok = name.len() <= 64 && name.split('.').all(|p| lower_ident(p, 64));
+    let ver_ok = !ver.is_empty()
+        && ver.len() <= 4
+        && ver.bytes().all(|c| c.is_ascii_digit())
+        && !ver.starts_with('0');
+    if !name_ok || !ver_ok {
+        return None;
+    }
+    Some((name, ver.parse().ok()?))
+}
+
+/// Whether this Sinter provides `name` at `version` or later.
+pub fn core_provides(name: &str, version: u32) -> bool {
+    CORE_CAPABILITIES
+        .iter()
+        .any(|(n, v)| *n == name && version <= *v)
+}
+
+/// `describe@1, expand@1, ...`.
+pub fn core_capability_list() -> String {
+    CORE_CAPABILITIES
+        .iter()
+        .map(|(n, v)| format!("{}@{}", n, v))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn registry_file_ok(f: &str) -> bool {
+    let parts: Vec<&str> = f.split('/').collect();
+    f.len() <= 128
+        && (1..=2).contains(&parts.len())
+        && parts.iter().all(|p| {
+            let b = p.as_bytes();
+            !b.is_empty()
+                && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+                && b.iter().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+                })
+                && !p.contains("..")
+        })
+}
+
+fn toml_to_value(v: &toml::Value) -> Option<Value> {
+    Some(match v {
+        toml::Value::String(s) => Value::Str(s.clone()),
+        toml::Value::Integer(i) => Value::Int(*i),
+        toml::Value::Boolean(b) => Value::Bool(*b),
+        toml::Value::Array(a) => Value::List(a.iter().map(toml_to_value).collect::<Option<_>>()?),
+        toml::Value::Table(t) => Value::Map(
+            t.iter()
+                .map(|(k, v)| toml_to_value(v).map(|v| (k.clone(), v)))
+                .collect::<Option<_>>()?,
+        ),
+        toml::Value::Float(_) | toml::Value::Datetime(_) => return None,
+    })
+}
+
+fn scalar_kind(d: &FieldDefV2, kind: &str, ctx: &str) -> Result<Scalar> {
+    let bad = |m: &str| refuse(format!("{}: {}", ctx, m));
+    let no_params = |allowed: &[&str]| -> Result<()> {
+        let given = [
+            ("values", !d.values.is_empty()),
+            ("max_len", d.max_len.is_some()),
+            ("min", d.min.is_some()),
+            ("max", d.max.is_some()),
+            ("root", d.root.is_some()),
+        ];
+        for (k, present) in given {
+            if present && !allowed.contains(&k) {
+                return Err(bad(&format!("key {} does not apply to kind {}", k, kind)));
+            }
+        }
+        Ok(())
+    };
+    Ok(match kind {
+        "ident" => {
+            no_params(&["max_len"])?;
+            let m = d.max_len.unwrap_or(64);
+            if !(1..=64).contains(&m) {
+                return Err(bad("max_len of ident is 1..=64"));
+            }
+            Scalar::Ident { max_len: m }
+        }
+        "name" => {
+            no_params(&["max_len"])?;
+            let m = d.max_len.unwrap_or(super::fields::MAX_NAME);
+            if !(1..=super::fields::MAX_NAME).contains(&m) {
+                return Err(bad("max_len of name is 1..=64"));
+            }
+            Scalar::Name { max_len: m }
+        }
+        "port_spec" => {
+            no_params(&[])?;
+            Scalar::PortSpec
+        }
+        "port_single" => {
+            no_params(&[])?;
+            Scalar::PortSingle
+        }
+        "ifname" => {
+            no_params(&[])?;
+            Scalar::Ifname
+        }
+        "cidr" => {
+            no_params(&[])?;
+            Scalar::Cidr
+        }
+        "ifaddr" => {
+            no_params(&[])?;
+            Scalar::Ifaddr
+        }
+        "bool" => {
+            no_params(&[])?;
+            Scalar::Bool
+        }
+        "size" => {
+            no_params(&[])?;
+            Scalar::Size
+        }
+        "int" => {
+            no_params(&["min", "max"])?;
+            let (min, max) = match (d.min, d.max) {
+                (Some(a), Some(b)) if a <= b && a >= INT_MIN && b <= INT_MAX => (a, b),
+                _ => return Err(bad("int needs min <= max within +-2^40")),
+            };
+            Scalar::Int { min, max }
+        }
+        "enum" => {
+            no_params(&["values"])?;
+            let set: BTreeSet<&String> = d.values.iter().collect();
+            if d.values.is_empty()
+                || d.values.len() > MAX_ENUM_VALUES
+                || set.len() != d.values.len()
+                || !d.values.iter().all(|v| lower_ident(v, 32))
+            {
+                return Err(bad("enum values are 1..=32 distinct names"));
+            }
+            Scalar::Enum(d.values.clone())
+        }
+        "path_under" => {
+            no_params(&["root"])?;
+            match &d.root {
+                Some(r) if lower_ident(r, 32) => Scalar::PathUnder { root: r.clone() },
+                _ => return Err(bad("path_under needs root = <OS-profile paths key>")),
+            }
+        }
+        _ => return Err(bad(&format!("unknown field kind {}", printable(kind)))),
+    })
+}
+
+fn field_kind(d: &FieldDefV2, ctx: &str) -> Result<Kind> {
+    let bad = |m: &str| refuse(format!("{}: {}", ctx, m));
+    match d.kind.as_str() {
+        "list" => {
+            let of =
+                d.of.as_deref()
+                    .ok_or_else(|| bad("list needs of = <scalar kind>"))?;
+            if matches!(of, "list" | "secret") {
+                return Err(bad("list items are scalars"));
+            }
+            let max_items = d.max_items.unwrap_or(super::fields::MAX_LIST_ITEMS);
+            if !(1..=super::fields::MAX_LIST_ITEMS).contains(&max_items) {
+                return Err(bad("max_items is 1..=64"));
+            }
+            Ok(Kind::List {
+                of: scalar_kind(d, of, ctx)?,
+                max_items,
+            })
+        }
+        "secret" => {
+            if !d.values.is_empty()
+                || d.max_len.is_some()
+                || d.min.is_some()
+                || d.max.is_some()
+                || d.root.is_some()
+                || d.default.is_some()
+            {
+                return Err(bad("a secret field has no parameters and no default"));
+            }
+            Ok(Kind::Secret)
+        }
+        k => {
+            if d.of.is_some() || d.max_items.is_some() {
+                return Err(bad("of and max_items apply to kind list only"));
+            }
+            Ok(Kind::Scalar(scalar_kind(d, k, ctx)?))
+        }
+    }
+}
+
+/// The format-1 field kind of a format-2 field, for facet types: only the
+/// format-1 kinds, without any format-2 parameter.
+fn format1_field(d: &FieldDefV2) -> Option<FieldDef> {
+    let simple = d.max_len.is_none()
+        && d.min.is_none()
+        && d.max.is_none()
+        && d.of.is_none()
+        && d.max_items.is_none()
+        && d.root.is_none()
+        && !d.optional
+        && d.default.is_none();
+    let known = matches!(
+        d.kind.as_str(),
+        "ident" | "port_spec" | "port_single" | "ifname" | "cidr" | "ifaddr" | "enum"
+    );
+    (simple && known).then(|| FieldDef {
+        kind: d.kind.clone(),
+        values: d.values.clone(),
+    })
+}
+
+/// The `requires_core` capabilities a feature of the plugin needs.
+fn require(declared: &BTreeSet<&str>, cap: &str, what: &str, shown: &str) -> Result<()> {
+    if declared.contains(cap) {
+        Ok(())
+    } else {
+        Err(refuse(format!(
+            "{}: {} needs requires_core to list {}@1",
+            shown, what, cap
+        )))
+    }
+}
+
+/// Verify a format-2 plugin file whose bytes matched the trust pin.
+pub(crate) fn verify_plugin_v2(
+    bytes: &[u8],
+    sha256: &str,
+    shown: &str,
+    trusted: &TrustedPlugin,
+    catalogs: &BTreeMap<(String, String), VerifiedCatalog>,
+    registry: &V2Registry,
+) -> Result<VerifiedPlugin> {
+    if sha256 != trusted.sha256 {
+        return Err(refuse(format!(
+            "{}: does not match the sha256 pinned in the trust file",
+            shown
+        )));
+    }
+    if !registry.lists_plugin(&trusted.id, &trusted.version, sha256) {
+        return Err(refuse(format!(
+            "{}: not a first-party format-2 plugin of this Sinter (only embedded first-party plugins may use format 2 in v1.18.0)",
+            shown
+        )));
+    }
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| refuse(format!("{}: not valid UTF-8", shown)))?;
+    let p: PluginFileV2 = toml::from_str(text).map_err(|e| {
+        refuse(format!(
+            "{}: invalid format: {}",
+            shown,
+            e.message().lines().next().unwrap_or("")
+        ))
+    })?;
+    if p.format != FORMAT_V2 {
+        return Err(refuse(format!("{}: not a format-2 plugin", shown)));
+    }
+    if p.id != trusted.id || p.version != trusted.version {
+        return Err(refuse(format!(
+            "{}: the file names a different plugin id or version",
+            shown
+        )));
+    }
+    if !doc_ok(&p.doc) {
+        return Err(refuse(format!(
+            "{}: doc needs en and ja (1..={} characters, no control characters)",
+            shown, MAX_DOC
+        )));
+    }
+    // requires_core (E-1): every name parses; an unknown name or a newer
+    // version refuses the plugin before anything is contacted.
+    if p.requires_core.is_empty() || p.requires_core.len() > MAX_REQUIRES {
+        return Err(refuse(format!(
+            "{}: requires_core lists 1..={} capabilities",
+            shown, MAX_REQUIRES
+        )));
+    }
+    let mut declared: BTreeSet<&str> = BTreeSet::new();
+    for c in &p.requires_core {
+        let (name, ver) = parse_capability(c).ok_or_else(|| {
+            refuse(format!(
+                "{}: requires_core entry {} is not name@N",
+                shown,
+                printable(c)
+            ))
+        })?;
+        if !declared.insert(name) {
+            return Err(refuse(format!(
+                "{}: requires_core lists {} twice",
+                shown, name
+            )));
+        }
+        if !core_provides(name, ver) {
+            return Err(refuse(format!(
+                "{}: requires Core capability {}@{}, which this Sinter does not provide (it provides {})",
+                shown,
+                name,
+                ver,
+                core_capability_list()
+            )));
+        }
+    }
+    // Registry data (E-5): resolved only against this Sinter's data registry.
+    if p.registry.len() > MAX_REGISTRY {
+        return Err(refuse(format!(
+            "{}: at most {} registry entries",
+            shown, MAX_REGISTRY
+        )));
+    }
+    let mut os_profiles: Option<Arc<OsProfiles>> = None;
+    let mut seen_files = BTreeSet::new();
+    for r in &p.registry {
+        if !registry_file_ok(&r.file) || !sha_ok(&r.sha256) {
+            return Err(refuse(format!(
+                "{}: a registry entry needs a relative file name and a lowercase hex sha256",
+                shown
+            )));
+        }
+        if !seen_files.insert(r.file.clone()) {
+            return Err(refuse(format!(
+                "{}: registry file {} is listed twice",
+                shown, r.file
+            )));
+        }
+        let data = registry.data(&r.file, &r.sha256).ok_or_else(|| {
+            refuse(format!(
+                "{}: registry file {} with this sha256 is not first-party registry data of this Sinter",
+                shown, r.file
+            ))
+        })?;
+        let rshown = format!("registry data {}", r.file);
+        #[derive(Deserialize)]
+        struct KindOnly {
+            kind: String,
+        }
+        let kind = std::str::from_utf8(data)
+            .ok()
+            .and_then(|t| toml::from_str::<KindOnly>(t).ok())
+            .map(|k| k.kind)
+            .unwrap_or_default();
+        match kind.as_str() {
+            "os_profiles" => {
+                if os_profiles.is_some() {
+                    return Err(refuse(format!(
+                        "{}: at most one os_profiles registry file",
+                        shown
+                    )));
+                }
+                require(
+                    &declared,
+                    "os_profile",
+                    "an os_profiles registry file",
+                    shown,
+                )?;
+                os_profiles = Some(Arc::new(super::osprofile::verify(
+                    data, &r.file, &r.sha256, &rshown,
+                )?));
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "{}: registry file {} has a kind this Sinter does not know",
+                    shown, r.file
+                )))
+            }
+        }
+    }
+    let catalog = match &p.catalog {
+        None => None,
+        Some(c) => {
+            require(&declared, "facet", "a catalog", shown)?;
+            Some(
+                catalogs
+                    .get(&(c.id.clone(), c.version.clone()))
+                    .ok_or_else(|| refuse(format!("{}: its catalog is not trusted", shown)))?,
+            )
+        }
+    };
+    if p.types.is_empty() || p.types.len() > MAX_TYPES {
+        return Err(refuse(format!(
+            "{}: a plugin defines 1..={} types",
+            shown, MAX_TYPES
+        )));
+    }
+    let mut facet_types: BTreeMap<String, ResourceType> = BTreeMap::new();
+    let mut infos: BTreeMap<String, TypeInfoV2> = BTreeMap::new();
+    for t in p.types {
+        let ctx = format!("{}: type {}", shown, printable(&t.name));
+        let suffix = t.name.strip_prefix(&format!("{}.", p.id)).unwrap_or("");
+        if !lower_ident(suffix, 32) || BUILTIN_RESOURCE_TYPES.contains(&t.name.as_str()) {
+            return Err(refuse(format!(
+                "{}: a type name must be `{}.<name>`",
+                ctx, p.id
+            )));
+        }
+        if infos.contains_key(&t.name) {
+            return Err(refuse(format!("{}: defined twice", ctx)));
+        }
+        if !doc_ok(&t.doc) {
+            return Err(refuse(format!("{}: doc needs en and ja", ctx)));
+        }
+        // OS support.
+        let os = match &os_profiles {
+            None => {
+                if !t.os.is_empty() {
+                    return Err(refuse(format!(
+                        "{}: os names profiles, but the plugin has no os_profiles registry file",
+                        ctx
+                    )));
+                }
+                None
+            }
+            Some(pf) => {
+                let names: Vec<String> = if t.os.is_empty() {
+                    pf.profiles.keys().cloned().collect()
+                } else {
+                    let set: BTreeSet<&String> = t.os.iter().collect();
+                    if set.len() != t.os.len() {
+                        return Err(refuse(format!("{}: os lists a profile twice", ctx)));
+                    }
+                    for n in &t.os {
+                        if !pf.profiles.contains_key(n) {
+                            return Err(refuse(format!(
+                                "{}: os names profile {}, which the profiles file does not define",
+                                ctx,
+                                printable(n)
+                            )));
+                        }
+                    }
+                    t.os.clone()
+                };
+                Some(OsSupport {
+                    profiles: pf.clone(),
+                    names,
+                })
+            }
+        };
+        // Fields.
+        if t.fields.is_empty() || t.fields.len() > MAX_FIELDS {
+            return Err(refuse(format!("{}: 1..={} fields", ctx, MAX_FIELDS)));
+        }
+        let mut fields = BTreeMap::new();
+        for (name, d) in &t.fields {
+            let fctx = format!("{} field {}", ctx, printable(name));
+            if !lower_ident(name, 32) || name == ORIGIN_KEY {
+                return Err(refuse(format!("{}: invalid field name", fctx)));
+            }
+            if !doc_ok(&d.doc) {
+                return Err(refuse(format!("{}: doc needs en and ja", fctx)));
+            }
+            let kind = field_kind(d, &fctx)?;
+            if let Kind::Scalar(Scalar::PathUnder { root })
+            | Kind::List {
+                of: Scalar::PathUnder { root },
+                ..
+            } = &kind
+            {
+                let ok = os.as_ref().is_some_and(|o| !o.roots(root).is_empty());
+                if !ok {
+                    return Err(refuse(format!(
+                        "{}: root {} must be a paths entry of every OS profile the type supports",
+                        fctx, root
+                    )));
+                }
+            }
+            let default = match &d.default {
+                None => None,
+                Some(_) if !d.optional => {
+                    return Err(refuse(format!("{}: a default needs optional = true", fctx)))
+                }
+                Some(v) => {
+                    let v = toml_to_value(v).ok_or_else(|| {
+                        refuse(format!("{}: default has an unsupported type", fctx))
+                    })?;
+                    let roots: &dyn RootLookup = match &os {
+                        Some(o) => o,
+                        None => &NoRoots,
+                    };
+                    check(&kind, &v, roots).map_err(|e: FieldError| {
+                        refuse(format!("{}: default: {}", fctx, e.as_str()))
+                    })?;
+                    Some(v)
+                }
+            };
+            fields.insert(
+                name.clone(),
+                FieldSpec {
+                    kind,
+                    optional: d.optional,
+                    default,
+                    doc: d.doc.clone(),
+                },
+            );
+        }
+        let has_facets = !t.facet.is_empty();
+        let has_expand = !t.expand.is_empty();
+        if has_facets == has_expand {
+            return Err(refuse(format!(
+                "{}: a type has either facets or expansion parts, not both and not neither",
+                ctx
+            )));
+        }
+        let mut expand = Vec::new();
+        if has_facets {
+            let catalog = catalog.ok_or_else(|| {
+                refuse(format!("{}: facets need the plugin to name a catalog", ctx))
+            })?;
+            let mut f1 = BTreeMap::new();
+            for (name, d) in &t.fields {
+                f1.insert(
+                    name.clone(),
+                    format1_field(d).ok_or_else(|| {
+                        refuse(format!(
+                            "{}: field {}: a facet type uses format-1 field kinds only (ident, port_spec, port_single, ifname, cidr, ifaddr, enum) without parameters",
+                            ctx, name
+                        ))
+                    })?,
+                );
+            }
+            let rt = super::verify::verify_type(
+                TypeDef {
+                    name: t.name.clone(),
+                    fields: f1,
+                    precheck: t.precheck,
+                    facet: t.facet,
+                    deny: t.deny,
+                },
+                &p.id,
+                shown,
+                catalog,
+            )
+            .map_err(|e| refuse(e.message.trim_start_matches("plugin: ")))?;
+            facet_types.insert(t.name.clone(), rt);
+        } else {
+            require(&declared, "expand", "an expansion type", shown)?;
+            if !t.precheck.is_empty() || !t.deny.is_empty() {
+                return Err(refuse(format!(
+                    "{}: precheck and deny apply to facet types only",
+                    ctx
+                )));
+            }
+            if t.expand.len() > MAX_PARTS {
+                return Err(refuse(format!("{}: at most {} parts", ctx, MAX_PARTS)));
+            }
+            let mut part_names = BTreeSet::new();
+            for e in &t.expand {
+                let pctx = format!("{} part {}", ctx, printable(&e.part));
+                if !lower_ident(&e.part, 32) || !part_names.insert(e.part.clone()) {
+                    return Err(refuse(format!("{}: part names are distinct names", pctx)));
+                }
+                let keys = EXPAND_PART_TYPES
+                    .iter()
+                    .find(|(ty, _)| *ty == e.type_)
+                    .map(|(_, k)| *k)
+                    .ok_or_else(|| {
+                        refuse(format!(
+                            "{}: a part may be a built-in package or service resource only (not {})",
+                            pctx,
+                            printable(&e.type_)
+                        ))
+                    })?;
+                if !e.with.contains_key("name") {
+                    return Err(refuse(format!("{}: a part needs with.name", pctx)));
+                }
+                let mut with = BTreeMap::new();
+                for (k, v) in &e.with {
+                    if !keys.contains(&k.as_str()) {
+                        return Err(refuse(format!(
+                            "{}: key {} is not allowed for a {} part (allowed: {})",
+                            pctx,
+                            printable(k),
+                            e.type_,
+                            keys.join(", ")
+                        )));
+                    }
+                    let pv = match v {
+                        toml::Value::String(s) => {
+                            match s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+                                Some(field) if !field.contains(['{', '}']) => {
+                                    let spec = fields.get(field).ok_or_else(|| {
+                                    refuse(format!(
+                                        "{}: {} names {{{}}}, which is not a field of the type (OS-profile references are not supported by this Sinter)",
+                                        pctx,
+                                        k,
+                                        printable(field)
+                                    ))
+                                })?;
+                                    let sink_ok = match (k.as_str(), &spec.kind) {
+                                        ("enabled", Kind::Scalar(Scalar::Bool)) => true,
+                                        ("enabled", _) => false,
+                                        (_, Kind::Scalar(Scalar::Name { .. }))
+                                        | (_, Kind::Scalar(Scalar::Ident { .. }))
+                                        | (_, Kind::Scalar(Scalar::Enum(_))) => true,
+                                        _ => false,
+                                    };
+                                    if !sink_ok {
+                                        return Err(refuse(format!(
+                                            "{}: field {} ({}) cannot fill {}",
+                                            pctx,
+                                            field,
+                                            spec.kind.label(),
+                                            k
+                                        )));
+                                    }
+                                    PartValue::Field(field.to_string())
+                                }
+                                _ => {
+                                    if s.contains(['{', '}']) || s.is_empty() || s.len() > 128 {
+                                        return Err(refuse(format!(
+                                        "{}: {} must be a literal without braces or exactly {{field}}",
+                                        pctx, k
+                                    )));
+                                    }
+                                    PartValue::Literal(Value::Str(s.clone()))
+                                }
+                            }
+                        }
+                        toml::Value::Boolean(b) if k == "enabled" => {
+                            PartValue::Literal(Value::Bool(*b))
+                        }
+                        _ => {
+                            return Err(refuse(format!(
+                                "{}: {} has an unsupported value type",
+                                pctx, k
+                            )))
+                        }
+                    };
+                    with.insert(k.clone(), pv);
+                }
+                expand.push(ExpandPart {
+                    part: e.part.clone(),
+                    type_: e.type_.clone(),
+                    with,
+                });
+            }
+        }
+        let mut info = TypeInfoV2 {
+            name: t.name.clone(),
+            doc: t.doc.clone(),
+            fields,
+            os,
+            expand,
+            examples: Vec::new(),
+        };
+        // Examples are data and must validate (plugin-platform §2
+        // "Description / examples").
+        if t.example.len() > MAX_EXAMPLES {
+            return Err(refuse(format!(
+                "{}: at most {} examples",
+                ctx, MAX_EXAMPLES
+            )));
+        }
+        for ex in &t.example {
+            if ex.title.trim().is_empty()
+                || ex.title.chars().count() > 128
+                || ex.title.chars().any(char::is_control)
+            {
+                return Err(refuse(format!("{}: an example needs a title", ctx)));
+            }
+            let mut with = BTreeMap::new();
+            for (k, v) in &ex.with {
+                with.insert(
+                    k.clone(),
+                    toml_to_value(v).ok_or_else(|| {
+                        refuse(format!("{}: example has an unsupported value type", ctx))
+                    })?,
+                );
+            }
+            if let Some(rt) = facet_types.get(&t.name) {
+                let mut lits = BTreeMap::new();
+                for (k, v) in &with {
+                    match v {
+                        Value::Str(s) => {
+                            lits.insert(k.clone(), s.clone());
+                        }
+                        _ => {
+                            return Err(refuse(format!(
+                                "{}: example {}: values of a facet type are strings",
+                                ctx, ex.title
+                            )))
+                        }
+                    }
+                }
+                rt.check_values(&lits).map_err(|e| {
+                    refuse(format!(
+                        "{}: example {} does not validate: {}",
+                        ctx,
+                        ex.title,
+                        e.message.trim_start_matches("plugin: ")
+                    ))
+                })?;
+            } else {
+                info.check_values(&with, &format!("{} example {}", ctx, ex.title))
+                    .map_err(|e| refuse(format!("example does not validate: {}", e.message)))?;
+            }
+            info.examples.push(Example {
+                title: ex.title.clone(),
+                with,
+            });
+        }
+        infos.insert(t.name.clone(), info);
+    }
+    Ok(VerifiedPlugin::new_v2(
+        p.id,
+        p.version,
+        sha256.to_string(),
+        p.catalog,
+        facet_types,
+        V2Info {
+            requires_core: p.requires_core,
+            registry: p.registry,
+            os_profiles,
+            doc: p.doc,
+            types: infos,
+        },
+    ))
+}
+
+/// The `format` of a plugin file, read before anything else.
+pub(crate) fn header_format(bytes: &[u8], shown: &str) -> Result<u32> {
+    #[derive(Deserialize)]
+    struct Header {
+        format: u32,
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| SinterError::schema(format!("plugin: {}: not valid UTF-8", shown)))?;
+    let h: Header = toml::from_str(text).map_err(|_| {
+        SinterError::schema(format!("plugin: {}: invalid format: missing format", shown))
+    })?;
+    Ok(h.format)
+}
+
+/// The optional catalog of a pinned format-2 plugin file.
+pub(crate) fn catalog_ref_of_v2(bytes: &[u8], shown: &str) -> Result<Option<CatalogRef>> {
+    #[derive(Deserialize)]
+    struct OnlyCatalog {
+        #[serde(default)]
+        catalog: Option<CatalogRef>,
+    }
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| refuse(format!("{}: not valid UTF-8", shown)))?;
+    let c: OnlyCatalog = toml::from_str(text)
+        .map_err(|_| refuse(format!("{}: invalid catalog reference", shown)))?;
+    if let Some(r) = &c.catalog {
+        if !super::verify::id_ok(&r.id) || !super::verify::version_ok(&r.version) {
+            return Err(refuse(format!("{}: invalid catalog reference", shown)));
+        }
+    }
+    Ok(c.catalog)
+}

@@ -1,0 +1,1533 @@
+//! v1.18.0 P1 tests: plugin file format 2, field kinds, `requires_core`, OS
+//! profiles, expansion with origin records, the boundaries that decide on
+//! the origin (operate policy, `class_of`, approval digest, MCP), reason
+//! codes, `describe`, and compatibility with format 1.
+//!
+//! The format-2 plugins here are test data registered in a test format-2
+//! registry (`PluginContext::TestV2`); the release registry lists none.
+
+use super::fields::{check, FieldError, Kind, NoRoots, Scalar};
+use super::protect::sha256_hex;
+use super::reason::ReasonCode;
+use super::v2::V2Registry;
+use super::*;
+use crate::audit::{run_audit, AuditResourceStatus};
+use crate::engine::{Engine, Mode, RunOptions, TargetSpec};
+use crate::executor::FakeTarget;
+use crate::model::{load_model, load_model_with_plugins, Model};
+use crate::result::{Change, Execution};
+use crate::value::Value;
+use std::os::unix::fs::PermissionsExt;
+
+const PROFILES: &str = r#"format = 2
+kind = "os_profiles"
+id = "demo"
+
+[profile.el9]
+family = "redhat"
+version_major = [9, 9]
+arch = ["x86_64", "aarch64"]
+paths = { web_root = "/srv/www" }
+units = { main = "nginx.service" }
+packages = { main = "nginx" }
+
+[profile.el10]
+family = "redhat"
+version_major = [10, 10]
+arch = ["x86_64", "aarch64"]
+paths = { web_root = "/srv/www" }
+
+[profile.deb]
+family = "debian"
+version_major = [12, 13]
+arch = ["x86_64"]
+paths = { web_root = "/var/www" }
+"#;
+const PROFILES_FILE: &str = "profiles/demo-0.1.0.profile.toml";
+
+fn demo_plugin(profiles_sha: &str) -> String {
+    format!(
+        r#"format = 2
+id = "demo"
+version = "0.1.0"
+requires_core = ["expand@1", "fields@1", "os_profile@1", "describe@1"]
+registry = [{{ file = "{PROFILES_FILE}", sha256 = "{profiles_sha}" }}]
+doc = {{ en = "Demo web server plugin.", ja = "デモ用の Web サーバー プラグイン。" }}
+
+[[type]]
+name = "demo.server"
+doc = {{ en = "A web server package and its unit.", ja = "Web サーバーのパッケージとユニット。" }}
+os = ["el9", "el10"]
+fields.package = {{ kind = "enum", values = ["nginx", "httpd"], doc = {{ en = "Package.", ja = "パッケージ。" }} }}
+fields.unit = {{ kind = "ident", optional = true, default = "nginx.service", doc = {{ en = "Unit.", ja = "ユニット。" }} }}
+fields.enabled = {{ kind = "bool", optional = true, default = true, doc = {{ en = "Start at boot.", ja = "起動時に開始する。" }} }}
+fields.docroot = {{ kind = "path_under", root = "web_root", optional = true, doc = {{ en = "Document root.", ja = "ドキュメント ルート。" }} }}
+fields.workers = {{ kind = "int", min = 1, max = 64, optional = true, doc = {{ en = "Workers.", ja = "ワーカー数。" }} }}
+fields.aliases = {{ kind = "list", of = "name", max_items = 4, optional = true, doc = {{ en = "Aliases.", ja = "別名。" }} }}
+
+[[type.expand]]
+part = "package"
+type = "package"
+with = {{ name = "{{package}}", state = "present" }}
+
+[[type.expand]]
+part = "service"
+type = "service"
+with = {{ name = "{{unit}}", state = "running", enabled = "{{enabled}}" }}
+
+[[type.example]]
+title = "nginx"
+with = {{ package = "nginx" }}
+"#
+    )
+}
+
+/// A plugin root with optional format-1 firewalld files and the test v2
+/// registry.
+struct Setup {
+    _tmp: tempfile::TempDir,
+    boundary: PathBuf,
+    root: PathBuf,
+    plugins: Vec<(String, String, String)>, // id, version, body
+    v2: V2Registry,
+}
+
+fn write_mode(p: &Path, body: &str, mode: u32) {
+    std::fs::write(p, body).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+const FW_CATALOG: &str =
+    include_str!("../../plugins/first-party/catalogs/firewalld-0.1.0.catalog.toml");
+const FW_PLUGIN: &str =
+    include_str!("../../plugins/first-party/plugins/firewalld-0.1.0.plugin.toml");
+
+impl Setup {
+    fn new() -> Setup {
+        let tmp = tempfile::tempdir().unwrap();
+        let boundary = tmp.path().to_path_buf();
+        let root = boundary.join("plugins-root");
+        for d in [&root, &root.join("catalogs"), &root.join("plugins")] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        write_mode(
+            &root.join("catalogs/firewalld-0.1.0.catalog.toml"),
+            FW_CATALOG,
+            0o644,
+        );
+        let mut v2 = V2Registry::default();
+        v2.data.push((
+            PROFILES_FILE.to_string(),
+            sha256_hex(PROFILES.as_bytes()),
+            PROFILES.as_bytes().to_vec(),
+        ));
+        Setup {
+            _tmp: tmp,
+            boundary,
+            root,
+            plugins: Vec::new(),
+            v2,
+        }
+    }
+
+    fn with_demo() -> Setup {
+        let mut s = Setup::new();
+        let body = demo_plugin(&sha256_hex(PROFILES.as_bytes()));
+        s.add("demo", "0.1.0", &body, true);
+        s
+    }
+
+    /// Install and pin a plugin; `first_party` also lists it in the test
+    /// format-2 registry.
+    fn add(&mut self, id: &str, version: &str, body: &str, first_party: bool) {
+        write_mode(
+            &self
+                .root
+                .join(format!("plugins/{}-{}.plugin.toml", id, version)),
+            body,
+            0o644,
+        );
+        self.plugins
+            .push((id.to_string(), version.to_string(), body.to_string()));
+        if first_party {
+            self.v2.plugins.push((
+                id.to_string(),
+                version.to_string(),
+                sha256_hex(body.as_bytes()),
+            ));
+        }
+        self.write_trust();
+    }
+
+    fn write_trust(&self) {
+        let mut t = format!(
+            "format = 1\n\n[[catalog]]\nid = \"firewalld\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = [\"state\", \"zone_defined\", \"service_defined\", \"query_service_runtime\", \"query_service_permanent\"]\nallowed_mutate = []\n",
+            sha256_hex(FW_CATALOG.as_bytes()),
+        );
+        for (id, v, body) in &self.plugins {
+            t.push_str(&format!(
+                "\n[[plugin]]\nid = \"{}\"\nversion = \"{}\"\nsha256 = \"{}\"\n",
+                id,
+                v,
+                sha256_hex(body.as_bytes())
+            ));
+        }
+        write_mode(&self.root.join("trust.toml"), &t, 0o600);
+    }
+
+    fn ctx(&self) -> PluginContext {
+        PluginContext::TestV2 {
+            root: self.root.clone(),
+            boundary: self.boundary.clone(),
+            registry: FIRST_PARTY_CATALOGS.to_vec(),
+            v2: self.v2.clone(),
+        }
+    }
+
+    fn recipe(&self, name: &str, body: &str) -> PathBuf {
+        let p = self.boundary.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    fn model(&self, body: &str) -> crate::error::Result<Model> {
+        load_model_with_plugins(&self.recipe("r.yml", body), &self.ctx())
+    }
+
+    fn load(&self, enabled: &[(&str, &str)]) -> crate::error::Result<PluginSet> {
+        let refs: Vec<PluginRef> = enabled
+            .iter()
+            .map(|(i, v)| PluginRef {
+                id: i.to_string(),
+                version: v.to_string(),
+            })
+            .collect();
+        self.ctx().load(&refs)
+    }
+}
+
+const DEMO_HEAD: &str = "version: 1\nplugins:\n  - { id: demo, version: 0.1.0 }\nresources:\n";
+
+fn demo_recipe(resources: &str) -> String {
+    format!("{}{}", DEMO_HEAD, resources)
+}
+
+const WEB: &str = "  - id: web\n    type: demo.server\n    with: { package: nginx }\n";
+
+fn msg(r: crate::error::Result<impl std::fmt::Debug>) -> String {
+    r.expect_err("must be refused").message
+}
+
+/// An edit of a plugin file's text.
+type Edit = Box<dyn Fn(String) -> String>;
+
+/// A variant of the demo plugin, re-registered as first-party.
+fn variant(edit: impl Fn(String) -> String) -> Setup {
+    let mut s = Setup::new();
+    let body = edit(demo_plugin(&sha256_hex(PROFILES.as_bytes())));
+    s.add("demo", "0.1.0", &body, true);
+    s
+}
+
+// ---------------------------------------------------------------------------
+// Field kinds (pure, closed errors: E-3, E-4)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn field_kinds_accept_and_refuse_with_closed_errors() {
+    let s = |v: &str| Value::Str(v.to_string());
+    let sc = |k: Scalar| Kind::Scalar(k);
+    let cases: Vec<(Kind, Value, std::result::Result<(), FieldError>)> = vec![
+        (sc(Scalar::Name { max_len: 8 }), s("docs-1"), Ok(())),
+        (
+            sc(Scalar::Name { max_len: 8 }),
+            s("Docs"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Name { max_len: 8 }),
+            s("-x"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Name { max_len: 8 }),
+            s("a/b"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Name { max_len: 4 }),
+            s("abcde"),
+            Err(FieldError::Length),
+        ),
+        (
+            sc(Scalar::Name { max_len: 8 }),
+            s(""),
+            Err(FieldError::Length),
+        ),
+        (sc(Scalar::Int { min: 1, max: 9 }), Value::Int(9), Ok(())),
+        (
+            sc(Scalar::Int { min: 1, max: 9 }),
+            Value::Int(10),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Int { min: 1, max: 9 }),
+            s("5"),
+            Err(FieldError::WrongType),
+        ),
+        (sc(Scalar::Bool), Value::Bool(false), Ok(())),
+        (sc(Scalar::Bool), s("true"), Err(FieldError::WrongType)),
+        (sc(Scalar::Size), s("64k"), Ok(())),
+        (sc(Scalar::Size), s("10M"), Ok(())),
+        (sc(Scalar::Size), s("0"), Ok(())),
+        (sc(Scalar::Size), s("010k"), Err(FieldError::OutOfDomain)),
+        (sc(Scalar::Size), s("1kb"), Err(FieldError::OutOfDomain)),
+        (sc(Scalar::Size), s("-1"), Err(FieldError::OutOfDomain)),
+        (
+            sc(Scalar::Ident { max_len: 64 }),
+            s("--opt"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Ident { max_len: 64 }),
+            s("a;b"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (sc(Scalar::PortSingle), s("80/tcp"), Ok(())),
+        (
+            sc(Scalar::PortSingle),
+            s("80-90/tcp"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            sc(Scalar::Enum(vec!["a".into()])),
+            s("b"),
+            Err(FieldError::OutOfDomain),
+        ),
+        (
+            Kind::List {
+                of: Scalar::Name { max_len: 8 },
+                max_items: 2,
+            },
+            Value::List(vec![s("a"), s("b")]),
+            Ok(()),
+        ),
+        (
+            Kind::List {
+                of: Scalar::Name { max_len: 8 },
+                max_items: 2,
+            },
+            Value::List(vec![s("a"), s("b"), s("c")]),
+            Err(FieldError::Items),
+        ),
+        (
+            Kind::List {
+                of: Scalar::Name { max_len: 8 },
+                max_items: 2,
+            },
+            Value::List(vec![]),
+            Err(FieldError::Items),
+        ),
+        (
+            Kind::List {
+                of: Scalar::Name { max_len: 8 },
+                max_items: 2,
+            },
+            Value::List(vec![s("a"), s("B")]),
+            Err(FieldError::OutOfDomain),
+        ),
+        // path_under without any root is never valid.
+        (
+            sc(Scalar::PathUnder {
+                root: "web_root".into(),
+            }),
+            s("/srv/www/x"),
+            Err(FieldError::NotUnderRoot),
+        ),
+    ];
+    for (k, v, want) in cases {
+        assert_eq!(check(&k, &v, &NoRoots), want, "{:?} {:?}", k, v);
+    }
+    // No error text carries a value.
+    for e in [
+        FieldError::WrongType,
+        FieldError::OutOfDomain,
+        FieldError::Length,
+        FieldError::Items,
+        FieldError::NotUnderRoot,
+        FieldError::SecretReference,
+    ] {
+        assert!(!e.as_str().contains("docs"), "{}", e.as_str());
+    }
+}
+
+#[test]
+fn the_secret_kind_accepts_exactly_the_secret_reference_form() {
+    let m = |pairs: &[(&str, Value)]| {
+        Value::Map(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    };
+    let s = |v: &str| Value::Str(v.to_string());
+    assert_eq!(
+        check(
+            &Kind::Secret,
+            &m(&[("secret", s("secrets/k.age"))]),
+            &NoRoots
+        ),
+        Ok(())
+    );
+    for bad in [
+        s("secrets/k.age"),
+        m(&[("secret", s("/etc/k.age"))]),
+        m(&[("secret", s("../k.age"))]),
+        m(&[("secret", s("a/{{ v }}"))]),
+        m(&[("secret", s("k.age")), ("extra", s("x"))]),
+        m(&[("secret", Value::Int(1))]),
+        m(&[("path", s("k.age"))]),
+    ] {
+        assert_eq!(
+            check(&Kind::Secret, &bad, &NoRoots),
+            Err(FieldError::SecretReference),
+            "{:?}",
+            bad
+        );
+    }
+}
+
+#[test]
+fn path_under_is_checked_against_every_supported_profile_root() {
+    let s = Setup::with_demo();
+    let set = s.load(&[("demo", "0.1.0")]).unwrap();
+    let (_, t) = set.expansion_type("demo.server").unwrap();
+    let ok = |v: &str| {
+        t.check_values(
+            &BTreeMap::from([
+                ("package".to_string(), Value::Str("nginx".into())),
+                ("docroot".to_string(), Value::Str(v.into())),
+            ]),
+            "t",
+        )
+    };
+    assert!(ok("/srv/www/docs").is_ok());
+    for bad in [
+        "/srv/www",
+        "/srv/wwwx/a",
+        "/srv/www/../etc",
+        "/srv/www//a",
+        "/var/www/a",
+        "srv/www/a",
+        "/srv/www/a/",
+    ] {
+        let e = ok(bad).expect_err(bad).message;
+        assert!(e.starts_with("schema_refused: "), "{}", e);
+        assert!(!e.contains(bad), "value leaked: {}", e);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// requires_core (E-1), registry (E-5), first-party only (OD-P1, OD-P3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn capability_names_parse_and_unknown_or_newer_ones_are_refused() {
+    use super::v2::{core_provides, parse_capability};
+    assert_eq!(parse_capability("expand@1"), Some(("expand", 1)));
+    assert_eq!(
+        parse_capability("discover.collect@1"),
+        Some(("discover.collect", 1))
+    );
+    for bad in [
+        "expand",
+        "expand@",
+        "expand@0",
+        "expand@01",
+        "Expand@1",
+        "expand@1@2",
+        "a..b@1",
+        "@1",
+        "expand@99999",
+    ] {
+        assert!(parse_capability(bad).is_none(), "{}", bad);
+    }
+    assert!(core_provides("expand", 1));
+    assert!(!core_provides("expand", 2));
+    assert!(!core_provides("discover.collect", 1));
+
+    for (from, to, needle) in [
+        (
+            "\"describe@1\"]",
+            "\"describe@1\", \"discover.collect@1\"]",
+            "requires Core capability discover.collect@1",
+        ),
+        (
+            "\"expand@1\"",
+            "\"expand@2\"",
+            "requires Core capability expand@2",
+        ),
+        (
+            "\"describe@1\"]",
+            "\"describe@1\", \"probe\"]",
+            "is not name@N",
+        ),
+        (
+            "\"describe@1\"]",
+            "\"describe@1\", \"expand@1\"]",
+            "lists expand twice",
+        ),
+    ] {
+        let s = variant(|b| b.replacen(from, to, 1));
+        let e = msg(s.load(&[("demo", "0.1.0")]));
+        assert!(e.starts_with("plugin_refused: "), "{}", e);
+        assert!(e.contains(needle), "{}", e);
+    }
+    // A feature used without its capability declared.
+    let s = variant(|b| b.replace("\"expand@1\", ", ""));
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.contains("needs requires_core to list expand@1"), "{}", e);
+}
+
+#[test]
+fn unknown_keys_and_tables_are_refused_everywhere() {
+    // Explicit cases (each must be refused by deny_unknown_fields).
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "top-level key",
+            Box::new(|b: String| b.replacen("doc = {", "unknown_key = 1\ndoc = {", 1)),
+        ),
+        (
+            "type key",
+            Box::new(|b: String| {
+                b.replacen(
+                    "os = [\"el9\", \"el10\"]",
+                    "os = [\"el9\", \"el10\"]\ndiscover = []",
+                    1,
+                )
+            }),
+        ),
+        (
+            "field key",
+            Box::new(|b: String| {
+                b.replacen(
+                    "kind = \"bool\", optional",
+                    "kind = \"bool\", secret = true, optional",
+                    1,
+                )
+            }),
+        ),
+        (
+            "part key",
+            Box::new(|b: String| {
+                b.replacen(
+                    "type = \"package\"\n",
+                    "type = \"package\"\nwhen = \"x\"\n",
+                    1,
+                )
+            }),
+        ),
+        (
+            "future table",
+            Box::new(|b: String| format!("{}\n[[type.discover]]\nfrom = \"x\"\n", b)),
+        ),
+    ];
+    for (what, edit) in cases {
+        let s = variant(edit);
+        let e = msg(s.load(&[("demo", "0.1.0")]));
+        assert!(
+            e.starts_with("plugin_refused: ") && e.contains("invalid format"),
+            "{}: {}",
+            what,
+            e
+        );
+    }
+}
+
+#[test]
+fn registry_data_must_be_this_sinters_first_party_data() {
+    // A digest the data registry does not list.
+    let mut s = Setup::new();
+    let body = demo_plugin(&"a".repeat(64));
+    s.add("demo", "0.1.0", &body, true);
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(
+        e.contains("is not first-party registry data of this Sinter"),
+        "{}",
+        e
+    );
+
+    // A data file of an unknown kind.
+    let mut s = Setup::new();
+    let other = PROFILES.replace("kind = \"os_profiles\"", "kind = \"directive_schema\"");
+    s.v2.data.push((
+        "schemas/x.toml".into(),
+        sha256_hex(other.as_bytes()),
+        other.as_bytes().to_vec(),
+    ));
+    let body = demo_plugin(&sha256_hex(PROFILES.as_bytes())).replace(
+        "registry = [",
+        &format!(
+            "registry = [{{ file = \"schemas/x.toml\", sha256 = \"{}\" }}, ",
+            sha256_hex(other.as_bytes())
+        ),
+    );
+    s.add("demo", "0.1.0", &body, true);
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.contains("has a kind this Sinter does not know"), "{}", e);
+
+    // A traversal-shaped file name.
+    let s = variant(|b| b.replace(PROFILES_FILE, "../profiles/x.toml"));
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.contains("relative file name"), "{}", e);
+}
+
+#[test]
+fn a_trusted_format2_plugin_that_is_not_first_party_is_refused() {
+    let mut s = Setup::new();
+    let body = demo_plugin(&sha256_hex(PROFILES.as_bytes()));
+    s.add("demo", "0.1.0", &body, false);
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.starts_with("plugin_refused: "), "{}", e);
+    assert!(e.contains("not a first-party format-2 plugin"), "{}", e);
+    // The release registry lists no format-2 plugin and no data in P1.
+    assert!(super::v2::FIRST_PARTY_PLUGINS_V2.is_empty());
+    assert!(super::v2::FIRST_PARTY_DATA.is_empty());
+}
+
+#[test]
+fn a_changed_byte_after_pinning_is_refused_before_parsing() {
+    let mut s = Setup::with_demo();
+    // Change the file on disk without updating the trust pin.
+    let p = s.root.join("plugins/demo-0.1.0.plugin.toml");
+    let mut b = std::fs::read_to_string(&p).unwrap();
+    b.push('\n');
+    write_mode(&p, &b, 0o644);
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(e.contains("does not match the sha256 pinned"), "{}", e);
+    s.plugins.clear();
+}
+
+#[test]
+fn unsupported_plugin_formats_are_refused() {
+    let mut s = Setup::new();
+    let body =
+        demo_plugin(&sha256_hex(PROFILES.as_bytes())).replacen("format = 2", "format = 3", 1);
+    s.add("demo", "0.1.0", &body, true);
+    let e = msg(s.load(&[("demo", "0.1.0")]));
+    assert!(
+        e.contains("unsupported format 3 (this Sinter reads plugin formats 1 and 2)"),
+        "{}",
+        e
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Type, field and expansion verification (privilege-widening attempts)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn expansion_parts_cannot_widen_what_a_plugin_can_do() {
+    let cases: Vec<(&str, Edit, &str)> = vec![
+        (
+            "command part",
+            Box::new(|b: String| {
+                b.replacen(
+                    "part = \"package\"\ntype = \"package\"",
+                    "part = \"package\"\ntype = \"command\"",
+                    1,
+                )
+            }),
+            "package or service resource only",
+        ),
+        (
+            "file part",
+            Box::new(|b: String| {
+                b.replacen(
+                    "part = \"package\"\ntype = \"package\"",
+                    "part = \"package\"\ntype = \"file\"",
+                    1,
+                )
+            }),
+            "package or service resource only",
+        ),
+        (
+            "plugin part",
+            Box::new(|b: String| {
+                b.replacen(
+                    "part = \"package\"\ntype = \"package\"",
+                    "part = \"package\"\ntype = \"firewalld.service\"",
+                    1,
+                )
+            }),
+            "package or service resource only",
+        ),
+        (
+            "env key",
+            Box::new(|b: String| {
+                b.replacen(
+                    "state = \"present\" }",
+                    "state = \"present\", env = \"X\" }",
+                    1,
+                )
+            }),
+            "key env is not allowed",
+        ),
+        (
+            "validate key",
+            Box::new(|b: String| {
+                b.replacen(
+                    "state = \"present\" }",
+                    "state = \"present\", validate = \"x\" }",
+                    1,
+                )
+            }),
+            "key validate is not allowed",
+        ),
+        (
+            "os reference",
+            Box::new(|b: String| {
+                b.replacen("name = \"{package}\"", "name = \"{os.packages.main}\"", 1)
+            }),
+            "OS-profile references are not supported",
+        ),
+        (
+            "unknown field reference",
+            Box::new(|b: String| b.replacen("name = \"{package}\"", "name = \"{nope}\"", 1)),
+            "not a field of the type",
+        ),
+        (
+            "embedded brace",
+            Box::new(|b: String| b.replacen("name = \"{package}\"", "name = \"x-{package}\"", 1)),
+            "literal without braces",
+        ),
+        (
+            "interpolation literal",
+            Box::new(|b: String| b.replacen("state = \"present\"", "state = \"{{ vars.s }}\"", 1)),
+            "",
+        ),
+        (
+            "bool into name",
+            Box::new(|b: String| b.replacen("name = \"{unit}\"", "name = \"{enabled}\"", 1)),
+            "cannot fill name",
+        ),
+        (
+            "list into name",
+            Box::new(|b: String| b.replacen("name = \"{unit}\"", "name = \"{aliases}\"", 1)),
+            "cannot fill name",
+        ),
+        (
+            "missing name",
+            Box::new(|b: String| {
+                b.replacen(
+                    "with = { name = \"{package}\", state = \"present\" }",
+                    "with = { state = \"present\" }",
+                    1,
+                )
+            }),
+            "a part needs with.name",
+        ),
+        (
+            "duplicate part",
+            Box::new(|b: String| b.replacen("part = \"service\"", "part = \"package\"", 1)),
+            "distinct names",
+        ),
+        (
+            "facets and parts",
+            Box::new(|b: String| {
+                b.replacen("[[type.expand]]\npart = \"package\"", "[[type.facet]]\nname = \"f\"\nobserve = \"state\"\nwant = \"running\"\nensure = {}\n\n[[type.expand]]\npart = \"package\"", 1)
+            }),
+            "either facets or expansion parts",
+        ),
+        (
+            "type not prefixed",
+            Box::new(|b: String| {
+                b.replacen("name = \"demo.server\"", "name = \"other.server\"", 1)
+            }),
+            "a type name must be `demo.<name>`",
+        ),
+        (
+            "builtin name",
+            Box::new(|b: String| b.replacen("name = \"demo.server\"", "name = \"package\"", 1)),
+            "a type name must be `demo.<name>`",
+        ),
+        (
+            "origin field",
+            Box::new(|b: String| b.replacen("fields.workers", "fields.plugin_origin", 1)),
+            "invalid field name",
+        ),
+        (
+            "missing doc ja",
+            Box::new(|b: String| b.replacen("ja = \"ワーカー数。\"", "ja = \"\"", 1)),
+            "doc needs en and ja",
+        ),
+        (
+            "default without optional",
+            Box::new(|b: String| {
+                b.replacen(
+                    "kind = \"bool\", optional = true, default = true",
+                    "kind = \"bool\", default = true",
+                    1,
+                )
+            }),
+            "a default needs optional = true",
+        ),
+        (
+            "default out of domain",
+            Box::new(|b: String| b.replacen("default = \"nginx.service\"", "default = \"--x\"", 1)),
+            "default:",
+        ),
+        (
+            "bad example",
+            Box::new(|b: String| {
+                b.replacen(
+                    "with = { package = \"nginx\" }",
+                    "with = { package = \"apache\" }",
+                    1,
+                )
+            }),
+            "example does not validate",
+        ),
+        (
+            "unknown os profile",
+            Box::new(|b: String| {
+                b.replacen("os = [\"el9\", \"el10\"]", "os = [\"el9\", \"sles\"]", 1)
+            }),
+            "which the profiles file does not define",
+        ),
+        (
+            "unknown kind",
+            Box::new(|b: String| b.replacen("kind = \"int\"", "kind = \"float\"", 1)),
+            "unknown field kind",
+        ),
+        (
+            "secret into part",
+            Box::new(|b: String| {
+                b.replacen(
+                    "fields.workers = { kind = \"int\", min = 1, max = 64,",
+                    "fields.workers = { kind = \"secret\",",
+                    1,
+                )
+                .replacen("name = \"{unit}\"", "name = \"{workers}\"", 1)
+            }),
+            "cannot fill name",
+        ),
+    ];
+    for (what, edit, needle) in cases {
+        let s = variant(edit);
+        let e = msg(s.load(&[("demo", "0.1.0")]));
+        assert!(e.starts_with("plugin_refused: "), "{}: {}", what, e);
+        assert!(e.contains(needle), "{}: {}", what, e);
+    }
+}
+
+#[test]
+fn os_profiles_are_verified_and_must_not_overlap() {
+    use super::osprofile::verify;
+    let ok = verify(PROFILES.as_bytes(), "f", "s", "t").unwrap();
+    assert_eq!(ok.profiles.len(), 3);
+    for (what, text, needle) in [
+        (
+            "overlap",
+            PROFILES.replace("version_major = [10, 10]", "version_major = [9, 10]"),
+            "overlap",
+        ),
+        (
+            "arch",
+            PROFILES.replace("arch = [\"x86_64\"]", "arch = [\"sparc\"]"),
+            "arch is a list",
+        ),
+        (
+            "path",
+            PROFILES.replace("\"/var/www\"", "\"var/www\""),
+            "invalid paths entry",
+        ),
+        (
+            "path dots",
+            PROFILES.replace("\"/var/www\"", "\"/var/../www\""),
+            "invalid paths entry",
+        ),
+        (
+            "unit",
+            PROFILES.replace("\"nginx.service\"", "\"nginx; rm\""),
+            "invalid units entry",
+        ),
+        (
+            "package",
+            PROFILES.replace("main = \"nginx\"", "main = \"-nginx\""),
+            "invalid packages entry",
+        ),
+        (
+            "range",
+            PROFILES.replace("version_major = [12, 13]", "version_major = [13, 12]"),
+            "version_major",
+        ),
+        (
+            "unknown key",
+            PROFILES.replace("family = \"debian\"", "family = \"debian\"\nshell = \"x\""),
+            "invalid format",
+        ),
+        (
+            "kind",
+            PROFILES.replace("kind = \"os_profiles\"", "kind = \"x\""),
+            "not a format-2 os_profiles file",
+        ),
+    ] {
+        let e = verify(text.as_bytes(), "f", "s", "t")
+            .expect_err(what)
+            .message;
+        assert!(e.starts_with("plugin_refused: "), "{}: {}", what, e);
+        assert!(e.contains(needle), "{}: {}", what, e);
+    }
+}
+
+#[test]
+fn os_profile_selection_is_a_pure_lookup_by_facts() {
+    let s = Setup::with_demo();
+    let set = s.load(&[("demo", "0.1.0")]).unwrap();
+    let os = set.os_support("demo.server", None).expect("os support");
+    let f = |family, version, arch| super::osprofile::HostFacts {
+        family,
+        version,
+        arch,
+    };
+    assert_eq!(os.select(f("redhat", "9.4", "x86_64")).unwrap().name, "el9");
+    assert_eq!(
+        os.select(f("redhat", "10.0", "aarch64")).unwrap().name,
+        "el10"
+    );
+    // Not among the type's profiles (deb exists in the file but the type
+    // names el9 and el10 only), wrong arch, unparseable version.
+    for (fam, ver, arch) in [
+        ("debian", "12", "x86_64"),
+        ("redhat", "8.10", "x86_64"),
+        ("redhat", "9.4", "s390x"),
+        ("redhat", "9-stream", "x86_64"),
+    ] {
+        let e = os.select(f(fam, ver, arch)).expect_err("unsupported");
+        assert!(e.starts_with("os_unsupported: "), "{}", e);
+        assert!(e.contains("supported: el9"), "{}", e);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expansion and origin (C-3), collisions, compatibility
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_plugin_resource_expands_into_builtins_with_an_origin_record() {
+    let s = Setup::with_demo();
+    let m = s
+        .model(&demo_recipe(&format!(
+            "{}  - id: after\n    type: service\n    depends_on: [web]\n    with: {{ name: cron.service, state: running }}\nhandlers:\n  - id: h\n    service: nginx.service\n    action: reload\n",
+            WEB.replace("    with: { package: nginx }\n", "    with: { package: nginx }\n    notify: [h]\n    when: \"facts.os.family == 'redhat'\"\n")
+        )))
+        .expect("loads");
+    let ids: Vec<&str> = m.resources.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["web/package", "web/service", "after"]);
+    assert!(!m.resources.iter().any(|r| r.type_ == "demo.server"));
+    let pkg = &m.resources[0];
+    let svc = &m.resources[1];
+    assert_eq!(pkg.type_, "package");
+    assert_eq!(pkg.with.get("name"), Some(&Value::Str("nginx".into())));
+    assert_eq!(
+        svc.with.get("name"),
+        Some(&Value::Str("nginx.service".into()))
+    );
+    assert_eq!(svc.with.get("enabled"), Some(&Value::Bool(true)));
+    // Ordering, inheritance.
+    assert_eq!(svc.depends_on, ["web/package"]);
+    assert_eq!(pkg.notify, ["h"]);
+    assert_eq!(svc.notify, ["h"]);
+    assert!(pkg.when.is_some() && svc.when.is_some());
+    // A dependency on the plugin resource is a dependency on every part.
+    assert_eq!(m.resources[2].depends_on, ["web/package", "web/service"]);
+    // The origin record, set by Core.
+    let o = pkg.plugin_origin.as_ref().expect("origin");
+    assert_eq!(o.plugin_resource_id, "web");
+    assert_eq!(o.plugin_id, "demo");
+    assert_eq!(o.plugin_version, "0.1.0");
+    assert_eq!(o.plugin_type, "demo.server");
+    assert_eq!(o.plugin_sha256.len(), 64);
+    assert_eq!(svc.plugin_origin.as_ref(), Some(o));
+    assert!(m.resources[2].plugin_origin.is_none());
+}
+
+#[test]
+fn a_recipe_cannot_write_the_origin_record() {
+    let s = Setup::with_demo();
+    for (what, body) in [
+        (
+            "with key on a built-in",
+            "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nginx, plugin_origin: { plugin_id: demo } }\n".to_string(),
+        ),
+        (
+            "resource-level key",
+            "version: 1\nresources:\n  - id: p\n    type: package\n    plugin_origin: web\n    with: { name: nginx }\n".to_string(),
+        ),
+        (
+            "with key on a plugin type",
+            demo_recipe("  - id: web\n    type: demo.server\n    with: { package: nginx, plugin_origin: x }\n"),
+        ),
+    ] {
+        let e = msg(s.model(&body));
+        assert!(e.starts_with("schema_refused: ") && e.contains("plugin_origin is set by Sinter"), "{}: {}", what, e);
+        // MCP's parser refuses it too (same document parser).
+        let p = s.recipe("m.yml", &body);
+        assert!(crate::document::parse_document(&p).is_err(), "{}", what);
+    }
+}
+
+#[test]
+fn plugin_resource_values_are_checked_and_never_shown() {
+    let s = Setup::with_demo();
+    for (what, with, needle) in [
+        (
+            "unknown field",
+            "{ package: nginx, shell: /bin/sh }",
+            "unknown field shell",
+        ),
+        (
+            "missing field",
+            "{ unit: x.service }",
+            "missing field package",
+        ),
+        (
+            "enum",
+            "{ package: apache }",
+            "field package: not a valid value",
+        ),
+        (
+            "wrong type",
+            "{ package: nginx, enabled: \"yes\" }",
+            "field enabled: wrong value type",
+        ),
+        (
+            "int range",
+            "{ package: nginx, workers: 65 }",
+            "field workers: not a valid value",
+        ),
+        (
+            "interpolated",
+            "{ package: \"{{ vars.p }}\" }",
+            "must be a literal value",
+        ),
+        (
+            "ident injection",
+            "{ package: nginx, unit: \"x;reboot\" }",
+            "field unit: not a valid value",
+        ),
+    ] {
+        let body = format!(
+            "version: 1\nvars:\n  p: {{ value: nginx }}\nplugins:\n  - {{ id: demo, version: 0.1.0 }}\nresources:\n  - id: web\n    type: demo.server\n    with: {}\n",
+            with
+        );
+        let e = msg(s.model(&body));
+        assert!(e.contains("schema_refused: "), "{}: {}", what, e);
+        assert!(e.contains(needle), "{}: {}", what, e);
+        assert!(
+            !e.contains("reboot") && !e.contains("apache"),
+            "{}: value leaked: {}",
+            what,
+            e
+        );
+    }
+}
+
+#[test]
+fn expanded_resources_may_not_collide_with_other_resources() {
+    let s = Setup::with_demo();
+    // Same package as a recipe resource.
+    let e = msg(s.model(&demo_recipe(&format!(
+        "{}  - id: pkg\n    type: package\n    with: {{ name: nginx, state: present }}\n",
+        WEB
+    ))));
+    assert!(
+        e.starts_with("schema_refused: ") && e.contains("package nginx is also managed by pkg"),
+        "{}",
+        e
+    );
+    // Two plugin resources managing the same unit.
+    let e = msg(s.model(&demo_recipe(&format!(
+        "{}  - id: web2\n    type: demo.server\n    with: {{ package: httpd }}\n",
+        WEB
+    ))));
+    assert!(
+        e.contains("service nginx.service is also managed by"),
+        "{}",
+        e
+    );
+    // A recipe id equal to an expanded id.
+    let e = msg(s.model(&demo_recipe(&format!(
+        "{}  - id: web/package\n    type: service\n    with: {{ name: cron.service, state: running }}\n",
+        WEB
+    ))));
+    assert!(e.contains("duplicate resource id: web/package"), "{}", e);
+    // Two plugin resources with distinct objects are fine.
+    s.model(&demo_recipe(&format!(
+        "{}  - id: web2\n    type: demo.server\n    with: {{ package: httpd, unit: httpd.service }}\n",
+        WEB
+    )))
+    .expect("distinct objects");
+}
+
+#[test]
+fn unknown_plugins_and_types_fail_closed() {
+    let s = Setup::with_demo();
+    // A type no enabled plugin provides.
+    let e = msg(s.model(&demo_recipe(
+        "  - id: x\n    type: demo.nothing\n    with: { package: nginx }\n",
+    )));
+    assert!(e.contains("unknown resource type demo.nothing"), "{}", e);
+    // A plugin not pinned.
+    let e =
+        msg(s.model("version: 1\nplugins:\n  - { id: other, version: 0.1.0 }\nresources: []\n"));
+    assert!(e.contains("is not trusted"), "{}", e);
+    // The default (non-CLI) loader refuses plugins at all.
+    let e = msg(load_model(&s.recipe("d.yml", &demo_recipe(WEB))));
+    assert!(e.contains("not available"), "{}", e);
+}
+
+#[test]
+fn format1_and_format2_plugins_load_together_and_format1_is_unchanged() {
+    let mut s = Setup::with_demo();
+    s.add("firewalld", "0.1.0", FW_PLUGIN, false);
+    let set = s
+        .load(&[("demo", "0.1.0"), ("firewalld", "0.1.0")])
+        .unwrap();
+    let fw = set.plugin("firewalld", "0.1.0").unwrap();
+    assert_eq!(fw.format(), 1);
+    assert!(fw.v2().is_none());
+    assert!(fw.catalog().is_some());
+    assert!(set.resource_type("firewalld.service").is_some());
+    assert!(set.os_support("firewalld.service", None).is_none());
+    let demo = set.plugin("demo", "0.1.0").unwrap();
+    assert_eq!(demo.format(), 2);
+    assert!(demo.catalog().is_none());
+    // Provenance lists both, the format-2 one without a catalog.
+    let prov = set.provenance();
+    assert_eq!(prov.len(), 2);
+    assert!(prov
+        .iter()
+        .any(|p| p.plugin_id == "demo" && p.catalog_id.is_empty() && p.types == ["demo.server"]));
+}
+
+#[test]
+fn a_format2_facet_type_reuses_the_format1_rules() {
+    let mut s = Setup::new();
+    let body = r#"format = 2
+id = "fwdoc"
+version = "0.1.0"
+requires_core = ["facet@1"]
+catalog = { id = "firewalld", version = "0.1.0" }
+doc = { en = "Documented firewalld service.", ja = "説明付きの firewalld サービス。" }
+
+[[type]]
+name = "fwdoc.service"
+doc = { en = "A firewalld service in a zone.", ja = "ゾーン内の firewalld サービス。" }
+fields.zone = { kind = "ident", doc = { en = "Zone.", ja = "ゾーン。" } }
+fields.service = { kind = "ident", doc = { en = "Service.", ja = "サービス。" } }
+precheck = [{ op = "state", expect = "running" }]
+
+[[type.facet]]
+name = "runtime"
+observe = "query_service_runtime"
+want = "present"
+ensure = { present = "add_service_runtime" }
+
+[[type.example]]
+title = "http"
+with = { zone = "public", service = "http" }
+"#;
+    s.add("fwdoc", "0.1.0", body, true);
+    let set = s.load(&[("fwdoc", "0.1.0")]).unwrap();
+    assert!(set.resource_type("fwdoc.service").is_some());
+    // The mutate operation is not allowed by the trust file: C1 applies
+    // unchanged (plan and apply refuse before contact).
+    let m = s
+        .model("version: 1\nplugins:\n  - { id: fwdoc, version: 0.1.0 }\nresources:\n  - id: a\n    type: fwdoc.service\n    with: { zone: public, service: http }\n")
+        .expect("loads for audit");
+    let e = super::run::require_allowed_mutations(&m).expect_err("C1");
+    assert!(e.message.contains("add_service_runtime"), "{}", e.message);
+    // A format-2 field kind on a facet type is refused.
+    let mut s2 = Setup::new();
+    s2.add(
+        "fwdoc",
+        "0.1.0",
+        &body.replace(
+            "fields.zone = { kind = \"ident\",",
+            "fields.zone = { kind = \"ident\", max_len = 8,",
+        ),
+        true,
+    );
+    let e = msg(s2.load(&[("fwdoc", "0.1.0")]));
+    assert!(e.contains("format-1 field kinds only"), "{}", e);
+    // facets without facet@1.
+    let mut s3 = Setup::new();
+    s3.add(
+        "fwdoc",
+        "0.1.0",
+        &body.replace("[\"facet@1\"]", "[\"fields@1\"]"),
+        true,
+    );
+    let e = msg(s3.load(&[("fwdoc", "0.1.0")]));
+    assert!(e.contains("needs requires_core to list facet@1"), "{}", e);
+}
+
+// ---------------------------------------------------------------------------
+// Boundaries that decide on the origin (C-3 rows a, b, d) and on plugins
+// ---------------------------------------------------------------------------
+
+fn permissive_policy() -> crate::operate::policy::TargetPolicy {
+    toml::from_str(
+        r#"read_ssh_user = "sinter-read"
+write_ssh_user = "sinter-write"
+resource_types = ["package", "service", "file"]
+paths = ["/srv/**"]
+packages = ["nginx", "httpd"]
+services = ["nginx.service", "cron.service"]
+"#,
+    )
+    .expect("target policy")
+}
+
+#[test]
+fn the_operate_policy_refuses_and_classes_high_whatever_model_plugins_says() {
+    let s = Setup::with_demo();
+    let mut m = s.model(&demo_recipe(WEB)).unwrap();
+    let tp = permissive_policy();
+    // (a) the model's `plugins` is cleared, as a future path might do.
+    m.plugins = None;
+    let refusals = crate::operate::policy::refusals(&m, "t", &tp);
+    for id in ["web/package", "web/service"] {
+        assert!(
+            refusals.iter().any(|r| r.starts_with(&format!(
+                "{}: expanded from Resource Plugin resource web (demo@0.1.0, type demo.server)",
+                id
+            ))),
+            "{:?}",
+            refusals
+        );
+    }
+    // (b) class high.
+    for r in &m.resources {
+        assert_eq!(crate::operate::policy::class_of(r), "high");
+    }
+    // Control: the same built-ins written by hand are allowed and low.
+    let plain = load_model(&s.recipe(
+        "plain.yml",
+        "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nginx, state: present }\n",
+    ))
+    .unwrap();
+    assert!(
+        crate::operate::policy::refusals(&plain, "t", &tp).is_empty(),
+        "{:?}",
+        crate::operate::policy::refusals(&plain, "t", &tp)
+    );
+    assert_eq!(crate::operate::policy::class_of(&plain.resources[0]), "low");
+    // With `plugins` present the model-level refusal is also reported.
+    let m2 = s.model(&demo_recipe(WEB)).unwrap();
+    assert!(crate::operate::policy::refusals(&m2, "t", &tp)
+        .iter()
+        .any(|r| r.contains("Resource Plugins are refused")));
+}
+
+#[test]
+fn the_origin_record_is_part_of_the_approval_digest() {
+    use crate::operate::plan::{desired, model_digest};
+    let s = Setup::with_demo();
+    let m = s.model(&demo_recipe(WEB)).unwrap();
+    let d = desired(&m.resources[0]);
+    assert_eq!(d["plugin_origin"]["plugin_resource_id"], "web");
+    assert_eq!(d["plugin_origin"]["plugin_type"], "demo.server");
+    // (d) changing the origin changes the digests.
+    let before = model_digest(&m);
+    let mut m2 = m.clone();
+    m2.resources[0]
+        .plugin_origin
+        .as_mut()
+        .unwrap()
+        .plugin_sha256 = "0".repeat(64);
+    assert_ne!(model_digest(&m2), before);
+    assert_ne!(desired(&m2.resources[0]), d);
+    // A resource without origin keeps exactly the pre-P1 entry.
+    let plain = load_model(&s.recipe(
+        "plain.yml",
+        "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nginx, state: present }\n",
+    ))
+    .unwrap();
+    let pd = desired(&plain.resources[0]);
+    assert!(pd.get("plugin_origin").is_none());
+    assert_eq!(
+        pd.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        ["depends_on", "loop_index", "notify", "when", "with"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Engine: plan, apply, audit, OS gate (E-6), provenance
+// ---------------------------------------------------------------------------
+
+fn run_opts(mode: Mode, fake: FakeTarget) -> RunOptions {
+    RunOptions {
+        mode,
+        sudo: false,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(fake),
+    }
+}
+
+#[test]
+fn plan_and_apply_run_the_parts_as_builtins_with_provenance() {
+    let s = Setup::with_demo();
+    let m = s.model(&demo_recipe(WEB)).unwrap();
+    let plan = Engine::new(
+        m.clone(),
+        run_opts(Mode::Plan, FakeTarget::rocky9().as_root()),
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    for id in ["web/package", "web/service"] {
+        let r = plan.resources.iter().find(|r| r.id == id).unwrap();
+        assert!(
+            r.notes.iter().any(|n| n
+                .starts_with("provenance: expanded_from=web plugin=demo@0.1.0 plugin_sha256=")
+                && n.ends_with("plugin_type=demo.server registry=first-party")),
+            "{}: {:?}",
+            id,
+            r.notes
+        );
+        assert_ne!(r.execution, Execution::Failed, "{}: {:?}", id, r.reason);
+    }
+    let fake = FakeTarget::rocky9()
+        .as_root()
+        .with_service("nginx.service", ("loaded", "inactive", "disabled"));
+    let apply = Engine::new(m, run_opts(Mode::Apply, fake))
+        .unwrap()
+        .run()
+        .unwrap();
+    let pkg = apply
+        .resources
+        .iter()
+        .find(|r| r.id == "web/package")
+        .unwrap();
+    assert_eq!(pkg.execution, Execution::Succeeded, "{:?}", pkg.reason);
+    assert_eq!(pkg.change, Change::Changed);
+}
+
+#[test]
+fn an_unsupported_os_fails_the_resource_with_no_change_and_nothing_run() {
+    let s = Setup::with_demo();
+    let m = s.model(&demo_recipe(WEB)).unwrap();
+    for mode in [Mode::Plan, Mode::Apply] {
+        let fake = FakeTarget::ubuntu2404().as_root();
+        let engine = Engine::new(m.clone(), run_opts(mode, fake)).unwrap();
+        let report = engine.run().unwrap();
+        let r = report
+            .resources
+            .iter()
+            .find(|r| r.id == "web/package")
+            .unwrap();
+        assert_eq!(r.execution, Execution::Failed);
+        assert_eq!(r.change, Change::None);
+        let reason = r.reason.as_deref().unwrap();
+        assert!(reason.starts_with("os_unsupported: no OS profile of this type matches the target (family debian, version 24.04, arch x86_64)"), "{}", reason);
+        // Provenance still names the plugin resource.
+        assert!(
+            r.notes.iter().any(|n| n.contains("expanded_from=web")),
+            "{:?}",
+            r.notes
+        );
+    }
+    // Nothing about the package or the unit was asked of the target, also
+    // with observation batching (prefetch) on.
+    let fake = FakeTarget::ubuntu2404().as_root();
+    let report = Engine::new(m.clone(), run_opts(Mode::Apply, fake))
+        .unwrap()
+        .with_observation_batching(true)
+        .run()
+        .unwrap();
+    let programs: Vec<String> = report
+        .commands
+        .iter()
+        .map(|c| format!("{} {}", c.program, c.args.join(" ")))
+        .collect();
+    assert!(
+        !programs.iter().any(|c| c.contains("nginx")
+            || c.contains("systemctl")
+            || c.contains("dpkg-query -W")
+            || c.contains("apt-get install")),
+        "{:?}",
+        programs
+    );
+    // Audit: an error of the resource, with the same reason.
+    let a = run_audit(
+        Engine::new(m, run_opts(Mode::Plan, FakeTarget::ubuntu2404().as_root())).unwrap(),
+    )
+    .unwrap();
+    let r = a.resources.iter().find(|r| r.id == "web/package").unwrap();
+    assert_eq!(r.status, AuditResourceStatus::Error);
+    let reason = r.reason.as_deref().unwrap();
+    assert!(reason.starts_with("os_unsupported: "), "{}", reason);
+    assert!(
+        reason.contains("provenance: expanded_from=web"),
+        "{}",
+        reason
+    );
+}
+
+#[test]
+fn audit_observes_the_parts_and_names_the_plugin_resource() {
+    let s = Setup::with_demo();
+    let m = s.model(&demo_recipe(WEB)).unwrap();
+    let fake = FakeTarget::rocky9()
+        .as_root()
+        .with_package("nginx")
+        .with_service("nginx.service", ("loaded", "active", "enabled"));
+    let a = run_audit(Engine::new(m, run_opts(Mode::Plan, fake)).unwrap()).unwrap();
+    for id in ["web/package", "web/service"] {
+        let r = a.resources.iter().find(|r| r.id == id).unwrap();
+        assert_ne!(
+            r.status,
+            AuditResourceStatus::Error,
+            "{}: {:?}",
+            id,
+            r.reason
+        );
+        assert!(
+            r.reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("provenance: expanded_from=web"),
+            "{}: {:?}",
+            id,
+            r.reason
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reason codes and describe
+// ---------------------------------------------------------------------------
+
+#[test]
+fn reason_codes_are_a_closed_distinct_set() {
+    let names: std::collections::BTreeSet<&str> =
+        ReasonCode::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(names.len(), ReasonCode::ALL.len());
+    assert_eq!(ReasonCode::ALL.len(), 16);
+    let emitted: Vec<&str> = ReasonCode::ALL
+        .iter()
+        .filter(|c| c.emitted())
+        .map(|c| c.as_str())
+        .collect();
+    assert_eq!(
+        emitted,
+        ["plugin_refused", "os_unsupported", "schema_refused"]
+    );
+    assert_eq!(ReasonCode::OsUnsupported.msg("x"), "os_unsupported: x");
+}
+
+fn describe_sources(s: &Setup) -> super::describe::Sources<'static> {
+    let mut src = super::describe::Sources::release();
+    src.v2 = s.v2.clone();
+    let (_, _, body) = s.plugins.iter().find(|(i, _, _)| i == "demo").unwrap();
+    src.v2_files
+        .push(("demo".into(), "0.1.0".into(), body.as_bytes().to_vec()));
+    src
+}
+
+#[test]
+fn describe_shows_a_format2_plugin_in_english_and_japanese() {
+    use super::describe::{describe, render_text};
+    use super::v2::Lang;
+    let s = Setup::with_demo();
+    let src = describe_sources(&s);
+    let r = describe(&src, "demo", "0.1.0", None).unwrap();
+    assert_eq!(r.plugin.format, 2);
+    assert!(r.plugin.requires_core_satisfied);
+    assert_eq!(r.plugin.mcp, "refused");
+    assert_eq!(r.plugin.tunnel, "refused");
+    assert_eq!(r.plugin.os_profiles.len(), 3);
+    let t = &r.plugin.types[0];
+    assert_eq!(t.kind, "expansion");
+    assert_eq!(t.os, ["el9", "el10"]);
+    assert_eq!(t.expands_to.len(), 2);
+    assert_eq!(t.expands_to[0].with.get("name").unwrap(), "{package}");
+    assert_eq!(t.examples[0].title, "nginx");
+    let en = render_text(&r, Lang::En);
+    let ja = render_text(&r, Lang::Ja);
+    assert!(
+        en.contains("A web server package and its unit.")
+            && !en.contains("Web サーバーのパッケージ"),
+        "{}",
+        en
+    );
+    assert!(
+        ja.contains("Web サーバーのパッケージとユニット。"),
+        "{}",
+        ja
+    );
+    assert!(
+        en.contains("expands to <id>/package [package] name={package} state=present"),
+        "{}",
+        en
+    );
+    assert!(
+        en.contains("MCP and tunnel: plugin types are refused"),
+        "{}",
+        en
+    );
+    let j = serde_json::to_value(&r).unwrap();
+    assert_eq!(
+        j["plugin"]["types"][0]["doc"]["ja"],
+        "Web サーバーのパッケージとユニット。"
+    );
+    // One type; an unknown type; an unknown plugin.
+    assert_eq!(
+        describe(&src, "demo", "0.1.0", Some("demo.server"))
+            .unwrap()
+            .plugin
+            .types
+            .len(),
+        1
+    );
+    let e = describe(&src, "demo", "0.1.0", Some("demo.nope"))
+        .unwrap_err()
+        .message;
+    assert!(e.starts_with("schema_refused: "), "{}", e);
+    let e = describe(&src, "nope", "1.0.0", None).unwrap_err().message;
+    assert!(e.starts_with("plugin_refused: "), "{}", e);
+}
+
+#[test]
+fn describe_shows_every_embedded_format1_plugin() {
+    let src = super::describe::Sources::release();
+    for e in super::bundle::FIRST_PARTY_BUNDLE {
+        let r = super::describe::describe(&src, e.id, e.version, None).unwrap();
+        assert_eq!(r.plugin.format, 1);
+        assert!(!r.plugin.types.is_empty());
+        assert!(r
+            .plugin
+            .catalog
+            .as_ref()
+            .is_some_and(|c| !c.operations.is_empty()));
+    }
+}
+
+#[test]
+fn every_example_of_a_registered_plugin_validates() {
+    // The release registers no format-2 plugin; the test plugin's example
+    // validates (verification refuses one that does not, see
+    // expansion_parts_cannot_widen_what_a_plugin_can_do "bad example").
+    let s = Setup::with_demo();
+    let set = s.load(&[("demo", "0.1.0")]).unwrap();
+    let (_, t) = set.expansion_type("demo.server").unwrap();
+    assert_eq!(t.examples.len(), 1);
+    t.check_values(&t.examples[0].with, "example").unwrap();
+}

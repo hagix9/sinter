@@ -47,13 +47,20 @@ pub fn desired(r: &FrozenResource) -> J {
         .iter()
         .map(|(k, v)| (k.clone(), value_json(v)))
         .collect();
-    json!({
+    let mut d = json!({
         "with": with,
         "when": r.when,
         "depends_on": r.depends_on,
         "notify": r.notify,
         "loop_index": r.loop_index,
-    })
+    });
+    // C-3 (v1.18.0 P1): the origin record of an expanded resource is part of
+    // its digest entry (plugin-platform §6.1.1, §8.4). Absent for every other
+    // resource, so their digests are unchanged.
+    if let Some(o) = &r.plugin_origin {
+        d["plugin_origin"] = o.to_json();
+    }
+    d
 }
 
 /// Unkeyed model digest: every resource's id, type, fields, condition,

@@ -323,7 +323,10 @@ pub fn run_audit(mut engine: Engine) -> Result<AuditReport> {
             .fs
             .take_writable_used()
             .map(|d| writable_audit_note(&d, engine.model.writable_parents.contains(&d)));
-        results.push(append_note(r, note));
+        let r = append_note(r, note);
+        // plugin-platform §6.1.1: the result names its plugin resource.
+        let r = append_note(r, res.plugin_origin.as_ref().map(|o| o.provenance_note()));
+        results.push(r);
     }
     stage.end(
         if results
@@ -375,6 +378,13 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
             r.reason = Some(redact_reason(sensitive, &e.message));
             return r;
         }
+    }
+    // v1.18.0 P1 (E-6): no OS profile of the format-2 type matches this
+    // target: an error of this resource, nothing observed for it.
+    if let Some(why) = engine.plugin_os_refusal(res) {
+        let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
+        r.reason = Some(why);
+        return r;
     }
 
     match res.type_.as_str() {

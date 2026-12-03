@@ -4,7 +4,34 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
+  `requires_core` (a capability this Sinter does not provide refuses the plugin before any
+  contact), first-party registry data resolved only from data compiled into Sinter, documented
+  types and fields (`doc = { en, ja }`), new field kinds (`name`, `int`, `bool`, `size`,
+  `path_under`, `list`, `secret`, `optional` with `default`), validated examples, and OS profiles
+  (`family`, major version range, architecture): a resource whose type supports no profile that
+  matches the target fails with `os_unsupported`, with no change and nothing run for it. A
+  format-2 type either uses format-1 facets over a first-party catalog or expands, at load, into
+  built-in `package` and `service` resources (`<id>/<part>`) that carry a Core-set origin record;
+  a recipe cannot write that record (`plugin_origin` is refused at load), and a part that would
+  manage what another resource manages is refused. New messages start with a stable reason code
+  (`plugin_refused`, `schema_refused`, `os_unsupported`). `sinter plugin describe ID@VERSION
+  [TYPE] [--lang en|ja] [--json]` shows a first-party plugin of this Sinter from its embedded
+  files; `sinter plugin list --json` reports `plugin_format` and `types`. No format-2 plugin is
+  registered in this release; format 1 (firewalld 0.1.0–0.3.0), the trust file and the catalog
+  registry are unchanged.
+
 ### Security
+
+- **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
+  C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
+  its built-in type and also when the model no longer names plugins, at request, approver
+  preparation and runner claim; its operate class is high and the origin record is part of its
+  approval digest entry (digests of other resources are unchanged). Every MCP manifest tool also
+  checks the loaded model and refuses plugins, plugin types and origin records. Plugin types
+  stay refused through MCP and the tunnel in v1.18.0, also for read-only plan and audit.
 
 - **Tunnel apply refuses `validate` (finding F-1).** In v1.17.0 the operate policy neither
   refused nor classified as high the `validate` block of a `file` or `template` resource,

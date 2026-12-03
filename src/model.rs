@@ -54,6 +54,9 @@ pub struct FrozenResource {
     /// against the recipe that names it. Such a resource is always sensitive.
     pub secret: Option<crate::secret_source::SecretRef>,
     pub register: Option<String>,
+    /// Set by Core only, for a built-in resource expanded from a format-2
+    /// plugin resource (plugin-platform §6.1.1). No recipe key maps to it.
+    pub plugin_origin: Option<crate::plugin::expand::PluginOrigin>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +143,9 @@ pub struct RawResource {
     /// `with` values. Collected at load time so validation is independent of
     /// whether a static loop expanded to zero instances.
     pub register_refs: BTreeSet<String>,
+    /// Set by Core only, when the resource was expanded from a format-2
+    /// plugin resource (plugin-platform §6.1.1).
+    pub plugin_origin: Option<crate::plugin::expand::PluginOrigin>,
 }
 
 impl Model {
@@ -248,6 +254,7 @@ pub(crate) fn prepare_with_plugins(
         refs,
         plugin_ctx: plugin_ctx.clone(),
         plugins: None,
+        expanded: BTreeMap::new(),
     };
     state.load(entry)?;
     Ok(Prepared {
@@ -667,6 +674,9 @@ struct LoadState {
     /// The plugins the entry recipe enables, loaded once before any of its
     /// resources is expanded.
     plugins: Option<std::sync::Arc<crate::plugin::PluginSet>>,
+    /// Plugin resource id (and loop instance id) -> the ids of the built-in
+    /// resources it expanded into (plugin-platform §6.1.1).
+    expanded: BTreeMap<String, Vec<String>>,
 }
 
 /// A resource declaration as written, retained for declaration-level
@@ -924,6 +934,16 @@ fn lower_validate_placeholders(
 
 fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> Result<()> {
     let _ = canon;
+    // A format-2 expansion type is replaced by the built-in resources its
+    // type lists, each with a Core-set origin record (plugin-platform
+    // §6.1.1). Their own rules then apply unchanged.
+    if crate::plugin::run::is_plugin_type(&decl.type_) {
+        if let Some(set) = state.plugins.clone() {
+            if set.expansion_type(&decl.type_).is_some() {
+                return expand_plugin_resource(decl, state, &set);
+            }
+        }
+    }
     // COM-07: `{{ staged }}` in validate.args is lowered before anything scans
     // the declaration's interpolations.
     let lowered_with = lower_validate_placeholders(&decl.type_, &decl.with, &decl.id)?;
@@ -970,6 +990,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 loop_index: None,
                 loop_item: None,
                 register_refs: register_refs.clone(),
+                plugin_origin: None,
             });
             state.declarations.push(Declaration {
                 id: decl.id.clone(),
@@ -996,6 +1017,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                     loop_index: Some(i),
                     loop_item: Some(item.clone()),
                     register_refs: register_refs.clone(),
+                    plugin_origin: None,
                 });
             }
             state.declarations.push(Declaration {
@@ -1010,6 +1032,135 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
             });
         }
     }
+    Ok(())
+}
+
+/// A resource expanded from a plugin may not manage what another resource
+/// of the recipe manages (plugin-platform §6.1.1; no silent co-management).
+/// Compared on the static object a part manages: the package or the unit.
+/// Recipes without plugin resources are unaffected.
+fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
+    fn object(r: &FrozenResource) -> Option<(&'static str, String)> {
+        let lit = |k: &str| match r.with.get(k) {
+            Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Some(s.clone()),
+            _ => None,
+        };
+        match r.type_.as_str() {
+            "package" => r
+                .package_name
+                .clone()
+                .or_else(|| lit("name"))
+                .map(|n| ("package", n)),
+            "service" => r
+                .service_name
+                .clone()
+                .or_else(|| lit("name"))
+                .map(|n| ("service", n)),
+            _ => None,
+        }
+    }
+    for (i, a) in frozen.iter().enumerate() {
+        let Some(origin) = &a.plugin_origin else {
+            continue;
+        };
+        let Some(key) = object(a) else {
+            continue;
+        };
+        for (j, b) in frozen.iter().enumerate() {
+            if i == j || object(b).as_ref() != Some(&key) {
+                continue;
+            }
+            // Two loop instances of the same plugin resource declaration
+            // naming the same object are one collision too.
+            return Err(crate::plugin::reason::ReasonCode::SchemaRefused.schema_error(format!(
+                "{}: {} {} is also managed by {}; a resource expanded from plugin resource {} may not manage what another resource manages",
+                a.id, key.0, key.1, b.id, origin.plugin_resource_id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Expand one resource of a format-2 expansion type (plugin-platform §6.1,
+/// §6.1.1). The plugin resource stays a declaration (so its fields are
+/// validated and `depends_on` may name it); its instances are replaced by
+/// the parts, which carry the origin record. Values must be literals, so a
+/// loop over such a type is refused unless every value is literal.
+fn expand_plugin_resource(
+    decl: &ResourceDecl,
+    state: &mut LoadState,
+    set: &crate::plugin::PluginSet,
+) -> Result<()> {
+    let instances: Vec<(String, Option<usize>, Option<Value>)> = match &decl.loop_values {
+        None => vec![(decl.id.clone(), None, None)],
+        Some(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (format!("{}[{}]", decl.id, i), Some(i), Some(item.clone())))
+            .collect(),
+    };
+    let mut part_decls: Vec<Declaration> = Vec::new();
+    for (inst_id, loop_index, loop_item) in &instances {
+        let parts = crate::plugin::expand::expand(set, inst_id, &decl.type_, &decl.with, inst_id)?
+            .expect("checked: an expansion type");
+        let mut ids = Vec::with_capacity(parts.len());
+        let mut previous: Option<String> = None;
+        for part in parts {
+            let mut depends_on = decl.depends_on.clone();
+            if let Some(prev) = &previous {
+                depends_on.push(prev.clone());
+            }
+            state.resources.push(RawResource {
+                id: part.id.clone(),
+                type_: part.type_.clone(),
+                with: part.with.clone(),
+                when: decl.when.clone(),
+                depends_on: depends_on.clone(),
+                notify: decl.notify.clone(),
+                sensitive: decl.sensitive,
+                origin: decl.origin.clone(),
+                loop_index: *loop_index,
+                loop_item: loop_item.clone(),
+                register_refs: BTreeSet::new(),
+                plugin_origin: Some(part.origin.clone()),
+            });
+            if loop_index.is_none() || *loop_index == Some(0) {
+                part_decls.push(Declaration {
+                    id: part.id.clone(),
+                    type_: part.type_.clone(),
+                    with: part.with.clone(),
+                    depends_on,
+                    is_loop: false,
+                    instances: 1,
+                    register_refs: BTreeSet::new(),
+                    sensitive: decl.sensitive,
+                });
+            }
+            previous = Some(part.id.clone());
+            ids.push(part.id);
+        }
+        state.expanded.insert(inst_id.clone(), ids);
+    }
+    if let Some(items) = &decl.loop_values {
+        // `depends_on: [<loop id>]` names every instance's parts.
+        let all: Vec<String> = instances
+            .iter()
+            .flat_map(|(i, _, _)| state.expanded.get(i).cloned().unwrap_or_default())
+            .collect();
+        let _ = items;
+        state.expanded.insert(decl.id.clone(), all);
+    }
+    state.declarations.push(Declaration {
+        id: decl.id.clone(),
+        type_: decl.type_.clone(),
+        with: decl.with.clone(),
+        depends_on: decl.depends_on.clone(),
+        is_loop: decl.loop_values.is_some(),
+        instances: instances.len(),
+        register_refs: BTreeSet::new(),
+        sensitive: decl.sensitive,
+    });
+    state.declarations.extend(part_decls);
     Ok(())
 }
 
@@ -1844,15 +1995,49 @@ fn merge_recipe_env(
     out
 }
 
-fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+    // A dependency on a plugin resource that was expanded is a dependency on
+    // every part it expanded into (plugin-platform §6.1.1).
+    if !state.expanded.is_empty() {
+        let map = state.expanded.clone();
+        let rewrite = |deps: &mut Vec<String>| {
+            let mut out: Vec<String> = Vec::with_capacity(deps.len());
+            for d in deps.iter() {
+                match map.get(d) {
+                    Some(parts) => {
+                        for p in parts {
+                            if !out.contains(p) {
+                                out.push(p.clone());
+                            }
+                        }
+                    }
+                    None => {
+                        if !out.contains(d) {
+                            out.push(d.clone());
+                        }
+                    }
+                }
+            }
+            *deps = out;
+        };
+        for r in state.resources.iter_mut() {
+            rewrite(&mut r.depends_on);
+        }
+        for ids in state.backup_resources.values_mut() {
+            rewrite(ids);
+        }
+    }
     // Duplicate resource and handler ID detection.
     let mut resource_ids: BTreeSet<String> = BTreeSet::new();
     for r in &state.resources {
         if !resource_ids.insert(r.id.clone()) {
-            return Err(SinterError::schema(format!(
-                "duplicate resource id: {}",
-                r.id
-            )));
+            return Err(SinterError::schema(match &r.plugin_origin {
+                Some(o) => crate::plugin::reason::ReasonCode::SchemaRefused.msg(format!(
+                    "duplicate resource id: {} (expanded from plugin resource {}; another resource has this id)",
+                    r.id, o.plugin_resource_id
+                )),
+                None => format!("duplicate resource id: {}", r.id),
+            }));
         }
     }
     let mut handler_ids: BTreeSet<String> = BTreeSet::new();
@@ -2119,6 +2304,7 @@ fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Mo
                     .get("register")
                     .and_then(|v| v.as_str())
                     .map(String::from),
+                plugin_origin: r.plugin_origin.clone(),
             };
 
             let resource_ctx = r.id.clone();
@@ -3440,6 +3626,7 @@ fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Mo
             crate::plugin::check_handler(state.plugins.as_deref(), plugin, op, &h.id)?;
         }
     }
+    check_expanded_collisions(&frozen)?;
     // DESIGN §44.3: a reload discards runtime-only changes. A plugin
     // resource whose type has no permanent facet and that can notify a
     // plugin handler loses its change when that handler reloads.
@@ -5435,6 +5622,7 @@ mod vars_tests {
             loop_index: None,
             loop_item: None,
             register_refs: BTreeSet::new(),
+            plugin_origin: None,
         };
         let o = ov(&[("root", s(CANARY))], "hosts.web01");
         let refs = override_refs(&r.with, &o);

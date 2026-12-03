@@ -236,7 +236,9 @@ fn valid_plugin_catalog_and_trust_load_into_a_sealed_model() {
     let (_, t) = set.resource_type("firewalld.service").expect("type");
     assert_eq!(t.facets().len(), 2);
     assert_eq!(t.prechecks().len(), 2);
-    let c = set.catalog(p.catalog()).expect("catalog");
+    let c = set
+        .catalog(p.catalog().expect("format 1"))
+        .expect("catalog");
     assert_eq!(c.sha256(), sha256_hex(CATALOG.as_bytes()));
     let q = c.op("query_service_runtime").unwrap();
     assert_eq!(q.class(), OpClass::Observe);
@@ -297,7 +299,9 @@ fn an_operation_the_owner_did_not_list_loads_but_stays_disabled() {
     );
     let r = Root::with_trust(&catalog, PLUGIN, Some(trust));
     let set = load_root(&r, &catalog).unwrap();
-    let c = set.catalog(set.plugins()[0].catalog()).unwrap();
+    let c = set
+        .catalog(set.plugins()[0].catalog().expect("format 1"))
+        .unwrap();
     assert!(!c.op("list_zones").unwrap().is_enabled());
 }
 

@@ -686,8 +686,15 @@ pub struct VerifiedPlugin {
     id: String,
     version: String,
     sha256: String,
-    catalog: CatalogRef,
+    /// Always present for format 1; for format 2 only when the plugin has
+    /// facet types.
+    catalog: Option<CatalogRef>,
+    /// Facet types (format 1, and format-2 types with facets).
     types: BTreeMap<String, ResourceType>,
+    /// 1 or 2.
+    format: u32,
+    /// The format-2 part (docs, fields, OS support, expansion types).
+    v2: Option<std::sync::Arc<super::v2::V2Info>>,
 }
 
 impl VerifiedPlugin {
@@ -700,14 +707,56 @@ impl VerifiedPlugin {
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
-    pub fn catalog(&self) -> &CatalogRef {
-        &self.catalog
+    pub fn catalog(&self) -> Option<&CatalogRef> {
+        self.catalog.as_ref()
     }
+    /// A facet type (run through the plugin channels).
     pub fn resource_type(&self, name: &str) -> Option<&ResourceType> {
         self.types.get(name)
     }
     pub fn resource_types(&self) -> impl Iterator<Item = &ResourceType> {
         self.types.values()
+    }
+    pub fn format(&self) -> u32 {
+        self.format
+    }
+    pub fn v2(&self) -> Option<&super::v2::V2Info> {
+        self.v2.as_deref()
+    }
+    /// The format-2 description of a type (facet or expansion type).
+    pub fn type_info(&self, name: &str) -> Option<&super::v2::TypeInfoV2> {
+        self.v2.as_deref().and_then(|v| v.types.get(name))
+    }
+    /// A format-2 expansion type.
+    pub fn expansion_type(&self, name: &str) -> Option<&super::v2::TypeInfoV2> {
+        self.type_info(name).filter(|t| t.is_expansion())
+    }
+    /// Every type name the plugin provides (facet and expansion types).
+    pub fn type_names(&self) -> Vec<String> {
+        let mut names: BTreeSet<String> = self.types.keys().cloned().collect();
+        if let Some(v) = &self.v2 {
+            names.extend(v.types.keys().cloned());
+        }
+        names.into_iter().collect()
+    }
+
+    pub(crate) fn new_v2(
+        id: String,
+        version: String,
+        sha256: String,
+        catalog: Option<CatalogRef>,
+        types: BTreeMap<String, ResourceType>,
+        info: super::v2::V2Info,
+    ) -> VerifiedPlugin {
+        VerifiedPlugin {
+            id,
+            version,
+            sha256,
+            catalog,
+            types,
+            format: super::v2::FORMAT_V2,
+            v2: Some(std::sync::Arc::new(info)),
+        }
     }
 }
 
@@ -1243,220 +1292,240 @@ pub(crate) fn verify_plugin(
     }
     let mut types = BTreeMap::new();
     for t in p.types {
-        let ctx = format!("{}: type {}", shown, t.name.escape_debug());
-        let suffix = t.name.strip_prefix(&format!("{}.", p.id)).unwrap_or("");
-        if !lower_ident(suffix, 32) || BUILTIN_RESOURCE_TYPES.contains(&t.name.as_str()) {
+        let name = t.name.clone();
+        let rt = verify_type(t, &p.id, shown, catalog)?;
+        if types.insert(name.clone(), rt).is_some() {
             return Err(refuse(format!(
-                "{}: a type name must be `{}.<name>`",
-                ctx, p.id
+                "{}: type {}: defined twice",
+                shown,
+                name.escape_debug()
             )));
-        }
-        if t.fields.is_empty() || t.fields.len() > MAX_FIELDS {
-            return Err(refuse(format!("{}: 1..={} fields", ctx, MAX_FIELDS)));
-        }
-        let mut fields = BTreeMap::new();
-        for (name, f) in &t.fields {
-            if !lower_ident(name, 32) {
-                return Err(refuse(format!("{}: invalid field name", ctx)));
-            }
-            let kind = match (f.kind.as_str(), f.values.is_empty()) {
-                ("ident", true) => FieldKind::Ident,
-                ("port_spec", true) => FieldKind::PortSpec,
-                ("port_single", true) => FieldKind::PortSingle,
-                ("ifname", true) => FieldKind::Ifname,
-                ("cidr", true) => FieldKind::Cidr,
-                ("ifaddr", true) => FieldKind::Ifaddr,
-                ("enum", false) => {
-                    let set: BTreeSet<&String> = f.values.iter().collect();
-                    if f.values.len() > MAX_ENUM_VALUES
-                        || set.len() != f.values.len()
-                        || !f.values.iter().all(|v| lower_ident(v, 32))
-                    {
-                        return Err(refuse(format!(
-                            "{}: field {}: enum values are 1..=16 distinct names",
-                            ctx, name
-                        )));
-                    }
-                    FieldKind::Enum(f.values.clone())
-                }
-                _ => {
-                    return Err(refuse(format!(
-                        "{}: field {}: kind is ident, port_spec or port_single (no values) or enum (values)",
-                        ctx, name
-                    )))
-                }
-            };
-            fields.insert(name.clone(), kind);
-        }
-        if t.precheck.len() > MAX_PRECHECKS {
-            return Err(refuse(format!(
-                "{}: more than {} prechecks",
-                ctx, MAX_PRECHECKS
-            )));
-        }
-        let mut referenced: Vec<&VerifiedOp> = Vec::new();
-        let mut prechecks = Vec::new();
-        for pc in &t.precheck {
-            let op = usable(catalog, &pc.op, OpClass::Observe, &ctx)?;
-            if !op.states().contains(pc.expect.as_str()) {
-                return Err(refuse(format!(
-                    "{}: precheck {} expects a state it cannot report",
-                    ctx, pc.op
-                )));
-            }
-            referenced.push(op);
-            prechecks.push((pc.op.clone(), pc.expect.clone()));
-        }
-        if t.facet.is_empty() || t.facet.len() > MAX_FACETS {
-            return Err(refuse(format!("{}: 1..={} facets", ctx, MAX_FACETS)));
-        }
-        let mut facet_names = BTreeSet::new();
-        let mut facets = Vec::new();
-        for f in &t.facet {
-            if !lower_ident(&f.name, 32) || !facet_names.insert(f.name.clone()) {
-                return Err(refuse(format!("{}: facet names are distinct names", ctx)));
-            }
-            let fctx = format!("{} facet {}", ctx, f.name);
-            let observe = usable(catalog, &f.observe, OpClass::Observe, &fctx)?;
-            referenced.push(observe);
-            let states = observe.states();
-            let (want, wanted): (Want, Vec<String>) = match f.want.strip_prefix("field:") {
-                Some(field) => match fields.get(field) {
-                    Some(FieldKind::Enum(values)) => {
-                        (Want::Field(field.to_string()), values.clone())
-                    }
-                    _ => {
-                        return Err(refuse(format!(
-                            "{}: want field:<name> must name an enum field",
-                            fctx
-                        )))
-                    }
-                },
-                None => (Want::State(f.want.clone()), vec![f.want.clone()]),
-            };
-            for w in &wanted {
-                if !states.contains(w.as_str()) {
-                    return Err(refuse(format!(
-                        "{}: wants a state its observation cannot report",
-                        fctx
-                    )));
-                }
-                if !f.ensure.contains_key(w) {
-                    return Err(refuse(format!(
-                        "{}: no ensure operation for a wanted state",
-                        fctx
-                    )));
-                }
-            }
-            let mut ensure = BTreeMap::new();
-            for (state, op_id) in &f.ensure {
-                if !states.contains(state.as_str()) {
-                    return Err(refuse(format!(
-                        "{}: ensure names a state its observation cannot report",
-                        fctx
-                    )));
-                }
-                // A mutate operation the trust file does not allow keeps the
-                // type loadable for observation (C1, DESIGN §38.4): it must
-                // still be a mutate operation of the catalog and is verified
-                // like any other, but it stays disabled. plan and apply refuse
-                // a resource that could need it before anything is contacted
-                // (`run::require_allowed_mutations`), and the mutate channel
-                // refuses it again (`MutateCall::new`).
-                let op = defined(catalog, op_id, OpClass::Mutate, &fctx)?;
-                if op.is_handler() {
-                    return Err(refuse(format!(
-                        "{}: a handler operation cannot be an ensure operation",
-                        fctx
-                    )));
-                }
-                referenced.push(op);
-                ensure.insert(state.clone(), op_id.clone());
-            }
-            facets.push(Facet {
-                name: f.name.clone(),
-                observe: f.observe.clone(),
-                want,
-                ensure,
-            });
-        }
-        // Every slot of every referenced operation is filled by the field of
-        // the same name; a field's operands must fit the shortest slot.
-        // The field's kind must match the class of every slot it fills: an
-        // ident or enum field fills ident slots, a port_spec or port_single
-        // field fills port_spec slots.
-        let mut operand_limit: BTreeMap<String, usize> = BTreeMap::new();
-        for op in &referenced {
-            for (slot, (class, max)) in &op.slots {
-                let Some(kind) = fields.get(slot) else {
-                    return Err(refuse(format!(
-                        "{}: operation {} slot {} is not filled by a field",
-                        ctx, op.id, slot
-                    )));
-                };
-                let matches = match class {
-                    SlotClass::Ident => matches!(kind, FieldKind::Ident | FieldKind::Enum(_)),
-                    SlotClass::PortSpec => {
-                        matches!(kind, FieldKind::PortSpec | FieldKind::PortSingle)
-                    }
-                    SlotClass::Ifname => matches!(kind, FieldKind::Ifname),
-                    SlotClass::Cidr => matches!(kind, FieldKind::Cidr),
-                    SlotClass::Ifaddr => matches!(kind, FieldKind::Ifaddr),
-                };
-                if !matches {
-                    return Err(refuse(format!(
-                        "{}: field {}: its kind does not match the class of slot {} in operation {}",
-                        ctx, slot, slot, op.id
-                    )));
-                }
-                let e = operand_limit.entry(slot.to_string()).or_insert(*max);
-                *e = (*e).min(*max);
-            }
-        }
-        for (name, kind) in &fields {
-            if let (FieldKind::Enum(values), Some(max)) = (kind, operand_limit.get(name)) {
-                if !values.iter().all(|v| operand_ok(v, *max)) {
-                    return Err(refuse(format!(
-                        "{}: field {}: an enum value does not fit its slot",
-                        ctx, name
-                    )));
-                }
-            }
-        }
-        let mut rt = ResourceType {
-            name: t.name.clone(),
-            fields,
-            operand_limit,
-            prechecks,
-            facets,
-            deny: Vec::new(),
-        };
-        // Refused combinations: each names declared fields with values the
-        // type would otherwise accept, so a rule can only tighten.
-        if t.deny.len() > MAX_DENY {
-            return Err(refuse(format!(
-                "{}: more than {} deny entries",
-                ctx, MAX_DENY
-            )));
-        }
-        for rule in &t.deny {
-            if rule.is_empty() {
-                return Err(refuse(format!("{}: a deny entry names no field", ctx)));
-            }
-            for (field, value) in rule {
-                rt.check_field(field, value, &format!("{} deny entry", ctx))?;
-            }
-            rt.deny.push(rule.clone());
-        }
-        if types.insert(t.name.clone(), rt).is_some() {
-            return Err(refuse(format!("{}: defined twice", ctx)));
         }
     }
     Ok(VerifiedPlugin {
         id: p.id,
         version: p.version,
         sha256: sha256.to_string(),
-        catalog: p.catalog,
+        catalog: Some(p.catalog),
         types,
+        format: FORMAT_VERSION,
+        v2: None,
     })
+}
+
+/// Verify one format-1 type (also a format-2 type with facets, whose fields
+/// are format-1 kinds) against its catalog. The same Core rules for both.
+pub(crate) fn verify_type(
+    t: super::format::TypeDef,
+    plugin_id: &str,
+    shown: &str,
+    catalog: &VerifiedCatalog,
+) -> Result<ResourceType> {
+    let ctx = format!("{}: type {}", shown, t.name.escape_debug());
+    let suffix = t
+        .name
+        .strip_prefix(&format!("{}.", plugin_id))
+        .unwrap_or("");
+    if !lower_ident(suffix, 32) || BUILTIN_RESOURCE_TYPES.contains(&t.name.as_str()) {
+        return Err(refuse(format!(
+            "{}: a type name must be `{}.<name>`",
+            ctx, plugin_id
+        )));
+    }
+    if t.fields.is_empty() || t.fields.len() > MAX_FIELDS {
+        return Err(refuse(format!("{}: 1..={} fields", ctx, MAX_FIELDS)));
+    }
+    let mut fields = BTreeMap::new();
+    for (name, f) in &t.fields {
+        if !lower_ident(name, 32) {
+            return Err(refuse(format!("{}: invalid field name", ctx)));
+        }
+        let kind = match (f.kind.as_str(), f.values.is_empty()) {
+            ("ident", true) => FieldKind::Ident,
+            ("port_spec", true) => FieldKind::PortSpec,
+            ("port_single", true) => FieldKind::PortSingle,
+            ("ifname", true) => FieldKind::Ifname,
+            ("cidr", true) => FieldKind::Cidr,
+            ("ifaddr", true) => FieldKind::Ifaddr,
+            ("enum", false) => {
+                let set: BTreeSet<&String> = f.values.iter().collect();
+                if f.values.len() > MAX_ENUM_VALUES
+                    || set.len() != f.values.len()
+                    || !f.values.iter().all(|v| lower_ident(v, 32))
+                {
+                    return Err(refuse(format!(
+                        "{}: field {}: enum values are 1..=16 distinct names",
+                        ctx, name
+                    )));
+                }
+                FieldKind::Enum(f.values.clone())
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "{}: field {}: kind is ident, port_spec or port_single (no values) or enum (values)",
+                    ctx, name
+                )))
+            }
+        };
+        fields.insert(name.clone(), kind);
+    }
+    if t.precheck.len() > MAX_PRECHECKS {
+        return Err(refuse(format!(
+            "{}: more than {} prechecks",
+            ctx, MAX_PRECHECKS
+        )));
+    }
+    let mut referenced: Vec<&VerifiedOp> = Vec::new();
+    let mut prechecks = Vec::new();
+    for pc in &t.precheck {
+        let op = usable(catalog, &pc.op, OpClass::Observe, &ctx)?;
+        if !op.states().contains(pc.expect.as_str()) {
+            return Err(refuse(format!(
+                "{}: precheck {} expects a state it cannot report",
+                ctx, pc.op
+            )));
+        }
+        referenced.push(op);
+        prechecks.push((pc.op.clone(), pc.expect.clone()));
+    }
+    if t.facet.is_empty() || t.facet.len() > MAX_FACETS {
+        return Err(refuse(format!("{}: 1..={} facets", ctx, MAX_FACETS)));
+    }
+    let mut facet_names = BTreeSet::new();
+    let mut facets = Vec::new();
+    for f in &t.facet {
+        if !lower_ident(&f.name, 32) || !facet_names.insert(f.name.clone()) {
+            return Err(refuse(format!("{}: facet names are distinct names", ctx)));
+        }
+        let fctx = format!("{} facet {}", ctx, f.name);
+        let observe = usable(catalog, &f.observe, OpClass::Observe, &fctx)?;
+        referenced.push(observe);
+        let states = observe.states();
+        let (want, wanted): (Want, Vec<String>) = match f.want.strip_prefix("field:") {
+            Some(field) => match fields.get(field) {
+                Some(FieldKind::Enum(values)) => (Want::Field(field.to_string()), values.clone()),
+                _ => {
+                    return Err(refuse(format!(
+                        "{}: want field:<name> must name an enum field",
+                        fctx
+                    )))
+                }
+            },
+            None => (Want::State(f.want.clone()), vec![f.want.clone()]),
+        };
+        for w in &wanted {
+            if !states.contains(w.as_str()) {
+                return Err(refuse(format!(
+                    "{}: wants a state its observation cannot report",
+                    fctx
+                )));
+            }
+            if !f.ensure.contains_key(w) {
+                return Err(refuse(format!(
+                    "{}: no ensure operation for a wanted state",
+                    fctx
+                )));
+            }
+        }
+        let mut ensure = BTreeMap::new();
+        for (state, op_id) in &f.ensure {
+            if !states.contains(state.as_str()) {
+                return Err(refuse(format!(
+                    "{}: ensure names a state its observation cannot report",
+                    fctx
+                )));
+            }
+            // A mutate operation the trust file does not allow keeps the
+            // type loadable for observation (C1, DESIGN §38.4): it must
+            // still be a mutate operation of the catalog and is verified
+            // like any other, but it stays disabled. plan and apply refuse
+            // a resource that could need it before anything is contacted
+            // (`run::require_allowed_mutations`), and the mutate channel
+            // refuses it again (`MutateCall::new`).
+            let op = defined(catalog, op_id, OpClass::Mutate, &fctx)?;
+            if op.is_handler() {
+                return Err(refuse(format!(
+                    "{}: a handler operation cannot be an ensure operation",
+                    fctx
+                )));
+            }
+            referenced.push(op);
+            ensure.insert(state.clone(), op_id.clone());
+        }
+        facets.push(Facet {
+            name: f.name.clone(),
+            observe: f.observe.clone(),
+            want,
+            ensure,
+        });
+    }
+    // Every slot of every referenced operation is filled by the field of
+    // the same name; a field's operands must fit the shortest slot.
+    // The field's kind must match the class of every slot it fills: an
+    // ident or enum field fills ident slots, a port_spec or port_single
+    // field fills port_spec slots.
+    let mut operand_limit: BTreeMap<String, usize> = BTreeMap::new();
+    for op in &referenced {
+        for (slot, (class, max)) in &op.slots {
+            let Some(kind) = fields.get(slot) else {
+                return Err(refuse(format!(
+                    "{}: operation {} slot {} is not filled by a field",
+                    ctx, op.id, slot
+                )));
+            };
+            let matches = match class {
+                SlotClass::Ident => matches!(kind, FieldKind::Ident | FieldKind::Enum(_)),
+                SlotClass::PortSpec => {
+                    matches!(kind, FieldKind::PortSpec | FieldKind::PortSingle)
+                }
+                SlotClass::Ifname => matches!(kind, FieldKind::Ifname),
+                SlotClass::Cidr => matches!(kind, FieldKind::Cidr),
+                SlotClass::Ifaddr => matches!(kind, FieldKind::Ifaddr),
+            };
+            if !matches {
+                return Err(refuse(format!(
+                    "{}: field {}: its kind does not match the class of slot {} in operation {}",
+                    ctx, slot, slot, op.id
+                )));
+            }
+            let e = operand_limit.entry(slot.to_string()).or_insert(*max);
+            *e = (*e).min(*max);
+        }
+    }
+    for (name, kind) in &fields {
+        if let (FieldKind::Enum(values), Some(max)) = (kind, operand_limit.get(name)) {
+            if !values.iter().all(|v| operand_ok(v, *max)) {
+                return Err(refuse(format!(
+                    "{}: field {}: an enum value does not fit its slot",
+                    ctx, name
+                )));
+            }
+        }
+    }
+    let mut rt = ResourceType {
+        name: t.name.clone(),
+        fields,
+        operand_limit,
+        prechecks,
+        facets,
+        deny: Vec::new(),
+    };
+    // Refused combinations: each names declared fields with values the
+    // type would otherwise accept, so a rule can only tighten.
+    if t.deny.len() > MAX_DENY {
+        return Err(refuse(format!(
+            "{}: more than {} deny entries",
+            ctx, MAX_DENY
+        )));
+    }
+    for rule in &t.deny {
+        if rule.is_empty() {
+            return Err(refuse(format!("{}: a deny entry names no field", ctx)));
+        }
+        for (field, value) in rule {
+            rt.check_field(field, value, &format!("{} deny entry", ctx))?;
+        }
+        rt.deny.push(rule.clone());
+    }
+    Ok(rt)
 }

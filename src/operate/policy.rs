@@ -22,7 +22,11 @@
 //! `root`, and a `sysctl` of a fixed list of keys that run programs as root
 //! or weaken kernel protections. Every value these rules read must be a
 //! literal (fail closed). Since P0-R3 (re-check S-5) `dnf_repository` is
-//! refused as a type (its URLs and key are free).
+//! refused as a type (its URLs and key are free). Since v1.18.0 P1 also
+//! every resource that carries a plugin origin record, whatever its
+//! built-in type (a resource expanded from a format-2 plugin resource;
+//! plugin-platform §6.1.1, audit condition C-3), and `class_of` makes it
+//! `high`: the decision does not depend on `model.plugins` being present.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1056,6 +1060,11 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     if HIGH_TYPES.contains(&r.type_.as_str()) {
         return "high";
     }
+    // C-3 (v1.18.0 P1): a resource expanded from a plugin is high, whatever
+    // its built-in type; refused by `refusals` as well.
+    if r.plugin_origin.is_some() {
+        return "high";
+    }
     // F-1 and A-1, defence in depth: refused by `refusals`; should that
     // ever be relaxed, the high-risk signature rules still apply.
     if declares_validate(r) || declares_env(r) {
@@ -1117,6 +1126,12 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
     let allowed: BTreeSet<&str> = tp.resource_types.iter().map(String::as_str).collect();
     for r in &model.resources {
         let id = &r.id;
+        // C-3 (v1.18.0 P1): an origin record refuses the resource, first and
+        // independent of every other check and of `model.plugins` (a path
+        // that drops `plugins` from a model still cannot pass it).
+        if let Some(o) = &r.plugin_origin {
+            out.push(o.refusal(id));
+        }
         // F-1: first and independent of every other check, so the reason is
         // reported for any type that carries the key (only `file` and
         // `template` accept it).

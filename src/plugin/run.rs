@@ -62,7 +62,10 @@ pub(crate) fn resolve<'a>(
     let unknown =
         || SinterError::schema(format!("{}: unknown resource type {}", res.id, res.type_));
     let (plugin, rtype) = set.resource_type(&res.type_).ok_or_else(unknown)?;
-    let catalog = set.catalog(plugin.catalog()).ok_or_else(unknown)?;
+    let catalog = plugin
+        .catalog()
+        .and_then(|r| set.catalog(r))
+        .ok_or_else(unknown)?;
     Ok((plugin, catalog, rtype))
 }
 

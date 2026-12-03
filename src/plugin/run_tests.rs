@@ -418,7 +418,9 @@ fn the_attested_catalog_has_only_the_seven_reviewed_operations() {
     let s = Setup::new();
     let m = s.model(ALLOW_HTTP).unwrap();
     let set = m.plugins.as_ref().unwrap();
-    let c = set.catalog(set.plugins()[0].catalog()).unwrap();
+    let c = set
+        .catalog(set.plugins()[0].catalog().expect("format 1"))
+        .unwrap();
     let mut ops: Vec<(String, OpClass, bool)> = c
         .ops()
         .map(|o| (o.id().to_string(), o.class(), o.is_enabled()))

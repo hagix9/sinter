@@ -478,6 +478,38 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// The MCP boundary again on the loaded model (plugin-platform §6.1.1,
+/// audit condition C-3): defence in depth after [`check_mcp_manifest_authority`].
+/// MCP's loader has no plugin root, so no plugin can be loaded and no
+/// resource expanded there; should a future path still produce one, a model
+/// with plugins, a plugin type or any resource that carries a plugin origin
+/// record is refused.
+fn check_mcp_model_authority(model: &crate::model::Model) -> Result<(), ToolError> {
+    let refuse = |message: String| ToolError {
+        category: "invalid_manifest",
+        kind: Some("schema"),
+        message,
+    };
+    if model.plugins.is_some() {
+        return Err(refuse(
+            "MCP manifests may not use Resource Plugins — they are not available over MCP"
+                .to_string(),
+        ));
+    }
+    for r in &model.resources {
+        if let Some(o) = &r.plugin_origin {
+            return Err(refuse(o.refusal(&r.id)));
+        }
+        if crate::plugin::run::is_plugin_type(&r.type_) {
+            return Err(refuse(format!(
+                "{}: Resource Plugin type {} is not available over MCP",
+                r.id, r.type_
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The same boundary for recipes requested through the operate profile
 /// (ADR 0005): published recipes get no more authority than any MCP
 /// manifest. Returns the refusal message only.
@@ -562,12 +594,15 @@ fn tool_validate_manifest(args: &Value) -> Result<Value, ToolError> {
     };
     check_mcp_manifest_authority(&doc)?;
     match load_model(&path) {
-        Ok(model) => Ok(json!({
+        Ok(model) => {
+            check_mcp_model_authority(&model)?;
+            Ok(json!({
             "valid": true,
             "resources": model.resources.len(),
             "handlers": model.handlers.len(),
             "vars": model.vars.len(),
-        })),
+            }))
+        }
         Err(e) => Ok(json!({
             "valid": false,
             "diagnostics": [staged_error(e, &stage.canonical).to_json()["error"]],
@@ -580,6 +615,7 @@ fn tool_inspect_manifest(args: &Value) -> Result<Value, ToolError> {
     let (stage, path) = stage_manifest(manifest)?;
     check_staged_manifest(&path, &stage)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
+    check_mcp_model_authority(&model)?;
     let resources: Vec<Value> = model
         .resources
         .iter()
@@ -639,6 +675,7 @@ fn tool_plan(args: &Value) -> Result<Value, ToolError> {
     let (stage, path) = stage_manifest(manifest)?;
     check_staged_manifest(&path, &stage)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
+    check_mcp_model_authority(&model)?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo,
@@ -739,6 +776,7 @@ fn tool_plan_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolError
     check_staged_manifest(&path, &stage)?;
     let (name, profile) = resolve_target(args, reg)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
+    check_mcp_model_authority(&model)?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -773,6 +811,7 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
     check_staged_manifest(&path, &stage)?;
     let (name, profile) = resolve_target(args, reg)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
+    check_mcp_model_authority(&model)?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -1748,5 +1787,70 @@ mod tests {
         let (stage, _path) = stage_manifest(MINI).unwrap();
         let err = host_error(SinterError::connect("plain failure"), &stage.canonical, &p);
         assert_eq!(err.message, "plain failure");
+    }
+
+    /// v1.18.0 P1 (plugin-platform §6.1.1, C-3): the MCP boundary refuses a
+    /// loaded model whose resources carry a plugin origin record or a plugin
+    /// type, also when `plugins` is absent from the model (defence in depth:
+    /// MCP's loader cannot expand plugins, so this models a future path).
+    #[test]
+    fn p1_mcp_refuses_expanded_resources_on_the_loaded_model() {
+        let (stage, path) = stage_manifest(
+            "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nginx, state: present }\n",
+        )
+        .unwrap();
+        let mut model = load_model(&path).unwrap();
+        assert!(check_mcp_model_authority(&model).is_ok());
+        model.resources[0].plugin_origin = Some(crate::plugin::expand::PluginOrigin {
+            plugin_resource_id: "web".into(),
+            plugin_id: "demo".into(),
+            plugin_version: "0.1.0".into(),
+            plugin_sha256: "0".repeat(64),
+            plugin_type: "demo.server".into(),
+        });
+        assert!(model.plugins.is_none());
+        let e = check_mcp_model_authority(&model).unwrap_err();
+        assert_eq!(e.category, "invalid_manifest");
+        assert!(
+            e.message.starts_with(
+                "p: expanded from Resource Plugin resource web (demo@0.1.0, type demo.server)"
+            ),
+            "{}",
+            e.message
+        );
+        model.resources[0].plugin_origin = None;
+        model.resources[0].type_ = "demo.server".into();
+        let e = check_mcp_model_authority(&model).unwrap_err();
+        assert!(
+            e.message
+                .contains("Resource Plugin type demo.server is not available over MCP"),
+            "{}",
+            e.message
+        );
+        drop(stage);
+    }
+
+    /// The MCP tools refuse a manifest that names the origin key (the
+    /// document parser refuses it, for every type) and one with plugins.
+    #[test]
+    fn p1_mcp_tools_refuse_origin_keys_and_plugins() {
+        for manifest in [
+            "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nginx, plugin_origin: { plugin_id: demo } }\n",
+            "version: 1\nresources:\n  - id: p\n    type: package\n    plugin_origin: web\n    with: { name: nginx }\n",
+        ] {
+            let v = tool_validate_manifest(&json!({ "manifest": manifest })).unwrap();
+            assert_eq!(v["valid"], json!(false), "{}", manifest);
+            assert!(v.to_string().contains("plugin_origin is set by Sinter"), "{}", v);
+            assert!(tool_inspect_manifest(&json!({ "manifest": manifest })).is_err());
+        }
+        let e = tool_inspect_manifest(&json!({
+            "manifest": "version: 1\nplugins:\n  - { id: demo, version: 0.1.0 }\nresources: []\n"
+        }))
+        .unwrap_err();
+        assert!(
+            e.message.contains("may not use \"plugins:\""),
+            "{}",
+            e.message
+        );
     }
 }

@@ -341,6 +341,30 @@ enum PluginCommand {
     /// when they are exactly the first-party bytes. A catalog another plugin
     /// uses is kept. Exit codes as for install.
     Remove(PluginRemoveArgs),
+    /// Describe a first-party plugin of this Sinter: its types, fields and
+    /// their documentation, OS profiles, facets or expansion parts,
+    /// operations, examples, and the MCP and tunnel position. Reads only the
+    /// files embedded in this Sinter; opens no plugin root, reads no recipe
+    /// and contacts nothing. Exit 0, or 2 when the plugin or type is not
+    /// one of this Sinter.
+    Describe(PluginDescribeArgs),
+}
+
+#[derive(Args, Debug)]
+struct PluginDescribeArgs {
+    /// The first-party plugin, as ID@VERSION (see `sinter plugin list`).
+    #[arg(value_name = "ID@VERSION")]
+    plugin: String,
+    /// Only this resource type of the plugin.
+    #[arg(value_name = "TYPE")]
+    type_name: Option<String>,
+    /// Language of the plugin's own documentation in the text form: en or
+    /// ja (format-2 plugins carry both; labels stay English).
+    #[arg(long, value_name = "LANG", default_value = "en")]
+    lang: String,
+    /// Print one JSON document on stdout (both languages).
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1739,6 +1763,7 @@ fn plugin_command(a: PluginArgs) -> Result<u8, SinterError> {
     let (json, text, messages, code) = match a.command {
         PluginCommand::Install(a) => return plugin_install(a),
         PluginCommand::Remove(a) => return plugin_remove(a),
+        PluginCommand::Describe(a) => return plugin_describe(a),
         PluginCommand::List(a) => {
             let source = manage::Source::controller(a.plugin_root.as_deref());
             let r = manage::list(&source);
@@ -1776,6 +1801,32 @@ fn plugin_command(a: PluginArgs) -> Result<u8, SinterError> {
         None => print!("{}", text),
     }
     Ok(code)
+}
+
+/// `sinter plugin describe` (plugin-platform §3.4): read-only.
+fn plugin_describe(a: PluginDescribeArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::{describe, manage, v2::Lang};
+    let target = manage::parse_target(&a.plugin)
+        .map_err(|m| SinterError::schema(format!("plugin describe: {}", m)))?;
+    let lang = match a.lang.as_str() {
+        "en" => Lang::En,
+        "ja" => Lang::Ja,
+        _ => return Err(SinterError::schema("plugin describe: --lang is en or ja")),
+    };
+    let r = describe::describe(
+        &describe::Sources::release(),
+        &target.id,
+        &target.version,
+        a.type_name.as_deref(),
+    )?;
+    if a.json {
+        let j = serde_json::to_string_pretty(&r)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        println!("{}", j);
+    } else {
+        print!("{}", describe::render_text(&r, lang));
+    }
+    Ok(0)
 }
 
 #[cfg(not(unix))]

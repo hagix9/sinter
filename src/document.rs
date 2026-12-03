@@ -598,6 +598,23 @@ fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl
     let map = item
         .as_map()
         .ok_or_else(|| SinterError::schema(format!("{}: resource must be a map", ctx)))?;
+    // The origin record of an expanded plugin resource is set by Core only
+    // (plugin-platform §6.1.1): a recipe may not name it, at the resource
+    // level or in `with`, whatever the type.
+    let names_origin = map.contains_key(crate::plugin::v2::ORIGIN_KEY)
+        || map
+            .get("with")
+            .and_then(Value::as_map)
+            .is_some_and(|w| w.contains_key(crate::plugin::v2::ORIGIN_KEY));
+    if names_origin {
+        return Err(SinterError::schema(
+            crate::plugin::reason::ReasonCode::SchemaRefused.msg(format!(
+                "{}: {} is set by Sinter for resources expanded from a plugin and may not be written in a recipe",
+                ctx,
+                crate::plugin::v2::ORIGIN_KEY
+            )),
+        ));
+    }
     only_fields(map, COMMON_RESOURCE_FIELDS, &ctx)?;
 
     let id = match map.get("id") {

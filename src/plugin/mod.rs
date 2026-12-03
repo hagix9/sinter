@@ -19,13 +19,19 @@
 //! (DESIGN §38.15). Neither grants trust nor changes what the loader accepts.
 
 pub mod bundle;
+pub mod describe;
 pub mod exec;
+pub mod expand;
+pub mod fields;
 pub mod format;
 #[cfg(unix)]
 pub mod install;
 pub mod manage;
+pub mod osprofile;
 pub(crate) mod protect;
+pub mod reason;
 pub(crate) mod run;
+pub mod v2;
 pub mod verify;
 
 #[cfg(all(test, unix))]
@@ -40,6 +46,8 @@ mod manage_tests;
 mod run_tests;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(all(test, unix))]
+mod v2_tests;
 
 pub use format::CatalogRef;
 pub use run::require_allowed_mutations;
@@ -158,11 +166,44 @@ impl PluginSet {
     pub fn catalog(&self, r: &CatalogRef) -> Option<&VerifiedCatalog> {
         self.catalogs.get(&(r.id.clone(), r.version.clone()))
     }
-    /// The plugin and type that provide `name`, if an enabled plugin does.
+    /// The plugin and facet type that provide `name`, if an enabled plugin
+    /// does.
     pub fn resource_type(&self, name: &str) -> Option<(&VerifiedPlugin, &ResourceType)> {
         self.plugins
             .iter()
             .find_map(|p| p.resource_type(name).map(|t| (p, t)))
+    }
+    /// The plugin and format-2 expansion type that provide `name`.
+    pub fn expansion_type(&self, name: &str) -> Option<(&VerifiedPlugin, &v2::TypeInfoV2)> {
+        self.plugins
+            .iter()
+            .find_map(|p| p.expansion_type(name).map(|t| (p, t)))
+    }
+    /// The plugin with this id and version.
+    pub fn plugin(&self, id: &str, version: &str) -> Option<&VerifiedPlugin> {
+        self.plugins
+            .iter()
+            .find(|p| p.id() == id && p.version() == version)
+    }
+    /// The OS support a resource is subject to (plugin-platform §2): the
+    /// format-2 type it is (a facet type) or that it was expanded from.
+    /// `None`: no OS restriction (format 1, or no profiles file).
+    pub fn os_support(
+        &self,
+        type_: &str,
+        origin: Option<&expand::PluginOrigin>,
+    ) -> Option<&osprofile::OsSupport> {
+        match origin {
+            Some(o) => self
+                .plugin(&o.plugin_id, &o.plugin_version)
+                .and_then(|p| p.type_info(&o.plugin_type))
+                .and_then(|t| t.os.as_ref()),
+            None => self
+                .plugins
+                .iter()
+                .find_map(|p| p.type_info(type_))
+                .and_then(|t| t.os.as_ref()),
+        }
     }
     /// Whether the execution channels exist (see [`EXECUTION_AVAILABLE`]).
     pub fn execution_available(&self) -> bool {
@@ -173,16 +214,16 @@ impl PluginSet {
         self.plugins
             .iter()
             .map(|p| {
-                let c = self.catalog(p.catalog());
+                let c = p.catalog().and_then(|r| self.catalog(r));
                 Provenance {
                     plugin_id: p.id().to_string(),
                     plugin_version: p.version().to_string(),
                     plugin_sha256: p.sha256().to_string(),
-                    catalog_id: p.catalog().id.clone(),
-                    catalog_version: p.catalog().version.clone(),
+                    catalog_id: p.catalog().map(|r| r.id.clone()).unwrap_or_default(),
+                    catalog_version: p.catalog().map(|r| r.version.clone()).unwrap_or_default(),
                     catalog_sha256: c.map(|c| c.sha256().to_string()).unwrap_or_default(),
                     catalog_registry: "first-party",
-                    types: p.resource_types().map(|t| t.name().to_string()).collect(),
+                    types: p.type_names(),
                 }
             })
             .collect()
@@ -221,6 +262,14 @@ pub enum PluginContext {
         root: PathBuf,
         boundary: PathBuf,
         registry: Vec<FirstPartyCatalog>,
+    },
+    /// Tests: as `Test`, with a test format-2 registry (plugins and data).
+    #[cfg(all(test, unix))]
+    TestV2 {
+        root: PathBuf,
+        boundary: PathBuf,
+        registry: Vec<FirstPartyCatalog>,
+        v2: v2::V2Registry,
     },
 }
 
@@ -271,6 +320,19 @@ impl PluginContext {
                 registry,
                 &mut |_| {},
             ),
+            #[cfg(all(test, unix))]
+            PluginContext::TestV2 {
+                root,
+                boundary,
+                registry,
+                v2,
+            } => load_with_v2(
+                &PluginRoot::open_below(root, boundary)?,
+                enabled,
+                registry,
+                v2,
+                &mut |_| {},
+            ),
         }
     }
 }
@@ -305,7 +367,7 @@ pub(crate) fn check_handler(
                 id, plugin
             ))
         })?;
-    let catalog = set.catalog(p.catalog()).ok_or_else(|| {
+    let catalog = p.catalog().and_then(|r| set.catalog(r)).ok_or_else(|| {
         SinterError::schema(format!(
             "handler {}: the catalog of plugin {} is not loaded",
             id, plugin
@@ -330,7 +392,7 @@ pub(crate) fn resolve_handler<'a>(
     op: &str,
 ) -> Option<(&'a VerifiedPlugin, &'a VerifiedCatalog, &'a VerifiedOp)> {
     let p = set.plugins().iter().find(|p| p.id() == plugin)?;
-    let c = set.catalog(p.catalog())?;
+    let c = set.catalog(p.catalog()?)?;
     let o = c.op(op).filter(|o| o.is_handler())?;
     Some((p, c, o))
 }
@@ -347,6 +409,12 @@ pub(crate) fn check_declaration(
             ctx, type_
         )));
     };
+    if let Some((_, t)) = set.expansion_type(type_) {
+        // A format-2 expansion type (plugin-platform §6.1.1): the values are
+        // literals, checked here and again when the type is expanded.
+        t.check_values(with, ctx)?;
+        return Ok(());
+    }
     let Some((_, t)) = set.resource_type(type_) else {
         return Err(SinterError::schema(format!(
             "{}: unknown resource type {} (no enabled plugin provides it)",
@@ -397,6 +465,23 @@ pub(crate) fn load_with(
     first_party: &[FirstPartyCatalog],
     after_open: &mut dyn FnMut(&str),
 ) -> Result<PluginSet> {
+    load_with_v2(
+        root,
+        enabled,
+        first_party,
+        &v2::V2Registry::release(),
+        after_open,
+    )
+}
+
+/// [`load_with`] with an explicit format-2 registry.
+pub(crate) fn load_with_v2(
+    root: &PluginRoot,
+    enabled: &[PluginRef],
+    first_party: &[FirstPartyCatalog],
+    v2_registry: &v2::V2Registry,
+    after_open: &mut dyn FnMut(&str),
+) -> Result<PluginSet> {
     if enabled.is_empty() {
         return Ok(PluginSet::default());
     }
@@ -445,37 +530,73 @@ pub(crate) fn load_with(
                 shown
             )));
         }
-        let cref = catalog_ref_of(&loaded.bytes, &shown)?;
-        let key = (cref.id.clone(), cref.version.clone());
-        if let std::collections::btree_map::Entry::Vacant(slot) = set.catalogs.entry(key.clone()) {
-            let tc = trust.catalogs.get(&key).ok_or_else(|| {
-                refuse(format!(
-                    "{}: catalog {}@{} is not trusted",
-                    shown, cref.id, cref.version
-                ))
-            })?;
-            if catalogs_dir.is_none() {
-                catalogs_dir = Some(root.dir.subdir("catalogs")?);
-            }
-            let cdir = catalogs_dir.as_ref().expect("opened above");
-            let cname = format!("{}-{}.catalog.toml", cref.id, cref.version);
-            let c = cdir.read_file_with(&cname, verify::MAX_FILE_BYTES, &mut || seam(&cname))?;
-            let cshown = format!("{}/{}", cdir.shown(), cname);
-            slot.insert(verify::verify_catalog(
-                &c.bytes,
-                &c.sha256,
-                &cshown,
-                tc,
-                first_party,
-            )?);
+        let format = v2::header_format(&loaded.bytes, &shown)?;
+        if format != format::FORMAT_VERSION && format != v2::FORMAT_V2 {
+            return Err(reason::ReasonCode::PluginRefused.schema_error(format!(
+                "{}: unsupported format {} (this Sinter reads plugin formats 1 and 2)",
+                shown, format
+            )));
         }
-        let vp = verify::verify_plugin(
-            &loaded.bytes,
-            &loaded.sha256,
-            &shown,
-            trusted,
-            &set.catalogs,
-        )?;
+        let cref = match format {
+            v2::FORMAT_V2 => v2::catalog_ref_of_v2(&loaded.bytes, &shown)?,
+            _ => Some(catalog_ref_of(&loaded.bytes, &shown)?),
+        };
+        if let Some(cref) = &cref {
+            let key = (cref.id.clone(), cref.version.clone());
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                set.catalogs.entry(key.clone())
+            {
+                let tc = trust.catalogs.get(&key).ok_or_else(|| {
+                    refuse(format!(
+                        "{}: catalog {}@{} is not trusted",
+                        shown, cref.id, cref.version
+                    ))
+                })?;
+                if catalogs_dir.is_none() {
+                    catalogs_dir = Some(root.dir.subdir("catalogs")?);
+                }
+                let cdir = catalogs_dir.as_ref().expect("opened above");
+                let cname = format!("{}-{}.catalog.toml", cref.id, cref.version);
+                let c =
+                    cdir.read_file_with(&cname, verify::MAX_FILE_BYTES, &mut || seam(&cname))?;
+                let cshown = format!("{}/{}", cdir.shown(), cname);
+                slot.insert(verify::verify_catalog(
+                    &c.bytes,
+                    &c.sha256,
+                    &cshown,
+                    tc,
+                    first_party,
+                )?);
+            }
+        }
+        let vp = if format == v2::FORMAT_V2 {
+            v2::verify_plugin_v2(
+                &loaded.bytes,
+                &loaded.sha256,
+                &shown,
+                trusted,
+                &set.catalogs,
+                v2_registry,
+            )?
+        } else {
+            verify::verify_plugin(
+                &loaded.bytes,
+                &loaded.sha256,
+                &shown,
+                trusted,
+                &set.catalogs,
+            )?
+        };
+        // No type is provided twice (a type name starts with its plugin's
+        // id and ids are distinct, so this is defence in depth).
+        for name in vp.type_names() {
+            if set.plugins.iter().any(|p| p.type_names().contains(&name)) {
+                return Err(reason::ReasonCode::PluginRefused.schema_error(format!(
+                    "type {} is provided by more than one enabled plugin",
+                    name
+                )));
+            }
+        }
         set.plugins.push(vp);
     }
     Ok(set)

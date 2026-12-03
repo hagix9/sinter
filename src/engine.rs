@@ -607,6 +607,11 @@ impl Engine {
             if res.sensitive || res.derived_sensitive || res.when.is_some() {
                 continue;
             }
+            // v1.18.0 P1: nothing is observed for a resource no OS profile
+            // of its format-2 type supports on this target (E-6).
+            if self.plugin_os_refusal(res).is_some() {
+                continue;
+            }
             let literal = |key: &str| match res.with.get(key) {
                 Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Some(s.clone()),
                 _ => None,
@@ -952,6 +957,19 @@ impl Engine {
         } else {
             StageOutcome::Completed
         });
+        // plugin-platform §6.1.1: every result of a resource expanded from a
+        // plugin names its plugin resource.
+        for r in out_results.iter_mut() {
+            if let Some(o) = self
+                .model
+                .resources
+                .iter()
+                .find(|m| m.id == r.id)
+                .and_then(|m| m.plugin_origin.as_ref())
+            {
+                r.notes.push(o.provenance_note());
+            }
+        }
 
         // A cancellation alone does not stop the handlers of applied changes
         // or the manager synchronization, unless it says so (ADR 0005 §4.5).
@@ -1238,6 +1256,14 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<ResourceResult> {
+        // v1.18.0 P1 (plugin-platform §2, discover-enroll E-6): a resource of
+        // a format-2 type, or expanded from one, runs only on a target one of
+        // the type's OS profiles matches. Otherwise it fails here like any
+        // failed resource (fail-fast applies), with no change and nothing run
+        // for it; the plugin itself is not refused.
+        if let Some(why) = self.plugin_os_refusal(res) {
+            return Ok(failed_result_from_error(res, &SinterError::apply(why)));
+        }
         // FS-3: a resource starts as the invocation's own identity; a path in
         // another account's tree makes its walk switch (and only its walk).
         self.fs.clear_identity();
@@ -1331,6 +1357,19 @@ impl Engine {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// `os_unsupported: …` when the resource is subject to a format-2 type's
+    /// OS profiles and none matches this target's facts (pure lookup, E-2).
+    pub(crate) fn plugin_os_refusal(&self, res: &FrozenResource) -> Option<String> {
+        if res.plugin_origin.is_none() && !crate::plugin::run::is_plugin_type(&res.type_) {
+            return None;
+        }
+        let set = self.model.plugins.as_deref()?;
+        let support = set.os_support(&res.type_, res.plugin_origin.as_ref())?;
+        support
+            .select(crate::plugin::osprofile::HostFacts::of(&self.facts))
+            .err()
     }
 
     pub(crate) fn scope<'a>(

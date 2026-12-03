@@ -280,7 +280,9 @@ fn firewalld_0_2_0_verifies_under_the_core_rules() {
             "firewalld.service"
         ]
     );
-    let c = set.catalog(set.plugins()[0].catalog()).unwrap();
+    let c = set
+        .catalog(set.plugins()[0].catalog().expect("format 1"))
+        .unwrap();
     assert_eq!(c.ops().count(), 21);
     let q = c.op("query_port_permanent").unwrap();
     assert_eq!(q.slot_class("port"), Some(SlotClass::PortSpec));

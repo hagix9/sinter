@@ -85,6 +85,12 @@ pub struct ListEntry {
     pub observe_total: Option<usize>,
     pub mutate_allowed: Option<usize>,
     pub mutate_total: Option<usize>,
+    /// The plugin file format of the embedded plugin (1 or 2); `null` when
+    /// this Sinter does not embed it (v1.18.0 P1).
+    pub plugin_format: Option<u32>,
+    /// The resource types of the embedded plugin (`sinter plugin describe`
+    /// shows them in full); empty when this Sinter does not embed it.
+    pub types: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -490,7 +496,15 @@ pub(crate) fn list_with(
             observe_total: None,
             mutate_allowed: None,
             mutate_total: None,
+            plugin_format: None,
+            types: Vec::new(),
         };
+        if let Some(e) = e {
+            if let Ok(pf) = verify::parse::<PluginFile>(e.plugin, "embedded plugin") {
+                entry.plugin_format = Some(pf.format);
+                entry.types = pf.types.iter().map(|t| t.name.clone()).collect();
+            }
+        }
         let tp = view
             .opened
             .as_ref()

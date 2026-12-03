@@ -2,7 +2,9 @@
 
 Status: **DESIGN, 2026-12-02 (Track A), revision R1 2026-12-03 after the
 independent audit `AUDIT-PLUGIN-PLATFORM.md` (CONDITIONAL GO; conditions
-C-1…C-4 and the LOW items answered in §14). Nothing implemented.** Base: main
+C-1…C-4 and the LOW items answered in §14). P0 (F-1) implemented and
+audited; P1 implemented, not released (§15). Phases P2 and later are not
+implemented.** Base: main
 `729164f` (v1.17.0 + post-release fix). Decision record: ADR 0008. Threat
 model: `plugin-threat-model.md`. Builds on
 `docs/design/v1.17.0/resource-plugin-foundation.md` (Owner decision A-03,
@@ -60,7 +62,7 @@ still valid), **new**.
 | plan | observe ops; summary diff `facet=state`; opaque change | config facets: unified diff of the rendered/edited file (redacted per §31), list of validator/handler/probe templates apply would run, "validated at apply"; SQL facets: statement **kinds** and object names, never values | extend |
 | apply | facet mutate op when observed ≠ wanted | managed publication pipeline (§6.3): stage → validate tree → publish → handler → effect probe | extend |
 | audit | observe ops only | renderers/editors compare live bytes; SQL observe templates; no validators, no handlers, no probes that change anything | extend |
-| backup | declared backups (§4.12) | unchanged + per-resource pre-image kept in the staging area until the run's handler phase ends (§6.5) | extend |
+| backup | declared backups (§4.12) | unchanged + per-resource pre-image kept in the controller's memory for the run, never written on the target (§6.3 step 7, §6.8 rule 4) | extend |
 | rollback | none (§36) | none by default; in-resource pre-image restore only if Owner decision OD-P4 amends §36 | O |
 | Error classification | exit codes 2/4/5/6/7; reasons free text | same exit codes; stable reason codes in `notes`/`reason` (§2.1) | extend |
 | Enable / disable | recipe `plugins:` (top-level only); install/remove | unchanged; `remove` is the disable path; no global switch | keep |
@@ -910,3 +912,33 @@ delivered, not that the new configuration took effect.
 | D-3 | LOW | §7.5 "Why not a built-in like `postgresql_role`" |
 | E-1 | LOW | §7.6 "Where the lint lives", P7a/P7b in §11 |
 | E-2 | LOW | §2.1 (`restored` = changed, `restore_unknown`), §8.4 `restore_on_reload_failure` |
+| L-2 (re-check) | LOW | §2 backup row corrected (pre-image in controller memory, §6.3 step 7), in the P1 change |
+
+## 15. Implementation status
+
+### 15.1 P1 (2026-12-03, branch `work/v1.18.0`, not released)
+
+Implemented as specified in §2, §2.1, §3.1–§3.4 and §6.1.1, with these
+P1 scopes (each is the narrower, fail-closed reading; the full feature is
+a later phase):
+
+| Item | P1 | Where |
+|---|---|---|
+| Format 2, `requires_core` (E-1), unknown keys refused | yes; Core provides `describe@1`, `expand@1`, `facet@1`, `fields@1`, `os_profile@1`; unknown name or newer version → `plugin_refused`, exit 2 | `src/plugin/v2.rs` |
+| Registry data (E-5) | resolved only against the data registry compiled into Sinter (file + SHA-256); kind `os_profiles` only | `src/plugin/v2.rs`, `src/plugin/osprofile.rs` |
+| First-party only (OD-P1, OD-P3) | a format-2 plugin must also be listed in the first-party format-2 registry; both release registries are **empty** (no product measured) | `src/plugin/v2.rs` |
+| Field kinds (§2), pure check (E-3), `secret` (E-4) | `name`, `int`, `bool`, `size`, `path_under`, `list`, `secret`, `optional` + `default`, `doc` EN/JA; `path_under` must be below the root of **every** supported profile (per-host selection is P2) | `src/plugin/fields.rs` |
+| OS profiles (§2), lookup by facts (E-2), per-resource error (E-6) | family + major version range + arch; overlap refused; no match → `os_unsupported` at the resource, nothing observed (also not by prefetch); audit error | `src/plugin/osprofile.rs`, `src/engine.rs`, `src/audit.rs` |
+| Facet types in format 2 | format-1 rules reused unchanged (C1 included); format-1 field kinds only | `src/plugin/verify.rs` `verify_type` |
+| Expansion + origin record (§6.1, §6.1.1, C-3) | parts `package` / `service` only; values literal or `{field}`; `{os.*}` references, embedded braces and `{{ }}` refused (P2 adds OS-profile substitution with the publication pipeline); ids `<id>/<part>`, inheritance of `when`/`depends_on`/`notify`/`sensitive`, `depends_on` rewrite, collision refusal | `src/plugin/expand.rs`, `src/model.rs` |
+| Origin key not writable | the document parser refuses `plugin_origin` at resource level and in `with`, every type (also MCP) | `src/document.rs` |
+| Boundaries (§6.1.1 table) | operate `refusals` and `class_of` (request, approver, runner claim share them); approval digest `desired.plugin_origin`; MCP model-level check; provenance note on every result | `src/operate/policy.rs`, `src/operate/plan.rs`, `src/mcp.rs`, `src/engine.rs`, `src/audit.rs` |
+| Reason codes (§2.1) | closed set; P1 emits `plugin_refused`, `schema_refused`, `os_unsupported`; format-1 messages unchanged | `src/plugin/reason.rs` |
+| `describe` (§3.4) | embedded first-party data only (no `--plugin-root` in P1); text EN labels, `--lang en|ja` for plugin docs, JSON both | `src/plugin/describe.rs`, `src/main.rs` |
+| `list` (§2) | `plugin_format` and `types` added to the JSON of embedded plugins | `src/plugin/manage.rs` |
+
+Not in P1: the `plugin` component of the approval digest (§8.4, designed,
+not enabled), `sinter plugin verify` reporting of format-2 specifics,
+`describe --plugin-root`, generated Skills (P8), registration of
+`plugins/registry/**` in `release/acceptance-impact.toml` (V117-L20; the
+file is outside this change's scope and is left to the lead).
