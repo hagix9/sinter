@@ -16,9 +16,12 @@ Japanese: [references/ja.md](references/ja.md).
   `sinter_get_version`, `sinter_classify_platform`,
   `sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
   `sinter_list_targets`, `sinter_plan_host`, `sinter_audit_host`.
-- **There is no apply tool over MCP**, and `sinter serve` adds none. Applying
-  through ChatGPT or any MCP client does not exist; a "tunnel apply" is only a
-  future design (ADR 0005), not available.
+- **There is no apply tool over MCP**, and `sinter serve` adds none. The
+  opt-in Tunnel apply (`operate` profile, Linux runner, v1.17.0+) only lets a
+  client *request* an apply of an administrator-published recipe with
+  `sinter_request_apply`; nothing changes until the Owner signs the locally
+  re-derived request and `sinter runner` applies it (see "Tunnel apply"
+  below).
 - Changes are applied **only by a human on the controller with the CLI**:
   `sinter apply`, and for connection-risk changes the local approval flow
   below.
@@ -105,6 +108,27 @@ sinter approvals list                                         # unused, used, ex
   runtime first, opens a new SSH connection, then makes the permanent change.
   `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
   after a cut connection is never guaranteed.**
+
+## Tunnel apply: what is refused before anything runs (v1.18.0)
+
+A request through the tunnel is refused at the request, again when the Owner
+prepares the approval and again by the runner, before any connection, and a
+signed approval does not lift the refusal. Refused through the tunnel:
+
+- `command` resources and any `validate` on `file` or `template` (it runs a
+  program on the target);
+- `env` on `package`, `dnf_module` or a recipe (it reaches the root package
+  manager);
+- setuid / setgid modes on `file`, `template` or `directory`;
+- privileged groups and unlisted login shells on `user`, a few dangerous
+  `sysctl` keys, and `dnf_repository`;
+- resources expanded from a plugin (they carry a Core-set origin).
+
+High-risk paths (for example `/etc/sudoers*`, `/etc/systemd/`, PAM, cron,
+`/root`) are class high and need the high-risk signing rules. The refused
+resources stay available on the controller with `sinter apply`, decided by a
+person. v1.17.0 does not refuse them through the tunnel: keep them out of
+recipes published to a v1.17.0 tunnel.
 
 ## Reading apply results
 

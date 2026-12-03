@@ -48,8 +48,9 @@ plan はプレビューであり、承認の成果物ではありません。app
   interface / reload、`nm_connection`）には、さらにローカル承認が必要です
   （v1.15.0+）: `sinter plan --approval-request DIR` → 端末で `sinter approve
   REQUEST` → `sinter apply --approval ID`。`sinter-safe-apply` を参照。
-- **MCP 経由の apply ツールはありません**。「tunnel apply」は将来の設計課題
-  （ADR 0005）として存在するだけで、利用できません。
+- **MCP 経由の apply ツールはありません**。opt-in の Tunnel apply（`operate`
+  プロファイル、v1.17.0+）でできるのは、Owner が署名し runner が実行する apply
+  の**依頼**だけです。何が拒否されるかは `sinter-safe-apply` を参照。
 
 ## 現在利用できる Sinter の MCP ツール
 

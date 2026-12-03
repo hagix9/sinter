@@ -55,8 +55,9 @@ observations.
   (v1.15.0+): `sinter plan --approval-request DIR`, then `sinter approve
   REQUEST` on a terminal, then `sinter apply --approval ID`. See
   `sinter-safe-apply`.
-- There is **no apply tool over MCP**. A "tunnel apply" exists only as a
-  future design topic (ADR 0005); it is not available.
+- There is **no apply tool over MCP**. The opt-in Tunnel apply (`operate`
+  profile, v1.17.0+) can only *request* an apply that the Owner signs and a
+  runner carries out; see `sinter-safe-apply` for what it refuses.
 
 ## Sinter MCP tools available today
 

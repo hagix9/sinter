@@ -8,9 +8,12 @@
   `sinter_get_version`、`sinter_classify_platform`、`sinter_validate_manifest`、
   `sinter_inspect_manifest`、`sinter_plan`、`sinter_list_targets`、
   `sinter_plan_host`、`sinter_audit_host`。
-- **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。ChatGPT や
-  他の MCP クライアントからの適用は存在しません。「tunnel apply」は将来の設計
-  （ADR 0005）にすぎず、利用できません。
+- **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。opt-in の
+  Tunnel apply（`operate` プロファイル、Linux の runner、v1.17.0+）でも、
+  クライアントにできるのは管理者が公開したレシピの apply を
+  `sinter_request_apply` で**依頼**することだけです。Owner がローカルで再生成
+  した依頼に署名し、`sinter runner` が適用するまで何も変わりません（下の
+  「Tunnel apply」を参照）。
 - 変更を適用するのは**コントローラ上の人間が CLI で行う場合だけ**です:
   `sinter apply`、そして接続リスクのある変更には下記のローカル承認フロー。
 
@@ -92,6 +95,25 @@ sinter approvals list                                         # 未使用、使�
   新しい SSH 接続を開いてから permanent の変更を行います。`nm_connection` は
   ロールバック付きの NetworkManager チェックポイントを使います。**接続が切れた後
   の復旧は決して保証されません。**
+
+## Tunnel apply: 実行前に拒否されるもの（v1.18.0）
+
+トンネル経由の依頼は、依頼の時点、Owner が承認を準備する時点、runner の時点の
+3 か所で、どこにも接続する前に拒否されます。署名済みの承認があっても拒否は
+解除されません。トンネル経由で拒否されるもの:
+
+- `command` resource と、`file` / `template` の `validate`（対象ホストでプログラム
+  を実行するため）
+- `package`、`dnf_module`、レシピの `env`（root のパッケージマネージャに届くため）
+- `file`、`template`、`directory` の setuid / setgid のモード
+- `user` の特権グループと許可されていないログインシェル、危険な一部の `sysctl`
+  キー、`dnf_repository`
+- プラグインから展開された resource（Core が設定した origin を持つため）
+
+高リスクのパス（例: `/etc/sudoers*`、`/etc/systemd/`、PAM、cron、`/root`）は
+class high で、高リスク用の署名の規則が必要です。拒否されるものも、コントローラ
+上で人が判断して `sinter apply` すれば使えます。v1.17.0 はこれらをトンネル経由
+でも拒否しません。v1.17.0 のトンネルに公開するレシピからは除いてください。
 
 ## apply 結果の読み方
 
