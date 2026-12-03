@@ -65,6 +65,34 @@ Sinter v1.17.0 は、次の 2 つのフィールドを tunnel 経由で拒否し
 Sinter のエラーメッセージは英語だけで表示されます。
 :::
 
+:::caution[次の修正版が公開されるまで：setuid の mode、特権グループ、危険なカーネルパラメータを書かない]
+Sinter v1.17.0 は、次のものも tunnel 経由で受け付けます。`file`/`directory`
+ではクラスが `low` になり、高リスクの型でも値は確認しません。runner が
+コードを実行するものではありませんが、ローカルのアカウントやカーネルに
+root への道を残します。修正を含む版（v1.18.0 で予定）を使うまでは：
+
+- `file` や `directory` の `mode` に setuid か setgid のビットがある（4 桁の
+  先頭が `2`、`4`、`6`、`7`。例：`"4755"`、`"2775"`）レシピを公開しない。
+  `content` がなくても既存のファイルを変更します
+- `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
+  `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
+  `systemd-journal`、`tty`、`input`、`staff`、`sys` を指定するもの、通常と
+  違うログインシェルを指定するもの、`root` という名前の `user`/`group` を
+  公開しない
+- `kernel.core_pattern`、`kernel.modprobe`、`kernel.hotplug`、
+  `kernel.poweroff_cmd`、`kernel.usermodehelper.*`、`fs.suid_dumpable`、
+  `fs.protected_*`、`kernel.yama.ptrace_scope`、
+  `kernel.unprivileged_bpf_disabled` など、保護を弱めるカーネルパラメータの
+  `sysctl` を公開しない
+- `sinter approve --show` で、署名する内容に同じ値がないか確認する
+
+修正後は、これらを理由付きで tunnel 経由では拒否します（例：
+`<id>: a setuid or setgid mode (04000/02000) is refused through the tunnel: …`、
+意味：「setuid や setgid の mode は tunnel 経由では拒否します」）。他人が
+書き込める mode はクラスが high になります。端末での `sinter apply` の動作は
+変わりません。
+:::
+
 ## 保証すること、しないこと
 
 - 権限はあなたの署名からだけ生まれます。署名に使う鍵は、tunnel から到達できる
@@ -138,6 +166,18 @@ controller 1 台、ターゲット `web01`、承認者アカウント `owner`、
    ```
 
    このファイルを変えると、それ以前の承認はすべて無効になります。
+
+   `paths` は狭くしてください。パスを許可すると、そこを読んだり実行したり
+   する root のプログラムのファイルを、公開レシピが書けるようになります。
+   `/etc/**` のような glob は logrotate、udev、polkit などの設定も含みます。
+   広すぎる glob や高リスクのパスを含む glob には、runner（起動時）と
+   `sinter approve`（署名の前）が警告を出します。`user`、`group`、`sysctl`、
+   `dnf_repository` を許可することは、そのターゲットで root に近い権限を
+   与えることになります。**既知の制限：** `dnf_repository` の値（`baseurl`、
+   `mirrorlist`、`metalink`、`gpgkey`、`gpgcheck`）は tunnel 経由でも制限
+   しません。公開レシピがパッケージマネージャを別のリポジトリと鍵に向け、
+   そのパッケージが root でスクリプトを実行できます。これを受け入れる
+   ターゲットでだけ、この型を許可してください。
 
 4. **署名鍵**を `/var/lib/sinter-apply/allowed_signers`（root、0644）に、
    principal ごとに 1 行で書きます。

@@ -548,6 +548,12 @@ pub fn prepare(ctx: &Ctx, id: &str, expires_minutes: Option<u64>) -> Result<Prep
         )));
     }
     let mut warnings = Vec::new();
+    // Re-check S-2: what a broad path allow-list gives away, before signing.
+    for t in &req.targets {
+        if let Ok(tp) = ctx.policy.policy.target(t) {
+            warnings.extend(super::policy::path_warnings(t, tp));
+        }
+    }
     if req.created_at > ctx.now + super::CLOCK_SKEW_SECS {
         warnings.push("the request was made in the future by this clock: check the clocks (the runner uses only its own)".to_string());
     } else if ctx.now.saturating_sub(req.created_at) > 24 * 3600 {

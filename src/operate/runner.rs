@@ -208,6 +208,12 @@ impl Runner {
         for n in super::hostlock::check_sibling_stores(store_path, &live.exec)? {
             eprintln!("sinter runner: note: {}", n);
         }
+        // Re-check S-2: broad path allow-lists (the policy stays valid).
+        for (name, tp) in &live.policy.policy.targets {
+            for w in super::policy::path_warnings(name, tp) {
+                eprintln!("sinter runner: warning: {}", w);
+            }
+        }
         for name in live.exec.targets.keys() {
             if let Err(e) = super::hostlock::check_known_hosts_pin(&live.exec, name) {
                 eprintln!(

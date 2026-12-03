@@ -3765,3 +3765,322 @@ fn a1_loop_item_and_vars_file_injection() {
     let m = request_err_in(&e, "app.yaml", Some("inj.vars.yaml"));
     assert!(m.contains("variables file"), "{}", m);
 }
+
+// ---------------------------------------------------------------------------
+// P0-R2 (re-check S-1, S-3, S-4): setuid/setgid modes, privileged groups and
+// shells, and kernel parameters that run programs as root
+// ---------------------------------------------------------------------------
+
+fn s1_file(mode: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: \"x\\n\"\n      owner: root\n      group: root\n      mode: \"{}\"\n",
+        mode
+    )
+}
+
+fn assert_setid_refusal(m: &str) {
+    assert!(
+        m.contains("setuid or setgid mode") && m.contains("refused through the tunnel"),
+        "the refusal must name the setuid/setgid mode: {}",
+        m
+    );
+}
+
+/// The target policy of `e` widened to every type these rules cover.
+fn wide_policy(e: &Env) -> super::policy::TargetPolicy {
+    let mut tp = pkg_policy(e);
+    tp.resource_types
+        .extend(["user", "group", "sysctl"].iter().map(|s| s.to_string()));
+    tp
+}
+
+/// S1-R1: a `file` (also without content: metadata of an existing file)
+/// and a `directory` with a setuid or setgid mode are refused by the
+/// request tool before contact; nothing is stored.
+#[test]
+fn s1_r1_setid_mode_is_refused_before_contact() {
+    for mode in ["4755", "2755", "6755", "4644"] {
+        let e = env_with(true, "", &s1_file(mode));
+        assert_setid_refusal(&request_err_in(&e, "app.yaml", None));
+    }
+    let meta = "version: 1\nresources:\n  - id: conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      owner: root\n      mode: \"4755\"\n";
+    let e = env_with(true, "", meta);
+    assert_setid_refusal(&request_err_in(&e, "app.yaml", None));
+    let dir = "version: 1\nresources:\n  - id: d\n    type: directory\n    with:\n      path: /etc/app/d\n      mode: \"2775\"\n";
+    let e = env_with(true, "", dir);
+    assert_setid_refusal(&request_err_in(&e, "app.yaml", None));
+}
+
+/// S1-R2: the rule also covers `template` (refused through MCP already by
+/// `source:`; checked on the model the CLI loads).
+#[test]
+fn s1_r2_template_setid_mode_is_refused_by_the_policy() {
+    let e = env();
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("t.tmpl"), "x\n").unwrap();
+    let model = cli_model(
+        &dir,
+        "t.yaml",
+        "version: 1\nresources:\n  - id: t\n    type: template\n    with:\n      path: /etc/app/t\n      source: t.tmpl\n      mode: \"4755\"\n",
+    );
+    let r = super::policy::refusals(&model, "web01", &wide_policy(&e));
+    assert!(r.iter().any(|x| x.starts_with("t: a setuid")), "{:?}", r);
+}
+
+/// S1-R3: a mode cannot come from a variable (the loader requires a
+/// literal), so a published variables file cannot add the bits.
+#[test]
+fn s1_r3_mode_from_a_variable_cannot_pass() {
+    let r = "version: 1\nvars:\n  m:\n    value: \"0644\"\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: x\n      mode: \"{{ vars.m }}\"\n";
+    let e = env_with(true, "", r);
+    e.publish_recipe("m.vars.yaml", "version: 1\nvars:\n  m: \"4755\"\n");
+    let m = request_err_in(&e, "app.yaml", Some("m.vars.yaml"));
+    assert!(m.contains("mode"), "{}", m);
+}
+
+/// S1-R4: a validly signed snapshot with a setuid mode is refused by the
+/// runner after the claim and before any contact, and by the approver CLI.
+#[test]
+fn s1_r4_signed_snapshot_with_setid_mode_is_refused() {
+    for class in [None, Some("low")] {
+        let e = env_with(true, "", &s1_file("4755"));
+        let req = e.forge_request("app.yaml", None, class);
+        e.store_request(&req);
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?} {:?}", class, out);
+        assert!(
+            !*replanned.lock().unwrap(),
+            "no read-only re-plan (no contact)"
+        );
+        assert_eq!(e.applies(), 0);
+        assert_setid_refusal(&reason_of(&e, &d));
+        let ev = e.ledger_events();
+        assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+        let ctx = e.approver(super::now());
+        match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted a setuid request ({:?})", class),
+            Err(er) => assert_setid_refusal(&er.message),
+        }
+    }
+}
+
+/// S1-R5/R6: a mode others can write is high; ordinary modes (also an
+/// executable one) stay low and are accepted, sticky bit included.
+#[test]
+fn s1_r5_r6_classes_and_controls() {
+    for (mode, class) in [
+        ("0644", "low"),
+        ("0755", "low"),
+        ("1777", "high"),
+        ("0666", "high"),
+        ("0602", "high"),
+        ("4755", "high"),
+        ("2755", "high"),
+    ] {
+        let m = super::plan::load_for_host("a.yaml", &s1_file(mode), None, "web01").unwrap();
+        assert_eq!(super::policy::class_of(&m.resources[0]), class, "{}", mode);
+    }
+    let e = env_with(true, "", &s1_file("0755"));
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+}
+
+/// S1-R7: the CLI is unchanged: a setuid mode is applied by the terminal.
+#[test]
+fn s1_r7_cli_still_applies_a_setid_mode() {
+    let e = env();
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    let model = cli_model(&dir, "r.yaml", &s1_file("4755"));
+    let rep = crate::engine::Engine::new(
+        model,
+        RunOptions {
+            mode: Mode::Apply,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake_target()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    assert_eq!(
+        rep.status,
+        crate::engine::AggregateStatus::Success,
+        "{:?}",
+        rep.resources[0].reason
+    );
+    assert!(rep
+        .commands
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == "4755")));
+}
+
+fn user_recipe(with: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: u\n    type: user\n    with:\n      name: appuser\n{}",
+        with
+    )
+}
+
+/// S-3: privileged groups (primary or supplementary), shells outside the
+/// fixed list and the root account are refused with reasons; ordinary
+/// values pass the policy.
+#[test]
+fn s3_privileged_groups_shells_and_root_are_refused() {
+    let e = env();
+    let tp = wide_policy(&e);
+    let refs = |text: &str| {
+        let m = super::plan::load_for_host("a.yaml", text, None, "web01").unwrap();
+        super::policy::refusals(&m, "web01", &tp)
+    };
+    for g in [
+        "wheel", "sudo", "docker", "libvirt", "disk", "shadow", "adm", "root",
+    ] {
+        let r = refs(&user_recipe(&format!("      groups: [users, {}]\n", g)));
+        assert!(
+            r.iter()
+                .any(|x| x.contains("privileged group") && x.contains(g)),
+            "{}: {:?}",
+            g,
+            r
+        );
+    }
+    let r = refs(&user_recipe("      group: wheel\n"));
+    assert!(
+        r.iter().any(|x| x.contains("privileged group wheel")),
+        "{:?}",
+        r
+    );
+    let r = refs(&user_recipe("      shell: /etc/app/shell\n"));
+    assert!(
+        r.iter().any(|x| x.contains("login shell /etc/app/shell")),
+        "{:?}",
+        r
+    );
+    for kind in ["user", "group"] {
+        let r = refs(&format!(
+            "version: 1\nresources:\n  - id: r\n    type: {}\n    with:\n      name: root\n",
+            kind
+        ));
+        assert!(
+            r.iter().any(|x| x.contains("root account")),
+            "{}: {:?}",
+            kind,
+            r
+        );
+    }
+    // Controls.
+    assert!(refs(&user_recipe(
+        "      groups: [users, app]\n      shell: /bin/bash\n"
+    ))
+    .is_empty());
+    assert!(refs(&user_recipe("      shell: /sbin/nologin\n")).is_empty());
+    // Through MCP: refused before contact.
+    let e = env_with(true, "", &user_recipe("      groups: [wheel]\n"));
+    rewrite(&e, "policy.toml", |t| {
+        t.replace(
+            "resource_types = [\"file\", \"directory\"]",
+            "resource_types = [\"file\", \"directory\", \"user\"]",
+        )
+    });
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(m.contains("privileged group wheel"), "{}", m);
+}
+
+/// S-4: kernel parameters that run programs as root or weaken protections
+/// are refused (dotted and slash forms, prefixes); ordinary ones pass.
+#[test]
+fn s4_dangerous_kernel_parameters_are_refused() {
+    let e = env();
+    let tp = wide_policy(&e);
+    let refs = |name: &str| {
+        let text = format!(
+            "version: 1\nresources:\n  - id: k\n    type: sysctl\n    with: {{ name: {}, value: \"1\", persist: false }}\n",
+            name
+        );
+        let m = super::plan::load_for_host("a.yaml", &text, None, "web01").unwrap();
+        super::policy::refusals(&m, "web01", &tp)
+    };
+    for n in [
+        "kernel.core_pattern",
+        "kernel.modprobe",
+        "kernel.hotplug",
+        "kernel.poweroff_cmd",
+        "fs.suid_dumpable",
+        "kernel.unprivileged_bpf_disabled",
+        "kernel.yama.ptrace_scope",
+        "kernel.usermodehelper.bset",
+        "fs.protected_symlinks",
+    ] {
+        let r = refs(n);
+        assert!(
+            r.iter().any(|x| x.contains("kernel parameter")),
+            "{}: {:?}",
+            n,
+            r
+        );
+    }
+    assert!(refs("vm.swappiness").is_empty());
+    assert!(refs("net.ipv4.ip_forward").is_empty());
+    // Through MCP: refused before contact.
+    let e = env_with(
+        true,
+        "",
+        "version: 1\nresources:\n  - id: k\n    type: sysctl\n    with: { name: kernel.core_pattern, value: \"|/etc/app/x\", persist: false }\n",
+    );
+    rewrite(&e, "policy.toml", |t| {
+        t.replace(
+            "resource_types = [\"file\", \"directory\"]",
+            "resource_types = [\"file\", \"directory\", \"sysctl\"]",
+        )
+    });
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(m.contains("kernel parameter kernel.core_pattern"), "{}", m);
+}
+
+/// S-3/S-4 values from a published variables file are judged as frozen (or
+/// refused when not literal): a group or a kernel parameter supplied by a
+/// variable cannot pass.
+#[test]
+fn s3_s4_values_from_variables_are_refused() {
+    let e = env();
+    let tp = wide_policy(&e);
+    let user = "version: 1\nvars:\n  g:\n    value: users\nresources:\n  - id: u\n    type: user\n    with:\n      name: appuser\n      groups: [\"{{ vars.g }}\"]\n";
+    let vars = "version: 1\nvars:\n  g: wheel\n";
+    let m = super::plan::load_for_host("a.yaml", user, Some(("v.yaml", vars)), "web01").unwrap();
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("privileged group wheel") || x.contains("literal")),
+        "{:?}",
+        r
+    );
+    let sys = "version: 1\nvars:\n  k:\n    value: vm.swappiness\nresources:\n  - id: k\n    type: sysctl\n    with: { name: \"{{ vars.k }}\", value: \"1\", persist: false }\n";
+    match super::plan::load_for_host(
+        "a.yaml",
+        sys,
+        Some(("v.yaml", "version: 1\nvars:\n  k: kernel.core_pattern\n")),
+        "web01",
+    ) {
+        Err(er) => assert!(!er.message.is_empty()),
+        Ok(m) => {
+            let r = super::policy::refusals(&m, "web01", &tp);
+            assert!(
+                r.iter()
+                    .any(|x| x.contains("kernel parameter") || x.contains("literal")),
+                "{:?}",
+                r
+            );
+        }
+    }
+}
