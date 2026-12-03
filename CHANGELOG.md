@@ -38,7 +38,7 @@ All notable changes to Sinter are documented in this file.
   the tunnel, a setuid or setgid `mode` of a `file`, `template` or `directory` is refused (v1.17.0
   accepted it as class `low`, also for an existing file whose metadata only is managed); a mode
   others can write is high. A `user` in a root-equivalent group (`wheel`, `sudo`, `docker`,
-  `libvirt`, `disk`, `shadow`, `adm` and others), with a login shell outside a fixed list, or a
+  `libvirt`, `disk`, `shadow`, `adm`, `kmem`, `video` and others), with a login shell outside a fixed list, or a
   `user`/`group` named `root` is refused, and so are `sysctl` parameters that make the kernel run
   programs as root or weaken protections (`kernel.core_pattern`, `kernel.modprobe`,
   `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable` and
@@ -50,9 +50,24 @@ All notable changes to Sinter are documented in this file.
   runs or loads are classed high. A path glob that is very broad (such as `/etc/**`) or covers a
   high-risk path is warned about by the runner at start and by `sinter approve` before signing;
   the policy format is unchanged.
-- **Known limitation (re-check S-5):** the values of `dnf_repository` (`baseurl`, `gpgkey`, ...)
-  are not restricted through the tunnel; the type is high-risk and allowed only where the policy
-  lists it, and allowing it grants root-equivalent access.
+- **Tunnel apply refuses `dnf_repository` (re-check S-5).** Its `baseurl`, `mirrorlist`,
+  `metalink` and `gpgkey` are free, so a published recipe could point the package manager at
+  another repository and key whose packages run scripts as root. The type is now refused through
+  the tunnel at the same three points before any contact, whatever the target allow-list says;
+  `sinter apply` is unchanged. A per-target allow-list of repository URLs may come later.
+- **Further refusals (re-check 2):** the groups `kmem` and `video` for a `user`, and the kernel
+  parameters `fs.binfmt_misc.*` and `vm.unprivileged_userfaultfd`.
+- **Upgrade note: some tunnel changes become high-risk.** The high-risk paths now also include
+  anacron, at, rsyslog, D-Bus, xinetd, kernel install hooks, initramfs, acpi, `/etc/network`,
+  NetworkManager, dhcp, ppp, openvpn, `resolv.conf`, `hosts`, NFS exports, firewall and AppArmor
+  configuration, the trust stores (`/etc/pki`, `/etc/ssl`, CA certificates), `/usr/local/lib`
+  and, from the earlier item, `/etc/sysconfig`, `/etc/default`, `/etc/dnf`, `/etc/selinux`,
+  `/boot`, `/root`, system binary and library directories and more. A tunnel request that changes
+  a file there was class `low` in v1.17.0 and is class `high` now: it needs the high-risk
+  signature rules (by default an `sk-*` key with user verification, i.e. the PIN, and an expiry
+  of at most `high_risk_max_expiry_minutes`). Prepare such keys before upgrading if your path
+  allow-lists cover these places. Approvals signed with v1.17.0 are refused after the upgrade
+  anyway (another Sinter version); request again.
 
 ## [1.17.0] - 2026-12-02
 

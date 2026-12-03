@@ -120,19 +120,23 @@ Applied when a proposal is accepted and again when it is applied:
   setuid or setgid `mode` of `file`/`template`/`directory` (o+w is high);
   `user` membership of a root-equivalent group (`root`, `wheel`, `sudo`,
   `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`,
-  `adm`, `systemd-journal`, `tty`, `input`, `staff`, `sys`, …), a login
+  `adm`, `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff`, `sys`,
+  …), a login
   shell outside a fixed list, a `user`/`group` named `root`; `sysctl`
   parameters that run programs as root or weaken protections
   (`kernel.core_pattern`, `kernel.modprobe`, `kernel.hotplug`,
-  `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable`, …).
+  `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable`,
+  `fs.binfmt_misc.*`, `vm.unprivileged_userfaultfd`, …).
   Values these rules read must be literals.
 - High-risk paths (S-2) include configuration that root runs or loads
   (logrotate, tmpfiles.d, udev, polkit, NetworkManager dispatcher,
   modules-load.d, `rc.local`, `init.d`, `update-motd.d`, shell start-up
   files, `sudo.conf`, …); a very broad path allow-list or one covering a
   high-risk path is warned about, not refused (format unchanged).
-- Known limitation (S-5): `dnf_repository` values (`baseurl`, `gpgkey`, …)
-  are not restricted; allowing the type grants root-equivalent access.
+- `dnf_repository` is refused as a type (since v1.18.0 P0-R3, re-check
+  S-5): its repository URLs and key are free, so packages from another
+  source could run scripts as root. A per-target URL allow-list is future
+  work (ADR 0005 §11).
 - Paths: an allow-list per target; refused always: `/etc/sudoers*`,
   `/etc/ssh/**`, `**/.ssh/**`, `/etc/passwd`, `/etc/shadow`, `/etc/group`,
   `/etc/gshadow`, systemd units that run as root unless allow-listed, and any

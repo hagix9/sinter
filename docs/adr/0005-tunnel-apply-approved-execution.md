@@ -292,7 +292,8 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   `env` of any resource, including the recipe-wide `env:` merged into
   `package`, `dnf_module` and `command` (P0-R1, audit A-1), and the value
   rules of P0-R2 (setuid/setgid modes, root-equivalent groups, shells
-  outside a fixed list, the `root` account, dangerous kernel parameters).
+  outside a fixed list, the `root` account, dangerous kernel parameters),
+  and the `dnf_repository` type (P0-R3, re-check S-5).
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
 - Inline proposals (`allow_inline_proposals`) are off by default: only
   administrator-published recipes can be requested.
@@ -577,12 +578,24 @@ Governs over §10 and earlier sections.
   closed). o+w modes are high. `HIGH_PATHS` covers more configuration that
   root runs or loads, and a broad path allow-list is warned about by the
   runner at start and by the approver CLI before signing (S-2; refusing it
-  would break existing policies). `dnf_repository` values stay unrestricted
-  and are a documented known limitation (S-5): a possible later rule is a
-  per-target allow-list of repository URL prefixes (https only), `gpgcheck`
-  required true, and `gpgkey` limited to local `file:///etc/pki/rpm-gpg/`
-  keys. Tests `s1_*`, `s3_*`, `s4_*` (`src/operate/tests.rs`) and the
-  policy unit tests `s2_*`, `s4_*`.
+  would break existing policies). Tests `s1_*`, `s3_*`, `s4_*`
+  (`src/operate/tests.rs`) and the policy unit tests `s2_*`, `s4_*`.
+- **`dnf_repository` refused (re-check S-5, v1.18.0 P0-R3).** P0-R2 left its
+  values unrestricted as a known limitation; re-check 2 noted that this is
+  a risk acceptance, not a fix. The type is now refused through the tunnel
+  (`ALWAYS_REFUSED`, fail closed) with "`<id>: dnf_repository is refused
+  through the tunnel: its repository URLs and signing key are free, so
+  packages from another source could run scripts as root (apply it on the
+  terminal)`", at the same three points before any contact, whatever the
+  target allow-list says; it stays high. The terminal is unchanged.
+  **Future work (proposal, needs an Owner decision):** accept it again only
+  with a per-target allow-list of repository URL prefixes (https only) for
+  `baseurl`/`mirrorlist`/`metalink`, `gpgcheck: true` required (already
+  enforced by the type), and `gpgkey` limited to local
+  `file:///etc/pki/rpm-gpg/` keys or an allow-listed URL. Also in P0-R3
+  (re-check 2): more `HIGH_PATHS` (DESIGN §24.4), the groups `kmem` and
+  `video`, and the kernel parameters `fs.binfmt_misc.*` and
+  `vm.unprivileged_userfaultfd`. Tests `s5_*`, `r3_*`.
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
   are never deleted (L-2); any live policy digest difference → refused (L-3);
   strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is

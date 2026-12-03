@@ -71,13 +71,18 @@ accounts or the kernel. Until a release with the fixes (planned v1.18.0):
   file;
 - do not publish a `user` with `group` or `groups` naming `root`, `wheel`,
   `sudo`, `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`,
-  `shadow`, `adm`, `systemd-journal`, `tty`, `input`, `staff` or `sys`, with
+  `shadow`, `adm`, `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff` or `sys`, with
   an unusual login `shell`, or a `user`/`group` named `root`;
 - do not publish a `sysctl` for `kernel.core_pattern`, `kernel.modprobe`,
   `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`,
   `fs.suid_dumpable`, `fs.protected_*`, `kernel.yama.ptrace_scope`,
-  `kernel.unprivileged_bpf_disabled` or other parameters that weaken a
+  `kernel.unprivileged_bpf_disabled`, `fs.binfmt_misc.*`,
+  `vm.unprivileged_userfaultfd` or other parameters that weaken a
   protection;
+- do not publish a `dnf_repository` for tunnel apply (its `baseurl`,
+  `mirrorlist`, `metalink` and `gpgkey` can point the package manager at
+  another repository and key; packages from it run scripts as root), and do
+  not list `dnf_repository` in `resource_types`;
 - check what you are asked to sign in `sinter approve --show` for the same
   values.
 
@@ -166,13 +171,12 @@ limited to an nginx configuration. Try it in a test VM first.
    that programs running as root read or execute there; a glob such as
    `/etc/**` covers logrotate, udev, polkit and similar configuration. The
    runner (at start) and `sinter approve` (before signing) warn about a glob
-   that is very broad or covers a high-risk path. Allowing `user`, `group`,
-   `sysctl` or `dnf_repository` is close to granting root on that target.
-   **Known limitation:** the values of `dnf_repository` (`baseurl`,
-   `mirrorlist`, `metalink`, `gpgkey`, `gpgcheck`) are not restricted through
-   the tunnel, so a published recipe can point the package manager at another
-   repository and key whose packages run scripts as root; allow that type
-   only where you accept this.
+   that is very broad or covers a high-risk path; the list of high-risk
+   paths cannot be complete, so treat every allowed path as access for the
+   root programs that read it. Allowing `user`, `group` or `sysctl` is close
+   to granting root on that target. `dnf_repository` is refused through the
+   tunnel whatever the policy says (its repository URLs and key are free);
+   define repositories on the terminal with `sinter apply`.
 
 4. **Your signing key** in `/var/lib/sinter-apply/allowed_signers` (root,
    0644), one line per principal:
@@ -330,7 +334,10 @@ Resource Plugin types and `plugin` handlers, connection-risk resources
 anything whose plan is unknown or failed. From the release with the F-1 and A-1 fixes
 (planned v1.18.0), also every `file` or `template` resource that declares
 `validate`, and every resource with a non-empty `env` (including the
-recipe-wide `env:`; see the caution at the top of this page).
+recipe-wide `env:`; see the caution at the top of this page); from the next
+fixes also `dnf_repository`, setuid/setgid modes, privileged groups and
+shells, the `root` account and the kernel parameters listed in the second
+caution.
 
 Not implemented: approving on another machine (`sinter approve --export`,
 `--review`, `--import`), several recipes in one request (request a bundle
