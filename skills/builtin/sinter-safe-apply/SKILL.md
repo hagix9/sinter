@@ -124,8 +124,10 @@ signed approval does not lift the refusal. Refused through the tunnel:
   `sysctl` keys, and `dnf_repository`;
 - resources expanded from a plugin (they carry a Core-set origin).
 
-High-risk paths (for example `/etc/sudoers*`, `/etc/systemd/`, PAM, cron,
-`/root`) are class high and need the high-risk signing rules. The refused
+Some paths are always refused (for example `/etc/sudoers*`, `/etc/ssh/`,
+`.ssh` directories, `/etc/passwd`, `/etc/shadow`). High-risk paths (for
+example `/etc/systemd/`, PAM, cron, `/root`) are class high and need the
+high-risk signing rules. The refused
 resources stay available on the controller with `sinter apply`, decided by a
 person. These tunnel refusals were added in v1.18.0; an older tunnel does
 not refuse them, so keep them out of recipes published to it.

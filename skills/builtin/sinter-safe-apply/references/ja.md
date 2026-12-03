@@ -110,8 +110,10 @@ sinter approvals list                                         # 未使用、使�
   キー、`dnf_repository`
 - プラグインから展開された resource（Core が設定した origin を持つため）
 
-高リスクのパス（例: `/etc/sudoers*`、`/etc/systemd/`、PAM、cron、`/root`）は
-class high で、高リスク用の署名の規則が必要です。拒否されるものも、コントローラ
+常に拒否されるパスがあります（例: `/etc/sudoers*`、`/etc/ssh/`、`.ssh`
+ディレクトリ、`/etc/passwd`、`/etc/shadow`）。高リスクのパス（例:
+`/etc/systemd/`、PAM、cron、`/root`）は class high で、高リスク用の署名の
+規則が必要です。拒否されるものも、コントローラ
 上で人が判断して `sinter apply` すれば使えます。これらの拒否は v1.18.0 で追加
 されました。それより前のトンネルは拒否しないので、公開するレシピから除いて
 ください。
