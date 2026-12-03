@@ -15,7 +15,13 @@
 //! command-equivalent; DESIGN §24.4) and every resource whose frozen `env`
 //! is not empty (P0-R1, audit A-1: free environment variables reach a
 //! program run with the write identity, such as the package manager; the
-//! recipe-wide `env:` is merged into it), both ADR 0003 §5.3.
+//! recipe-wide `env:` is merged into it), both ADR 0003 §5.3. Since
+//! v1.18.0 P0-R2 (re-check S-1, S-3, S-4) also a setuid or setgid `mode`
+//! of a `file`, `template` or `directory`, a `user` in a root-equivalent
+//! group or with a shell outside a fixed list, a `user`/`group` named
+//! `root`, and a `sysctl` of a fixed list of keys that run programs as root
+//! or weaken kernel protections. Every value these rules read must be a
+//! literal (fail closed).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -605,7 +611,331 @@ const HIGH_PATHS: &[&str] = &[
     "/etc/yum.repos.d/**",
     "/etc/apt/**",
     "/etc/environment",
+    // P0-R2 (re-check S-2): configuration that root runs or loads.
+    "/etc/logrotate.conf",
+    "/etc/logrotate.d/**",
+    "/etc/tmpfiles.d/**",
+    "/usr/lib/tmpfiles.d/**",
+    "/etc/udev/**",
+    "/usr/lib/udev/**",
+    "/lib/udev/**",
+    "/etc/polkit-1/**",
+    "/usr/share/polkit-1/**",
+    "/etc/NetworkManager/dispatcher.d/**",
+    "/etc/modules-load.d/**",
+    "/usr/lib/modules-load.d/**",
+    "/etc/modules",
+    "/etc/rc.local",
+    "/etc/rc.d/**",
+    "/etc/init.d/**",
+    "/etc/update-motd.d/**",
+    "/etc/bashrc",
+    "/etc/bash.bashrc",
+    "/etc/zshrc",
+    "/etc/zsh/**",
+    "/etc/csh.cshrc",
+    "/etc/csh.login",
+    "/etc/sudo.conf",
+    "/etc/sudo_logsrvd.conf",
+    "/etc/xdg/autostart/**",
+    "/etc/dracut.conf",
+    "/etc/dracut.conf.d/**",
+    "/etc/default/grub",
+    "/etc/default/grub.d/**",
+    "/etc/grub.d/**",
+    "/boot/**",
+    "/etc/fstab",
+    "/etc/crypttab",
+    "/etc/nsswitch.conf",
+    "/etc/sysconfig/**",
+    "/etc/default/**",
+    "/etc/audit/**",
+    "/etc/selinux/**",
+    "/etc/sssd/**",
+    "/etc/krb5.conf",
+    "/etc/krb5.conf.d/**",
+    "/etc/login.defs",
+    "/etc/shells",
+    "/etc/hosts.allow",
+    "/etc/hosts.deny",
+    "/etc/dnf/**",
+    "/etc/yum.conf",
+    "/etc/rpm/**",
+    "/etc/containers/**",
+    "/etc/docker/**",
+    "/usr/bin/**",
+    "/usr/sbin/**",
+    "/bin/**",
+    "/sbin/**",
+    "/usr/lib64/**",
+    "/lib64/**",
+    "/usr/libexec/**",
+    "/root/**",
 ];
+
+/// Re-check S-2: the warnings of a target's path allow-list. A glob that
+/// covers a high-risk path (sampled from [`HIGH_PATHS`] and the always
+/// refused paths) or that is very broad (at most one fixed component, such
+/// as `/etc/**` or `/**`) gives the programs that read those paths as root
+/// to whoever publishes recipes; the policy stays valid (the existing
+/// format is not changed), and the warning is printed by the runner at
+/// start and shown by the approver CLI before signing.
+pub fn path_warnings(target: &str, tp: &TargetPolicy) -> Vec<String> {
+    let mut out = Vec::new();
+    for g in &tp.paths {
+        let fixed = g.split(['*', '?', '[']).next().unwrap_or("");
+        let depth = fixed.split('/').filter(|c| !c.is_empty()).count();
+        let wild = g.contains('*');
+        if wild && depth <= 1 {
+            out.push(format!(
+                "target {}: path glob {} is very broad: it allows writing files that programs running as root read or execute; list the directories the recipes need instead",
+                target, g
+            ));
+            continue;
+        }
+        let covered: Vec<&str> = HIGH_PATHS
+            .iter()
+            .copied()
+            .filter(|h| glob_match(g, &h.replace("**", "x").replace('*', "x")))
+            .collect();
+        if !covered.is_empty() {
+            out.push(format!(
+                "target {}: path glob {} covers high-risk paths ({}): changes there are classed high, but the allow-list lets published recipes write them",
+                target,
+                g,
+                covered.join(", ")
+            ));
+        }
+    }
+    out
+}
+
+/// Re-check S-1: setuid and setgid bits.
+const SETID_BITS: u32 = 0o6000;
+
+/// The refusal of a setuid/setgid `mode`.
+pub const SETID_REFUSAL: &str = "a setuid or setgid mode (04000/02000) is refused through the tunnel: it can give local accounts the owner's privileges (apply it on the terminal)";
+
+/// The literal `mode` of a `file`, `template` or `directory`: `Ok(None)`
+/// when absent or `null`, `Err(())` when it is not a literal four-digit
+/// octal string (fail closed).
+fn literal_mode(r: &FrozenResource) -> std::result::Result<Option<u32>, ()> {
+    match r.with.get("mode") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(m)) if !crate::expressions::has_interpolation(m) => {
+            crate::paths::parse_mode(m).map(Some).map_err(|_| ())
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn mode_types(r: &FrozenResource) -> bool {
+    matches!(r.type_.as_str(), "file" | "template" | "directory")
+}
+
+/// Re-check S-3: groups whose members are root or close to it (sudo,
+/// polkit admin, container and VM daemons, raw disks, shadow and logs) on
+/// the Red Hat and Debian families. Refused through the tunnel as a
+/// `user`'s `group` or `groups`. Distribution-specific names of both
+/// families are listed together (a name absent on a host is harmless to
+/// refuse).
+pub const PRIVILEGED_GROUPS: &[&str] = &[
+    // root and sudo / polkit administrators (Red Hat: wheel; Debian:
+    // sudo, formerly admin)
+    "root",
+    "wheel",
+    "sudo",
+    "admin",
+    // daemons whose socket gives root (containers, VMs)
+    "docker",
+    "lxd",
+    "incus",
+    "incus-admin",
+    "libvirt",
+    "libvirtd",
+    "kvm",
+    // raw devices, secrets and logs
+    "disk",
+    "shadow",
+    "adm",
+    "systemd-journal",
+    "tty",
+    "input",
+    // Debian: writes /usr/local (searched before /usr in root's PATH)
+    "staff",
+    "sys",
+];
+
+/// Re-check S-3: login shells a `user` may get through the tunnel (the
+/// usual contents of `/etc/shells` on the supported families, plus the
+/// no-login programs).
+pub const ALLOWED_SHELLS: &[&str] = &[
+    "/bin/sh",
+    "/usr/bin/sh",
+    "/bin/bash",
+    "/usr/bin/bash",
+    "/bin/dash",
+    "/usr/bin/dash",
+    "/bin/zsh",
+    "/usr/bin/zsh",
+    "/bin/ksh",
+    "/usr/bin/ksh",
+    "/bin/tcsh",
+    "/usr/bin/tcsh",
+    "/bin/csh",
+    "/usr/bin/csh",
+    "/usr/bin/fish",
+    "/sbin/nologin",
+    "/usr/sbin/nologin",
+    "/bin/false",
+    "/usr/bin/false",
+];
+
+/// Re-check S-4: kernel parameters that make the kernel run a program as
+/// root (`core_pattern` with `|`, `modprobe`, `hotplug`, `poweroff_cmd`,
+/// usermode helpers) or that weaken protections local accounts rely on.
+pub const REFUSED_SYSCTLS: &[&str] = &[
+    "kernel.core_pattern",
+    "kernel.core_pipe_limit",
+    "kernel.modprobe",
+    "kernel.hotplug",
+    "kernel.poweroff_cmd",
+    "kernel.modules_disabled",
+    "kernel.kexec_load_disabled",
+    "kernel.unprivileged_bpf_disabled",
+    "kernel.unprivileged_userns_clone",
+    "kernel.unprivileged_userns_apparmor_policy",
+    "kernel.apparmor_restrict_unprivileged_userns",
+    "kernel.apparmor_restrict_unprivileged_unconfined",
+    "kernel.kptr_restrict",
+    "kernel.dmesg_restrict",
+    "kernel.perf_event_paranoid",
+    "kernel.yama.ptrace_scope",
+    "kernel.randomize_va_space",
+    "kernel.sysrq",
+    "kernel.io_uring_disabled",
+    "kernel.panic_on_oops",
+    "fs.suid_dumpable",
+    "fs.protected_symlinks",
+    "fs.protected_hardlinks",
+    "fs.protected_fifos",
+    "fs.protected_regular",
+    "vm.mmap_min_addr",
+    "user.max_user_namespaces",
+    "dev.tty.ldisc_autoload",
+    "dev.tty.legacy_tiocsti",
+    "net.core.bpf_jit_enable",
+    "net.core.bpf_jit_harden",
+    "net.core.bpf_jit_kallsyms",
+];
+
+/// Prefixes of refused kernel parameters (every key below them).
+const REFUSED_SYSCTL_PREFIXES: &[&str] = &["kernel.usermodehelper.", "kernel.keys."];
+
+/// Whether a dotted kernel parameter name is refused through the tunnel.
+pub fn sysctl_refused(name: &str) -> bool {
+    let n = crate::sysctl::dotted_key(name).to_ascii_lowercase();
+    REFUSED_SYSCTLS.contains(&n.as_str())
+        || REFUSED_SYSCTL_PREFIXES.iter().any(|p| n.starts_with(p))
+}
+
+/// A literal string field, or `Err(())` when present as anything else
+/// (an interpolation included: fail closed).
+fn literal_str<'a>(r: &'a FrozenResource, k: &str) -> std::result::Result<Option<&'a str>, ()> {
+    match r.with.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Ok(Some(s)),
+        Some(_) => Err(()),
+    }
+}
+
+/// The refusals of the value rules of P0-R2 (S-1, S-3, S-4) for one
+/// resource.
+fn value_refusals(r: &FrozenResource) -> Vec<String> {
+    let id = &r.id;
+    let mut out = Vec::new();
+    if mode_types(r) {
+        match literal_mode(r) {
+            Ok(Some(m)) if m & SETID_BITS != 0 => out.push(format!("{}: {}", id, SETID_REFUSAL)),
+            Ok(_) => {}
+            Err(()) => out.push(format!(
+                "{}: mode must be a literal four-digit octal string through the tunnel",
+                id
+            )),
+        }
+    }
+    if r.type_ == "user" || r.type_ == "group" {
+        match literal_str(r, "name") {
+            Ok(Some("root")) => out.push(format!(
+                "{}: the root account and group are refused through the tunnel",
+                id
+            )),
+            Ok(_) => {}
+            Err(()) => out.push(format!("{}: name must be a literal through the tunnel", id)),
+        }
+    }
+    if r.type_ == "user" {
+        let mut groups: Vec<std::result::Result<&str, ()>> = Vec::new();
+        match literal_str(r, "group") {
+            Ok(Some(g)) => groups.push(Ok(g)),
+            Ok(None) => {}
+            Err(()) => groups.push(Err(())),
+        }
+        match r.with.get("groups") {
+            None | Some(Value::Null) => {}
+            Some(Value::List(items)) => {
+                for it in items {
+                    groups.push(match it {
+                        Value::Str(s) if !crate::expressions::has_interpolation(s) => Ok(s),
+                        _ => Err(()),
+                    });
+                }
+            }
+            Some(_) => groups.push(Err(())),
+        }
+        for g in groups {
+            match g {
+                Ok(g) if PRIVILEGED_GROUPS.contains(&g) => out.push(format!(
+                    "{}: membership of the privileged group {} is refused through the tunnel (root or root-equivalent access)",
+                    id, g
+                )),
+                Ok(_) => {}
+                Err(()) => out.push(format!(
+                    "{}: group and groups must be literal names through the tunnel",
+                    id
+                )),
+            }
+        }
+        match literal_str(r, "shell") {
+            Ok(None) => {}
+            Ok(Some(sh)) if ALLOWED_SHELLS.contains(&sh) => {}
+            Ok(Some(sh)) => out.push(format!(
+                "{}: login shell {} is not in the shells allowed through the tunnel ({})",
+                id,
+                sh,
+                ALLOWED_SHELLS.join(", ")
+            )),
+            Err(()) => out.push(format!(
+                "{}: shell must be a literal through the tunnel",
+                id
+            )),
+        }
+    }
+    if r.type_ == "sysctl" {
+        match literal_str(r, "name") {
+            Ok(Some(n)) if sysctl_refused(n) => out.push(format!(
+                "{}: kernel parameter {} is refused through the tunnel: it makes the kernel run programs as root or weakens a protection local accounts rely on",
+                id, n
+            )),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(()) => out.push(format!(
+                "{}: the kernel parameter name must be a literal through the tunnel",
+                id
+            )),
+        }
+    }
+    out
+}
 
 /// `*` matches within one path component, `**` any number of components.
 pub fn glob_match(glob: &str, path: &str) -> bool {
@@ -668,6 +998,15 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     if declares_validate(r) || declares_env(r) {
         return "high";
     }
+    // P0-R2 (S-1): a mode others can write (o+w), or any mode that is not
+    // a literal, is high; a setuid/setgid mode is refused and high.
+    if mode_types(r) {
+        match literal_mode(r) {
+            Ok(Some(m)) if m & (0o002 | SETID_BITS) != 0 => return "high",
+            Ok(_) => {}
+            Err(()) => return "high",
+        }
+    }
     if str_field(r, "state") == Some("absent") {
         return "high";
     }
@@ -725,6 +1064,8 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
         if declares_env(r) {
             out.push(format!("{}: {}", id, ENV_REFUSAL));
         }
+        // P0-R2 (S-1, S-3, S-4): value rules, likewise independent.
+        out.extend(value_refusals(r));
         if let Some((_, why)) = ALWAYS_REFUSED.iter().find(|(t, _)| *t == r.type_) {
             out.push(format!("{}: {}", id, why));
             continue;
@@ -845,6 +1186,61 @@ pub fn plan_refusals(report: &crate::engine::RunReport) -> Vec<String> {
 #[cfg(test)]
 mod glob_tests {
     use super::glob_match;
+
+    #[test]
+    fn s2_broad_and_high_path_globs_warn() {
+        use super::{path_warnings, TargetPolicy};
+        let tp = |paths: &[&str]| -> TargetPolicy {
+            let t = format!(
+                "read_ssh_user = \"r\"\nwrite_ssh_user = \"w\"\npaths = [{}]\n",
+                paths
+                    .iter()
+                    .map(|p| format!("\"{}\"", p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            toml::from_str(&t).unwrap()
+        };
+        let w = path_warnings("web01", &tp(&["/etc/**", "/**"]));
+        assert_eq!(w.len(), 2, "{:?}", w);
+        assert!(w.iter().all(|x| x.contains("very broad")), "{:?}", w);
+        let w = path_warnings("web01", &tp(&["/etc/logrotate.d/*"]));
+        assert!(w[0].contains("/etc/logrotate.d/**"), "{:?}", w);
+        assert!(
+            path_warnings("web01", &tp(&["/etc/app/**", "/etc/nginx/conf.d/*.conf"])).is_empty()
+        );
+    }
+
+    #[test]
+    fn s2_new_high_paths_are_high() {
+        for p in [
+            "/etc/logrotate.d/app",
+            "/etc/tmpfiles.d/x.conf",
+            "/etc/udev/rules.d/99-x.rules",
+            "/etc/polkit-1/rules.d/x.rules",
+            "/etc/NetworkManager/dispatcher.d/x",
+            "/etc/modules-load.d/x.conf",
+            "/etc/rc.local",
+            "/etc/init.d/x",
+            "/etc/update-motd.d/99-x",
+            "/etc/bashrc",
+            "/etc/bash.bashrc",
+            "/etc/sudo.conf",
+            "/etc/xdg/autostart/x.desktop",
+        ] {
+            assert!(super::HIGH_PATHS.iter().any(|g| glob_match(g, p)), "{}", p);
+        }
+    }
+
+    #[test]
+    fn s4_sysctl_names() {
+        use super::sysctl_refused;
+        assert!(sysctl_refused("kernel.core_pattern"));
+        assert!(sysctl_refused("kernel/core_pattern"));
+        assert!(sysctl_refused("kernel.usermodehelper.inheritable"));
+        assert!(!sysctl_refused("vm.swappiness"));
+        assert!(!sysctl_refused("kernel.core_patterns"));
+    }
 
     #[test]
     fn globs() {

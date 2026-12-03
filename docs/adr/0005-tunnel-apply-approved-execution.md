@@ -290,7 +290,9 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
 - Also always refused through the tunnel since v1.18.0 (§11): the `validate`
   block of `file`/`template` resources (P0, finding F-1) and a non-empty
   `env` of any resource, including the recipe-wide `env:` merged into
-  `package`, `dnf_module` and `command` (P0-R1, audit A-1).
+  `package`, `dnf_module` and `command` (P0-R1, audit A-1), and the value
+  rules of P0-R2 (setuid/setgid modes, root-equivalent groups, shells
+  outside a fixed list, the `root` account, dangerous kernel parameters).
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
 - Inline proposals (`allow_inline_proposals`) are off by default: only
   administrator-published recipes can be requested.
@@ -562,6 +564,25 @@ Governs over §10 and earlier sections.
   names was rejected (it would miss names); an allow-list of harmless names
   (for example a proxy variable) would need its own Owner decision. The
   terminal is unchanged. Tests `a1_*` in `src/operate/tests.rs`.
+- **Values that escalate on the target (re-check S-1…S-5, v1.18.0 P0-R2).**
+  The refusals so far covered what the runner itself runs; these cover what
+  a change leaves for local accounts or the kernel to run as root. Refused,
+  with a reason each, at the same three points before any contact
+  (DESIGN §24.4 lists the values): a setuid/setgid `mode` (S-1, HIGH in the
+  re-check: class `low`, any target that allows `file`; also on existing
+  files whose metadata only is managed); `user` membership of a
+  root-equivalent group, a shell outside a fixed list and the `root`
+  account (S-3); kernel parameters that run programs as root or weaken
+  protections (S-4). Values these rules read must be literals (fail
+  closed). o+w modes are high. `HIGH_PATHS` covers more configuration that
+  root runs or loads, and a broad path allow-list is warned about by the
+  runner at start and by the approver CLI before signing (S-2; refusing it
+  would break existing policies). `dnf_repository` values stay unrestricted
+  and are a documented known limitation (S-5): a possible later rule is a
+  per-target allow-list of repository URL prefixes (https only), `gpgcheck`
+  required true, and `gpgkey` limited to local `file:///etc/pki/rpm-gpg/`
+  keys. Tests `s1_*`, `s3_*`, `s4_*` (`src/operate/tests.rs`) and the
+  policy unit tests `s2_*`, `s4_*`.
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
   are never deleted (L-2); any live policy digest difference → refused (L-3);
   strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is

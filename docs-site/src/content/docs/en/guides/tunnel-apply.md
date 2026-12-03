@@ -59,6 +59,34 @@ and its class is high; an approval signed before the fix ends `refused`
 without contacting the host. An empty `env: {}` is accepted.
 :::
 
+:::caution[Until the next fixes are released: no setuid modes, privileged groups or dangerous kernel parameters]
+Sinter v1.17.0 also accepts the following through the tunnel, as class `low`
+for `file`/`directory` and without a value check for the high-risk types.
+They do not make the runner run code, but they leave a way to root for local
+accounts or the kernel. Until a release with the fixes (planned v1.18.0):
+
+- do not publish a recipe whose `file` or `directory` has a `mode` with a
+  setuid or setgid bit (four digits starting with `2`, `4`, `6` or `7`, such
+  as `"4755"` or `"2775"`), also without `content`: it changes an existing
+  file;
+- do not publish a `user` with `group` or `groups` naming `root`, `wheel`,
+  `sudo`, `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`,
+  `shadow`, `adm`, `systemd-journal`, `tty`, `input`, `staff` or `sys`, with
+  an unusual login `shell`, or a `user`/`group` named `root`;
+- do not publish a `sysctl` for `kernel.core_pattern`, `kernel.modprobe`,
+  `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`,
+  `fs.suid_dumpable`, `fs.protected_*`, `kernel.yama.ptrace_scope`,
+  `kernel.unprivileged_bpf_disabled` or other parameters that weaken a
+  protection;
+- check what you are asked to sign in `sinter approve --show` for the same
+  values.
+
+With the fixes these are refused through the tunnel with a reason (for
+example `<id>: a setuid or setgid mode (04000/02000) is refused through the
+tunnel: …`), and a mode others can write is classed high. `sinter apply` on
+the terminal is unchanged.
+:::
+
 ## What it guarantees, and what it does not
 
 - Authority comes only from your signature, made with a key no process
@@ -133,6 +161,18 @@ limited to an nginx configuration. Try it in a test VM first.
    ```
 
    Any change to this file invalidates approvals made before it.
+
+   Keep `paths` narrow. Allowing a path lets published recipes write files
+   that programs running as root read or execute there; a glob such as
+   `/etc/**` covers logrotate, udev, polkit and similar configuration. The
+   runner (at start) and `sinter approve` (before signing) warn about a glob
+   that is very broad or covers a high-risk path. Allowing `user`, `group`,
+   `sysctl` or `dnf_repository` is close to granting root on that target.
+   **Known limitation:** the values of `dnf_repository` (`baseurl`,
+   `mirrorlist`, `metalink`, `gpgkey`, `gpgcheck`) are not restricted through
+   the tunnel, so a published recipe can point the package manager at another
+   repository and key whose packages run scripts as root; allow that type
+   only where you accept this.
 
 4. **Your signing key** in `/var/lib/sinter-apply/allowed_signers` (root,
    0644), one line per principal:

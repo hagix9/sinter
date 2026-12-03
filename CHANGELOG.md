@@ -34,6 +34,25 @@ All notable changes to Sinter are documented in this file.
   empty `env` is accepted. `sinter apply` on the terminal is unchanged. Until the fix is
   installed, do not publish recipes with `env` for tunnel apply and do not sign requests whose
   recipe contains it.
+- **Tunnel apply refuses values that escalate on the target (re-check S-1, S-3, S-4).** Through
+  the tunnel, a setuid or setgid `mode` of a `file`, `template` or `directory` is refused (v1.17.0
+  accepted it as class `low`, also for an existing file whose metadata only is managed); a mode
+  others can write is high. A `user` in a root-equivalent group (`wheel`, `sudo`, `docker`,
+  `libvirt`, `disk`, `shadow`, `adm` and others), with a login shell outside a fixed list, or a
+  `user`/`group` named `root` is refused, and so are `sysctl` parameters that make the kernel run
+  programs as root or weaken protections (`kernel.core_pattern`, `kernel.modprobe`,
+  `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable` and
+  others). The refusals run at the same three points before any contact; `sinter apply` is
+  unchanged.
+- **More high-risk paths and a warning for broad path allow-lists (re-check S-2).** logrotate,
+  tmpfiles.d, udev, polkit, NetworkManager dispatcher scripts, modules-load.d, `rc.local`,
+  `init.d`, `update-motd.d`, shell start-up files, `sudo.conf` and other configuration that root
+  runs or loads are classed high. A path glob that is very broad (such as `/etc/**`) or covers a
+  high-risk path is warned about by the runner at start and by `sinter approve` before signing;
+  the policy format is unchanged.
+- **Known limitation (re-check S-5):** the values of `dnf_repository` (`baseurl`, `gpgkey`, ...)
+  are not restricted through the tunnel; the type is high-risk and allowed only where the policy
+  lists it, and allowing it grants root-equivalent access.
 
 ## [1.17.0] - 2026-12-02
 

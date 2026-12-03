@@ -116,6 +116,23 @@ Applied when a proposal is accepted and again when it is applied:
   `env:` merged into `package`, `dnf_module` and `command` (it sets the
   environment of a program run as root, for example the package manager —
   audit A-1, refused since v1.18.0 P0-R1).
+- Values (since v1.18.0 P0-R2, re-check S-1, S-3, S-4; DESIGN §24.4): a
+  setuid or setgid `mode` of `file`/`template`/`directory` (o+w is high);
+  `user` membership of a root-equivalent group (`root`, `wheel`, `sudo`,
+  `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`,
+  `adm`, `systemd-journal`, `tty`, `input`, `staff`, `sys`, …), a login
+  shell outside a fixed list, a `user`/`group` named `root`; `sysctl`
+  parameters that run programs as root or weaken protections
+  (`kernel.core_pattern`, `kernel.modprobe`, `kernel.hotplug`,
+  `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable`, …).
+  Values these rules read must be literals.
+- High-risk paths (S-2) include configuration that root runs or loads
+  (logrotate, tmpfiles.d, udev, polkit, NetworkManager dispatcher,
+  modules-load.d, `rc.local`, `init.d`, `update-motd.d`, shell start-up
+  files, `sudo.conf`, …); a very broad path allow-list or one covering a
+  high-risk path is warned about, not refused (format unchanged).
+- Known limitation (S-5): `dnf_repository` values (`baseurl`, `gpgkey`, …)
+  are not restricted; allowing the type grants root-equivalent access.
 - Paths: an allow-list per target; refused always: `/etc/sudoers*`,
   `/etc/ssh/**`, `**/.ssh/**`, `/etc/passwd`, `/etc/shadow`, `/etc/group`,
   `/etc/gshadow`, systemd units that run as root unless allow-listed, and any
