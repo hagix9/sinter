@@ -16,14 +16,19 @@
 #   --only          run only the named steps (the summary records the others
 #                   as NOT-RUN)
 #   --shard K       release-tests: run only shard K of N (a hosted matrix job);
-#                   without it every shard runs here, in parallel
+#                   without it every shard runs here, in parallel. Only with
+#                   --only release-tests.
 #   --records DIR   where release-tests writes the shard records and
 #                   release-coverage reads them (default: the log directory)
-#   --expect-commit release-coverage: the commit every shard record must name
-#                   (default: HEAD of this checkout)
+#   --expect-commit release-coverage: the full 40-hex commit every shard
+#                   record must name (default: HEAD of this checkout)
 #   --tee           also print each step's output (hosted logs)
 #   --list          print the step names and exit
-#   --print-steps-json  print each step's name and command as JSON and exit
+#   --print-steps-json  print each step as JSON and exit: name, argv (for a
+#                   step implemented by a shell function, argv is that
+#                   function's name and "commands" lists the commands it
+#                   runs), and linux_only (the step needs Linux userland:
+#                   GNU tar/stat, sha256sum)
 #   --validate-args only parse and check the remaining arguments, then exit
 #                   (used by the workflow contract test)
 #
@@ -33,7 +38,13 @@
 # a missing record, records of another commit or shard set, a test not run,
 # run twice or not in the suite, a failed test, and a skip that
 # release/expected-skips.txt does not list. `--plan` is printed only as a
-# human-readable line; it proves nothing.
+# human-readable line; it proves nothing. A shard first removes its own old
+# record, so a reused --records DIR never feeds a stale record to coverage.
+#
+# Host prerequisites of release-tests: python3 and `shasum` (the acceptance
+# harness tests run the operator-side scripts, which hash with `shasum -a
+# 256`). Debian/Ubuntu ship it with perl; on Rocky/RHEL install
+# perl-Digest-SHA. Without it the step stops with that reason.
 #
 # The tested commit and the result of every step are written to
 # ${VERIFY_LOG_DIR:-target/verify-local}/<UTC time>-<short sha>/ so that the
@@ -75,8 +86,13 @@ case "$jobs" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 
 if [ -n "$shard" ]; then
   case "$shard" in *[!0-9]*) echo "--shard must be an integer" >&2; exit 2 ;; esac
   [ "$shard" -lt "$jobs" ] || { echo "--shard must be in [0, --jobs)" >&2; exit 2; }
+  # a shard selects part of release-tests only; with any other step it would be ignored
+  [ "$only" = "release-tests" ] || { echo "--shard needs --only release-tests" >&2; exit 2; }
 fi
-case "$expect_commit" in *[!0-9a-f]*) echo "--expect-commit must be a lowercase hex commit id" >&2; exit 2 ;; esac
+if [ -n "$expect_commit" ]; then
+  case "$expect_commit" in *[!0-9a-f]*) echo "--expect-commit must be a full lowercase 40-hex commit id" >&2; exit 2 ;; esac
+  [ "${#expect_commit}" = 40 ] || { echo "--expect-commit must be a full lowercase 40-hex commit id" >&2; exit 2; }
+fi
 if [ -n "$only" ]; then
   # every name in --only must be a step: a typo must not turn into a silent pass
   IFS=',' read -r -a wanted <<< "$only"
@@ -124,15 +140,49 @@ json_str() {
   printf '"%s"' "$s"
 }
 
+# The commands a function step runs (--print-steps-json), one per line.
+step_commands() {
+  local t=""
+  [ "${#times[@]}" = 0 ] || t=" ${times[*]}"
+  case "$1" in
+    unit_tests)
+      echo "cargo test --locked --all-features --lib --bins"
+      echo "cargo test --locked --all-features --test mcp --test mcp_conformance --test progress_cli_output" ;;
+    release_tests)
+      echo "command -v shasum"
+      echo "python3 release/run_unittest_shard.py --shards $jobs --index <K>$t --record <records>/release-tests.shard<K>.json   (K = --shard, or every K in [0, $jobs) in parallel)" ;;
+    release_coverage)
+      echo "python3 release/run_unittest_shard.py --shards $jobs --plan$t"
+      echo "python3 release/run_unittest_shard.py --verify-records <records>/release-tests.shard{0..$((jobs - 1))}.json --expect-shards $jobs --expect-commit <--expect-commit or HEAD> --expected-skips release/expected-skips.txt" ;;
+    versions)
+      echo "python3 release/check_versions.py --skills"
+      echo "python3 release/check_versions.py --inventory" ;;
+    advisories)
+      echo "osv-scanner scan source --lockfile Cargo.lock --lockfile gateway/Cargo.lock   (osv-scanner 2.6.0, OSV_SCANNER or PATH)" ;;
+  esac
+}
+
+# run_step [--linux-only] NAME COMMAND...
 run_step() {
+  local linux_only=false
+  if [ "$1" = "--linux-only" ]; then linux_only=true; shift; fi
   local name="$1"; shift
   if [ "$print_json" = 1 ]; then
     [ "$first" = 1 ] || printf ','
     first=0
     printf '\n {"name": %s, "argv": [' "$(json_str "$name")"
-    local a sep=""
+    local a sep="" line
     for a in "$@"; do printf '%s%s' "$sep" "$(json_str "$a")"; sep=", "; done
-    printf '], "linux_only": false}'
+    printf ']'
+    if [ "$#" = 1 ] && [ "$(type -t "$1")" = "function" ]; then
+      printf ', "function": true, "commands": ['
+      sep=""
+      while IFS= read -r line; do printf '%s%s' "$sep" "$(json_str "$line")"; sep=", "; done < <(step_commands "$1")
+      printf ']'
+    else
+      printf ', "function": false'
+    fi
+    printf ', "linux_only": %s}' "$linux_only"
     return 0
   fi
   if ! selected "$name"; then
@@ -165,11 +215,20 @@ times=()
 # function runs inside `if` in run_step, where `set -e` does not apply.
 release_tests() {
   local pids=() k rc=0
+  if ! command -v shasum > /dev/null 2>&1; then
+    echo "release-tests need shasum (the acceptance harness tests hash with \`shasum -a 256\`):"
+    echo "Debian/Ubuntu: perl; Rocky/RHEL: dnf install perl-Digest-SHA"
+    return 1
+  fi
   if [ -n "$shard" ]; then
+    rm -f "$records/release-tests.shard$shard.json"
     python3 release/run_unittest_shard.py --shards "$jobs" --index "$shard" ${times[@]+"${times[@]}"} \
       --record "$records/release-tests.shard$shard.json"
     return
   fi
+  for ((k = 0; k < jobs; k++)); do
+    rm -f "$records/release-tests.shard$k.json"
+  done
   for ((k = 0; k < jobs; k++)); do
     python3 release/run_unittest_shard.py --shards "$jobs" --index "$k" ${times[@]+"${times[@]}"} \
       --record "$records/release-tests.shard$k.json" \
@@ -236,7 +295,7 @@ run_step fmt cargo fmt --check
 run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
 run_step test-build cargo test --locked --all-targets --all-features --no-run
 run_step unit-tests unit_tests
-run_step installer python3 tests/installer/test_install.py
+run_step --linux-only installer python3 tests/installer/test_install.py
 run_step versions versions
 run_step release-tests release_tests
 run_step release-coverage release_coverage

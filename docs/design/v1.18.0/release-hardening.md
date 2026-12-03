@@ -30,6 +30,16 @@ the v1.17.0 RC had 26 such lines); the expected skips are a committed list
 (`release/expected-skips.txt`); not implemented: `release/make_docs_commit.py`,
 the `D` log digest in the approval set and the mechanical tier-record order
 check in `make_approval_set.py` (the review checks both by hand).
+Audit remediation r1 (2026-12-03, `AUDIT-HARDENING.md` M-1..M-3 and LOW
+L-1..L-4, L-7, L-9): `--skills` honours `--rev` and both stages run the Skill
+wording check; `--stage docs` requires `RC_COMMIT` to be the only parent;
+shard record metadata is type-checked and indices sort numerically;
+`--print-steps-json` reports `linux_only` and the commands of function steps;
+`--shard` needs `--only release-tests` and `--expect-commit` a full SHA; a
+shard removes its old record first; the contract check refuses
+`continue-on-error` other than false and `if:` other than `always()` in
+`ci.yml`; `release-tests` stops with a reason when `shasum` is missing
+(RELEASE.md §Step 12b lists the Linux VM prerequisites).
 
 ## 1. What went wrong in v1.17.0 (facts this design starts from)
 

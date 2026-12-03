@@ -12,19 +12,22 @@ the relation the release procedure needs at one stage. It never edits files.
         ("(vX+)", "since vX"): the site must not announce an unpublished
         version. Other mentions in the docs prose are printed as review notes.
     check_versions.py --stage docs --version X.Y.Z --rc <RC_COMMIT>
-        the docs commit D / its candidate Dc (steps 2c and 12b): docs-owned
-        points name X.Y.Z, rc-owned points still do, only docs allow-list
-        paths changed between RC and HEAD, and the embedded data is
-        byte-identical between them.
+        the docs commit D / its candidate Dc (steps 2c and 12b): its only
+        parent is the RC, docs-owned points name X.Y.Z, rc-owned points still
+        do, only docs allow-list paths changed between RC and HEAD, and the
+        embedded data is byte-identical between them.
+        Both stages also run the --skills wording check of skills.fail_roots
+        on the same tree (the commit given by --rev, else the working tree).
     check_versions.py --inventory [--version X.Y.Z] [--prev X.Y.Z]
         every tracked file that names the current or the previous version must
         be covered by the table (a point, a known group, or an ignored history
         path); every test source that reads a docs allow-list path must be in
         the D-impacted test list. Unknown files fail.
-    check_versions.py --skills [ROOT ...]
-        built-in skill version wording: every Sinter version token must sit in
-        an allowed form (allow-list, §2.2.1) and no "current release" wording
-        may appear. Roots default to the table's skills.fail_roots (fail) and
+    check_versions.py --skills [ROOT ...] [--rev COMMIT]
+        built-in skill version wording, of COMMIT when --rev is given (git
+        ls-tree / git show), else of the files on disk: every Sinter version
+        token must sit in an allowed form (allow-list, §2.2.1) and no
+        "current release" wording may appear. Roots default to the table's skills.fail_roots (fail) and
         skills.report_roots (listed only).
 
 Common options: --repo DIR (default: the repository of this file),
@@ -311,6 +314,13 @@ def stage_docs(t, tree, version, rc):
         dirty = tree.git("status", "--porcelain", "--untracked-files=no").decode().strip()
         if dirty:
             problems.append("the working tree has uncommitted changes to tracked files; check a commit")
+    # D (and its candidate Dc) is the only child of the RC: one parent, the RC.
+    rc_full = tree.git("rev-parse", "--verify", rc + "^{commit}").decode().strip()
+    head_full = tree.git("rev-parse", "--verify", head + "^{commit}").decode().strip()
+    parents = tree.git("rev-list", "--parents", "-n", "1", head_full).decode().split()[1:]
+    if parents != [rc_full]:
+        problems.append("the docs commit %s must have exactly one parent, the RC %s (parents: %s)"
+                        % (head_full[:12], rc_full[:12], ", ".join(x[:12] for x in parents) or "none"))
     changed = [x for x in tree.git("diff", "--name-only", "--no-renames", "-z", rc, head).decode().split("\0") if x]
     for f in changed:
         if not any(r.match(f) for r in t["allow_re"]):
@@ -439,11 +449,26 @@ def skill_findings(path, text):
     return out
 
 
-def scan_skills(repo, roots):
-    """{relative path: findings} for every UTF-8 text file under the roots."""
+def scan_skills(tree, roots):
+    """{relative path: findings} for every UTF-8 text file under the roots, read
+    from `tree`: the files of one commit when the tree has a revision (git
+    ls-tree / git show), else every file on disk under the roots (tracked or
+    not: a build of the working tree embeds them all)."""
     res = {}
     for root in roots:
-        base = os.path.join(repo, root)
+        root = root.strip("/")
+        if tree.rev:
+            names = [f for f in tree.files() if f.startswith(root + "/")]
+            if not names:
+                raise InputError("skills root %s has no file at %s" % (root, tree.rev))
+            for rel in names:
+                try:
+                    text = tree.read(rel).decode("utf-8")
+                except UnicodeDecodeError:
+                    continue  # binary assets (images)
+                res[rel] = skill_findings(rel, text)
+            continue
+        base = os.path.join(tree.repo, root)
         if not os.path.isdir(base):
             raise InputError("skills root %s is not a directory" % root)
         for d, dirs, files in os.walk(base):
@@ -455,19 +480,29 @@ def scan_skills(repo, roots):
                         text = f.read()
                 except UnicodeDecodeError:
                     continue  # binary assets (images)
-                res[os.path.relpath(p, repo)] = skill_findings(p, text)
+                res[os.path.relpath(p, tree.repo)] = skill_findings(p, text)
     return res
 
 
-def skills_check(repo, fail_roots, report_roots):
+def skills_check(tree, fail_roots, report_roots):
+    """Skill wording problems (fail roots) and notes (report roots) of `tree`
+    (a Tree, or a directory path for the working tree)."""
+    if not isinstance(tree, Tree):
+        tree = Tree(tree)
     problems, notes = [], []
     for roots, sink in ((fail_roots, problems), (report_roots, notes)):
-        for path, finds in sorted(scan_skills(repo, roots).items()):
+        for path, finds in sorted(scan_skills(tree, roots).items()):
             for n, tok, form in finds:
                 if form in ("FLAGGED", "DENY"):
                     what = "current-release wording" if form == "DENY" else "version outside an allowed form"
                     sink.append("%s:%d: %s: %s" % (path, n, what, tok))
     return problems, notes
+
+
+def skills_stage(t, tree):
+    """The wording check of the fail roots, as part of a stage."""
+    problems, _ = skills_check(tree, t["skills_fail"], [])
+    return problems, ["skill wording checked under %s at %s" % (", ".join(t["skills_fail"]), tree.rev or "the working tree")]
 
 
 # ---- command line ----------------------------------------------------------------------
@@ -508,7 +543,7 @@ def main(argv=None):
     try:
         if a.skills:
             # explicit roots: the wording check alone, no table needed
-            problems, notes = skills_check(repo, a.skills, [])
+            problems, notes = skills_check(Tree(repo, a.rev), a.skills, [])
             return report(problems, notes)
         t = load_points(points)
         tree = Tree(repo, a.rev)
@@ -519,7 +554,10 @@ def main(argv=None):
         elif a.inventory:
             problems, notes = inventory(t, tree, a.version, a.prev)
         else:
-            problems, notes = skills_check(repo, t["skills_fail"], t["skills_report"])
+            problems, notes = skills_check(tree, t["skills_fail"], t["skills_report"])
+        if a.stage:
+            sp, sn = skills_stage(t, tree)
+            problems, notes = problems + sp, notes + sn
     except InputError as e:
         print("INPUT ERROR: %s" % e, file=sys.stderr)
         return 2

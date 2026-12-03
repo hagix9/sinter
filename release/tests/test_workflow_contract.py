@@ -7,6 +7,7 @@ step except the listed exclusions.
 Run: python3 -m unittest discover -s release/tests
 """
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -65,6 +66,44 @@ class RealTree(unittest.TestCase):
         with open(os.path.join(REPO, rel), encoding="utf-8") as f:
             head = f.read().split("set -euo pipefail")[0]
         self.assertNotIn("--check", head)
+
+
+class VerifyLocalCatalogue(unittest.TestCase):
+    """release/verify-local.sh --print-steps-json and --validate-args (audit L-2, L-3)."""
+
+    def vl(self, *args):
+        return subprocess.run(["bash", os.path.join(REPO, "release/verify-local.sh")] + list(args),
+                              cwd=REPO, capture_output=True, text=True)
+
+    def test_steps_json_matches_the_list_and_describes_function_steps(self):
+        p = self.vl("--print-steps-json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        steps = json.loads(p.stdout)
+        names = self.vl("--list").stdout.split()
+        self.assertEqual([x["name"] for x in steps], names)
+        by = {x["name"]: x for x in steps}
+        self.assertTrue(by["installer"]["linux_only"])
+        self.assertEqual(by["installer"]["argv"], ["python3", "tests/installer/test_install.py"])
+        self.assertFalse(by["fmt"]["linux_only"])
+        for name in ("unit-tests", "versions", "release-tests", "release-coverage", "advisories"):
+            self.assertTrue(by[name]["function"], name)
+            self.assertTrue(by[name]["commands"], name)
+        self.assertTrue(any("--record" in c for c in by["release-tests"]["commands"]))
+        self.assertTrue(any("--verify-records" in c for c in by["release-coverage"]["commands"]))
+        self.assertFalse(by["fmt"]["function"])
+
+    def test_validate_args(self):
+        head = "0123456789abcdef0123456789abcdef01234567"
+        for args, rc in ((["--only", "release-tests", "--shard", "0"], 0),
+                         (["--only", "env", "--shard", "0"], 2),
+                         (["--only", "release-tests,env", "--shard", "1"], 2),
+                         (["--shard", "0"], 2),
+                         (["--only", "release-coverage", "--expect-commit", head], 0),
+                         (["--only", "release-coverage", "--expect-commit", "12"], 2),
+                         (["--only", "release-coverage", "--expect-commit", head.upper()], 2),
+                         (["--only", "nosuchstep"], 2)):
+            p = self.vl("--validate-args", *args)
+            self.assertEqual(p.returncode, rc, (args, p.stderr))
 
 
 class Fixture(unittest.TestCase):
@@ -136,6 +175,17 @@ class Fixture(unittest.TestCase):
     def test_a_wrong_option_inside_verify_local_is_caught(self):
         self.edit("release/verify-local.sh", '--expect-shards "$jobs"', '--expected-shards "$jobs"')
         self.broken("release/run_unittest_shard.py has no option --expected-shards")
+
+    def test_continue_on_error_is_caught(self):
+        # audit L-3: a hidden coverage failure is a silent pass
+        self.edit(".github/workflows/ci.yml", "    if: always()\n    runs-on: ubuntu-24.04\n",
+                  "    if: always()\n    continue-on-error: true\n    runs-on: ubuntu-24.04\n")
+        self.broken("continue-on-error: true would hide a failed hosted check")
+
+    def test_a_skipping_condition_is_caught(self):
+        self.edit(".github/workflows/ci.yml", "    if: always()\n    runs-on: ubuntu-24.04\n",
+                  "    if: github.event_name == 'push'\n    runs-on: ubuntu-24.04\n")
+        self.broken("if: github.event_name == 'push' could skip a hosted check silently")
 
     def test_an_unknown_npm_script_is_caught(self):
         self.edit(".github/workflows/docs.yml", "npm run webmcp:check", "npm run webmcp:verify")

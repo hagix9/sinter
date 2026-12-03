@@ -17,10 +17,12 @@ All notable changes to Sinter are documented in this file.
   `serverInfo.version` and the Skill `origin`.
 - **`release/check_versions.py`** with the table `release/version-points.toml`:
   `--stage rc` (the RC names the new version, embedded data none, the docs
-  still the previous release), `--stage docs` (the docs commit changes only
-  its allow-list and names the new version), `--inventory` (every
-  version-bearing file and every test that reads docs data is known) and
-  `--skills` (allow-list check of version wording in the built-in Skills).
+  still the previous release), `--stage docs` (the docs commit is the only
+  child of the RC, changes only its allow-list and names the new version),
+  `--inventory` (every version-bearing file and every test that reads docs
+  data is known) and `--skills` (allow-list check of version wording in the
+  built-in Skills; both stages run it too). With `--rev` every check reads
+  that commit instead of the working tree.
 - **CI runs `release/verify-local.sh --only ...`**, so hosted and local
   verification use the same commands, steps and pass criteria; the root unit
   tests now also run in the hosted `checks` job. A contract test

@@ -202,6 +202,30 @@ class SkillWording(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+    def test_skills_mode_reads_the_given_revision(self):
+        # audit M-1: --rev must select the commit, not the working tree. The
+        # v1.17.0 RC (7636d10) said "Covers Sinter v1.16.0." in sinter-audit.
+        f = Fixture(self)
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Covers Sinter v1.16.0.\n",
+                 "skills/builtin/sinter-audit/logo.png": "\x89PNG"})
+        bad = f.commit("bad wording")
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Audit (v1.16.0+).\n"})
+        good = f.commit("fixed wording")
+        self.assertEqual(f.check("--skills", "skills/builtin")[0], 0)
+        for argv in (["--skills", "skills/builtin", "--rev", bad], ["--skills", "skills/builtin", "--rev", bad[:7]]):
+            rc, out = f.check(*argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("skills/builtin/sinter-audit/SKILL.md:1: current-release wording: Covers Sinter", out)
+        self.assertEqual(f.check("--skills", "skills/builtin", "--rev", good)[0], 0)
+        # the bad wording only in the working tree: --rev of the good commit still passes
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Covers Sinter v1.16.0.\n"})
+        self.assertEqual(f.check("--skills", "skills/builtin", "--rev", good)[0], 0)
+        self.assertEqual(f.check("--skills", "skills/builtin")[0], 1)
+        # a root with no file at that commit, and an unknown revision, are input errors
+        self.assertEqual(f.check("--skills", "nowhere", "--rev", good)[0], 2)
+        self.assertEqual(f.check("--skills", "skills/builtin", "--rev", "0" * 40)[0], 2)
+
+
 class Stages(unittest.TestCase):
     NEW, PREV = "1.18.0", "1.17.0"
 
@@ -240,6 +264,24 @@ class Stages(unittest.TestCase):
         rc, out = f.check("--stage", "rc", "--version", self.NEW)
         self.assertEqual(rc, 1)
         self.assertIn("V5", out)
+
+    def test_rc_stage_runs_the_skill_wording_check_on_the_given_revision(self):
+        # audit M-1: --stage rc checks the Skill wording of the RC itself
+        f, _ = self.rc_fixture()
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Covers Sinter v1.18.0.\n"})
+        bad = f.commit("bad wording")
+        rc, out = f.check("--stage", "rc", "--version", self.NEW)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("sinter-audit/SKILL.md:1: current-release wording", out)
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Audit (v1.18.0+).\n"})
+        good = f.commit("fixed")
+        rc, out = f.check("--stage", "rc", "--version", self.NEW)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("skill wording checked under skills/builtin", out)
+        rc, out = f.check("--stage", "rc", "--version", self.NEW, "--rev", bad)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("sinter-audit/SKILL.md:1: current-release wording", out)
+        self.assertEqual(f.check("--stage", "rc", "--version", self.NEW, "--rev", good)[0], 0)
 
     def test_rc_stage_refuses_an_unraised_version(self):
         f, _ = self.rc_fixture()
@@ -297,6 +339,31 @@ class Stages(unittest.TestCase):
         # the same with --rev on the RC itself fails (docs not moved yet)
         rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit, "--rev", rc_commit)
         self.assertEqual(rc, 1)
+
+    def test_docs_stage_refuses_a_docs_commit_that_is_not_the_rc_child(self):
+        # audit L-4: D's only parent is the RC
+        f, rc_commit = self.rc_fixture()
+        f.write({"docs-site/src/content/docs/en/index.md": "Sinter docs, edited after the RC.\n"})
+        f.commit("between")
+        d = self.docs_commit(f)
+        rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("must have exactly one parent, the RC", out)
+        rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit, "--rev", d)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("must have exactly one parent, the RC", out)
+
+    def test_docs_stage_runs_the_skill_wording_check(self):
+        f, rc_commit = self.rc_fixture()
+        d = self.docs_commit(f)
+        # a bad wording in the working tree only does not change the verdict on --rev D
+        os.makedirs(os.path.join(f.dir, "skills/builtin/sinter-audit"))
+        f.write({"skills/builtin/sinter-audit/SKILL.md": "Covers Sinter v1.18.0.\n"})
+        rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit, "--rev", d)
+        self.assertEqual(rc, 0, out)
+        rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("sinter-audit/SKILL.md:1: current-release wording", out)
 
     def test_docs_stage_refuses_paths_outside_the_allow_list(self):
         f, rc_commit = self.rc_fixture()

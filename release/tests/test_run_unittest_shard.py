@@ -126,6 +126,29 @@ class Records(unittest.TestCase):
              self.rec(1, {"m.B.test_3": "pass", "m.B.test_4": "pass"}, shards=3)]
         self.fails(self.verify(p), "different shard counts")
 
+    def test_twelve_shards_sort_numerically(self):
+        # audit L-1: indices 10 and 11 sort after 9, not after 1
+        ids = ["m.T.test_%02d" % i for i in range(12)]
+        p = [self.rec(i, {ids[i]: "pass"}, shards=12, discovered=12) for i in range(12)]
+        rc, lines = rus.verify_records(ids, p, expect_shards=12, expect_commit=C1)
+        self.assertEqual(rc, 0, lines)
+
+    def test_malformed_metadata_is_a_named_failure(self):
+        # audit L-1: a None commit next to a string one must not raise TypeError
+        p = [self.rec(0, {"m.A.test_1": "pass", "m.A.test_2": "pass"}),
+             self.rec(1, {"m.B.test_3": "pass", "m.B.test_4": "pass"}, commit=None)]
+        self.fails(self.verify(p, expect_commit=None), "malformed record metadata: commit None")
+        self.fails(self.verify(p), "malformed record metadata")
+        for kw, needle in (({"commit": ""}, "commit ''"), ({"shards": "2"}, "shards '2'"),
+                           ({"shards": True}, "shards True"), ({"shards": 0}, "shards 0"),
+                           ({"discovered": None}, "discovered None")):
+            p = [self.rec(0, {"m.A.test_1": "pass", "m.A.test_2": "pass"}),
+                 self.rec(1, {"m.B.test_3": "pass", "m.B.test_4": "pass"}, **kw)]
+            self.fails(self.verify(p), needle)
+        p = [self.rec(0, {"m.A.test_1": "pass", "m.A.test_2": "pass"}),
+             self.rec("1", {"m.B.test_3": "pass", "m.B.test_4": "pass"}, name="s1.json")]
+        self.fails(self.verify(p), "index '1'")
+
     def test_discovery_size_mismatch(self):
         p = [self.rec(0, {"m.A.test_1": "pass", "m.A.test_2": "pass"}, discovered=5),
              self.rec(1, {"m.B.test_3": "pass", "m.B.test_4": "pass"})]

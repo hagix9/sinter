@@ -18,7 +18,10 @@ discovers it:
     .github/scripts/*): an option written next to a script name must exist
     (a stale header is part of the tool's contract and fails);
   * the hosted CI jobs together run every verify-local step except the
-    listed exclusions (ci.yml must not silently drop a step).
+    listed exclusions (ci.yml must not silently drop a step);
+  * no ci.yml job or step can be skipped or have its failure hidden
+    silently: `continue-on-error` may only be false, and `if:` only
+    `always()` (which runs more, never less).
 
 RELEASE.md and docs/** code blocks are scanned in report mode (--report-docs):
 stale option names there are listed for the step-3 review, not failed,
@@ -268,6 +271,31 @@ def workflow_problems(repo):
     return probs
 
 
+# `if:` values allowed in ci.yml: they only make a job or step run in more cases
+CI_ALLOWED_IF = {"always()", "${{ always() }}"}
+
+
+def condition_problems(repo):
+    """ci.yml keys that could skip a hosted test silently or hide its failure."""
+    probs = []
+    rel = ".github/workflows/ci.yml"
+    with open(os.path.join(repo, rel), encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    for n, line in enumerate(lines, 1):
+        m = re.match(r"^\s*(?:-\s+)?(if|continue-on-error)\s*:\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        key, val = m.group(1), re.sub(r"\s+#.*$", "", m.group(2)).strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        if key == "continue-on-error" and val != "false":
+            probs.append("%s:%d: continue-on-error: %s would hide a failed hosted check" % (rel, n, val or "?"))
+        if key == "if" and val not in CI_ALLOWED_IF:
+            probs.append("%s:%d: if: %s could skip a hosted check silently (only always() is allowed)"
+                         % (rel, n, val or "?"))
+    return probs
+
+
 def script_code_problems(repo):
     """Python tools called from the code lines of release/verify-local.sh."""
     probs = []
@@ -387,7 +415,8 @@ def main(argv=None):
         return 2 if e.code else 0
     repo = os.path.abspath(a.repo)
     try:
-        probs = workflow_problems(repo) + script_code_problems(repo) + comment_problems(repo)
+        probs = (workflow_problems(repo) + condition_problems(repo) + script_code_problems(repo)
+                 + comment_problems(repo))
         report = docs_report(repo) if a.report_docs else []
     except (OSError, ValueError, ContractError) as e:
         print("INPUT ERROR: %s" % e, file=sys.stderr)

@@ -226,11 +226,30 @@ def verify_records(ids, paths, expect_shards=None, expect_commit=None, skips_pat
     old = [p for p, m in metas if m is None]
     for p in old:
         lines.append("WARN %s: old record format (no commit, shard count or index); accepted for one release" % p)
-    new = [(p, m) for p, m in metas if m is not None]
+    new = []
+    for p, m in metas:
+        if m is None:
+            continue
+        # metadata types first, so a malformed record is a named FAIL, never a traceback
+        def is_int(v):
+            return isinstance(v, int) and not isinstance(v, bool)
+        problems = []
+        if not isinstance(m["commit"], str) or not m["commit"]:
+            problems.append("commit %r is not a non-empty string" % (m["commit"],))
+        if not is_int(m["shards"]) or m["shards"] < 1:
+            problems.append("shards %r is not a positive integer" % (m["shards"],))
+        if not is_int(m["index"]) or m["index"] < 0:
+            problems.append("index %r is not a non-negative integer" % (m["index"],))
+        if not is_int(m["discovered"]) or m["discovered"] < 0:
+            problems.append("discovered %r is not a non-negative integer" % (m["discovered"],))
+        if problems:
+            bad("%s: malformed record metadata: %s" % (p, "; ".join(problems)))
+        else:
+            new.append((p, m))
     if old and (expect_commit or expect_shards is not None):
         bad("old-format record(s) cannot prove the commit or the shard set: %s" % ", ".join(old))
     commits = sorted({m["commit"] for _, m in new})
-    shard_counts = sorted({m["shards"] for _, m in new}, key=str)
+    shard_counts = sorted({m["shards"] for _, m in new})
     if len(commits) > 1:
         bad("records name different commits: %s" % ", ".join(map(str, commits)))
     if len(shard_counts) > 1:
@@ -239,9 +258,9 @@ def verify_records(ids, paths, expect_shards=None, expect_commit=None, skips_pat
         n = shard_counts[0]
         if expect_shards is not None and n != expect_shards:
             bad("records are for %s shards, expected %d" % (n, expect_shards))
-        idx = sorted((m["index"] for _, m in new), key=str)
-        if not isinstance(n, int) or idx != list(range(n)) or len(new) != n:
-            bad("shard indices %s are not exactly 0..%s" % (idx, (n - 1) if isinstance(n, int) else "?"))
+        idx = sorted(m["index"] for _, m in new)
+        if idx != list(range(n)) or len(new) != n:
+            bad("shard indices %s are not exactly 0..%d" % (idx, n - 1))
         for p, m in new:
             if m["discovered"] != len(ids):
                 bad("%s: the shard discovered %s tests, this checkout %d" % (p, m["discovered"], len(ids)))
@@ -253,8 +272,6 @@ def verify_records(ids, paths, expect_shards=None, expect_commit=None, skips_pat
             bad("records are for commit %s, expected %s" % (c, expect_commit))
         if here_commit and c != here_commit:
             bad("records are for commit %s but this checkout is %s (the suite is re-discovered here)" % (c, here_commit))
-        if not c:
-            bad("records name no commit")
     expected = {}
     if skips_path:
         expected = load_expected_skips(skips_path)

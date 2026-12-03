@@ -159,13 +159,16 @@ From v1.18.0 (`docs/design/v1.18.0/release-hardening.md` §7):
 - **Step 2** — right after `RC_COMMIT` is made, and before anything else:
 
   ```sh
-  python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV}   # exit 0
+  python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV} --rev ${RC_COMMIT}   # exit 0
   ```
 
-  It checks that `Cargo.toml`, `Cargo.lock` and the `CHANGELOG.md` entry name
-  `${VERSION}`, that the data built into the binary carries no version
-  (`skills/builtin/**`: the resource reference has no `"version"` and the Skill
-  texts name no current release), and that every point the docs commit `D`
+  With `--rev` every check reads the files of `RC_COMMIT` (`git show`), so it
+  may run from any checkout of the repository; without it, the working tree
+  is checked. It checks that `Cargo.toml`, `Cargo.lock` and the `CHANGELOG.md` entry name
+  `${VERSION}`, that the data built into the binary carries no version (the
+  resource reference under `skills/builtin/**` has no `"version"`), that the
+  built-in Skill texts (`skills/builtin/**`, the same check as `--skills`)
+  name versions only in the allowed forms and no current release, and that every point the docs commit `D`
   owns (`release/version-points.toml`) still names `${PREV}` and that the
   files of those points name `${VERSION}` only as a stable fact (`(vX+)`,
   `since vX`, `added in vX`). Mentions of `${VERSION}` in the documentation
@@ -322,35 +325,6 @@ sha256sum <STAGING_ROOT>/tier/TIER_ASSESSMENT.json   # the tier record digest of
 - Changing `release/acceptance-impact.toml` is itself a full-scope change, so
   the first release after a table change is Tier F.
 
-### Step 2c — Candidate docs commit `Dc` (from v1.18.0)
-
-The docs commit `D` changes only the docs allow-list (§Step 12b), but product
-tests read some of those paths (the built-in resource reference test, the
-model walkers over `docs-site/src`, `tests/file_merge.rs`, the installer copy
-test). A failure there must be found **before the RC is frozen**, not after
-publication. Right after step 2:
-
-1. Create a candidate docs commit `Dc` whose only parent is `RC_COMMIT`, with
-   the same allow-list as `D` (by hand; no helper exists yet). `Dc` is never
-   pushed and is not the approved `D`.
-2. In a temporary worktree on the external disk, checked out at `Dc`:
-
-   ```sh
-   python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}   # exit 0
-   (cd docs-site && npm ci && npm run check && npm run webmcp:check && npm run tutorial:check && npm run build)
-   cargo test --locked --all-features --lib -- skills::tests::m5 model::
-   cargo test --locked --all-features --test file_merge
-   python3 tests/installer/test_install.py
-   ```
-
-   plus every test that `python3 release/check_versions.py --inventory` lists
-   as D-impacted, and on the local Linux VM
-   `release/verify-local.sh --only unit-tests,installer,examples,tutorial-commands`
-   (with `build` first when the binary is not built). Record the logs with
-   the `Dc` SHA.
-3. A red product test on `Dc` means a product test depends on docs data: the
-   fix goes into the RC (return to step 1 or 2), never into `D`.
-
 #### Architecture
 
 - The released artifact is `linux-x86_64`. Every required target executes it
@@ -442,6 +416,36 @@ verifier reports `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` (never
 `PENDING_OWNER_APPROVAL` or GO), and steps 14–17b accept the approved digest
 only together with `--approved-owner-exceptions-sha256 <decision sha256>`.
 
+## Step 2c — Candidate docs commit `Dc` (from v1.18.0)
+
+The docs commit `D` changes only the docs allow-list (§Step 12b), but product
+tests read some of those paths (the built-in resource reference test, the
+model walkers over `docs-site/src`, `tests/file_merge.rs`, the installer copy
+test). A failure there must be found **before the RC is frozen**, not after
+publication. Right after step 2:
+
+1. Create a candidate docs commit `Dc` whose only parent is `RC_COMMIT`, with
+   the same allow-list as `D` (by hand; no helper exists yet). `Dc` is never
+   pushed and is not the approved `D`.
+2. In a temporary worktree on the external disk, checked out at `Dc`:
+
+   ```sh
+   python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}   # exit 0 (also: the only parent is RC_COMMIT, Skill wording)
+   (cd docs-site && npm ci && npm run check && npm run webmcp:check && npm run tutorial:check && npm run build)
+   cargo test --locked --all-features --lib -- skills::tests::m5 model::
+   cargo test --locked --all-features --test file_merge
+   python3 tests/installer/test_install.py
+   ```
+
+   plus every test that `python3 release/check_versions.py --inventory` lists
+   as D-impacted, and on the local Linux VM
+   `release/verify-local.sh --only unit-tests,installer,examples,tutorial-commands`
+   (with `build` first when the binary is not built). Record the logs with
+   the `Dc` SHA. Linux VM prerequisites for `verify-local.sh` are listed
+   under §Step 12b.
+3. A red product test on `Dc` means a product test depends on docs data: the
+   fix goes into the RC (return to step 1 or 2), never into `D`.
+
 ## Step 3 — Source validation
 
 Read-only verification of `RC_COMMIT`. Fix nothing in this step — failures
@@ -468,9 +472,9 @@ CARGO_TARGET_DIR=/tmp/sinter-${TAG}-check/target cargo build --locked --release
 /tmp/sinter-${TAG}-check/target/release/sinter --version   # sinter ${VERSION}
 
 # Version points, inventory, Skill wording and the workflow contract (v1.18.0+)
-python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV}
+python3 release/check_versions.py --stage rc --version ${VERSION} --prev ${PREV} --rev ${RC_COMMIT}   # includes the Skill wording
 python3 release/check_versions.py --inventory      # every version-bearing file is in the table
-python3 release/check_versions.py --skills         # built-in Skills name no current release
+python3 release/check_versions.py --skills --rev ${RC_COMMIT}   # the Skill wording alone (already part of --stage rc)
 python3 release/check_workflow_contract.py --report-docs   # exit 0; review the report lines
 
 # Gates (any host; step 4 is still mandatory on Linux)
@@ -968,9 +972,16 @@ Check `D` locally only: the documentation `check`, `webmcp:check`,
 `tutorial:check` and `build`, and the CI checks that need no Release
 (examples, public tree). From v1.18.0 also, before step 13:
 `python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}`
-(exit 0), the D-impacted product tests of step 2c on the real `D` (the
+(exit 0; it also checks that `RC_COMMIT` is the only parent of `D` and the
+built-in Skill wording), the D-impacted product tests of step 2c on the real `D` (the
 final manifest copy changes it), and the full `release/verify-local.sh` on
-the local Linux VM checked out at `D`. Record the log with the `D` SHA and
+the local Linux VM checked out at `D`. The VM needs, besides the Rust
+toolchain, Python 3, Node and npm for the tutorial steps: GNU `tar`, `stat`
+and `sha256sum` (installer), and `shasum` for `release-tests` (the
+acceptance harness tests hash with `shasum -a 256`; Debian/Ubuntu ship it
+with `perl`, Rocky/RHEL need `perl-Digest-SHA`; without it the step stops
+with that reason). `advisories` needs the pinned `osv-scanner`, or is
+dispatched as `advisories.yml`. Record the log with the `D` SHA and
 its SHA-256 in the review record (the approval set does not carry this
 digest yet). A product test that fails on `D` sends the release back to
 step 1 or 2; `D` never carries a product fix. Do **not** push `D` anywhere before the Release
