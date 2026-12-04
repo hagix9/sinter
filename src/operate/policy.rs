@@ -10,19 +10,31 @@
 //! sensitive resource, `postgresql_role`, every Resource Plugin type and
 //! `plugin` handlers, connection-risk resources (DESIGN §43 class above N,
 //! and `nm_connection`), the built-in types MCP does not offer, resources
-//! whose plan is unknown. Since v1.18.0 also every resource that declares
+//! whose plan is unknown. Since v1.17.1 also every resource that declares
 //! `validate` (P0, finding F-1: its program runs on the target, so it is
 //! command-equivalent; DESIGN §24.4) and every resource whose frozen `env`
 //! is not empty (P0-R1, audit A-1: free environment variables reach a
 //! program run with the write identity, such as the package manager; the
 //! recipe-wide `env:` is merged into it), both ADR 0003 §5.3. Since
-//! v1.18.0 P0-R2 (re-check S-1, S-3, S-4) also a setuid or setgid `mode`
+//! v1.17.1 (P0-R2, re-check S-1, S-3, S-4) also a setuid or setgid `mode`
 //! of a `file`, `template` or `directory`, a `user` in a root-equivalent
 //! group or with a shell outside a fixed list, a `user`/`group` named
 //! `root`, and a `sysctl` of a fixed list of keys that run programs as root
 //! or weaken kernel protections. Every value these rules read must be a
 //! literal (fail closed). Since P0-R3 (re-check S-5) `dnf_repository` is
 //! refused as a type (its URLs and key are free).
+//!
+//! Since v1.17.1 (independent audit H-1) every path rule (the allow-list,
+//! the always-refused paths and the high-risk class) reads the value that
+//! is applied, not the declared text: the `path` of a `file`, `directory`,
+//! `link` or `template` is the frozen path ([`FrozenResource::path`],
+//! variables applied when the recipe is loaded; it is what the engine
+//! writes), and the approver is shown it next to the declared text
+//! (`resolved` in the change record, [`super::plan::desired`]). A field
+//! with no frozen value must be a literal: a `link` `target`, a `user`
+//! `home` (audit L-5; it is now under the path rules too) and every
+//! `state`. A value that is not available, or that still contains an
+//! interpolation, is refused (fail closed).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -919,11 +931,61 @@ fn literal_str<'a>(r: &'a FrozenResource, k: &str) -> std::result::Result<Option
     }
 }
 
+/// H-1: the `path` a resource is applied to, as the path rules must read
+/// it. `Ok(None)`: the resource declares no `path`. Otherwise the frozen
+/// path ([`FrozenResource::path`]: the declared text with the variables
+/// applied when the recipe is loaded, the value the engine writes); a
+/// declared literal must equal it. `Err(())` (fail closed) when the
+/// declared value is not a string (also `null`), when no frozen path
+/// exists, when the frozen path still contains an interpolation, or when a
+/// literal and the frozen path differ.
+pub(crate) fn applied_path(r: &FrozenResource) -> std::result::Result<Option<&str>, ()> {
+    let declared = match r.with.get("path") {
+        None => return Ok(None),
+        Some(Value::Str(s)) => s.as_str(),
+        Some(_) => return Err(()),
+    };
+    let frozen = match r.path.as_deref() {
+        Some(p) if !crate::expressions::has_interpolation(p) => p,
+        _ => return Err(()),
+    };
+    if !crate::expressions::has_interpolation(declared) && declared != frozen {
+        return Err(());
+    }
+    Ok(Some(frozen))
+}
+
+/// H-1: a path-like field that has no frozen value (a `link` `target`, a
+/// `user` `home`): `Ok(None)` when absent (or `null` where `null_ok`), the
+/// literal otherwise, `Err(())` for anything else, an interpolation
+/// included (fail closed: its value is only known when the engine runs).
+fn literal_path_field<'a>(
+    r: &'a FrozenResource,
+    k: &str,
+    null_ok: bool,
+) -> std::result::Result<Option<&'a str>, ()> {
+    match r.with.get(k) {
+        None => Ok(None),
+        Some(Value::Null) if null_ok => Ok(None),
+        Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Ok(Some(s)),
+        Some(_) => Err(()),
+    }
+}
+
 /// The refusals of the value rules of P0-R2 (S-1, S-3, S-4) for one
 /// resource.
 fn value_refusals(r: &FrozenResource) -> Vec<String> {
     let id = &r.id;
     let mut out = Vec::new();
+    // H-1: `state: absent` makes a change high (`class_of`) and an
+    // interpolated state is only evaluated by the engine, so the value the
+    // class is computed from must be the value applied: a literal.
+    if literal_str(r, "state").is_err() {
+        out.push(format!(
+            "{}: state must be a literal through the tunnel",
+            id
+        ));
+    }
     if mode_types(r) {
         match literal_mode(r) {
             Ok(Some(m)) if m & SETID_BITS != 0 => out.push(format!("{}: {}", id, SETID_REFUSAL)),
@@ -1058,7 +1120,8 @@ fn str_field<'a>(r: &'a FrozenResource, k: &str) -> Option<&'a str> {
 }
 
 /// The operate class of a resource: `"high"` or `"low"` (§4.2, §11 M-7),
-/// from its type and declared fields only (the approver recomputes it).
+/// from its type, its declared fields and its applied (frozen) path only
+/// (the approver recomputes it).
 pub fn class_of(r: &FrozenResource) -> &'static str {
     if HIGH_TYPES.contains(&r.type_.as_str()) {
         return "high";
@@ -1077,15 +1140,28 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
             Err(()) => return "high",
         }
     }
-    if str_field(r, "state") == Some("absent") {
-        return "high";
+    // H-1: a state that is not a literal is refused and high.
+    match literal_str(r, "state") {
+        Ok(Some("absent")) | Err(()) => return "high",
+        Ok(_) => {}
     }
+    // H-1: the applied (frozen) path decides; the declared text is still
+    // checked too, so no change is classed lower than before. A path or
+    // target that is not available as a value is refused and high.
     for k in ["path", "target"] {
         if let Some(p) = str_field(r, k) {
             if is_high_path(p) {
                 return "high";
             }
         }
+    }
+    match applied_path(r) {
+        Ok(Some(p)) if is_high_path(p) => return "high",
+        Ok(_) => {}
+        Err(()) => return "high",
+    }
+    if r.type_ == "link" && literal_path_field(r, "target", false).is_err() {
+        return "high";
     }
     "low"
 }
@@ -1190,13 +1266,19 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
                 continue;
             }
         }
-        for k in ["path", "target"] {
-            if k == "target" && r.type_ != "link" {
-                continue;
-            }
-            match r.with.get(k) {
-                None => {}
-                Some(Value::Str(p)) => {
+        // H-1: every path rule reads the value that is applied: the frozen
+        // `path`, a literal `target` of a `link`, a literal `home` of a
+        // `user` (audit L-5: also under the path rules).
+        for k in ["path", "target", "home"] {
+            let v = match k {
+                "path" => applied_path(r),
+                "target" if r.type_ == "link" => literal_path_field(r, k, false),
+                "home" if r.type_ == "user" => literal_path_field(r, k, true),
+                _ => continue,
+            };
+            match v {
+                Ok(None) => {}
+                Ok(Some(p)) => {
                     if !path_ok(p) {
                         out.push(format!("{}: {} is not a plain absolute path", id, k));
                     } else if path_denied(p) {
@@ -1214,13 +1296,30 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
                             "{}: link target is not in the allow-list of target {}",
                             id, target
                         ));
+                    } else if k == "home" && !tp.paths.iter().any(|g| glob_match(g, p)) {
+                        out.push(format!(
+                            "{}: home is not in the allow-list of target {}",
+                            id, target
+                        ));
                     }
                 }
-                Some(_) => out.push(format!("{}: {} must be a literal path", id, k)),
+                Err(()) if k == "path" => out.push(format!(
+                    "{}: path must be a literal path or resolve to one when the recipe and variables are loaded",
+                    id
+                )),
+                Err(()) => out.push(format!(
+                    "{}: {} must be a literal path through the tunnel (its value is only known when the engine runs)",
+                    id, k
+                )),
             }
         }
         if r.type_ == "package" {
-            match r.package_name.as_deref().or_else(|| str_field(r, "name")) {
+            // The frozen name (variables applied) is the one installed.
+            match r
+                .package_name
+                .as_deref()
+                .or_else(|| literal_str(r, "name").ok().flatten())
+            {
                 Some(n) if tp.packages.iter().any(|a| a == n) => {}
                 _ => out.push(format!(
                     "{}: package is not in the allow-list of target {}",
@@ -1229,7 +1328,11 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
             }
         }
         if r.type_ == "service" {
-            match r.service_name.as_deref().or_else(|| str_field(r, "name")) {
+            match r
+                .service_name
+                .as_deref()
+                .or_else(|| literal_str(r, "name").ok().flatten())
+            {
                 Some(n) if tp.services.iter().any(|a| a == n) => {}
                 _ => out.push(format!(
                     "{}: service is not in the allow-list of target {}",

@@ -466,6 +466,21 @@ pub fn render_with(req: &Request, body: &J, digest: &str, profile: Option<&str>)
                 "    desired: ",
                 &serde_json::to_string(&rec.desired).unwrap_or_default(),
             );
+            // H-1: the value that is applied and checked, for every field
+            // whose declared text uses variables (recomputed locally and
+            // compared with the request before anything is shown).
+            if let Some(m) = rec.desired["resolved"].as_object() {
+                for (k, v) in m {
+                    r.line(
+                        "    applies to: ",
+                        &format!(
+                            "{} = {} (declared with variables; this value is checked and applied)",
+                            k,
+                            v.as_str().unwrap_or("?")
+                        ),
+                    );
+                }
+            }
             match rec.observed["diff"]["kind"].as_str() {
                 Some("text") => {
                     let mut t = String::new();
