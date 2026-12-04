@@ -995,7 +995,7 @@ impl TargetFs {
     }
 
     /// The read-only effect-probe channel (OD-P5): only the fixed shapes of
-    /// [`crate::plugin::probe::ProbeCommand`] (`ps`, `tail -c`,
+    /// [`crate::plugin::probe::ProbeCommand`] (`ps`, `tail -c +<offset>`,
     /// `matchpathcon -n`), checked again here.
     pub(crate) fn probe_observe(
         &mut self,

@@ -86,6 +86,12 @@ pub struct Include {
     /// The quote character of the token, if it was quoted.
     pub quote: Option<char>,
     pub line: usize,
+    /// Whether a directory the argument names or a pattern matches is read
+    /// with its contents and subdirectories (the dialect's
+    /// `literal_may_be_directory`: Apache, from its source, NOT VERIFIED on
+    /// a real httpd). Placement then treats a pattern that matches the
+    /// staging directory or an ancestor of it as reaching it (audit P2 M-2).
+    pub recursive: bool,
 }
 
 fn refuse(m: impl AsRef<str>) -> String {
@@ -146,12 +152,28 @@ enum Tok {
     Semi(usize),
 }
 
-/// Block-dialect tokenizer. Errors carry the line.
+/// Block-dialect tokenizer, following the Nginx token rules (audit P2 M-1):
+///
+/// - a `#` at the start of a token begins a comment to the end of the line;
+/// - a quote at the start of a token begins a quoted string; inside it a
+///   backslash escapes the next byte (so `\"` does not end the string), and
+///   the closing quote must be followed by whitespace, `;` or `{`;
+/// - an unquoted word ends at whitespace, `;` or `{`; a backslash escapes the
+///   next byte (so `\;` or `\"` stay inside the word);
+/// - `{`, `}` and `;` at the start of a token are structure.
+///
+/// Token text keeps its backslashes as written (an include argument with a
+/// backslash is refused later). Everything outside these rules, which the
+/// scanner therefore cannot classify with certainty, is an error (refused),
+/// never "no include": a quote or `}` inside an unquoted word, a `${`
+/// variable brace, a backslash at the end of the input, a control character.
+/// Errors carry the line.
 fn block_tokens(src: &str) -> Result<Vec<Tok>, String> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     let mut line = 1;
+    let ctrl = |c: u8| (c < 0x20 && !matches!(c, b'\n' | b'\t' | b'\r')) || c == 0x7f;
     while i < b.len() {
         let c = b[i];
         match c {
@@ -179,39 +201,86 @@ fn block_tokens(src: &str) -> Result<Vec<Tok>, String> {
             }
             b'"' | b'\'' => {
                 let start = i;
+                let start_line = line;
                 let q = c;
                 i += 1;
                 let s = i;
-                while i < b.len() && b[i] != q {
-                    if b[i] == b'\n' {
+                loop {
+                    if i >= b.len() {
+                        return Err(format!("an unterminated quote (line {})", start_line));
+                    }
+                    let x = b[i];
+                    if ctrl(x) {
+                        return Err(format!("a control character (line {})", line));
+                    }
+                    if x == b'\n' {
                         line += 1;
                     }
+                    if x == q {
+                        break;
+                    }
+                    if x == b'\\' {
+                        // The escaped byte, whatever it is, is part of the
+                        // string (Nginx).
+                        i += 1;
+                        if i >= b.len() {
+                            return Err(format!("an unterminated quote (line {})", start_line));
+                        }
+                        if ctrl(b[i]) {
+                            return Err(format!("a control character (line {})", line));
+                        }
+                        if b[i] == b'\n' {
+                            line += 1;
+                        }
+                    }
                     i += 1;
-                }
-                if i >= b.len() {
-                    return Err(format!("an unterminated quote (line {})", line));
                 }
                 out.push(Tok::Word {
                     text: src[s..i].to_string(),
                     span: (start, i + 1),
                     quote: Some(q as char),
-                    line,
+                    line: start_line,
                 });
                 i += 1;
+                if i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{') {
+                    return Err(format!(
+                        "a quoted string not followed by a space, ';' or '{{' (line {})",
+                        line
+                    ));
+                }
             }
-            _ if c < 0x20 || c == 0x7f => {
+            _ if ctrl(c) => {
                 return Err(format!("a control character (line {})", line));
             }
             _ => {
                 let s = i;
-                while i < b.len()
-                    && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{' | b'}')
-                {
-                    if b[i] == b'"' || b[i] == b'\'' {
-                        return Err(format!("a quote inside a word (line {})", line));
-                    }
-                    if b[i] < 0x20 || b[i] == 0x7f {
-                        return Err(format!("a control character (line {})", line));
+                let start_line = line;
+                while i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{') {
+                    match b[i] {
+                        b'"' | b'\'' => {
+                            return Err(format!("a quote inside a word (line {})", line))
+                        }
+                        b'}' => return Err(format!("a '}}' inside a word (line {})", line)),
+                        b'$' if b.get(i + 1) == Some(&b'{') => {
+                            return Err(format!("a ${{...}} variable (line {})", line))
+                        }
+                        b'\\' => {
+                            i += 1;
+                            if i >= b.len() {
+                                return Err(format!(
+                                    "a backslash at the end of the configuration (line {})",
+                                    line
+                                ));
+                            }
+                            if ctrl(b[i]) {
+                                return Err(format!("a control character (line {})", line));
+                            }
+                            if b[i] == b'\n' {
+                                line += 1;
+                            }
+                        }
+                        x if ctrl(x) => return Err(format!("a control character (line {})", line)),
+                        _ => {}
                     }
                     i += 1;
                 }
@@ -219,7 +288,7 @@ fn block_tokens(src: &str) -> Result<Vec<Tok>, String> {
                     text: src[s..i].to_string(),
                     span: (s, i),
                     quote: None,
-                    line,
+                    line: start_line,
                 });
             }
         }
@@ -259,6 +328,7 @@ fn make_include(
         span,
         quote,
         line,
+        recursive: spec.literal_may_be_directory,
     })
 }
 
@@ -272,6 +342,14 @@ fn scan_block(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
             Tok::Word { .. } => stmt.push(t),
             Tok::Semi(line) => {
                 if let Some(Tok::Word { text: name, .. }) = stmt.first() {
+                    if name.contains('\\') {
+                        // An escaped directive name: which directive it is
+                        // depends on the product's unescaping rules.
+                        return Err(refuse(format!(
+                            "a directive name with a backslash escape (line {})",
+                            line
+                        )));
+                    }
                     if spec.directives.iter().any(|d| d == name) {
                         if stmt.len() != 2 {
                             return Err(refuse(format!(
@@ -303,6 +381,12 @@ fn scan_block(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
                     Some(Tok::Word { text, .. }) => text.clone(),
                     _ => return Err(refuse(format!("a block without a name (line {})", line))),
                 };
+                if name.contains('\\') {
+                    return Err(refuse(format!(
+                        "a block name with a backslash escape (line {})",
+                        line
+                    )));
+                }
                 if spec.directives.contains(&name) {
                     return Err(refuse(format!(
                         "an include used as a block (line {})",
@@ -568,6 +652,20 @@ pub fn glob_match(pat: &str, name: &str) -> bool {
     m(&p, &n)
 }
 
+/// The directory-listing match the products use when they expand an include
+/// pattern (Nginx: glob(3) without `GLOB_PERIOD`; Apache: `APR_FNM_PERIOD`):
+/// like [`glob_match`], except that a name starting with `.` is matched only
+/// by a pattern that starts with a literal `.`. Used for what the staged tree
+/// mirrors, so the validator reads what the product reads (audit P2 L-1);
+/// placement keeps the stricter [`glob_match`], which also lets wildcards
+/// match dot names (fail closed).
+pub fn glob_match_entries(pat: &str, name: &str) -> bool {
+    if name.starts_with('.') && !pat.starts_with('.') {
+        return false;
+    }
+    glob_match(pat, name)
+}
+
 /// The names Sinter creates under a configuration root (§6.8 rule 1).
 pub const SINTER_PREFIXES: &[&str] = &[".sinter-stage.", ".sinter-vtree."];
 
@@ -627,7 +725,14 @@ pub fn include_could_reach(inc: &Include, dir: &str) -> bool {
         }
         Form::File | Form::Glob => {
             if p.len() <= d.len() {
-                return false;
+                // A pattern whose every component matches the start of `dir`
+                // matches `dir` itself or an ancestor; a dialect that reads a
+                // matched directory recursively (Apache) then reads `dir`'s
+                // entries, dot entries included (audit P2 M-2). A dialect
+                // that reads matched paths as files does not.
+                return inc.recursive
+                    && inc.form == Form::Glob
+                    && p.iter().zip(&d).all(|(pat, name)| glob_match(pat, name));
             }
             if !p.iter().zip(&d).all(|(pat, name)| glob_match(pat, name)) {
                 return false;
@@ -1016,5 +1121,141 @@ mod tests {
         assert!(!is_leftover_name(".sinter-vtree."));
         assert!(!is_leftover_name("sinter-docs.conf"));
         assert!(!is_leftover_name(".sinter-vtree.a/b"));
+    }
+
+    #[test]
+    fn m1_backslash_escapes_follow_the_nginx_rules_or_are_refused() {
+        // Audit P2 M-1 PoC: nginx reads line 2 as one string ` " `, then the
+        // include on line 3; the old tokenizer returned Ok([]).
+        let src = "http {\nadd_header X \" \\\" \";\ninclude /etc/nginx/conf.d/*.conf;\nadd_header Y \\\";\n}\n";
+        let inc = scan(&nginx(), src).unwrap();
+        assert_eq!(inc.len(), 1, "{inc:?}");
+        assert_eq!(inc[0].arg, "/etc/nginx/conf.d/*.conf");
+        assert_eq!(inc[0].context, vec!["http".to_string()]);
+        assert_eq!(inc[0].line, 3);
+        // The managed include and placement now see it.
+        assert!(managed_include(&nginx(), &inc, "/etc/nginx/conf.d", &["sinter-a.conf"]).is_ok());
+        // Same with single quotes, and an escaped quote of the other kind.
+        let src =
+            "http {\nadd_header X ' \\' ';\nadd_header Z \"it's\";\ninclude conf.d/*.conf;\n}\n";
+        let inc = scan(&nginx(), src).unwrap();
+        assert_eq!(inc.len(), 1, "{inc:?}");
+        // A second include hidden behind an escaped quote is found, so the
+        // uniqueness rule refuses.
+        let src = "http {\nadd_header X \"\\\"\";\ninclude conf.d/*.conf;\nset $a \\\";\ninclude conf.d/*.conf;\n}\n";
+        let inc = scan(&nginx(), src).unwrap();
+        assert_eq!(inc.len(), 2, "{inc:?}");
+        assert!(managed_include(&nginx(), &inc, "/etc/nginx/conf.d", &["sinter-a.conf"]).is_err());
+        // Escaped terminators stay inside a word: `\;` does not end the
+        // statement (nginx), so the include below is a separate statement.
+        let src = "http {\nreturn 200 a\\;b;\ninclude conf.d/*.conf;\n}\n";
+        assert_eq!(scan(&nginx(), src).unwrap().len(), 1);
+        // A regex with backslashes (common in location blocks) is read.
+        let src = "http { server { location ~ \\.php$ { return 404; } include conf.d/*.conf; } }\n";
+        let inc = scan(&nginx(), src).unwrap();
+        assert_eq!(
+            inc[0].context,
+            vec!["http".to_string(), "server".to_string()]
+        );
+        // A backslash in the include argument itself is refused.
+        for src in [
+            "include \"/etc/nginx/conf.d/\\*.conf\";\n",
+            "include /etc/nginx/conf.d/\\*.conf;\n",
+            "include /etc/nginx/conf\\ d/*.conf;\n",
+        ] {
+            let e = scan(&nginx(), src).unwrap_err();
+            assert!(e.starts_with("path_refused: "), "{src:?}: {e}");
+        }
+        // Everything the tokenizer cannot classify is refused, never "no
+        // include".
+        for (src, why) in [
+            (
+                "http { add_header X \"a\\\"; include x.conf; }\n",
+                "unterminated quote",
+            ),
+            ("add_header X \\", "backslash at the end"),
+            ("add_header X \"a\"b;\ninclude x.conf;\n", "not followed by"),
+            ("add_header X \"a\"#c\n;\n", "not followed by"),
+            ("add_header X a\"b;\n", "quote inside a word"),
+            ("add_header X a}b;\ninclude x.conf;\n", "inside a word"),
+            ("set $a ${b}c;\ninclude x.conf;\n", "variable"),
+            ("inc\\lude x.conf;\n", "directive name with a backslash"),
+            ("\"inc\\lude\" x.conf;\n", "directive name with a backslash"),
+            (
+                "ht\\tp { include x.conf; }\n",
+                "block name with a backslash",
+            ),
+            ("add_header X \"a\u{1}\";\n", "control character"),
+            ("add_header X a\\\u{1};\n", "control character"),
+        ] {
+            let e = scan(&nginx(), src).unwrap_err();
+            assert!(
+                e.starts_with("path_refused: ") && e.contains(why),
+                "{src:?}: {e}"
+            );
+        }
+        // A `#` inside a word is not a comment (nginx), so a statement there
+        // is not hidden.
+        let src = "add_header X a#b;\ninclude conf.d/*.conf;\n";
+        assert_eq!(scan(&nginx(), src).unwrap().len(), 1);
+        // A quoted directive name is the directive (nginx reads it so).
+        let src = "http { \"include\" conf.d/*.conf; }\n";
+        assert_eq!(scan(&nginx(), src).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn m2_an_apache_glob_matching_the_staging_dir_or_an_ancestor_reaches_it() {
+        let a = apache();
+        // Audit P2 M-2 PoC: `conf*` matches conf.d, which httpd reads
+        // recursively (from its source; NOT VERIFIED on a real httpd).
+        let live = scan(&a, "IncludeOptional /etc/httpd/conf*\n").unwrap();
+        assert!(live[0].recursive);
+        let e = check_placement(&live, &[], &["/etc/httpd/conf.d"]).unwrap_err();
+        assert!(e.starts_with("path_refused: ") && e.contains("§6.8"), "{e}");
+        for (pat, dir) in [
+            ("/etc/httpd/conf?d", "/etc/httpd/conf.d"),
+            ("/etc/httpd/[c]onf.d", "/etc/httpd/conf.d"),
+            ("/etc/http*", "/etc/httpd/conf.d"),
+            ("/etc/*/conf.d", "/etc/httpd/conf.d"),
+            ("/e*", "/etc/httpd"),
+            ("/*", "/etc/httpd/conf.d"),
+            ("conf*", "/etc/httpd/conf.d"),
+            ("/etc/httpd/*", "/etc/httpd/conf.d"),
+        ] {
+            let live = scan(&a, &format!("Include {pat}\n")).unwrap();
+            assert!(
+                check_placement(&live, &[], &[dir]).is_err(),
+                "{pat} must reach {dir}"
+            );
+        }
+        // Patterns that cannot match the directory or an ancestor.
+        for (pat, dir) in [
+            ("/etc/httpd/conf.modules.d/*.conf", "/etc/httpd/conf.d"),
+            ("/etc/httpd/conf.d/*.conf", "/etc/httpd/conf.d"),
+            ("/etc/httpd/x*", "/etc/httpd/conf.d"),
+            ("/etc/httpd/conf.d/*.conf", "/etc/httpd"),
+        ] {
+            let live = scan(&a, &format!("Include {pat}\n")).unwrap();
+            assert!(
+                check_placement(&live, &[], &[dir]).is_ok(),
+                "{pat} must not reach {dir}"
+            );
+        }
+        // Nginx reads a matched path as a file, never a directory's
+        // contents: a glob matching the directory itself is not reaching.
+        let live = scan(&nginx(), "include /etc/nginx/conf*;\n").unwrap();
+        assert!(!live[0].recursive);
+        assert!(check_placement(&live, &[], &["/etc/nginx/conf.d"]).is_ok());
+    }
+
+    #[test]
+    fn mirror_matching_skips_dot_names_like_the_products() {
+        assert!(glob_match_entries("*.conf", "a.conf"));
+        assert!(!glob_match_entries("*.conf", ".a.conf"));
+        assert!(!glob_match_entries("?a.conf", ".a.conf"));
+        assert!(!glob_match_entries("[.]a.conf", ".a.conf"));
+        assert!(glob_match_entries(".*.conf", ".a.conf"));
+        // Placement keeps the stricter match.
+        assert!(glob_match("*.conf", ".a.conf"));
     }
 }

@@ -234,10 +234,14 @@ impl super::probe::ProbeTarget for TargetFs {
         }
     }
 
-    fn file_size(&mut self, path: &str) -> Option<u64> {
+    fn log_stat(&mut self, path: &str) -> Option<super::probe::LogStat> {
         self.check_trusted_parents_observed(path).ok()?;
         let st = self.inspect(path).ok()?;
-        (st.kind == ObjKind::File).then_some(st.size)
+        (st.kind == ObjKind::File).then_some(super::probe::LogStat {
+            size: st.size,
+            dev: st.dev,
+            ino: st.ino,
+        })
     }
 
     fn probe(

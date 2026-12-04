@@ -134,13 +134,19 @@ impl ProbeCommand {
             ],
         }
     }
-    /// `/usr/bin/tail -c <n> -- <log>` (n ≤ [`MAX_LOG_BYTES`]).
-    pub fn tail_bytes(n: u64, log: &str) -> Option<ProbeCommand> {
-        ((1..=MAX_LOG_BYTES).contains(&n) && super::fields::path_syntax_ok(log)).then(|| {
-            ProbeCommand {
-                program: TAIL,
-                args: vec!["-c".into(), n.to_string(), "--".into(), log.to_string()],
-            }
+    /// `/usr/bin/tail -c +<from> -- <log>`: every byte from the 1-based
+    /// offset `from` to the end of the file, so bytes appended while the
+    /// probe reads cannot push the recorded size out of the window (audit
+    /// P2 M-3). The caller bounds what it accepts ([`MAX_LOG_BYTES`]).
+    pub fn tail_from(from: u64, log: &str) -> Option<ProbeCommand> {
+        (from >= 1 && super::fields::path_syntax_ok(log)).then(|| ProbeCommand {
+            program: TAIL,
+            args: vec![
+                "-c".into(),
+                format!("+{}", from),
+                "--".into(),
+                log.to_string(),
+            ],
         })
     }
     /// `/usr/sbin/matchpathcon -n -- <path>` (policy default label, §6.5).
@@ -167,9 +173,12 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
         }
         (TAIL, [c, n, dd, path]) => {
             c == "-c"
-                && num(n)
-                && n.parse::<u64>()
-                    .is_ok_and(|v| (1..=MAX_LOG_BYTES).contains(&v))
+                && n.strip_prefix('+').is_some_and(|d| {
+                    !d.is_empty()
+                        && d.len() <= 20
+                        && d.bytes().all(|b| b.is_ascii_digit())
+                        && d.parse::<u64>().is_ok_and(|v| v >= 1)
+                })
                 && dd == "--"
                 && super::fields::path_syntax_ok(path)
         }
@@ -256,13 +265,22 @@ pub fn log_has_emergency(bytes: &[u8]) -> bool {
         .any(|l| l.contains("[emerg]") || l.contains("[alert]"))
 }
 
+/// Size and identity of the error log (not following a final symbolic
+/// link, parents trusted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogStat {
+    pub size: u64,
+    pub dev: u64,
+    pub ino: u64,
+}
+
 /// What the probe saw before the handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Before {
     pub master: u32,
     pub workers: Vec<ProcRow>,
-    /// Error-log size, when the log could be read safely.
-    pub log_size: Option<u64>,
+    /// Error-log size and identity, when the log could be read safely.
+    pub log: Option<LogStat>,
 }
 
 /// What the probe saw at one poll after the handler.
@@ -279,6 +297,11 @@ pub struct After {
     pub new_log: Option<Vec<u8>>,
     /// Why the log criterion was skipped (a note), when it was.
     pub log_skipped: Option<String>,
+    /// Why the new error-log bytes could not be read completely (rotated,
+    /// truncated, more than [`MAX_LOG_BYTES`], a failed or short read). An
+    /// `[emerg]` line may be among the bytes not read, so the process
+    /// criteria alone never make this poll `Effective` (audit P2 M-3).
+    pub log_uncertain: Option<String>,
 }
 
 /// The outcome of one decision.
@@ -363,6 +386,12 @@ pub fn decide_worker_generation(
         }
         _ => {}
     }
+    if let Some(why) = &after.log_uncertain {
+        let n = format!("error-log criterion not decided: {}", why);
+        if !notes.contains(&n) {
+            notes.push(n);
+        }
+    }
     // Criterion 3: a worker started after the handler (a process id the
     // first observation did not list **and** an elapsed time shorter than the
     // time since the handler), and the old generation drained.
@@ -378,6 +407,12 @@ pub fn decide_worker_generation(
         .filter(|w| old_pids.contains(&w.pid) || w.etimes >= after.since_handler_secs)
         .count();
     if new >= 1 && old_left == 0 {
+        if let Some(why) = &after.log_uncertain {
+            return Verdict::Unknown(format!(
+                "a new worker generation is running, but the error log written since the handler could not be read completely ({}); the reload is not confirmed",
+                why
+            ));
+        }
         return Verdict::Effective;
     }
     if !last {
@@ -396,14 +431,90 @@ pub fn decide_worker_generation(
     }
 }
 
-/// Bytes of the error log written since `before_size` to read with `tail`,
-/// or why the criterion is skipped (rotation, nothing new, too much).
-pub fn new_log_window(before_size: Option<u64>, now_size: Option<u64>) -> Result<u64, String> {
-    match (before_size, now_size) {
-        (Some(b), Some(n)) if n > b => Ok((n - b).min(MAX_LOG_BYTES)),
-        (Some(b), Some(n)) if n == b => Err("no new error-log bytes".to_string()),
-        (Some(_), Some(_)) => Err("the error log shrank (rotated?)".to_string()),
-        _ => Err("the error log could not be read safely".to_string()),
+/// The error-log criterion's reading at one poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogRead {
+    /// Every byte written since the recorded size (and possibly a few more).
+    Bytes(Vec<u8>),
+    /// The criterion is skipped and noted (no log recorded before the
+    /// handler, or nothing new): the design's "skipped and noted".
+    Skipped(String),
+    /// New bytes exist but could not be read completely: never success.
+    Uncertain(String),
+}
+
+/// Read the error-log bytes written since `before` (plugin-platform §6.7
+/// criterion 4): `tail -c +<size+1>` reads from the recorded size to the end,
+/// and the log's size and identity are checked before and after the read.
+/// A rotated, replaced or truncated log, more than [`MAX_LOG_BYTES`] of new
+/// text, or a failed or short read is [`LogRead::Uncertain`], never a
+/// silently shortened window (audit P2 M-3).
+pub fn read_new_log<T: ProbeTarget>(t: &mut T, log: &str, before: Option<LogStat>) -> LogRead {
+    let Some(b) = before else {
+        return LogRead::Skipped(
+            "the error log could not be read safely before the handler".to_string(),
+        );
+    };
+    let same = |s: &LogStat| s.dev == b.dev && s.ino == b.ino;
+    let Some(n1) = t.log_stat(log) else {
+        return LogRead::Uncertain(
+            "the error log is gone or no longer safely readable after the handler (rotated?)"
+                .to_string(),
+        );
+    };
+    if !same(&n1) {
+        return LogRead::Uncertain(
+            "the error log was replaced after the handler (rotated?)".to_string(),
+        );
+    }
+    if n1.size < b.size {
+        return LogRead::Uncertain(
+            "the error log shrank after the handler (truncated or rotated)".to_string(),
+        );
+    }
+    if n1.size == b.size {
+        return LogRead::Skipped("no new error-log bytes".to_string());
+    }
+    let too_much = || {
+        LogRead::Uncertain(format!(
+            "more than {} bytes of error-log text were written since the handler; the probe does not read that much",
+            MAX_LOG_BYTES
+        ))
+    };
+    let expected = n1.size - b.size;
+    if expected > MAX_LOG_BYTES {
+        return too_much();
+    }
+    let Some(cmd) = b
+        .size
+        .checked_add(1)
+        .and_then(|from| ProbeCommand::tail_from(from, log))
+    else {
+        return LogRead::Uncertain("not a log the probe may read".to_string());
+    };
+    let out = match t.probe(&cmd) {
+        Ok(o) => o,
+        Err(e) => return LogRead::Uncertain(format!("the error log could not be read: {}", e)),
+    };
+    if !matches!(out.completion, Completion::Exited(0)) || out.stdout_truncated {
+        return LogRead::Uncertain("the error log could not be read completely".to_string());
+    }
+    let got = out.stdout.len() as u64;
+    if got > MAX_LOG_BYTES {
+        return too_much();
+    }
+    if got < expected {
+        return LogRead::Uncertain(
+            "the read returned fewer bytes than were written since the handler (truncated or rotated during the read)"
+                .to_string(),
+        );
+    }
+    match t.log_stat(log) {
+        Some(n2) if same(&n2) && n2.size >= b.size + got => LogRead::Bytes(out.stdout),
+        _ => LogRead::Uncertain(
+            "the error log was replaced, truncated or became unreadable during the read"
+                .to_string(),
+        ),
     }
 }
 
@@ -413,8 +524,9 @@ pub trait ProbeTarget {
     /// The pidfile's bytes (`None`: absent), read through the trusted,
     /// non-following reader.
     fn read_small(&mut self, path: &str) -> Result<Option<Vec<u8>>, String>;
-    /// The size of a regular file (`None`: absent or not safely readable).
-    fn file_size(&mut self, path: &str) -> Option<u64>;
+    /// Size and identity of a regular file, not following a final symbolic
+    /// link (`None`: absent, not a regular file or not safely readable).
+    fn log_stat(&mut self, path: &str) -> Option<LogStat>;
     /// One fixed probe command.
     fn probe(&mut self, cmd: &ProbeCommand) -> Result<Output, String>;
     /// Seconds on the controller clock (monotonic within a run).
@@ -491,11 +603,11 @@ pub fn run_worker_generation<T: ProbeTarget>(
         Ok(w) => w,
         Err(v) => return (v, notes),
     };
-    let log_size = params.error_log.as_deref().and_then(|l| t.file_size(l));
+    let log = params.error_log.as_deref().and_then(|l| t.log_stat(l));
     let before = Before {
         master,
         workers,
-        log_size,
+        log,
     };
     // The handler.
     let start = t.clock_secs();
@@ -525,27 +637,17 @@ pub fn run_worker_generation<T: ProbeTarget>(
             },
             None => Vec::new(),
         };
-        let (new_log, log_skipped) = match params.error_log.as_deref() {
-            None => (None, Some("the OS profile names no error log".to_string())),
-            Some(log) => {
-                let now = t.file_size(log);
-                match new_log_window(before.log_size, now) {
-                    Ok(n) => match ProbeCommand::tail_bytes(n, log)
-                        .ok_or_else(|| "not a log the probe may read".to_string())
-                        .and_then(|c| t.probe(&c))
-                    {
-                        Ok(out)
-                            if matches!(out.completion, Completion::Exited(0))
-                                && !out.stdout_truncated =>
-                        {
-                            (Some(out.stdout), None)
-                        }
-                        Ok(_) => (None, Some("the error log could not be read".to_string())),
-                        Err(e) => (None, Some(e)),
-                    },
-                    Err(why) => (None, Some(why)),
-                }
-            }
+        let (new_log, log_skipped, log_uncertain) = match params.error_log.as_deref() {
+            None => (
+                None,
+                Some("the OS profile names no error log".to_string()),
+                None,
+            ),
+            Some(log) => match read_new_log(t, log, before.log) {
+                LogRead::Bytes(b) => (Some(b), None, None),
+                LogRead::Skipped(why) => (None, Some(why), None),
+                LogRead::Uncertain(why) => (None, None, Some(why)),
+            },
         };
         let after = After {
             pidfile_master: pm,
@@ -554,6 +656,7 @@ pub fn run_worker_generation<T: ProbeTarget>(
             since_handler_secs: since,
             new_log,
             log_skipped,
+            log_uncertain,
         };
         match decide_worker_generation(&before, &after, last, &mut notes) {
             Verdict::Pending => t.wait(POLL_SECS),
@@ -584,7 +687,11 @@ mod tests {
         Before {
             master: 100,
             workers: vec![row(101, 100, 500), row(102, 100, 500)],
-            log_size: Some(1000),
+            log: Some(LogStat {
+                size: 1000,
+                dev: 1,
+                ino: 2,
+            }),
         }
     }
 
@@ -596,6 +703,7 @@ mod tests {
             since_handler_secs: since,
             new_log: Some(b"2026/12/04 [notice] 1#1: signal process started\n".to_vec()),
             log_skipped: None,
+            log_uncertain: None,
         }
     }
 
@@ -791,14 +899,6 @@ mod tests {
         ] {
             assert!(parse_pidfile(bad).is_err(), "{:?}", bad);
         }
-        assert_eq!(new_log_window(Some(10), Some(30)).unwrap(), 20);
-        assert_eq!(
-            new_log_window(Some(0), Some(10_000_000)).unwrap(),
-            MAX_LOG_BYTES
-        );
-        assert!(new_log_window(Some(30), Some(10)).is_err());
-        assert!(new_log_window(Some(30), Some(30)).is_err());
-        assert!(new_log_window(None, Some(30)).is_err());
     }
 
     #[test]
@@ -819,11 +919,21 @@ mod tests {
         assert!(is_probe_shape(c.program(), c.args()));
         let c = ProbeCommand::ps_children(100);
         assert!(is_probe_shape(c.program(), c.args()));
-        let c = ProbeCommand::tail_bytes(512, "/var/log/nginx/error.log").unwrap();
+        let c = ProbeCommand::tail_from(1001, "/var/log/nginx/error.log").unwrap();
+        assert_eq!(
+            c.args(),
+            &[
+                "-c".to_string(),
+                "+1001".into(),
+                "--".into(),
+                "/var/log/nginx/error.log".into()
+            ][..]
+        );
         assert!(is_probe_shape(c.program(), c.args()));
-        assert!(ProbeCommand::tail_bytes(0, "/x").is_none());
-        assert!(ProbeCommand::tail_bytes(MAX_LOG_BYTES + 1, "/x").is_none());
-        assert!(ProbeCommand::tail_bytes(5, "x").is_none());
+        let c = ProbeCommand::tail_from(u64::MAX, "/x").unwrap();
+        assert!(is_probe_shape(c.program(), c.args()));
+        assert!(ProbeCommand::tail_from(0, "/x").is_none());
+        assert!(ProbeCommand::tail_from(5, "x").is_none());
         let c = ProbeCommand::matchpathcon("/etc/nginx/conf.d/sinter-a.conf").unwrap();
         assert!(is_probe_shape(c.program(), c.args()));
         assert!(ProbeCommand::matchpathcon("/etc/../x").is_none());
@@ -833,8 +943,15 @@ mod tests {
             (PS, s(&["-e"])),
             (PS, s(&["-o", "pid=,comm=", "-p", "1"])),
             (TAIL, s(&["-f", "/var/log/x"])),
-            (TAIL, s(&["-c", "999999999", "--", "/x"])),
-            (TAIL, s(&["-c", "5", "/x", "--"])),
+            // a count of trailing bytes (the window that shifts with appends)
+            (TAIL, s(&["-c", "512", "--", "/x"])),
+            (TAIL, s(&["-c", "+0", "--", "/x"])),
+            (TAIL, s(&["-c", "+", "--", "/x"])),
+            (TAIL, s(&["-c", "+-5", "--", "/x"])),
+            (TAIL, s(&["-c", "++5", "--", "/x"])),
+            (TAIL, s(&["-c", "+99999999999999999999999", "--", "/x"])),
+            (TAIL, s(&["-c", "+5", "/x", "--"])),
+            (TAIL, s(&["-c", "+5", "--", "x"])),
             ("/bin/ps", s(&["-o", "pid=,ppid=,etimes=", "-p", "1"])),
             (MATCHPATHCON, s(&["-n", "/x"])),
             ("/usr/bin/systemctl", s(&["reload", "nginx"])),
@@ -861,6 +978,15 @@ mod tests {
         children: Box<dyn FnMut(u64) -> Vec<ProcRow>>,
         log: Vec<u8>,
         log_growth: Vec<u8>,
+        /// The log's inode (a change models rotation).
+        log_ino: u64,
+        /// Bytes another writer appends between the size check and `tail`.
+        append_during_read: Vec<u8>,
+        /// Replace the log by a new empty file just before `tail` opens it.
+        rotate_during_read: bool,
+        /// Truncate the log to this size right after `tail` read it.
+        truncate_after_read: Option<usize>,
+        tail_truncated: bool,
         ps_fail: bool,
         cmds: Vec<String>,
         waits: u64,
@@ -870,17 +996,32 @@ mod tests {
         fn read_small(&mut self, _p: &str) -> Result<Option<Vec<u8>>, String> {
             Ok(self.pidfile.clone())
         }
-        fn file_size(&mut self, _p: &str) -> Option<u64> {
-            Some(self.log.len() as u64)
+        fn log_stat(&mut self, _p: &str) -> Option<LogStat> {
+            Some(LogStat {
+                size: self.log.len() as u64,
+                dev: 7,
+                ino: self.log_ino,
+            })
         }
         fn probe(&mut self, cmd: &ProbeCommand) -> Result<Output, String> {
             assert!(is_probe_shape(cmd.program(), cmd.args()));
             self.cmds
                 .push(format!("{} {}", cmd.program(), cmd.args().join(" ")));
             if cmd.program() == TAIL {
-                let n: usize = cmd.args()[1].parse().unwrap();
-                let s = self.log.len().saturating_sub(n);
-                return Ok(exited(0, std::str::from_utf8(&self.log[s..]).unwrap()));
+                let extra = std::mem::take(&mut self.append_during_read);
+                self.log.extend(extra);
+                if std::mem::take(&mut self.rotate_during_read) {
+                    self.log.clear();
+                    self.log_ino += 1;
+                }
+                let from: usize = cmd.args()[1].strip_prefix('+').unwrap().parse().unwrap();
+                let s = (from - 1).min(self.log.len());
+                let mut o = exited(0, std::str::from_utf8(&self.log[s..]).unwrap());
+                o.stdout_truncated = self.tail_truncated;
+                if let Some(n) = self.truncate_after_read.take() {
+                    self.log.truncate(n);
+                }
+                return Ok(o);
             }
             if self.ps_fail {
                 return Ok(Output {
@@ -932,6 +1073,11 @@ mod tests {
             children,
             log: b"old line\n".to_vec(),
             log_growth: Vec::new(),
+            log_ino: 40,
+            append_during_read: Vec::new(),
+            rotate_during_read: false,
+            truncate_after_read: None,
+            tail_truncated: false,
             ps_fail: false,
             cmds: Vec::new(),
             waits: 0,
@@ -1059,5 +1205,218 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("error-log criterion skipped")));
+    }
+
+    /// A target whose workers change to a new generation right after the
+    /// handler (criterion 3 alone would say `Effective`).
+    fn new_generation() -> PT {
+        pt(Box::new(|c| {
+            if c < 101 {
+                vec![row(501, 500, 9000)]
+            } else {
+                vec![row(600, 500, 0)]
+            }
+        }))
+    }
+
+    const EMERG: &[u8] = b"2026/12/05 [emerg] 1#1: bind() failed (13: Permission denied)\n";
+
+    #[test]
+    fn m3_an_emergency_line_is_found_although_the_log_grows_during_the_read() {
+        // Audit P2 M-3 PoC (a): [emerg] after the handler, then 200 bytes
+        // appended between the size check and the read. `tail -c +N` reads
+        // from the recorded size, so the line stays in the window.
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(EMERG);
+            t.append_during_read = vec![b'y'; 200];
+            Ok(())
+        });
+        assert_eq!(
+            v.code(),
+            Some(ReasonCode::ReloadNotEffective),
+            "{v:?} {notes:?}"
+        );
+        assert!(v.reason().unwrap().contains("[emerg]"));
+        // Only appends during the read, no [emerg]: still decided from all of
+        // the new bytes.
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(b"notice: reconfiguring\n");
+            t.append_during_read = b"notice: more\n".to_vec();
+            Ok(())
+        });
+        assert_eq!(v, Verdict::Effective, "{notes:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn m3_more_new_log_than_the_cap_is_never_effective() {
+        // Audit P2 M-3 PoC (b): [emerg] followed by 70 KiB of new log text.
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(EMERG);
+            t.log.extend_from_slice(&vec![b'z'; 70 * 1024]);
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        assert!(v.reason().unwrap().contains("not confirmed"));
+        assert!(
+            notes.iter().any(|n| n.contains("more than 65536 bytes")),
+            "{notes:?}"
+        );
+        // Nothing was read past the cap: no tail ran.
+        assert!(!t.cmds.iter().any(|c| c.starts_with(TAIL)), "{:?}", t.cmds);
+        // Exactly at the cap: read and decided.
+        let mut t = new_generation();
+        let (v, _) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(&vec![b'z'; MAX_LOG_BYTES as usize]);
+            Ok(())
+        });
+        assert_eq!(v, Verdict::Effective);
+        // Below the cap at the size check, beyond it after appends during the
+        // read: not decided.
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(b"x\n");
+            t.append_during_read = vec![b'z'; MAX_LOG_BYTES as usize];
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?} {notes:?}");
+        // A capture the executor truncated: not decided.
+        let mut t = new_generation();
+        t.tail_truncated = true;
+        let (v, _) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(b"x\n");
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+    }
+
+    #[test]
+    fn m3_a_rotated_or_truncated_log_is_never_effective() {
+        // Rotated after the handler (new inode, bigger than before).
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log_ino += 1;
+            t.log = vec![b'n'; 4000];
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        assert!(notes.iter().any(|n| n.contains("replaced")), "{notes:?}");
+        // Truncated after the handler (same inode, smaller).
+        let mut t = new_generation();
+        let (v, _) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.truncate(2);
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        // Gone after the handler.
+        struct Gone(PT, bool);
+        impl ProbeTarget for Gone {
+            fn read_small(&mut self, p: &str) -> Result<Option<Vec<u8>>, String> {
+                self.0.read_small(p)
+            }
+            fn log_stat(&mut self, p: &str) -> Option<LogStat> {
+                if self.1 {
+                    None
+                } else {
+                    self.0.log_stat(p)
+                }
+            }
+            fn probe(&mut self, c: &ProbeCommand) -> Result<Output, String> {
+                self.0.probe(c)
+            }
+            fn clock_secs(&mut self) -> u64 {
+                self.0.clock_secs()
+            }
+            fn wait(&mut self, s: u64) {
+                self.0.wait(s)
+            }
+        }
+        let mut g = Gone(new_generation(), false);
+        let (v, _) = run_worker_generation(&mut g, &params(), |g| {
+            g.1 = true;
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        // Rotated between the size check and the read (tail opens the new,
+        // empty file: a short read).
+        let mut t = new_generation();
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(EMERG);
+            t.rotate_during_read = true;
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        assert!(notes.iter().any(|n| n.contains("fewer bytes")), "{notes:?}");
+        // Truncated right after the read (the size check after the read).
+        let mut t = new_generation();
+        t.truncate_after_read = Some(0);
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(b"notice\n");
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadUnknown), "{v:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("during the read")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn m3_an_undecided_log_never_turns_failure_into_success_and_keeps_failures() {
+        // Not decided + old generation still serving: not effective (the
+        // process criteria still decide failures), with the note.
+        let mut t = pt(Box::new(|_| vec![row(501, 500, 9000)]));
+        let (v, notes) = run_worker_generation(&mut t, &params(), |t| {
+            t.log.extend_from_slice(&vec![b'z'; 70 * 1024]);
+            Ok(())
+        });
+        assert_eq!(v.code(), Some(ReasonCode::ReloadNotEffective), "{v:?}");
+        assert!(notes
+            .iter()
+            .any(|n| n.starts_with("error-log criterion not decided")));
+        // decide_worker_generation directly.
+        let mut a = after(vec![row(201, 100, 1)], 3);
+        a.new_log = None;
+        a.log_uncertain = Some("rotated".into());
+        assert_eq!(d(&a, false).code(), Some(ReasonCode::ReloadUnknown));
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadUnknown));
+        // The skipped (design: noted) cases still let the process criteria
+        // decide: no log before the handler.
+        let mut t = new_generation();
+        struct NoLogBefore(PT, bool);
+        impl ProbeTarget for NoLogBefore {
+            fn read_small(&mut self, p: &str) -> Result<Option<Vec<u8>>, String> {
+                self.0.read_small(p)
+            }
+            fn log_stat(&mut self, p: &str) -> Option<LogStat> {
+                if self.1 {
+                    self.0.log_stat(p)
+                } else {
+                    None
+                }
+            }
+            fn probe(&mut self, c: &ProbeCommand) -> Result<Output, String> {
+                self.0.probe(c)
+            }
+            fn clock_secs(&mut self) -> u64 {
+                self.0.clock_secs()
+            }
+            fn wait(&mut self, s: u64) {
+                self.0.wait(s)
+            }
+        }
+        t.log.clear();
+        let mut n = NoLogBefore(t, false);
+        let (v, notes) = run_worker_generation(&mut n, &params(), |n| {
+            n.1 = true;
+            Ok(())
+        });
+        assert_eq!(v, Verdict::Effective);
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("skipped: the error log could not be read safely before")));
     }
 }

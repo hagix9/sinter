@@ -41,7 +41,7 @@
 //! scripted fakes in the tests.
 
 use super::exec::ValidatorCall;
-use super::include::{check_placement, glob_match, is_leftover_name, Include};
+use super::include::{check_placement, glob_match_entries, is_leftover_name, Include};
 use super::reason::ReasonCode;
 use super::verify::VerifiedOp;
 use crate::executor::Completion;
@@ -225,6 +225,14 @@ pub struct TreePlan {
 }
 
 /// What the pipeline needs besides the candidates.
+///
+/// Precondition (audit P2 L-2, recorded for P3): `run` does not scan the main
+/// configuration itself. The caller derives `live_includes` and
+/// `candidate_includes` with [`super::include::scan`] from the bytes it
+/// observed, and the tree plan's `mirrors` and `managed_glob` with
+/// `managed_include`, `check_include_roots` and `relative_mirrors`, refusing
+/// on any error. P2 has no such caller; the P3 wiring must do this inside
+/// one function and test it end to end.
 pub struct Inputs<'a> {
     pub candidates: Vec<Candidate>,
     pub tree: Option<TreePlan>,
@@ -658,9 +666,12 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
     // Step 5: the staged tree and the validator.
     if let (Some(tp), Some(op)) = (&inp.tree, inp.validator) {
         match build_and_validate(t, tp, op, inp) {
-            Validation::Valid(notes) => {
+            Validation::Valid(left) => {
                 out.validated = true;
-                out.notes.extend(notes);
+                // §6.8 rule 5: every staging directory or tree left is listed
+                // (audit P2 L-3); the next apply refuses at step 0 until the
+                // Owner removes it.
+                out.leftovers.extend(left);
             }
             Validation::Failed(m, left) => {
                 out.leftovers.extend(left);
@@ -745,7 +756,7 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
                 out.published.push(c.path.clone());
                 match cl {
                     Cleanup::Clean => {}
-                    Cleanup::Left(_) => out.notes.push(cl.describe()),
+                    Cleanup::Left(_) => out.leftovers.push(cl.describe()),
                     Cleanup::LinkRemains(_) | Cleanup::Unknown => {
                         out.leftovers.push(cl.describe());
                         let rest: Vec<Option<T::Staged>> = staged.clone();
@@ -846,6 +857,7 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
 }
 
 enum Validation {
+    /// Valid; what the tree cleanup left (listed as leftovers, §6.8 rule 5).
     Valid(Vec<String>),
     Failed(String, Vec<String>),
     NotBuilt(String, Vec<String>),
@@ -859,7 +871,6 @@ fn build_and_validate<T: PublishTarget>(
     op: &VerifiedOp,
     inp: &Inputs<'_>,
 ) -> Validation {
-    let mut notes = Vec::new();
     if !crate::fsvtree::relpath_ok(&tp.main_rel)
         || !crate::fsvtree::relpath_ok(&tp.managed_rel)
         || !super::fields::path_syntax_ok(&tp.root)
@@ -904,7 +915,7 @@ fn build_and_validate<T: PublishTarget>(
         Err(e) => return Validation::NotBuilt(format!("{}: {}", tp.managed_dir, e.msg), vec![]),
     };
     for n in names {
-        if !glob_match(&tp.managed_glob, &n) || cand_names.contains(&n) {
+        if !glob_match_entries(&tp.managed_glob, &n) || cand_names.contains(&n) {
             continue;
         }
         let path = format!("{}/{}", tp.managed_dir, n);
@@ -989,9 +1000,7 @@ fn build_and_validate<T: PublishTarget>(
     let res = t.validate(&call);
     match res {
         Ok(Completion::Exited(c)) if op.exit_map().contains_key(&c) => {
-            let left = finish(t, &tree);
-            notes.extend(left);
-            Validation::Valid(notes)
+            Validation::Valid(finish(t, &tree))
         }
         Ok(Completion::Exited(c)) => {
             let left = finish(t, &tree);

@@ -795,6 +795,7 @@ fn an_include_that_could_read_a_staging_place_is_refused() {
         span: (0, 0),
         quote: None,
         line: 2,
+        recursive: false,
     }];
     let o = run(&mut t, &i);
     assert_eq!(code(&o), "path_refused", "{:?}", o.reason);
@@ -926,16 +927,18 @@ fn tree_build_failures_are_refused_before_publication() {
     let o = run(&mut t, &inputs(&cat, vec![site(b"z\n")]));
     assert_eq!(code(&o), "publish_failed");
     assert!(!t.has("tree_make"));
-    // The tree discard left something: reported as a note on success.
+    // The tree discard left something: listed as a leftover on success
+    // (§6.8 rule 5, audit P2 L-3), not only as a note.
     let mut t = Fake::new();
     t.tree_discard_answer = Cleanup::Left("/etc/nginx/.sinter-vtree.AbCd1234".into());
     let o = run(&mut t, &inputs(&cat, vec![site(b"z\n")]));
     assert_eq!(o.status, Status::Published);
     assert!(
-        o.notes.iter().any(|n| n.contains(".sinter-vtree.")),
+        o.leftovers.iter().any(|n| n.contains(".sinter-vtree.")),
         "{:?}",
-        o.notes
+        o.leftovers
     );
+    assert!(!o.notes.iter().any(|n| n.contains(".sinter-vtree.")));
 }
 
 #[test]
@@ -990,6 +993,54 @@ fn a_published_file_whose_staging_link_remains_needs_attention() {
     assert_eq!(code(&o), "publish_failed");
     assert_eq!(o.change, Change::Changed);
     assert!(!o.leftovers.is_empty());
+}
+
+#[test]
+fn an_empty_staging_directory_left_after_publication_is_a_leftover() {
+    // §6.8 rule 5 (audit P2 L-3): listed in leftovers, the publication stands.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    t.publish_answer.insert(
+        format!("{}/sinter-site.conf", CONFD),
+        Published::Yes(Cleanup::Left("/etc/nginx/conf.d/.sinter-stage.x".into())),
+    );
+    let o = run(&mut t, &inputs(&cat, vec![site(b"z\n")]));
+    assert_eq!(o.status, Status::Published, "{:?}", o.reason);
+    assert!(
+        o.leftovers.iter().any(|l| l.contains(".sinter-stage.x")),
+        "{:?}",
+        o.leftovers
+    );
+}
+
+#[test]
+fn the_tree_mirrors_no_dot_file_the_product_glob_would_skip() {
+    // Audit P2 L-1: Nginx glob(3) and Apache fnmatch do not let a wildcard
+    // match a leading dot, so the validator must not read such a file either.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    t.dirs
+        .get_mut(CONFD)
+        .unwrap()
+        .extend([".sinter-hidden.conf".to_string(), "zz.conf".to_string()]);
+    t.files.insert(
+        format!("{}/.sinter-hidden.conf", CONFD),
+        file(b"broken {\n", 20, Some(LBL)),
+    );
+    t.files.insert(
+        format!("{}/zz.conf", CONFD),
+        file(b"server { listen 83; }\n", 21, Some(LBL)),
+    );
+    let mut i = inputs(&cat, vec![site(b"z\n")]);
+    i.tree.as_mut().unwrap().managed_glob = "*.conf".into();
+    let o = run(&mut t, &i);
+    assert_eq!(o.status, Status::Published, "{:?}", o.reason);
+    let rels: Vec<&str> = t.tree_files.iter().map(|(r, _, _)| r.as_str()).collect();
+    assert!(rels.contains(&"conf.d/zz.conf"), "{rels:?}");
+    assert!(
+        !rels.iter().any(|r| r.contains(".sinter-hidden")),
+        "{rels:?}"
+    );
 }
 
 #[test]
