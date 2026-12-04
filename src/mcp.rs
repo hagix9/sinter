@@ -1591,7 +1591,80 @@ mod tests {
             out["status"],
             json!("success"),
             "{}",
-            &out.to_string()[..2000.min(out.to_string().len())]
+            out.to_string().chars().take(2000).collect::<String>()
+        );
+    }
+
+    /// RECHECK R-1: `vars.big in vars.e` with `e: []`.
+    fn empty_list_manifest(n: usize, when: bool) -> String {
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!(
+            "version: 1\nvars:\n  big:\n    value: [{items}]\n  e:\n    value: []\nresources:\n"
+        );
+        for i in 0..n {
+            if when {
+                m.push_str(&format!(
+                    "  - id: r{i}\n    type: package\n    when: \"vars.big in vars.e\"\n    with:\n      name: p{i}\n      state: present\n"
+                ));
+            } else {
+                m.push_str(&format!(
+                    "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{{{{vars.big in vars.e}}}}/r{i}\"\n      content: x\n"
+                ));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn a_large_needle_against_an_empty_list_exhausts_the_load_budget() {
+        // Each evaluation measures a 200,000-element left side: 200 of them
+        // pass the total budget of one load. On 7b29a06 this was valid.
+        let out = tool_validate_manifest(&json!({ "manifest": empty_list_manifest(200, false) }))
+            .unwrap();
+        assert_eq!(out["valid"], json!(false), "{out}");
+        let text = out.to_string();
+        assert!(
+            text.contains("evaluation_limit") && text.contains("total evaluation work"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_large_needle_against_an_empty_list_exhausts_the_plan_budget() {
+        let e =
+            tool_plan(&json!({ "manifest": empty_list_manifest(200, true), "target": "rocky9" }))
+                .expect_err("the plan run must stop at the total budget");
+        assert_eq!(e.category, "plan_error", "{e:?}");
+        assert!(
+            e.message
+                .contains("when evaluation error: evaluation_limit:")
+                && e.message.contains("total evaluation work"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_large_with_looped_over_many_items_is_refused_in_validate() {
+        // RECHECK R-3: 1 MB of content looped over 400 items would copy
+        // 400 MB; the load refuses it before copying.
+        let content = "x".repeat(1_000_000);
+        let items: Vec<String> = (0..400).map(|i| format!("i{i}")).collect();
+        let m = format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    loop: [{}]\n    with:\n      path: \"/x/{{{{ item }}}}\"\n      content: {content}\n",
+            items.join(", ")
+        );
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(
+            out["valid"],
+            json!(false),
+            "{}",
+            out.to_string().chars().take(300).collect::<String>()
+        );
+        assert!(
+            out.to_string().contains("loop_expansion_limit"),
+            "{}",
+            out.to_string().chars().take(300).collect::<String>()
         );
     }
 

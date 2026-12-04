@@ -268,6 +268,7 @@ fn prepare_in_budget(
         plugin_ctx: plugin_ctx.clone(),
         plugins: None,
         expanded: BTreeMap::new(),
+        loop_expanded_bytes: 0,
     };
     state.load(entry)?;
     Ok(Prepared {
@@ -690,6 +691,73 @@ struct LoadState {
     /// Plugin resource id (and loop instance id) -> the ids of the built-in
     /// resources it expanded into (plugin-platform §6.1.1).
     expanded: BTreeMap<String, Vec<String>>,
+    /// Size of every loop instance expanded so far ([`loop_instance_bytes`]),
+    /// bounded by [`MAX_LOOP_EXPANSION_BYTES`] (RECHECK R-3).
+    loop_expanded_bytes: usize,
+}
+
+/// Most total size of the resources one load may expand from loops: each
+/// loop instance copies the declaration's `with` and its item, so a large
+/// `with` looped over many items would otherwise use memory far beyond the
+/// size of the recipe. Each instance counts [`LOOP_INSTANCE_OVERHEAD_BYTES`]
+/// plus the size of its `with` and item ([`loop_instance_bytes`]); more is
+/// the load error `loop_expansion_limit` (RECHECK R-3).
+pub const MAX_LOOP_EXPANSION_BYTES: usize = 16 * 1024 * 1024;
+
+/// The fixed share of one loop instance: at most 16,384 instances of a tiny
+/// body fit in [`MAX_LOOP_EXPANSION_BYTES`].
+pub const LOOP_INSTANCE_OVERHEAD_BYTES: usize = 1024;
+
+/// The approximate size of a value for the loop expansion bound: string
+/// bytes, 8 per scalar and per container, plus map key bytes.
+pub fn value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => s.len(),
+        Value::List(l) => l
+            .iter()
+            .fold(8usize, |a, x| a.saturating_add(value_bytes(x))),
+        Value::Map(m) => m.iter().fold(8usize, |a, (k, x)| {
+            a.saturating_add(k.len()).saturating_add(value_bytes(x))
+        }),
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 8,
+    }
+}
+
+/// The size one loop instance counts against [`MAX_LOOP_EXPANSION_BYTES`].
+pub fn loop_instance_bytes(with: &BTreeMap<String, Value>, item: &Value) -> usize {
+    let with_bytes = with.iter().fold(8usize, |a, (k, x)| {
+        a.saturating_add(k.len()).saturating_add(value_bytes(x))
+    });
+    LOOP_INSTANCE_OVERHEAD_BYTES
+        .saturating_add(with_bytes)
+        .saturating_add(value_bytes(item))
+}
+
+/// Count the loop instances of `id` before any of them is copied; refuse the
+/// load when the total passes [`MAX_LOOP_EXPANSION_BYTES`].
+fn charge_loop_expansion(
+    state: &mut LoadState,
+    id: &str,
+    with: &BTreeMap<String, Value>,
+    items: &[Value],
+) -> Result<()> {
+    let with_bytes = loop_instance_bytes(with, &Value::Null) - 8;
+    let mut total = state.loop_expanded_bytes;
+    for item in items {
+        total = total
+            .saturating_add(with_bytes)
+            .saturating_add(value_bytes(item));
+        if total > MAX_LOOP_EXPANSION_BYTES {
+            return Err(SinterError::schema(format!(
+                "{}: loop_expansion_limit: the loops of this recipe expand to more than {} bytes \
+                 (each instance copies its `with` and item, plus {} bytes); use fewer items or \
+                 move large content into a template file",
+                id, MAX_LOOP_EXPANSION_BYTES, LOOP_INSTANCE_OVERHEAD_BYTES
+            )));
+        }
+    }
+    state.loop_expanded_bytes = total;
+    Ok(())
 }
 
 /// A resource declaration as written, retained for declaration-level
@@ -1017,6 +1085,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
             });
         }
         Some(items) => {
+            charge_loop_expansion(state, &decl.id, decl_with, items)?;
             for (i, item) in items.iter().enumerate() {
                 state.resources.push(RawResource {
                     id: format!("{}[{}]", decl.id, i),
@@ -1129,6 +1198,9 @@ fn expand_plugin_resource(
     state: &mut LoadState,
     set: &crate::plugin::PluginSet,
 ) -> Result<()> {
+    if let Some(items) = &decl.loop_values {
+        charge_loop_expansion(state, &decl.id, &decl.with, items)?;
+    }
     let instances: Vec<(String, Option<usize>, Option<Value>)> = match &decl.loop_values {
         None => vec![(decl.id.clone(), None, None)],
         Some(items) => items

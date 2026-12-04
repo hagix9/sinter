@@ -281,3 +281,40 @@ fn many_unclosed_interpolation_openers_load_in_linear_time() {
     // loader's scans (evaluation reports it when the content is rendered).
     load("e0-unclosed", &r).unwrap();
 }
+
+/// RECHECK R-3: a loop of 16 instances whose total size is exactly the limit
+/// loads; one byte more is refused before any instance is copied.
+#[test]
+fn loop_expansion_is_bounded_per_load() {
+    use sinter::model::{loop_instance_bytes, MAX_LOOP_EXPANSION_BYTES};
+    use sinter::value::Value;
+    use std::collections::BTreeMap;
+    let path = "/tmp/e0-loop-{{ item }}";
+    let items: Vec<String> = (b'a'..=b'p').map(|c| (c as char).to_string()).collect();
+    assert_eq!(items.len(), 16);
+    // Size of one instance with an empty content and a one-byte item.
+    let mut with = BTreeMap::new();
+    with.insert("path".to_string(), Value::Str(path.to_string()));
+    with.insert("content".to_string(), Value::Str(String::new()));
+    let base = loop_instance_bytes(&with, &Value::Str("a".into()));
+    let content_len = MAX_LOOP_EXPANSION_BYTES / 16 - base;
+    let content = "x".repeat(content_len);
+    with.insert("content".to_string(), Value::Str(content.clone()));
+    assert_eq!(
+        16 * loop_instance_bytes(&with, &Value::Str("a".into())),
+        MAX_LOOP_EXPANSION_BYTES
+    );
+    let recipe = |items: &[String]| {
+        format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    loop: [{}]\n    with:\n      path: \"{path}\"\n      content: {content}\n",
+            items.join(", ")
+        )
+    };
+    let m = load("e0-loop-at-limit", &recipe(&items)).unwrap();
+    assert_eq!(m.resources.len(), 16);
+    let mut over = items.clone();
+    over[15] = "pq".to_string();
+    let e = load("e0-loop-over", &recipe(&over)).unwrap_err();
+    assert!(e.starts_with("f: loop_expansion_limit:"), "{e}");
+    assert!(!e.contains("xxxx"), "the message carries no content: {e}");
+}

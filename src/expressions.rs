@@ -1265,6 +1265,9 @@ fn charge_total(n: usize) -> Result<(), ExprError> {
 /// The work units of handling `v` once: one per node, one per 8 bytes of
 /// string. Counting stops once it passes `cap`, so measuring a value costs
 /// no more than the budget that is left.
+/// The result never understates the work done to compute it: a container
+/// whose children alone would pass `cap` is not walked at all (each child
+/// is at least one unit), so measuring costs at most about `cap` units.
 fn value_work(v: &Value, cap: usize) -> usize {
     let mut total = 0usize;
     let mut stack: Vec<&Value> = vec![v];
@@ -1272,8 +1275,16 @@ fn value_work(v: &Value, cap: usize) -> usize {
         total = total.saturating_add(1);
         match v {
             Value::Str(s) => total = total.saturating_add(s.len() / 8),
-            Value::List(l) => stack.extend(l.iter()),
+            Value::List(l) => {
+                if total.saturating_add(l.len()) > cap {
+                    return total.saturating_add(l.len());
+                }
+                stack.extend(l.iter());
+            }
             Value::Map(m) => {
+                if total.saturating_add(m.len()) > cap {
+                    return total.saturating_add(m.len());
+                }
                 for (k, x) in m {
                     total = total.saturating_add(k.len() / 8);
                     stack.push(x);
@@ -1288,10 +1299,14 @@ fn value_work(v: &Value, cap: usize) -> usize {
     total
 }
 
+/// Work units left in the open budget (0 when none is open).
+fn remaining_work() -> usize {
+    TOTAL_WORK.with(|t| t.get()).unwrap_or(0)
+}
+
 /// Charge the work of handling `v` once.
 fn charge_value(v: &Value) -> Result<(), ExprError> {
-    let cap = TOTAL_WORK.with(|t| t.get()).unwrap_or(0);
-    charge_total(value_work(v, cap))
+    charge_total(value_work(v, remaining_work()))
 }
 
 /// Turn an evaluator value into an [`EvalVal`]; a borrowed value is copied
@@ -1606,9 +1621,13 @@ impl<'a> Ctx<'_, 'a> {
             Value::List(items) => {
                 self.step(items.len())?;
                 // Each element is compared with the needle: charge the list
-                // once and the needle once per element.
+                // once and the needle once per element, and at least once
+                // (measuring the needle is itself work, also for an empty
+                // list; RECHECK R-1). The needle is measured only up to the
+                // budget left, so measuring never exceeds what is charged.
                 charge_value(&hay)?;
-                charge_total(value_work(&needle, usize::MAX).saturating_mul(items.len()))?;
+                let needle_work = value_work(&needle, remaining_work());
+                charge_total(needle_work.saturating_mul(items.len().max(1)))?;
                 // Every element must be comparable with the left side, so the
                 // result never depends on where a match is.
                 let mut found = false;
@@ -3669,6 +3688,50 @@ mod tests {
         };
         let v = eval_expr(&parse_expr("registers.r.stdout").unwrap(), &sc).unwrap();
         assert_eq!(v.val, Some(Value::Str("ok\n".into())));
+    }
+
+    #[test]
+    fn a_large_needle_is_charged_also_against_an_empty_list() {
+        // RECHECK R-1: measuring the left side of `in` is work even when the
+        // list is empty; before, it was charged 0 and repeated without limit.
+        let mut vars = big_vars();
+        vars.insert("e".to_string(), EvalVal::known(Value::List(vec![])));
+        let e = with_eval_budget_of(5_000_000, || {
+            for _ in 0..100 {
+                eval_in(&vars, "vars.big in vars.e")?;
+            }
+            Ok::<(), ExprError>(())
+        })
+        .unwrap_err();
+        assert!(e.0.contains("total"), "{e}");
+        // One evaluation is charged at least the size of the needle.
+        with_eval_budget_of(1_100_000, || {
+            assert_eq!(
+                eval_in(&vars, "vars.big in vars.e").unwrap().val,
+                Some(Value::Bool(false))
+            );
+            assert!(eval_in(&vars, "vars.big in vars.e")
+                .unwrap_err()
+                .0
+                .contains("total"));
+        });
+        // A needle larger than the budget left is refused without walking
+        // all of it.
+        let e = with_eval_budget_of(1_000, || eval_in(&vars, "vars.big in vars.e")).unwrap_err();
+        assert!(e.0.contains("total"), "{e}");
+    }
+
+    #[test]
+    fn measuring_a_value_stops_at_the_cap() {
+        let big = Value::List(vec![Value::List(vec![Value::Int(0); 10]); 100_000]);
+        // Uncapped: 1 + 100,000 x 11 nodes.
+        assert_eq!(value_work(&big, usize::MAX), 1_100_001);
+        // Capped: the outer list alone passes the cap, so nothing is walked
+        // and the result is still above the cap.
+        let w = value_work(&big, 50_000);
+        assert!(w > 50_000, "{w}");
+        assert!(w <= 1_100_001, "{w}");
+        assert_eq!(value_work(&Value::List(vec![]), 0), 1);
     }
 
     // ---- M-2: finding the closing `}}` of every `{{` is linear ----

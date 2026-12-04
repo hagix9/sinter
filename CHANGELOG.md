@@ -19,7 +19,10 @@ All notable changes to Sinter are documented in this file.
   variable given to `in` or a function) are load errors (exit 2). One evaluation is limited to
   10,000 steps, and all evaluation of one load, or of one run on one host, to a total of
   20,000,000 work units counting the size of the values compared, scanned, built or copied out
-  (`evaluation_limit`); a reference no longer copies the value it reads. `outputs`, `probes` and `resources` are reserved names and
+  (`evaluation_limit`); a reference no longer copies the value it reads. Plan and apply are
+  budgeted separately and apply also charges register values that plan sees as Unknown, so a run
+  that planned successfully can stop in apply with `evaluation_limit` (before changing the
+  resource being evaluated; earlier resources stay applied). `outputs`, `probes` and `resources` are reserved names and
   refused. Existing expressions keep their meaning; expressions that were refused before
   (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
   or local approval: a value with `{{ }}` is still not a literal for the operate policy.
@@ -57,6 +60,13 @@ All notable changes to Sinter are documented in this file.
   template with many unclosed `{{` took time quadratic in its length (tens of seconds for
   100 KB, hours for a 4 MiB manifest given to the read-only MCP tools). The closing positions
   are now computed in one pass. What counts as an interpolation is unchanged.
+- **Loop expansion is bounded (E0 recheck finding R-3, pre-existing).** Each loop instance copied
+  the whole `with`, so a large value looped over many items (both written in one manifest, for
+  example one given to the read-only MCP validate tool) used memory far beyond the recipe's size
+  (1 MB of content over 400 items: about 476 MB). The loops of one load may now expand to at most
+  16 MiB (each instance counts 1,024 bytes plus the size of its `with` and item); more is the load
+  error `loop_expansion_limit` (exit 2), raised before the loop is copied. Loop semantics are
+  otherwise unchanged; no published example comes near the limit.
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
   C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
   its built-in type and also when the model no longer names plugins, at request, approver
