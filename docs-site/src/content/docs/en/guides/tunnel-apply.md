@@ -225,7 +225,8 @@ refuses to run on any deviation.
    target's `hosts:` entry only: the `groups:` layer is not used through the
    tunnel, and names the recipe does not declare are dropped. Neither is
    reported. Put every value a tunnel apply needs in `vars:` or `hosts:`, and
-   check the values in the review before signing.
+   check in the reviewed diff that the planned values are the intended ones
+   before signing.
 
 2. **Review and approve** (you, on the controller terminal):
 
