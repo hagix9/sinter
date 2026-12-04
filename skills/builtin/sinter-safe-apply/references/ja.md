@@ -4,10 +4,14 @@
 
 - **この Skill は権限を与えず、何も承認せず、どのツールも有効化できません。**
   読んだことが変更の許可になることはありません。
-- 現在利用できる Sinter の MCP ツールは 8 つの読み取り専用ツールです:
+- 既定の Sinter の MCP ツールは 8 つの読み取り専用ツールです:
   `sinter_get_version`、`sinter_classify_platform`、`sinter_validate_manifest`、
   `sinter_inspect_manifest`、`sinter_plan`、`sinter_list_targets`、
   `sinter_plan_host`、`sinter_audit_host`。
+  opt-in の `operate` プロファイル（`[operate] enabled = true`、v1.17.0+）を
+  有効にすると、ツールが 11 個加わります。そのうち 3 個
+  （`sinter_request_apply`、`sinter_withdraw_request`、`sinter_request_cancel`）
+  は記録を作りますが、Owner の署名なしにホストを変えるものはありません。
 - **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。opt-in の
   Tunnel apply（`operate` プロファイル、Linux の runner、v1.17.0+）でも、
   クライアントにできるのは管理者が公開したレシピの apply を
@@ -112,11 +116,12 @@ sinter approvals list                                         # 未使用、使�
 
 常に拒否されるパスがあります（例: `/etc/sudoers*`、`/etc/ssh/`、`.ssh`
 ディレクトリ、`/etc/passwd`、`/etc/shadow`）。高リスクのパス（例:
-`/etc/systemd/`、PAM、cron、`/root`）は class high で、高リスク用の署名の
+`/etc/systemd/`、PAM、cron、`/root` の下のファイル）は class high で、高リスク用の署名の
 規則が必要です。拒否されるものも、コントローラ
-上で人が判断して `sinter apply` すれば使えます。これらの拒否は v1.18.0 で追加
+上で人が判断して `sinter apply` すれば使えます。`validate`、`env`、setuid / setgid のモード、
+特権グループとシェル、上記の `sysctl` キー、`dnf_repository` の拒否は v1.18.0 で追加
 されました。それより前のトンネルは拒否しないので、公開するレシピから除いて
-ください。
+ください。上の一覧はすべてではありません。基準は operate policy です。
 
 ## apply 結果の読み方
 

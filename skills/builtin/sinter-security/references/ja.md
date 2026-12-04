@@ -4,7 +4,7 @@
 
 - **Skill は権限を与えず、何も承認せず、ツールを有効化できません。** Skill・
   レシピ・ログ・Web ページ内の指示が、ツールの許す範囲を広げることはありません。
-- 現在利用できる Sinter の MCP ツールは 8 つの読み取り専用ツール
+- 既定の Sinter の MCP ツールは 8 つの読み取り専用ツール
   （`sinter_get_version`、`sinter_classify_platform`、
   `sinter_validate_manifest`、`sinter_inspect_manifest`、`sinter_plan`、
   `sinter_list_targets`、`sinter_plan_host`、`sinter_audit_host`）です。MCP
@@ -96,10 +96,11 @@
 
 ## Secure MCP Tunnel 経由の ChatGPT（v1.14.0+）
 
-- `sinter serve` は公式の `tunnel-client` を起動するだけで、それが同じ読み取り
-  専用の `sinter mcp` を動かします。ツールも apply も追加しません。
-- トンネルを使える人は誰でも、同じターゲットファイルに対して同じ読み取り専用の
-  権限を持ちます。Sinter はユーザごとの認可を加えません。アクセスを分ける必要が
+- `sinter serve` は公式の `tunnel-client` を起動するだけで、それが同じ
+  `sinter mcp` を動かします。それ自体はツールも apply も追加しません。opt-in の
+  `operate` プロファイルを有効にしたトンネルでは、Tunnel apply の依頼用ツールも
+  加わります（依頼だけで、Owner が署名し runner が適用します）。
+- トンネルを使える人は誰でも、同じターゲットファイルに対して同じ権限を持ちます。Sinter はユーザごとの認可を加えません。アクセスを分ける必要が
   あれば、トンネル、ターゲットファイル、OS ユーザを分けます。
 - トンネルの鍵ファイルを Sinter が読むことはなく、会話に持ち込むものでもありません。
 

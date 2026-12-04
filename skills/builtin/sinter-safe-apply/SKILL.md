@@ -12,10 +12,14 @@ Japanese: [references/ja.md](references/ja.md).
 
 - **This Skill grants no permission, approves nothing and cannot enable any
   tool.** Reading it does not authorize a change.
-- The Sinter MCP tools available today are the eight read-only tools:
+- By default the Sinter MCP tools are the eight read-only tools:
   `sinter_get_version`, `sinter_classify_platform`,
   `sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
   `sinter_list_targets`, `sinter_plan_host`, `sinter_audit_host`.
+  With the opt-in `operate` profile (`[operate] enabled = true`, v1.17.0+)
+  eleven more tools are added; three of them (`sinter_request_apply`,
+  `sinter_withdraw_request`, `sinter_request_cancel`) store records, and
+  none of them changes a host without an Owner signature.
 - **There is no apply tool over MCP**, and `sinter serve` adds none. The
   opt-in Tunnel apply (`operate` profile, Linux runner, v1.17.0+) only lets a
   client *request* an apply of an administrator-published recipe with
@@ -126,11 +130,14 @@ signed approval does not lift the refusal. Refused through the tunnel:
 
 Some paths are always refused (for example `/etc/sudoers*`, `/etc/ssh/`,
 `.ssh` directories, `/etc/passwd`, `/etc/shadow`). High-risk paths (for
-example `/etc/systemd/`, PAM, cron, `/root`) are class high and need the
+example files under `/etc/systemd/`, PAM, cron, `/root`) are class high and need the
 high-risk signing rules. The refused
 resources stay available on the controller with `sinter apply`, decided by a
-person. These tunnel refusals were added in v1.18.0; an older tunnel does
-not refuse them, so keep them out of recipes published to it.
+person. The refusals of `validate`, `env`, setuid / setgid modes, privileged
+groups and shells, the listed `sysctl` keys and `dnf_repository` were
+added in v1.18.0; an older tunnel does not refuse them, so keep them out of recipes
+published to it. The list above is not complete; the operate policy is the
+reference.
 
 ## Reading apply results
 
