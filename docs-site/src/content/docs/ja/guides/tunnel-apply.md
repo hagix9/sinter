@@ -72,7 +72,7 @@ Sinter v1.17.0 は、次のものも tunnel 経由で受け付けます。`file`
 root への道を残します。修正を含む版（v1.18.0 で予定）を使うまでは：
 
 - `file` や `directory` の `mode` に setuid か setgid のビットがある（4 桁の
-  先頭が `2`、`4`、`6`、`7`。例：`"4755"`、`"2775"`）レシピを公開しない。
+  先頭が `2` から `7`。例：`"4755"`、`"2775"`、`"3775"`）レシピを公開しない。
   `content` がなくても既存のファイルを変更します
 - `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
   `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
@@ -89,13 +89,23 @@ root への道を残します。修正を含む版（v1.18.0 で予定）を使�
   書かない（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` でパッケージ
   マネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
   スクリプトを実行します）
-- `sinter approve --show` で、署名する内容に同じ値がないか確認する
+- `path`、`link` の `target`、`user` の `home`、`state` に `{{` を含むレシピ
+  （およびそのレシピと一緒に使う変数ファイル）を公開しない。v1.17.0 は変数で
+  組み立てたパスを書かれたままでしか判定しないため、レシピの既定値や変数
+  ファイルで常に拒否されるパス（`.ssh` ディレクトリなど）や allow-list の外に
+  向けることができ、この方法で組み立てた高リスクのパスはクラス `low` に
+  なります（独立監査 H-1）
+- `sinter approve --show` で、署名する内容に同じ値や変数で組み立てたパスが
+  ないか確認する
 
 修正後は、これらを理由付きで tunnel 経由では拒否します（例：
 `<id>: a setuid or setgid mode (04000/02000) is refused through the tunnel: …`、
 意味：「setuid や setgid の mode は tunnel 経由では拒否します」）。他人が
-書き込める mode はクラスが high になります。端末での `sinter apply` の動作は
-変わりません。
+書き込める mode はクラスが high になります。パスの規則は変数を適用した後の
+パスで判定し、`sinter approve` はその値を `applies to: path = …` と表示します。
+`link` の `target`、`user` の `home`、すべての `state` は `{{ … }}` を使わずに
+書く必要があり、`user` の `home` もパスの規則の対象になります。端末での
+`sinter apply` の動作は変わりません。
 :::
 
 ## 保証すること、しないこと

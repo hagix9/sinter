@@ -66,9 +66,9 @@ They do not make the runner run code, but they leave a way to root for local
 accounts or the kernel. Until a release with the fixes (planned v1.18.0):
 
 - do not publish a recipe whose `file` or `directory` has a `mode` with a
-  setuid or setgid bit (four digits starting with `2`, `4`, `6` or `7`, such
-  as `"4755"` or `"2775"`), also without `content`: it changes an existing
-  file;
+  setuid or setgid bit (four digits whose first digit is `2` to `7`, such
+  as `"4755"`, `"2775"` or `"3775"`), also without `content`: it changes an
+  existing file;
 - do not publish a `user` with `group` or `groups` naming `root`, `wheel`,
   `sudo`, `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`,
   `shadow`, `adm`, `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff` or `sys`, with
@@ -83,13 +83,22 @@ accounts or the kernel. Until a release with the fixes (planned v1.18.0):
   `mirrorlist`, `metalink` and `gpgkey` can point the package manager at
   another repository and key; packages from it run scripts as root), and do
   not list `dnf_repository` in `resource_types`;
+- do not publish a recipe, or a variables file used with one, in which a
+  `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`:
+  v1.17.0 checks a path built from variables only as written, so a recipe
+  default or a variables file can point it into an always-refused path
+  (such as a `.ssh` directory) or outside the allow-list, and a high-risk
+  path built this way is class `low` (independent audit H-1);
 - check what you are asked to sign in `sinter approve --show` for the same
-  values.
+  values, and for paths built from variables.
 
 With the fixes these are refused through the tunnel with a reason (for
 example `<id>: a setuid or setgid mode (04000/02000) is refused through the
-tunnel: …`), and a mode others can write is classed high. `sinter apply` on
-the terminal is unchanged.
+tunnel: …`), and a mode others can write is classed high. The path rules
+read the path with the variables applied, which `sinter approve` shows as
+`applies to: path = …`; a `link` `target`, a `user` `home` and any `state`
+must be literals, and a `user` `home` is under the path rules too.
+`sinter apply` on the terminal is unchanged.
 :::
 
 ## What it guarantees, and what it does not

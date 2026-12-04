@@ -293,7 +293,14 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   `package`, `dnf_module` and `command` (P0-R1, audit A-1), and the value
   rules of P0-R2 (setuid/setgid modes, root-equivalent groups, shells
   outside a fixed list, the `root` account, dangerous kernel parameters),
-  and the `dnf_repository` type (P0-R3, re-check S-5).
+  and the `dnf_repository` type (P0-R3, re-check S-5). Since v1.17.1
+  (independent audit H-1) the path rules and the class read the applied
+  value: the frozen `path` (variables applied at load), recorded under
+  `desired.resolved` with the applied `name` of a `package` or `service`
+  when the declared text is interpolated, and shown by the approver; a
+  `link` `target`, a `user` `home` (now under the path rules, L-5) and
+  every `state` must be literals; anything not available as a value is
+  refused.
 - Secrets in runner-executed applies: the runner is unattended, so only age identities usable without a TTY passphrase (a recipient key file readable by `sinter-runner` only) can be used; a recipe needing a passphrase-protected identity is refused at claim with a clear reason (apply it on the terminal instead). The decrypted value never enters the run store, the ledger or MCP output.
 - Inline proposals (`allow_inline_proposals`) are off by default: only
   administrator-published recipes can be requested.
