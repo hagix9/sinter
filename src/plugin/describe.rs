@@ -459,6 +459,7 @@ fn describe_v2(src: &Sources<'_>, id: &str, version: &str, bytes: &[u8]) -> Resu
                                 k.clone(),
                                 match v {
                                     PartValue::Field(f) => format!("{{{}}}", f),
+                                    PartValue::Os(t, k) => format!("{{os.{}.{}}}", t.name(), k),
                                     PartValue::Literal(l) => match l {
                                         crate::value::Value::Str(s) => s.clone(),
                                         other => value_json(other).to_string(),

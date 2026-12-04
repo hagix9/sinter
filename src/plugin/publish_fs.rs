@@ -65,6 +65,7 @@ impl PublishTarget for TargetFs {
             )));
         }
         let bytes = self.read_nofollow_checked(path).map_err(fail)?;
+        let nlink = self.hard_links(path).map_err(fail)?;
         let after = self.inspect(path).map_err(fail)?;
         if after.kind != ObjKind::File
             || (
@@ -101,6 +102,7 @@ impl PublishTarget for TargetFs {
                 .map(|(n, v)| (n.clone(), v.clone()))
                 .collect(),
             label,
+            nlink,
         })
     }
 

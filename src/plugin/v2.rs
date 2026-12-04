@@ -46,8 +46,10 @@ pub const CORE_CAPABILITIES: &[(&str, u32)] = &[
     // plugin declares it).
     ("describe", 1),
     // `[[type.expand]]`: expansion into built-in `package` and `service`
-    // resources with an origin record.
-    ("expand", 1),
+    // resources with an origin record. Version 2 (v1.18.0 P3) adds the
+    // OS-profile references `{os.packages.<key>}` and `{os.units.<key>}` in
+    // part values, resolved per target from the selected profile.
+    ("expand", 2),
     // Format-1 facets over a first-party catalog.
     ("facet", 1),
     // The field kinds of `fields.rs` (every format-2 plugin declares it).
@@ -251,6 +253,47 @@ pub enum PartValue {
     Literal(Value),
     /// The whole value of this field of the plugin resource.
     Field(String),
+    /// `expand@2`: an entry of the selected OS profile's `packages` or
+    /// `units` table (`{os.packages.<key>}`, `{os.units.<key>}`), resolved
+    /// for each target from its facts. Every supported profile has the key
+    /// (checked when the plugin is verified).
+    Os(OsTable, String),
+}
+
+/// The OS-profile tables a part value may reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OsTable {
+    Packages,
+    Units,
+}
+
+impl OsTable {
+    pub fn name(self) -> &'static str {
+        match self {
+            OsTable::Packages => "packages",
+            OsTable::Units => "units",
+        }
+    }
+
+    /// The entry of this table in a profile.
+    pub fn get(self, p: &super::osprofile::OsProfile, key: &str) -> Option<String> {
+        match self {
+            OsTable::Packages => p.packages.get(key).cloned(),
+            OsTable::Units => p.units.get(key).cloned(),
+        }
+    }
+}
+
+/// `{os.packages.<key>}` / `{os.units.<key>}` → (table, key).
+fn os_reference(s: &str) -> Option<(OsTable, &str)> {
+    let inner = s.strip_prefix("{os.")?.strip_suffix('}')?;
+    let (table, key) = inner.split_once('.')?;
+    let table = match table {
+        "packages" => OsTable::Packages,
+        "units" => OsTable::Units,
+        _ => return None,
+    };
+    lower_ident(key, 32).then_some((table, key))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,6 +381,46 @@ impl TypeInfoV2 {
             }
         }
         Ok(out)
+    }
+}
+
+impl TypeInfoV2 {
+    /// v1.18.0 P3 per-host `path_under` (fields.rs [`RootLookup`]): every
+    /// `path_under` value (defaults applied) must be strictly below the root
+    /// of the profile selected for the target. The error starts with
+    /// `path_refused`, names the field, the root and the profile, never the
+    /// value.
+    pub fn check_host_paths(
+        &self,
+        values: &BTreeMap<String, Value>,
+        profile: &super::osprofile::OsProfile,
+    ) -> std::result::Result<(), String> {
+        for (name, spec) in &self.fields {
+            let Some(root) = super::fields::path_under_root(&spec.kind) else {
+                continue;
+            };
+            let Some(v) = values.get(name) else {
+                continue;
+            };
+            let root_path = profile.paths.get(root).map(String::as_str);
+            if super::fields::check_host_path(&spec.kind, v, root_path).is_err() {
+                return Err(ReasonCode::PathRefused.msg(format!(
+                    "field {} is not below {} ({}) of OS profile {}, which this target uses (the value is not shown)",
+                    name,
+                    root,
+                    root_path.unwrap_or("not defined"),
+                    profile.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the type has a `path_under` field.
+    pub fn has_path_fields(&self) -> bool {
+        self.fields
+            .values()
+            .any(|f| super::fields::path_under_root(&f.kind).is_some())
     }
 }
 
@@ -674,6 +757,7 @@ pub(crate) fn verify_plugin_v2(
         )));
     }
     let mut declared: BTreeSet<&str> = BTreeSet::new();
+    let mut declared_version: BTreeMap<&str, u32> = BTreeMap::new();
     for c in &p.requires_core {
         let (name, ver) = parse_capability(c).ok_or_else(|| {
             refuse(format!(
@@ -688,6 +772,7 @@ pub(crate) fn verify_plugin_v2(
                 shown, name
             )));
         }
+        declared_version.insert(name, ver);
         if !core_provides(name, ver) {
             return Err(refuse(format!(
                 "{}: requires Core capability {}@{}, which this Sinter does not provide (it provides {})",
@@ -990,17 +1075,63 @@ pub(crate) fn verify_plugin_v2(
                         )));
                     }
                     let pv = match v {
+                        toml::Value::String(s) if s.starts_with("{os.") => {
+                            // expand@2: an OS-profile reference.
+                            if declared_version.get("expand").copied().unwrap_or(0) < 2 {
+                                return Err(refuse(format!(
+                                    "{}: {} names an OS-profile reference, which needs requires_core to list expand@2",
+                                    pctx, k
+                                )));
+                            }
+                            let (table, key) = os_reference(s).ok_or_else(|| {
+                                refuse(format!(
+                                    "{}: {} must be {{os.packages.<key>}} or {{os.units.<key>}}",
+                                    pctx, k
+                                ))
+                            })?;
+                            let sink_ok = matches!(
+                                (e.type_.as_str(), k.as_str(), table),
+                                ("package", "name", OsTable::Packages)
+                                    | ("service", "name", OsTable::Units)
+                            );
+                            if !sink_ok {
+                                return Err(refuse(format!(
+                                    "{}: {{os.{}.*}} cannot fill {} of a {} part (packages fill a package name, units a service name)",
+                                    pctx,
+                                    table.name(),
+                                    k,
+                                    e.type_
+                                )));
+                            }
+                            let support = os.as_ref().expect("checked above");
+                            let missing: Vec<&str> = support
+                                .supported()
+                                .filter(|pr| table.get(pr, key).is_none())
+                                .map(|pr| pr.name.as_str())
+                                .collect();
+                            if !missing.is_empty() {
+                                return Err(refuse(format!(
+                                    "{}: {} names {{os.{}.{}}}, which OS profile(s) {} of the type do not define",
+                                    pctx,
+                                    k,
+                                    table.name(),
+                                    key,
+                                    missing.join(", ")
+                                )));
+                            }
+                            PartValue::Os(table, key.to_string())
+                        }
                         toml::Value::String(s) => {
                             match s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
                                 Some(field) if !field.contains(['{', '}']) => {
                                     let spec = fields.get(field).ok_or_else(|| {
-                                    refuse(format!(
-                                        "{}: {} names {{{}}}, which is not a field of the type (OS-profile references are not supported by this Sinter)",
-                                        pctx,
-                                        k,
-                                        printable(field)
-                                    ))
-                                })?;
+                                        refuse(format!(
+                                            "{}: {} names {{{}}}, which is not a field of the type",
+                                            pctx,
+                                            k,
+                                            printable(field)
+                                        ))
+                                    })?;
                                     let sink_ok = match (k.as_str(), &spec.kind) {
                                         ("enabled", Kind::Scalar(Scalar::Bool)) => true,
                                         ("enabled", _) => false,

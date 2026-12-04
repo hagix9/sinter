@@ -458,7 +458,9 @@ fn capability_names_parse_and_unknown_or_newer_ones_are_refused() {
         assert!(parse_capability(bad).is_none(), "{}", bad);
     }
     assert!(core_provides("expand", 1));
-    assert!(!core_provides("expand", 2));
+    // v1.18.0 P3: expand@2 (OS-profile references); expand@3 does not exist.
+    assert!(core_provides("expand", 2));
+    assert!(!core_provides("expand", 3));
     assert!(!core_provides("discover.collect", 1));
 
     for (from, to, needle) in [
@@ -469,8 +471,8 @@ fn capability_names_parse_and_unknown_or_newer_ones_are_refused() {
         ),
         (
             "\"expand@1\"",
-            "\"expand@2\"",
-            "requires Core capability expand@2",
+            "\"expand@3\"",
+            "requires Core capability expand@3",
         ),
         (
             "\"describe@1\"]",
@@ -718,7 +720,8 @@ fn expansion_parts_cannot_widen_what_a_plugin_can_do() {
             Box::new(|b: String| {
                 b.replacen("name = \"{package}\"", "name = \"{os.packages.main}\"", 1)
             }),
-            "OS-profile references are not supported",
+            // The demo plugin declares expand@1 only (v1.18.0 P3).
+            "needs requires_core to list expand@2",
         ),
         (
             "unknown field reference",
@@ -1938,4 +1941,317 @@ fn every_example_of_a_registered_plugin_validates() {
     let (_, t) = set.expansion_type("demo.server").unwrap();
     assert_eq!(t.examples.len(), 1);
     t.check_values(&t.examples[0].with, "example").unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P3: expand@2 (OS-profile references) and per-host path_under
+// ---------------------------------------------------------------------------
+
+const PROFILES_P3: &str = r#"format = 2
+kind = "os_profiles"
+id = "demo2"
+
+[profile.el9]
+family = "redhat"
+os_id = ["rocky"]
+version_major = [9, 9]
+arch = ["x86_64", "aarch64"]
+paths = { web_root = "/srv/www" }
+units = { main = "web9.service" }
+packages = { main = "web9" }
+
+[profile.el10]
+family = "redhat"
+os_id = ["rocky"]
+version_major = [10, 10]
+arch = ["x86_64", "aarch64"]
+paths = { web_root = "/var/www" }
+units = { main = "web10.service" }
+packages = { main = "web10-core" }
+"#;
+const PROFILES_P3_FILE: &str = "profiles/demo2-0.1.0.profile.toml";
+
+fn demo2_plugin(edit: impl Fn(String) -> String) -> String {
+    edit(format!(
+        r#"format = 2
+id = "demo2"
+version = "0.1.0"
+requires_core = ["expand@2", "fields@1", "os_profile@1", "describe@1"]
+registry = [{{ file = "{PROFILES_P3_FILE}", sha256 = "{}" }}]
+doc = {{ en = "Demo plugin with OS-profile references.", ja = "OS プロファイル参照のデモ。" }}
+
+[[type]]
+name = "demo2.server"
+doc = {{ en = "The web server of the target's OS.", ja = "対象 OS の Web サーバー。" }}
+fields.enabled = {{ kind = "bool", optional = true, default = true, doc = {{ en = "Start at boot.", ja = "起動時に開始する。" }} }}
+fields.docroot = {{ kind = "path_under", root = "web_root", optional = true, doc = {{ en = "Document root.", ja = "ドキュメント ルート。" }} }}
+
+[[type.expand]]
+part = "package"
+type = "package"
+with = {{ name = "{{os.packages.main}}", state = "present" }}
+
+[[type.expand]]
+part = "service"
+type = "service"
+with = {{ name = "{{os.units.main}}", state = "running", enabled = "{{enabled}}" }}
+"#,
+        sha256_hex(PROFILES_P3.as_bytes())
+    ))
+}
+
+fn setup_demo2(edit: impl Fn(String) -> String) -> Setup {
+    let mut s = Setup::new();
+    s.v2.data.push((
+        PROFILES_P3_FILE.to_string(),
+        sha256_hex(PROFILES_P3.as_bytes()),
+        PROFILES_P3.as_bytes().to_vec(),
+    ));
+    s.add("demo2", "0.1.0", &demo2_plugin(edit), true);
+    s
+}
+
+const DEMO2: &str =
+    "version: 1\nplugins:\n  - { id: demo2, version: 0.1.0 }\nresources:\n  - id: web\n    type: demo2.server\n    with: {}\n";
+
+#[test]
+fn p3_expand2_parts_carry_every_profile_entry_and_a_deterministic_placeholder() {
+    let s = setup_demo2(|b| b);
+    let m = s.model(DEMO2).unwrap();
+    let pkg = m.resources.iter().find(|r| r.id == "web/package").unwrap();
+    let svc = m.resources.iter().find(|r| r.id == "web/service").unwrap();
+    // Until the target is known: the first supported profile's entry (the
+    // type names no `os`, so every profile in name order: el10, el9).
+    assert_eq!(pkg.with.get("name"), Some(&Value::Str("web10-core".into())));
+    assert_eq!(
+        svc.with.get("name"),
+        Some(&Value::Str("web10.service".into()))
+    );
+    let o = pkg.plugin_origin.as_ref().unwrap();
+    assert_eq!(o.alternatives("name").unwrap(), ["web10-core", "web9"]);
+    let j = o.to_json();
+    assert_eq!(j["os_refs"][0]["table"], "packages");
+    assert_eq!(j["os_refs"][0]["entry"], "main");
+    // A part without OS references keeps the P1 record (digest unchanged).
+    let plain = setup_demo2(|b| {
+        b.replace(
+            "requires_core = [\"expand@2\"",
+            "requires_core = [\"expand@1\"",
+        )
+        .replace("{os.packages.main}", "web9")
+        .replace("{os.units.main}", "web9.service")
+    });
+    let pm = plain.model(DEMO2).unwrap();
+    let po = pm.resources[0].plugin_origin.as_ref().unwrap();
+    assert!(po.os_refs.is_empty());
+    assert!(po.to_json().get("os_refs").is_none());
+}
+
+#[test]
+fn p3_expand2_resolves_the_selected_profile_entry_per_target() {
+    use super::osprofile::HostFacts;
+    let s = setup_demo2(|b| b);
+    let m = s.model(DEMO2).unwrap();
+    let facts = |id: &'static str, v: &'static str| HostFacts {
+        os_id: id,
+        family: "redhat",
+        version: v,
+        arch: "aarch64",
+    };
+    let mut el10 = m.resources.clone();
+    super::expand::resolve_host(m.plugins.as_deref(), &mut el10, facts("rocky", "10.1")).unwrap();
+    let pkg = el10.iter().find(|r| r.id == "web/package").unwrap();
+    let svc = el10.iter().find(|r| r.id == "web/service").unwrap();
+    assert_eq!(pkg.with.get("name"), Some(&Value::Str("web10-core".into())));
+    assert_eq!(pkg.package_name.as_deref(), Some("web10-core"));
+    assert_eq!(svc.service_name.as_deref(), Some("web10.service"));
+    // No matching profile: unchanged (refused later with os_unsupported).
+    let mut other = m.resources.clone();
+    super::expand::resolve_host(m.plugins.as_deref(), &mut other, facts("fedora", "41")).unwrap();
+    for (a, b) in other.iter().zip(&m.resources) {
+        assert_eq!(a.with, b.with);
+        assert_eq!(a.package_name, b.package_name);
+        assert_eq!(a.service_name, b.service_name);
+    }
+
+    // End to end: the engine queries the selected profile's package.
+    let plan = |fake: FakeTarget| {
+        Engine::new(m.clone(), run_opts(Mode::Plan, fake))
+            .unwrap()
+            .run()
+            .unwrap()
+    };
+    let r10 = plan(FakeTarget::rocky10().as_root().with_package("web10-core"));
+    let p10 = r10
+        .resources
+        .iter()
+        .find(|r| r.id == "web/package")
+        .unwrap();
+    assert_eq!(p10.execution, Execution::Succeeded, "{:?}", p10.reason);
+    assert_eq!(p10.change, Change::None, "{:?}", p10.reason);
+    let r9 = plan(FakeTarget::rocky9().as_root().with_package("web10-core"));
+    let p9 = r9.resources.iter().find(|r| r.id == "web/package").unwrap();
+    assert_eq!(p9.change, Change::Changed, "{:?}", p9.reason);
+    // An unsupported target still fails closed before anything runs.
+    let ru = plan(FakeTarget::ubuntu2404().as_root());
+    let pu = ru.resources.iter().find(|r| r.id == "web/package").unwrap();
+    assert_eq!(pu.execution, Execution::Failed);
+    assert!(pu
+        .reason
+        .as_deref()
+        .unwrap()
+        .starts_with("os_unsupported: "));
+}
+
+#[test]
+fn p3_expand2_collisions_consider_every_profile_entry() {
+    let s = setup_demo2(|b| b);
+    // The placeholder is web10-core, but the part manages web9 on EL9: a
+    // second resource managing web9 is a collision on every target.
+    let e = msg(s.model(&format!(
+        "{}  - id: other\n    type: package\n    with: {{ name: web9, state: present }}\n",
+        DEMO2
+    )));
+    assert!(e.starts_with("schema_refused: "), "{}", e);
+    assert!(e.contains("package web9 is also managed by other"), "{}", e);
+    let e = msg(s.model(&format!(
+        "{}  - id: other\n    type: service\n    with: {{ name: web9, state: running }}\n",
+        DEMO2
+    )));
+    assert!(
+        e.contains("service web9.service is also managed by other"),
+        "{}",
+        e
+    );
+    assert!(s
+        .model(&format!(
+            "{}  - id: other\n    type: package\n    with: {{ name: unrelated, state: present }}\n",
+            DEMO2
+        ))
+        .is_ok());
+}
+
+#[test]
+fn p3_expand2_references_are_checked_when_the_plugin_is_verified() {
+    for (what, edit, needle) in [
+        (
+            "needs expand@2",
+            Box::new(|b: String| b.replace("\"expand@2\"", "\"expand@1\"")) as Edit,
+            "needs requires_core to list expand@2",
+        ),
+        (
+            "unit into package",
+            Box::new(|b: String| b.replace("{os.packages.main}", "{os.units.main}")),
+            "cannot fill name of a package part",
+        ),
+        (
+            "package into service",
+            Box::new(|b: String| b.replace("{os.units.main}", "{os.packages.main}")),
+            "cannot fill name of a service part",
+        ),
+        (
+            "paths table",
+            Box::new(|b: String| b.replace("{os.packages.main}", "{os.paths.web_root}")),
+            "must be {os.packages.<key>} or {os.units.<key>}",
+        ),
+        (
+            "bad key",
+            Box::new(|b: String| b.replace("{os.packages.main}", "{os.packages.Main}")),
+            "must be {os.packages.<key>} or {os.units.<key>}",
+        ),
+        (
+            "missing in a profile",
+            Box::new(|b: String| b.replace("{os.packages.main}", "{os.packages.extra}")),
+            "which OS profile(s) el10, el9 of the type do not define",
+        ),
+        (
+            "into state",
+            Box::new(|b: String| {
+                b.replace("state = \"present\" }", "state = \"{os.packages.main}\" }")
+            }),
+            "cannot fill state of a package part",
+        ),
+        (
+            "embedded",
+            Box::new(|b: String| b.replace("{os.packages.main}", "x{os.packages.main}")),
+            "literal without braces",
+        ),
+    ] {
+        let s = setup_demo2(edit);
+        let e = msg(s.load(&[("demo2", "0.1.0")]));
+        assert!(e.starts_with("plugin_refused: "), "{}: {}", what, e);
+        assert!(e.contains(needle), "{}: {}", what, e);
+    }
+}
+
+#[test]
+fn p3_path_under_is_any_root_at_load_and_the_selected_root_per_target() {
+    use super::osprofile::HostFacts;
+    let s = setup_demo2(|b| b);
+    let set = s.load(&[("demo2", "0.1.0")]).unwrap();
+    let (_, t) = set.expansion_type("demo2.server").unwrap();
+    let vals = |p: &str| BTreeMap::from([("docroot".to_string(), Value::Str(p.into()))]);
+    // At load: below the root of at least one supported profile.
+    for ok in ["/srv/www/a", "/var/www/a"] {
+        assert!(t.check_values(&vals(ok), "t").is_ok(), "{}", ok);
+    }
+    for bad in [
+        "/srv/www",
+        "/var/www",
+        "/opt/www/a",
+        "/var/wwwx/a",
+        "/var/www/../a",
+    ] {
+        let e = msg(t.check_values(&vals(bad), "t"));
+        assert!(e.starts_with("schema_refused: "), "{}", e);
+        assert!(!e.contains(bad), "{}", e);
+    }
+    // Per target: below the selected profile's root only.
+    let os = t.os.as_ref().unwrap();
+    let el9 = os
+        .select(HostFacts {
+            os_id: "rocky",
+            family: "redhat",
+            version: "9.6",
+            arch: "x86_64",
+        })
+        .unwrap();
+    let el10 = os
+        .select(HostFacts {
+            os_id: "rocky",
+            family: "redhat",
+            version: "10.1",
+            arch: "x86_64",
+        })
+        .unwrap();
+    assert!(t.check_host_paths(&vals("/srv/www/a"), el9).is_ok());
+    assert!(t.check_host_paths(&vals("/var/www/a"), el10).is_ok());
+    let e = t.check_host_paths(&vals("/var/www/a"), el9).unwrap_err();
+    assert!(
+        e.starts_with(
+            "path_refused: field docroot is not below web_root (/srv/www) of OS profile el9"
+        ),
+        "{}",
+        e
+    );
+    assert!(!e.contains("/var/www/a"), "{}", e);
+    assert!(t.check_host_paths(&vals("/srv/www/a"), el10).is_err());
+    // A list of paths and a profile without the root.
+    use super::fields::{check_host_path, Kind, Scalar};
+    let list = Kind::List {
+        of: Scalar::PathUnder {
+            root: "web_root".into(),
+        },
+        max_items: 4,
+    };
+    let lv = |a: &[&str]| Value::List(a.iter().map(|x| Value::Str(x.to_string())).collect());
+    assert!(check_host_path(&list, &lv(&["/srv/www/a", "/srv/www/b"]), Some("/srv/www")).is_ok());
+    assert_eq!(
+        check_host_path(&list, &lv(&["/srv/www/a", "/var/www/b"]), Some("/srv/www")),
+        Err(FieldError::NotUnderRoot)
+    );
+    assert_eq!(
+        check_host_path(&list, &lv(&["/srv/www/a"]), None),
+        Err(FieldError::NotUnderRoot)
+    );
 }

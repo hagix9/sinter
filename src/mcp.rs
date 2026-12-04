@@ -1999,6 +1999,7 @@ mod tests {
             plugin_version: "0.1.0".into(),
             plugin_sha256: "0".repeat(64),
             plugin_type: "demo.server".into(),
+            os_refs: Vec::new(),
         });
         assert!(model.plugins.is_none());
         let e = check_mcp_model_authority(&model).unwrap_err();

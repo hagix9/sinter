@@ -228,6 +228,7 @@ fn file(bytes: &[u8], ino: u64, label: Option<&str>) -> FileState {
             .map(|l| vec![("security.selinux".to_string(), format!("label:{}", l))])
             .unwrap_or_default(),
         label: label.map(String::from),
+        nlink: 1,
     }
 }
 
@@ -422,6 +423,7 @@ impl PublishTarget for Fake {
                     gid: s.gid,
                     xattrs: s.xattrs.clone(),
                     label,
+                    nlink: 1,
                 },
             );
         }
@@ -801,6 +803,27 @@ fn an_include_that_could_read_a_staging_place_is_refused() {
     assert_eq!(code(&o), "path_refused", "{:?}", o.reason);
     assert!(!t.has("stage") && !t.has("observe"));
     let _ = Family::Block;
+}
+
+#[test]
+fn p3_a_managed_file_with_several_hard_links_is_refused_before_any_change() {
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let path = format!("{}/sinter-site.conf", CONFD);
+    t.files.insert(path.clone(), {
+        let mut f = file(b"server { listen 80; }\n", 21, Some(LBL));
+        f.nlink = 2;
+        f
+    });
+    let o = run(
+        &mut t,
+        &inputs(&cat, vec![site(b"server { listen 8080; }\n")]),
+    );
+    assert_eq!(code(&o), "path_refused", "{:?}", o.reason);
+    assert!(o.reason.as_deref().unwrap().contains("has 2 hard links"));
+    assert_eq!(o.change, Change::None);
+    assert!(!t.has("stage") && !t.has("tree_make") && !t.has("validate") && !t.has("publish"));
+    assert_eq!(t.live_writes, 0);
 }
 
 #[test]

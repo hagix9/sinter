@@ -424,6 +424,15 @@ impl Engine {
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
         let (facts, target_uid, target_gid, home) = gather_target_info(&mut ex, opts.sudo)?;
+        // v1.18.0 P3: resolve the expand@2 OS-profile references of
+        // resources expanded from a plugin for this target, before anything
+        // reads them.
+        let mut model = model;
+        crate::plugin::expand::resolve_host(
+            model.plugins.clone().as_deref(),
+            &mut model.resources,
+            crate::plugin::osprofile::HostFacts::of(&facts),
+        )?;
         // Platform capability detection (DESIGN §8 phase F): the package
         // backend is selected from the detected OS identity, never guessed.
         // A recipe containing package resources on a platform without a
@@ -1390,7 +1399,20 @@ impl Engine {
         }
         let set = self.model.plugins.as_deref()?;
         let support = set.os_support(&res.type_, None)?;
-        support.select(facts).err()
+        let profile = match support.select(facts) {
+            Ok(p) => p,
+            Err(e) => return Some(e),
+        };
+        // v1.18.0 P3: a `path_under` value must be below the root of the
+        // profile this target selected (fields.rs, per-host root).
+        let info = set.plugins().iter().find_map(|p| p.type_info(&res.type_))?;
+        if !info.has_path_fields() {
+            return None;
+        }
+        match info.check_values(&res.with, &res.id) {
+            Ok(values) => info.check_host_paths(&values, profile).err(),
+            Err(e) => Some(e.message),
+        }
     }
 
     pub(crate) fn scope<'a>(

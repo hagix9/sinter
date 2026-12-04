@@ -89,6 +89,12 @@ pub struct FileState {
     pub xattrs: Vec<(String, String)>,
     /// The decoded SELinux label, if the file has one.
     pub label: Option<String>,
+    /// Hard link count of an existing file (0 when absent). A managed file
+    /// with more than one link is refused before anything is written
+    /// (v1.18.0 P3): replacing it by rename would leave its other names with
+    /// the old bytes, so the file Sinter reports as published would not be
+    /// the only configuration under those names.
+    pub nlink: u64,
 }
 
 impl FileState {
@@ -106,6 +112,7 @@ impl FileState {
             gid: 0,
             xattrs: Vec::new(),
             label: None,
+            nlink: 0,
         }
     }
 
@@ -601,6 +608,16 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
     let mut live: Vec<FileState> = Vec::with_capacity(inp.candidates.len());
     for c in &inp.candidates {
         match t.observe(&c.path) {
+            Ok(s) if s.exists && s.nlink != 1 => {
+                return out.fail(
+                    ReasonCode::PathRefused,
+                    Change::None,
+                    format!(
+                        "{} has {} hard links; Sinter does not replace a managed file that is also reachable under another name (find the other names with `find / -xdev -samefile {}`)",
+                        c.path, s.nlink, c.path
+                    ),
+                )
+            }
             Ok(s) => live.push(s),
             Err(e) => {
                 return out.fail(

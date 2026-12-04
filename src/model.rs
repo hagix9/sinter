@@ -1123,23 +1123,33 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
 /// unit name after systemctl's `.service` completion. Recipes without plugin
 /// resources are unaffected.
 fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
-    fn object(r: &FrozenResource) -> Option<(&'static str, String)> {
+    /// The objects a resource can manage: one name, or for an expand@2 part
+    /// the entry of every OS profile it can run on (v1.18.0 P3).
+    fn objects(r: &FrozenResource) -> Vec<(&'static str, String)> {
         let lit = |k: &str| match r.with.get(k) {
             Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => Some(s.clone()),
             _ => None,
         };
+        let names = |own: Option<String>| -> Vec<String> {
+            match r
+                .plugin_origin
+                .as_ref()
+                .and_then(|o| o.alternatives("name"))
+            {
+                Some(all) => all.to_vec(),
+                None => own.or_else(|| lit("name")).into_iter().collect(),
+            }
+        };
         match r.type_.as_str() {
-            "package" => r
-                .package_name
-                .clone()
-                .or_else(|| lit("name"))
-                .map(|n| ("package", n)),
-            "service" => r
-                .service_name
-                .clone()
-                .or_else(|| lit("name"))
-                .map(|n| ("service", canonical_unit(&n))),
-            _ => None,
+            "package" => names(r.package_name.clone())
+                .into_iter()
+                .map(|n| ("package", n))
+                .collect(),
+            "service" => names(r.service_name.clone())
+                .into_iter()
+                .map(|n| ("service", canonical_unit(&n)))
+                .collect(),
+            _ => Vec::new(),
         }
     }
     /// The unit systemctl acts on for a name: a name without a unit type
@@ -1170,19 +1180,18 @@ fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
         let Some(origin) = &a.plugin_origin else {
             continue;
         };
-        let Some(key) = object(a) else {
-            continue;
-        };
-        for (j, b) in frozen.iter().enumerate() {
-            if i == j || object(b).as_ref() != Some(&key) {
-                continue;
+        for key in objects(a) {
+            for (j, b) in frozen.iter().enumerate() {
+                if i == j || !objects(b).contains(&key) {
+                    continue;
+                }
+                // Two loop instances of the same plugin resource declaration
+                // naming the same object are one collision too.
+                return Err(crate::plugin::reason::ReasonCode::SchemaRefused.schema_error(format!(
+                    "{}: {} {} is also managed by {}; a resource expanded from plugin resource {} may not manage what another resource manages",
+                    a.id, key.0, key.1, b.id, origin.plugin_resource_id
+                )));
             }
-            // Two loop instances of the same plugin resource declaration
-            // naming the same object are one collision too.
-            return Err(crate::plugin::reason::ReasonCode::SchemaRefused.schema_error(format!(
-                "{}: {} {} is also managed by {}; a resource expanded from plugin resource {} may not manage what another resource manages",
-                a.id, key.0, key.1, b.id, origin.plugin_resource_id
-            )));
         }
     }
     Ok(())
