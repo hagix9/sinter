@@ -8,7 +8,8 @@
   `sinter_get_version`、`sinter_classify_platform`、`sinter_validate_manifest`、
   `sinter_inspect_manifest`、`sinter_plan`、`sinter_list_targets`、
   `sinter_plan_host`、`sinter_audit_host`。
-  opt-in の `operate` プロファイル（`[operate] enabled = true`、v1.17.0+）を
+  opt-in の `operate` プロファイル（`sinter serve` では `[operate] enabled =
+  true`、`sinter mcp` では `--profile operate`。v1.17.0+）を
   有効にすると、ツールが 11 個加わります。そのうち 3 個
   （`sinter_request_apply`、`sinter_withdraw_request`、`sinter_request_cancel`）
   は記録を作りますが、Owner の署名なしにホストを変えるものはありません。
@@ -119,9 +120,15 @@ sinter approvals list                                         # 未使用、使�
 `/etc/systemd/`、PAM、cron、`/root` の下のファイル）は class high で、高リスク用の署名の
 規則が必要です。拒否されるものも、コントローラ
 上で人が判断して `sinter apply` すれば使えます。`validate`、`env`、setuid / setgid のモード、
-特権グループとシェル、上記の `sysctl` キー、`dnf_repository` の拒否は v1.18.0 で追加
+特権グループとシェル、危険な `sysctl` キー（例: `kernel.modprobe`）、
+`dnf_repository` の拒否は v1.18.0 で追加
 されました。それより前のトンネルは拒否しないので、公開するレシピから除いて
 ください。上の一覧はすべてではありません。基準は operate policy です。
+
+公開済みの変数ファイルは、トンネル経由では共通の `vars:` と対象の `hosts:` の
+項目だけが使われます。`groups:` 層は使われず、宣言されていない名前は捨てられ、
+どちらも通知されません。グループ変数に頼ったトンネル経由の apply を見かけたら、
+この点を指摘してください。
 
 ## apply 結果の読み方
 

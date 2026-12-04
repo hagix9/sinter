@@ -16,7 +16,8 @@ Japanese: [references/ja.md](references/ja.md).
   `sinter_get_version`, `sinter_classify_platform`,
   `sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
   `sinter_list_targets`, `sinter_plan_host`, `sinter_audit_host`.
-  With the opt-in `operate` profile (`[operate] enabled = true`, v1.17.0+)
+  With the opt-in `operate` profile (`[operate] enabled = true` for `sinter
+  serve`, or `sinter mcp --profile operate`; v1.17.0+)
   eleven more tools are added; three of them (`sinter_request_apply`,
   `sinter_withdraw_request`, `sinter_request_cancel`) store records, and
   none of them changes a host without an Owner signature.
@@ -134,10 +135,16 @@ example files under `/etc/systemd/`, PAM, cron, `/root`) are class high and need
 high-risk signing rules. The refused
 resources stay available on the controller with `sinter apply`, decided by a
 person. The refusals of `validate`, `env`, setuid / setgid modes, privileged
-groups and shells, the listed `sysctl` keys and `dnf_repository` were
+groups and shells, dangerous `sysctl` keys (for example `kernel.modprobe`)
+and `dnf_repository` were
 added in v1.18.0; an older tunnel does not refuse them, so keep them out of recipes
 published to it. The list above is not complete; the operate policy is the
 reference.
+
+A published variables file is applied through the tunnel with its common
+`vars:` and the target's `hosts:` entry only; its `groups:` layer is not used
+and undeclared names are dropped, without a message. Point this out when
+someone relies on group variables for a tunnel apply.
 
 ## Reading apply results
 

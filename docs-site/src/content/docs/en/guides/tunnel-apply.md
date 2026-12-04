@@ -221,6 +221,12 @@ refuses to run on any deviation.
    read-only and stores a request; the answer contains the request id. Status:
    `queued (awaiting the Owner's signed approval)`.
 
+   A published `vars` file is applied with its common `vars:` and the
+   target's `hosts:` entry only: the `groups:` layer is not used through the
+   tunnel, and names the recipe does not declare are dropped. Neither is
+   reported. Put every value a tunnel apply needs in `vars:` or `hosts:`, and
+   check the values in the review before signing.
+
 2. **Review and approve** (you, on the controller terminal):
 
    ```sh
