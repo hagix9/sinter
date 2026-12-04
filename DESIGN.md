@@ -457,6 +457,8 @@ No lexical sorting by ID is used.
 
 A loop is a literal/static ordered list.
 
+Size bound (v1.18.0, E0 recheck finding R-3). Each loop instance copies the declaration's `with` and its item, so the loops of one load may expand to at most 16 MiB in total: every instance counts 1,024 bytes plus the size of its `with` and its item (string bytes, map key bytes, 8 per scalar and per container). More is the load error `loop_expansion_limit` (exit 2; `valid: false` from the MCP validate tool), raised before any instance of the offending loop is copied. At most 16,384 instances of a tiny body fit; loop semantics are otherwise unchanged.
+
 Example:
 
 - id: base_pkg
@@ -532,6 +534,8 @@ parentheses
 
 No user-defined functions exist in v0.1.
 
+Since v1.18.0 (E0) the closed list is extended by §7.9: `in` / `not in`, `??`, `is null` / `is not null`, the subscript `[ ]` and member access on structured values, and a closed list of functions. There are still no user-defined functions and no arithmetic.
+
 7.3 Namespaces and variable evaluation
 
 Names are resolved only through these explicit namespaces/symbols:
@@ -555,6 +559,8 @@ item inside a loop instance
 result.<field> inside changed_when
 
 Bare variable names are not allowed.
+
+Since v1.18.0 (E0) a reference may continue into a structured value (§7.9): vars.<name>.<key>, vars.<name>[0], vars.<name>["key"], item.<key>, template.<name>[1].<key>; registers.<name>["field"] is registers.<name>.<field>. The names outputs, probes and resources are reserved roots and refused ("not available in this version").
 
 v0.1 variable values are literals only. Variable values are not expressions and do not interpolate other variables. Therefore variable forward references and variable cycles do not exist. A variables file (§19.5) may replace a declared variable's literal for a run, per host or group; the replacement is a literal of the same type and is fixed before anything connects.
 
@@ -645,6 +651,42 @@ If interpolation is embedded in surrounding text, inserted values must be scalar
 Literal {{ is written as \{{.
 
 Sensitive values used in interpolation make the resulting value sensitive.
+
+7.9 Values, references, operators and limits (v1.18.0 E0)
+
+Status: implemented on the v1.18.0 development line (not released). Design: docs/design/v1.18.0/vars-facts-when-register-template.md §4. Ansible compatibility is not a goal.
+
+Values. An expression value is Known, Unknown or Absent.
+- Known: a value, with its sensitive flag (§31.3).
+- Unknown (§7.7): a value that exists but cannot be known in the current mode. It may carry a reason (register_not_run, apply_time_value, fact_unavailable, probe_unavailable, probe_stale, output_unknown) and the producer after which it becomes known; the reason is for records and messages only and never changes a result. Unknown is never read as a concrete value: every operator and function below gives Unknown for an Unknown operand, and && / || follow the §7.7 table.
+- Absent: a missing map key or a list index past the end. Absent is not null. It can be read only by defined(x) and x ?? y; anywhere else it is an error (missing_key, index_out_of_range). Absent stays Absent through the rest of a reference chain. Absent never leaves the evaluator, so nothing that treats a missing value as Unknown can mistake one for the other.
+
+References. root ( "." name | "[" index "]" )*, where the root is one of §7.3 and an index is a non-negative integer literal or a string literal (no computed index). A key of a map is read with .name or ["name"] (any key, including one with spaces or non-ASCII characters); an element of a list with [n]. Reading a key of a list or of a scalar, or an index of a map or of a scalar, is a type_error. A subscript follows only a reference (not a parenthesized expression or a function call). facts.<path> keeps its dotted fact name; subscripts may follow it.
+
+Operators and functions (closed list, precedence from low to high: ||, &&, !, comparison / in / is, ??, primary):
+- x in list: some element equals x (the == rule of §7.4; every element must be comparable with x, otherwise type_error, so the result never depends on where a match is). "k" in map: the map has the key (left side a string). "s" in str: substring (both strings). Any other right side is a type_error. x not in y is !(x in y).
+- x ?? y ?? ...: the first operand that is neither Absent nor null; the next operand is evaluated only when needed. Unknown gives Unknown and an error stays an error (neither takes the default). If every operand is Absent the result is Absent.
+- x is null / x is not null: tests null; Absent is an error.
+- defined(x): false for Absent, true otherwise (null is defined), Unknown for Unknown. The argument must be a reference. An undeclared variable is still an error (§7.7 undefined), not false.
+- length(x): elements of a list or map, Unicode scalar values of a string.
+- lower(s), upper(s), trim(s), starts_with(s, p), ends_with(s, p): strings only.
+- version_compare(a, op, b): a and b are digits separated by dots (each part at most 18 digits), compared part by part numerically, a missing part counting as 0 (1.0 == 1). This is not the full RPM or dpkg ordering. Anything else is invalid_version. op is one of the string literals "<", "<=", "==", "!=", ">=", ">".
+- keys(m), values(m), items(m): in key order (lexicographic by code point); items gives maps {key, value}.
+There is no truthiness (§7.5: when: vars.list is an error; write length(vars.list) > 0) and no implicit type conversion ("8080" == 8080 and 1 in ["1"] are errors, as before). Comparison stays non-chaining.
+
+Types at load. A type error that the text shows is a load error (exit 2): a literal operand of in or of a function of the wrong type, the arity of a function, defined() of a non-reference, an unknown function name, and in when and in with values the declared type of a whole variable (vars.<name> without accessors; a variables file may replace a value only by one of the same type, §19.5) given to in or to a function. The operators of v0.1 (==, <, &&, !) keep their run-time type checks, so a recipe that loads today still loads. A value whose type is not known before evaluation (a key of a map, a fact, a register field) is checked when it is evaluated.
+
+Errors. Error is distinct from false and from Unknown. New messages start with a stable code: expression_too_long, expression_too_deep, evaluation_limit, missing_key, index_out_of_range, invalid_subscript, invalid_version, unknown_function, reserved_namespace, type_error. When the value or expression is sensitive only the category is shown; a key of a sensitive map is never echoed, and no message carries a value.
+
+Sensitivity. As §31.3: the result of in, ??, defined, length and every function is sensitive when any value it read is sensitive (also when ?? falls through an Absent of a sensitive map). Static sensitivity (derived_sensitive, diagnostics redaction) sees references inside every new construct.
+
+Limits.
+- One expression (a when, a changed_when, or the inside of one {{ }}) is at most 4096 bytes: expression_too_long, at load.
+- Nesting of parentheses, !, and function arguments is at most 32 levels, and a reference has at most 32 keys/indexes after its name: expression_too_deep, at load. The parser counts before it recurses, && / || chains are flat, so parsing, evaluating and dropping an expression cannot exhaust the stack (design finding Z-2; the read-only MCP tools parse AI-supplied manifests of up to 4 MiB).
+- One evaluation of one expression takes at most 10,000 steps (one per node visited, plus one per element an in compares or keys / values / items produces): evaluation_limit, a run-time error.
+- A reference reads its value in place and never copies it, so it costs the same whatever the size of the value. All evaluation of one load of a recipe, and of one run (plan, apply or audit) on one host, shares a total budget of 20,000,000 work units: one per step, plus one per value node and one per 8 bytes of string that an evaluation compares, scans, builds or copies out (the result of an expression, text put into an interpolated string). Exceeding it is evaluation_limit (at load: exit 2, a diagnostic in the MCP validate tool; in a run: an error), and every later evaluation in the same load or run fails too. Many small expressions over a large value therefore cannot add up to unbounded work (E0 audit finding M-1). Measuring a value for this budget never walks more than the budget left, and the left side of `in` is charged at least once, also against an empty list (recheck finding R-1). Plan and apply have separate budgets and do not see the same work: in plan a register is Unknown, so an expression over it is nearly free, while apply charges the size of the real register value (up to 1 MiB of captured output). A recipe that plans successfully can therefore stop in apply with evaluation_limit; the stop happens while evaluating that resource, before any change to it, with the earlier resources already applied, like any other run-time expression error (recheck finding R-2). The default 20,000,000 is kept.
+
+Not changed by E0: has_interpolation and the operate policy's literal checks (a value with {{ }} is not a literal whatever is inside it, so S-1, S-3, S-4, A-1 and F-1 still refuse such values through the tunnel); the namespaces available in each context (§7.3, design §4.4); the register rules (§10.5); template bodies render only {{ }} (§26.4). Recording the four outcomes of a condition (true / false / unknown / error), new namespaces (probes, resources, outputs), optional variables (Absent variables) and provenance of values come with later steps (W1, F1, F3, F4, V1, V2).
 
 8. Evaluation phases
 

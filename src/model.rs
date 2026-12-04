@@ -1,7 +1,8 @@
 use crate::document::{parse_document, Document, TargetSelector};
 use crate::error::{Result, SinterError};
 use crate::expressions::{
-    collect_register_refs, eval_value_interpolated, parse_expr, EvalVal, Expr, Scope,
+    check_static_types, collect_register_refs, eval_value_interpolated, parse_expr, EvalVal, Expr,
+    Scope,
 };
 use crate::ir::{HandlerAction, HandlerKind, ResourceDecl};
 use crate::paths::{parse_mode, validate_path};
@@ -193,7 +194,8 @@ pub(crate) fn load_model_with(
     entry: &Path,
     refs: crate::secret_source::ReferenceCheck,
 ) -> Result<Model> {
-    prepare_with(entry, refs)?.freeze_default()
+    // One total evaluation budget for the whole load (M-1).
+    crate::expressions::with_eval_budget(|| prepare_with(entry, refs)?.freeze_default())
 }
 
 /// Parse the recipe at `entry` and expand its include graph without freezing
@@ -217,11 +219,22 @@ pub fn load_model_with_plugins(
     entry: &Path,
     plugins: &crate::plugin::PluginContext,
 ) -> Result<Model> {
-    prepare_with_plugins(entry, crate::secret_source::ReferenceCheck::Strict, plugins)?
-        .freeze_default()
+    crate::expressions::with_eval_budget(|| {
+        prepare_with_plugins(entry, crate::secret_source::ReferenceCheck::Strict, plugins)?
+            .freeze_default()
+    })
 }
 
 pub(crate) fn prepare_with_plugins(
+    entry: &Path,
+    refs: crate::secret_source::ReferenceCheck,
+    plugin_ctx: &crate::plugin::PluginContext,
+) -> Result<Prepared> {
+    // Shares the budget of an enclosing load, or opens its own (M-1).
+    crate::expressions::with_eval_budget(|| prepare_in_budget(entry, refs, plugin_ctx))
+}
+
+fn prepare_in_budget(
     entry: &Path,
     refs: crate::secret_source::ReferenceCheck,
     plugin_ctx: &crate::plugin::PluginContext,
@@ -255,6 +268,7 @@ pub(crate) fn prepare_with_plugins(
         plugin_ctx: plugin_ctx.clone(),
         plugins: None,
         expanded: BTreeMap::new(),
+        loop_expanded_bytes: 0,
     };
     state.load(entry)?;
     Ok(Prepared {
@@ -677,6 +691,73 @@ struct LoadState {
     /// Plugin resource id (and loop instance id) -> the ids of the built-in
     /// resources it expanded into (plugin-platform §6.1.1).
     expanded: BTreeMap<String, Vec<String>>,
+    /// Size of every loop instance expanded so far ([`loop_instance_bytes`]),
+    /// bounded by [`MAX_LOOP_EXPANSION_BYTES`] (RECHECK R-3).
+    loop_expanded_bytes: usize,
+}
+
+/// Most total size of the resources one load may expand from loops: each
+/// loop instance copies the declaration's `with` and its item, so a large
+/// `with` looped over many items would otherwise use memory far beyond the
+/// size of the recipe. Each instance counts [`LOOP_INSTANCE_OVERHEAD_BYTES`]
+/// plus the size of its `with` and item ([`loop_instance_bytes`]); more is
+/// the load error `loop_expansion_limit` (RECHECK R-3).
+pub const MAX_LOOP_EXPANSION_BYTES: usize = 16 * 1024 * 1024;
+
+/// The fixed share of one loop instance: at most 16,384 instances of a tiny
+/// body fit in [`MAX_LOOP_EXPANSION_BYTES`].
+pub const LOOP_INSTANCE_OVERHEAD_BYTES: usize = 1024;
+
+/// The approximate size of a value for the loop expansion bound: string
+/// bytes, 8 per scalar and per container, plus map key bytes.
+pub fn value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => s.len(),
+        Value::List(l) => l
+            .iter()
+            .fold(8usize, |a, x| a.saturating_add(value_bytes(x))),
+        Value::Map(m) => m.iter().fold(8usize, |a, (k, x)| {
+            a.saturating_add(k.len()).saturating_add(value_bytes(x))
+        }),
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => 8,
+    }
+}
+
+/// The size one loop instance counts against [`MAX_LOOP_EXPANSION_BYTES`].
+pub fn loop_instance_bytes(with: &BTreeMap<String, Value>, item: &Value) -> usize {
+    let with_bytes = with.iter().fold(8usize, |a, (k, x)| {
+        a.saturating_add(k.len()).saturating_add(value_bytes(x))
+    });
+    LOOP_INSTANCE_OVERHEAD_BYTES
+        .saturating_add(with_bytes)
+        .saturating_add(value_bytes(item))
+}
+
+/// Count the loop instances of `id` before any of them is copied; refuse the
+/// load when the total passes [`MAX_LOOP_EXPANSION_BYTES`].
+fn charge_loop_expansion(
+    state: &mut LoadState,
+    id: &str,
+    with: &BTreeMap<String, Value>,
+    items: &[Value],
+) -> Result<()> {
+    let with_bytes = loop_instance_bytes(with, &Value::Null) - 8;
+    let mut total = state.loop_expanded_bytes;
+    for item in items {
+        total = total
+            .saturating_add(with_bytes)
+            .saturating_add(value_bytes(item));
+        if total > MAX_LOOP_EXPANSION_BYTES {
+            return Err(SinterError::schema(format!(
+                "{}: loop_expansion_limit: the loops of this recipe expand to more than {} bytes \
+                 (each instance copies its `with` and item, plus {} bytes); use fewer items or \
+                 move large content into a template file",
+                id, MAX_LOOP_EXPANSION_BYTES, LOOP_INSTANCE_OVERHEAD_BYTES
+            )));
+        }
+    }
+    state.loop_expanded_bytes = total;
+    Ok(())
 }
 
 /// A resource declaration as written, retained for declaration-level
@@ -1004,6 +1085,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
             });
         }
         Some(items) => {
+            charge_loop_expansion(state, &decl.id, decl_with, items)?;
             for (i, item) in items.iter().enumerate() {
                 state.resources.push(RawResource {
                     id: format!("{}[{}]", decl.id, i),
@@ -1116,6 +1198,9 @@ fn expand_plugin_resource(
     state: &mut LoadState,
     set: &crate::plugin::PluginSet,
 ) -> Result<()> {
+    if let Some(items) = &decl.loop_values {
+        charge_loop_expansion(state, &decl.id, &decl.with, items)?;
+    }
     let instances: Vec<(String, Option<usize>, Option<Value>)> = match &decl.loop_values {
         None => vec![(decl.id.clone(), None, None)],
         Some(items) => items
@@ -1916,10 +2001,16 @@ fn expr_references_sensitive_var(e: &Expr, sensitive_vars: &BTreeSet<String>) ->
 
 fn collect_var_refs(e: &Expr, sensitive_vars: &BTreeSet<String>) -> bool {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            items.iter().any(|i| collect_var_refs(i, sensitive_vars))
+        }
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_var_refs(a, sensitive_vars) || collect_var_refs(b, sensitive_vars)
         }
-        Expr::Not(a) => collect_var_refs(a, sensitive_vars),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            items.iter().any(|i| collect_var_refs(i, sensitive_vars))
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => collect_var_refs(a, sensitive_vars),
         Expr::Var(name) => sensitive_vars.contains(name),
         Expr::Fact(_)
         | Expr::Register(_, _)
@@ -1940,11 +2031,23 @@ fn collect_dynamic_refs(
     dynamic_names: &mut BTreeSet<String>,
 ) {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            for i in items {
+                collect_dynamic_refs(i, registers, dynamic_names);
+            }
+        }
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_dynamic_refs(a, registers, dynamic_names);
             collect_dynamic_refs(b, registers, dynamic_names);
         }
-        Expr::Not(a) => collect_dynamic_refs(a, registers, dynamic_names),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            for i in items {
+                collect_dynamic_refs(i, registers, dynamic_names);
+            }
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            collect_dynamic_refs(a, registers, dynamic_names)
+        }
         Expr::Register(name, _) => {
             registers.insert(name.clone());
         }
@@ -2060,7 +2163,12 @@ fn check_plugin_id_namespace(state: &LoadState) -> Result<()> {
     Ok(())
 }
 
-fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+    // Shares the budget of an enclosing load, or opens its own (M-1).
+    crate::expressions::with_eval_budget(|| freeze_in_budget(state, entry, overrides))
+}
+
+fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
     check_plugin_id_namespace(&state)?;
     // A dependency on a plugin resource that was expanded is a dependency on
     // every part it expanded into (plugin-platform §6.1.1).
@@ -2189,6 +2297,14 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
         &sensitive_var_names,
         state.plugins.as_deref(),
     )?;
+    // The type of each whole variable: a variables file may replace a value
+    // only by one of the same type (§19.5), so E0 operators and functions
+    // applied to `vars.<name>` are type-checked here, at load (DESIGN §7.9).
+    let var_types: BTreeMap<String, &'static str> = state
+        .vars
+        .iter()
+        .map(|v| (v.name.clone(), v.value.type_name()))
+        .collect();
     // The scope of a structure-only probe (see [`Tolerance`]); built for no
     // other freeze.
     let probe_vars: BTreeMap<String, EvalVal> = if overrides.structure_only {
@@ -2316,7 +2432,27 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
                             SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
                         }
                     })?;
+                    check_static_types(&expr, &|n| var_types.get(n).copied()).map_err(|e| {
+                        if when_sensitive {
+                            SinterError::schema(format!(
+                                "{}: invalid when expression (value redacted): {}",
+                                r.id,
+                                e.category()
+                            ))
+                        } else {
+                            SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
+                        }
+                    })?;
                     collect_register_refs(&expr, &mut expr_register_refs, &mut scratch_names);
+                }
+                for v in r.with.values() {
+                    check_value_static_types(
+                        v,
+                        &var_types,
+                        &r.id,
+                        r.sensitive,
+                        &sensitive_var_names,
+                    )?;
                 }
                 // Gather register references from interpolated `with` values.
                 for v in r.with.values() {
@@ -3741,11 +3877,23 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
 /// The `vars.<name>` and `template.<name>` references of an expression.
 fn collect_template_refs(e: &Expr, vars: &mut BTreeSet<String>, template: &mut BTreeSet<String>) {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            for i in items {
+                collect_template_refs(i, vars, template);
+            }
+        }
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_template_refs(a, vars, template);
             collect_template_refs(b, vars, template);
         }
-        Expr::Not(a) => collect_template_refs(a, vars, template),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            for i in items {
+                collect_template_refs(i, vars, template);
+            }
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            collect_template_refs(a, vars, template)
+        }
         Expr::Var(name) => {
             vars.insert(name.clone());
         }
@@ -3838,6 +3986,48 @@ pub fn resolve_source_pub(origin: &str, source: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
+/// Load-time type check of the E0 operators and functions in every
+/// interpolation of a `with` value (see [`check_static_types`]).
+fn check_value_static_types(
+    v: &Value,
+    var_types: &BTreeMap<String, &'static str>,
+    ctx: &str,
+    decl_sensitive: bool,
+    sensitive_vars: &BTreeSet<String>,
+) -> Result<()> {
+    match v {
+        Value::Str(s) if crate::expressions::has_interpolation(s) => {
+            let sensitive = decl_sensitive || value_may_be_sensitive(v, sensitive_vars);
+            for tok in extract_interpolation_exprs(s) {
+                // A parse error is reported by the register pass that follows.
+                let Ok(expr) = parse_expr(&tok) else { continue };
+                check_static_types(&expr, &|n| var_types.get(n).copied()).map_err(|e| {
+                    if sensitive {
+                        SinterError::schema(format!(
+                            "{}: invalid interpolation expression (value redacted): {}",
+                            ctx,
+                            e.category()
+                        ))
+                    } else {
+                        SinterError::schema(format!(
+                            "{}: invalid interpolation expression: {}",
+                            ctx, e
+                        ))
+                    }
+                })?;
+            }
+            Ok(())
+        }
+        Value::List(items) => items.iter().try_for_each(|i| {
+            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+        }),
+        Value::Map(m) => m.values().try_for_each(|i| {
+            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+        }),
+        _ => Ok(()),
+    }
+}
+
 fn collect_value_register_refs(
     v: &Value,
     out: &mut BTreeSet<String>,
@@ -3885,6 +4075,8 @@ fn collect_value_register_refs(
 
 pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
+    // One linear table instead of a scan to the end per unclosed `{{` (M-2).
+    let close = crate::expressions::close_table(&chars);
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -3894,7 +4086,7 @@ pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
         }
         if chars[i] == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
             let start = i + 2;
-            if let Some(end) = find_close(&chars, start) {
+            if let Some(end) = close[start] {
                 out.push(chars[start..end].iter().collect());
                 i = end + 2;
                 continue;
@@ -3903,34 +4095,6 @@ pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
         i += 1;
     }
     out
-}
-
-fn find_close(chars: &[char], start: usize) -> Option<usize> {
-    let mut i = start;
-    let mut quote: Option<char> = None;
-    while i < chars.len() {
-        let c = chars[i];
-        match quote {
-            Some(q) => {
-                if c == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if c == '"' || c == '\'' {
-                    quote = Some(c);
-                } else if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
-                    return Some(i);
-                }
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 fn validate_file_common(
@@ -4363,11 +4527,19 @@ fn validate_changed_when(e: &Expr, ctx: &str, sensitive: bool) -> Result<()> {
 
 fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<()> {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => items
+            .iter()
+            .try_for_each(|i| validate_changed_when_fields(i, ctx, sensitive)),
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             validate_changed_when_fields(a, ctx, sensitive)?;
             validate_changed_when_fields(b, ctx, sensitive)
         }
-        Expr::Not(a) => validate_changed_when_fields(a, ctx, sensitive),
+        Expr::Coalesce(items) | Expr::Call(_, items) => items
+            .iter()
+            .try_for_each(|i| validate_changed_when_fields(i, ctx, sensitive)),
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            validate_changed_when_fields(a, ctx, sensitive)
+        }
         Expr::ResultField(name) => match name.as_str() {
             "executed" | "exit_code" | "stdout" | "stderr" | "stdout_complete"
             | "stderr_complete" => Ok(()),

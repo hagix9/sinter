@@ -656,7 +656,12 @@ impl Engine {
         self.fs.prefetch(reqs);
     }
 
-    pub fn run(mut self) -> Result<RunReport> {
+    pub fn run(self) -> Result<RunReport> {
+        // One total evaluation budget for the whole run on this host (M-1).
+        crate::expressions::with_eval_budget(|| self.run_in_budget())
+    }
+
+    fn run_in_budget(mut self) -> Result<RunReport> {
         // plan and apply: a plugin resource that could need a mutate operation
         // the trust file does not allow is refused before any backup,
         // observation or change (C1, DESIGN §38.4). The CLI checks every

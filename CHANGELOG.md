@@ -6,6 +6,26 @@ All notable changes to Sinter are documented in this file.
 
 ### Added
 
+- **Expression values and references (v1.18.0 E0, DESIGN §7.9).** References may read into
+  structured values (`vars.cfg.vhosts[0].server_name`, `vars.limits["nofile"]`, `item.name`,
+  `template.backends[1].addr`; `registers.r["stdout"]` is `registers.r.stdout`). New operators
+  `in` / `not in` (list element, map key, substring), `??` (default for a missing key, a list
+  index past the end, or null), `is null` / `is not null`, and the closed function list
+  `defined`, `length`, `lower`, `upper`, `trim`, `starts_with`, `ends_with`, `version_compare`,
+  `keys`, `values`, `items`. A missing key or index is an error (`missing_key`,
+  `index_out_of_range`) unless read through `defined()` or `??`; Unknown stays Unknown through
+  every operator; there is still no truthiness, no implicit type conversion and no arithmetic.
+  Type errors the text shows (literal operands, function arity, the declared type of a whole
+  variable given to `in` or a function) are load errors (exit 2). One evaluation is limited to
+  10,000 steps, and all evaluation of one load, or of one run on one host, to a total of
+  20,000,000 work units counting the size of the values compared, scanned, built or copied out
+  (`evaluation_limit`); a reference no longer copies the value it reads. Plan and apply are
+  budgeted separately and apply also charges register values that plan sees as Unknown, so a run
+  that planned successfully can stop in apply with `evaluation_limit` (before changing the
+  resource being evaluated; earlier resources stay applied). `outputs`, `probes` and `resources` are reserved names and
+  refused. Existing expressions keep their meaning; expressions that were refused before
+  (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
+  or local approval: a value with `{{ }}` is still not a literal for the operate policy.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented
@@ -89,6 +109,26 @@ All notable changes to Sinter are documented in this file.
   send a new request. The terminal (`plan`, `apply`, `audit`, `validate` with `--vars-file`,
   `--inventory`, `--host`, `--strict-vars`) is unchanged.
 
+- **Expression nesting and length are bounded (design finding Z-2).** The expression parser
+  recursed once per `!` and per parenthesis without a limit, so a `when` (or a `{{ }}`) made of
+  many `!` or `(` could exhaust the stack and abort the process; the read-only MCP tools reach the
+  parser with an AI-supplied manifest of up to 4 MiB. Nesting of parentheses and `!` is now at most
+  32 levels (`expression_too_deep`) and one expression is at most 4 KiB (`expression_too_long`),
+  both refused at load (exit 2, `valid: false` from the MCP validate tool), and the parser counts
+  before it recurses. `&&` and `||` chains are kept flat, so evaluating or dropping the parsed
+  expression is bounded too. Expressions that load today are unchanged in meaning.
+- **Finding the end of every `{{` is linear (E0 audit finding M-2, pre-existing).** The loader
+  looked for the closing `}}` of each `{{` by scanning to the end of the text, so a value or a
+  template with many unclosed `{{` took time quadratic in its length (tens of seconds for
+  100 KB, hours for a 4 MiB manifest given to the read-only MCP tools). The closing positions
+  are now computed in one pass. What counts as an interpolation is unchanged.
+- **Loop expansion is bounded (E0 recheck finding R-3, pre-existing).** Each loop instance copied
+  the whole `with`, so a large value looped over many items (both written in one manifest, for
+  example one given to the read-only MCP validate tool) used memory far beyond the recipe's size
+  (1 MB of content over 400 items: about 476 MB). The loops of one load may now expand to at most
+  16 MiB (each instance counts 1,024 bytes plus the size of its `with` and item); more is the load
+  error `loop_expansion_limit` (exit 2), raised before the loop is copied. Loop semantics are
+  otherwise unchanged; no published example comes near the limit.
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
   C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
   its built-in type and also when the model no longer names plugins, at request, approver

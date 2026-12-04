@@ -1478,6 +1478,196 @@ mod tests {
         assert!(!dir.exists(), "stage dir must be removed on drop");
     }
 
+    /// Z-2: a `when` with deeply nested `!` or parentheses, sent by an AI
+    /// client in a manifest of up to 4 MiB, is a deterministic invalid-manifest
+    /// diagnostic of the read-only validate tool, not a stack overflow. Runs
+    /// on a small stack so unbounded recursion would abort the test.
+    #[test]
+    fn deep_when_in_a_manifest_is_a_diagnostic_not_a_crash() {
+        let cases = [
+            "!".repeat(33) + "true",
+            "!".repeat(1_000_000) + "true",
+            format!("{}true{}", "(".repeat(33), ")".repeat(33)),
+            format!("{}true{}", "(".repeat(1_000_000), ")".repeat(1_000_000)),
+        ];
+        for when in cases {
+            let manifest = format!("{MINI}    when: \"{when}\"\n");
+            assert!(manifest.len() <= MAX_MANIFEST_BYTES);
+            let out = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || tool_validate_manifest(&json!({ "manifest": manifest })))
+                .unwrap()
+                .join()
+                .expect("validate must not overflow the stack")
+                .expect("an invalid when is a diagnostic, not a tool error");
+            assert_eq!(out["valid"], json!(false), "{out}");
+            let text = out.to_string();
+            assert!(
+                text.contains("expression_too_deep") || text.contains("expression_too_long"),
+                "{text}"
+            );
+        }
+        // Depth 32 is still a valid manifest.
+        let ok = format!("{MINI}    when: \"{}true\"\n", "!".repeat(32));
+        let out = tool_validate_manifest(&json!({ "manifest": ok })).unwrap();
+        assert_eq!(out["valid"], json!(true), "{out}");
+    }
+
+    /// M-1: a list variable of `n` strings, as YAML.
+    fn list_var(name: &str, n: usize) -> String {
+        let items: Vec<String> = (0..n).map(|i| format!("v{i}")).collect();
+        format!("  {name}:\n    value: [{}]\n", items.join(", "))
+    }
+
+    #[test]
+    fn many_expressions_over_a_large_value_exhaust_the_load_budget() {
+        // Each `"zz" in vars.big` scans 9,000 elements: within one
+        // expression's step limit, but 1,000 of them pass the total budget of
+        // one load. Before M-1 this manifest was valid.
+        let mut m = format!("version: 1\nvars:\n{}resources:\n", list_var("big", 9_000));
+        for i in 0..1_000 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{{{{ \\\"zz\\\" in vars.big }}}}/r{i}\"\n      content: x\n"
+            ));
+        }
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(out["valid"], json!(false), "{out}");
+        let text = out.to_string();
+        assert!(text.contains("evaluation_limit"), "{text}");
+        assert!(text.contains("total evaluation work"), "{text}");
+    }
+
+    #[test]
+    fn many_references_to_a_large_value_stay_cheap_in_validate() {
+        // The audit's shape, scaled: 2,000 `length(vars.big)` over a list of
+        // 200,000 elements. A reference no longer copies the value, so this
+        // is valid and well inside the budget (copying would need 4e8 units).
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!("version: 1\nvars:\n  big:\n    value: [{items}]\nresources:\n");
+        let ten = "{{length(vars.big)}}".repeat(10);
+        for i in 0..200 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{ten}/r{i}\"\n      content: x\n"
+            ));
+        }
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(out["valid"], json!(true), "{out}");
+    }
+
+    #[test]
+    fn many_when_expressions_over_a_large_value_exhaust_the_plan_budget() {
+        // The same through `when` in sinter_plan: the load is cheap (a when
+        // is parsed, not evaluated, at load); the plan run's budget stops it.
+        let mut m = format!("version: 1\nvars:\n{}resources:\n", list_var("big", 9_000));
+        for i in 0..1_000 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    when: \"\\\"zz\\\" in vars.big\"\n    with:\n      path: /x/r{i}\n      content: x\n"
+            ));
+        }
+        let r = tool_plan(&json!({ "manifest": m, "target": "rocky9" }));
+        let e = r.expect_err("the plan run must stop at the total budget");
+        assert_eq!(e.category, "plan_error", "{e:?}");
+        assert!(
+            e.message
+                .contains("when evaluation error: evaluation_limit:")
+                && e.message.contains("total evaluation work"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn many_when_references_to_a_large_value_stay_cheap_in_plan() {
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!("version: 1\nvars:\n  big:\n    value: [{items}]\nresources:\n");
+        for i in 0..300 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: package\n    when: \"length(vars.big) > 0 && length(vars.big) < 300000\"\n    with:\n      name: p{i}\n      state: present\n"
+            ));
+        }
+        let out = tool_plan(&json!({ "manifest": m, "target": "rocky9" })).unwrap();
+        assert_eq!(
+            out["status"],
+            json!("success"),
+            "{}",
+            out.to_string().chars().take(2000).collect::<String>()
+        );
+    }
+
+    /// RECHECK R-1: `vars.big in vars.e` with `e: []`.
+    fn empty_list_manifest(n: usize, when: bool) -> String {
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!(
+            "version: 1\nvars:\n  big:\n    value: [{items}]\n  e:\n    value: []\nresources:\n"
+        );
+        for i in 0..n {
+            if when {
+                m.push_str(&format!(
+                    "  - id: r{i}\n    type: package\n    when: \"vars.big in vars.e\"\n    with:\n      name: p{i}\n      state: present\n"
+                ));
+            } else {
+                m.push_str(&format!(
+                    "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{{{{vars.big in vars.e}}}}/r{i}\"\n      content: x\n"
+                ));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn a_large_needle_against_an_empty_list_exhausts_the_load_budget() {
+        // Each evaluation measures a 200,000-element left side: 200 of them
+        // pass the total budget of one load. On 7b29a06 this was valid.
+        let out = tool_validate_manifest(&json!({ "manifest": empty_list_manifest(200, false) }))
+            .unwrap();
+        assert_eq!(out["valid"], json!(false), "{out}");
+        let text = out.to_string();
+        assert!(
+            text.contains("evaluation_limit") && text.contains("total evaluation work"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_large_needle_against_an_empty_list_exhausts_the_plan_budget() {
+        let e =
+            tool_plan(&json!({ "manifest": empty_list_manifest(200, true), "target": "rocky9" }))
+                .expect_err("the plan run must stop at the total budget");
+        assert_eq!(e.category, "plan_error", "{e:?}");
+        assert!(
+            e.message
+                .contains("when evaluation error: evaluation_limit:")
+                && e.message.contains("total evaluation work"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_large_with_looped_over_many_items_is_refused_in_validate() {
+        // RECHECK R-3: 1 MB of content looped over 400 items would copy
+        // 400 MB; the load refuses it before copying.
+        let content = "x".repeat(1_000_000);
+        let items: Vec<String> = (0..400).map(|i| format!("i{i}")).collect();
+        let m = format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    loop: [{}]\n    with:\n      path: \"/x/{{{{ item }}}}\"\n      content: {content}\n",
+            items.join(", ")
+        );
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(
+            out["valid"],
+            json!(false),
+            "{}",
+            out.to_string().chars().take(300).collect::<String>()
+        );
+        assert!(
+            out.to_string().contains("loop_expansion_limit"),
+            "{}",
+            out.to_string().chars().take(300).collect::<String>()
+        );
+    }
+
     #[test]
     fn concurrent_staging_does_not_collide() {
         let mut handles = Vec::new();
