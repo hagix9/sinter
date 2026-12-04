@@ -194,7 +194,8 @@ pub(crate) fn load_model_with(
     entry: &Path,
     refs: crate::secret_source::ReferenceCheck,
 ) -> Result<Model> {
-    prepare_with(entry, refs)?.freeze_default()
+    // One total evaluation budget for the whole load (M-1).
+    crate::expressions::with_eval_budget(|| prepare_with(entry, refs)?.freeze_default())
 }
 
 /// Parse the recipe at `entry` and expand its include graph without freezing
@@ -218,11 +219,22 @@ pub fn load_model_with_plugins(
     entry: &Path,
     plugins: &crate::plugin::PluginContext,
 ) -> Result<Model> {
-    prepare_with_plugins(entry, crate::secret_source::ReferenceCheck::Strict, plugins)?
-        .freeze_default()
+    crate::expressions::with_eval_budget(|| {
+        prepare_with_plugins(entry, crate::secret_source::ReferenceCheck::Strict, plugins)?
+            .freeze_default()
+    })
 }
 
 pub(crate) fn prepare_with_plugins(
+    entry: &Path,
+    refs: crate::secret_source::ReferenceCheck,
+    plugin_ctx: &crate::plugin::PluginContext,
+) -> Result<Prepared> {
+    // Shares the budget of an enclosing load, or opens its own (M-1).
+    crate::expressions::with_eval_budget(|| prepare_in_budget(entry, refs, plugin_ctx))
+}
+
+fn prepare_in_budget(
     entry: &Path,
     refs: crate::secret_source::ReferenceCheck,
     plugin_ctx: &crate::plugin::PluginContext,
@@ -2079,7 +2091,12 @@ fn check_plugin_id_namespace(state: &LoadState) -> Result<()> {
     Ok(())
 }
 
-fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
+    // Shares the budget of an enclosing load, or opens its own (M-1).
+    crate::expressions::with_eval_budget(|| freeze_in_budget(state, entry, overrides))
+}
+
+fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
     check_plugin_id_namespace(&state)?;
     // A dependency on a plugin resource that was expanded is a dependency on
     // every part it expanded into (plugin-platform §6.1.1).
@@ -3986,6 +4003,8 @@ fn collect_value_register_refs(
 
 pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
+    // One linear table instead of a scan to the end per unclosed `{{` (M-2).
+    let close = crate::expressions::close_table(&chars);
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
@@ -3995,7 +4014,7 @@ pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
         }
         if chars[i] == '{' && i + 1 < chars.len() && chars[i + 1] == '{' {
             let start = i + 2;
-            if let Some(end) = find_close(&chars, start) {
+            if let Some(end) = close[start] {
                 out.push(chars[start..end].iter().collect());
                 i = end + 2;
                 continue;
@@ -4004,34 +4023,6 @@ pub fn extract_interpolation_exprs(s: &str) -> Vec<String> {
         i += 1;
     }
     out
-}
-
-fn find_close(chars: &[char], start: usize) -> Option<usize> {
-    let mut i = start;
-    let mut quote: Option<char> = None;
-    while i < chars.len() {
-        let c = chars[i];
-        match quote {
-            Some(q) => {
-                if c == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if c == '"' || c == '\'' {
-                    quote = Some(c);
-                } else if c == '}' && i + 1 < chars.len() && chars[i + 1] == '}' {
-                    return Some(i);
-                }
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 fn validate_file_common(

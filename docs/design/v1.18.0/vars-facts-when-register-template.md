@@ -317,7 +317,7 @@ FR-034 の検査、`unsupported_template_tag` による既定の拒否（opt-in 
 ```text
 EvalVal = Known { value, sensitive, provenance? }
         | Unknown { reason, known_after?, sensitive }
-        | Absent  { what }            # 任意の変数・マップに無いキー（null とは別）
+        | Absent  { what }            # 任意の変数・マップに無いキー・範囲外の添字（null とは別）
 reason  = register_not_run | apply_time_value | fact_unavailable{fact, cause}
         | probe_unavailable{probe, cause} | probe_stale{probe} | output_unknown{node}
 ```
@@ -325,7 +325,9 @@ reason  = register_not_run | apply_time_value | fact_unavailable{fact, cause}
 - **Unknown は具体的な値として読めない**（provider-execution-model §4.2 と同じ規則）。
   Unknown を含む比較は Unknown、`&&` / `||` は DESIGN §7.7 の表のまま。
 - **Absent は null ではない**。Absent を比較・埋め込み・演算に使うとエラー
-  （`absent_value`）。読めるのは `defined(x)`、`x ?? y` だけ（§4.3）。
+  （`absent_value`、無いキー・範囲外の添字では `missing_key` / `index_out_of_range`）。
+  読めるのは `defined(x)`、`x ?? y` だけ（§4.3）。Absent は評価器の内部だけにあり、
+  公開の `EvalVal`（`val: None` = Unknown）には出ない（E0 の実装。DESIGN §7.9）。
 - `provenance` は変数の由来（§5.7）と facts の取得元（§11.2）を運ぶ。表示用で、比較の
   結果には影響しない。
 - `known_after` は provider の outputs（`<node>.<output>`）と register（`<resource id>`）の
@@ -342,10 +344,14 @@ index   := 整数リテラル | 文字列リテラル
 
 - `vars.vhosts[0].server_name`、`vars.limits["nofile"]`、`item.name`、
   `template.backends[1].addr` を読めるようにする。
-- 字句は `.` を識別子に含める今の方式を改め、`.` と `[ ]` を独立のトークンにする
-  （`lex_ident` の変更。今の `facts.os.family` などはそのまま解釈できる）。
-- 存在しないキー・範囲外の添字は**エラー**（`missing_key` / `index_out_of_range`）。
-  黙って null にしない。安全に読むには `in` か `??` を使う。
+- 字句は `[ ]` を独立のトークンにし、`.` は `]` の直後（空白なし）に続く `.name` の
+  ときだけ独立のトークンにする。それ以外の `.` は今のとおり識別子に含める（E0 の実装。
+  受け付ける参照の集合は上の文法と同じで、`vars . x` のような空白入りの形は今のとおり
+  拒否する。`(式).x` と `length(x)[0]` は書けない。添字は参照の後だけ）。今の
+  `facts.os.family` などはそのまま解釈できる。
+- 存在しないキー・範囲外の添字は **Absent** で、`defined()` と `??` 以外で読むと
+  **エラー**（`missing_key` / `index_out_of_range`）。黙って null にしない。安全に読むには
+  `in`、`defined()` か `??` を使う。Absent は参照の連鎖の残りでも Absent のまま。
 - 型の違う参照（スカラーに `.x`、マップに `[0]`）はエラー（`type_error`）。
 - `outputs.<recipe>.<id>.<field>` は**予約語**として字句に入れるが、E0 では
   「not available in this version」のエラーにする。provider と plugin の設計
@@ -407,6 +413,7 @@ index   := 整数リテラル | 文字列リテラル
 | 式の文字列 | 4 KiB | `expression_too_long`（読み込み時、exit 2） |
 | 構文の入れ子の深さ（括弧、`!`、参照の連鎖） | 32 | `expression_too_deep`（読み込み時） |
 | 1 回の評価の手数（ノード訪問） | 10,000 | `evaluation_limit`（実行時の error） |
+| 1 回の読み込み・1 ホストの 1 回の実行（plan / apply / audit）全体の評価の仕事量（手数 + 比較・走査・構築・複製する値のノード数 + 文字列 8 バイトごとに 1） | 20,000,000 | `evaluation_limit`（読み込み時なら exit 2、実行時の error）。E0 の独立監査 M-1 で追加。参照は値を複製しない（借用） |
 | `in` の右辺の要素数 | 値の上限（§6.3）に従う | — |
 
 深さの上限は、構文解析の**再帰に入る前**に数える（再帰の深さの引数を持つ）。字句の段階でも、

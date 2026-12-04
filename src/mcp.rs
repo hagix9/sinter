@@ -1513,6 +1513,88 @@ mod tests {
         assert_eq!(out["valid"], json!(true), "{out}");
     }
 
+    /// M-1: a list variable of `n` strings, as YAML.
+    fn list_var(name: &str, n: usize) -> String {
+        let items: Vec<String> = (0..n).map(|i| format!("v{i}")).collect();
+        format!("  {name}:\n    value: [{}]\n", items.join(", "))
+    }
+
+    #[test]
+    fn many_expressions_over_a_large_value_exhaust_the_load_budget() {
+        // Each `"zz" in vars.big` scans 9,000 elements: within one
+        // expression's step limit, but 1,000 of them pass the total budget of
+        // one load. Before M-1 this manifest was valid.
+        let mut m = format!("version: 1\nvars:\n{}resources:\n", list_var("big", 9_000));
+        for i in 0..1_000 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{{{{ \\\"zz\\\" in vars.big }}}}/r{i}\"\n      content: x\n"
+            ));
+        }
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(out["valid"], json!(false), "{out}");
+        let text = out.to_string();
+        assert!(text.contains("evaluation_limit"), "{text}");
+        assert!(text.contains("total evaluation work"), "{text}");
+    }
+
+    #[test]
+    fn many_references_to_a_large_value_stay_cheap_in_validate() {
+        // The audit's shape, scaled: 2,000 `length(vars.big)` over a list of
+        // 200,000 elements. A reference no longer copies the value, so this
+        // is valid and well inside the budget (copying would need 4e8 units).
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!("version: 1\nvars:\n  big:\n    value: [{items}]\nresources:\n");
+        let ten = "{{length(vars.big)}}".repeat(10);
+        for i in 0..200 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    with:\n      path: \"/x/{ten}/r{i}\"\n      content: x\n"
+            ));
+        }
+        assert!(m.len() <= MAX_MANIFEST_BYTES);
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(out["valid"], json!(true), "{out}");
+    }
+
+    #[test]
+    fn many_when_expressions_over_a_large_value_exhaust_the_plan_budget() {
+        // The same through `when` in sinter_plan: the load is cheap (a when
+        // is parsed, not evaluated, at load); the plan run's budget stops it.
+        let mut m = format!("version: 1\nvars:\n{}resources:\n", list_var("big", 9_000));
+        for i in 0..1_000 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: file\n    when: \"\\\"zz\\\" in vars.big\"\n    with:\n      path: /x/r{i}\n      content: x\n"
+            ));
+        }
+        let r = tool_plan(&json!({ "manifest": m, "target": "rocky9" }));
+        let e = r.expect_err("the plan run must stop at the total budget");
+        assert_eq!(e.category, "plan_error", "{e:?}");
+        assert!(
+            e.message
+                .contains("when evaluation error: evaluation_limit:")
+                && e.message.contains("total evaluation work"),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn many_when_references_to_a_large_value_stay_cheap_in_plan() {
+        let items = vec!["0"; 200_000].join(",");
+        let mut m = format!("version: 1\nvars:\n  big:\n    value: [{items}]\nresources:\n");
+        for i in 0..300 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: package\n    when: \"length(vars.big) > 0 && length(vars.big) < 300000\"\n    with:\n      name: p{i}\n      state: present\n"
+            ));
+        }
+        let out = tool_plan(&json!({ "manifest": m, "target": "rocky9" })).unwrap();
+        assert_eq!(
+            out["status"],
+            json!("success"),
+            "{}",
+            &out.to_string()[..2000.min(out.to_string().len())]
+        );
+    }
+
     #[test]
     fn concurrent_staging_does_not_collide() {
         let mut handles = Vec::new();

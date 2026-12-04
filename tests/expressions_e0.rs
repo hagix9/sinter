@@ -266,3 +266,18 @@ mod run {
         assert!(out.exists(), "apply evaluates the real register");
     }
 }
+
+#[test]
+fn many_unclosed_interpolation_openers_load_in_linear_time() {
+    // M-2: 300,000 unclosed `{{` in one value. One scan to the end per
+    // opener (as before) would be about 1.4e11 character visits per pass,
+    // and the loader makes several passes; the closing table is one pass.
+    let openers = "{{ ".repeat(300_000);
+    assert!(sinter::model::extract_interpolation_exprs(&openers).is_empty());
+    let r = format!(
+        "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/e0-test\n      content: \"{openers}\"\n"
+    );
+    // Unchanged behavior: an unclosed `{{` in content is plain text to the
+    // loader's scans (evaluation reports it when the content is rendered).
+    load("e0-unclosed", &r).unwrap();
+}

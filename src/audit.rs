@@ -278,7 +278,12 @@ use crate::value::Value;
 /// dependencies are visited before resources that depend on them — never
 /// applies Apply's fail-fast/dependency gating, and collects as much safely
 /// observable drift as possible in one run.
-pub fn run_audit(mut engine: Engine) -> Result<AuditReport> {
+pub fn run_audit(engine: Engine) -> Result<AuditReport> {
+    // One total evaluation budget for the whole audit of this host (M-1).
+    crate::expressions::with_eval_budget(|| run_audit_in_budget(engine))
+}
+
+fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
     // Fail closed: Audit must never run on a mutation-enabled TargetFs. If a
     // caller built the engine with Apply authority, a MutationPermit would be
     // obtainable here — refuse before any observation runs (RA-01/RA-02).

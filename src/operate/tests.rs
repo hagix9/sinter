@@ -4337,21 +4337,16 @@ fn e0_new_syntax_keeps_the_literal_requirements() {
     // S-3: a privileged group from a map variable.
     let user = "version: 1\nvars:\n  g:\n    value: { admin: users }\nresources:\n  - id: u\n    type: user\n    with:\n      name: appuser\n      groups: [\"{{ vars.g[\\\"admin\\\"] ?? \\\"users\\\" }}\"]\n";
     let vars = "version: 1\nvars:\n  g: { admin: wheel }\n";
-    match super::plan::load_for_host("a.yaml", user, Some(("v.yaml", vars)), "web01") {
-        Err(er) => assert!(!er.message.is_empty()),
-        Ok(m) => {
-            let r = super::policy::refusals(&m, "web01", &tp);
-            assert!(
-                r.iter()
-                    .any(|x| x.contains("privileged group wheel") || x.contains("literal")),
-                "{:?}",
-                r
-            );
-        }
-    }
+    let m = super::plan::load_for_host("a.yaml", user, Some(("v.yaml", vars)), "web01")
+        .unwrap_or_else(|er| panic!("S-3 recipe must load: {}", er.message));
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert_eq!(
+        r,
+        vec!["u: group and groups must be literal names through the tunnel".to_string()]
+    );
     // S-4: a kernel parameter name from a map variable.
     let sys = "version: 1\nvars:\n  k:\n    value: { name: vm.swappiness }\nresources:\n  - id: k\n    type: sysctl\n    with: { name: \"{{ lower(vars.k.name) }}\", value: \"1\", persist: false }\n";
-    match super::plan::load_for_host(
+    let m = super::plan::load_for_host(
         "a.yaml",
         sys,
         Some((
@@ -4359,18 +4354,13 @@ fn e0_new_syntax_keeps_the_literal_requirements() {
             "version: 1\nvars:\n  k: { name: kernel.core_pattern }\n",
         )),
         "web01",
-    ) {
-        Err(er) => assert!(!er.message.is_empty()),
-        Ok(m) => {
-            let r = super::policy::refusals(&m, "web01", &tp);
-            assert!(
-                r.iter()
-                    .any(|x| x.contains("kernel parameter") || x.contains("literal")),
-                "{:?}",
-                r
-            );
-        }
-    }
+    )
+    .unwrap_or_else(|er| panic!("S-4 recipe must load: {}", er.message));
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert_eq!(
+        r,
+        vec!["k: the kernel parameter name must be a literal through the tunnel".to_string()]
+    );
     // S-1: a setuid mode from a map variable is refused before contact.
     let mode = "version: 1\nvars:\n  m:\n    value: { tool: \"0644\" }\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: x\n      mode: \"{{ vars.m.tool }}\"\n";
     let e = env_with(true, "", mode);
@@ -4379,10 +4369,17 @@ fn e0_new_syntax_keeps_the_literal_requirements() {
         "version: 1\nvars:\n  m: { tool: \"4755\" }\n",
     );
     let m = request_err_in(&e, "app.yaml", Some("m.vars.yaml"));
-    assert!(m.contains("mode"), "{}", m);
+    assert_eq!(
+        m,
+        "operate: tool: mode must be a quoted four-digit octal string, got \"{{ vars.m.tool }}\""
+    );
     // F-1: validate.program from a list variable.
     let prog = "version: 1\nvars:\n  p:\n    value: [/usr/bin/true]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: x\n      validate:\n        program: \"{{ vars.p[0] }}\"\n";
     let e = env_with(true, "", prog);
     let m = request_err_in(&e, "app.yaml", None);
-    assert!(m.contains("validate"), "{}", m);
+    assert!(
+        m.starts_with("the operate policy refused the request: a: validate runs a program"),
+        "{}",
+        m
+    );
 }

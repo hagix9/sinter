@@ -1,4 +1,5 @@
 use crate::value::{format_float, Value};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
@@ -1126,11 +1127,53 @@ enum AbsentWhat {
     IndexOutOfRange { index: usize, len: usize },
 }
 
+/// A value inside the evaluator: like [`EvalVal`], but a value read from the
+/// scope is borrowed, not copied, so a reference costs the same whatever the
+/// size of the value it names (M-1). Work that does grow with the size of a
+/// value (comparing, scanning, building or copying out) is charged to the
+/// total evaluation budget ([`MAX_TOTAL_EVAL_WORK`]).
+struct IV<'a> {
+    val: Option<Cow<'a, Value>>,
+    sensitive: bool,
+    reason: Option<UnknownInfo>,
+}
+
+impl<'a> IV<'a> {
+    fn owned(v: Value, sensitive: bool) -> Self {
+        IV {
+            val: Some(Cow::Owned(v)),
+            sensitive,
+            reason: None,
+        }
+    }
+    fn unknown_from(reason: Option<UnknownInfo>, sensitive: bool) -> Self {
+        IV {
+            val: None,
+            sensitive,
+            reason,
+        }
+    }
+    fn borrow_ev(ev: &'a EvalVal) -> Self {
+        IV {
+            val: ev.val.as_ref().map(Cow::Borrowed),
+            sensitive: ev.sensitive,
+            reason: ev.reason.clone(),
+        }
+    }
+    fn from_ev(ev: EvalVal) -> Self {
+        IV {
+            val: ev.val.map(Cow::Owned),
+            sensitive: ev.sensitive,
+            reason: ev.reason,
+        }
+    }
+}
+
 /// An evaluation result inside the evaluator: a value (Known or Unknown) or
 /// Absent. Absent is turned into an error everywhere except `defined()` and
 /// `??`, and never leaves the evaluator.
-enum Out {
-    V(EvalVal),
+enum Out<'a> {
+    V(IV<'a>),
     Absent { what: AbsentWhat, sensitive: bool },
 }
 
@@ -1158,13 +1201,124 @@ fn absent_error(what: &AbsentWhat, sensitive: bool) -> ExprError {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Total evaluation budget (M-1)
+// ---------------------------------------------------------------------------
+
+/// Most evaluation work of one load of a recipe, or of one run (plan, apply,
+/// audit) on one host, in work units: one per evaluation step, plus one per
+/// value node and one per 8 bytes of string that an evaluation compares,
+/// scans, builds or copies out. More is the error `evaluation_limit`. The
+/// per-expression step limit ([`MAX_EVAL_STEPS`]) bounds one expression;
+/// this bounds the sum over every expression of the load or run, so many
+/// small expressions over a large value cannot add up to unbounded work.
+pub const MAX_TOTAL_EVAL_WORK: usize = 20_000_000;
+
+thread_local! {
+    /// Remaining work units of the innermost open budget on this thread.
+    static TOTAL_WORK: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Run `f` under one total evaluation budget ([`MAX_TOTAL_EVAL_WORK`]).
+/// Nested calls share the outermost budget. The loader and the engine open
+/// one per load and per run; every public evaluation function opens one
+/// when none is open, so no evaluation runs without a budget.
+pub fn with_eval_budget<R>(f: impl FnOnce() -> R) -> R {
+    with_eval_budget_of(MAX_TOTAL_EVAL_WORK, f)
+}
+
+fn with_eval_budget_of<R>(limit: usize, f: impl FnOnce() -> R) -> R {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            TOTAL_WORK.with(|t| t.set(None));
+        }
+    }
+    if TOTAL_WORK.with(|t| t.get().is_some()) {
+        return f();
+    }
+    TOTAL_WORK.with(|t| t.set(Some(limit)));
+    let _close = Close;
+    f()
+}
+
+/// Charge `n` units to the open budget. Once it is exhausted every later
+/// charge in the same budget fails too.
+fn charge_total(n: usize) -> Result<(), ExprError> {
+    TOTAL_WORK.with(|t| match t.get() {
+        Some(rem) if rem >= n => {
+            t.set(Some(rem - n));
+            Ok(())
+        }
+        Some(_) => {
+            t.set(Some(0));
+            err(
+                "evaluation_limit: the total evaluation work of this load or run is exhausted \
+                 (many expressions over large values)",
+            )
+        }
+        // Every entry point opens a budget before it evaluates.
+        None => err("evaluation_limit: evaluation outside an evaluation budget"),
+    })
+}
+
+/// The work units of handling `v` once: one per node, one per 8 bytes of
+/// string. Counting stops once it passes `cap`, so measuring a value costs
+/// no more than the budget that is left.
+fn value_work(v: &Value, cap: usize) -> usize {
+    let mut total = 0usize;
+    let mut stack: Vec<&Value> = vec![v];
+    while let Some(v) = stack.pop() {
+        total = total.saturating_add(1);
+        match v {
+            Value::Str(s) => total = total.saturating_add(s.len() / 8),
+            Value::List(l) => stack.extend(l.iter()),
+            Value::Map(m) => {
+                for (k, x) in m {
+                    total = total.saturating_add(k.len() / 8);
+                    stack.push(x);
+                }
+            }
+            _ => {}
+        }
+        if total > cap {
+            break;
+        }
+    }
+    total
+}
+
+/// Charge the work of handling `v` once.
+fn charge_value(v: &Value) -> Result<(), ExprError> {
+    let cap = TOTAL_WORK.with(|t| t.get()).unwrap_or(0);
+    charge_total(value_work(v, cap))
+}
+
+/// Turn an evaluator value into an [`EvalVal`]; a borrowed value is copied
+/// out, and that copy is charged.
+fn into_eval_val(v: IV<'_>) -> Result<EvalVal, ExprError> {
+    let val = match v.val {
+        None => None,
+        Some(Cow::Owned(x)) => Some(x),
+        Some(Cow::Borrowed(x)) => {
+            charge_value(x)?;
+            Some(x.clone())
+        }
+    };
+    Ok(EvalVal {
+        val,
+        sensitive: v.sensitive,
+        reason: v.reason,
+    })
+}
+
 struct Ctx<'s, 'a> {
     scope: &'s Scope<'a>,
     steps: Cell<usize>,
     max_steps: usize,
 }
 
-impl Ctx<'_, '_> {
+impl<'a> Ctx<'_, 'a> {
     fn step(&self, n: usize) -> Result<(), ExprError> {
         let s = self.steps.get().saturating_add(n);
         self.steps.set(s);
@@ -1174,27 +1328,27 @@ impl Ctx<'_, '_> {
                 self.max_steps
             ));
         }
-        Ok(())
+        charge_total(n)
     }
 
     /// Evaluate to a value; Absent is an error here.
-    fn val(&self, e: &Expr) -> Result<EvalVal, ExprError> {
+    fn val(&self, e: &Expr) -> Result<IV<'a>, ExprError> {
         match self.out(e)? {
             Out::V(v) => Ok(v),
             Out::Absent { what, sensitive } => Err(absent_error(&what, sensitive)),
         }
     }
 
-    fn out(&self, e: &Expr) -> Result<Out, ExprError> {
+    fn out(&self, e: &Expr) -> Result<Out<'a>, ExprError> {
         self.step(1)?;
         Ok(Out::V(match e {
             Expr::Or(items) => self.logic(items, LogicOp::Or)?,
             Expr::And(items) => self.logic(items, LogicOp::And)?,
             Expr::Not(a) => {
                 let v = self.val(a)?;
-                match v.val {
+                match v.val.as_deref() {
                     None => v,
-                    Some(Value::Bool(b)) => EvalVal::with(Value::Bool(!b), v.sensitive),
+                    Some(Value::Bool(b)) => IV::owned(Value::Bool(!b), v.sensitive),
                     Some(other) => {
                         return err(format!(
                             "operator ! requires boolean, got {}",
@@ -1208,21 +1362,26 @@ impl Ctx<'_, '_> {
                 let vb = self.val(b)?;
                 let sensitive = va.sensitive || vb.sensitive;
                 match (va.val, vb.val) {
-                    (None, _) => EvalVal::unknown_from(va.reason, sensitive),
-                    (_, None) => EvalVal::unknown_from(vb.reason, sensitive),
+                    (None, _) => IV::unknown_from(va.reason, sensitive),
+                    (_, None) => IV::unknown_from(vb.reason, sensitive),
                     (Some(x), Some(y)) => {
-                        EvalVal::with(Value::Bool(compare(&x, *op, &y)?), sensitive)
+                        // Only scalars compare (anything else is an error
+                        // first); a string comparison is charged by length.
+                        let r = compare(&x, *op, &y)?;
+                        charge_value(&x)?;
+                        charge_value(&y)?;
+                        IV::owned(Value::Bool(r), sensitive)
                     }
                 }
             }
             Expr::In(x, y, negated) => self.in_op(x, y, *negated)?,
             Expr::IsNull(x, negated) => {
                 let v = self.val(x)?;
-                match &v.val {
+                match v.val.as_deref() {
                     None => v,
                     Some(inner) => {
                         let is_null = matches!(inner, Value::Null);
-                        EvalVal::with(Value::Bool(is_null != *negated), v.sensitive)
+                        IV::owned(Value::Bool(is_null != *negated), v.sensitive)
                     }
                 }
             }
@@ -1240,7 +1399,7 @@ impl Ctx<'_, '_> {
                     }
                 };
                 match vars.get(name) {
-                    Some(v) => v.clone(),
+                    Some(v) => IV::borrow_ev(v),
                     None => return err(format!("undefined variable: vars.{}", name)),
                 }
             }
@@ -1253,7 +1412,7 @@ impl Ctx<'_, '_> {
                                 .to_string(),
                         ),
                     };
-                facts.lookup(path)?
+                IV::from_ev(facts.lookup(path)?)
             }
             Expr::Register(name, field) => {
                 let regs = match self.scope.registers {
@@ -1271,7 +1430,7 @@ impl Ctx<'_, '_> {
                 }
             }
             Expr::Item => match self.scope.item {
-                Some(v) => v.clone(),
+                Some(v) => IV::borrow_ev(v),
                 None => return err("item is not available in this context"),
             },
             Expr::ResultField(field) => {
@@ -1301,7 +1460,7 @@ impl Ctx<'_, '_> {
                     }
                 }
                 match res.get(field) {
-                    Some(v) => v.clone(),
+                    Some(v) => IV::borrow_ev(v),
                     None => return err(format!("unknown command result field: result.{}", field)),
                 }
             }
@@ -1316,22 +1475,23 @@ impl Ctx<'_, '_> {
                     }
                 };
                 match tmpl.get(name) {
-                    Some(v) => v.clone(),
+                    Some(v) => IV::borrow_ev(v),
                     None => return err(format!("undefined template variable: template.{}", name)),
                 }
             }
-            Expr::Str(s) => EvalVal::known(Value::Str(s.clone())),
-            Expr::Int(i) => EvalVal::known(Value::Int(*i)),
-            Expr::Float(f) => EvalVal::known(Value::Float(*f)),
-            Expr::Bool(b) => EvalVal::known(Value::Bool(*b)),
-            Expr::Null => EvalVal::known(Value::Null),
+            Expr::Str(s) => IV::owned(Value::Str(s.clone()), false),
+            Expr::Int(i) => IV::owned(Value::Int(*i), false),
+            Expr::Float(f) => IV::owned(Value::Float(*f), false),
+            Expr::Bool(b) => IV::owned(Value::Bool(*b), false),
+            Expr::Null => IV::owned(Value::Null, false),
         }))
     }
 
     /// `root.a[0]["b"]`: a missing key or index is Absent (and stays Absent
     /// through the rest of the chain); reading into a value of the wrong
-    /// type is a type error; Unknown stays Unknown.
-    fn path(&self, root: &Expr, path: &[Accessor]) -> Result<Out, ExprError> {
+    /// type is a type error; Unknown stays Unknown. A borrowed value is
+    /// read in place and an owned one is taken apart, so no step copies.
+    fn path(&self, root: &Expr, path: &[Accessor]) -> Result<Out<'a>, ExprError> {
         let base = self.val(root)?;
         let sensitive = base.sensitive;
         let mut cur = match base.val {
@@ -1340,57 +1500,66 @@ impl Ctx<'_, '_> {
         };
         for acc in path {
             self.step(1)?;
-            let next =
-                match (&cur, acc) {
-                    (Value::Map(m), Accessor::Key(k)) => match m.get(k) {
-                        Some(v) => v.clone(),
-                        None => {
-                            return Ok(Out::Absent {
-                                what: AbsentWhat::MissingKey(k.clone()),
-                                sensitive,
-                            })
-                        }
-                    },
-                    (Value::List(l), Accessor::Index(i)) => match l.get(*i) {
-                        Some(v) => v.clone(),
-                        None => {
-                            return Ok(Out::Absent {
-                                what: AbsentWhat::IndexOutOfRange {
-                                    index: *i,
-                                    len: l.len(),
-                                },
-                                sensitive,
-                            })
-                        }
-                    },
-                    (Value::Map(_), Accessor::Index(_)) => {
-                        return err(
-                            "type_error: a map is read by key (`.name` or [\"name\"]), not by an \
+            let absent = |what| Ok(Out::Absent { what, sensitive });
+            match (&*cur, acc) {
+                (Value::Map(m), Accessor::Key(k)) => {
+                    if !m.contains_key(k) {
+                        return absent(AbsentWhat::MissingKey(k.clone()));
+                    }
+                }
+                (Value::List(l), Accessor::Index(i)) => {
+                    if *i >= l.len() {
+                        return absent(AbsentWhat::IndexOutOfRange {
+                            index: *i,
+                            len: l.len(),
+                        });
+                    }
+                }
+                (Value::Map(_), Accessor::Index(_)) => {
+                    return err(
+                        "type_error: a map is read by key (`.name` or [\"name\"]), not by an \
                          integer index",
-                        )
-                    }
-                    (Value::List(_), Accessor::Key(_)) => return err(
+                    )
+                }
+                (Value::List(_), Accessor::Key(_)) => {
+                    return err(
                         "type_error: a list is read by an integer index such as [0], not by a key",
-                    ),
-                    (other, Accessor::Key(_)) => {
-                        return err(format!(
-                            "type_error: cannot read a key of {} (only a map has keys)",
-                            other.type_name()
-                        ))
-                    }
-                    (other, Accessor::Index(_)) => {
-                        return err(format!(
-                            "type_error: cannot index {} (only a list has indexes)",
-                            other.type_name()
-                        ))
-                    }
-                };
-            cur = next;
+                    )
+                }
+                (other, Accessor::Key(_)) => {
+                    return err(format!(
+                        "type_error: cannot read a key of {} (only a map has keys)",
+                        other.type_name()
+                    ))
+                }
+                (other, Accessor::Index(_)) => {
+                    return err(format!(
+                        "type_error: cannot index {} (only a list has indexes)",
+                        other.type_name()
+                    ))
+                }
+            }
+            // The key or index exists (checked above).
+            cur = match (cur, acc) {
+                (Cow::Borrowed(Value::Map(m)), Accessor::Key(k)) => Cow::Borrowed(&m[k]),
+                (Cow::Borrowed(Value::List(l)), Accessor::Index(i)) => Cow::Borrowed(&l[*i]),
+                (Cow::Owned(Value::Map(mut m)), Accessor::Key(k)) => {
+                    Cow::Owned(m.remove(k).unwrap_or(Value::Null))
+                }
+                (Cow::Owned(Value::List(mut l)), Accessor::Index(i)) => {
+                    Cow::Owned(l.swap_remove(*i))
+                }
+                _ => unreachable!("checked above"),
+            };
         }
-        Ok(Out::V(EvalVal::with(cur, sensitive)))
+        Ok(Out::V(IV {
+            val: Some(cur),
+            sensitive,
+            reason: None,
+        }))
     }
 
-    fn coalesce(&self, items: &[Expr]) -> Result<Out, ExprError> {
+    fn coalesce(&self, items: &[Expr]) -> Result<Out<'a>, ExprError> {
         let mut sensitive = false;
         let last = items.len() - 1;
         for (i, item) in items.iter().enumerate() {
@@ -1409,17 +1578,14 @@ impl Ctx<'_, '_> {
             }
             match o {
                 Out::Absent { sensitive: s, .. } => sensitive = sensitive || s,
-                Out::V(v) => match &v.val {
+                Out::V(v) => match v.val.as_deref() {
                     None => {
-                        return Ok(Out::V(EvalVal::unknown_from(
-                            v.reason,
-                            v.sensitive || sensitive,
-                        )))
+                        return Ok(Out::V(IV::unknown_from(v.reason, v.sensitive || sensitive)))
                     }
                     Some(Value::Null) => sensitive = sensitive || v.sensitive,
                     Some(_) => {
                         let s = v.sensitive || sensitive;
-                        return Ok(Out::V(EvalVal { sensitive: s, ..v }));
+                        return Ok(Out::V(IV { sensitive: s, ..v }));
                     }
                 },
             }
@@ -1427,18 +1593,22 @@ impl Ctx<'_, '_> {
         unreachable!("a ?? chain has at least two operands")
     }
 
-    fn in_op(&self, x: &Expr, y: &Expr, negated: bool) -> Result<EvalVal, ExprError> {
+    fn in_op(&self, x: &Expr, y: &Expr, negated: bool) -> Result<IV<'a>, ExprError> {
         let vx = self.val(x)?;
         let vy = self.val(y)?;
         let sensitive = vx.sensitive || vy.sensitive;
         let (needle, hay) = match (vx.val, vy.val) {
-            (None, _) => return Ok(EvalVal::unknown_from(vx.reason, sensitive)),
-            (_, None) => return Ok(EvalVal::unknown_from(vy.reason, sensitive)),
+            (None, _) => return Ok(IV::unknown_from(vx.reason, sensitive)),
+            (_, None) => return Ok(IV::unknown_from(vy.reason, sensitive)),
             (Some(a), Some(b)) => (a, b),
         };
-        let found = match &hay {
+        let found = match &*hay {
             Value::List(items) => {
                 self.step(items.len())?;
+                // Each element is compared with the needle: charge the list
+                // once and the needle once per element.
+                charge_value(&hay)?;
+                charge_total(value_work(&needle, usize::MAX).saturating_mul(items.len()))?;
                 // Every element must be comparable with the left side, so the
                 // result never depends on where a match is.
                 let mut found = false;
@@ -1456,8 +1626,11 @@ impl Ctx<'_, '_> {
                 }
                 found
             }
-            Value::Map(m) => match &needle {
-                Value::Str(k) => m.contains_key(k),
+            Value::Map(m) => match &*needle {
+                Value::Str(k) => {
+                    charge_value(&needle)?;
+                    m.contains_key(k)
+                }
                 other => {
                     return err(format!(
                         "type_error: `in` a map tests a string key, got {}",
@@ -1465,8 +1638,12 @@ impl Ctx<'_, '_> {
                     ))
                 }
             },
-            Value::Str(s) => match &needle {
-                Value::Str(sub) => s.contains(sub.as_str()),
+            Value::Str(s) => match &*needle {
+                Value::Str(sub) => {
+                    charge_value(&hay)?;
+                    charge_value(&needle)?;
+                    s.contains(sub.as_str())
+                }
                 other => {
                     return err(format!(
                         "type_error: `in` a string tests a substring, got {}",
@@ -1481,70 +1658,72 @@ impl Ctx<'_, '_> {
                 ))
             }
         };
-        Ok(EvalVal::with(Value::Bool(found != negated), sensitive))
+        Ok(IV::owned(Value::Bool(found != negated), sensitive))
     }
 
-    fn call(&self, f: Func, args: &[Expr]) -> Result<Out, ExprError> {
+    fn call(&self, f: Func, args: &[Expr]) -> Result<Out<'a>, ExprError> {
         if f == Func::Defined {
             return Ok(Out::V(match self.out(&args[0])? {
-                Out::Absent { sensitive, .. } => EvalVal::with(Value::Bool(false), sensitive),
+                Out::Absent { sensitive, .. } => IV::owned(Value::Bool(false), sensitive),
                 Out::V(v) if v.val.is_none() => v,
-                Out::V(v) => EvalVal::with(Value::Bool(true), v.sensitive),
+                Out::V(v) => IV::owned(Value::Bool(true), v.sensitive),
             }));
         }
-        let mut vals = Vec::with_capacity(args.len());
+        let mut vals: Vec<Cow<'a, Value>> = Vec::with_capacity(args.len());
         let mut sensitive = false;
         for a in args {
             let v = self.val(a)?;
             sensitive = sensitive || v.sensitive;
             match v.val {
-                None => return Ok(Out::V(EvalVal::unknown_from(v.reason, sensitive))),
+                None => return Ok(Out::V(IV::unknown_from(v.reason, sensitive))),
                 Some(x) => vals.push(x),
             }
         }
-        let type_err = |want: &str, got: &Value| -> ExprError {
-            ExprError(format!(
-                "type_error: {}() requires {}, got {}",
-                f.name(),
-                want,
-                got.type_name()
-            ))
-        };
-        let string = |v: &Value| -> Result<String, ExprError> {
+        let type_err = |want: &str, got: &Value| func_type_error(f, want, got);
+        // A string argument is scanned or copied: charge it.
+        fn string(f: Func, v: &Value) -> Result<&str, ExprError> {
             match v {
-                Value::Str(s) => Ok(s.clone()),
-                other => Err(type_err("string", other)),
+                Value::Str(s) => {
+                    charge_value(v)?;
+                    Ok(s.as_str())
+                }
+                other => Err(func_type_error(f, "string", other)),
             }
-        };
-        let map = |v: &Value| -> Result<BTreeMap<String, Value>, ExprError> {
+        }
+        // `keys`/`values`/`items` build a new value from the whole map.
+        let map = |v: &Value| -> Result<(), ExprError> {
             match v {
-                Value::Map(m) => Ok(m.clone()),
+                Value::Map(m) => {
+                    self.step(m.len())?;
+                    charge_value(v)
+                }
                 other => Err(type_err("map", other)),
             }
         };
         let result = match f {
             Func::Defined => unreachable!(),
-            Func::Length => Value::Int(match &vals[0] {
+            Func::Length => Value::Int(match &*vals[0] {
                 Value::List(l) => l.len() as i64,
                 Value::Map(m) => m.len() as i64,
-                Value::Str(s) => s.chars().count() as i64,
+                Value::Str(s) => {
+                    charge_value(&vals[0])?;
+                    s.chars().count() as i64
+                }
                 other => return Err(type_err("list, map or string", other)),
             }),
-            Func::Lower => Value::Str(string(&vals[0])?.to_lowercase()),
-            Func::Upper => Value::Str(string(&vals[0])?.to_uppercase()),
-            Func::Trim => Value::Str(string(&vals[0])?.trim().to_string()),
-            Func::StartsWith => {
-                Value::Bool(string(&vals[0])?.starts_with(string(&vals[1])?.as_str()))
-            }
-            Func::EndsWith => Value::Bool(string(&vals[0])?.ends_with(string(&vals[1])?.as_str())),
+            Func::Lower => Value::Str(string(f, &vals[0])?.to_lowercase()),
+            Func::Upper => Value::Str(string(f, &vals[0])?.to_uppercase()),
+            Func::Trim => Value::Str(string(f, &vals[0])?.trim().to_string()),
+            Func::StartsWith => Value::Bool(string(f, &vals[0])?.starts_with(string(f, &vals[1])?)),
+            Func::EndsWith => Value::Bool(string(f, &vals[0])?.ends_with(string(f, &vals[1])?)),
             Func::VersionCompare => {
-                let a = string(&vals[0])?;
-                let op = string(&vals[1])?;
-                let b = string(&vals[2])?;
-                let op = version_op(&op).ok_or_else(|| {
+                let a = string(f, &vals[0])?;
+                let op = string(f, &vals[1])?;
+                let b = string(f, &vals[2])?;
+                let op = version_op(op).ok_or_else(|| {
                     ExprError("type_error: invalid version_compare() operator".into())
                 })?;
-                let (pa, pb) = match (parse_version(&a), parse_version(&b)) {
+                let (pa, pb) = match (parse_version(a), parse_version(b)) {
                     (Some(pa), Some(pb)) => (pa, pb),
                     _ => {
                         return err(
@@ -1563,32 +1742,30 @@ impl Ctx<'_, '_> {
                     CmpOp::Ge => ord.is_ge(),
                 })
             }
-            Func::Keys => {
-                let m = map(&vals[0])?;
-                self.step(m.len())?;
-                Value::List(m.into_keys().map(Value::Str).collect())
-            }
-            Func::Values => {
-                let m = map(&vals[0])?;
-                self.step(m.len())?;
-                Value::List(m.into_values().collect())
-            }
-            Func::Items => {
-                let m = map(&vals[0])?;
-                self.step(m.len())?;
-                Value::List(
-                    m.into_iter()
-                        .map(|(k, v)| {
-                            let mut item = BTreeMap::new();
-                            item.insert("key".to_string(), Value::Str(k));
-                            item.insert("value".to_string(), v);
-                            Value::Map(item)
-                        })
-                        .collect(),
-                )
+            Func::Keys | Func::Values | Func::Items => {
+                map(&vals[0])?;
+                let m = match vals.pop() {
+                    Some(Cow::Owned(Value::Map(m))) => m,
+                    Some(Cow::Borrowed(Value::Map(m))) => m.clone(),
+                    _ => unreachable!("checked by map()"),
+                };
+                match f {
+                    Func::Keys => Value::List(m.into_keys().map(Value::Str).collect()),
+                    Func::Values => Value::List(m.into_values().collect()),
+                    _ => Value::List(
+                        m.into_iter()
+                            .map(|(k, v)| {
+                                let mut item = BTreeMap::new();
+                                item.insert("key".to_string(), Value::Str(k));
+                                item.insert("value".to_string(), v);
+                                Value::Map(item)
+                            })
+                            .collect(),
+                    ),
+                }
             }
         };
-        Ok(Out::V(EvalVal::with(result, sensitive)))
+        Ok(Out::V(IV::owned(result, sensitive)))
     }
 
     /// `&&` / `||` over one or more operands, left to right, with the
@@ -1597,7 +1774,7 @@ impl Ctx<'_, '_> {
     /// otherwise any Unknown makes the result Unknown. Every operand must be
     /// boolean or Unknown. Equivalent to the earlier left-nested binary
     /// evaluation.
-    fn logic(&self, items: &[Expr], op: LogicOp) -> Result<EvalVal, ExprError> {
+    fn logic(&self, items: &[Expr], op: LogicOp) -> Result<IV<'a>, ExprError> {
         let (dominant, name) = match op {
             LogicOp::And => (false, "&&"),
             LogicOp::Or => (true, "||"),
@@ -1607,9 +1784,9 @@ impl Ctx<'_, '_> {
         for item in items {
             let v = self.val(item)?;
             sensitive = sensitive || v.sensitive;
-            match v.val {
-                Some(Value::Bool(b)) if b == dominant => {
-                    return Ok(EvalVal::with(Value::Bool(dominant), sensitive))
+            match v.val.as_deref() {
+                Some(Value::Bool(b)) if *b == dominant => {
+                    return Ok(IV::owned(Value::Bool(dominant), sensitive))
                 }
                 Some(Value::Bool(_)) => {}
                 None => {
@@ -1627,8 +1804,8 @@ impl Ctx<'_, '_> {
             }
         }
         Ok(match unknown {
-            Some(reason) => EvalVal::unknown_from(reason, sensitive),
-            None => EvalVal::with(Value::Bool(!dominant), sensitive),
+            Some(reason) => IV::unknown_from(reason, sensitive),
+            None => IV::owned(Value::Bool(!dominant), sensitive),
         })
     }
 }
@@ -1672,17 +1849,29 @@ pub fn eval_expr(e: &Expr, scope: &Scope) -> Result<EvalVal, ExprError> {
 }
 
 fn eval_expr_with_limit(e: &Expr, scope: &Scope, max_steps: usize) -> Result<EvalVal, ExprError> {
-    Ctx {
-        scope,
-        steps: Cell::new(0),
-        max_steps,
-    }
-    .val(e)
+    with_eval_budget(|| {
+        let v = Ctx {
+            scope,
+            steps: Cell::new(0),
+            max_steps,
+        }
+        .val(e)?;
+        into_eval_val(v)
+    })
 }
 
-fn register_field(v: &EvalVal, field: &str) -> Result<EvalVal, ExprError> {
+fn func_type_error(f: Func, want: &str, got: &Value) -> ExprError {
+    ExprError(format!(
+        "type_error: {}() requires {}, got {}",
+        f.name(),
+        want,
+        got.type_name()
+    ))
+}
+
+fn register_field<'a>(v: &'a EvalVal, field: &str) -> Result<IV<'a>, ExprError> {
     match &v.val {
-        None => Ok(EvalVal::unknown_from(v.reason.clone(), v.sensitive)),
+        None => Ok(IV::unknown_from(v.reason.clone(), v.sensitive)),
         Some(Value::Map(m)) => {
             // Command output that is incomplete (truncated or non-UTF-8) must
             // not be silently used as an empty/truncated value (DESIGN §10.5).
@@ -1700,7 +1889,11 @@ fn register_field(v: &EvalVal, field: &str) -> Result<EvalVal, ExprError> {
                 }
             }
             match m.get(field) {
-                Some(fv) => Ok(EvalVal::with(fv.clone(), v.sensitive)),
+                Some(fv) => Ok(IV {
+                    val: Some(Cow::Borrowed(fv)),
+                    sensitive: v.sensitive,
+                    reason: None,
+                }),
                 None => err(format!("unknown command result field: {}", field)),
             }
         }
@@ -1773,6 +1966,10 @@ enum Segment {
 /// Evaluate a string that may contain `{{ ... }}` interpolation tokens.
 /// A string consisting solely of one interpolation retains the expression type.
 pub fn eval_interpolated(s: &str, scope: &Scope) -> Result<EvalVal, ExprError> {
+    with_eval_budget(|| eval_interpolated_in_budget(s, scope))
+}
+
+fn eval_interpolated_in_budget(s: &str, scope: &Scope) -> Result<EvalVal, ExprError> {
     let segments = split_interpolation(s)?;
     if segments.len() == 1 {
         if let Segment::Expr(e) = &segments[0] {
@@ -1790,7 +1987,11 @@ pub fn eval_interpolated(s: &str, scope: &Scope) -> Result<EvalVal, ExprError> {
                 match v.val {
                     None => return Ok(EvalVal::unknown_from(v.reason, sensitive)),
                     Some(val) => match val.canonical_scalar_string() {
-                        Some(sv) => out.push_str(&sv),
+                        Some(sv) => {
+                            // The text is copied into the result once more.
+                            charge_value(&val)?;
+                            out.push_str(&sv)
+                        }
                         None => {
                             return err(format!(
                                 "interpolated value must be a scalar, got {}",
@@ -1870,8 +2071,49 @@ fn find_close(chars: &[char], start: usize) -> Option<usize> {
     None
 }
 
+/// For every start position, what [`find_close`] would return from there:
+/// the index of the closing `}}`, or `None`. Built right to left in one
+/// pass, so looking up every `{{` of a string costs linear time, also when
+/// many of them are never closed (M-2).
+pub(crate) fn close_table(chars: &[char]) -> Vec<Option<usize>> {
+    let n = chars.len();
+    // Inside a quote of `q` from position j: where the closing `q` is.
+    let quote_end = |q: char| {
+        let mut t: Vec<Option<usize>> = vec![None; n + 2];
+        for j in (0..n).rev() {
+            t[j] = if chars[j] == '\\' {
+                t[j + 2]
+            } else if chars[j] == q {
+                Some(j)
+            } else {
+                t[j + 1]
+            };
+        }
+        t
+    };
+    let dq = quote_end('"');
+    let sq = quote_end('\'');
+    let mut t: Vec<Option<usize>> = vec![None; n + 2];
+    for i in (0..n).rev() {
+        let c = chars[i];
+        t[i] = if c == '"' || c == '\'' {
+            let ends = if c == '"' { &dq } else { &sq };
+            ends[i + 1].and_then(|e| t[e + 1])
+        } else if c == '}' && i + 1 < n && chars[i + 1] == '}' {
+            Some(i)
+        } else {
+            t[i + 1]
+        };
+    }
+    t
+}
+
 /// Recursively evaluate interpolation over a nested value.
 pub fn eval_value_interpolated(v: &Value, scope: &Scope) -> Result<EvalVal, ExprError> {
+    with_eval_budget(|| eval_value_interpolated_in_budget(v, scope))
+}
+
+fn eval_value_interpolated_in_budget(v: &Value, scope: &Scope) -> Result<EvalVal, ExprError> {
     match v {
         Value::Str(s) => eval_interpolated(s, scope),
         Value::Null => Ok(EvalVal::known(Value::Null)),
@@ -1880,7 +2122,7 @@ pub fn eval_value_interpolated(v: &Value, scope: &Scope) -> Result<EvalVal, Expr
             let mut out = Vec::with_capacity(items.len());
             let mut sensitive = false;
             for item in items {
-                let ev = eval_value_interpolated(item, scope)?;
+                let ev = eval_value_interpolated_in_budget(item, scope)?;
                 sensitive = sensitive || ev.sensitive;
                 match ev.val {
                     Some(val) => out.push(val),
@@ -1893,7 +2135,7 @@ pub fn eval_value_interpolated(v: &Value, scope: &Scope) -> Result<EvalVal, Expr
             let mut out = BTreeMap::new();
             let mut sensitive = false;
             for (k, item) in m {
-                let ev = eval_value_interpolated(item, scope)?;
+                let ev = eval_value_interpolated_in_budget(item, scope)?;
                 sensitive = sensitive || ev.sensitive;
                 match ev.val {
                     Some(val) => {
@@ -2008,6 +2250,7 @@ impl TemplateTag {
 /// nothing.
 pub fn unsupported_template_tag(s: &str) -> Option<TemplateTag> {
     let chars: Vec<char> = s.chars().collect();
+    let close = close_table(&chars);
     // Positions of openers and closers outside interpolations, per kind:
     // index 0 is the statement kind (`%`), index 1 the comment kind (`#`).
     let mut openers: [Vec<usize>; 2] = Default::default();
@@ -2022,7 +2265,7 @@ pub fn unsupported_template_tag(s: &str) -> Option<TemplateTag> {
         if chars[i] == '{' && next == Some('{') {
             // An unterminated interpolation is the expression parser's error;
             // here it is ordinary text.
-            if let Some(end) = find_close(&chars, i + 2) {
+            if let Some(end) = close[i + 2] {
                 i = end + 2;
                 continue;
             }
@@ -3249,5 +3492,228 @@ mod tests {
         );
         assert!(d.contains("write {{ \"{%\" }} for a literal `{%`"), "{d}");
         assert!(!d.contains("secret-word"), "{d}");
+    }
+
+    // ---- M-1: references borrow; size-dependent work is charged to a total
+    // budget per load / run ----
+
+    fn big_vars() -> BTreeMap<String, EvalVal> {
+        let mut vars = BTreeMap::new();
+        vars.insert(
+            "big".to_string(),
+            EvalVal::known(Value::List(vec![Value::Int(0); 1_000_000])),
+        );
+        let mut m = BTreeMap::new();
+        for i in 0..50_000 {
+            m.insert(format!("k{i}"), Value::Int(i));
+        }
+        vars.insert("map".to_string(), EvalVal::known(Value::Map(m)));
+        let mid: BTreeMap<String, Value> = (0..8_000)
+            .map(|i| (format!("k{i}"), Value::Int(i)))
+            .collect();
+        vars.insert("mid".to_string(), EvalVal::known(Value::Map(mid)));
+        vars.insert(
+            "s".to_string(),
+            EvalVal::known(Value::Str("a".repeat(80_000))),
+        );
+        vars
+    }
+
+    fn eval_in(vars: &BTreeMap<String, EvalVal>, src: &str) -> Result<EvalVal, ExprError> {
+        eval_expr(&parse_expr(src).unwrap(), &scope_with(vars))
+    }
+
+    #[test]
+    fn a_reference_costs_the_same_whatever_the_size_of_the_value() {
+        let vars = big_vars();
+        // A budget of 100 units: none of these copies or scans the large
+        // values, so each needs only a handful of steps.
+        for src in [
+            "length(vars.big) == 1000000",
+            "vars.big[999999] == 0",
+            "!defined(vars.big[1000000])",
+            "(vars.big[5000000] ?? 7) == 7",
+            "length(vars.map) == 50000",
+            "\"k49999\" in vars.map",
+            "vars.map.k123 == 123",
+            "vars.map[\"nope\"] ?? 1 == 1",
+        ] {
+            let r = with_eval_budget_of(100, || eval_in(&vars, src));
+            assert_eq!(
+                r.unwrap_or_else(|e| panic!("{src}: {e}")).val,
+                Some(Value::Bool(true)),
+                "{src}"
+            );
+        }
+        // 10,000 references in one budget of 100,000 units.
+        with_eval_budget_of(100_000, || {
+            for _ in 0..10_000 {
+                eval_in(&vars, "length(vars.big) > 0").unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn size_dependent_work_is_charged_to_the_total_budget() {
+        let vars = big_vars();
+        for (src, needs) in [
+            // Copying a large value out of the evaluator.
+            ("vars.big", 1_000_001usize),
+            // Scanning or copying a string of 80,000 bytes (10,000 units).
+            ("length(vars.s) > 0", 10_000),
+            ("lower(vars.s) == \"\"", 10_000),
+            ("\"b\" in vars.s", 10_000),
+            ("vars.s == \"a\"", 10_000),
+            // Building a list from a map of 8,000 entries (8,000 steps and
+            // 8,000 nodes copied).
+            ("length(keys(vars.mid)) > 0", 16_000),
+        ] {
+            let e = with_eval_budget_of(needs / 2, || eval_in(&vars, src)).unwrap_err();
+            assert!(e.0.starts_with("evaluation_limit:"), "{src}: {e}");
+            assert!(e.0.contains("total"), "{src}: {e}");
+            assert_eq!(e.category(), "evaluation limit", "{src}");
+            with_eval_budget_of(needs * 4, || eval_in(&vars, src))
+                .unwrap_or_else(|e| panic!("{src}: {e}"));
+        }
+        // `in` over a list charges the list and the needle per element.
+        let mut v = BTreeMap::new();
+        v.insert(
+            "l".to_string(),
+            EvalVal::known(Value::List(vec![Value::Str("x".repeat(80)); 5_000])),
+        );
+        let e = with_eval_budget_of(40_000, || {
+            eval_in(&v, &format!("\"{}\" in vars.l", "y".repeat(80)))
+        })
+        .unwrap_err();
+        assert!(e.0.contains("total"), "{e}");
+    }
+
+    #[test]
+    fn the_total_budget_is_shared_sticky_and_closed_afterwards() {
+        let vars = big_vars();
+        with_eval_budget_of(30_000, || {
+            // Nested budgets share the outer one.
+            with_eval_budget(|| eval_in(&vars, "length(vars.s) > 0").unwrap());
+            with_eval_budget(|| eval_in(&vars, "length(vars.s) > 0").unwrap());
+            // The third scan passes the 30,000 units.
+            let e = eval_in(&vars, "length(vars.s) > 0").unwrap_err();
+            assert!(e.0.contains("total"), "{e}");
+            // Once exhausted, even a tiny expression fails in that budget.
+            let e = eval_in(&vars, "true").unwrap_err();
+            assert!(e.0.contains("total"), "{e}");
+            // Interpolation shares it too.
+            assert!(eval_interpolated("x{{ true }}", &scope_with(&vars)).is_err());
+        });
+        // A new evaluation outside opens a fresh budget.
+        assert_eq!(
+            eval_in(&vars, "length(vars.s) > 0").unwrap().val,
+            Some(Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn a_non_sole_interpolation_charges_the_text_it_copies() {
+        let vars = big_vars();
+        // "{{ vars.s }}" twice in one string copies 160,000 bytes of text
+        // twice (out of the evaluator and into the result).
+        let r = with_eval_budget_of(30_000, || {
+            eval_interpolated("{{ vars.s }}-{{ vars.s }}", &scope_with(&vars))
+        });
+        assert!(r.unwrap_err().0.contains("total"));
+        let r = with_eval_budget_of(100_000, || {
+            eval_interpolated("{{ vars.s }}-{{ vars.s }}", &scope_with(&vars))
+        });
+        assert_eq!(
+            r.unwrap().val.and_then(|v| v.as_str().map(str::len)),
+            Some(160_001)
+        );
+    }
+
+    #[test]
+    fn borrowed_and_owned_paths_agree() {
+        // A path over a borrowed variable and over an owned intermediate
+        // value (items() builds one) read the same elements.
+        let mut vars = BTreeMap::new();
+        let mut m = BTreeMap::new();
+        m.insert(
+            "a".to_string(),
+            Value::List(vec![Value::Int(1), Value::Int(2)]),
+        );
+        m.insert("b".to_string(), Value::Str("x".into()));
+        vars.insert("m".to_string(), EvalVal::known(Value::Map(m)));
+        for (src, want) in [
+            ("vars.m.a[1] == 2", true),
+            ("vars.m[\"b\"] == \"x\"", true),
+            ("defined(vars.m.a[2])", false),
+            ("(vars.m.c ?? 3) == 3", true),
+        ] {
+            assert_eq!(
+                eval_in(&vars, src).unwrap().val,
+                Some(Value::Bool(want)),
+                "{src}"
+            );
+        }
+        // A copied-out structured value equals the original.
+        assert_eq!(
+            eval_in(&vars, "vars.m.a").unwrap().val,
+            Some(Value::List(vec![Value::Int(1), Value::Int(2)]))
+        );
+        let mut rv = BTreeMap::new();
+        let mut reg = BTreeMap::new();
+        reg.insert("stdout".to_string(), Value::Str("ok\n".into()));
+        reg.insert("stdout_complete".to_string(), Value::Bool(true));
+        rv.insert("r".to_string(), EvalVal::known(Value::Map(reg)));
+        let sc = Scope {
+            registers: Some(&rv),
+            ..Scope::empty()
+        };
+        let v = eval_expr(&parse_expr("registers.r.stdout").unwrap(), &sc).unwrap();
+        assert_eq!(v.val, Some(Value::Str("ok\n".into())));
+    }
+
+    // ---- M-2: finding the closing `}}` of every `{{` is linear ----
+
+    #[test]
+    fn close_table_matches_find_close_everywhere() {
+        // A small deterministic generator over the characters that matter.
+        let alphabet = ['{', '}', '"', '\'', '\\', 'a', ' '];
+        let mut seed: u64 = 0x5eed_e0e0;
+        for _ in 0..20_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let len = (seed >> 58) as usize; // 0..64
+            let chars: Vec<char> = (0..len)
+                .map(|_| {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    alphabet[(seed >> 33) as usize % alphabet.len()]
+                })
+                .collect();
+            let t = close_table(&chars);
+            assert_eq!(t.len(), chars.len() + 2);
+            for (i, got) in t.iter().enumerate() {
+                assert_eq!(
+                    *got,
+                    find_close(&chars, i),
+                    "{:?} at {i}",
+                    chars.iter().collect::<String>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn many_unclosed_openers_are_scanned_in_linear_time() {
+        // 300,000 unclosed `{{`: one scan to the end per opener would be
+        // about 1.4e11 character visits (hours); the table is one pass.
+        let s = "{{ ".repeat(300_000);
+        assert_eq!(unsupported_template_tag(&s), None);
+        let s2 = format!("{}{{% x %}}", "{{ \" ".repeat(200_000));
+        // Quotes inside the unclosed openers do not hide the real tag after
+        // them (each `{{ " ` is 5 characters).
+        let t = unsupported_template_tag(&s2).expect("the tag after the plain text");
+        assert_eq!((t.opener, t.line, t.column), ("{%", 1, 1_000_001));
     }
 }

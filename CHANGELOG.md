@@ -17,7 +17,9 @@ All notable changes to Sinter are documented in this file.
   every operator; there is still no truthiness, no implicit type conversion and no arithmetic.
   Type errors the text shows (literal operands, function arity, the declared type of a whole
   variable given to `in` or a function) are load errors (exit 2). One evaluation is limited to
-  10,000 steps (`evaluation_limit`). `outputs`, `probes` and `resources` are reserved names and
+  10,000 steps, and all evaluation of one load, or of one run on one host, to a total of
+  20,000,000 work units counting the size of the values compared, scanned, built or copied out
+  (`evaluation_limit`); a reference no longer copies the value it reads. `outputs`, `probes` and `resources` are reserved names and
   refused. Existing expressions keep their meaning; expressions that were refused before
   (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
   or local approval: a value with `{{ }}` is still not a literal for the operate policy.
@@ -50,6 +52,11 @@ All notable changes to Sinter are documented in this file.
   both refused at load (exit 2, `valid: false` from the MCP validate tool), and the parser counts
   before it recurses. `&&` and `||` chains are kept flat, so evaluating or dropping the parsed
   expression is bounded too. Expressions that load today are unchanged in meaning.
+- **Finding the end of every `{{` is linear (E0 audit finding M-2, pre-existing).** The loader
+  looked for the closing `}}` of each `{{` by scanning to the end of the text, so a value or a
+  template with many unclosed `{{` took time quadratic in its length (tens of seconds for
+  100 KB, hours for a 4 MiB manifest given to the read-only MCP tools). The closing positions
+  are now computed in one pass. What counts as an interpolation is unchanged.
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
   C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
   its built-in type and also when the model no longer names plugins, at request, approver
