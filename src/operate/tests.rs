@@ -4639,3 +4639,533 @@ fn z0_accepted_file_runs_end_to_end() {
     assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
     assert_eq!(e.applies(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// V118-L3-HIGHPATH-ROOT: the root of a `/x/**` high-risk path is high too
+// ---------------------------------------------------------------------------
+
+/// A `directory` (or `file`) whose path is `p`, changing owner and group.
+fn root_recipe(ty: &str, p: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: r\n    type: {}\n    with:\n      path: {}\n      owner: app\n      group: app\n",
+        ty, p
+    )
+}
+
+fn class_of_text(text: &str) -> &'static str {
+    let m = super::plan::load_for_host("a.yaml", text, None, "web01").unwrap();
+    super::policy::class_of(&m.resources[0])
+}
+
+/// The tree root itself is high as a `directory` and as a `file`: its owner
+/// or group could replace the configuration root loads below it. (A
+/// trailing slash never reaches `class_of` through the tunnel: the model
+/// refuses it; `is_high_path` covers it in the policy unit tests.)
+#[test]
+fn highpath_root_directory_and_file_are_high_class() {
+    for p in ["/etc/systemd/", "/root/", "/etc/pam.d/"] {
+        let e = super::plan::load_for_host("a.yaml", &root_recipe("directory", p), None, "web01")
+            .err()
+            .unwrap_or_else(|| panic!("{} loaded", p));
+        assert!(e.message.contains("trailing slash"), "{}", e.message);
+    }
+    for p in [
+        "/etc/systemd",
+        "/usr/lib/systemd",
+        "/root",
+        "/etc/pam.d",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/etc/yum.repos.d",
+        "/etc/profile.d",
+        "/etc/sysctl.d",
+        "/etc/modprobe.d",
+        "/etc/security",
+        "/etc/apt",
+        "/etc/logrotate.d",
+        "/etc/tmpfiles.d",
+        "/etc/udev",
+        "/etc/polkit-1",
+        "/etc/NetworkManager/dispatcher.d",
+        "/etc/rc.d",
+        "/etc/xdg/autostart",
+        "/boot",
+        "/etc/sysconfig",
+        "/etc/default",
+        "/etc/dnf",
+        "/usr/bin",
+        "/usr/sbin",
+        "/bin",
+        "/sbin",
+        "/usr/lib64",
+        "/lib64",
+        "/usr/libexec",
+        "/etc/pki",
+        "/etc/ssl",
+        "/usr/local/lib",
+    ] {
+        for ty in ["directory", "file"] {
+            assert_eq!(class_of_text(&root_recipe(ty, p)), "high", "{} {}", ty, p);
+        }
+    }
+}
+
+/// Boundaries: a sibling sharing the prefix is not the root and keeps its
+/// class (low); a nested path stays high; an ordinary directory stays low.
+#[test]
+fn highpath_root_siblings_stay_low_and_nested_stay_high() {
+    for p in [
+        "/etc/systemdX",
+        "/etc/systemd-x",
+        "/rootX",
+        "/root2",
+        "/etc/pam.dX",
+        "/usr/local/binX",
+        "/etc/yum.repos.dX",
+        "/srv/root",
+        "/etc/app",
+        "/etc/app/systemd",
+        "/opt/etc/systemd",
+    ] {
+        assert_eq!(class_of_text(&root_recipe("directory", p)), "low", "{}", p);
+    }
+    for p in [
+        "/etc/systemd/system",
+        "/etc/systemd/system/x.service",
+        "/root/.bashrc",
+        "/etc/pam.d/sshd",
+        "/usr/local/bin/x",
+        "/etc/yum.repos.d/x.repo",
+    ] {
+        assert_eq!(class_of_text(&root_recipe("directory", p)), "high", "{}", p);
+    }
+}
+
+/// Through the tunnel: a request for the tree root records class `high`
+/// (needs the high-risk signature rules); no refusal is added or removed.
+/// A request or signed snapshot made with the pre-fix class `low` is
+/// refused by the approver CLI and by the runner before any contact.
+#[test]
+fn highpath_root_through_the_tunnel_is_high() {
+    let recipe = "version: 1\nresources:\n  - id: r\n    type: directory\n    with:\n      path: /etc/systemd\n      mode: \"0755\"\n";
+    let allow = |e: &Env| {
+        rewrite(e, "policy.toml", |t| {
+            t.replace(
+                "paths = [\"/etc/app/**\"]",
+                "paths = [\"/etc/app/**\", \"/etc/systemd\"]",
+            )
+        })
+    };
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let id = e.request();
+    let req = std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap();
+    let v: J = serde_json::from_str(&req).unwrap();
+    assert_eq!(v["hosts"][0]["resources"][0]["class"], "high", "{}", v);
+    // The policy itself: no refusal for the allowed root.
+    let tp = e
+        .approver(super::now())
+        .policy
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone();
+    let m = super::plan::load_for_host("a.yaml", recipe, None, "web01").unwrap();
+    assert!(
+        super::policy::refusals(&m, "web01", &tp).is_empty(),
+        "{:?}",
+        super::policy::refusals(&m, "web01", &tp)
+    );
+    // Pre-fix class `low`: the approver refuses before anything is signable.
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    match approve::prepare(&ctx, &req.request_id, None) {
+        Ok(_) => panic!("prepare accepted a pre-fix low class"),
+        Err(er) => assert!(er.message.contains("class differs"), "{}", er.message),
+    }
+    // Pre-fix class `low` in a validly signed snapshot: the runner refuses
+    // before any contact and applies nothing.
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    let d = e.signed_snapshot(&req);
+    let replanned = Arc::new(Mutex::new(false));
+    let flag = replanned.clone();
+    let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    assert!(!*replanned.lock().unwrap(), "no contact");
+    assert_eq!(e.applies(), 0, "nothing applied");
+}
+
+// ---------------------------------------------------------------------------
+// v1.17.1 independent audit H-1: every path rule reads the applied value
+// ---------------------------------------------------------------------------
+
+/// The audit's reproduction: a `file` whose `path` is built from a
+/// variable whose recipe default (or a variables file) points into the
+/// always-refused `**/.ssh/**`, under an allow-list `/etc/app/**`.
+const H1_SSH: &str = "version: 1\nvars:\n  s: { value: \".ssh/authorized_keys\" }\nresources:\n  - id: k\n    type: file\n    with:\n      path: \"/etc/app/{{ vars.s }}\"\n      content: \"ssh-ed25519 AAAAsynthetic audit\\n\"\n";
+
+/// The same recipe with a harmless default (`app.conf`): only a variables
+/// file can point it elsewhere.
+const H1_OVERRIDABLE: &str = "version: 1\nvars:\n  s: { value: \"app.conf\" }\nresources:\n  - id: k\n    type: file\n    with:\n      path: \"/etc/app/{{ vars.s }}\"\n      content: \"x=1\\n\"\n";
+
+fn h1_refusals(text: &str, vars: Option<&str>, tp: &super::policy::TargetPolicy) -> Vec<String> {
+    let m = super::plan::load_for_host("a.yaml", text, vars.map(|v| ("v.yaml", v)), "web01")
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    super::policy::refusals(&m, "web01", tp)
+}
+
+fn h1_tp(e: &Env, paths: &[&str], types: &[&str]) -> super::policy::TargetPolicy {
+    let mut tp = pkg_policy(e);
+    tp.paths = paths.iter().map(|s| s.to_string()).collect();
+    tp.resource_types
+        .extend(types.iter().map(|s| s.to_string()));
+    tp
+}
+
+/// H-1 at the request tool, recipe-default variant: refused before any
+/// contact, nothing stored, with the always-refused reason.
+#[test]
+fn h1_request_templated_path_default_into_ssh_is_refused_before_contact() {
+    let e = env_with(true, "", H1_SSH);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(
+        m.contains("k: path is in the always-refused path list"),
+        "{}",
+        m
+    );
+}
+
+/// H-1 at the request tool, variables-file variant: the recipe's default
+/// is allowed, the published variables file points into `.ssh/` (and, in a
+/// second file, outside the allow-list); both are refused before contact.
+#[test]
+fn h1_request_templated_path_vars_file_override_is_refused_before_contact() {
+    let e = env_with(true, "", H1_OVERRIDABLE);
+    e.publish_recipe(
+        "k.vars.yaml",
+        "version: 1\nvars:\n  s: \".ssh/authorized_keys\"\n",
+    );
+    let m = request_err_in(&e, "app.yaml", Some("k.vars.yaml"));
+    assert!(m.contains("always-refused"), "{}", m);
+    let e = env_with(true, "", "version: 1\nvars:\n  d: { value: app }\nresources:\n  - id: k\n    type: file\n    with:\n      path: \"/etc/{{ vars.d }}/x.conf\"\n      content: \"x=1\\n\"\n");
+    e.publish_recipe("d.vars.yaml", "version: 1\nvars:\n  d: other\n");
+    let m = request_err_in(&e, "app.yaml", Some("d.vars.yaml"));
+    assert!(m.contains("k: path is not in the allow-list"), "{}", m);
+}
+
+/// H-1 positive: a templated path whose applied value is allowed is
+/// accepted; the record carries the applied value under `resolved`, the
+/// approver's rendering shows it, and the run applies it.
+#[test]
+fn h1_allowed_templated_path_is_accepted_and_the_approver_sees_the_applied_value() {
+    let e = env_with(true, "", H1_OVERRIDABLE);
+    e.publish_recipe("k.vars.yaml", "version: 1\nvars:\n  s: extra.conf\n");
+    let st = e.mcp();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"], "vars": "k.vars.yaml"}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    let id = v["request_id"].as_str().unwrap().to_string();
+    let req: J = serde_json::from_str(
+        &std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap(),
+    )
+    .unwrap();
+    let rec = &req["hosts"][0]["resources"][0];
+    assert_eq!(rec["class"], "low", "{}", rec);
+    assert_eq!(rec["desired"]["with"]["path"], "/etc/app/{{ vars.s }}");
+    assert_eq!(rec["desired"]["resolved"]["path"], "/etc/app/extra.conf");
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    assert!(
+        p.rendering
+            .contains("    applies to: path = /etc/app/extra.conf (declared with variables"),
+        "{}",
+        p.rendering
+    );
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
+    assert_eq!(e.applies(), 1);
+    // A literal path adds no `resolved` (the record is as before).
+    let m = super::plan::load_for_host("a.yaml", RECIPE, None, "web01").unwrap();
+    assert!(super::plan::desired(&m.resources[0])
+        .get("resolved")
+        .is_none());
+}
+
+/// H-1 class: a templated path whose applied value is high-risk is classed
+/// high (the declared text alone looks low); the pre-fix class `low` is
+/// refused by the approver and, in a signed snapshot, by the runner before
+/// any contact.
+#[test]
+fn h1_templated_high_path_is_high_and_prefix_low_is_refused_at_approver_and_runner() {
+    let recipe = "version: 1\nvars:\n  m: { value: \"systemd/system/x.service\" }\nresources:\n  - id: u\n    type: file\n    with:\n      path: \"/etc/{{ vars.m }}\"\n      content: \"[Unit]\\n\"\n";
+    let allow = |e: &Env| {
+        rewrite(e, "policy.toml", |t| {
+            t.replace(
+                "paths = [\"/etc/app/**\"]",
+                "paths = [\"/etc/app/**\", \"/etc/systemd/system/**\"]",
+            )
+        });
+        let t = fake_target().with_fs_dir("/etc/systemd/system");
+        *e.read_fake.lock().unwrap() = t.clone();
+        *e.write_fake.lock().unwrap() = t;
+    };
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let id = e.request();
+    let req: J = serde_json::from_str(
+        &std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(req["hosts"][0]["resources"][0]["class"], "high", "{}", req);
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    match approve::prepare(&ctx, &req.request_id, None) {
+        Ok(_) => panic!("prepare accepted the pre-fix low class"),
+        Err(er) => assert!(er.message.contains("class differs"), "{}", er.message),
+    }
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    let d = e.signed_snapshot(&req);
+    let replanned = Arc::new(Mutex::new(false));
+    let flag = replanned.clone();
+    let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    assert!(!*replanned.lock().unwrap(), "no contact");
+    assert_eq!(e.applies(), 0);
+}
+
+/// H-1 at the approver and the runner: the audit's request, made without
+/// the policy (as v1.17.0 accepted it) and validly signed, is refused by
+/// `prepare` and by the runner before any contact; nothing is applied. A
+/// record without `resolved` (as v1.17.0 wrote it) is refused as a desired
+/// value that differs from the recipe.
+#[test]
+fn h1_signed_templated_ssh_path_is_refused_by_the_approver_and_the_runner() {
+    for vars in [None, Some("k.vars.yaml")] {
+        let recipe = if vars.is_some() {
+            H1_OVERRIDABLE
+        } else {
+            H1_SSH
+        };
+        let mk = || {
+            let e = env_with(true, "", recipe);
+            e.publish_recipe(
+                "k.vars.yaml",
+                "version: 1\nvars:\n  s: \".ssh/authorized_keys\"\n",
+            );
+            let t = fake_target().with_fs_dir("/etc/app/.ssh");
+            *e.read_fake.lock().unwrap() = t.clone();
+            *e.write_fake.lock().unwrap() = t;
+            e
+        };
+        let e = mk();
+        let req = e.forge_request("app.yaml", vars, None);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted {:?}", vars),
+            Err(er) => assert!(er.message.contains("always-refused"), "{}", er.message),
+        }
+        let e = mk();
+        let req = e.forge_request("app.yaml", vars, None);
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?}: {:?}", vars, out);
+        assert!(!*replanned.lock().unwrap(), "{:?}: no contact", vars);
+        assert_eq!(e.applies(), 0, "{:?}", vars);
+        assert!(
+            reason_of(&e, &d).contains("always-refused"),
+            "{}",
+            reason_of(&e, &d)
+        );
+    }
+    // v1.17.0-shaped record (no `resolved`) of an allowed templated path.
+    let e = env_with(true, "", H1_OVERRIDABLE);
+    let id = e.request();
+    edit_request(&e, &id, |v| {
+        v["hosts"][0]["resources"][0]["desired"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+    });
+    let ctx = e.approver(super::now());
+    match approve::prepare(&ctx, &id, None) {
+        Ok(_) => panic!("prepare accepted a record without resolved"),
+        Err(er) => assert!(
+            er.message.contains("desired values differ"),
+            "{}",
+            er.message
+        ),
+    }
+}
+
+/// H-1 sweep at the policy level: `link` `target`, `user` `home` (audit
+/// L-5) and `state` must be literals (they have no frozen value); a
+/// literal `home` is under the path rules; a templated `package` name is
+/// checked (and shown) as its applied value.
+#[test]
+fn h1_sweep_target_home_state_and_names_use_the_applied_value() {
+    let e = env();
+    let tp = h1_tp(&e, &["/etc/app/**", "/home/**"], &["link", "user", "group"]);
+    let link = |target: &str| {
+        format!(
+            "version: 1\nvars:\n  t: {{ value: \"/etc/app/b\" }}\nresources:\n  - id: l\n    type: link\n    with:\n      path: /etc/app/a\n      target: \"{}\"\n",
+            target
+        )
+    };
+    assert!(h1_refusals(&link("/etc/app/b"), None, &tp).is_empty());
+    let r = h1_refusals(&link("{{ vars.t }}"), None, &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("l: target must be a literal path through the tunnel")),
+        "{:?}",
+        r
+    );
+    let r = h1_refusals(&link("/root/.ssh/authorized_keys"), None, &tp);
+    assert!(r.iter().any(|x| x.contains("always-refused")), "{:?}", r);
+    let home = |h: &str| {
+        format!(
+            "version: 1\nvars:\n  h: {{ value: /home/appuser }}\nresources:\n  - id: u\n    type: user\n    with:\n      name: appuser\n      home: \"{}\"\n      create_home: true\n",
+            h
+        )
+    };
+    assert!(h1_refusals(&home("/home/appuser"), None, &tp).is_empty());
+    let r = h1_refusals(&home("/etc/systemd/system/x.service.d"), None, &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("u: home is not in the allow-list")),
+        "{:?}",
+        r
+    );
+    let r = h1_refusals(&home("/home/appuser/.ssh"), None, &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("u: home is in the always-refused")),
+        "{:?}",
+        r
+    );
+    let r = h1_refusals(&home("{{ vars.h }}"), None, &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("u: home must be a literal path")),
+        "{:?}",
+        r
+    );
+    let state = "version: 1\nvars:\n  st: { value: absent }\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/app/app.conf\n      state: \"{{ vars.st }}\"\n";
+    let r = h1_refusals(state, None, &tp);
+    assert!(
+        r.iter().any(|x| x.contains("f: state must be a literal")),
+        "{:?}",
+        r
+    );
+    let m = super::plan::load_for_host("a.yaml", state, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let pkg = "version: 1\nvars:\n  p: { value: tree }\nresources:\n  - id: p\n    type: package\n    with:\n      name: \"{{ vars.p }}\"\n      state: present\n";
+    assert!(h1_refusals(pkg, None, &tp).is_empty());
+    let m = super::plan::load_for_host("a.yaml", pkg, None, "web01").unwrap();
+    assert_eq!(
+        super::plan::desired(&m.resources[0])["resolved"]["name"],
+        "tree"
+    );
+    let r = h1_refusals(pkg, Some("version: 1\nvars:\n  p: nmap\n"), &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("package is not in the allow-list")),
+        "{:?}",
+        r
+    );
+}
+
+/// `applied_path` fails closed: a declared literal that differs from the
+/// frozen path, a missing frozen path, a frozen path that still holds an
+/// interpolation and a non-string path are all `Err`.
+#[test]
+fn h1_applied_path_fails_closed() {
+    let m = super::plan::load_for_host("a.yaml", H1_SSH, None, "web01").unwrap();
+    let r = &m.resources[0];
+    assert_eq!(
+        super::policy::applied_path(r),
+        Ok(Some("/etc/app/.ssh/authorized_keys"))
+    );
+    let mut x = r.clone();
+    x.path = None;
+    assert_eq!(super::policy::applied_path(&x), Err(()));
+    let mut x = r.clone();
+    x.path = Some("/etc/app/{{ vars.s }}".into());
+    assert_eq!(super::policy::applied_path(&x), Err(()));
+    let mut x = r.clone();
+    x.with.insert(
+        "path".into(),
+        crate::value::Value::Str("/etc/app/other".into()),
+    );
+    assert_eq!(super::policy::applied_path(&x), Err(()));
+    let mut x = r.clone();
+    x.with.insert("path".into(), crate::value::Value::Null);
+    assert_eq!(super::policy::applied_path(&x), Err(()));
+    let mut x = r.clone();
+    x.with.remove("path");
+    assert_eq!(super::policy::applied_path(&x), Ok(None));
+    // Fail closed in the policy: such a resource is refused and high.
+    let tp = h1_tp(&env(), &["/etc/app/**"], &[]);
+    let mut m2 = m.clone();
+    m2.resources[0].path = None;
+    let refs = super::policy::refusals(&m2, "web01", &tp);
+    assert!(
+        refs.iter()
+            .any(|x| x.contains("path must be a literal path or resolve")),
+        "{:?}",
+        refs
+    );
+    assert_eq!(super::policy::class_of(&m2.resources[0]), "high");
+}
+
+/// The terminal is unchanged: the CLI still plans and applies a templated
+/// path that the tunnel refuses.
+#[test]
+fn h1_cli_still_applies_a_templated_path() {
+    let e = env();
+    let dir = e.base.join("cli-h1");
+    std::fs::create_dir(&dir).unwrap();
+    for mode in [Mode::Plan, Mode::Apply] {
+        let model = cli_model(&dir, "k.yaml", H1_SSH);
+        let rep = crate::engine::Engine::new(
+            model,
+            RunOptions {
+                mode,
+                sudo: true,
+                target: TargetSpec { ssh: None },
+                verbose: false,
+                fault: None,
+                fake_target: Some(fake_target().with_fs_dir("/etc/app/.ssh")),
+            },
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        assert_eq!(
+            rep.status,
+            crate::engine::AggregateStatus::Success,
+            "{:?}: {:?}",
+            mode,
+            rep.resources[0].reason
+        );
+    }
+}

@@ -40,7 +40,14 @@ pub fn value_json(v: &Value) -> J {
     }
 }
 
-/// The normalized declared fields of a resource.
+/// The normalized declared fields of a resource, and (since v1.17.1,
+/// audit H-1) under `resolved` the value that is applied for every
+/// identifier the policy checks whose declared text contains an
+/// interpolation: the frozen `path`, and the frozen `name` of a `package`
+/// or `service`. The approver is shown it and the policy reads it
+/// ([`super::policy::applied_path`]); it is part of the change digest.
+/// Absent when no such field is interpolated (the record is then the same
+/// as before).
 pub fn desired(r: &FrozenResource) -> J {
     let with: Map<String, J> = r
         .with
@@ -60,7 +67,37 @@ pub fn desired(r: &FrozenResource) -> J {
     if let Some(o) = &r.plugin_origin {
         d["plugin_origin"] = o.to_json();
     }
+    let resolved = resolved(r);
+    if !resolved.is_empty() {
+        d["resolved"] = J::Object(resolved);
+    }
     d
+}
+
+/// H-1: the applied values of the interpolated identifiers (see
+/// [`desired`]). A missing frozen value is shown as `null` (and refused by
+/// the policy).
+fn resolved(r: &FrozenResource) -> Map<String, J> {
+    let interpolated = |k: &str| match r.with.get(k) {
+        Some(Value::Str(s)) => crate::expressions::has_interpolation(s),
+        _ => false,
+    };
+    let mut m = Map::new();
+    if interpolated("path") {
+        m.insert("path".into(), json!(r.path));
+    }
+    if interpolated("name") {
+        match r.type_.as_str() {
+            "package" => {
+                m.insert("name".into(), json!(r.package_name));
+            }
+            "service" => {
+                m.insert("name".into(), json!(r.service_name));
+            }
+            _ => {}
+        }
+    }
+    m
 }
 
 /// Unkeyed model digest: every resource's id, type, fields, condition,

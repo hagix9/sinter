@@ -52,6 +52,27 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Tunnel apply checks the path that is applied, not the path as written (independent audit
+  H-1).** The path allow-list, the always-refused paths and the high-risk class read a resource's
+  `path` as written in the recipe, before its variables were applied, while the runner wrote the
+  path with the variables applied: a `path` such as `"/etc/app/{{ vars.s }}"` under an allow-list
+  `/etc/app/**`, with a recipe default or a published variables file giving
+  `.ssh/authorized_keys`, was accepted as class `low`, shown to the approver only as written, and
+  written into the always-refused `.ssh` directory once signed; a high-risk path built this way
+  was class `low`. The path rules and the class now read the path with the variables applied, at
+  the request tool, the approver and the runner, before any contact; the change record carries
+  that value under `desired.resolved` (with the applied `name` of a `package` or `service`
+  written with variables) and `sinter approve` shows it as `applies to: path = …`. A `link`
+  `target`, a `user` `home` and every `state` must be literals through the tunnel, and a `user`
+  `home` is under the path rules too (audit L-5). Anything whose value is not available is
+  refused. No refusal is removed and no class is lowered; `sinter apply` is unchanged.
+- **The top directory of a high-risk tree is high-risk too (V118-L3-HIGHPATH-ROOT).** A
+  `directory` or `file` whose path is the root of a high-risk tree (`/etc/systemd`, `/root`,
+  `/etc/pam.d`, `/usr/local/bin`, `/etc/yum.repos.d` and the other tree roots) is now class
+  `high` through the tunnel (its owner could replace what root loads below it); a sibling that
+  only shares the prefix is unchanged, nothing that was high becomes low, and an allow-list that
+  names such a directory is warned about. Parent directories such as `/etc` are not covered:
+  keep them out of the path allow-lists.
 - **Tunnel apply refuses a variables file it cannot apply as written (finding Z-1).** Through the
   tunnel a published variables file's `groups` layer was left out and names the recipe does not
   declare were dropped, both silently, so a value written there was not applied and the plan
