@@ -1,12 +1,12 @@
 ---
 name: sinter-safe-apply
-description: "How changes reach hosts with Sinter and what an AI client must never do. Explains that only a human applies changes on the controller with the CLI (sinter apply), that no MCP tool can apply, the local connection-risk approval flow of v1.15.0 (plan --approval-request, sinter approve, apply --approval, approvals list), what to check before someone applies, and how to react to apply results. Use whenever a conversation moves from planning toward changing a host, or someone asks the AI to apply, approve or fix a server."
+description: "How changes reach hosts with Sinter and what an AI client must never do. Explains that only a human applies changes on the controller with the CLI (sinter apply), that no MCP tool can apply, the local connection-risk approval flow (added in v1.15.0: plan --approval-request, sinter approve, apply --approval, approvals list), what to check before someone applies, and how to react to apply results. Use whenever a conversation moves from planning toward changing a host, or someone asks the AI to apply, approve or fix a server."
 license: Apache-2.0 OR MIT
 ---
 
 # Safe apply
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## The boundary
 

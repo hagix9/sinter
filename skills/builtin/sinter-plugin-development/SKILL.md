@@ -1,12 +1,12 @@
 ---
 name: sinter-plugin-development
-description: "Sinter Resource Plugins as they exist in v1.16.0 and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions, trust.toml, the plugin root, Core-fixed verification rules, first-party-only catalogs (firewalld 0.1.0 / 0.2.0 / 0.3.0), partial mutate permission, the sinter plugin list / verify / install / remove commands, how plugin resources run, and what is not available (third-party catalogs, plugin format 2, MCP). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
+description: "Sinter Resource Plugins as implemented and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions, trust.toml, the plugin root, Core-fixed verification rules, first-party-only catalogs (firewalld 0.1.0 / 0.2.0 / 0.3.0), partial mutate permission, the sinter plugin list / verify / install / remove commands, how plugin resources run, and what is not available (third-party catalogs, plugin format 2, MCP). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
 license: Apache-2.0 OR MIT
 ---
 
 # Resource Plugins
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## Status in one paragraph
 
@@ -133,7 +133,7 @@ codes); other versions are not verified and Sinter does not check the version.
 
 ## Planned, not available
 
-From the v1.17.0 design documents (proposed, not implemented, not released):
+From the design documents under `docs/design/v1.17.0/` (proposed, not implemented, not released):
 
 - Plugin format 2 with Core editors (`config.ini`, `config.directive`,
   `config.block`), a validate hook on staged files, include-aware reads, a

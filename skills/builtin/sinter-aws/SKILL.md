@@ -1,6 +1,6 @@
 ---
 name: sinter-aws
-description: "Sinter and AWS. AWS support is NOT implemented in the current release (v1.16.0); an experimental, emulator-only AWS provider is planned (ADR 0006). Explains what is planned, that real AWS is not supported, how AWS knowledge (including AWS official Skills an administrator imported) must be translated only into resource types Sinter actually implements, and the planned operation map in which every AWS type is not-implemented today. Use whenever a request mentions AWS, EC2, VPC, S3, IAM or other cloud resources together with Sinter."
+description: "Sinter and AWS. AWS support is NOT implemented in Sinter; an experimental, emulator-only AWS provider is planned (ADR 0006). Explains what is planned, that real AWS is not supported, how AWS knowledge (including AWS official Skills an administrator imported) must be translated only into resource types Sinter actually implements, and the planned operation map in which every AWS type is not-implemented today. Use whenever a request mentions AWS, EC2, VPC, S3, IAM or other cloud resources together with Sinter."
 license: Apache-2.0 OR MIT
 ---
 
@@ -10,7 +10,7 @@ Japanese: [references/ja.md](references/ja.md).
 
 ## Current status
 
-- **AWS support is not implemented in the current release (v1.16.0).** There
+- **AWS support is not implemented in Sinter.** There
   is no AWS provider, no `aws.*` resource type, no provider profile and no AWS
   MCP tool. A recipe with an `aws.*` type is an unknown resource type
   (exit 2).

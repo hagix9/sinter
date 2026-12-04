@@ -1,6 +1,6 @@
 # Sinter のレシピ
 
-Sinter v1.16.0 を対象とします。各リソースタイプのフィールド一覧は
+各リソースタイプのフィールド一覧は
 `sinter-resource-reference`、複数レシピとインベントリは `sinter-bundle` を
 参照してください。
 

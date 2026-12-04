@@ -1,12 +1,12 @@
 ---
 name: sinter-resource-reference
-description: "Look up Sinter's built-in resource types and their fields. Explains how to read the bundled machine-readable reference (references/resources.json and resources.ja.json, copied from the documentation site), lists all 22 built-in types of v1.16.0 with their purpose, supported systems and MCP availability, and points to the first-party plugin types. Use when you need the exact fields, defaults or platforms of a resource type, or to check whether a type exists before using it in a recipe."
+description: "Look up Sinter's built-in resource types and their fields. Explains how to read the bundled machine-readable reference (references/resources.json and resources.ja.json, copied from the documentation site), lists all 22 built-in types with their purpose, supported systems and MCP availability, and points to the first-party plugin types. Use when you need the exact fields, defaults or platforms of a resource type, or to check whether a type exists before using it in a recipe."
 license: Apache-2.0 OR MIT
 ---
 
 # Resource reference
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## Rule
 
@@ -18,16 +18,17 @@ do not substitute a `command` resource.
 
 ## The bundled files
 
-- [references/resources.json](references/resources.json): a verbatim copy of
-  the documentation site's `resources.json` (`"version": "1.16.0"`).
+- [references/resources.json](references/resources.json): a copy of the
+  documentation site's `resources.json` without its `"version"` field (the
+  built-in copy names no release; `sinter --version` and the MCP
+  `serverInfo.version` name the binary that serves it).
 - [references/resources.ja.json](references/resources.ja.json): its Japanese
   text (summaries and parameter descriptions only).
 
 `resources.json` shape:
 
 ```text
-{ "version": "1.16.0",
-  "resourceTypes": [
+{ "resourceTypes": [
     { "type", "summary", "docPath",
       "parameters": [ { "name", "required", "type", "default", "description" } ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
@@ -48,7 +49,7 @@ do not substitute a `command` resource.
 the key fields and MCP status; the reference page of each type
 (`reference/resources/<type>` on the documentation site) has the details.
 
-## All built-in types (v1.16.0)
+## All built-in types
 
 Systems: "all" = Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL, AlmaLinux 9 / 10.
 MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
@@ -79,7 +80,7 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `kernel_module` | v1.16.0 | Module loaded now and at boot, or blacklisted | `name`, `state`, `runtime`, `persist` | all | no |
 | `tuned` | v1.16.0 | Selected TuneD profile | `profile` / `recommended` / `state: off`, `verify` | RHEL family 9 / 10; Ubuntu with `tuned` installed | no |
 
-"v1.0.0": present since the first stable release. Several newer types are tested against a
+Since v1.0.0 means present since the first stable release. Several newer types are tested against a
 scripted target only, or only partly measured on real hosts; each reference
 page states what is not yet verified. Report those limits instead of
 promising behaviour.

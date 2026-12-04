@@ -866,13 +866,36 @@ fn m2_license_files_are_served_with_each_skill() {
     }
 }
 
+/// The built-in resource reference is the docs data without its `"version"`
+/// (V117-L26, release-hardening §2.2 option A; since v1.17.1): the binary carries no release
+/// number in embedded data, so the RC (docs still name the previous release)
+/// and the docs commit D (docs name the new release) both pass. Everything
+/// else must be equal as JSON; the Japanese text has no version and stays
+/// byte-identical.
 #[test]
 fn m5_builtin_resource_reference_matches_docs_data() {
+    let embedded: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../skills/builtin/sinter-resource-reference/references/resources.json"
+    ))
+    .expect("embedded resources.json is JSON");
+    let mut docs: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../docs-site/src/data/resources.json"))
+            .expect("docs resources.json is JSON");
+    assert!(
+        embedded.get("version").is_none(),
+        "the embedded resources.json must not carry a \"version\" (release-hardening §2.2 option A)"
+    );
+    let docs_version = docs
+        .as_object_mut()
+        .expect("docs resources.json is an object")
+        .remove("version");
+    assert!(
+        matches!(docs_version, Some(serde_json::Value::String(_))),
+        "docs-site/src/data/resources.json keeps its string \"version\" for WebMCP"
+    );
     assert_eq!(
-        include_bytes!("../../skills/builtin/sinter-resource-reference/references/resources.json")
-            .as_slice(),
-        include_bytes!("../../docs-site/src/data/resources.json").as_slice(),
-        "skills/builtin resources.json drifted from docs-site/src/data/resources.json"
+        embedded, docs,
+        "skills/builtin resources.json drifted from docs-site/src/data/resources.json (version key aside)"
     );
     assert_eq!(
         include_bytes!(

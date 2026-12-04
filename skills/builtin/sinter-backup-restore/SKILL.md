@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Backups and recovery
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## The rule
 

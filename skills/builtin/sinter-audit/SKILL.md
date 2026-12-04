@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Audit
 
-Covers Sinter v1.16.0. Japanese: [references/ja.md](references/ja.md).
+Japanese: [references/ja.md](references/ja.md).
 
 ## What audit is
 

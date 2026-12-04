@@ -6,7 +6,7 @@ license: Apache-2.0 OR MIT
 
 # Sinter overview
 
-Facts in this Skill describe Sinter v1.16.0 (the latest release). Features
+Facts in this Skill describe the Sinter binary that serves it. Features
 marked "(vX.Y.Z+)" need at least that version; `sinter --version` prints the
 version in use. A Japanese version is in [references/ja.md](references/ja.md).
 
