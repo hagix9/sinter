@@ -4296,3 +4296,164 @@ fn r3_more_high_paths_are_high_class() {
         assert_eq!(super::policy::class_of(&m.resources[0]), "high", "{}", p);
     }
 }
+
+// ---------------------------------------------------------------------------
+// V118-L3-HIGHPATH-ROOT: the root of a `/x/**` high-risk path is high too
+// ---------------------------------------------------------------------------
+
+/// A `directory` (or `file`) whose path is `p`, changing owner and group.
+fn root_recipe(ty: &str, p: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: r\n    type: {}\n    with:\n      path: {}\n      owner: app\n      group: app\n",
+        ty, p
+    )
+}
+
+fn class_of_text(text: &str) -> &'static str {
+    let m = super::plan::load_for_host("a.yaml", text, None, "web01").unwrap();
+    super::policy::class_of(&m.resources[0])
+}
+
+/// The tree root itself is high as a `directory` and as a `file`: its owner
+/// or group could replace the configuration root loads below it. (A
+/// trailing slash never reaches `class_of` through the tunnel: the model
+/// refuses it; `is_high_path` covers it in the policy unit tests.)
+#[test]
+fn highpath_root_directory_and_file_are_high_class() {
+    for p in ["/etc/systemd/", "/root/", "/etc/pam.d/"] {
+        let e = super::plan::load_for_host("a.yaml", &root_recipe("directory", p), None, "web01")
+            .err()
+            .unwrap_or_else(|| panic!("{} loaded", p));
+        assert!(e.message.contains("trailing slash"), "{}", e.message);
+    }
+    for p in [
+        "/etc/systemd",
+        "/usr/lib/systemd",
+        "/root",
+        "/etc/pam.d",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/etc/yum.repos.d",
+        "/etc/profile.d",
+        "/etc/sysctl.d",
+        "/etc/modprobe.d",
+        "/etc/security",
+        "/etc/apt",
+        "/etc/logrotate.d",
+        "/etc/tmpfiles.d",
+        "/etc/udev",
+        "/etc/polkit-1",
+        "/etc/NetworkManager/dispatcher.d",
+        "/etc/rc.d",
+        "/etc/xdg/autostart",
+        "/boot",
+        "/etc/sysconfig",
+        "/etc/default",
+        "/etc/dnf",
+        "/usr/bin",
+        "/usr/sbin",
+        "/bin",
+        "/sbin",
+        "/usr/lib64",
+        "/lib64",
+        "/usr/libexec",
+        "/etc/pki",
+        "/etc/ssl",
+        "/usr/local/lib",
+    ] {
+        for ty in ["directory", "file"] {
+            assert_eq!(class_of_text(&root_recipe(ty, p)), "high", "{} {}", ty, p);
+        }
+    }
+}
+
+/// Boundaries: a sibling sharing the prefix is not the root and keeps its
+/// class (low); a nested path stays high; an ordinary directory stays low.
+#[test]
+fn highpath_root_siblings_stay_low_and_nested_stay_high() {
+    for p in [
+        "/etc/systemdX",
+        "/etc/systemd-x",
+        "/rootX",
+        "/root2",
+        "/etc/pam.dX",
+        "/usr/local/binX",
+        "/etc/yum.repos.dX",
+        "/srv/root",
+        "/etc/app",
+        "/etc/app/systemd",
+        "/opt/etc/systemd",
+    ] {
+        assert_eq!(class_of_text(&root_recipe("directory", p)), "low", "{}", p);
+    }
+    for p in [
+        "/etc/systemd/system",
+        "/etc/systemd/system/x.service",
+        "/root/.bashrc",
+        "/etc/pam.d/sshd",
+        "/usr/local/bin/x",
+        "/etc/yum.repos.d/x.repo",
+    ] {
+        assert_eq!(class_of_text(&root_recipe("directory", p)), "high", "{}", p);
+    }
+}
+
+/// Through the tunnel: a request for the tree root records class `high`
+/// (needs the high-risk signature rules); no refusal is added or removed.
+/// A request or signed snapshot made with the pre-fix class `low` is
+/// refused by the approver CLI and by the runner before any contact.
+#[test]
+fn highpath_root_through_the_tunnel_is_high() {
+    let recipe = "version: 1\nresources:\n  - id: r\n    type: directory\n    with:\n      path: /etc/systemd\n      mode: \"0755\"\n";
+    let allow = |e: &Env| {
+        rewrite(e, "policy.toml", |t| {
+            t.replace(
+                "paths = [\"/etc/app/**\"]",
+                "paths = [\"/etc/app/**\", \"/etc/systemd\"]",
+            )
+        })
+    };
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let id = e.request();
+    let req = std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap();
+    let v: J = serde_json::from_str(&req).unwrap();
+    assert_eq!(v["hosts"][0]["resources"][0]["class"], "high", "{}", v);
+    // The policy itself: no refusal for the allowed root.
+    let tp = e
+        .approver(super::now())
+        .policy
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone();
+    let m = super::plan::load_for_host("a.yaml", recipe, None, "web01").unwrap();
+    assert!(
+        super::policy::refusals(&m, "web01", &tp).is_empty(),
+        "{:?}",
+        super::policy::refusals(&m, "web01", &tp)
+    );
+    // Pre-fix class `low`: the approver refuses before anything is signable.
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    match approve::prepare(&ctx, &req.request_id, None) {
+        Ok(_) => panic!("prepare accepted a pre-fix low class"),
+        Err(er) => assert!(er.message.contains("class differs"), "{}", er.message),
+    }
+    // Pre-fix class `low` in a validly signed snapshot: the runner refuses
+    // before any contact and applies nothing.
+    let e = env_with(true, "", recipe);
+    allow(&e);
+    let req = e.forge_request("app.yaml", None, Some("low"));
+    let d = e.signed_snapshot(&req);
+    let replanned = Arc::new(Mutex::new(false));
+    let flag = replanned.clone();
+    let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    assert!(!*replanned.lock().unwrap(), "no contact");
+    assert_eq!(e.applies(), 0, "nothing applied");
+}

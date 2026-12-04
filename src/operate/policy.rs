@@ -748,10 +748,17 @@ pub fn path_warnings(target: &str, tp: &TargetPolicy) -> Vec<String> {
             ));
             continue;
         }
+        // A `/x/**` entry is sampled below its root and, since
+        // V118-L3-HIGHPATH-ROOT, at its root too (`class_of` makes the root
+        // itself high), so an allow-list naming the root warns as well.
         let covered: Vec<&str> = HIGH_PATHS
             .iter()
             .copied()
-            .filter(|h| glob_match(g, &h.replace("**", "x").replace('*', "x")))
+            .filter(|h| {
+                glob_match(g, &h.replace("**", "x").replace('*', "x"))
+                    || h.strip_suffix("/**")
+                        .is_some_and(|root| glob_match(g, &root.replace('*', "x")))
+            })
             .collect();
         if !covered.is_empty() {
             out.push(format!(
@@ -1075,12 +1082,27 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     }
     for k in ["path", "target"] {
         if let Some(p) = str_field(r, k) {
-            if HIGH_PATHS.iter().any(|g| glob_match(g, p)) {
+            if is_high_path(p) {
                 return "high";
             }
         }
     }
     "low"
+}
+
+/// Whether `p` is a high-risk path: matched by an entry of [`HIGH_PATHS`],
+/// or the root of a `/x/**` entry itself (V118-L3-HIGHPATH-ROOT). `/x/**`
+/// matches only below `/x`, but a `directory` or `file` whose path is `/x`
+/// can change its owner, group or mode, and whoever owns `/x` can replace
+/// the configuration that root loads below it. Strictly more conservative
+/// than the glob alone: nothing that was high becomes low. A sibling with
+/// the same prefix (`/xy`) is not a root and stays as it was.
+fn is_high_path(p: &str) -> bool {
+    HIGH_PATHS.iter().any(|g| {
+        glob_match(g, p)
+            || g.strip_suffix("/**")
+                .is_some_and(|root| glob_match(root, p))
+    })
 }
 
 /// Every reason the model may not be requested through the tunnel for
@@ -1326,6 +1348,79 @@ mod glob_tests {
         assert!(super::PRIVILEGED_GROUPS.contains(&"video"));
         assert!(!sysctl_refused("vm.swappiness"));
         assert!(!sysctl_refused("kernel.core_patterns"));
+    }
+
+    /// V118-L3-HIGHPATH-ROOT: the root of every `/x/**` entry is high
+    /// (with and without a trailing slash), a same-prefix sibling of a
+    /// literal root is not made high by it, and every path the glob alone
+    /// made high is still high (strictly more conservative).
+    #[test]
+    fn highpath_root_of_every_tree_entry_is_high() {
+        use super::{is_high_path, HIGH_PATHS};
+        let mut roots = 0;
+        for g in HIGH_PATHS {
+            let Some(lit) = g.strip_suffix("/**") else {
+                continue;
+            };
+            let root = lit.replace('*', "x");
+            roots += 1;
+            assert!(is_high_path(&root), "{}", root);
+            assert!(is_high_path(&format!("{}/", root)), "{}/", root);
+            assert!(is_high_path(&format!("{}/a/b", root)), "{}/a/b", root);
+            // Before the fix, the glob alone matched below a literal root
+            // only (the gap this rule closes).
+            if !lit.contains('*') {
+                assert!(!glob_match(g, &root), "{}", g);
+            }
+        }
+        assert!(roots > 50, "{}", roots);
+        for g in HIGH_PATHS {
+            let sample = g.replace("**", "x").replace('*', "x");
+            assert!(glob_match(g, &sample) && is_high_path(&sample), "{}", g);
+        }
+        for p in [
+            "/etc/systemdX",
+            "/etc/systemd-x",
+            "/rootX",
+            "/etc/pam.dX",
+            "/usr/local/binX",
+            "/etc/yum.repos.dX",
+            "/etc",
+            "/usr",
+            "/usr/local",
+            "/srv/root",
+            "/etc/app",
+        ] {
+            assert!(!is_high_path(p), "{}", p);
+        }
+    }
+
+    /// path_warnings is consistent with the root rule: an allow-list naming
+    /// the root warns; a sibling or an ordinary path does not.
+    #[test]
+    fn highpath_root_allow_list_warns() {
+        use super::{path_warnings, TargetPolicy};
+        let tp = |p: &str| -> TargetPolicy {
+            toml::from_str(&format!(
+                "read_ssh_user = \"r\"\nwrite_ssh_user = \"w\"\npaths = [\"{}\"]\n",
+                p
+            ))
+            .unwrap()
+        };
+        for p in [
+            "/etc/systemd",
+            "/root",
+            "/etc/pam.d",
+            "/usr/local/bin",
+            "/etc/yum.repos.d",
+        ] {
+            let w = path_warnings("web01", &tp(p));
+            assert_eq!(w.len(), 1, "{}: {:?}", p, w);
+            assert!(w[0].contains(&format!("{}/**", p)), "{:?}", w);
+        }
+        for p in ["/etc/systemdX", "/rootX", "/etc/app", "/etc/app/**"] {
+            assert!(path_warnings("web01", &tp(p)).is_empty(), "{}", p);
+        }
     }
 
     #[test]
