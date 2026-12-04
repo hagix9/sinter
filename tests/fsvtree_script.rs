@@ -268,6 +268,16 @@ impl Fx {
             }
             exec_stub::write_executable(bin.join(name), format!("{PRELUDE}\n{body}\n"));
         }
+        if no_setpriv {
+            for tool in ["od", "ls", "mkdir", "cat", "chmod", "python3"] {
+                let real = ["/usr/bin", "/bin"]
+                    .iter()
+                    .map(|d| Path::new(d).join(tool))
+                    .find(|p| p.exists())
+                    .unwrap_or_else(|| panic!("{tool} not found"));
+                symlink(real, bin.join(tool)).unwrap();
+            }
+        }
         std::fs::write(f.path("state"), "{}").unwrap();
         std::fs::write(f.path("log"), "").unwrap();
         std::fs::create_dir(f.path("r")).unwrap();
@@ -324,7 +334,13 @@ impl Fx {
             "{cd}{}",
             SCRIPT.replace(
                 line,
-                &format!("PATH='{}':/usr/bin:/bin\n", self.path("bin").display()),
+                &if self.no_setpriv {
+                    // Only the stand-ins and the few real tools linked next to
+                    // them: a host's real /usr/bin/setpriv must stay out of reach.
+                    format!("PATH='{}'\n", self.path("bin").display())
+                } else {
+                    format!("PATH='{}':/usr/bin:/bin\n", self.path("bin").display())
+                },
             )
         )
     }

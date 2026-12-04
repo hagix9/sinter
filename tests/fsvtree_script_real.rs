@@ -116,10 +116,19 @@ fn make(shell: &str, root: &Path) -> T {
     assert_eq!(o.code, 0, "{}: make: {:?} {:?}", shell, o.stdout, o.stderr);
     let f: Vec<&str> = o.stdout.trim_end().split(' ').collect();
     assert_eq!(f.len(), 3, "{:?}", o.stdout);
-    if root.to_str().unwrap().bytes().all(|b| b.is_ascii_graphic()) {
-        let parsed = parse_made(&out_of(&o), root.to_str().unwrap(), &rid).expect("parsed");
-        assert_eq!(parsed.name(), f[0]);
-        assert_eq!(parsed.dir_id(), f[2]);
+    // The product parser accepts exactly what the script prints for a root in
+    // Core's normal form; a root with characters Core never uses is checked by
+    // hand below.
+    let parsed = parse_made(&out_of(&o), root.to_str().unwrap(), &rid);
+    assert_eq!(
+        parsed.is_some(),
+        sinter::plugin::fields::path_syntax_ok(root.to_str().unwrap()),
+        "{:?}",
+        o.stdout
+    );
+    if let Some(p) = parsed {
+        assert_eq!(p.name(), f[0]);
+        assert_eq!(p.dir_id(), f[2]);
     }
     T {
         root: root.to_str().unwrap().to_string(),
