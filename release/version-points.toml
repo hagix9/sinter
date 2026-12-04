@@ -185,7 +185,7 @@ note = "release tooling and its tests: check ids and fixtures named after the re
 [[point]]
 id = "H-sources"
 paths = ["src/locale.rs", "src/main.rs", "src/mcp.rs", "src/mcp_boundary_tests.rs", "src/model.rs", "src/operate/plan.rs",
-  "src/operate/policy.rs", "src/operate/runner.rs", "src/serve.rs", "src/skills/mod.rs", "tests/cli.rs", "tests/locale.rs",
+  "src/operate/policy.rs", "src/operate/runner.rs", "src/operate/tests.rs", "src/serve.rs", "src/skills/mod.rs", "tests/cli.rs", "tests/locale.rs",
   "tests/mcp.rs", "tests/mcp_conformance.rs", "tests/package_accounts.rs", "tests/fixtures/removal_r1/*.tsv"]
 owner = "known"
 note = "sources: comments and messages that name the release a behaviour came with; reviewed at step 3 (a new file fails the inventory)"
