@@ -3997,6 +3997,72 @@ fn s3_privileged_groups_shells_and_root_are_refused() {
     assert!(m.contains("privileged group wheel"), "{}", m);
 }
 
+/// S-3 and S-4 (and their re-check-2 additions) with a VALID signature: a
+/// snapshot signed with an allowed key (as one made before the fix, or by
+/// something bypassing the request tool) is refused by the runner before any
+/// contact, and the approver CLI refuses the stored request before anything
+/// is signable, like F-1, A-1, S-1 and S-5 (`*_r4_*`).
+#[test]
+fn s3_s4_r4_signed_snapshot_is_refused_by_the_runner_and_approver() {
+    let sysctl = |n: &str| {
+        format!(
+            "version: 1\nresources:\n  - id: k\n    type: sysctl\n    with: {{ name: {}, value: \"1\", persist: false }}\n",
+            n
+        )
+    };
+    let cases: Vec<(String, &str, FakeTarget)> = vec![
+        (
+            user_recipe("      groups: [wheel]\n"),
+            "privileged group wheel",
+            fake_target().with_group("wheel", 10),
+        ),
+        (
+            user_recipe("      groups: [kmem]\n"),
+            "privileged group kmem",
+            fake_target().with_group("kmem", 9),
+        ),
+        (
+            sysctl("kernel.core_pattern"),
+            "kernel parameter",
+            fake_target().with_sysctl(&[("kernel.core_pattern", "core")]),
+        ),
+        (
+            sysctl("fs.binfmt_misc.register"),
+            "kernel parameter",
+            fake_target().with_sysctl(&[("fs.binfmt_misc.register", "0")]),
+        ),
+    ];
+    for (recipe, why, target) in cases {
+        let e = env_with(true, "", &recipe);
+        rewrite(&e, "policy.toml", |t| {
+            t.replace(
+                "resource_types = [\"file\", \"directory\"]",
+                "resource_types = [\"file\", \"directory\", \"user\", \"sysctl\"]",
+            )
+        });
+        *e.read_fake.lock().unwrap() = target.clone();
+        *e.write_fake.lock().unwrap() = target;
+        let req = e.forge_request("app.yaml", None, None);
+        e.store_request(&req);
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{}: {:?}", why, out);
+        assert!(!*replanned.lock().unwrap(), "{}: no contact", why);
+        assert_eq!(e.applies(), 0, "{}", why);
+        assert!(reason_of(&e, &d).contains(why), "{}", reason_of(&e, &d));
+        let ev = e.ledger_events();
+        assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+        let ctx = e.approver(super::now());
+        match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted a {} request", why),
+            Err(er) => assert!(er.message.contains(why), "{}", er.message),
+        }
+    }
+}
+
 /// S-4: kernel parameters that run programs as root or weaken protections
 /// are refused (dotted and slash forms, prefixes); ordinary ones pass.
 #[test]
@@ -4456,4 +4522,76 @@ fn highpath_root_through_the_tunnel_is_high() {
     assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
     assert!(!*replanned.lock().unwrap(), "no contact");
     assert_eq!(e.applies(), 0, "nothing applied");
+}
+
+/// P0 and HIGHPATH-ROOT leave the terminal unchanged: recipes the tunnel
+/// now refuses (a privileged group, a dangerous kernel parameter) or classes
+/// high (the root of a high-risk tree) are still planned and applied by the
+/// CLI path (`sinter plan` / `sinter apply`: the ordinary loader and the
+/// engine), as before v1.17.1. (F-1, A-1, S-1 and S-5 have their own R7
+/// tests above.)
+#[test]
+fn cli_still_plans_and_applies_what_the_tunnel_refuses_or_classes_high() {
+    let e = env();
+    let mut tp = wide_policy(&e);
+    tp.paths.push("/etc/systemd".into());
+    let dir = e.base.join("cli");
+    std::fs::create_dir(&dir).unwrap();
+    // (name, recipe, refused by the tunnel, fake target)
+    type Case = (&'static str, String, bool, fn() -> FakeTarget);
+    let cases: [Case; 3] = [
+        (
+            "group",
+            user_recipe("      groups: [wheel]\n"),
+            true,
+            || fake_target().with_group("wheel", 10),
+        ),
+        (
+            "sysctl",
+            "version: 1\nresources:\n  - id: k\n    type: sysctl\n    with: { name: kernel.core_pattern, value: core, persist: false }\n".to_string(),
+            true,
+            || fake_target().with_sysctl(&[("kernel.core_pattern", "core.%p")]),
+        ),
+        (
+            "root",
+            "version: 1\nresources:\n  - id: r\n    type: directory\n    with:\n      path: /etc/systemd\n      mode: \"0755\"\n".to_string(),
+            false,
+            fake_target,
+        ),
+    ];
+    for (name, text, refused, target) in cases {
+        let m = super::plan::load_for_host("a.yaml", &text, None, "web01").unwrap();
+        let r = super::policy::refusals(&m, "web01", &tp);
+        if refused {
+            assert!(!r.is_empty(), "{}: the tunnel must refuse it", name);
+        } else {
+            assert!(r.is_empty(), "{}: {:?}", name, r);
+            assert_eq!(super::policy::class_of(&m.resources[0]), "high", "{}", name);
+        }
+        for mode in [Mode::Plan, Mode::Apply] {
+            let model = cli_model(&dir, &format!("{}.yaml", name), &text);
+            let rep = crate::engine::Engine::new(
+                model,
+                RunOptions {
+                    mode,
+                    sudo: true,
+                    target: TargetSpec { ssh: None },
+                    verbose: false,
+                    fault: None,
+                    fake_target: Some(target()),
+                },
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            assert_eq!(
+                rep.status,
+                crate::engine::AggregateStatus::Success,
+                "{} {:?}: {:?}",
+                name,
+                mode,
+                rep.resources[0].reason
+            );
+        }
+    }
 }
