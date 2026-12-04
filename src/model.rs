@@ -1,7 +1,8 @@
 use crate::document::{parse_document, Document, TargetSelector};
 use crate::error::{Result, SinterError};
 use crate::expressions::{
-    collect_register_refs, eval_value_interpolated, parse_expr, EvalVal, Expr, Scope,
+    check_static_types, collect_register_refs, eval_value_interpolated, parse_expr, EvalVal, Expr,
+    Scope,
 };
 use crate::ir::{HandlerAction, HandlerKind, ResourceDecl};
 use crate::paths::{parse_mode, validate_path};
@@ -1919,10 +1920,13 @@ fn collect_var_refs(e: &Expr, sensitive_vars: &BTreeSet<String>) -> bool {
         Expr::Or(items) | Expr::And(items) => {
             items.iter().any(|i| collect_var_refs(i, sensitive_vars))
         }
-        Expr::Cmp(a, _, b) => {
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_var_refs(a, sensitive_vars) || collect_var_refs(b, sensitive_vars)
         }
-        Expr::Not(a) => collect_var_refs(a, sensitive_vars),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            items.iter().any(|i| collect_var_refs(i, sensitive_vars))
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => collect_var_refs(a, sensitive_vars),
         Expr::Var(name) => sensitive_vars.contains(name),
         Expr::Fact(_)
         | Expr::Register(_, _)
@@ -1948,11 +1952,18 @@ fn collect_dynamic_refs(
                 collect_dynamic_refs(i, registers, dynamic_names);
             }
         }
-        Expr::Cmp(a, _, b) => {
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_dynamic_refs(a, registers, dynamic_names);
             collect_dynamic_refs(b, registers, dynamic_names);
         }
-        Expr::Not(a) => collect_dynamic_refs(a, registers, dynamic_names),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            for i in items {
+                collect_dynamic_refs(i, registers, dynamic_names);
+            }
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            collect_dynamic_refs(a, registers, dynamic_names)
+        }
         Expr::Register(name, _) => {
             registers.insert(name.clone());
         }
@@ -2197,6 +2208,14 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
         &sensitive_var_names,
         state.plugins.as_deref(),
     )?;
+    // The type of each whole variable: a variables file may replace a value
+    // only by one of the same type (§19.5), so E0 operators and functions
+    // applied to `vars.<name>` are type-checked here, at load (DESIGN §7.9).
+    let var_types: BTreeMap<String, &'static str> = state
+        .vars
+        .iter()
+        .map(|v| (v.name.clone(), v.value.type_name()))
+        .collect();
     // The scope of a structure-only probe (see [`Tolerance`]); built for no
     // other freeze.
     let probe_vars: BTreeMap<String, EvalVal> = if overrides.structure_only {
@@ -2324,7 +2343,27 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
                             SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
                         }
                     })?;
+                    check_static_types(&expr, &|n| var_types.get(n).copied()).map_err(|e| {
+                        if when_sensitive {
+                            SinterError::schema(format!(
+                                "{}: invalid when expression (value redacted): {}",
+                                r.id,
+                                e.category()
+                            ))
+                        } else {
+                            SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
+                        }
+                    })?;
                     collect_register_refs(&expr, &mut expr_register_refs, &mut scratch_names);
+                }
+                for v in r.with.values() {
+                    check_value_static_types(
+                        v,
+                        &var_types,
+                        &r.id,
+                        r.sensitive,
+                        &sensitive_var_names,
+                    )?;
                 }
                 // Gather register references from interpolated `with` values.
                 for v in r.with.values() {
@@ -3754,11 +3793,18 @@ fn collect_template_refs(e: &Expr, vars: &mut BTreeSet<String>, template: &mut B
                 collect_template_refs(i, vars, template);
             }
         }
-        Expr::Cmp(a, _, b) => {
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             collect_template_refs(a, vars, template);
             collect_template_refs(b, vars, template);
         }
-        Expr::Not(a) => collect_template_refs(a, vars, template),
+        Expr::Coalesce(items) | Expr::Call(_, items) => {
+            for i in items {
+                collect_template_refs(i, vars, template);
+            }
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            collect_template_refs(a, vars, template)
+        }
         Expr::Var(name) => {
             vars.insert(name.clone());
         }
@@ -3849,6 +3895,48 @@ pub fn resolve_source_pub(origin: &str, source: &str) -> Result<PathBuf> {
         )));
     }
     Ok(joined)
+}
+
+/// Load-time type check of the E0 operators and functions in every
+/// interpolation of a `with` value (see [`check_static_types`]).
+fn check_value_static_types(
+    v: &Value,
+    var_types: &BTreeMap<String, &'static str>,
+    ctx: &str,
+    decl_sensitive: bool,
+    sensitive_vars: &BTreeSet<String>,
+) -> Result<()> {
+    match v {
+        Value::Str(s) if crate::expressions::has_interpolation(s) => {
+            let sensitive = decl_sensitive || value_may_be_sensitive(v, sensitive_vars);
+            for tok in extract_interpolation_exprs(s) {
+                // A parse error is reported by the register pass that follows.
+                let Ok(expr) = parse_expr(&tok) else { continue };
+                check_static_types(&expr, &|n| var_types.get(n).copied()).map_err(|e| {
+                    if sensitive {
+                        SinterError::schema(format!(
+                            "{}: invalid interpolation expression (value redacted): {}",
+                            ctx,
+                            e.category()
+                        ))
+                    } else {
+                        SinterError::schema(format!(
+                            "{}: invalid interpolation expression: {}",
+                            ctx, e
+                        ))
+                    }
+                })?;
+            }
+            Ok(())
+        }
+        Value::List(items) => items.iter().try_for_each(|i| {
+            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+        }),
+        Value::Map(m) => m.values().try_for_each(|i| {
+            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn collect_value_register_refs(
@@ -4379,11 +4467,16 @@ fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<
         Expr::Or(items) | Expr::And(items) => items
             .iter()
             .try_for_each(|i| validate_changed_when_fields(i, ctx, sensitive)),
-        Expr::Cmp(a, _, b) => {
+        Expr::Cmp(a, _, b) | Expr::In(a, b, _) => {
             validate_changed_when_fields(a, ctx, sensitive)?;
             validate_changed_when_fields(b, ctx, sensitive)
         }
-        Expr::Not(a) => validate_changed_when_fields(a, ctx, sensitive),
+        Expr::Coalesce(items) | Expr::Call(_, items) => items
+            .iter()
+            .try_for_each(|i| validate_changed_when_fields(i, ctx, sensitive)),
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => {
+            validate_changed_when_fields(a, ctx, sensitive)
+        }
         Expr::ResultField(name) => match name.as_str() {
             "executed" | "exit_code" | "stdout" | "stderr" | "stdout_complete"
             | "stderr_complete" => Ok(()),

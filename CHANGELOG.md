@@ -6,6 +6,21 @@ All notable changes to Sinter are documented in this file.
 
 ### Added
 
+- **Expression values and references (v1.18.0 E0, DESIGN §7.9).** References may read into
+  structured values (`vars.cfg.vhosts[0].server_name`, `vars.limits["nofile"]`, `item.name`,
+  `template.backends[1].addr`; `registers.r["stdout"]` is `registers.r.stdout`). New operators
+  `in` / `not in` (list element, map key, substring), `??` (default for a missing key, a list
+  index past the end, or null), `is null` / `is not null`, and the closed function list
+  `defined`, `length`, `lower`, `upper`, `trim`, `starts_with`, `ends_with`, `version_compare`,
+  `keys`, `values`, `items`. A missing key or index is an error (`missing_key`,
+  `index_out_of_range`) unless read through `defined()` or `??`; Unknown stays Unknown through
+  every operator; there is still no truthiness, no implicit type conversion and no arithmetic.
+  Type errors the text shows (literal operands, function arity, the declared type of a whole
+  variable given to `in` or a function) are load errors (exit 2). One evaluation is limited to
+  10,000 steps (`evaluation_limit`). `outputs`, `probes` and `resources` are reserved names and
+  refused. Existing expressions keep their meaning; expressions that were refused before
+  (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
+  or local approval: a value with `{{ }}` is still not a literal for the operate policy.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented

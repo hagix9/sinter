@@ -4296,3 +4296,93 @@ fn r3_more_high_paths_are_high_class() {
         assert_eq!(super::policy::class_of(&m.resources[0]), "high", "{}", p);
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 E0: the new expression syntax opens no new value source to the
+// tunnel (design vars-facts-when-register-template §11.7, §16)
+// ---------------------------------------------------------------------------
+
+/// The reserved namespaces (`outputs`, `probes`, `resources`) are refused by
+/// the parser, so a recipe using them never becomes a tunnel model; through
+/// MCP the request is refused before any contact and nothing is stored.
+#[test]
+fn e0_reserved_namespaces_are_refused_before_contact() {
+    for when in [
+        "probes.data.empty",
+        "resources.web.changed",
+        "outputs.app.web.addr == \"x\"",
+        "defined(probes.data.empty)",
+        "vars.v ?? resources.web.changed",
+    ] {
+        let recipe = format!(
+            "version: 1\nvars:\n  v:\n    value: true\nresources:\n  - id: f\n    type: file\n    when: {when:?}\n    with:\n      path: /etc/app/a.conf\n      content: x\n"
+        );
+        match super::plan::load_for_host("a.yaml", &recipe, None, "web01") {
+            Err(er) => assert!(er.message.contains("reserved_namespace"), "{}", er.message),
+            Ok(_) => panic!("{when}: a reserved namespace loaded"),
+        }
+        let e = env_with(true, "", &recipe);
+        let m = request_err_in(&e, "app.yaml", None);
+        assert!(m.contains("reserved_namespace"), "{when}: {m}");
+    }
+}
+
+/// Structured references, `??` and functions are interpolations, so the
+/// literal requirements of S-1 (mode), S-3 (groups), S-4 (sysctl name) and
+/// F-1 (`validate.program`) still refuse them, whatever the variables file
+/// says.
+#[test]
+fn e0_new_syntax_keeps_the_literal_requirements() {
+    let tp = wide_policy(&env());
+    // S-3: a privileged group from a map variable.
+    let user = "version: 1\nvars:\n  g:\n    value: { admin: users }\nresources:\n  - id: u\n    type: user\n    with:\n      name: appuser\n      groups: [\"{{ vars.g[\\\"admin\\\"] ?? \\\"users\\\" }}\"]\n";
+    let vars = "version: 1\nvars:\n  g: { admin: wheel }\n";
+    match super::plan::load_for_host("a.yaml", user, Some(("v.yaml", vars)), "web01") {
+        Err(er) => assert!(!er.message.is_empty()),
+        Ok(m) => {
+            let r = super::policy::refusals(&m, "web01", &tp);
+            assert!(
+                r.iter()
+                    .any(|x| x.contains("privileged group wheel") || x.contains("literal")),
+                "{:?}",
+                r
+            );
+        }
+    }
+    // S-4: a kernel parameter name from a map variable.
+    let sys = "version: 1\nvars:\n  k:\n    value: { name: vm.swappiness }\nresources:\n  - id: k\n    type: sysctl\n    with: { name: \"{{ lower(vars.k.name) }}\", value: \"1\", persist: false }\n";
+    match super::plan::load_for_host(
+        "a.yaml",
+        sys,
+        Some((
+            "v.yaml",
+            "version: 1\nvars:\n  k: { name: kernel.core_pattern }\n",
+        )),
+        "web01",
+    ) {
+        Err(er) => assert!(!er.message.is_empty()),
+        Ok(m) => {
+            let r = super::policy::refusals(&m, "web01", &tp);
+            assert!(
+                r.iter()
+                    .any(|x| x.contains("kernel parameter") || x.contains("literal")),
+                "{:?}",
+                r
+            );
+        }
+    }
+    // S-1: a setuid mode from a map variable is refused before contact.
+    let mode = "version: 1\nvars:\n  m:\n    value: { tool: \"0644\" }\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: x\n      mode: \"{{ vars.m.tool }}\"\n";
+    let e = env_with(true, "", mode);
+    e.publish_recipe(
+        "m.vars.yaml",
+        "version: 1\nvars:\n  m: { tool: \"4755\" }\n",
+    );
+    let m = request_err_in(&e, "app.yaml", Some("m.vars.yaml"));
+    assert!(m.contains("mode"), "{}", m);
+    // F-1: validate.program from a list variable.
+    let prog = "version: 1\nvars:\n  p:\n    value: [/usr/bin/true]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: x\n      validate:\n        program: \"{{ vars.p[0] }}\"\n";
+    let e = env_with(true, "", prog);
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(m.contains("validate"), "{}", m);
+}

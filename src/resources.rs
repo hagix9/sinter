@@ -3086,7 +3086,13 @@ impl Engine {
         if self.opts.mode == Mode::Plan {
             // Plan never executes a command resource.
             if let Some(reg) = &res.register {
-                self.registers.insert(reg.clone(), EvalVal::unknown());
+                self.registers.insert(
+                    reg.clone(),
+                    EvalVal::unknown_because(
+                        crate::expressions::UnknownReason::RegisterNotRun,
+                        Some(res.id.clone()),
+                    ),
+                );
             }
             let mut r = unknown_result(res);
             r.sensitive = command_sensitive;

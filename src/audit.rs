@@ -293,7 +293,13 @@ pub fn run_audit(mut engine: Engine) -> Result<AuditReport> {
     // classifies those consumers truthfully as NOT_AUDITABLE (§10 register).
     for res in &engine.model.resources {
         if let Some(reg) = &res.register {
-            engine.registers.insert(reg.clone(), EvalVal::unknown());
+            engine.registers.insert(
+                reg.clone(),
+                EvalVal::unknown_because(
+                    crate::expressions::UnknownReason::RegisterNotRun,
+                    Some(res.id.clone()),
+                ),
+            );
         }
     }
     let mut results: Vec<AuditResourceResult> = Vec::new();
