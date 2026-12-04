@@ -4,8 +4,9 @@ Status: **DESIGN, 2026-12-02 (Track A), revision R1 2026-12-03 after the
 independent audit `AUDIT-PLUGIN-PLATFORM.md` (CONDITIONAL GO; conditions
 C-1…C-4 and the LOW items answered in §14). P0 (F-1) implemented and
 audited; P1 implemented and independently audited (CONDITIONAL GO, findings
-remediated in R1, §15.3), not released (§15). Phases P2 and later are not
-implemented.** Base: main
+remediated in R1, §15.3), not released (§15). P2 implemented on
+`work/v1.18.0-p2` (2026-12-04, self-reviewed, not independently audited,
+not released; §15.4). Phases P3 and later are not implemented.** Base: main
 `729164f` (v1.17.0 + post-release fix). Decision record: ADR 0008. Threat
 model: `plugin-threat-model.md`. Builds on
 `docs/design/v1.17.0/resource-plugin-foundation.md` (Owner decision A-03,
@@ -975,3 +976,35 @@ Audit: `audit-artifacts/v1.18.0-impl/independent-audit/AUDIT-P1.md`
 | L-4 format-1 messages changed for unsupported format / invalid TOML | only `format = 2` takes the format-2 path; everything else keeps the format-1 path and message | `unsupported_plugin_formats_are_refused` |
 | L-5 list/describe/example checks not wired to the format-2 registry | open, P2-or-later LOW: the release registry is empty, so nothing is unlisted or unchecked today; wire `list`, `describe` and an example-validation test to one embedded list **before the first format-2 registration** (P3), together with that registration | — |
 | L-6 `describe` labels English | open, record only: matches the CLI's English labels; Japanese text comes with the generated Skills (P8) | — |
+
+### 15.4 P2 (2026-12-04, branch `work/v1.18.0-p2`, not released)
+
+Implemented as specified in §6.3–§6.8 and the P2 row of §11 (DESIGN
+§38.18), with the Owner rulings of the P2 task: the P1 trust boundary is
+not relaxed, `{{ }}` stays refused inside plugin definitions, no product
+plugin is added. Self-review only; an independent audit is still required.
+
+| Item | P2 | Where |
+|---|---|---|
+| Staged tree, OD-P11 | `fsvtree.sh` `make`/`put`/`discard` (constant, SHA-256 pinned, logged by digest, every value an argument, never renames to a live name, never publishes, never follows a symlink, never reads a file; depth ≤ 4; tree identity owner + random group G as root + `device:inode`; discard by descriptor) | `src/fsvtree.sh`, `src/fsvtree.rs`, `TargetFs::vtree_*` |
+| Pipeline steps 0–9 (§6.3) | leftovers and placement first; held-descriptor observation; unchanged = nothing written; staging with the preserved attribute set; staged tree + validator; re-check; pre-images in controller memory only; publish order included-first; byte/metadata/label verification before any handler | `src/plugin/publish.rs`, `src/plugin/publish_fs.rs` |
+| Include scanner + §6.8 rules | block/line families, relative base, glob/file/directory forms; placement refused when any live or candidate include could read a staging place; single managed include in an expected context; argument-exact rewrite | `src/plugin/include.rs` |
+| Validator class and channel | class `validator`, `{staged_root_conf}` exactly once, no slots, exit `ok` only, lint; enabled by the optional trust list `attested_validator`; own channel under the mutation permit; never observe/precheck/handler | `src/plugin/verify.rs`, `src/plugin/format.rs`, `src/plugin/exec.rs` (`ValidatorCall`), `TargetFs::plugin_validate` |
+| Label check (§6.5) | replaced file keeps the full pre-image label; new file has the policy default type (`matchpathcon -n`); mismatch fails before handlers; undecidable = NOT VERIFIED note; no advice to disable SELinux | `src/plugin/publish.rs` `check_label` |
+| Effect probe framework (OD-P5) | `worker_generation` decision + runner (before, handler, 1 s polls to deadline + drain) over fixed read-only `ps`/`tail -c`/`matchpathcon` argv | `src/plugin/probe.rs`, `TargetFs::probe_observe` |
+| Reason codes (§2.1) | P2 codes produced by the pipeline and the probe; `describe` keeps `emitted` for the three P1 codes only, because no resource reaches the pipeline before P3 | `src/plugin/reason.rs` (unchanged) |
+| Expansion provenance (§6.1.1) | unchanged from P1 (every boundary already refuses origin records); P2 adds no new expansion path | — |
+
+Deferred, with reasons (none relaxes a refusal):
+
+| # | Item | Why not in P2 | Phase |
+|---|---|---|---|
+| D-1 | `expand@2` OS-profile substitution (`{os.*}`) — P1 constraint 1 | needs host-time substitution in the loader/engine with collision checks over substituted names; no P2 consumer exists (no product plugin), so it could only be tested against invented data; `expand@1` and the provided capabilities stay unchanged, so a plugin that needs `expand@2` is refused by `requires_core` | P3, with the Nginx profile |
+| D-2 | per-host `path_under` roots — P1 constraint 4 | same consumer argument; the load-time check over every profile stays (fail-closed) | P3 |
+| D-3 | recipe → pipeline wiring (renderer, plan display of staged trees, handler → probe integration in the engine) | the renderer is P3; the pipeline and probe runner are complete and tested against scripted targets | P3 |
+| D-4 | `plugin` component of the approval digest (§8.4) | designed, not enabled; the tunnel and MCP refuse every plugin operation | v2.0 decision |
+| D-5 | L-5 (list/describe/example wiring to the format-2 registry) | not needed: the registry is still empty | P3 with the first registration |
+
+NOT VERIFIED: real hosts (no VM, no GCE in this phase): `fsvtree.sh` as
+root with a real random group, SELinux labels on EL, `matchpathcon`, a
+real validator and a real reload with the probe.
