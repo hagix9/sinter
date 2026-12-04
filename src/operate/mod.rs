@@ -67,14 +67,28 @@ pub const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 pub const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
 /// Clock skew accepted for a `created_at` in the future (§10 M-2).
 pub const CLOCK_SKEW_SECS: u64 = 120;
-/// Request schema.
-pub const REQUEST_SCHEMA: &str = "sinter-operate-request/1";
-/// Approval body schema (digest v2).
-pub const APPROVAL_SCHEMA: &str = "sinter-approval/2";
+/// Request schema (`/2` since v1.18.0 V1: the environment, its files and
+/// each host's resolved-variables digest).
+pub const REQUEST_SCHEMA: &str = "sinter-operate-request/2";
+/// Approval body schema (digest v2; `/3` since v1.18.0 V1: the environment,
+/// `vars_digest` over the file list and each host's resolved-variables
+/// digest).
+pub const APPROVAL_SCHEMA: &str = "sinter-approval/3";
 /// Signed cancellation schema.
 pub const CANCEL_SCHEMA: &str = "sinter-cancel/1";
 /// Snapshot schema.
 pub const SNAPSHOT_SCHEMA: &str = "sinter-approval-snapshot/1";
+
+/// The stem of a published environment file name
+/// (`environment-<stem>.yaml|yml|toml`, v1.18.0 V1), or `None`.
+pub fn environment_stem(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("environment-")?;
+    let stem = rest
+        .strip_suffix(".yaml")
+        .or_else(|| rest.strip_suffix(".yml"))
+        .or_else(|| rest.strip_suffix(".toml"))?;
+    crate::project::valid_environment_name(stem).then_some(stem)
+}
 
 pub(crate) fn err(msg: impl Into<String>) -> SinterError {
     SinterError::schema(format!("operate: {}", msg.into()))

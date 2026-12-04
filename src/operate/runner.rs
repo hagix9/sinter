@@ -839,7 +839,17 @@ impl Runner {
                 }
             };
             let refusals = super::policy::plan_refusals(&report);
-            let fresh = super::plan::host_plan(&h.host, model, &report)?;
+            let fresh = super::plan::host_plan(
+                &h.host,
+                model,
+                &report,
+                &super::plan::resolved_vars_digest(
+                    req.environment.as_deref(),
+                    &req.recipe.name,
+                    &h.host,
+                    model,
+                ),
+            )?;
             let approved =
                 serde_json::to_value(h).map_err(|_| err("cannot serialize the approved plan"))?;
             if !refusals.is_empty() || super::canonical(&fresh) != super::canonical(&approved) {

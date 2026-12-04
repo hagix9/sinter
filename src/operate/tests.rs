@@ -3035,7 +3035,8 @@ impl Env {
         .unwrap()
         .run()
         .unwrap();
-        let mut hp = super::plan::host_plan("web01", &model, &report).unwrap();
+        let rvd = super::plan::resolved_vars_digest(None, recipe, "web01", &model);
+        let mut hp = super::plan::host_plan("web01", &model, &report, &rvd).unwrap();
         if let Some(c) = class {
             for r in hp["resources"].as_array_mut().unwrap() {
                 r["class"] = json!(c);
@@ -3056,6 +3057,8 @@ impl Env {
                 sha256: super::sha256_hex(rtext.as_bytes()),
                 text: rtext,
             },
+            environment: None,
+            environment_files: Vec::new(),
             vars: vars.zip(vtext).map(|(n, t)| TextFile {
                 name: n.into(),
                 sha256: super::sha256_hex(t.as_bytes()),
@@ -4638,6 +4641,479 @@ fn z0_accepted_file_runs_end_to_end() {
     let out = e.runner().process_once().unwrap();
     assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
     assert_eq!(e.applies(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 V1: environments through the tunnel (DESIGN §43.4). A target's
+// policy names its environment; the request names it too and carries the
+// environment files the policy derives (environment_common, then the
+// environment), each equal to its published file; every host's
+// resolved-variables digest is bound. Every refusal comes before any host is
+// contacted, at the request tool, the approver and the runner.
+// ---------------------------------------------------------------------------
+
+const V1_COMMON: &str = "environment-common.yaml";
+const V1_PROD: &str = "environment-prod.yaml";
+
+/// Target web01 bound to environment `prod`, with `environment_common =
+/// "common"`; both environment files published.
+fn v1_env(common: &str, prod: &str) -> Env {
+    let e = env_with(true, "environment = \"prod\"\n", Z0_RECIPE);
+    rewrite(&e, "policy.toml", |t| {
+        t.replacen(
+            "[operate]\n",
+            "[operate]\nenvironment_common = \"common\"\n",
+            1,
+        )
+    });
+    e.publish_recipe(V1_COMMON, common);
+    e.publish_recipe(V1_PROD, prod);
+    e
+}
+
+/// A request through MCP; the answer and the number of host contacts.
+fn v1_request(e: &Env, args: J) -> (J, usize) {
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(&st, "sinter_request_apply", args);
+    let n = *contacts.lock().unwrap();
+    (v, n)
+}
+
+/// A refused request: nothing stored, nothing contacted; the message.
+fn v1_refused(e: &Env, args: J) -> String {
+    let (v, n) = v1_request(e, args);
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    assert_eq!(n, 0, "no host contacted");
+    v["error"]["message"].as_str().unwrap().to_string()
+}
+
+fn v1_stored(e: &Env, id: &str) -> Request {
+    let t = std::fs::read(e.file(&format!("requests/{}.json", id))).unwrap();
+    super::request::parse(&t).unwrap()
+}
+
+/// A valid request for `prod` made by the request tool, read back.
+fn v1_valid(e: &Env) -> Request {
+    let (v, _) = v1_request(
+        e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    v1_stored(e, v["request_id"].as_str().unwrap())
+}
+
+/// V1-T1: the environment's values are planned, the request binds the
+/// environment, its files in the policy's order and the resolved-variables
+/// digest; the approval body binds them; the run succeeds.
+#[test]
+fn v1_environment_request_runs_end_to_end() {
+    let e = v1_env(
+        "version: 1\nvars:\n  greeting: from-common\n",
+        "version: 1\nhosts:\n  web01:\n    greeting: from-prod\n",
+    );
+    let (v, _) = v1_request(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    let id = v["request_id"].as_str().unwrap().to_string();
+    let req = v1_stored(&e, &id);
+    assert_eq!(req.environment.as_deref(), Some("prod"));
+    let names: Vec<&str> = req
+        .environment_files
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names, vec![V1_COMMON, V1_PROD]);
+    assert!(super::is_hex(&req.hosts[0].resolved_vars_digest, 64));
+    let got = z0_planned_content(&e, &id, 0);
+    assert!(got.contains("greeting=from-prod"), "{}", got);
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    assert_eq!(p.body["schema"], super::APPROVAL_SCHEMA);
+    assert_eq!(p.body["environment"], "prod");
+    assert_eq!(
+        p.body["plan"][0]["resolved_vars_digest"],
+        req.hosts[0].resolved_vars_digest.as_str()
+    );
+    assert_eq!(
+        p.body["vars_digest"],
+        approve::vars_list_digest(&req).as_str()
+    );
+    assert!(p.rendering.contains("environment: prod"), "{}", p.rendering);
+    assert!(p
+        .rendering
+        .contains("environment file: environment-common.yaml"));
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
+    assert_eq!(e.applies(), 1);
+}
+
+/// V1-T2: a target bound to an environment takes only requests for it: no
+/// environment, another one, and an environment for an unbound target are
+/// refused at the request tool before anything is read or contacted.
+#[test]
+fn v1_request_tool_environment_rules() {
+    let e = v1_env("version: 1\n", "version: 1\n");
+    let m = v1_refused(&e, json!({"recipe": "app.yaml", "targets": ["web01"]}));
+    assert!(
+        m.contains("environment_required_by_target: target web01"),
+        "{}",
+        m
+    );
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "dev"}),
+    );
+    assert!(m.contains("environment_mismatch: target web01"), "{}", m);
+    for bad in [json!("../prod"), json!(""), json!(5)] {
+        let m = v1_refused(
+            &e,
+            json!({"recipe": "app.yaml", "targets": ["web01"], "environment": bad}),
+        );
+        assert!(m.contains("invalid environment name"), "{}", m);
+    }
+    // A target without an environment takes no request that names one.
+    let e = z0_env("version: 1\n");
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"}),
+    );
+    assert!(
+        m.contains("environment_not_configured: target web01"),
+        "{}",
+        m
+    );
+    // An environment file is never the variables file.
+    let e = v1_env("version: 1\n", "version: 1\n");
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod", "vars": V1_PROD}),
+    );
+    assert!(
+        m.contains("an environment file cannot be the variables file"),
+        "{}",
+        m
+    );
+}
+
+/// V1-T3: a missing or ambiguous published environment file is refused
+/// before contact.
+#[test]
+fn v1_missing_or_ambiguous_environment_file_is_refused() {
+    let e = v1_env("version: 1\n", "version: 1\n");
+    std::fs::remove_file(e.base.join("recipes").join(V1_PROD)).unwrap();
+    let args = json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"});
+    let m = v1_refused(&e, args.clone());
+    assert!(m.contains("environment_file_missing"), "{}", m);
+    let e = v1_env("version: 1\n", "version: 1\n");
+    e.publish_recipe("environment-prod.yml", "version: 1\n");
+    let m = v1_refused(&e, args);
+    assert!(m.contains("environment_file_ambiguous"), "{}", m);
+}
+
+/// V1-T4: the static gate of the environment files: (b+) a later file may
+/// not override an environment value, `environment` is reserved, and the
+/// Z0 refusals apply to environment files too (undeclared, groups, type,
+/// sensitive). No value is shown.
+#[test]
+fn v1_environment_files_static_gate() {
+    let args = |vars: Option<&str>| {
+        let mut a = json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"});
+        if let Some(v) = vars {
+            a["vars"] = json!(v);
+        }
+        a
+    };
+    // (b+): the request's variables file overrides the environment's value.
+    let e = v1_env(
+        "version: 1\n",
+        "version: 1\nvars:\n  greeting: prod-SECRETISH\n",
+    );
+    e.publish_recipe(
+        Z0_VARS,
+        "version: 1\nhosts:\n  web01:\n    greeting: other-SECRETISH\n",
+    );
+    let m = v1_refused(&e, args(Some(Z0_VARS)));
+    assert!(
+        m.contains("vars_refused") && m.contains("environment_value_shadowed"),
+        "{}",
+        m
+    );
+    assert!(!m.contains("SECRETISH"), "{}", m);
+    // The common file is overridden by the environment's own file: allowed.
+    let e = v1_env(
+        "version: 1\nvars:\n  greeting: c\n",
+        "version: 1\nvars:\n  greeting: p\n",
+    );
+    let (v, _) = v1_request(&e, args(None));
+    assert_eq!(v["_is_error"], false, "{}", v);
+    for (common, code) in [
+        (
+            "version: 1\nvars:\n  environment: x\n",
+            "environment_reserved",
+        ),
+        ("version: 1\nvars:\n  unrelated: x\n", "vars_undeclared"),
+        (
+            "version: 1\ngroups:\n  web:\n    greeting: g\n",
+            "vars_groups_layer",
+        ),
+        ("version: 1\nvars:\n  greeting: 5\n", "vars_type"),
+        (
+            "version: 1\nhosts:\n  web99:\n    greeting: x\n",
+            "vars_unknown_host",
+        ),
+    ] {
+        let e = v1_env(common, "version: 1\n");
+        let m = v1_refused(&e, args(None));
+        assert!(
+            m.contains("vars_refused") && m.contains(code),
+            "{}: {}",
+            common,
+            m
+        );
+    }
+    // A recipe declaring `environment` cannot run with an environment.
+    let e = v1_env("version: 1\n", "version: 1\n");
+    e.publish_recipe(
+        "app.yaml",
+        "version: 1\nvars:\n  environment:\n    value: mine\nresources:\n  - id: d\n    type: directory\n    with:\n      path: /etc/app/d\n",
+    );
+    let m = v1_refused(&e, args(None));
+    assert!(m.contains("reserved_variable_name"), "{}", m);
+    // A variables file setting `environment` is refused without an
+    // environment too.
+    let e = z0_env("version: 1\nvars:\n  environment: x\n");
+    let m = z0_refused(&e, &["web01"]);
+    assert!(m.contains("environment_reserved"), "{}", m);
+}
+
+/// V1-T5: the approver refuses a stored request whose environment or files
+/// are not the policy's: another environment, the files reordered or one
+/// left out, a file text that differs from the published one, a tampered
+/// resolved-variables digest. Nothing becomes signable.
+#[test]
+fn v1_approver_refuses_tampered_environment_requests() {
+    let e = v1_env(
+        "version: 1\nvars:\n  greeting: c\n",
+        "version: 1\nvars:\n  greeting: p\n",
+    );
+    let base = v1_valid(&e);
+    let fresh = |mut r: Request| {
+        r.request_id = super::fsx::random_hex(16).unwrap();
+        r
+    };
+    let mut cases: Vec<(Request, &str)> = Vec::new();
+    let mut r = fresh(base.clone());
+    r.environment = Some("dev".into());
+    cases.push((r, "environment_mismatch"));
+    let mut r = fresh(base.clone());
+    r.environment_files.reverse();
+    cases.push((r, "environment_files_mismatch"));
+    let mut r = fresh(base.clone());
+    r.environment_files.remove(0);
+    cases.push((r, "environment_files_mismatch"));
+    let mut r = fresh(base.clone());
+    r.environment_files[1].text = "version: 1\nvars:\n  greeting: swapped\n".into();
+    r.environment_files[1].sha256 = super::sha256_hex(r.environment_files[1].text.as_bytes());
+    cases.push((r, "differs from the published file"));
+    let mut r = fresh(base.clone());
+    r.hosts[0].resolved_vars_digest = "0".repeat(64);
+    cases.push((r, "resolved-variables digest differs"));
+    let mut r = fresh(base.clone());
+    r.environment = None;
+    r.environment_files.clear();
+    cases.push((r, "environment_required_by_target"));
+    for (req, want) in cases {
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted ({})", want),
+            Err(er) => er.message,
+        };
+        assert!(m.contains(want), "{}: {}", want, m);
+    }
+    assert!(std::fs::read_dir(e.file("approvals"))
+        .unwrap()
+        .next()
+        .is_none());
+}
+
+/// V1-T6: a validly signed approval of a request whose environment rules do
+/// not hold (signed before a policy change, or forged into the store) is
+/// refused by the runner before any host is contacted.
+#[test]
+fn v1_runner_refuses_signed_snapshots_before_contact() {
+    let e = v1_env(
+        "version: 1\nvars:\n  greeting: c\n",
+        "version: 1\nvars:\n  greeting: p\n",
+    );
+    let base = v1_valid(&e);
+    let mut cases: Vec<(Request, &str)> = Vec::new();
+    let mut r = base.clone();
+    r.environment_files.reverse();
+    cases.push((r, "environment_files_mismatch"));
+    let mut r = base.clone();
+    r.hosts[0].resolved_vars_digest = "0".repeat(64);
+    cases.push((r, "resolved-variables digest differs"));
+    let mut r = base.clone();
+    r.environment = None;
+    r.environment_files.clear();
+    cases.push((r, "environment_required_by_target"));
+    let mut r = base.clone();
+    r.environment = Some("dev".into());
+    cases.push((r, "environment_mismatch"));
+    for (mut req, want) in cases {
+        req.request_id = super::fsx::random_hex(16).unwrap();
+        let d = e.signed_snapshot(&req);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        drop(r);
+        assert_eq!(outcome_state(&out, &d), "refused", "{}: {:?}", want, out);
+        assert!(
+            !*replanned.lock().unwrap(),
+            "{}: no re-plan (no contact)",
+            want
+        );
+        let why = reason_of(&e, &d);
+        assert!(why.contains(want), "{}: {}", want, why);
+    }
+    assert_eq!(e.applies(), 0, "nothing applied");
+}
+
+/// V1-T7: the resolved-variables digest changes with a value, a layer, a
+/// file's bytes and the environment's name, and not with anything else.
+#[test]
+fn v1_resolved_vars_digest_binds_values_layers_files_and_environment() {
+    let d = |env: Option<&str>, files: &[(&str, &str)], vars: Option<(&str, &str)>| {
+        let only: std::collections::BTreeSet<String> =
+            std::iter::once("web01".to_string()).collect();
+        let m = super::plan::load_for_hosts(
+            "a.yaml",
+            Z0_RECIPE,
+            &super::plan::TunnelVars {
+                environment: env,
+                environment_files: files,
+                vars,
+            },
+            &only,
+            &["web01".to_string()],
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        super::plan::resolved_vars_digest(env, "a.yaml", "web01", &m)
+    };
+    let a = "version: 1\nvars:\n  greeting: a\n";
+    let base = d(Some("prod"), &[(V1_PROD, a)], None);
+    assert_eq!(
+        base,
+        d(Some("prod"), &[(V1_PROD, a)], None),
+        "deterministic"
+    );
+    // Another value.
+    assert_ne!(
+        base,
+        d(
+            Some("prod"),
+            &[(V1_PROD, "version: 1\nvars:\n  greeting: b\n")],
+            None
+        )
+    );
+    // Same value, another layer.
+    assert_ne!(
+        base,
+        d(
+            Some("prod"),
+            &[(V1_PROD, "version: 1\nhosts:\n  web01:\n    greeting: a\n")],
+            None
+        )
+    );
+    // Same value and layer, other file bytes.
+    assert_ne!(
+        base,
+        d(
+            Some("prod"),
+            &[(V1_PROD, "version: 1\nvars:\n  greeting: a\n# x\n")],
+            None
+        )
+    );
+    // Another environment name (same files).
+    assert_ne!(base, d(Some("dev"), &[("environment-dev.yaml", a)], None));
+    // No environment at all.
+    assert_ne!(base, d(None, &[], Some(("v.yaml", a))));
+}
+
+/// Z0 LOW-2 (v1.18.0 V1): a variables or environment file that does not
+/// parse is refused with the reason code `vars_refused` (`vars_parse`), at
+/// the request tool before contact; its content is not shown.
+#[test]
+fn v1_unparsable_files_carry_the_reason_code() {
+    let e = z0_env("version: 1\nvars: [PARSE-CANARY\n");
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "vars": Z0_VARS}),
+    );
+    assert!(
+        m.contains("vars_refused: vars_parse: variables file z0.vars.yaml"),
+        "{}",
+        m
+    );
+    assert!(!m.contains("PARSE-CANARY"), "{}", m);
+    let e = v1_env("version: 1\nvars: [PARSE-CANARY\n", "version: 1\n");
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"}),
+    );
+    assert!(
+        m.contains("vars_refused: vars_parse: environment file environment-common.yaml"),
+        "{}",
+        m
+    );
+    assert!(!m.contains("PARSE-CANARY"), "{}", m);
+}
+
+/// V1-T9 (M-13): a value from an environment file cannot reach a field the
+/// operate policy requires to be literal (S-1 `mode`); the request is
+/// refused before contact, as with a variables file (S1-R3).
+#[test]
+fn v1_environment_value_cannot_fill_a_literal_field() {
+    let r = "version: 1\nvars:\n  m:\n    value: \"0644\"\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: x\n      mode: \"{{ vars.m }}\"\n";
+    let e = env_with(true, "environment = \"prod\"\n", r);
+    e.publish_recipe(V1_PROD, "version: 1\nvars:\n  m: \"4755\"\n");
+    let m = v1_refused(
+        &e,
+        json!({"recipe": "app.yaml", "targets": ["web01"], "environment": "prod"}),
+    );
+    assert!(m.contains("mode"), "{}", m);
+}
+
+/// V1-T8: the policy's environment fields are checked when it is loaded.
+#[test]
+fn v1_policy_environment_fields_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok = policy_text(dir.path(), true, "environment = \"prod\"\n");
+    assert!(Policy::parse(ok.as_bytes()).is_ok());
+    for (extra, common) in [
+        ("environment = \"../x\"\n", None),
+        ("environment = \"\"\n", None),
+        ("environment = \"prod\"\n", Some("prod")),
+        ("", Some("bad name")),
+    ] {
+        let mut t = policy_text(dir.path(), true, extra);
+        if let Some(c) = common {
+            t = t.replacen(
+                "[operate]\n",
+                &format!("[operate]\nenvironment_common = \"{}\"\n", c),
+                1,
+            );
+        }
+        assert!(Policy::parse(t.as_bytes()).is_err(), "{}", t);
+    }
 }
 
 // ---------------------------------------------------------------------------

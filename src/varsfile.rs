@@ -49,6 +49,32 @@ pub struct VarsFile {
     /// After [`merge_vars_files`] of several files: which file the value of a
     /// `layer` + variable came from, for messages only.
     pub origins: BTreeMap<(String, String), PathBuf>,
+    /// The files this one was merged from, lowest precedence first (one for
+    /// a single file), with their SHA-256 and whether each is an environment
+    /// file (v1.18.0 V1). Provenance and the environment rules only.
+    pub files: Vec<FileRef>,
+    /// Every file (index into `files`) that gives a `layer` + variable, in
+    /// order: the last one is the value kept.
+    pub history: BTreeMap<(String, String), Vec<usize>>,
+    /// `--var` values (v1.18.0 V1): above every layer of every file, for the
+    /// recipes that declare them. Checked by
+    /// [`crate::varsresolve::cli_var_problems`], never by the file checks.
+    pub command_line: BTreeMap<String, Value>,
+    /// With the project file's `recipe_vars` and environments: the names the
+    /// environment files give are checked once against every recipe of the
+    /// run ([`environment_name_problems`]), so a recipe's own check does not
+    /// call another recipe's variable undeclared.
+    pub environment_names_checked: bool,
+}
+
+/// One file a [`VarsFile`] holds values from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub path: PathBuf,
+    /// SHA-256 (hex) of the bytes read.
+    pub sha256: String,
+    /// An environment file (`environments/<common>`, `environments/<env>`).
+    pub environment: bool,
 }
 
 /// Layer several files, lowest precedence first (DESIGN §40.5). Inside each
@@ -64,6 +90,14 @@ pub fn merge_vars_files(files: Vec<VarsFile>) -> Option<VarsFile> {
     }
     for f in iter {
         let from = origins_of(&f);
+        let offset = out.files.len();
+        for (k, list) in &f.history {
+            out.history
+                .entry(k.clone())
+                .or_default()
+                .extend(list.iter().map(|i| i + offset));
+        }
+        out.files.extend(f.files);
         out.common.extend(f.common);
         for (target, source) in [(&mut out.groups, f.groups), (&mut out.hosts, f.hosts)] {
             for (name, vars) in source {
@@ -71,6 +105,8 @@ pub fn merge_vars_files(files: Vec<VarsFile>) -> Option<VarsFile> {
             }
         }
         out.origins.extend(from);
+        out.command_line.extend(f.command_line);
+        out.environment_names_checked |= f.environment_names_checked;
         out.path = f.path;
     }
     Some(out)
@@ -264,7 +300,18 @@ pub fn load_vars_file(path: &Path) -> Result<VarsFile, Problems> {
         parse_toml_quiet(text)
     }
     .map_err(fail)?;
-    check_schema(path, &ctx, &root)
+    let mut vf = check_schema(path, &ctx, &root)?;
+    vf.files = vec![FileRef {
+        path: path.to_path_buf(),
+        sha256: crate::risk::approval::sha256_hex(&bytes),
+        environment: false,
+    }];
+    vf.history = vf
+        .entries()
+        .into_iter()
+        .map(|(_, label, name, _)| ((label, name.clone()), vec![0]))
+        .collect();
+    Ok(vf)
 }
 
 /// Line and column (both from 1) just after `prefix`.
@@ -329,6 +376,10 @@ fn check_schema(path: &Path, ctx: &str, root: &Value) -> Result<VarsFile, Proble
         groups: BTreeMap::new(),
         hosts: BTreeMap::new(),
         origins: BTreeMap::new(),
+        files: Vec::new(),
+        history: BTreeMap::new(),
+        command_line: BTreeMap::new(),
+        environment_names_checked: false,
     };
     let Some(map) = root.as_map() else {
         return Err(Problems(vec![format!(
@@ -437,7 +488,80 @@ impl VarsFile {
             groups: BTreeMap::new(),
             hosts: BTreeMap::new(),
             origins: BTreeMap::new(),
+            files: Vec::new(),
+            history: BTreeMap::new(),
+            command_line: BTreeMap::new(),
+            environment_names_checked: false,
         }
+    }
+
+    /// Mark every file of this one as an environment file.
+    pub fn mark_environment(&mut self) {
+        for f in &mut self.files {
+            f.environment = true;
+        }
+    }
+
+    /// Whether any value comes from an environment file.
+    pub fn has_environment_files(&self) -> bool {
+        self.files.iter().any(|f| f.environment)
+    }
+
+    /// Every file entry that gives `name` to `host` (in the groups
+    /// `groups_of_host`), in precedence order (layer by layer, then file by
+    /// file): `(layer label, file index)`. The last one is the value kept,
+    /// unless `--var` sets the variable.
+    pub fn contributions(
+        &self,
+        name: &str,
+        host: &str,
+        groups_of_host: &[String],
+    ) -> Vec<(String, usize)> {
+        let mut labels = vec!["vars".to_string()];
+        let mut gs: Vec<&String> = groups_of_host.iter().collect();
+        gs.sort();
+        labels.extend(gs.into_iter().map(|g| format!("groups.{g}")));
+        labels.push(format!("hosts.{host}"));
+        let mut out = Vec::new();
+        for label in labels {
+            if let Some(list) = self.history.get(&(label.clone(), name.to_string())) {
+                for i in list {
+                    out.push((label.clone(), *i));
+                }
+            }
+        }
+        out
+    }
+
+    /// The provenance of `name` for `host`: the winning file entry and the
+    /// layers below it (`--var` on top when it sets the variable).
+    fn source_of(
+        &self,
+        name: &str,
+        host: &str,
+        groups_of_host: &[String],
+    ) -> Option<crate::varsresolve::VarSource> {
+        let contribs = self.contributions(name, host, groups_of_host);
+        let shown = |(label, i): &(String, usize)| match self.files.get(*i) {
+            Some(f) => format!("{} ({})", label, f.path.display()),
+            None => label.clone(),
+        };
+        if self.command_line.contains_key(name) {
+            return Some(crate::varsresolve::VarSource {
+                layer: crate::varsresolve::LAYER_COMMAND_LINE.to_string(),
+                file: None,
+                file_sha256: None,
+                overridden: contribs.iter().map(shown).collect(),
+            });
+        }
+        let (last, below) = contribs.split_last()?;
+        let file = self.files.get(last.1);
+        Some(crate::varsresolve::VarSource {
+            layer: last.0.clone(),
+            file: file.map(|f| f.path.display().to_string()),
+            file_sha256: file.map(|f| f.sha256.clone()),
+            overridden: below.iter().map(shown).collect(),
+        })
     }
 
     /// Every (layer, label, name, value) of the file, in a fixed order.
@@ -490,10 +614,20 @@ impl VarsFile {
         for (n, v) in self.hosts.get(host).into_iter().flatten() {
             values.insert(n, (v, format!("hosts.{host}")));
         }
+        for (n, v) in &self.command_line {
+            values.insert(n, (v, crate::varsresolve::LAYER_COMMAND_LINE.to_string()));
+        }
         let mut out = VarOverrides::default();
         for (n, (v, label)) in values {
             if declared.contains(n) {
-                out.insert(n, v.clone(), &label);
+                match self.source_of(n, host, groups_of_host) {
+                    Some(mut src) => {
+                        // Several groups giving one value: the label names them all.
+                        src.layer = label;
+                        out.insert_with_source(n, v.clone(), src)
+                    }
+                    None => out.insert(n, v.clone(), &label),
+                }
             }
         }
         out
@@ -738,7 +872,15 @@ fn override_problems(
                 ));
             }
         }
-        if in_scope && declaring == 0 {
+        // An environment file's name is checked against every recipe of the
+        // run by `environment_name_problems` (recipe_vars and environments).
+        let from_environment = vf
+            .history
+            .get(&(label.clone(), name.clone()))
+            .and_then(|l| l.last())
+            .and_then(|i| vf.files.get(*i))
+            .is_some_and(|f| f.environment);
+        if in_scope && declaring == 0 && !(vf.environment_names_checked && from_environment) {
             let names = declared.iter().flat_map(|d| d.keys().copied());
             let typo = likely_typo(name, names);
             let hint = match typo {
@@ -767,6 +909,7 @@ fn override_problems(
             }
         }
     }
+    problems.extend(environment_shadow_problems(units, vf, mode, pairs));
     match mode {
         Mode::Inventory(inv) => {
             for g in vf.groups.keys() {
@@ -818,6 +961,129 @@ fn override_problems(
                         format!("hosts.{h}: host {h} is not a target of the operate policy"),
                     ));
                 }
+            }
+        }
+    }
+    problems
+}
+
+/// OD-V8 (b+) (v1.18.0 V1): a value an environment file gives a host may
+/// not be overridden by a later file (`vars_files`, `recipe_vars`,
+/// `--vars-file`), whatever the layers: the value that wins for a host comes
+/// from an environment file whenever one gives it. `--var` is not a file and
+/// may override (it is shown as such). Checked for every execution of
+/// `pairs`; names and files only.
+fn environment_shadow_problems(
+    units: &[Loaded<Prepared>],
+    vf: &VarsFile,
+    mode: &Mode,
+    pairs: &[(usize, String)],
+) -> Vec<String> {
+    if !vf.has_environment_files() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (unit, host) in pairs {
+        let groups = match mode {
+            Mode::Inventory(inv) => groups_of(inv, host),
+            Mode::Single | Mode::Tunnel { .. } => Vec::new(),
+        };
+        let Some(u) = units.get(*unit) else { continue };
+        for (name, _, _) in u.item.declared() {
+            let contribs = vf.contributions(name, host, &groups);
+            let Some((win_label, win)) = contribs.last() else {
+                continue;
+            };
+            let Some(wf) = vf.files.get(*win) else {
+                continue;
+            };
+            if wf.environment {
+                continue;
+            }
+            if let Some((env_label, ei)) = contribs
+                .iter()
+                .rev()
+                .find(|(_, i)| vf.files.get(*i).is_some_and(|f| f.environment))
+            {
+                // A new message: it carries its reason code in every mode.
+                let line = format!(
+                    "environment_value_shadowed: {win_label}: variable {name} (in {}) overrides the value environment file {} gives in {env_label} for host {host}; a later file may not override an environment file: set the value in the environment file (its hosts.{host} for one host) or remove it from {}",
+                    wf.path.display(),
+                    vf.files[*ei].path.display(),
+                    wf.path.display()
+                );
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The reserved name `environment` (OD-V9) in a file, with or without an
+/// environment: it holds the name given to `--env`, and no file may set it.
+pub fn reserved_problems(vf: &VarsFile) -> Vec<String> {
+    let name = crate::varsresolve::RESERVED_ENVIRONMENT;
+    vf.entries()
+        .into_iter()
+        .filter(|(_, _, n, _)| n.as_str() == name)
+        .map(|(_, label, _, _)| {
+            let from = vf
+                .history
+                .get(&(label.clone(), name.to_string()))
+                .and_then(|l| l.last())
+                .and_then(|i| vf.files.get(*i))
+                .map_or(String::new(), |f| format!(" (in {})", f.path.display()));
+            format!(
+                "environment_reserved: {label}: variable {name}{from} holds the name given to --env and cannot be set by a file"
+            )
+        })
+        .collect()
+}
+
+/// The names the environment files of a run give, checked once against every
+/// recipe of the run (with the project file's `recipe_vars`, where each
+/// recipe is otherwise checked against its own files alone): a name no recipe
+/// of the run declares is reported as for `vars_files` (an error with
+/// [`UnknownVars::Error`] or a certain typo, else a warning, and nothing for a
+/// name another recipe of the project declares). Names and files only.
+pub fn environment_name_problems(
+    units: &[Loaded<Prepared>],
+    env: &VarsFile,
+    unknown: UnknownVars,
+    elsewhere: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let declared: BTreeSet<&str> = units
+        .iter()
+        .flat_map(|u| u.item.declared().map(|(n, _, _)| n))
+        .collect();
+    let mut problems = Vec::new();
+    for (_, label, name, _) in env.entries() {
+        if declared.contains(name.as_str()) {
+            continue;
+        }
+        let from = env
+            .history
+            .get(&(label.clone(), name.clone()))
+            .and_then(|l| l.last())
+            .and_then(|i| env.files.get(*i))
+            .map_or(String::new(), |f| format!(" (in {})", f.path.display()));
+        let typo = likely_typo(name, declared.iter().copied());
+        let hint = match typo {
+            Some(Typo::Certain(t) | Typo::Possible(t)) => format!("; did you mean {t}?"),
+            None => String::new(),
+        };
+        let line = format!(
+            "{label}: variable {name}{from} is not declared by any recipe of this run{hint}"
+        );
+        if unknown == UnknownVars::Error || matches!(typo, Some(Typo::Certain(_))) {
+            problems.push(line);
+        } else if !elsewhere.contains(name.as_str()) {
+            let w = format!("{line}; ignored (--strict-vars makes this an error)");
+            if !warnings.contains(&w) {
+                warnings.push(w);
             }
         }
     }
@@ -883,7 +1149,7 @@ fn freeze_pairs(
 }
 
 /// The static gate of tunnel apply for one published variables file (ADR
-/// 0005, finding Z-1, v1.18.0 Z0; DESIGN §24.4): the same override checks as
+/// 0005, finding Z-1, v1.18.0 Z0; DESIGN §24.6): the same override checks as
 /// the terminal's gate, with what the terminal only warns about refused.
 /// `policy_targets` are the operate policy's targets, `hosts` the targets of
 /// the request. Returns every problem (at most [`MAX_REPORTED`] listed), each

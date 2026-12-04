@@ -21,6 +21,12 @@ pub struct VarDef {
     /// A variables file must give it a value (DESIGN §40.5).
     pub required: bool,
     pub origin: String,
+    /// Where the value came from when it is not the recipe's own default
+    /// (v1.18.0 V1, DESIGN §19.6): a bundle, a variables or environment
+    /// file layer, the command line or `--env`. `None`: the recipe default.
+    /// For provenance and the resolved-variables digest only; it never
+    /// changes sensitivity or a value.
+    pub source: Option<crate::varsresolve::VarSource>,
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +298,9 @@ pub struct Prepared {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VarOverrides {
     entries: BTreeMap<String, (Value, String)>,
+    /// Provenance of an entry (v1.18.0 V1): its file and the layers it
+    /// overrides. Display and digest only.
+    sources: BTreeMap<String, crate::varsresolve::VarSource>,
     /// Only [`Prepared::check_structure`] sets it: a field whose static check
     /// fails *because of what a variable holds* is left out of the check
     /// instead of failing it, and the resource's other checks go on (see
@@ -303,6 +312,23 @@ impl VarOverrides {
     pub fn insert(&mut self, name: &str, value: Value, layer: &str) {
         self.entries
             .insert(name.to_string(), (value, layer.to_string()));
+    }
+
+    /// [`VarOverrides::insert`] with the value's provenance (v1.18.0 V1).
+    pub fn insert_with_source(
+        &mut self,
+        name: &str,
+        value: Value,
+        source: crate::varsresolve::VarSource,
+    ) {
+        self.entries
+            .insert(name.to_string(), (value, source.layer.clone()));
+        self.sources.insert(name.to_string(), source);
+    }
+
+    /// Names of the overridden variables.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -335,6 +361,93 @@ impl Prepared {
             .vars
             .iter()
             .map(|v| (v.name.as_str(), &v.value, v.sensitive))
+    }
+
+    /// The declared variables themselves (default and its provenance).
+    pub fn var_defs(&self) -> &[VarDef] {
+        &self.state.vars
+    }
+
+    /// Whether the recipe declares `name`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.state.vars.iter().any(|v| v.name == name)
+    }
+
+    /// Replace the default of a declared variable with a bundle's value
+    /// (v1.18.0 V1, DESIGN §19.3): the bundle's `vars` are defaults, below
+    /// every variables file. The variable must be declared, not sensitive,
+    /// not reserved, and the value of the declared type. Errors name the
+    /// variable and the types, never a value.
+    pub fn set_bundle_default(
+        &mut self,
+        name: &str,
+        value: &Value,
+        bundle_label: &str,
+    ) -> std::result::Result<(), String> {
+        let Some(v) = self.state.vars.iter_mut().find(|v| v.name == name) else {
+            return Err(format!("variable {name} is not declared by the recipe"));
+        };
+        if v.sensitive {
+            return Err(format!(
+                "variable {name} is declared sensitive; a bundle cannot give it a value"
+            ));
+        }
+        if v.value.type_name() != value.type_name() {
+            return Err(format!(
+                "variable {name}: the recipe declares {} {}, the bundle gives {} {}",
+                crate::varsresolve::article(v.value.type_name()),
+                v.value.type_name(),
+                crate::varsresolve::article(value.type_name()),
+                value.type_name()
+            ));
+        }
+        let layer = format!("bundle {bundle_label}");
+        let mut overridden = match &v.source {
+            None => vec![crate::varsresolve::LAYER_DEFAULT.to_string()],
+            Some(s) => {
+                let mut o = s.overridden.clone();
+                o.push(s.shown());
+                o
+            }
+        };
+        overridden.dedup();
+        v.value = value.clone();
+        v.source = Some(crate::varsresolve::VarSource {
+            layer,
+            file: None,
+            file_sha256: None,
+            overridden,
+        });
+        Ok(())
+    }
+
+    /// Declare the built-in variable `environment` (OD-V2, OD-V9): the name
+    /// of `--env`, a string that no file, bundle or `--var` can change.
+    /// Refused when the recipe declares a variable of that name itself.
+    pub fn inject_environment(&mut self, env: &str) -> std::result::Result<(), String> {
+        if self.declares(crate::varsresolve::RESERVED_ENVIRONMENT) {
+            return Err(format!(
+                "variable {} is reserved (it holds the name given to --env); rename the recipe's variable",
+                crate::varsresolve::RESERVED_ENVIRONMENT
+            ));
+        }
+        self.state
+            .var_names
+            .insert(crate::varsresolve::RESERVED_ENVIRONMENT.to_string());
+        self.state.vars.push(VarDef {
+            name: crate::varsresolve::RESERVED_ENVIRONMENT.to_string(),
+            value: Value::Str(env.to_string()),
+            sensitive: false,
+            required: false,
+            origin: "--env".to_string(),
+            source: Some(crate::varsresolve::VarSource {
+                layer: crate::varsresolve::LAYER_ENVIRONMENT.to_string(),
+                file: None,
+                file_sha256: None,
+                overridden: Vec::new(),
+            }),
+        });
+        Ok(())
     }
 
     /// The checks that do not depend on what a variable holds: the recipe's
@@ -388,6 +501,12 @@ impl Prepared {
                     layer, name
                 )));
             }
+            if v.source.as_ref().is_some_and(|s| s.is_environment()) {
+                return Err(SinterError::schema(format!(
+                    "{}: variable {} is the built-in name of --env and cannot be overridden",
+                    layer, name
+                )));
+            }
             if v.value.type_name() != value.type_name() {
                 return Err(SinterError::schema(format!(
                     "{}: variable {} must be {}, not {}",
@@ -398,6 +517,24 @@ impl Prepared {
                 )));
             }
             v.value = value.clone();
+            let below = match &v.source {
+                None => vec![crate::varsresolve::LAYER_DEFAULT.to_string()],
+                Some(s) => {
+                    let mut o = s.overridden.clone();
+                    o.push(s.shown());
+                    o
+                }
+            };
+            let mut src = overrides.sources.get(name).cloned().unwrap_or_else(|| {
+                crate::varsresolve::VarSource {
+                    layer: layer.clone(),
+                    ..Default::default()
+                }
+            });
+            let mut chain = below;
+            chain.append(&mut src.overridden);
+            src.overridden = chain;
+            v.source = Some(src);
         }
         freeze(state, &self.entry, overrides)
     }
@@ -867,6 +1004,15 @@ fn expand_document(canon: &Path, doc: Document, state: &mut LoadState) -> Result
             .map(|(p, ids)| (p.clone(), ids.clone())),
     );
     for v in &doc.vars {
+        // v1.18.0 V1 (OD-V9): `environment` is the built-in variable that
+        // holds the name given to `--env`; no recipe declares it, with or
+        // without environments.
+        if v.name == crate::varsresolve::RESERVED_ENVIRONMENT {
+            return Err(SinterError::schema(format!(
+                "reserved_variable_name: variable {} (declared at {}) is reserved: it holds the name given to --env (vars.environment); rename the variable",
+                v.name, v.origin
+            )));
+        }
         if !state.var_names.insert(v.name.clone()) {
             return Err(SinterError::schema(format!(
                 "duplicate variable name {} (declared at {})",
@@ -879,6 +1025,7 @@ fn expand_document(canon: &Path, doc: Document, state: &mut LoadState) -> Result
             sensitive: v.sensitive,
             required: v.required,
             origin: v.origin.clone(),
+            source: None,
         });
     }
     for r in &doc.resources {
@@ -2280,6 +2427,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 sensitive: v.sensitive,
                 required: v.required,
                 origin: v.origin.clone(),
+                source: v.source.clone(),
             },
         );
         static_vars.insert(
@@ -4427,7 +4575,7 @@ const VALIDATE_FIELDS: &[&str] = &["program", "args", "timeout_seconds"];
 
 /// Validate the optional `validate` map of a `file`/`template` resource. It
 /// names a command run against the *staged* file before it is published
-/// (DESIGN §24.4). The shape is checked here; the command itself is only
+/// (DESIGN §24.6). The shape is checked here; the command itself is only
 /// resolved and run at apply time.
 fn validate_validate_spec(value: &Value, ctx: &str) -> Result<()> {
     match value {

@@ -1124,7 +1124,12 @@ impl<'a> Scope<'a> {
 #[derive(Debug, Clone)]
 enum AbsentWhat {
     MissingKey(String),
-    IndexOutOfRange { index: usize, len: usize },
+    IndexOutOfRange {
+        index: usize,
+        len: usize,
+    },
+    /// `vars.environment` of a run without `--env` (v1.18.0 V1, OD-V9).
+    NoEnvironment,
 }
 
 /// A value inside the evaluator: like [`EvalVal`], but a value read from the
@@ -1198,6 +1203,11 @@ fn absent_error(what: &AbsentWhat, sensitive: bool) -> ExprError {
              give a default with `??`",
             index, len
         ),
+        (AbsentWhat::NoEnvironment, _) => {
+            "absent_unguarded: vars.environment is absent: this run names no environment \
+             (--env); guard it with defined(vars.environment) or give a default with `??`"
+                .to_string()
+        }
     })
 }
 
@@ -1415,6 +1425,15 @@ impl<'a> Ctx<'_, 'a> {
                 };
                 match vars.get(name) {
                     Some(v) => IV::borrow_ev(v),
+                    // The built-in `vars.environment` without an environment
+                    // is Absent, not an undefined name (OD-V9): no recipe can
+                    // declare it, so it is never a typo.
+                    None if name == crate::varsresolve::RESERVED_ENVIRONMENT => {
+                        return Ok(Out::Absent {
+                            what: AbsentWhat::NoEnvironment,
+                            sensitive: false,
+                        })
+                    }
                     None => return err(format!("undefined variable: vars.{}", name)),
                 }
             }

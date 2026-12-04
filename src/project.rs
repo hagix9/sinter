@@ -23,7 +23,224 @@ const FIELDS: &[&str] = &[
     "default_target",
     "allow_implicit_apply",
     "strict_vars",
+    "environments",
 ];
+
+/// Most environments one project file may name.
+pub const MAX_ENVIRONMENTS: usize = 64;
+
+/// The project file's `environments` (v1.18.0 V1, DESIGN §19.6): a closed
+/// list of environment names, the directory of their files, an optional
+/// common file and, for every environment, the inventory it is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Environments {
+    /// Where `<common>` and `<name>` files are (`dir`, default
+    /// `./environments`, relative to the project file).
+    pub dir: PathBuf,
+    /// The only names `--env` accepts, in the order given.
+    pub names: Vec<String>,
+    /// `common`: the stem of a file every environment starts from.
+    pub common: Option<String>,
+    /// `bind.<name>.inventory`, one for every name (OD-V4).
+    pub bind: std::collections::BTreeMap<String, PathBuf>,
+}
+
+/// An environment name: `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` (no `.`, so a file
+/// name built from it has one extension).
+pub fn valid_environment_name(n: &str) -> bool {
+    let b = n.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+}
+
+impl Environments {
+    /// The file of `stem` in `dir`: exactly one of `<stem>.yaml`, `.yml`,
+    /// `.toml` must exist; it is then held to the rules of a file the project
+    /// file names (DESIGN §40.1).
+    pub fn file_of(&self, stem: &str) -> Result<PathBuf> {
+        let mut found = Vec::new();
+        for ext in ["yaml", "yml", "toml"] {
+            let p = self.dir.join(format!("{stem}.{ext}"));
+            match std::fs::symlink_metadata(&p) {
+                Ok(_) => found.push(p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(SinterError::schema(format!(
+                        "environment_file_unreadable: {}: {e}",
+                        p.display()
+                    )))
+                }
+            }
+        }
+        match found.len() {
+            0 => Err(SinterError::schema(format!(
+                "environment_file_missing: there is no {stem}.yaml, {stem}.yml or {stem}.toml in {}",
+                self.dir.display()
+            ))),
+            1 => {
+                let p = found.pop().expect("one");
+                check_named_file(&p)?;
+                Ok(p)
+            }
+            _ => Err(SinterError::schema(format!(
+                "environment_file_ambiguous: several files for {stem} in {} ({}); Sinter never picks one, keep one",
+                self.dir.display(),
+                found
+                    .iter()
+                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// The files of environment `env`, lowest precedence first: the common
+    /// file (when `common` is set), then the environment's own.
+    pub fn files_of(&self, env: &str) -> Result<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        if let Some(c) = &self.common {
+            out.push(self.file_of(c)?);
+        }
+        out.push(self.file_of(env)?);
+        Ok(out)
+    }
+}
+
+fn parse_environments(path: &Path, base: &Path, v: &Value) -> Result<Environments> {
+    let m = v.as_map().ok_or_else(|| {
+        bad(
+            path,
+            "environments must be a map (dir, names, common, bind)",
+        )
+    })?;
+    for k in m.keys() {
+        if !["dir", "names", "common", "bind"].contains(&k.as_str()) {
+            return Err(bad(
+                path,
+                "environments: unknown field (not shown; allowed: dir, names, common, bind)",
+            ));
+        }
+    }
+    let dir = match m.get("dir") {
+        None => joined(base, "environments"),
+        Some(v) => joined(base, &path_string(path, "environments.dir", v)?),
+    };
+    let list = m.get("names").and_then(Value::as_list).ok_or_else(|| {
+        bad(
+            path,
+            "environments.names must be a list of environment names",
+        )
+    })?;
+    if list.is_empty() || list.len() > MAX_ENVIRONMENTS {
+        return Err(bad(
+            path,
+            format!("environments.names must list 1 to {MAX_ENVIRONMENTS} names"),
+        ));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for item in list {
+        let n = item
+            .as_str()
+            .filter(|n| valid_environment_name(n))
+            .ok_or_else(|| {
+                bad(
+                path,
+                "environments.names: an environment name matches [A-Za-z0-9][A-Za-z0-9_-]{0,63}",
+            )
+            })?;
+        if names.iter().any(|x| x == n) {
+            return Err(bad(
+                path,
+                format!("environments.names lists {n} more than once"),
+            ));
+        }
+        names.push(n.to_string());
+    }
+    let common = match m.get("common") {
+        None => None,
+        Some(Value::Str(c)) if valid_environment_name(c) => {
+            if names.contains(c) {
+                return Err(bad(
+                    path,
+                    format!("environments.common {c} is also an environment name; give the common file another name"),
+                ));
+            }
+            Some(c.clone())
+        }
+        Some(_) => {
+            return Err(bad(
+                path,
+                "environments.common must be a file stem matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}",
+            ))
+        }
+    };
+    let bind_map = match m.get("bind") {
+        Some(v) => v
+            .as_map()
+            .ok_or_else(|| bad(path, "environments.bind must be a map of environment names"))?
+            .clone(),
+        None => Default::default(),
+    };
+    let mut bind = std::collections::BTreeMap::new();
+    for (env, entry) in &bind_map {
+        if !names.contains(env) {
+            return Err(bad(
+                path,
+                format!(
+                    "environment_unknown: environments.bind names {}, which is not in environments.names",
+                    if valid_environment_name(env) { env.as_str() } else { "(an invalid name, not shown)" }
+                ),
+            ));
+        }
+        let e = entry.as_map().ok_or_else(|| {
+            bad(
+                path,
+                format!("environments.bind.{env} must be a map with inventory"),
+            )
+        })?;
+        for k in e.keys() {
+            if k != "inventory" {
+                return Err(bad(
+                    path,
+                    format!("environments.bind.{env}: the only field is inventory"),
+                ));
+            }
+        }
+        let inv = e.get("inventory").ok_or_else(|| {
+            bad(
+                path,
+                format!("environments.bind.{env}: missing required field inventory"),
+            )
+        })?;
+        let field = format!("environments.bind.{env}.inventory");
+        bind.insert(env.clone(), joined(base, &path_string(path, &field, inv)?));
+    }
+    // OD-V4: every environment is bound to its inventory, so `--env prod`
+    // never runs on hosts another environment's inventory names.
+    let unbound: Vec<&str> = names
+        .iter()
+        .filter(|n| !bind.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    if !unbound.is_empty() {
+        return Err(bad(
+            path,
+            format!(
+                "environment_unbound: environments.bind has no inventory for {}; bind every environment to its inventory (bind.<name>.inventory)",
+                unbound.join(", ")
+            ),
+        ));
+    }
+    Ok(Environments {
+        dir,
+        names,
+        common,
+        bind,
+    })
+}
 
 /// Largest project file read.
 pub const MAX_PROJECT_BYTES: u64 = 1024 * 1024;
@@ -79,6 +296,8 @@ pub struct ProjectFile {
     pub default_target: Option<String>,
     pub allow_implicit_apply: bool,
     pub strict_vars: bool,
+    /// `environments` (v1.18.0 V1): with it, `--env` is required.
+    pub environments: Option<Environments>,
 }
 
 /// Where the recipe argument was found.
@@ -413,6 +632,18 @@ pub(crate) fn parse_project(
         .get("inventory")
         .map(|v| path_string(path, "inventory", v).map(|s| joined(base, &s)))
         .transpose()?;
+    let environments = match map.get("environments") {
+        None => None,
+        Some(v) => {
+            if inventory.is_some() {
+                return Err(bad(
+                    path,
+                    "environments and inventory cannot both be set: each environment is bound to its own inventory (environments.bind.<name>.inventory)",
+                ));
+            }
+            Some(parse_environments(path, base, v)?)
+        }
+    };
     Ok(ProjectFile {
         path: path.to_path_buf(),
         source,
@@ -424,6 +655,7 @@ pub(crate) fn parse_project(
         default_target,
         allow_implicit_apply,
         strict_vars: flag(path, "strict_vars", map.get("strict_vars"))?,
+        environments,
     })
 }
 
@@ -863,6 +1095,7 @@ mod tests {
             default_target: None,
             allow_implicit_apply: false,
             strict_vars: false,
+            environments: None,
         }
     }
 

@@ -191,7 +191,7 @@ pub(crate) fn ev_env(
 }
 
 /// A resolved `validate` block of a `file`/`template` resource: a command run
-/// against the *staged* file before it is published (DESIGN §24.4).
+/// against the *staged* file before it is published (DESIGN §24.6).
 struct ValidateSpec {
     program: String,
     /// Evaluated arguments. An argument may carry
@@ -1783,7 +1783,7 @@ impl Engine {
             )));
         }
 
-        // Pre-publication validation (DESIGN §24.4): the command runs against
+        // Pre-publication validation (DESIGN §24.6): the command runs against
         // the STAGED file only, before the final name is touched. A failure, an
         // unknown result, or a signal refuses the content and leaves the
         // destination exactly as it was.
@@ -1954,7 +1954,7 @@ impl Engine {
     }
 
     /// Run a `file`/`template` resource's pre-publication validation command
-    /// against the staged payload file and classify its result (DESIGN §24.4).
+    /// against the staged payload file and classify its result (DESIGN §24.6).
     ///
     /// The command is argv-only (no shell): `program` `args…` with the staged
     /// file path where an argument places `{{ staged }}`, or as the last

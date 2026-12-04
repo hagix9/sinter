@@ -90,6 +90,7 @@ pub mod tuned;
 pub(crate) mod tuned_engine;
 pub mod value;
 pub mod varsfile;
+pub mod varsresolve;
 pub mod yaml;
 
 /// Test-only helper shared with the integration and gateway tests: writes an

@@ -207,6 +207,7 @@ pub fn definitions() -> Vec<J> {
             "recipe": id("Published recipe name."),
             "targets": {"type": "array", "items": {"type": "string"}, "description": "Operate target names."},
             "vars": id("Optional published variables file name."),
+            "environment": id("The environment the targets' operate policy names (required for such targets, refused for others). Its files are derived from the policy, never chosen here."),
         }), &["recipe", "targets"])}),
         json!({"name": "sinter_get_request", "description": "Status, digest prefix, policy findings and planned changes (content redacted) of a request.", "inputSchema": obj(json!({"request_id": id("Request id.")}), &["request_id"])}),
         json!({"name": "sinter_list_requests", "description": "List requests and their status.", "inputSchema": obj(json!({}), &[])}),
@@ -277,7 +278,7 @@ pub fn call(
             Ok(json!({"name": n, "sha256": super::sha256_hex(text.as_bytes()), "text": text}))
         }
         "sinter_request_apply" => {
-            only(args, &["recipe", "targets", "vars"])?;
+            only(args, &["recipe", "targets", "vars", "environment"])?;
             request_apply(ctx, reg, args)
         }
         "sinter_get_request" => {
@@ -479,6 +480,11 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
     }
     let vars = match args.get("vars") {
         None | Some(J::Null) => None,
+        Some(J::String(v)) if v.starts_with("environment-") => {
+            return Err(invalid(
+                "an environment file cannot be the variables file: pass environment, and the policy derives its files",
+            ))
+        }
         Some(J::String(v)) if request::file_name_ok(v) => Some(v.clone()),
         _ => return Err(invalid("invalid vars name")),
     };
@@ -504,6 +510,37 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             )))
         }
     };
+    let environment = match args.get("environment") {
+        None | Some(J::Null) => None,
+        Some(J::String(e)) if crate::project::valid_environment_name(e) => Some(e.clone()),
+        _ => return Err(invalid("invalid environment name")),
+    };
+    // The environment rules before anything is read or contacted (v1.18.0
+    // V1): every target's policy must name exactly this environment.
+    for t in &targets {
+        let tp = policy.target(t).map_err(core)?;
+        match (tp.environment.as_deref(), environment.as_deref()) {
+            (Some(want), None) => {
+                return Err(refused(format!(
+                    "environment_required_by_target: target {} takes only requests for environment {}",
+                    t, want
+                )))
+            }
+            (Some(want), Some(got)) if want != got => {
+                return Err(refused(format!(
+                    "environment_mismatch: target {} takes only requests for environment {}, not {}",
+                    t, want, got
+                )))
+            }
+            (None, Some(got)) => {
+                return Err(refused(format!(
+                    "environment_not_configured: target {} names no environment in the policy, so a request for environment {} cannot use it",
+                    t, got
+                )))
+            }
+            _ => {}
+        }
+    }
     check_quota(ctx, &targets)?;
     let rtext = String::from_utf8(approve::read_published(policy, recipe).map_err(core)?)
         .map_err(|_| refused("the recipe is not UTF-8"))?;
@@ -514,14 +551,36 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
         ),
         None => None,
     };
-    // Every host's model, and the variables file's static gate (Z-1), before
+    // The environment's files, in the order the policy derives.
+    let mut env_files: Vec<TextFile> = Vec::new();
+    if let Some(e) = &environment {
+        for stem in approve::environment_stems(policy, e) {
+            let (name, bytes) = approve::published_environment_file(policy, stem).map_err(core)?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| refused("an environment file is not UTF-8"))?;
+            env_files.push(TextFile {
+                name,
+                sha256: super::sha256_hex(text.as_bytes()),
+                text,
+            });
+        }
+    }
+    let env_parts: Vec<(&str, &str)> = env_files
+        .iter()
+        .map(|f| (f.name.as_str(), f.text.as_str()))
+        .collect();
+    // Every host's model, and the variables files' static gate (Z-1), before
     // any host is contacted.
     let policy_targets: std::collections::BTreeSet<String> =
         policy.targets.keys().cloned().collect();
     let models = super::plan::load_for_hosts(
         recipe,
         &rtext,
-        vars.as_deref().zip(vtext.as_deref()),
+        &super::plan::TunnelVars {
+            environment: environment.as_deref(),
+            environment_files: &env_parts,
+            vars: vars.as_deref().zip(vtext.as_deref()),
+        },
         &policy_targets,
         &targets,
     )
@@ -552,7 +611,8 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             findings.extend(pr.into_iter().map(|m| format!("{}: {}", t, m)));
             continue;
         }
-        let hp = super::plan::host_plan(t, &model, &report).map_err(core)?;
+        let rvd = super::plan::resolved_vars_digest(environment.as_deref(), recipe, t, &model);
+        let hp = super::plan::host_plan(t, &model, &report, &rvd).map_err(core)?;
         let hp: HostPlan =
             serde_json::from_value(hp).map_err(|_| refused("internal: plan shape"))?;
         hosts.push(hp);
@@ -578,6 +638,8 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             sha256: super::sha256_hex(rtext.as_bytes()),
             text: rtext,
         },
+        environment: environment.clone(),
+        environment_files: env_files,
         vars: vars.zip(vtext).map(|(n, t)| TextFile {
             name: n,
             sha256: super::sha256_hex(t.as_bytes()),
