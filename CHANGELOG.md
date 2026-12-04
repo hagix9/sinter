@@ -39,7 +39,8 @@ All notable changes to Sinter are documented in this file.
   and a reason code per problem (`vars_groups_layer`, `vars_unknown_host`, `vars_undeclared`,
   `vars_type`, `vars_sensitive`), without values. Entries of policy targets the request does not
   name are ignored. A request or signed approval made before the fix is refused by an updated
-  approver and runner. The terminal (`plan`, `apply`, `audit`, `validate` with `--vars-file`,
+  approver and runner; the runner records such an approval as used, so fix the variables file and
+  send a new request. The terminal (`plan`, `apply`, `audit`, `validate` with `--vars-file`,
   `--inventory`, `--host`, `--strict-vars`) is unchanged.
 
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
