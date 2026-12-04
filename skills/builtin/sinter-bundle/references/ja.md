@@ -76,11 +76,38 @@ groups:
 - ファイルは平文で、値は通常の出力に現れます。シークレットを置く場所ではありません。
 - `validate --vars-file`（v1.7.0+）はホストに接続せずに値を検査します。
 
+## 環境、`--var`、バンドルの変数（v1.18.0+）
+
+- プロジェクトファイルに `environments: { names: [dev, prod], common: common,
+  bind: { dev: { inventory: ... }, prod: { inventory: ... } } }` を書けます。
+  すべての名前に `bind.<env>.inventory` が必要です。環境ファイル
+  （`environments/<name>.yaml`）は変数ファイルと同じ形式です。
+- `environments` があるとき、plan、apply、audit、validate には `--env <name>` が
+  必須です。既定の環境は無く、prod などへのフォールバックもしません。環境は
+  結び付けた inventory を選び、別の `--inventory` や `--host` は exit 2 です。
+  `environments` の無いプロジェクトは今までどおりです。
+- 優先順位: レシピの既定値 < バンドルの `vars` < 環境の共通 < 環境 <
+  `vars_files` / `recipe_vars` < `--vars-file` < `--var`。後のファイルが環境の値を
+  上書きすると、層に関わらず exit 2（`environment_value_shadowed`）です。ホスト
+  ごとの値は環境ファイル自身の `hosts` に書きます。
+- `--var NAME=VALUE` は宣言どおりの型の YAML リテラル 1 つです（`--var
+  port=8080`、`--var 'name="8080"'`）。宣言されていない名前、sensitive な変数、
+  同じ名前の繰り返しは拒否されます。最大 64 個、1 つ 64 KiB。秘密は渡しません。
+- バンドルの `vars:` は、そのレシピが宣言した名前の既定値を与えます。
+- `vars.environment` は `--env` の名前です。名前 `environment` は予約されて
+  います。`--env` が無いときは absent なので `vars.environment ?? "none"` と
+  書きます。
+- `sinter vars explain <recipe|bundle> --env <e>` は、ホストに接続せずに各変数の
+  値・層・ファイル（SHA-256）を示します。plan は `vars: environment <e>, N
+  variable(s), digest sha256:...` を表示し、`apply --expect-vars-digest <hex>` は
+  違う解決結果を接続の前に拒否します。`apply --approval` は、承認と違う値や環境を
+  拒否します（`approval_vars_mismatch`）。
+
 ## プロジェクトファイル（v1.10.0+）
 
 カレントディレクトリの `sinter.yaml`（または `.yml`、`.toml`）か `--config`:
 `recipe_paths`、`inventory`、`vars_files`、`backup.directory`、
-`default_target`、`allow_implicit_apply`、`strict_vars`、そして（v1.12.0+）
+`default_target`、`allow_implicit_apply`、`strict_vars`、（v1.18.0+）`environments`、そして（v1.12.0+）
 `recipe_vars`。
 
 - 親ディレクトリは探索されません。`--no-config` で無視できます。

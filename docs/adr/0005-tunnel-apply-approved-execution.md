@@ -576,7 +576,7 @@ Governs over §10 and earlier sections.
   The refusals so far covered what the runner itself runs; these cover what
   a change leaves for local accounts or the kernel to run as root. Refused,
   with a reason each, at the same three points before any contact
-  (DESIGN §24.4 lists the values): a setuid/setgid `mode` (S-1, HIGH in the
+  (DESIGN §24.6 lists the values): a setuid/setgid `mode` (S-1, HIGH in the
   re-check: class `low`, any target that allows `file`; also on existing
   files whose metadata only is managed); `user` membership of a
   root-equivalent group, a shell outside a fixed list and the `root`
@@ -600,7 +600,7 @@ Governs over §10 and earlier sections.
   `baseurl`/`mirrorlist`/`metalink`, `gpgcheck: true` required (already
   enforced by the type), and `gpgkey` limited to local
   `file:///etc/pki/rpm-gpg/` keys or an allow-listed URL. Also in P0-R3
-  (re-check 2): more `HIGH_PATHS` (DESIGN §24.4), the groups `kmem` and
+  (re-check 2): more `HIGH_PATHS` (DESIGN §24.6), the groups `kmem` and
   `video`, and the kernel parameters `fs.binfmt_misc.*` and
   `vm.unprivileged_userfaultfd`. Tests `s5_*`, `r3_*`.
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers

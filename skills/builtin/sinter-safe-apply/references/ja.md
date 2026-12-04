@@ -138,6 +138,16 @@ sinter approvals list                                         # 未使用、使�
 頼ったトンネル経由の apply を見かけたら、値を `vars:` か `hosts.<対象>` に移すよう
 提案してください。
 
+トンネル経由の環境（v1.18.0+）: 対象の環境は operate policy が決めます
+（`[targets.<t>] environment = "prod"`、任意で `[operate] environment_common`）。
+そのような対象への依頼は同じ `environment` を渡す必要があります（無ければ
+`environment_required_by_target`、違えば `environment_mismatch`）。環境の無い
+対象は、環境を指定した依頼をすべて拒否します。環境ファイル（レシピルートの
+`environment-<name>.yaml`）は policy から決まり、依頼する側は選べません。承認では
+環境ファイルとホストごとの解決済みの変数の digest が表示され、拘束されます。
+コントローラーでは、`apply --approval` が、承認した plan と違う `--env`、ファイル、
+`--var` の値を接続の前に拒否します（`approval_vars_mismatch`）。
+
 ## apply 結果の読み方
 
 apply は `== Sinter APPLY ==` で始まり、plan と同じステータスを、実際に起きた

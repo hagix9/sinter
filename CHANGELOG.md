@@ -26,6 +26,25 @@ All notable changes to Sinter are documented in this file.
   refused. Existing expressions keep their meaning; expressions that were refused before
   (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
   or local approval: a value with `{{ }}` is still not a literal for the operate policy.
+- **Environments, command-line and bundle variables (v1.18.0 V1, DESIGN §19.6).** A project file
+  may declare `environments` (`names`, optional `common`, `dir`, and a required
+  `bind.<name>.inventory` for every name); plan, apply, audit, validate and the new
+  `sinter vars explain` then require `--env <name>` (`environment_required`): there is no default
+  environment and no fallback, only that environment's file and the common file are read, and the
+  environment selects its bound inventory (`environment_inventory_mismatch`,
+  `environment_host_refused`, `environment_unbound`, `environment_unknown`,
+  `environment_not_configured`). Precedence: recipe default < bundle `vars` < environment common <
+  environment < `vars_files` / `recipe_vars` < `--vars-file` < `--var`; a later file that overrides
+  an environment value in any layer is exit 2 (`environment_value_shadowed`, OD-V8 b+). New
+  `--var NAME=VALUE` (one YAML literal of exactly the declared type; undeclared, sensitive,
+  repeated, null and empty values refused; at most 64 of 64 KiB; never shown) and bundle `vars:`
+  (defaults for names the bundle's recipes declare). The built-in `vars.environment` holds the
+  `--env` name and is absent without it. `sinter vars explain` shows every variable's value
+  (sensitive redacted), layer, file with SHA-256 and overridden layers without contacting a host.
+  With `--env`, `--var` or `--expect-vars-digest`, runs print
+  `vars: environment <e>, <n> variable(s), digest sha256:<hex>` and add `variables` (layers and
+  files, no values) to the JSON; `apply --expect-vars-digest` stops a different resolution before
+  contact (`vars_digest_mismatch`). Runs without these options are unchanged.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented
@@ -72,6 +91,24 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Approvals bind the resolved variables (v1.18.0 V1, DESIGN §43.4, §24.6).** A local approval
+  made with `--env`, `--var` or `--expect-vars-digest` binds the environment and a keyed digest of
+  every resolved value of the host; `apply --approval` with another environment, other values (also
+  ones no diff shows) or without the binding is exit 2 `approval_vars_mismatch` before contact and
+  before the approval is spent. Tunnel apply: a target's environment comes from the operate policy
+  (`[targets.<t>] environment`, `[operate] environment_common`); a request must name exactly it
+  (`environment_required_by_target`, `environment_mismatch`, `environment_not_configured`), its
+  files (`environment-<name>.yaml|yml|toml`, one per name) are derived from the policy and must
+  equal the published ones, the static gate covers them (also `environment_value_shadowed` and
+  `environment_reserved`), and each host's resolved-variables digest is bound; the request tool,
+  the approver and the runner refuse before any contact. Request schema
+  `sinter-operate-request/2` and approval schema `sinter-approval/3` (`environment`, per-host
+  `resolved_vars_digest`, `vars_digest` over the file list); older requests and approvals are
+  refused. Nothing like `--var` exists through the tunnel. A tunnel variables file that does not
+  parse is now refused with `vars_refused` / `vars_parse` (Z0 LOW-2).
+- **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
+  recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
+  a variables file or `--var` giving it is `environment_reserved`.
 - **Tunnel apply checks the path that is applied, not the path as written (independent audit
   H-1).** The path allow-list, the always-refused paths and the high-risk class read a resource's
   `path` as written in the recipe, before its variables were applied, while the runner wrote the

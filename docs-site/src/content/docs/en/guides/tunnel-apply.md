@@ -245,7 +245,31 @@ refuses to run on any deviation.
    not name are ignored. Before v1.18.0 the tunnel left out the `groups:`
    layer and undeclared names without a message. Put every value a tunnel
    apply needs in `vars:` or `hosts:`, and check in the reviewed diff that the
-   planned values are the intended ones before signing.
+   planned values are the intended ones before signing. A file that does not
+   parse is refused with `vars_refused` and `vars_parse` (v1.18.0+).
+
+   Environments (v1.18.0+). The policy decides a target's environment:
+
+   ```toml
+   [operate]
+   environment_common = "common"      # optional
+   [targets.web01]
+   environment = "prod"
+   ```
+
+   Publish `environment-common.yaml` and `environment-prod.yaml` (variables
+   file format, exactly one extension per name) in a recipe root. A request
+   for `web01` must pass `"environment": "prod"`: without it the request is
+   refused with `environment_required_by_target`, with another name with
+   `environment_mismatch`, and a target without `environment` refuses every
+   request that names one (`environment_not_configured`). The files are taken
+   from the policy (common first), never chosen by the requester; an
+   environment file cannot be passed as `vars`. They pass the same checks as
+   a `vars` file, and a `vars` file may not override an environment value
+   (`environment_value_shadowed`). The approval shows the environment, its
+   files and each host's resolved-variables digest, and binds them; the
+   approver and the runner re-derive them and refuse any difference before
+   contact. Requests and approvals made by an older Sinter are refused.
 
 2. **Review and approve** (you, on the controller terminal):
 

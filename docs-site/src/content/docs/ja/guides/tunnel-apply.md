@@ -248,7 +248,30 @@ runner、operate プロファイル、承認者 CLI は、起動のたびにス�
    含まれない policy の対象の `hosts:` の項目は無視されます。v1.18.0 より前の
    トンネルは、`groups:` 層と宣言されていない名前を通知なしに捨てていました。
    トンネル経由の apply に必要な値はすべて `vars:` か `hosts:` に書き、署名する
-   前に確認画面の差分で、意図した値になっているか確かめてください。
+   前に確認画面の差分で、意図した値になっているか確かめてください。読めない
+   ファイルは `vars_refused` と `vars_parse` で拒否されます（v1.18.0+）。
+
+   環境（v1.18.0+）。対象の環境は policy が決めます:
+
+   ```toml
+   [operate]
+   environment_common = "common"      # 省略可
+   [targets.web01]
+   environment = "prod"
+   ```
+
+   レシピルートに `environment-common.yaml` と `environment-prod.yaml`（変数
+   ファイルの形式。名前ごとに拡張子は 1 つだけ）を公開します。`web01` への依頼は
+   `"environment": "prod"` を渡す必要があります。無ければ
+   `environment_required_by_target`、違う名前なら `environment_mismatch` で拒否され、
+   `environment` の無い対象は環境を指定した依頼をすべて拒否します
+   （`environment_not_configured`）。ファイルは policy から決まり（共通が先）、依頼
+   する側は選べません。環境ファイルを `vars` として渡すこともできません。環境
+   ファイルは `vars` ファイルと同じ検査を受け、`vars` ファイルが環境の値を上書き
+   することはできません（`environment_value_shadowed`）。承認では環境、そのファイル、
+   ホストごとの解決済みの変数の digest が表示され、拘束されます。承認者と runner は
+   これらを作り直し、違いがあれば接続の前に拒否します。古い Sinter が作った依頼と
+   承認は拒否されます。
 
 2. **確認と承認**（あなたが controller の端末で）:
 

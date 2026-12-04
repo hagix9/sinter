@@ -85,12 +85,40 @@ groups:
 - `validate --vars-file` (v1.7.0+) checks the values without contacting
   hosts.
 
+## Environments, `--var` and bundle variables (v1.18.0+)
+
+- A project file may list `environments: { names: [dev, prod], common:
+  common, bind: { dev: { inventory: ... }, prod: { inventory: ... } } }`.
+  Every name needs its `bind.<env>.inventory`. Environment files
+  (`environments/<name>.yaml`) use the variables file format.
+- With `environments`, `--env <name>` is required for plan, apply, audit
+  and validate: there is no default and nothing falls back to prod. The
+  environment selects its bound inventory; another `--inventory` or `--host`
+  is exit 2. Projects without `environments` are unchanged.
+- Precedence: recipe default < bundle `vars` < environment common <
+  environment < `vars_files` / `recipe_vars` < `--vars-file` < `--var`. A
+  later file that overrides an environment value, in any layer, is exit 2
+  (`environment_value_shadowed`); put per-host values in the environment
+  file's `hosts`.
+- `--var NAME=VALUE` takes one YAML literal of exactly the declared type
+  (`--var port=8080`, `--var 'name="8080"'`); undeclared, sensitive and
+  repeated names are refused; at most 64, 64 KiB each. Never pass secrets.
+- A bundle's `vars:` gives defaults for names its recipes declare.
+- `vars.environment` holds the `--env` name; the name `environment` is
+  reserved. Without `--env` it is absent: use `vars.environment ?? "none"`.
+- `sinter vars explain <recipe|bundle> --env <e>` shows each variable's
+  value, layer and file (SHA-256) without contacting hosts. Plan prints
+  `vars: environment <e>, N variable(s), digest sha256:...`;
+  `apply --expect-vars-digest <hex>` refuses a different resolution before
+  contact, and `apply --approval` refuses values or an environment other
+  than the approved ones (`approval_vars_mismatch`).
+
 ## Project file (v1.10.0+)
 
 `sinter.yaml` (or `.yml`, `.toml`) in the current directory, or `--config`:
 `recipe_paths`, `inventory`, `vars_files`, `backup.directory`,
-`default_target`, `allow_implicit_apply`, `strict_vars`, and (v1.12.0+)
-`recipe_vars`.
+`default_target`, `allow_implicit_apply`, `strict_vars`, (v1.12.0+)
+`recipe_vars` and (v1.18.0+) `environments`.
 
 - Parent directories are never searched; `--no-config` ignores it.
 - Files it names must be owned by you or root and not writable by group or
