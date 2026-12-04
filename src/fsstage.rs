@@ -52,6 +52,8 @@ pub fn loggable_args(args: &[String]) -> Vec<String> {
                 format!("[fsstage.sh sha256:{}]", SCRIPT_SHA256)
             } else if let Some(named) = crate::fsbackup::loggable_arg(a) {
                 named
+            } else if let Some(named) = crate::fsvtree::loggable_arg(a) {
+                named
             } else {
                 a.clone()
             }

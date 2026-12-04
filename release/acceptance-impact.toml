@@ -41,7 +41,7 @@ full_scope = [
   # SSH / observation core, platform detection, package-manager core, file-safety core (§6.3 full triggers)
   "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
-  "src/fsbackup.rs", "src/fsbackup.sh", "src/securefile.rs", "src/paths.rs",
+  "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # the installer (an `installer` area is not decided yet; release-hardening.md §6.1)
   "install.sh",
   # release/local-gate by role (v1.18.0, release-hardening.md §6.1, audit M-10). Explicit paths, never a
