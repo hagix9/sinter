@@ -1478,6 +1478,41 @@ mod tests {
         assert!(!dir.exists(), "stage dir must be removed on drop");
     }
 
+    /// Z-2: a `when` with deeply nested `!` or parentheses, sent by an AI
+    /// client in a manifest of up to 4 MiB, is a deterministic invalid-manifest
+    /// diagnostic of the read-only validate tool, not a stack overflow. Runs
+    /// on a small stack so unbounded recursion would abort the test.
+    #[test]
+    fn deep_when_in_a_manifest_is_a_diagnostic_not_a_crash() {
+        let cases = [
+            "!".repeat(33) + "true",
+            "!".repeat(1_000_000) + "true",
+            format!("{}true{}", "(".repeat(33), ")".repeat(33)),
+            format!("{}true{}", "(".repeat(1_000_000), ")".repeat(1_000_000)),
+        ];
+        for when in cases {
+            let manifest = format!("{MINI}    when: \"{when}\"\n");
+            assert!(manifest.len() <= MAX_MANIFEST_BYTES);
+            let out = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || tool_validate_manifest(&json!({ "manifest": manifest })))
+                .unwrap()
+                .join()
+                .expect("validate must not overflow the stack")
+                .expect("an invalid when is a diagnostic, not a tool error");
+            assert_eq!(out["valid"], json!(false), "{out}");
+            let text = out.to_string();
+            assert!(
+                text.contains("expression_too_deep") || text.contains("expression_too_long"),
+                "{text}"
+            );
+        }
+        // Depth 32 is still a valid manifest.
+        let ok = format!("{MINI}    when: \"{}true\"\n", "!".repeat(32));
+        let out = tool_validate_manifest(&json!({ "manifest": ok })).unwrap();
+        assert_eq!(out["valid"], json!(true), "{out}");
+    }
+
     #[test]
     fn concurrent_staging_does_not_collide() {
         let mut handles = Vec::new();

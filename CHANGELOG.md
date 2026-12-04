@@ -27,6 +27,14 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Expression nesting and length are bounded (design finding Z-2).** The expression parser
+  recursed once per `!` and per parenthesis without a limit, so a `when` (or a `{{ }}`) made of
+  many `!` or `(` could exhaust the stack and abort the process; the read-only MCP tools reach the
+  parser with an AI-supplied manifest of up to 4 MiB. Nesting of parentheses and `!` is now at most
+  32 levels (`expression_too_deep`) and one expression is at most 4 KiB (`expression_too_long`),
+  both refused at load (exit 2, `valid: false` from the MCP validate tool), and the parser counts
+  before it recurses. `&&` and `||` chains are kept flat, so evaluating or dropping the parsed
+  expression is bounded too. Expressions that load today are unchanged in meaning.
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
   C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
   its built-in type and also when the model no longer names plugins, at request, approver

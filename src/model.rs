@@ -1916,7 +1916,10 @@ fn expr_references_sensitive_var(e: &Expr, sensitive_vars: &BTreeSet<String>) ->
 
 fn collect_var_refs(e: &Expr, sensitive_vars: &BTreeSet<String>) -> bool {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            items.iter().any(|i| collect_var_refs(i, sensitive_vars))
+        }
+        Expr::Cmp(a, _, b) => {
             collect_var_refs(a, sensitive_vars) || collect_var_refs(b, sensitive_vars)
         }
         Expr::Not(a) => collect_var_refs(a, sensitive_vars),
@@ -1940,7 +1943,12 @@ fn collect_dynamic_refs(
     dynamic_names: &mut BTreeSet<String>,
 ) {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            for i in items {
+                collect_dynamic_refs(i, registers, dynamic_names);
+            }
+        }
+        Expr::Cmp(a, _, b) => {
             collect_dynamic_refs(a, registers, dynamic_names);
             collect_dynamic_refs(b, registers, dynamic_names);
         }
@@ -3741,7 +3749,12 @@ fn freeze(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Resul
 /// The `vars.<name>` and `template.<name>` references of an expression.
 fn collect_template_refs(e: &Expr, vars: &mut BTreeSet<String>, template: &mut BTreeSet<String>) {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            for i in items {
+                collect_template_refs(i, vars, template);
+            }
+        }
+        Expr::Cmp(a, _, b) => {
             collect_template_refs(a, vars, template);
             collect_template_refs(b, vars, template);
         }
@@ -4363,7 +4376,10 @@ fn validate_changed_when(e: &Expr, ctx: &str, sensitive: bool) -> Result<()> {
 
 fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<()> {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => items
+            .iter()
+            .try_for_each(|i| validate_changed_when_fields(i, ctx, sensitive)),
+        Expr::Cmp(a, _, b) => {
             validate_changed_when_fields(a, ctx, sensitive)?;
             validate_changed_when_fields(b, ctx, sensitive)
         }

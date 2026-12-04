@@ -35,6 +35,16 @@ impl EvalVal {
     }
 }
 
+/// Longest accepted expression text in bytes (one `when`, `changed_when` or
+/// the inside of one `{{ ... }}`). Longer text is `expression_too_long`.
+pub const MAX_EXPR_LEN: usize = 4096;
+
+/// Deepest accepted syntactic nesting: parentheses and `!` (and, from E0,
+/// function arguments and reference chains) together. Deeper text is
+/// `expression_too_deep`. The parser counts before it recurses, so neither
+/// parsing, evaluation nor dropping the tree can exhaust the stack (Z-2).
+pub const MAX_EXPR_DEPTH: usize = 32;
+
 #[derive(Debug, Clone)]
 pub struct ExprError(pub String);
 
@@ -43,7 +53,11 @@ impl ExprError {
     /// Used when the originating resource/data is sensitive (DESIGN §31).
     pub fn category(&self) -> &'static str {
         let m = self.0.as_str();
-        if m.contains("invalid number literal") || m.contains("invalid integer literal") {
+        if m.starts_with("expression_too_long") {
+            "expression too long"
+        } else if m.starts_with("expression_too_deep") {
+            "expression too deep"
+        } else if m.contains("invalid number literal") || m.contains("invalid integer literal") {
             "invalid numeric literal"
         } else if m.contains("unterminated string") {
             "unterminated string"
@@ -89,8 +103,11 @@ fn err<T>(msg: impl Into<String>) -> Result<T, ExprError> {
 
 #[derive(Debug, Clone)]
 pub enum Expr {
-    Or(Box<Expr>, Box<Expr>),
-    And(Box<Expr>, Box<Expr>),
+    /// `a || b || ...`, evaluated left to right (DESIGN §7.7). N-ary so a long
+    /// chain does not build a deep tree (Z-2).
+    Or(Vec<Expr>),
+    /// `a && b && ...`, evaluated left to right (DESIGN §7.7).
+    And(Vec<Expr>),
     Not(Box<Expr>),
     Cmp(Box<Expr>, CmpOp, Box<Expr>),
     Var(String),
@@ -147,6 +164,10 @@ struct Lexer<'a> {
     chars: Vec<char>,
     pos: usize,
     _src: &'a str,
+    /// Open parentheses not yet closed, and the current run of `!`. A cheap
+    /// early stop for deep text; the parser's depth count is authoritative.
+    paren_depth: usize,
+    not_run: usize,
 }
 
 impl<'a> Lexer<'a> {
@@ -155,6 +176,8 @@ impl<'a> Lexer<'a> {
             chars: src.chars().collect(),
             pos: 0,
             _src: src,
+            paren_depth: 0,
+            not_run: 0,
         }
     }
 
@@ -181,6 +204,24 @@ impl<'a> Lexer<'a> {
     }
 
     fn token(&mut self) -> Result<Tok, ExprError> {
+        let t = self.raw_token()?;
+        match t {
+            Tok::LParen => self.paren_depth += 1,
+            Tok::RParen => self.paren_depth = self.paren_depth.saturating_sub(1),
+            _ => {}
+        }
+        if t == Tok::Not {
+            self.not_run += 1;
+        } else {
+            self.not_run = 0;
+        }
+        if self.paren_depth > MAX_EXPR_DEPTH || self.not_run > MAX_EXPR_DEPTH {
+            return err(too_deep());
+        }
+        Ok(t)
+    }
+
+    fn raw_token(&mut self) -> Result<Tok, ExprError> {
         self.skip_ws();
         let c = match self.peek() {
             None => return Ok(Tok::End),
@@ -326,7 +367,22 @@ impl<'a> Lexer<'a> {
 // Parser
 // ---------------------------------------------------------------------------
 
+fn too_deep() -> String {
+    format!(
+        "expression_too_deep: nesting of parentheses, `!`, function arguments and \
+         references exceeds {} levels",
+        MAX_EXPR_DEPTH
+    )
+}
+
 pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
+    if src.len() > MAX_EXPR_LEN {
+        return err(format!(
+            "expression_too_long: expression is {} bytes, more than the {} byte limit",
+            src.len(),
+            MAX_EXPR_LEN
+        ));
+    }
     let mut lx = Lexer::new(src);
     let mut toks = Vec::new();
     loop {
@@ -337,7 +393,11 @@ pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
             break;
         }
     }
-    let mut p = P { toks, pos: 0 };
+    let mut p = P {
+        toks,
+        pos: 0,
+        depth: 0,
+    };
     let e = p.parse_or()?;
     if p.peek() != &Tok::End {
         return err("trailing tokens in expression");
@@ -348,6 +408,8 @@ pub fn parse_expr(src: &str) -> Result<Expr, ExprError> {
 struct P {
     toks: Vec<Tok>,
     pos: usize,
+    /// Current syntactic nesting depth (see [`MAX_EXPR_DEPTH`]).
+    depth: usize,
 }
 
 impl P {
@@ -360,30 +422,51 @@ impl P {
         t
     }
 
+    /// Enter one nesting level; refuses before recursing past the limit.
+    fn enter(&mut self) -> Result<(), ExprError> {
+        if self.depth >= MAX_EXPR_DEPTH {
+            return err(too_deep());
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
     fn parse_or(&mut self) -> Result<Expr, ExprError> {
-        let mut left = self.parse_and()?;
+        let first = self.parse_and()?;
+        if self.peek() != &Tok::Or {
+            return Ok(first);
+        }
+        let mut items = vec![first];
         while self.peek() == &Tok::Or {
             self.bump();
-            let right = self.parse_and()?;
-            left = Expr::Or(Box::new(left), Box::new(right));
+            items.push(self.parse_and()?);
         }
-        Ok(left)
+        Ok(Expr::Or(items))
     }
 
     fn parse_and(&mut self) -> Result<Expr, ExprError> {
-        let mut left = self.parse_not()?;
+        let first = self.parse_not()?;
+        if self.peek() != &Tok::And {
+            return Ok(first);
+        }
+        let mut items = vec![first];
         while self.peek() == &Tok::And {
             self.bump();
-            let right = self.parse_not()?;
-            left = Expr::And(Box::new(left), Box::new(right));
+            items.push(self.parse_not()?);
         }
-        Ok(left)
+        Ok(Expr::And(items))
     }
 
     fn parse_not(&mut self) -> Result<Expr, ExprError> {
         if self.peek() == &Tok::Not {
             self.bump();
+            self.enter()?;
             let inner = self.parse_not()?;
+            self.leave();
             return Ok(Expr::Not(Box::new(inner)));
         }
         self.parse_cmp()
@@ -408,7 +491,9 @@ impl P {
     fn parse_primary(&mut self) -> Result<Expr, ExprError> {
         match self.bump() {
             Tok::LParen => {
+                self.enter()?;
                 let e = self.parse_or()?;
+                self.leave();
                 if self.bump() != Tok::RParen {
                     return err("expected )");
                 }
@@ -513,8 +598,8 @@ impl<'a> Scope<'a> {
 
 pub fn eval_expr(e: &Expr, scope: &Scope) -> Result<EvalVal, ExprError> {
     match e {
-        Expr::Or(a, b) => eval_or(a, b, scope),
-        Expr::And(a, b) => eval_and(a, b, scope),
+        Expr::Or(items) => eval_logic(items, LogicOp::Or, scope),
+        Expr::And(items) => eval_logic(items, LogicOp::And, scope),
         Expr::Not(a) => {
             let v = eval_expr(a, scope)?;
             match v.val {
@@ -737,112 +822,53 @@ fn ord_cmp<T: PartialOrd>(a: T, b: T, op: CmpOp) -> bool {
     }
 }
 
-fn eval_and(a: &Expr, b: &Expr, scope: &Scope) -> Result<EvalVal, ExprError> {
-    let va = eval_expr(a, scope)?;
-    match va.val {
-        Some(Value::Bool(false)) => Ok(EvalVal {
-            val: Some(Value::Bool(false)),
-            sensitive: va.sensitive,
-        }),
-        Some(Value::Bool(true)) => {
-            let vb = eval_expr(b, scope)?;
-            let sensitive = va.sensitive || vb.sensitive;
-            match vb.val {
-                None => Ok(EvalVal {
-                    val: None,
-                    sensitive,
-                }),
-                Some(Value::Bool(_)) => Ok(EvalVal {
-                    val: vb.val,
-                    sensitive,
-                }),
-                Some(other) => err(format!(
-                    "operator && requires boolean, got {}",
-                    other.type_name()
-                )),
-            }
-        }
-        None => {
-            let vb = eval_expr(b, scope)?;
-            let sensitive = va.sensitive || vb.sensitive;
-            match vb.val {
-                Some(Value::Bool(false)) => Ok(EvalVal {
-                    val: Some(Value::Bool(false)),
-                    sensitive,
-                }),
-                Some(Value::Bool(true)) => Ok(EvalVal {
-                    val: None,
-                    sensitive,
-                }),
-                None => Ok(EvalVal {
-                    val: None,
-                    sensitive,
-                }),
-                Some(other) => err(format!(
-                    "operator && requires boolean, got {}",
-                    other.type_name()
-                )),
-            }
-        }
-        Some(other) => err(format!(
-            "operator && requires boolean, got {}",
-            other.type_name()
-        )),
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogicOp {
+    And,
+    Or,
 }
 
-fn eval_or(a: &Expr, b: &Expr, scope: &Scope) -> Result<EvalVal, ExprError> {
-    let va = eval_expr(a, scope)?;
-    match va.val {
-        Some(Value::Bool(true)) => Ok(EvalVal {
-            val: Some(Value::Bool(true)),
-            sensitive: va.sensitive,
-        }),
-        Some(Value::Bool(false)) => {
-            let vb = eval_expr(b, scope)?;
-            let sensitive = va.sensitive || vb.sensitive;
-            match vb.val {
-                None => Ok(EvalVal {
-                    val: None,
+/// `&&` / `||` over one or more operands, left to right, with the
+/// three-valued table of DESIGN §7.7: the dominant value (`false` for `&&`,
+/// `true` for `||`) short-circuits, even after an Unknown; otherwise any
+/// Unknown makes the result Unknown. Every operand must be boolean or
+/// Unknown. Equivalent to the earlier left-nested binary evaluation.
+fn eval_logic(items: &[Expr], op: LogicOp, scope: &Scope) -> Result<EvalVal, ExprError> {
+    let (dominant, name) = match op {
+        LogicOp::And => (false, "&&"),
+        LogicOp::Or => (true, "||"),
+    };
+    let mut sensitive = false;
+    let mut unknown = false;
+    for item in items {
+        let v = eval_expr(item, scope)?;
+        sensitive = sensitive || v.sensitive;
+        match v.val {
+            Some(Value::Bool(b)) if b == dominant => {
+                return Ok(EvalVal {
+                    val: Some(Value::Bool(dominant)),
                     sensitive,
-                }),
-                Some(Value::Bool(_)) => Ok(EvalVal {
-                    val: vb.val,
-                    sensitive,
-                }),
-                Some(other) => err(format!(
-                    "operator || requires boolean, got {}",
+                })
+            }
+            Some(Value::Bool(_)) => {}
+            None => unknown = true,
+            Some(other) => {
+                return err(format!(
+                    "operator {} requires boolean, got {}",
+                    name,
                     other.type_name()
-                )),
+                ))
             }
         }
-        None => {
-            let vb = eval_expr(b, scope)?;
-            let sensitive = va.sensitive || vb.sensitive;
-            match vb.val {
-                Some(Value::Bool(true)) => Ok(EvalVal {
-                    val: Some(Value::Bool(true)),
-                    sensitive,
-                }),
-                Some(Value::Bool(false)) => Ok(EvalVal {
-                    val: None,
-                    sensitive,
-                }),
-                None => Ok(EvalVal {
-                    val: None,
-                    sensitive,
-                }),
-                Some(other) => err(format!(
-                    "operator || requires boolean, got {}",
-                    other.type_name()
-                )),
-            }
-        }
-        Some(other) => err(format!(
-            "operator || requires boolean, got {}",
-            other.type_name()
-        )),
     }
+    Ok(EvalVal {
+        val: if unknown {
+            None
+        } else {
+            Some(Value::Bool(!dominant))
+        },
+        sensitive,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1062,12 @@ pub fn collect_register_refs(
     names: &mut std::collections::BTreeSet<String>,
 ) {
     match e {
-        Expr::Or(a, b) | Expr::And(a, b) | Expr::Cmp(a, _, b) => {
+        Expr::Or(items) | Expr::And(items) => {
+            for i in items {
+                collect_register_refs(i, out, names);
+            }
+        }
+        Expr::Cmp(a, _, b) => {
             collect_register_refs(a, out, names);
             collect_register_refs(b, out, names);
         }
@@ -1345,6 +1376,125 @@ mod tests {
         let e = parse_expr("R8_TEXT_SENTINEL_m4n5").unwrap_err();
         assert_eq!(e.category(), "unqualified reference");
         assert!(!e.category().contains("R8_TEXT"));
+    }
+
+    /// Run `f` on a thread with a deliberately small stack, so unbounded
+    /// recursion in parsing, evaluation or drop would abort the test (Z-2).
+    fn on_small_stack<F: FnOnce() + Send + 'static>(f: F) {
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .expect("small-stack thread panicked");
+    }
+
+    fn is_too_deep(r: Result<Expr, ExprError>) -> bool {
+        matches!(r, Err(e) if e.0.starts_with("expression_too_deep")
+            && e.category() == "expression too deep")
+    }
+
+    #[test]
+    fn nesting_depth_32_is_accepted_and_33_is_refused() {
+        let nots = |n: usize| format!("{}true", "!".repeat(n));
+        let parens = |n: usize| format!("{}true{}", "(".repeat(n), ")".repeat(n));
+        assert_eq!(evb(&nots(32)), Some(true));
+        assert!(is_too_deep(parse_expr(&nots(33))));
+        assert_eq!(evb(&parens(32)), Some(true));
+        assert!(is_too_deep(parse_expr(&parens(33))));
+        // Parentheses and `!` count together.
+        let mixed = |n: usize| format!("{}true{}", "!(".repeat(n), ")".repeat(n));
+        assert_eq!(evb(&mixed(16)), Some(true));
+        assert!(is_too_deep(parse_expr(&mixed(17))));
+        // Spaced-out `!` (not one lexical run) is caught by the parser count.
+        let spaced = format!("{}true", "! ( ".repeat(16) + "!");
+        assert!(parse_expr(&(spaced.clone() + &")".repeat(16))).is_err());
+        // Depth is nesting, not count: many siblings at depth 1 are fine.
+        let siblings = vec!["(true)"; 200].join(" && ");
+        assert_eq!(evb(&siblings), Some(true));
+    }
+
+    #[test]
+    fn deep_inputs_below_the_length_limit_are_refused_without_recursing() {
+        on_small_stack(|| {
+            assert!(is_too_deep(parse_expr(&"!".repeat(4000))));
+            assert!(is_too_deep(parse_expr(&"(".repeat(4000))));
+            let p = format!("{}true{}", "(".repeat(2000), ")".repeat(2000));
+            assert!(is_too_deep(parse_expr(&p)));
+            assert!(is_too_deep(parse_expr(&"!(".repeat(2000))));
+        });
+    }
+
+    #[test]
+    fn a_million_nots_or_parentheses_are_refused() {
+        on_small_stack(|| {
+            for src in [
+                "!".repeat(1_000_000),
+                format!("{}true{}", "(".repeat(1_000_000), ")".repeat(1_000_000)),
+            ] {
+                let e = parse_expr(&src).unwrap_err();
+                assert!(e.0.starts_with("expression_too_long"), "{}", e.category());
+                assert_eq!(e.category(), "expression too long");
+            }
+        });
+    }
+
+    #[test]
+    fn expression_length_limit_boundary() {
+        let at = |n: usize| format!("\"{}\" == \"x\"", "a".repeat(n - 9));
+        assert_eq!(at(MAX_EXPR_LEN).len(), MAX_EXPR_LEN);
+        assert_eq!(evb(&at(MAX_EXPR_LEN)), Some(false));
+        let e = parse_expr(&at(MAX_EXPR_LEN + 1)).unwrap_err();
+        assert_eq!(e.category(), "expression too long");
+        // The message names sizes only, never the expression text.
+        assert!(!e.0.contains("aaaa"), "{}", e.0);
+    }
+
+    #[test]
+    fn a_long_logical_chain_builds_a_flat_tree() {
+        // The longest `&&` / `||` chains that fit the length limit parse,
+        // evaluate and drop on a small stack: the chain is one n-ary node.
+        on_small_stack(|| {
+            let n = MAX_EXPR_LEN / 6;
+            let and = vec!["true"; n].join("&&");
+            assert!(and.len() <= MAX_EXPR_LEN);
+            let e = parse_expr(&and).unwrap();
+            assert!(matches!(&e, Expr::And(items) if items.len() == n));
+            let vars = BTreeMap::new();
+            let v = eval_expr(&e, &scope_with(&vars)).unwrap();
+            assert_eq!(v.val, Some(Value::Bool(true)));
+            let or = vec!["false"; MAX_EXPR_LEN / 7].join("||");
+            let v = eval_expr(&parse_expr(&or).unwrap(), &scope_with(&vars)).unwrap();
+            assert_eq!(v.val, Some(Value::Bool(false)));
+            drop(e);
+        });
+    }
+
+    #[test]
+    fn n_ary_logic_matches_the_three_valued_table() {
+        let mut vars = BTreeMap::new();
+        vars.insert("u".to_string(), EvalVal::unknown());
+        vars.insert("s".to_string(), EvalVal::known_sensitive(Value::Bool(true)));
+        vars.insert("n".to_string(), EvalVal::known(Value::Int(1)));
+        let s = scope_with(&vars);
+        let run = |src: &str| eval_boolean(&parse_expr(src).unwrap(), &s);
+        let b = |src: &str| run(src).unwrap().val.and_then(|v| v.as_bool());
+        assert_eq!(b("vars.u && true && false"), Some(false));
+        assert_eq!(b("vars.u && true && true"), None);
+        assert_eq!(b("vars.u || false || true"), Some(true));
+        assert_eq!(b("vars.u || false || false"), None);
+        assert_eq!(b("true && true && true"), Some(true));
+        assert_eq!(b("false || false || false"), Some(false));
+        // Short-circuit stops before a later error.
+        assert_eq!(b("vars.u && false && vars.missing"), Some(false));
+        assert_eq!(b("true || vars.missing || vars.n"), Some(true));
+        // A non-boolean operand is an error, not false.
+        assert!(run("true && vars.n").is_err());
+        assert!(run("vars.u || vars.n").is_err());
+        // Sensitivity accumulates over evaluated operands only.
+        assert!(run("true && vars.s").unwrap().sensitive);
+        assert!(!run("false && vars.s").unwrap().sensitive);
+        assert!(run("vars.s && false").unwrap().sensitive);
     }
 
     #[test]
