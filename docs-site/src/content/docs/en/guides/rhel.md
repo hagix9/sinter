@@ -13,12 +13,12 @@ natively authenticated repositories. RHEL 9/10 are the supported version
 lines; 9.8 and 10.2 are the verified references, not independent evidence
 for every other minor release.
 
-**v1.17.0:** RHEL 9 and RHEL 10 were **not run** in the v1.17.0 release
-acceptance (no approved Red Hat subscription path; published under a
+**v1.17.0 and v1.17.1:** RHEL 9 and RHEL 10 were **not run** in the v1.17.0 and v1.17.1 release
+acceptances (no approved Red Hat subscription path; published under a
 time-limited Owner exception until 2027-01-31). The references above come
-from earlier releases, last v1.16.0. The v1.17.0 results on Rocky Linux and
+from earlier releases, last v1.16.0. The v1.17.0 and v1.17.1 results on Rocky Linux and
 AlmaLinux are not RHEL results: RHEL-specific behaviour and compatibility are
-not verified for v1.17.0. See [Supported Platforms](/en/compatibility/platforms/).
+not verified for v1.17.0 or v1.17.1. See [Supported Platforms](/en/compatibility/platforms/).
 
 ## Requirements
 

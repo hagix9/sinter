@@ -30,7 +30,7 @@ Commands:
 `approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
-`sinter --version` はバージョンを表示します（例: `sinter 1.17.0`）。
+`sinter --version` はバージョンを表示します（例: `sinter 1.17.1`）。
 
 ## validate
 

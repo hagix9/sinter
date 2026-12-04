@@ -9,15 +9,15 @@ Ubuntu 26.04 LTS amd64 も同じ `apt` バックエンドでサポートされ�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.17.0では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.17.1では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
 
-Sinter v1.17.0 のリリース成果物は、Ubuntu 24.04、Ubuntu 26.04、Rocky Linux 9.9、
+Sinter v1.17.1 のリリース成果物は、Ubuntu 24.04、Ubuntu 26.04、Rocky Linux 9.9、
 Rocky Linux 10.3、AlmaLinux 9.9、AlmaLinux 10.3（すべてx86_64、ローカルの仮想マシン）で
 full の受入（すべてのチェック）を通過しました。
-RHEL 9 と RHEL 10 は v1.17.0 では実行していません（Owner の例外、期限 2027-01-31）。
+RHEL 9 と RHEL 10 は v1.17.1 では実行していません（Owner の例外、期限 2027-01-31）。
 [対応プラットフォーム](/ja/compatibility/platforms/)を参照してください。
 他の各point releaseや将来のリリースを個別に検証したという意味ではありません。
 過去の v0.2.1 は従来のディストリビューション別アセットのままです。

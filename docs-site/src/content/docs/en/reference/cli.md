@@ -34,7 +34,7 @@ in [Multiple tunnels](/en/guides/multi-tunnel/); `approve` and
 have their own sections below. `help` prints the list above or the help of a
 subcommand.
 
-`sinter --version` prints the version (e.g. `sinter 1.17.0`).
+`sinter --version` prints the version (e.g. `sinter 1.17.1`).
 
 ## validate
 
