@@ -141,10 +141,14 @@ added in v1.18.0; an older tunnel does not refuse them, so keep them out of reci
 published to it. The list above is not complete; the operate policy is the
 reference.
 
-A published variables file is applied through the tunnel with its common
-`vars:` and the target's `hosts:` entry only; its `groups:` layer is not used
-and undeclared names are dropped, without a message. Point this out when
-someone relies on group variables for a tunnel apply.
+A published variables file used through the tunnel must have no `groups:`
+layer, `hosts:` keys only for targets of the operate policy, and only names
+the recipe declares with the declared types; otherwise the request is refused
+with `vars_refused` (a reason code per problem) before any host is contacted.
+This check was added in v1.18.0; an older tunnel ignores the `groups:` layer
+and undeclared names without a message. `hosts:` entries of policy targets
+not in the request are ignored. When someone relies on group variables for a
+tunnel apply, suggest moving the values to `vars:` or `hosts.<target>`.
 
 ## Reading apply results
 

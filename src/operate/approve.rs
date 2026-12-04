@@ -157,17 +157,25 @@ pub fn verify_request_locally(
             }
         }
     }
-    let mut models = Vec::new();
     for h in &req.hosts {
+        policy.target(&h.host)?;
+    }
+    // Every host's model, and the variables file's static gate (Z-1), from
+    // the request and the policy alone: the same result as the request tool.
+    let policy_targets: std::collections::BTreeSet<String> =
+        policy.targets.keys().cloned().collect();
+    let loaded = super::plan::load_for_hosts(
+        &req.recipe.name,
+        &req.recipe.text,
+        req.vars
+            .as_ref()
+            .map(|v| (v.name.as_str(), v.text.as_str())),
+        &policy_targets,
+        &req.targets,
+    )?;
+    let mut models = Vec::new();
+    for (h, model) in req.hosts.iter().zip(loaded) {
         let tp = policy.target(&h.host)?;
-        let model = super::plan::load_for_host(
-            &req.recipe.name,
-            &req.recipe.text,
-            req.vars
-                .as_ref()
-                .map(|v| (v.name.as_str(), v.text.as_str())),
-            &h.host,
-        )?;
         let refusals = super::policy::refusals(&model, &h.host, tp);
         if !refusals.is_empty() {
             return Err(err(format!(

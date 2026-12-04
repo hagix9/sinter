@@ -221,12 +221,22 @@ refuses to run on any deviation.
    read-only and stores a request; the answer contains the request id. Status:
    `queued (awaiting the Owner's signed approval)`.
 
-   A published `vars` file is applied with its common `vars:` and the
-   target's `hosts:` entry only: the `groups:` layer is not used through the
-   tunnel, and names the recipe does not declare are dropped. Neither is
-   reported. Put every value a tunnel apply needs in `vars:` or `hosts:`, and
-   check in the reviewed diff that the planned values are the intended ones
-   before signing.
+   A published `vars` file is checked first, for every requested target and
+   before any host is contacted (v1.18.0+). The request is refused with
+   `vars_refused`, naming the file and each problem with its layer and a
+   reason code, when the file has a `groups:` layer (`vars_groups_layer`: the
+   tunnel has no group membership, so the layer could not be applied), a
+   `hosts:` key that is not a target of the operate policy
+   (`vars_unknown_host`), a name the recipe does not declare
+   (`vars_undeclared`, also a likely typo), a value of the wrong type
+   (`vars_type`) or an override of a sensitive variable (`vars_sensitive`).
+   The approver and the runner repeat the check and reach the same result.
+   Values then come from the recipe default, `vars:` and the target's
+   `hosts:` entry; `hosts:` entries of policy targets that the request does
+   not name are ignored. Before v1.18.0 the tunnel left out the `groups:`
+   layer and undeclared names without a message. Put every value a tunnel
+   apply needs in `vars:` or `hosts:`, and check in the reviewed diff that the
+   planned values are the intended ones before signing.
 
 2. **Review and approve** (you, on the controller terminal):
 
