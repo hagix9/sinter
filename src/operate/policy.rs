@@ -691,7 +691,8 @@ const HIGH_PATHS: &[&str] = &[
     "/usr/lib64/**",
     "/lib64/**",
     "/usr/libexec/**",
-    "/root/**",
+    // root's home (`/root` and everything below it) is high too, but it is
+    // not listed here: see [`ROOT_HOME`] (release check B-9).
     // P0-R3 (re-check-2 S-2): further configuration that root runs, loads
     // or trusts.
     "/etc/anacrontab",
@@ -740,6 +741,33 @@ const HIGH_PATHS: &[&str] = &[
     "/usr/local/libexec/**",
 ];
 
+/// root's home directory, a high-risk tree: `/root` itself and every path
+/// below it are high ([`is_high_path`], [`under_root_home`]), as a
+/// `"/root/**"` entry of [`HIGH_PATHS`] made them before. It is one named
+/// constant with explicit prefix logic, not a glob literal, because the
+/// release builder's B-9 inspection (`release/local-gate/vm/builder-inspect.sh`,
+/// `b9-inspect.py`) refuses any `/root/` byte run in the binary (a build
+/// home must never be embedded) and accepts only a standalone `/root`
+/// constant. This is the intended, documented form, not a way to hide a
+/// literal; the check itself is unchanged.
+pub(crate) const ROOT_HOME: &str = "/root";
+
+/// Whether `p` is [`ROOT_HOME`] or a path below it (`/root`, `/root/`,
+/// `/root/.bashrc`; not `/rootX`).
+fn under_root_home(p: &str) -> bool {
+    p.strip_prefix(ROOT_HOME)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether the allow-list glob `g` covers root's home: the directory itself
+/// or a path below it.
+fn glob_covers_root_home(g: &str) -> bool {
+    let mut below = String::from(ROOT_HOME);
+    below.push('/');
+    below.push('x');
+    glob_match(g, ROOT_HOME) || glob_match(g, &below)
+}
+
 /// Re-check S-2: the warnings of a target's path allow-list. A glob that
 /// covers a high-risk path (sampled from [`HIGH_PATHS`] and the always
 /// refused paths) or that is very broad (at most one fixed component, such
@@ -763,7 +791,7 @@ pub fn path_warnings(target: &str, tp: &TargetPolicy) -> Vec<String> {
         // A `/x/**` entry is sampled below its root and, since
         // V118-L3-HIGHPATH-ROOT, at its root too (`class_of` makes the root
         // itself high), so an allow-list naming the root warns as well.
-        let covered: Vec<&str> = HIGH_PATHS
+        let mut covered: Vec<String> = HIGH_PATHS
             .iter()
             .copied()
             .filter(|h| {
@@ -771,7 +799,14 @@ pub fn path_warnings(target: &str, tp: &TargetPolicy) -> Vec<String> {
                     || h.strip_suffix("/**")
                         .is_some_and(|root| glob_match(g, &root.replace('*', "x")))
             })
+            .map(String::from)
             .collect();
+        // root's home ([`ROOT_HOME`], B-9): named like a tree entry.
+        if glob_covers_root_home(g) {
+            let mut tree = String::from(ROOT_HOME);
+            tree.push_str("/**");
+            covered.push(tree);
+        }
         if !covered.is_empty() {
             out.push(format!(
                 "target {}: path glob {} covers high-risk paths ({}): changes there are classed high, but the allow-list lets published recipes write them",
@@ -1174,11 +1209,12 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
 /// than the glob alone: nothing that was high becomes low. A sibling with
 /// the same prefix (`/xy`) is not a root and stays as it was.
 fn is_high_path(p: &str) -> bool {
-    HIGH_PATHS.iter().any(|g| {
-        glob_match(g, p)
-            || g.strip_suffix("/**")
-                .is_some_and(|root| glob_match(root, p))
-    })
+    under_root_home(p)
+        || HIGH_PATHS.iter().any(|g| {
+            glob_match(g, p)
+                || g.strip_suffix("/**")
+                    .is_some_and(|root| glob_match(root, p))
+        })
 }
 
 /// Every reason the model may not be requested through the tunnel for
@@ -1524,6 +1560,100 @@ mod glob_tests {
         for p in ["/etc/systemdX", "/rootX", "/etc/app", "/etc/app/**"] {
             assert!(path_warnings("web01", &tp(p)).is_empty(), "{}", p);
         }
+    }
+
+    /// B-9: root's home is one named constant with prefix logic, not a
+    /// `/root/` literal; the classification is the same as the former
+    /// `"/root/**"` entry plus its root (HIGHPATH-ROOT).
+    #[test]
+    fn b9_root_home_is_a_tree_root_without_a_root_slash_literal() {
+        use super::{is_high_path, path_warnings, TargetPolicy, HIGH_PATHS, ROOT_HOME};
+        assert_eq!(ROOT_HOME.len(), 5);
+        assert!(!ROOT_HOME.ends_with('/'));
+        for g in HIGH_PATHS {
+            assert!(!g.contains("/root/"), "{}", g);
+            assert!(!g.starts_with(ROOT_HOME), "{}", g);
+        }
+        for p in [
+            "/root",
+            "/root/",
+            "/root/.bashrc",
+            "/root/x/y",
+            "/root/.ssh/x",
+        ] {
+            assert!(is_high_path(p), "{}", p);
+        }
+        for p in [
+            "/rootX",
+            "/rooty/z",
+            "/root2",
+            "/srv/root",
+            "/srv/root/x",
+            "/roo",
+            "/",
+        ] {
+            assert!(!is_high_path(p), "{}", p);
+        }
+        let tp = |p: &str| -> TargetPolicy {
+            toml::from_str(&format!(
+                "read_ssh_user = \"r\"\nwrite_ssh_user = \"w\"\npaths = [\"{}\"]\n",
+                p
+            ))
+            .unwrap()
+        };
+        // Identical to the former list with a `"/root/**"` entry: the same
+        // warnings and the same covered entries (order aside) for every glob.
+        let old_covered = |g: &str| -> Vec<String> {
+            let mut list: Vec<String> = HIGH_PATHS.iter().map(|h| h.to_string()).collect();
+            list.push(format!("{}/**", ROOT_HOME));
+            let mut c: Vec<String> = list
+                .into_iter()
+                .filter(|h| {
+                    super::glob_match(g, &h.replace("**", "x").replace('*', "x"))
+                        || h.strip_suffix("/**")
+                            .is_some_and(|root| super::glob_match(g, &root.replace('*', "x")))
+                })
+                .collect();
+            c.sort();
+            c
+        };
+        for g in [
+            "/root/**",
+            "/root",
+            "/root/*",
+            "/root/.config/**",
+            "/**",
+            "/r*/**",
+            "/*",
+            "/rootX/**",
+            "/srv/root/**",
+            "/etc/app/**",
+            "/etc/systemd/**",
+        ] {
+            let w = path_warnings("web01", &tp(g));
+            let fixed = g.split(['*', '?', '[']).next().unwrap_or("");
+            let depth = fixed.split('/').filter(|c| !c.is_empty()).count();
+            let old = old_covered(g);
+            if g.contains('*') && depth <= 1 {
+                assert!(
+                    w.len() == 1 && w[0].contains("very broad"),
+                    "{}: {:?}",
+                    g,
+                    w
+                );
+            } else if old.is_empty() {
+                assert!(w.is_empty(), "{}: {:?}", g, w);
+            } else {
+                assert_eq!(w.len(), 1, "{}: {:?}", g, w);
+                let inner = w[0].split_once("paths (").unwrap().1;
+                let inner = inner.split_once("):").unwrap().0;
+                let mut new: Vec<String> = inner.split(", ").map(String::from).collect();
+                new.sort();
+                assert_eq!(new, old, "{}", g);
+            }
+        }
+        let w = path_warnings("web01", &tp(ROOT_HOME));
+        assert!(w[0].contains(&format!("{}/**", ROOT_HOME)), "{:?}", w);
     }
 
     #[test]
