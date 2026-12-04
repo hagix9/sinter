@@ -143,7 +143,13 @@ Applied when a proposal is accepted and again when it is applied:
 - Paths: an allow-list per target; refused always: `/etc/sudoers*`,
   `/etc/ssh/**`, `**/.ssh/**`, `/etc/passwd`, `/etc/shadow`, `/etc/group`,
   `/etc/gshadow`, systemd units that run as root unless allow-listed, and any
-  path outside the allow-list.
+  path outside the allow-list. Since v1.17.1 (independent audit H-1) these
+  rules and the high-risk class read the value that is applied: the path
+  with the variables applied when the recipe is loaded (shown to the
+  approver), not the text as written; a `link` `target`, a `user` `home`
+  (now under these rules too, audit L-5) and a `state` must be literals.
+  v1.17.0 checked a path built from variables as written, so its value
+  could reach these paths.
 - Targets: only names in the proposal process's own targets file; the
   request cannot name connection details, `sudo` or a user.
 - Connection-risk resources (DESIGN §43) follow §43 unchanged; an approval

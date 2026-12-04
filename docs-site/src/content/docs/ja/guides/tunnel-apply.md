@@ -31,8 +31,8 @@ Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しま
   `APT_CONFIG` などの名前が、runner が root で実行するパッケージマネージャに
   渡ります。
 - `file`、`template`、`directory` の `mode` で setuid か setgid のビットがある
-  もの（4 桁の先頭が `2`、`4`、`6`、`7`。例：`"4755"`、`"2775"`）。`content`
-  がなくても既存のファイルを変更します。
+  もの（4 桁の先頭が `2` から `7`。例：`"4755"`、`"2775"`、`"3775"`）。
+  `content` がなくても既存のファイルを変更します。
 - `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
   `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
   `systemd-journal`、`tty`、`input`、`kmem`、`video`、`staff`、`sys` を指定
@@ -46,6 +46,15 @@ Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しま
 - `dnf_repository` の type（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` で
   パッケージマネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
   スクリプトを実行します）
+- 変数で組み立てた `path` で、変数を適用した後の値が常に拒否されるパス
+  （`.ssh` ディレクトリなど）や、パスの allow-list の外になるもの。v1.17.0 は
+  パスを `{{ … }}` を含む書かれたままの文字列で判定していたため、レシピの既定値
+  や公開された変数ファイルでそこへ向けることができ、この方法で組み立てた高
+  リスクのパスはクラス `low` でした。v1.17.1 は実際に適用される値で判定し、
+  `sinter approve` はその値をレシピの記述の横に表示します（`applies to:
+  path = …`）。`link` の `target`、`user` の `home`、すべての `state` は
+  `{{ … }}` を使わずに書く必要があり、`user` の `home` もパスの allow-list に
+  含まれ、常に拒否されるパスでないことが必要です（独立監査 H-1、L-5）。
 
 v1.17.0 はこれらの多くをクラス `low` と表示していました。v1.17.1 では
 `sinter_request_apply`、`sinter approve`、runner のいずれも、ホストに接続する
@@ -86,8 +95,11 @@ Sinter のエラーメッセージは英語だけで表示されます。署名�
 - 上に挙げた setuid/setgid の mode、グループ、シェル、`root` アカウント、
   カーネルパラメータ、`dnf_repository` を含むレシピを公開せず、
   `resource_types` に `dnf_repository` を書かない
+- `path`、`link` の `target`、`user` の `home`、`state` に `{{` を含むレシピ
+  （およびそのレシピと一緒に使う変数ファイル）を公開しない。v1.17.0 はその
+  パスを書かれたままでしか判定せず、実際の行き先を判定しない
 - `sinter approve --show` で依頼を確認するとき、レシピ本文にこれらが（どの
-  書き方でも）含まれていれば署名しない
+  書き方でも）含まれているか、変数で組み立てたパスがあれば署名しない
 - そのようなレシピは、端末で `sinter apply` を使って適用する
 :::
 

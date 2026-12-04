@@ -79,6 +79,24 @@ All notable changes to Sinter are documented in this file.
   allow-list that names such a directory is now warned about like one that covers a high-risk
   path. `sinter apply` on the terminal is unchanged. Parent directories such as `/etc` are not
   covered by this rule: keep them out of the path allow-lists.
+- **Tunnel apply checks the path that is applied, not the path as written (independent audit
+  H-1).** In v1.17.0 the path allow-list, the always-refused paths and the high-risk class read a
+  resource's `path` as written in the recipe, before its variables were applied, while the runner
+  wrote the path with the variables applied. A `path` such as `"/etc/app/{{ vars.s }}"` under an
+  allow-list `/etc/app/**`, with a recipe default or a published variables file giving
+  `.ssh/authorized_keys`, was accepted as class `low`, shown to the approver only as written,
+  and written into the always-refused `.ssh` directory once signed; a high-risk path built this
+  way was class `low`. The path rules and the class now read the path with the variables applied
+  (the value the runner writes), at `sinter_request_apply`, `sinter approve` and the runner, before
+  any contact; the change record carries that value under `desired.resolved` (with the applied
+  `name` of a `package` or `service` written with variables) and `sinter approve` shows it as
+  `applies to: path = …`. A `link` `target`, a `user` `home` and every `state` have no value before
+  the engine runs and must now be literals through the tunnel; a `user` `home` is also under the
+  path rules (allow-list and always-refused paths; audit L-5). Anything whose value is not
+  available is refused. No refusal is removed and no class is lowered. `sinter apply` on the
+  terminal is unchanged. On v1.17.0, until you upgrade, do not publish recipes or variables files
+  in which a `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`, and do not sign
+  requests with a path built from variables.
 
 ### Documentation
 

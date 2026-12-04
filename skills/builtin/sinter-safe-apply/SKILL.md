@@ -132,6 +132,10 @@ Some paths are always refused (for example `/etc/sudoers*`, `/etc/ssh/`,
 `.ssh` directories, `/etc/passwd`, `/etc/shadow`). High-risk paths (for
 example files under `/etc/systemd/`, PAM, cron, `/root`, and those
 directories themselves) are class high and need the high-risk signing rules.
+A path built from variables is checked on its value after the variables are
+applied, and the review shows that value (`applies to: path = …`); a `link`
+target, a `user` home and any `state` must be written without `{{ … }}`, and
+a `user` home must be in the path allow-list.
 The refused resources stay available on the controller with `sinter apply`,
 decided by a person. The refusals of `validate`, `env`, setuid / setgid
 modes, privileged groups and shells, dangerous `sysctl` keys (for example

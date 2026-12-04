@@ -31,8 +31,9 @@ them (findings F-1 and A-1, re-checks S-1 to S-5):
   `LD_PRELOAD`, `PYTHONPATH` or `APT_CONFIG` reach the package manager the
   runner runs as root;
 - a `mode` of a `file`, `template` or `directory` with a setuid or setgid
-  bit (four digits starting with `2`, `4`, `6` or `7`, such as `"4755"` or
-  `"2775"`), also without `content`: it changes an existing file;
+  bit (four digits whose first digit is `2` to `7`, such as `"4755"`,
+  `"2775"` or `"3775"`), also without `content`: it changes an existing
+  file;
 - a `user` whose `group` or `groups` name `root`, `wheel`, `sudo`, `admin`,
   `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`, `adm`,
   `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff` or `sys`, an
@@ -45,7 +46,17 @@ them (findings F-1 and A-1, re-checks S-1 to S-5):
   protection;
 - the `dnf_repository` type (its `baseurl`, `mirrorlist`, `metalink` and
   `gpgkey` can point the package manager at another repository and key;
-  packages from it run scripts as root).
+  packages from it run scripts as root);
+- a `path` built from variables whose value, once the variables are applied,
+  is an always-refused path (such as a `.ssh` directory) or lies outside the
+  path allow-list: v1.17.0 checked the path as written, with `{{ … }}`, so a
+  recipe default or a published variables file could point it there, and a
+  high-risk path built this way was class `low`. v1.17.1 checks the value
+  that is applied, and `sinter approve` shows it next to the recipe text
+  (`applies to: path = …`). A `link` `target`, a `user` `home` and any
+  `state` must be written literally (without `{{ … }}`), and a `user`
+  `home` must also be in the path allow-list and not an always-refused
+  path (independent audit H-1 and L-5).
 
 v1.17.0 showed most of these as class `low`. In v1.17.1, `sinter_request_apply`,
 `sinter approve` and the runner refuse them before any host is contacted,
@@ -79,8 +90,12 @@ request again. `sinter apply` on the terminal is unchanged.
 - do not publish recipes with the setuid/setgid modes, groups, shells,
   `root` accounts, kernel parameters or `dnf_repository` listed above, and
   do not list `dnf_repository` in `resource_types`;
+- do not publish recipes, or variables files used with them, in which a
+  `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`;
+  v1.17.0 checks such a path only as written, not where it points;
 - when you review a request with `sinter approve --show`, do not sign it if
-  the recipe text contains any of them in any spelling;
+  the recipe text contains any of them in any spelling, or a path built from
+  variables;
 - apply such recipes on the terminal with `sinter apply` instead.
 :::
 

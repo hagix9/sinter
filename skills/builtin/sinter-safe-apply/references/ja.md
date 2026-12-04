@@ -117,7 +117,11 @@ sinter approvals list                                         # 未使用、使�
 常に拒否されるパスがあります（例: `/etc/sudoers*`、`/etc/ssh/`、`.ssh`
 ディレクトリ、`/etc/passwd`、`/etc/shadow`）。高リスクのパス（例:
 `/etc/systemd/`、PAM、cron、`/root` の下のファイルと、それらのディレクトリ
-そのもの）は class high で、高リスク用の署名の規則が必要です。拒否されるものも、
+そのもの）は class high で、高リスク用の署名の規則が必要です。変数で組み立てた
+パスは変数を適用した後の値で判定され、確認画面にその値が表示されます
+（`applies to: path = …`）。`link` の target、`user` の home、すべての `state` は
+`{{ … }}` を使わずに書く必要があり、`user` の home はパスの allow-list に含まれる
+必要があります。拒否されるものも、
 コントローラ上で人が判断して `sinter apply` すれば使えます。`validate`、`env`、
 setuid / setgid のモード、特権グループとシェル、危険な `sysctl` キー（例:
 `kernel.modprobe`）、`dnf_repository` の拒否は v1.17.1 で追加
