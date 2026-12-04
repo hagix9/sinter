@@ -41,7 +41,14 @@ All notable changes to Sinter are documented in this file.
   `reload_failed`, `reload_not_effective`, `reload_unknown`. Validators are enabled only by a new
   optional trust-file list `attested_validator`; `sinter plugin install` never adds one and keeps
   an existing list. No product plugin uses the pipeline yet; plan, audit, the tunnel and MCP
-  cannot reach it.
+  cannot reach it. After the independent audit of P2: the include scanner follows the Nginx
+  backslash-escape rules and refuses any token it cannot classify (an escaped quote no longer
+  hides an include); an Apache-family pattern that matches the staging directory or an ancestor
+  of it counts as reaching it; the probe reads the new error-log bytes from the recorded offset
+  to the end and checks the log's size and identity around the read, and a log it cannot read
+  completely (rotated, truncated, more than 64 KiB new) never lets a reload count as effective;
+  the staged tree no longer mirrors dot files the product's glob skips; a tree or staging
+  directory left after success is listed as a leftover.
 
 ### Security
 

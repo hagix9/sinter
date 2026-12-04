@@ -515,10 +515,18 @@ times and the error-log size; after it, within the profile's deadline:
    handler after the deadline (old generation drained), or the profile's
    drain allowance;
 4. when the error log's parent directory passes the trusted-parent walk,
-   `/usr/bin/tail -c <n> -- <log>` of the bytes written since the recorded
-   size must contain no `[emerg]`/`[alert]` line; if the log cannot be read
-   safely this criterion is skipped and noted, and it never decides success
-   alone.
+   the bytes written since the recorded size, read with
+   `/usr/bin/tail -c +<size+1> -- <log>` (from the recorded offset to the
+   end, so appends during the read cannot shift the window), must contain
+   no `[emerg]`/`[alert]` line; if the log could not be read safely before
+   the handler, or nothing new was written, this criterion is skipped and
+   noted, and it never decides success alone. The log's size and identity
+   (device, inode, not following a final link) are checked before and after
+   the read: a rotated, replaced or truncated log, more than 64 KiB of new
+   text, or a failed, truncated or short read leaves the criterion
+   **undecided** (noted), and an undecided criterion turns a poll that the
+   process criteria would make a success into `reload_unknown`, never
+   success (audit P2 M-3).
 
 A changed master PID, a missing master (service stopped) → `reload_failed`;
 old generation only → `reload_not_effective`; anything not parseable →
@@ -991,7 +999,7 @@ plugin is added. Self-review only; an independent audit is still required.
 | Include scanner + §6.8 rules | block/line families, relative base, glob/file/directory forms; placement refused when any live or candidate include could read a staging place; single managed include in an expected context; argument-exact rewrite | `src/plugin/include.rs` |
 | Validator class and channel | class `validator`, `{staged_root_conf}` exactly once, no slots, exit `ok` only, lint; enabled by the optional trust list `attested_validator`; own channel under the mutation permit; never observe/precheck/handler | `src/plugin/verify.rs`, `src/plugin/format.rs`, `src/plugin/exec.rs` (`ValidatorCall`), `TargetFs::plugin_validate` |
 | Label check (§6.5) | replaced file keeps the full pre-image label; new file has the policy default type (`matchpathcon -n`); mismatch fails before handlers; undecidable = NOT VERIFIED note; no advice to disable SELinux | `src/plugin/publish.rs` `check_label` |
-| Effect probe framework (OD-P5) | `worker_generation` decision + runner (before, handler, 1 s polls to deadline + drain) over fixed read-only `ps`/`tail -c`/`matchpathcon` argv | `src/plugin/probe.rs`, `TargetFs::probe_observe` |
+| Effect probe framework (OD-P5) | `worker_generation` decision + runner (before, handler, 1 s polls to deadline + drain) over fixed read-only `ps`/`tail -c +<offset>`/`matchpathcon` argv | `src/plugin/probe.rs`, `TargetFs::probe_observe` |
 | Reason codes (§2.1) | P2 codes produced by the pipeline and the probe; `describe` keeps `emitted` for the three P1 codes only, because no resource reaches the pipeline before P3 | `src/plugin/reason.rs` (unchanged) |
 | Expansion provenance (§6.1.1) | unchanged from P1 (every boundary already refuses origin records); P2 adds no new expansion path | — |
 
@@ -1008,3 +1016,17 @@ Deferred, with reasons (none relaxes a refusal):
 NOT VERIFIED: real hosts (no VM, no GCE in this phase): `fsvtree.sh` as
 root with a real random group, SELinux labels on EL, `matchpathcon`, a
 real validator and a real reload with the probe.
+
+Independent audit P2 (2026-12-05): CONDITIONAL GO, BLOCKER 0, HIGH 0,
+MEDIUM 3, LOW 7. Remediated in P2 (Owner rule: no open MEDIUM before the
+next step):
+
+| Finding | Handling |
+|---|---|
+| M-1 escaped quotes hid an include | the block tokenizer follows the Nginx backslash rules; a token it cannot classify is refused (`path_refused`), never "no include"; the audit's input is a regression test |
+| M-2 Apache pattern matching the staging dir | with `literal_may_be_directory` (recursive reading), a pattern matching the staging directory or an ancestor reaches it; real httpd behaviour NOT VERIFIED |
+| M-3 shifting / truncated log window | `tail -c +<size+1>` to the end; size and identity checked before and after the read; rotated, truncated, over 64 KiB, failed or short reads leave criterion 4 undecided, which turns a would-be success into `reload_unknown` (§6.7 item 4) |
+| L-1 mirror matched dot files | mirror uses the products' dot-file rule; placement keeps the stricter match |
+| L-2 `run` trusts its include inputs | documented precondition; the P3 wiring derives and checks them in one place and tests it end to end |
+| L-3 tree left after success only noted | listed in leftovers (also an empty staging directory left after publication) |
+| L-4…L-8 | recorded for P3 (see the P2 implementation report) |
