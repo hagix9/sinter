@@ -514,13 +514,22 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
         ),
         None => None,
     };
+    // Every host's model, and the variables file's static gate (Z-1), before
+    // any host is contacted.
+    let policy_targets: std::collections::BTreeSet<String> =
+        policy.targets.keys().cloned().collect();
+    let models = super::plan::load_for_hosts(
+        recipe,
+        &rtext,
+        vars.as_deref().zip(vtext.as_deref()),
+        &policy_targets,
+        &targets,
+    )
+    .map_err(core)?;
     let mut hosts = Vec::new();
     let mut findings: Vec<String> = Vec::new();
-    for t in &targets {
+    for (t, model) in targets.iter().zip(models) {
         let tp = policy.target(t).map_err(core)?;
-        let model =
-            super::plan::load_for_host(recipe, &rtext, vars.as_deref().zip(vtext.as_deref()), t)
-                .map_err(core)?;
         let r = super::policy::refusals(&model, t, tp);
         if !r.is_empty() {
             findings.extend(r);

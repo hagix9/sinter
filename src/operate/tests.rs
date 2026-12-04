@@ -4296,3 +4296,346 @@ fn r3_more_high_paths_are_high_class() {
         assert_eq!(super::policy::class_of(&m.resources[0]), "high", "{}", p);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Z0 (v1.18.0, finding Z-1): the variables file of a tunnel apply. A `groups`
+// layer, a `hosts` key that is not a policy target and a name the recipe
+// does not declare are refused (reason `vars_refused`) at the request tool,
+// the approver and the runner, before any contact; nothing is ignored
+// silently. The terminal's rules are unchanged (varsfile tests and
+// tests/cli_vars.rs).
+// ---------------------------------------------------------------------------
+
+/// A recipe with one declared variable used in a file's content.
+const Z0_RECIPE: &str = "version: 1\nvars:\n  greeting:\n    value: hello\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting={{ vars.greeting }}\\n\"\n";
+
+const Z0_VARS: &str = "z0.vars.yaml";
+
+fn z0_env(vars: &str) -> Env {
+    let e = env_with(true, "", Z0_RECIPE);
+    e.publish_recipe(Z0_VARS, vars);
+    e
+}
+
+/// A second operate target, `web02`, in the policy and the read registry
+/// (not in executor.toml: it is never run here).
+fn z0_add_web02(e: &Env) {
+    rewrite(e, "policy.toml", |t| {
+        t + "\n[targets.web02]\nread_ssh_user = \"sinter-ro\"\nwrite_ssh_user = \"sinter-w\"\nresource_types = [\"file\", \"directory\"]\npaths = [\"/etc/app/**\"]\nprincipals = [\"owner\", \"second\"]\n"
+    });
+    let r = std::fs::read_to_string(&e.reg_path).unwrap()
+        + "[targets.web02]\nhost = \"fake2.invalid\"\nuser = \"sinter-ro\"\nknown_hosts = \"/nonexistent\"\nsudo = false\n";
+    std::fs::write(&e.reg_path, r).unwrap();
+}
+
+/// A request through MCP with the variables file; returns the answer and
+/// the number of host contacts.
+fn z0_request(e: &Env, targets: &[&str]) -> (J, usize) {
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": targets, "vars": Z0_VARS}),
+    );
+    let n = *contacts.lock().unwrap();
+    (v, n)
+}
+
+/// A refused request: no request stored, no host contacted; the message.
+fn z0_refused(e: &Env, targets: &[&str]) -> String {
+    let (v, n) = z0_request(e, targets);
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_eq!(v["error"]["category"], "refused", "{}", v);
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    assert_eq!(n, 0, "no host contacted");
+    let m = v["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        m.contains("vars_refused: variables file z0.vars.yaml cannot be used through the tunnel: "),
+        "{}",
+        m
+    );
+    m
+}
+
+/// The content the stored request plans for host `i` (the rendered text
+/// the diff adds; `desired` keeps the template text).
+fn z0_planned_content(e: &Env, id: &str, i: usize) -> String {
+    let t = std::fs::read_to_string(e.file(&format!("requests/{}.json", id))).unwrap();
+    let v: J = serde_json::from_str(&t).unwrap();
+    let diff = &v["hosts"][i]["resources"][0]["observed"]["diff"];
+    assert_eq!(diff["kind"], "text", "{}", diff);
+    diff["added"].to_string()
+}
+
+/// A request as the request tool before Z0 would have stored it: the model
+/// digest is that of the recipe defaults (which is what the old code froze
+/// when it ignored a groups layer or an undeclared name), with the published
+/// variables file attached.
+fn z0_forged(e: &Env) -> Request {
+    let text = std::fs::read_to_string(e.base.join("recipes").join(Z0_VARS)).unwrap();
+    let mut req = e.forge_request("app.yaml", None, None);
+    req.vars = Some(TextFile {
+        name: Z0_VARS.into(),
+        sha256: super::sha256_hex(text.as_bytes()),
+        text,
+    });
+    req
+}
+
+/// Z0-1: a groups layer is refused (also a group with no variables), naming
+/// the file and the layer.
+#[test]
+fn z0_groups_layer_is_refused_before_contact() {
+    for body in [
+        "version: 1\ngroups:\n  web:\n    greeting: from-group\n",
+        "version: 1\nvars:\n  greeting: common\ngroups:\n  web: {}\n",
+    ] {
+        let e = z0_env(body);
+        let m = z0_refused(&e, &["web01"]);
+        assert!(m.contains("vars_groups_layer: groups.web: "), "{}", m);
+        assert!(!m.contains("from-group") && !m.contains("common"), "{}", m);
+    }
+}
+
+/// Z0-2: no groups layer (absent, `groups: {}`), a declared variable left
+/// unset (default), common and host values: accepted, with the values the
+/// terminal's precedence gives.
+#[test]
+fn z0_accepted_files_plan_the_expected_values() {
+    for (body, want) in [
+        ("version: 1\n", "greeting=hello\n"),
+        ("version: 1\ngroups: {}\nhosts: {}\n", "greeting=hello\n"),
+        (
+            "version: 1\nvars:\n  greeting: common\n",
+            "greeting=common\n",
+        ),
+        (
+            "version: 1\nvars:\n  greeting: common\nhosts:\n  web01:\n    greeting: host\n",
+            "greeting=host\n",
+        ),
+    ] {
+        let e = z0_env(body);
+        let (v, _) = z0_request(&e, &["web01"]);
+        assert_eq!(v["_is_error"], false, "{}: {}", body, v);
+        let id = v["request_id"].as_str().unwrap();
+        let got = z0_planned_content(&e, id, 0);
+        assert!(got.contains(want.trim_end()), "{}: {}", body, got);
+        assert!(!got.contains("{{"), "{}", got);
+    }
+}
+
+/// Z0-3: names the recipe does not declare are refused, also certain typos
+/// (case, swapped letters) and names in the requested target's entry.
+#[test]
+fn z0_undeclared_names_are_refused() {
+    for (body, name) in [
+        ("version: 1\nvars:\n  unrelated: x\n", "unrelated"),
+        ("version: 1\nvars:\n  Greeting: x\n", "Greeting"),
+        ("version: 1\nvars:\n  greetign: x\n", "greetign"),
+        (
+            "version: 1\nhosts:\n  web01:\n    greeting: ok\n    extra: x\n",
+            "extra",
+        ),
+    ] {
+        let e = z0_env(body);
+        let m = z0_refused(&e, &["web01"]);
+        assert!(
+            m.contains("vars_undeclared: ")
+                && m.contains(&format!(
+                    "variable {} is not declared by recipe app.yaml",
+                    name
+                )),
+            "{}: {}",
+            body,
+            m
+        );
+        if name != "unrelated" && name != "extra" {
+            assert!(m.contains("did you mean greeting?"), "{}", m);
+        }
+    }
+}
+
+/// Z0-4: a hosts key that is not an operate policy target is refused (also a
+/// case variant of a target's name).
+#[test]
+fn z0_hosts_key_not_a_policy_target_is_refused() {
+    for name in ["web99", "Web01", "WEB01"] {
+        let e = z0_env(&format!(
+            "version: 1\nhosts:\n  {}:\n    greeting: x\n",
+            name
+        ));
+        let m = z0_refused(&e, &["web01"]);
+        assert!(
+            m.contains(&format!(
+                "vars_unknown_host: hosts.{0}: host {0} is not a target of the operate policy",
+                name
+            )),
+            "{}",
+            m
+        );
+    }
+}
+
+/// Z0-5: a type mismatch is refused with its own code.
+#[test]
+fn z0_type_mismatch_is_refused() {
+    let e = z0_env("version: 1\nvars:\n  greeting: 5\n");
+    let m = z0_refused(&e, &["web01"]);
+    assert!(m.contains("vars_type: vars: variable greeting"), "{}", m);
+}
+
+/// Z0-6: the entry of another policy target that the request does not name
+/// is ignored (not used, names and types not checked), so one published file
+/// can serve requests for a part of the targets; requesting that target too
+/// checks its entry before any host is contacted.
+#[test]
+fn z0_entry_of_an_unrequested_policy_target_is_ignored() {
+    let body = "version: 1\nvars:\n  greeting: common\nhosts:\n  web02:\n    greeting: 5\n    unrelated: x\n";
+    let e = z0_env(body);
+    z0_add_web02(&e);
+    let (v, _) = z0_request(&e, &["web01"]);
+    assert_eq!(v["_is_error"], false, "{}", v);
+    let id = v["request_id"].as_str().unwrap().to_string();
+    let got = z0_planned_content(&e, &id, 0);
+    assert!(
+        got.contains("greeting=common") && !got.contains("greeting=5"),
+        "{}",
+        got
+    );
+    // Both targets: web02's entry is checked first, nothing is contacted.
+    let e = z0_env(body);
+    z0_add_web02(&e);
+    let m = z0_refused(&e, &["web01", "web02"]);
+    assert!(
+        m.contains("vars_type: hosts.web02: variable greeting"),
+        "{}",
+        m
+    );
+    assert!(
+        m.contains("vars_undeclared: hosts.web02: variable unrelated"),
+        "{}",
+        m
+    );
+}
+
+/// Z0-7: the approver CLI refuses a stored request with such a file before
+/// anything is shown as signable (a request made before Z0, or written into
+/// `requests/` without the request tool).
+#[test]
+fn z0_approver_prepare_refuses() {
+    for (body, code) in [
+        (
+            "version: 1\ngroups:\n  web:\n    greeting: g\n",
+            "vars_groups_layer",
+        ),
+        ("version: 1\nvars:\n  unrelated: x\n", "vars_undeclared"),
+        (
+            "version: 1\nhosts:\n  web99:\n    greeting: x\n",
+            "vars_unknown_host",
+        ),
+    ] {
+        let e = z0_env(body);
+        let req = z0_forged(&e);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted {}", body),
+            Err(er) => er.message,
+        };
+        assert!(m.contains("vars_refused") && m.contains(code), "{}", m);
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+    }
+}
+
+/// Z0-8: a validly signed approval of such a request (made before Z0) is
+/// refused by the runner before any host is contacted, and by the approver's
+/// co-sign step.
+#[test]
+fn z0_runner_and_cosign_refuse_a_signed_snapshot_before_contact() {
+    for (body, code) in [
+        (
+            "version: 1\ngroups:\n  web:\n    greeting: g\n",
+            "vars_groups_layer",
+        ),
+        ("version: 1\nvars:\n  unrelated: x\n", "vars_undeclared"),
+        (
+            "version: 1\nhosts:\n  web99:\n    greeting: x\n",
+            "vars_unknown_host",
+        ),
+    ] {
+        let e = z0_env(body);
+        let req = z0_forged(&e);
+        let d = e.signed_snapshot(&req);
+        let ctx = e.approver(super::now());
+        let m = approve::cosign(&ctx, &d, &e.key2, |_, _| Ok(true))
+            .err()
+            .map(|er| er.message)
+            .unwrap_or_default();
+        assert!(
+            m.contains("vars_refused") && m.contains(code),
+            "cosign: {}",
+            m
+        );
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+        assert!(!*replanned.lock().unwrap(), "no re-plan (no contact)");
+        assert_eq!(e.applies(), 0, "nothing applied");
+        let why = reason_of(&e, &d);
+        assert!(
+            why.contains("vars_refused") && why.contains(code),
+            "{}",
+            why
+        );
+        let ev = e.ledger_events();
+        assert_eq!(ev.last().map(String::as_str), Some("refused"), "{:?}", ev);
+        assert!(!ev.iter().any(|x| x == "applying"), "{:?}", ev);
+    }
+}
+
+/// Z0-9: the same request and policy give the same refusal at every point.
+#[test]
+fn z0_same_refusal_at_every_point() {
+    let body =
+        "version: 1\nvars:\n  Greeting: x\ngroups:\n  web: {}\nhosts:\n  web99:\n    greeting: y\n";
+    let tail = |m: &str| m[m.find("vars_refused").expect(m)..].to_string();
+    let e = z0_env(body);
+    let at_request = tail(&z0_refused(&e, &["web01"]));
+    let req = z0_forged(&e);
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    let at_approver = tail(
+        &approve::prepare(&ctx, &req.request_id, None)
+            .err()
+            .unwrap()
+            .message,
+    );
+    let d = e.signed_snapshot(&req);
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused");
+    let at_runner = tail(&reason_of(&e, &d));
+    assert_eq!(at_request, at_approver);
+    assert_eq!(at_request, at_runner);
+    for code in ["vars_undeclared", "vars_groups_layer", "vars_unknown_host"] {
+        assert!(at_request.contains(code), "{}", at_request);
+    }
+}
+
+/// Z0-10: an accepted file runs end to end with the planned value, and the
+/// runner (which re-checks) agrees with the request tool.
+#[test]
+fn z0_accepted_file_runs_end_to_end() {
+    let e = z0_env("version: 1\nvars:\n  greeting: common\nhosts:\n  web01:\n    greeting: host\n");
+    let (v, _) = z0_request(&e, &["web01"]);
+    assert_eq!(v["_is_error"], false, "{}", v);
+    let id = v["request_id"].as_str().unwrap().to_string();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
+    assert_eq!(e.applies(), 1);
+}

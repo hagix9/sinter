@@ -229,17 +229,51 @@ fn ext(name: &str) -> Result<&'static str> {
     }
 }
 
-/// Load the model of `host` from recipe text and optional variables text,
-/// offline. The recipe passes the MCP manifest boundary first (no
-/// `include`, `source`, plugins, `allow_writable_parents` or secret
-/// references; the types MCP does not offer are refused), so the only file
-/// read is the staged text.
+/// Load the model of `host` alone: [`load_for_hosts`] with `host` as the
+/// only policy target and the only requested host (so every other `hosts`
+/// entry of the variables file is refused). The request tool, the approver
+/// and the runner use [`load_for_hosts`] with the whole policy.
 pub fn load_for_host(
     recipe_name: &str,
     recipe_text: &str,
     vars: Option<(&str, &str)>,
     host: &str,
 ) -> Result<Model> {
+    let only: std::collections::BTreeSet<String> = std::iter::once(host.to_string()).collect();
+    let mut models = load_for_hosts(
+        recipe_name,
+        recipe_text,
+        vars,
+        &only,
+        std::slice::from_ref(&host.to_string()),
+    )?;
+    models
+        .pop()
+        .ok_or_else(|| err("internal: no model for the host"))
+}
+
+/// Load the model of every host of `hosts` (the targets of one request, in
+/// order) from recipe text and optional variables text, offline. The recipe
+/// passes the MCP manifest boundary first (no `include`, `source`, plugins,
+/// `allow_writable_parents` or secret references; the types MCP does not
+/// offer are refused), so the only file read is the staged text.
+///
+/// A variables file passes the tunnel's static gate first, for all hosts at
+/// once and before any model is frozen (finding Z-1, v1.18.0 Z0; DESIGN
+/// §24.4): a `groups` layer, a `hosts` key that is not one of
+/// `policy_targets`, a name the recipe does not declare (in `vars` or the
+/// entry of a requested host), a type mismatch or a sensitive override
+/// refuses the whole request with `vars_refused`, so nothing is ignored
+/// silently and no host is contacted. The request tool, the approver and the
+/// runner call this with the same request and policy and so reach the same
+/// result.
+pub fn load_for_hosts(
+    recipe_name: &str,
+    recipe_text: &str,
+    vars: Option<(&str, &str)>,
+    policy_targets: &std::collections::BTreeSet<String>,
+    hosts: &[String],
+) -> Result<Vec<Model>> {
     let stage = Stage::new()?;
     let rp = stage.write(&format!("recipe.{}", ext(recipe_name)?), recipe_text)?;
     let doc = crate::document::parse_document(&rp)
@@ -247,8 +281,18 @@ pub fn load_for_host(
     crate::mcp::check_operate_manifest(&doc).map_err(err)?;
     let prepared =
         crate::model::prepare(&rp).map_err(|e| err(redact_stage(&e.message, stage.path())))?;
-    let model = match vars {
-        None => prepared.freeze_default(),
+    let mut models = Vec::with_capacity(hosts.len());
+    match vars {
+        None => {
+            for _ in hosts {
+                models.push(
+                    prepared
+                        .clone()
+                        .freeze_default()
+                        .map_err(|e| err(redact_stage(&e.message, stage.path())))?,
+                );
+            }
+        }
         Some((vname, vtext)) => {
             let vp = stage.write(&format!("vars.{}", ext(vname)?), vtext)?;
             let vf = crate::varsfile::load_vars_file(&vp).map_err(|p| {
@@ -257,14 +301,35 @@ pub fn load_for_host(
                     redact_stage(&p.0.join("; "), stage.path())
                 ))
             })?;
+            let problems = crate::varsfile::tunnel_problems(
+                &prepared,
+                recipe_name,
+                &vf,
+                policy_targets,
+                hosts,
+            );
+            if !problems.is_empty() {
+                return Err(err(format!(
+                    "vars_refused: variables file {} cannot be used through the tunnel: {}",
+                    vname,
+                    redact_stage(&problems.join("; "), stage.path())
+                )));
+            }
             let declared: std::collections::BTreeSet<&str> =
                 prepared.declared().map(|(n, _, _)| n).collect();
-            let ov = vf.overrides_for(&declared, host, &[]);
-            prepared.freeze_with(&ov)
+            for host in hosts {
+                // No group membership through the tunnel: a groups layer was
+                // refused above, so nothing is left out here.
+                let ov = vf.overrides_for(&declared, host, &[]);
+                models.push(
+                    prepared
+                        .freeze_with(&ov)
+                        .map_err(|e| err(redact_stage(&e.message, stage.path())))?,
+                );
+            }
         }
     }
-    .map_err(|e| err(redact_stage(&e.message, stage.path())))?;
-    Ok(model)
+    Ok(models)
 }
 
 fn redact_stage(msg: &str, dir: &Path) -> String {

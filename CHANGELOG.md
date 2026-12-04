@@ -27,6 +27,21 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Tunnel apply refuses a variables file it cannot apply as written (finding Z-1).** Through the
+  tunnel a published variables file's `groups` layer was left out and names the recipe does not
+  declare were dropped, both silently, so a value written there was not applied and the plan
+  could look unchanged to the person signing. A request now passes a static gate for all its
+  targets before any host is contacted, at the request tool, the approver (prepare and co-sign)
+  and the runner: a `groups` layer (also one with no variables), a `hosts` key that is not a
+  target of the operate policy, an undeclared name (in `vars` or a requested target's entry; the
+  terminal's warning-only tiers do not apply), a type mismatch or a sensitive override refuses
+  the whole request with `vars_refused: variables file <name> cannot be used through the tunnel:`
+  and a reason code per problem (`vars_groups_layer`, `vars_unknown_host`, `vars_undeclared`,
+  `vars_type`, `vars_sensitive`), without values. Entries of policy targets the request does not
+  name are ignored. A request or signed approval made before the fix is refused by an updated
+  approver and runner. The terminal (`plan`, `apply`, `audit`, `validate` with `--vars-file`,
+  `--inventory`, `--host`, `--strict-vars`) is unchanged.
+
 - **Resources expanded from a plugin are refused through the tunnel and MCP (audit condition
   C-3).** The operate policy refuses every resource that carries a plugin origin record, whatever
   its built-in type and also when the model no longer names plugins, at request, approver

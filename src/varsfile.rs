@@ -179,6 +179,20 @@ pub enum Mode<'a> {
     Inventory(&'a Inventory),
     /// `--host <H>` or the local target (`localhost`): no group membership.
     Single,
+    /// Tunnel apply (ADR 0005, finding Z-1, v1.18.0 Z0): the hosts are the
+    /// operate policy's targets (`targets`), there is no group membership, and
+    /// every problem line starts with a stable reason code. Never used by the
+    /// terminal CLI.
+    Tunnel { targets: &'a BTreeSet<String> },
+}
+
+/// Prefix `line` with the reason `code` through the tunnel; the terminal's
+/// text is unchanged.
+fn coded(mode: &Mode, code: &str, line: String) -> String {
+    match mode {
+        Mode::Tunnel { .. } => format!("{code}: {line}"),
+        _ => line,
+    }
 }
 
 /// Variable names a file may set: `[A-Za-z0-9_]`, 1–128 characters.
@@ -643,6 +657,30 @@ fn freeze_for(
     warnings: &mut Vec<String>,
     who: &str,
 ) -> Result<Vec<Model>, Problems> {
+    let problems = override_problems(
+        units, vf, mode, pairs, scope, unknown, elsewhere, warnings, who,
+    );
+    if !problems.is_empty() {
+        return Err(Problems(capped(problems)));
+    }
+    freeze_pairs(units, vf, mode, pairs)
+}
+
+/// Stage 3 of the static gate (DESIGN §19.5): every override problem (names,
+/// types, sensitivity, layers against the inventory and the mode, group
+/// conflicts), uncapped.
+#[allow(clippy::too_many_arguments)]
+fn override_problems(
+    units: &[Loaded<Prepared>],
+    vf: &VarsFile,
+    mode: &Mode,
+    pairs: &[(usize, String)],
+    scope: Scope,
+    unknown: UnknownVars,
+    elsewhere: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+    who: &str,
+) -> Vec<String> {
     // The layers that apply to the executions of `pairs`.
     let applicable: Option<(BTreeSet<&str>, BTreeSet<String>)> = match scope {
         Scope::All => None,
@@ -650,7 +688,7 @@ fn freeze_for(
             let hosts: BTreeSet<&str> = pairs.iter().map(|(_, h)| h.as_str()).collect();
             let groups = match mode {
                 Mode::Inventory(inv) => hosts.iter().flat_map(|h| groups_of(inv, h)).collect(),
-                Mode::Single => BTreeSet::new(),
+                Mode::Single | Mode::Tunnel { .. } => BTreeSet::new(),
             };
             Some((hosts, groups))
         }
@@ -679,13 +717,16 @@ fn freeze_for(
             };
             declaring += 1;
             if *sensitive {
-                problems.push(format!(
+                problems.push(coded(mode, "vars_sensitive", format!(
                     "{label}: variable {name}{from} is declared sensitive by recipe {}; a variables \
                      file cannot override a sensitive variable",
                     u.label
-                ));
+                )));
             } else if in_scope && default.type_name() != value.type_name() {
-                problems.push(format!(
+                problems.push(coded(
+                    mode,
+                    "vars_type",
+                    format!(
                     "{label}: variable {name}{from}: recipe {} declares {} {}, the variables file \
                      gives {} {}",
                     u.label,
@@ -693,6 +734,7 @@ fn freeze_for(
                     default.type_name(),
                     article(value.type_name()),
                     value.type_name()
+                ),
                 ));
             }
         }
@@ -704,8 +746,10 @@ fn freeze_for(
                 None => String::new(),
             };
             if unknown == UnknownVars::Error {
-                problems.push(format!(
-                    "{label}: variable {name}{from} is not declared by {who}{hint}"
+                problems.push(coded(
+                    mode,
+                    "vars_undeclared",
+                    format!("{label}: variable {name}{from} is not declared by {who}{hint}"),
                 ));
             } else if elsewhere.contains(name.as_str()) {
                 // Another recipe's variable, in a file shared between recipes.
@@ -755,11 +799,42 @@ fn freeze_for(
                 ));
             }
         }
+        Mode::Tunnel { targets } => {
+            for g in vf.groups.keys() {
+                problems.push(coded(
+                    mode,
+                    "vars_groups_layer",
+                    format!(
+                    "groups.{g}: tunnel apply has no group membership, so a groups layer would \
+                     not be applied; move the values to vars or hosts.<target>"
+                ),
+                ));
+            }
+            for h in vf.hosts.keys() {
+                if !targets.contains(h) {
+                    problems.push(coded(
+                        mode,
+                        "vars_unknown_host",
+                        format!("hosts.{h}: host {h} is not a target of the operate policy"),
+                    ));
+                }
+            }
+        }
     }
-    if !problems.is_empty() {
-        return Err(Problems(capped(problems)));
-    }
+    problems
+}
 
+/// Stage 4 of the static gate: freeze every execution of `pairs`.
+fn freeze_pairs(
+    units: &[Loaded<Prepared>],
+    vf: &VarsFile,
+    mode: &Mode,
+    pairs: &[(usize, String)],
+) -> Result<Vec<Model>, Problems> {
+    let declared: Vec<BTreeMap<&str, (&Value, bool)>> = units
+        .iter()
+        .map(|u| u.item.declared().map(|(n, v, s)| (n, (v, s))).collect())
+        .collect();
     // Per-execution freeze. Executions of one recipe with identical values
     // share a model; nothing else is shared.
     let mut frozen: Vec<(usize, VarOverrides, Result<Model, String>)> = Vec::new();
@@ -769,7 +844,7 @@ fn freeze_for(
         let names: BTreeSet<&str> = declared[*unit].keys().copied().collect();
         let groups = match mode {
             Mode::Inventory(inv) => groups_of(inv, host),
-            Mode::Single => Vec::new(),
+            Mode::Single | Mode::Tunnel { .. } => Vec::new(),
         };
         let ov = vf.overrides_for(&names, host, &groups);
         let i = match frozen.iter().position(|(u, o, _)| u == unit && *o == ov) {
@@ -805,6 +880,54 @@ fn freeze_for(
         })
         .collect();
     Err(Problems(capped(lines)))
+}
+
+/// The static gate of tunnel apply for one published variables file (ADR
+/// 0005, finding Z-1, v1.18.0 Z0; DESIGN §24.4): the same override checks as
+/// the terminal's gate, with what the terminal only warns about refused.
+/// `policy_targets` are the operate policy's targets, `hosts` the targets of
+/// the request. Returns every problem (at most [`MAX_REPORTED`] listed), each
+/// starting with a reason code: `vars_groups_layer` (a `groups` layer: the
+/// tunnel has no group membership), `vars_unknown_host` (a `hosts` key that
+/// is not a policy target), `vars_undeclared` (a name the recipe does not
+/// declare, in `vars` or the `hosts` entry of a requested target),
+/// `vars_type` and `vars_sensitive`. Entries of `hosts` for policy targets
+/// outside the request are not checked for names or types (they are not
+/// used), but a sensitive variable is refused in every layer. No message
+/// carries a value from the file.
+pub fn tunnel_problems(
+    prepared: &Prepared,
+    recipe_label: &str,
+    vf: &VarsFile,
+    policy_targets: &BTreeSet<String>,
+    hosts: &[String],
+) -> Vec<String> {
+    let units = [Loaded {
+        label: recipe_label.to_string(),
+        path: PathBuf::new(),
+        item: prepared.clone(),
+    }];
+    let pairs: Vec<(usize, String)> = hosts.iter().map(|h| (0, h.clone())).collect();
+    let mut warnings = Vec::new();
+    let problems = override_problems(
+        &units,
+        vf,
+        &Mode::Tunnel {
+            targets: policy_targets,
+        },
+        &pairs,
+        Scope::Selected,
+        UnknownVars::Error,
+        &BTreeSet::new(),
+        &mut warnings,
+        &format!("recipe {recipe_label}"),
+    );
+    debug_assert!(warnings.is_empty(), "the tunnel gate never only warns");
+    if problems.is_empty() {
+        problems
+    } else {
+        capped(problems)
+    }
 }
 
 /// Two of the host's groups giving one variable different values, with no
@@ -1628,6 +1751,134 @@ mod tests {
         // `groups: {}` defines no group layer.
         let vf = vars("version: 1\nvars: { root: /c }\ngroups: {}\n");
         assert!(freeze_executions(&units, &vf, &Mode::Single, &pairs(&[(0, "web01")])).is_ok());
+    }
+
+    /// Z0 (finding Z-1): the tunnel's gate refuses, with a reason code, what
+    /// the terminal applies with an inventory, refuses with --host or only
+    /// warns about, and never shows a value.
+    #[test]
+    fn tunnel_gate_refuses_with_reason_codes_and_no_values() {
+        let d = tempfile::tempdir().unwrap();
+        let unit = recipe(
+            &d,
+            "site.yaml",
+            "version: 1\nvars:\n  root: { value: /r }\n  port: { value: 80 }\n  tok: { value: t, sensitive: true }\nresources: []\n",
+        );
+        let policy: BTreeSet<String> = ["web01", "web02"].iter().map(|h| h.to_string()).collect();
+        let req = vec!["web01".to_string()];
+        let gate =
+            |body: &str| tunnel_problems(&unit.item, "site.yaml", &vars(body), &policy, &req);
+        assert_eq!(
+            gate(&format!(
+                "version: 1\nvars: {{ nope: {CANARY}, tok: {CANARY}, port: \"{CANARY}\", Root: /x }}\ngroups: {{ web: {{ root: /g }}, empty: {{}} }}\nhosts: {{ web99: {{ root: /y }}, Web01: {{ root: /z }} }}\n"
+            )),
+            vec![
+                "vars_undeclared: vars: variable Root is not declared by recipe site.yaml; did you mean root?".to_string(),
+                "vars_undeclared: vars: variable nope is not declared by recipe site.yaml".to_string(),
+                "vars_type: vars: variable port: recipe site.yaml declares an integer, the variables file gives a string".to_string(),
+                "vars_sensitive: vars: variable tok is declared sensitive by recipe site.yaml; a variables file cannot override a sensitive variable".to_string(),
+                "vars_groups_layer: groups.empty: tunnel apply has no group membership, so a groups layer would not be applied; move the values to vars or hosts.<target>".to_string(),
+                "vars_groups_layer: groups.web: tunnel apply has no group membership, so a groups layer would not be applied; move the values to vars or hosts.<target>".to_string(),
+                "vars_unknown_host: hosts.Web01: host Web01 is not a target of the operate policy".to_string(),
+                "vars_unknown_host: hosts.web99: host web99 is not a target of the operate policy".to_string(),
+            ]
+        );
+        // Absent groups and `groups: {}` are no groups layer; declared but
+        // unset variables keep their defaults.
+        for body in [
+            "version: 1\n",
+            "version: 1\nvars: { port: 81 }\n",
+            "version: 1\ngroups: {}\nhosts: {}\n",
+            "version: 1\nvars: { root: /c }\nhosts: { web01: { port: 82 } }\n",
+        ] {
+            assert_eq!(gate(body), Vec::<String>::new(), "{body}");
+        }
+        // An undeclared name or a wrong type in the entry of a requested
+        // target is refused.
+        let e = gate("version: 1\nhosts: { web01: { prot: 1, root: 2 } }\n");
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(
+            e[0].starts_with("vars_undeclared: hosts.web01: variable prot"),
+            "{e:?}"
+        );
+        assert!(
+            e[1].starts_with("vars_type: hosts.web01: variable root"),
+            "{e:?}"
+        );
+        // The entry of a policy target outside the request is not used and
+        // not checked for names or types, but a sensitive override is refused
+        // in every layer.
+        assert_eq!(
+            gate("version: 1\nhosts: { web02: { prot: 1, root: 2 } }\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            gate("version: 1\nhosts: { web02: { tok: x } }\n"),
+            vec!["vars_sensitive: hosts.web02: variable tok is declared sensitive by recipe site.yaml; a variables file cannot override a sensitive variable".to_string()]
+        );
+        // Requesting both targets checks both entries.
+        let both = vec!["web01".to_string(), "web02".to_string()];
+        let e = tunnel_problems(
+            &unit.item,
+            "site.yaml",
+            &vars("version: 1\nhosts: { web02: { prot: 1 } }\n"),
+            &policy,
+            &both,
+        );
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].starts_with("vars_undeclared: hosts.web02: variable prot"),
+            "{e:?}"
+        );
+        // Never a value.
+        let e = gate(&format!(
+            "version: 1\nvars: {{ x_{0}: 1, port: \"{CANARY}\" }}\n",
+            "a"
+        ));
+        assert!(!e.join("\n").contains(CANARY), "{e:?}");
+    }
+
+    /// The terminal's gate is unchanged by Z0: no reason codes, the same
+    /// texts, and the same file only warns without --strict-vars.
+    #[test]
+    fn terminal_gate_is_unchanged_by_the_tunnel_mode() {
+        let d = tempfile::tempdir().unwrap();
+        let units = vec![recipe(&d, "site.yaml", SITE)];
+        let vf = vars("version: 1\nvars: { root: /c, extra_thing: 1 }\nhosts: { web01: { root: /h }, other: { root: /o } }\n");
+        let mut warnings = Vec::new();
+        let m = freeze_executions_with(
+            &units,
+            &vf,
+            &Mode::Single,
+            &pairs(&[(0, "web01")]),
+            Scope::All,
+            UnknownVars::Warn,
+            &BTreeSet::new(),
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(var(&m[0], "root"), s("/h"));
+        assert_eq!(
+            warnings,
+            vec!["vars: variable extra_thing is not declared by any recipe of this run; ignored (--strict-vars makes this an error)".to_string()]
+        );
+        let policy: BTreeSet<String> = ["web01".to_string()].into_iter().collect();
+        let t = tunnel_problems(
+            &units[0].item,
+            "site.yaml",
+            &vf,
+            &policy,
+            &["web01".to_string()],
+        );
+        assert_eq!(
+            t,
+            vec![
+                "vars_undeclared: vars: variable extra_thing is not declared by recipe site.yaml"
+                    .to_string(),
+                "vars_unknown_host: hosts.other: host other is not a target of the operate policy"
+                    .to_string(),
+            ]
+        );
     }
 
     #[test]
