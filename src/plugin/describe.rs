@@ -361,6 +361,7 @@ fn describe_v2(src: &Sources<'_>, id: &str, version: &str, bytes: &[u8]) -> Resu
                 .map(|o| o.id.clone())
                 .collect(),
             allowed_mutate: Vec::new(),
+            attested_validator: Vec::new(),
         };
         let vc =
             super::verify::verify_catalog(cbytes, &csha, "embedded catalog", &tc, src.catalogs)?;

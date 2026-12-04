@@ -24,11 +24,15 @@ pub mod exec;
 pub mod expand;
 pub mod fields;
 pub mod format;
+pub mod include;
 #[cfg(unix)]
 pub mod install;
 pub mod manage;
 pub mod osprofile;
+pub mod probe;
 pub(crate) mod protect;
+pub mod publish;
+pub mod publish_fs;
 pub mod reason;
 pub(crate) mod run;
 pub mod v2;
@@ -42,6 +46,8 @@ mod firewalld_020_tests;
 mod install_tests;
 #[cfg(all(test, unix))]
 mod manage_tests;
+#[cfg(all(test, unix))]
+mod publish_tests;
 #[cfg(all(test, unix))]
 mod run_tests;
 #[cfg(all(test, unix))]

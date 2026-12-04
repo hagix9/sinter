@@ -47,6 +47,12 @@ fn render(op: &VerifiedOp, values: &BTreeMap<String, String>) -> Result<Vec<Stri
             ArgToken::Literal(l) => Ok(l.clone()),
             ArgToken::Slot(s) => operand(s),
             ArgToken::Prefixed { prefix, slot } => Ok(format!("{}{}", prefix, operand(slot)?)),
+            // Only a validator has it, and validators are rendered by
+            // ValidatorCall::new alone.
+            ArgToken::StagedRootConf => Err(SinterError::apply(format!(
+                "internal error: plugin operation {} names the staged tree outside a validator call",
+                op.id()
+            ))),
         })
         .collect()
 }
@@ -109,6 +115,76 @@ call_type!(
     "an attested observe operation"
 );
 call_type!(MutateCall, OpClass::Mutate, "an allowed mutate operation");
+
+/// A dispatchable validator run against one staged tree (plugin-platform
+/// §6.3 step 5, §6.7). Only [`Self::new`] builds it: the operation must be an
+/// attested validator and its only value, the staged main file, comes from a
+/// [`crate::fsvtree::Tree`], which only an answer of `fsvtree.sh make` builds.
+/// The pipeline runs it only under the mutation permit (apply).
+#[derive(Debug)]
+pub struct ValidatorCall {
+    program: String,
+    argv: Vec<String>,
+    timeout_secs: u64,
+    sensitive: bool,
+    op_id: String,
+}
+
+impl ValidatorCall {
+    pub(crate) fn new(
+        op: &VerifiedOp,
+        tree: &crate::fsvtree::Tree,
+        main_rel: &str,
+        sensitive: bool,
+    ) -> Result<Self> {
+        if op.class() != OpClass::Validator || !op.is_enabled() {
+            return Err(SinterError::apply(format!(
+                "internal error: plugin operation {} is not an attested validator operation",
+                op.id()
+            )));
+        }
+        let conf = tree.file_path(main_rel).ok_or_else(|| {
+            SinterError::apply(format!(
+                "plugin operation {}: the staged main file name is not a valid tree path",
+                op.id()
+            ))
+        })?;
+        let argv = op
+            .argv()
+            .iter()
+            .map(|t| match t {
+                ArgToken::Literal(l) => Ok(l.clone()),
+                ArgToken::StagedRootConf => Ok(conf.clone()),
+                _ => Err(SinterError::apply(format!(
+                    "internal error: validator operation {} has a declared slot",
+                    op.id()
+                ))),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ValidatorCall {
+            program: op.program().to_string(),
+            argv,
+            timeout_secs: op.timeout_secs(),
+            sensitive,
+            op_id: op.id().to_string(),
+        })
+    }
+    pub(crate) fn program(&self) -> &str {
+        &self.program
+    }
+    pub(crate) fn argv(&self) -> &[String] {
+        &self.argv
+    }
+    pub(crate) fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+    }
+    pub(crate) fn sensitive(&self) -> bool {
+        self.sensitive
+    }
+    pub(crate) fn op_id(&self) -> &str {
+        &self.op_id
+    }
+}
 
 /// What an observation established.
 #[derive(Debug, Clone, PartialEq, Eq)]
