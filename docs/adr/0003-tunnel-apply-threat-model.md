@@ -109,14 +109,14 @@ Applied when a proposal is accepted and again when it is applied:
   operations, `include`, `source`, secret references, `postgresql_role`,
   and the `validate` block of `file`/`template` resources (any value, on the
   key's presence; its program and arguments are free, so it is
-  command-equivalent — finding F-1, refused since v1.18.0 P0, DESIGN §24.4).
+  command-equivalent — finding F-1, refused since v1.17.1, P0, DESIGN §24.4).
   A fixed validator defined by Core is a separate future form that needs its
   own Owner decision; a validator named by the recipe stays refused.
   Likewise a non-empty `env` of any resource, including the recipe-wide
   `env:` merged into `package`, `dnf_module` and `command` (it sets the
   environment of a program run as root, for example the package manager —
-  audit A-1, refused since v1.18.0 P0-R1).
-- Values (since v1.18.0 P0-R2, re-check S-1, S-3, S-4; DESIGN §24.4): a
+  audit A-1, refused since v1.17.1, P0-R1).
+- Values (since v1.17.1, P0-R2, re-check S-1, S-3, S-4; DESIGN §24.4): a
   setuid or setgid `mode` of `file`/`template`/`directory` (o+w is high);
   `user` membership of a root-equivalent group (`root`, `wheel`, `sudo`,
   `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`,
@@ -132,8 +132,11 @@ Applied when a proposal is accepted and again when it is applied:
   (logrotate, tmpfiles.d, udev, polkit, NetworkManager dispatcher,
   modules-load.d, `rc.local`, `init.d`, `update-motd.d`, shell start-up
   files, `sudo.conf`, …); a very broad path allow-list or one covering a
-  high-risk path is warned about, not refused (format unchanged).
-- `dnf_repository` is refused as a type (since v1.18.0 P0-R3, re-check
+  high-risk path is warned about, not refused (format unchanged). Since
+  v1.17.1 the root of a tree entry (`/etc/systemd`, `/root`, `/etc/pam.d`,
+  …, also with a trailing slash) is high as well, because its owner could
+  replace what root loads below it (V118-L3-HIGHPATH-ROOT).
+- `dnf_repository` is refused as a type (since v1.17.1, P0-R3, re-check
   S-5): its repository URLs and key are free, so packages from another
   source could run scripts as root. A per-target URL allow-list is future
   work (ADR 0005 §11).

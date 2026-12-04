@@ -287,7 +287,7 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   path in ADR 0003 §5.3's deny list. (Possible later relaxations — secrets
   decrypted only by the runner, allow-listed plugin mutate ops — need their
   own Owner decision.)
-- Also always refused through the tunnel since v1.18.0 (§11): the `validate`
+- Also always refused through the tunnel since v1.17.1 (§11): the `validate`
   block of `file`/`template` resources (P0, finding F-1) and a non-empty
   `env` of any resource, including the recipe-wide `env:` merged into
   `package`, `dnf_module` and `command` (P0-R1, audit A-1), and the value
@@ -401,7 +401,7 @@ Extends ADR 0003 §5.3 (unchanged refusals remain):
   `plugin` handlers, `source`, `include`, `command` resources/handlers and
   `postgresql_role` remain refused, exactly as ADR 0003 §5.3. Each relaxation
   is a future change that needs its own Owner decision and an update of ADR
-  0003. Since v1.18.0 the `validate` block (F-1) and a non-empty `env` (A-1)
+  0003. Since v1.17.1 the `validate` block (F-1) and a non-empty `env` (A-1)
   are refused too (§11). (The §5 bullets on secrets and plugin mutate ops describe that future
   option only.)
 - **Safe rendering (M-5).** One renderer for the terminal and `--review`:
@@ -526,7 +526,7 @@ Governs over §10 and earlier sections.
   high-risk.
 - **Plugins (M-8).** All plugin resource types are refused through the tunnel
   for apply in v1.17.0.
-- **Pre-publication `validate` (F-1, v1.18.0 P0).** The `validate` block of a
+- **Pre-publication `validate` (F-1, v1.17.1, P0).** The `validate` block of a
   `file`/`template` resource names a free absolute program with free
   arguments and runs it on the target with the write identity at
   publication: it is command-equivalent. v1.17.0 neither refused it nor
@@ -549,7 +549,7 @@ Governs over §10 and earlier sections.
   its own Owner decision before it is accepted through the tunnel.
   Regression tests R1–R7 and the indirect paths (loops, `when`, variables,
   bundles, `include`, plugin types) are in `src/operate/tests.rs` (`f1_*`).
-- **Environment of root-run programs (A-1, v1.18.0 P0-R1).** The `env` of a
+- **Environment of root-run programs (A-1, v1.17.1, P0-R1).** The `env` of a
   `package`, `dnf_module` or `command` resource (and the recipe-wide `env:`,
   merged into it when the model is loaded) has free names apart from `PATH`,
   `LANG`, `LC_ALL` and `HOME`, and is set after `sudo` (`env -i … K=V
@@ -565,7 +565,7 @@ Governs over §10 and earlier sections.
   names was rejected (it would miss names); an allow-list of harmless names
   (for example a proxy variable) would need its own Owner decision. The
   terminal is unchanged. Tests `a1_*` in `src/operate/tests.rs`.
-- **Values that escalate on the target (re-check S-1…S-5, v1.18.0 P0-R2).**
+- **Values that escalate on the target (re-check S-1…S-5, v1.17.1, P0-R2).**
   The refusals so far covered what the runner itself runs; these cover what
   a change leaves for local accounts or the kernel to run as root. Refused,
   with a reason each, at the same three points before any contact
@@ -580,7 +580,7 @@ Governs over §10 and earlier sections.
   runner at start and by the approver CLI before signing (S-2; refusing it
   would break existing policies). Tests `s1_*`, `s3_*`, `s4_*`
   (`src/operate/tests.rs`) and the policy unit tests `s2_*`, `s4_*`.
-- **`dnf_repository` refused (re-check S-5, v1.18.0 P0-R3).** P0-R2 left its
+- **`dnf_repository` refused (re-check S-5, v1.17.1, P0-R3).** P0-R2 left its
   values unrestricted as a known limitation; re-check 2 noted that this is
   a risk acceptance, not a fix. The type is now refused through the tunnel
   (`ALWAYS_REFUSED`, fail closed) with "`<id>: dnf_repository is refused
@@ -596,6 +596,17 @@ Governs over §10 and earlier sections.
   (re-check 2): more `HIGH_PATHS` (DESIGN §24.4), the groups `kmem` and
   `video`, and the kernel parameters `fs.binfmt_misc.*` and
   `vm.unprivileged_userfaultfd`. Tests `s5_*`, `r3_*`.
+- **Roots of high-risk trees (V118-L3-HIGHPATH-ROOT, v1.17.1).** A
+  `HIGH_PATHS` entry `/x/**` matched only below `/x`, so a `directory` or
+  `file` whose path is the root itself (`/etc/systemd`, `/root`,
+  `/etc/pam.d`, `/usr/local/bin`, `/etc/yum.repos.d`, …) was class `low`,
+  although changing its owner or group lets the new owner replace the
+  configuration root loads below it. `class_of` now treats the root of every
+  `/x/**` entry (also `/x/`) as high; a same-prefix sibling (`/xy`) is not
+  affected, nothing that was high becomes low and no refusal changes. The
+  path allow-list warning samples the roots too. Tests `highpath_root_*`
+  (`src/operate/tests.rs` and the policy unit tests). Parent directories
+  above the roots (`/etc`, `/usr/local`, …) stay outside this rule.
 - LOW items adopted: random `runner_id` in the digest (L-1); `used/` markers
   are never deleted (L-2); any live policy digest difference → refused (L-3);
   strict SSHSIG parsing rules (L-4); no setgid helper (L-5); the ledger is

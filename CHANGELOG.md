@@ -19,7 +19,7 @@ All notable changes to Sinter are documented in this file.
   contact; an approval signed before the fix ends `refused`). Its operate class is high. No
   policy setting re-enables it. The reason reads `<id>: validate runs a program on the target and
   is refused through the tunnel like a command resource (ADR 0003 §5.3)`. `sinter apply` on the
-  terminal and read-only plans are unchanged. Until this fix is installed, do not publish recipes
+  terminal and read-only plans are unchanged. On v1.17.0, until you upgrade, do not publish recipes
   containing the word `validate` (YAML or TOML, quoted or not) for tunnel apply, and do not sign
   requests whose recipe contains it (see the Tunnel Apply guide).
 - **Tunnel apply refuses a non-empty `env` (audit A-1, same class as F-1).** The `env` of a
@@ -31,8 +31,8 @@ All notable changes to Sinter are documented in this file.
   same three points and before any contact, with `<id>: env sets environment variables of a
   program run with the write identity on the target (for example the package manager) and is
   refused through the tunnel like a command resource (ADR 0003 §5.3)`; its class is high. An
-  empty `env` is accepted. `sinter apply` on the terminal is unchanged. Until the fix is
-  installed, do not publish recipes with `env` for tunnel apply and do not sign requests whose
+  empty `env` is accepted. `sinter apply` on the terminal is unchanged. On v1.17.0, until you
+  upgrade, do not publish recipes with `env` for tunnel apply and do not sign requests whose
   recipe contains it.
 - **Tunnel apply refuses values that escalate on the target (re-check S-1, S-3, S-4).** Through
   the tunnel, a setuid or setgid `mode` of a `file`, `template` or `directory` is refused (v1.17.0
@@ -68,6 +68,34 @@ All notable changes to Sinter are documented in this file.
   of at most `high_risk_max_expiry_minutes`). Prepare such keys before upgrading if your path
   allow-lists cover these places. Approvals signed with v1.17.0 are refused after the upgrade
   anyway (another Sinter version); request again.
+- **The top directory of a high-risk tree is high-risk too (register item
+  V118-L3-HIGHPATH-ROOT).** A high-risk path entry such as `/etc/systemd/**` matched only below
+  the directory, so a `directory` or `file` resource whose path is the directory itself
+  (`/etc/systemd`, `/root`, `/etc/pam.d`, `/usr/local/bin`, `/etc/yum.repos.d` and the other
+  tree roots) was class `low` through the tunnel, although changing its owner or group lets the
+  new owner replace the configuration root loads below it. Such a resource (also written with a
+  trailing slash) is now class `high`; a sibling that only shares the prefix (`/etc/systemdX`)
+  is unchanged. No refusal is added or removed and nothing that was high becomes low. A path
+  allow-list that names such a directory is now warned about like one that covers a high-risk
+  path. `sinter apply` on the terminal is unchanged. Parent directories such as `/etc` are not
+  covered by this rule: keep them out of the path allow-lists.
+
+### Documentation
+
+- **Tunnel apply ignores the `groups:` layer of a variables file (Z-1, known limitation).**
+  Through the tunnel a published variables file contributes only its common `vars:` and the
+  target's `hosts:` entry; its `groups:` layer is not used and names the recipe does not declare
+  are dropped, without a message. The Tunnel Apply guide and the `sinter-safe-apply` Skill now
+  say so; put every value a tunnel apply needs in `vars:` or `hosts:` and check the values in the
+  review before signing. The behaviour itself is unchanged in this release.
+- The built-in Skills describe Tunnel apply and what it refuses (`sinter-safe-apply`,
+  `sinter-overview`, `sinter-security`): by default `sinter mcp` still offers the eight
+  read-only tools, and the opt-in `operate` profile adds the request tools.
+- The built-in Skills no longer claim a current release ("Covers Sinter v1.16.0" and similar
+  were stale in v1.17.0), and the built-in resource reference (`sinter-resource-reference`,
+  `references/resources.json`) no longer carries a `"version"` field: `sinter --version` and the
+  MCP `serverInfo.version` name the binary that serves it. In v1.17.0 that field still read
+  `1.16.0`.
 
 ## [1.17.0] - 2026-12-02
 
