@@ -55,13 +55,15 @@ observations.
   (v1.15.0+): `sinter plan --approval-request DIR`, then `sinter approve
   REQUEST` on a terminal, then `sinter apply --approval ID`. See
   `sinter-safe-apply`.
-- There is **no apply tool over MCP**. A "tunnel apply" exists only as a
-  future design topic (ADR 0005); it is not available.
+- There is **no apply tool over MCP**. The opt-in Tunnel apply (`operate`
+  profile, v1.17.0+) can only *request* an apply that the Owner signs and a
+  runner carries out; see `sinter-safe-apply` for what it refuses.
 
 ## Sinter MCP tools available today
 
-`sinter mcp` (stdio, protocol `2025-03-26`) offers exactly eight tools. All
-are read-only (`readOnlyHint: true`, `destructiveHint: false`,
+By default `sinter mcp` (stdio, protocol `2025-03-26`) offers eight tools
+(the opt-in `operate` profile adds the Tunnel apply request tools; see
+`sinter-safe-apply`). The eight are read-only (`readOnlyHint: true`, `destructiveHint: false`,
 `openWorldHint: false`).
 
 | Tool | Input | What it does |
@@ -100,7 +102,7 @@ refused features are planned, applied and audited with the CLI by a human.
 |---|---|---|
 | CLI `sinter` | `validate`, `plan`, `apply`, `audit`, `approve`, `approvals list`, `discover` (v1.15.0+), `secrets`, `plugin`, `mcp`, `serve` (v1.14.0+) | Reach a host whose key is not already in `known_hosts` |
 | Documentation WebMCP | Docs lookup in a browser (`sinter_search_docs`, `sinter_list_resources`, `sinter_get_resource`, `sinter_get_compatibility`, `sinter_get_installation`) | Run Sinter or touch any host |
-| `sinter serve` (v1.14.0+, Linux) | Starts the official OpenAI `tunnel-client`, which runs `sinter mcp` for ChatGPT | Add any tool: the same eight read-only tools |
+| `sinter serve` (v1.14.0+, Linux) | Starts the official OpenAI `tunnel-client`, which runs `sinter mcp` for ChatGPT | Add any tool by itself: the same tools as `sinter mcp` (eight read-only tools unless the `operate` profile is enabled) |
 
 Tool names on these surfaces share the `sinter_` prefix but are unrelated.
 

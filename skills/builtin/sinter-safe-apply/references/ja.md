@@ -4,13 +4,21 @@
 
 - **この Skill は権限を与えず、何も承認せず、どのツールも有効化できません。**
   読んだことが変更の許可になることはありません。
-- 現在利用できる Sinter の MCP ツールは 8 つの読み取り専用ツールです:
+- 既定の Sinter の MCP ツールは 8 つの読み取り専用ツールです:
   `sinter_get_version`、`sinter_classify_platform`、`sinter_validate_manifest`、
   `sinter_inspect_manifest`、`sinter_plan`、`sinter_list_targets`、
   `sinter_plan_host`、`sinter_audit_host`。
-- **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。ChatGPT や
-  他の MCP クライアントからの適用は存在しません。「tunnel apply」は将来の設計
-  （ADR 0005）にすぎず、利用できません。
+  opt-in の `operate` プロファイル（`sinter serve` では `[operate] enabled =
+  true`、`sinter mcp` では `--profile operate`。v1.17.0+）を
+  有効にすると、ツールが 11 個加わります。そのうち 3 個
+  （`sinter_request_apply`、`sinter_withdraw_request`、`sinter_request_cancel`）
+  は記録を作りますが、Owner の署名なしにホストを変えるものはありません。
+- **MCP 経由の apply ツールはなく**、`sinter serve` も追加しません。opt-in の
+  Tunnel apply（`operate` プロファイル、Linux の runner、v1.17.0+）でも、
+  クライアントにできるのは管理者が公開したレシピの apply を
+  `sinter_request_apply` で**依頼**することだけです。Owner がローカルで再生成
+  した依頼に署名し、`sinter runner` が適用するまで何も変わりません（下の
+  「Tunnel apply」を参照）。
 - 変更を適用するのは**コントローラ上の人間が CLI で行う場合だけ**です:
   `sinter apply`、そして接続リスクのある変更には下記のローカル承認フロー。
 
@@ -92,6 +100,34 @@ sinter approvals list                                         # 未使用、使�
   新しい SSH 接続を開いてから permanent の変更を行います。`nm_connection` は
   ロールバック付きの NetworkManager チェックポイントを使います。**接続が切れた後
   の復旧は決して保証されません。**
+
+## Tunnel apply: 実行前に拒否されるもの（v1.17.1+）
+
+トンネル経由の依頼は、依頼の時点、Owner が承認を準備する時点、runner の時点の
+3 か所で、どこにも接続する前に拒否されます。署名済みの承認があっても拒否は
+解除されません。トンネル経由で拒否されるもの:
+
+- `command` resource と、`file` / `template` の `validate`（対象ホストでプログラム
+  を実行するため）
+- `package`、`dnf_module`、レシピの `env`（root のパッケージマネージャに届くため）
+- `file`、`template`、`directory` の setuid / setgid のモード
+- `user` の特権グループと許可されていないログインシェル、危険な一部の `sysctl`
+  キー、`dnf_repository`
+
+常に拒否されるパスがあります（例: `/etc/sudoers*`、`/etc/ssh/`、`.ssh`
+ディレクトリ、`/etc/passwd`、`/etc/shadow`）。高リスクのパス（例:
+`/etc/systemd/`、PAM、cron、`/root` の下のファイルと、それらのディレクトリ
+そのもの）は class high で、高リスク用の署名の規則が必要です。拒否されるものも、
+コントローラ上で人が判断して `sinter apply` すれば使えます。`validate`、`env`、
+setuid / setgid のモード、特権グループとシェル、危険な `sysctl` キー（例:
+`kernel.modprobe`）、`dnf_repository` の拒否は v1.17.1 で追加
+されました。それより前のトンネルは拒否しないので、公開するレシピから除いて
+ください。上の一覧はすべてではありません。基準は operate policy です。
+
+公開済みの変数ファイルは、トンネル経由では共通の `vars:` と対象の `hosts:` の
+項目だけが使われます。`groups:` 層は使われず、宣言されていない名前は捨てられ、
+どちらも通知されません。グループ変数に頼ったトンネル経由の apply を見かけたら、
+この点を指摘してください。
 
 ## apply 結果の読み方
 

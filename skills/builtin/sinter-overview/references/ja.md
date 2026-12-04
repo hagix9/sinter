@@ -48,13 +48,15 @@ plan はプレビューであり、承認の成果物ではありません。app
   interface / reload、`nm_connection`）には、さらにローカル承認が必要です
   （v1.15.0+）: `sinter plan --approval-request DIR` → 端末で `sinter approve
   REQUEST` → `sinter apply --approval ID`。`sinter-safe-apply` を参照。
-- **MCP 経由の apply ツールはありません**。「tunnel apply」は将来の設計課題
-  （ADR 0005）として存在するだけで、利用できません。
+- **MCP 経由の apply ツールはありません**。opt-in の Tunnel apply（`operate`
+  プロファイル、v1.17.0+）でできるのは、Owner が署名し runner が実行する apply
+  の**依頼**だけです。何が拒否されるかは `sinter-safe-apply` を参照。
 
 ## 現在利用できる Sinter の MCP ツール
 
-`sinter mcp`（stdio、プロトコル `2025-03-26`）が提供するツールはちょうど
-8 つです。すべて読み取り専用です（`readOnlyHint: true`、
+既定では、`sinter mcp`（stdio、プロトコル `2025-03-26`）が提供するツールは
+8 つです（opt-in の `operate` プロファイルで Tunnel apply の依頼用ツールが加わり
+ます。`sinter-safe-apply` を参照）。8 つはすべて読み取り専用です（`readOnlyHint: true`、
 `destructiveHint: false`、`openWorldHint: false`）。
 
 | ツール | 入力 | 内容 |
@@ -93,7 +95,7 @@ MCP が意図的にできないこと:
 |---|---|---|
 | CLI `sinter` | `validate`、`plan`、`apply`、`audit`、`approve`、`approvals list`、`discover`（v1.15.0+）、`secrets`、`plugin`、`mcp`、`serve`（v1.14.0+） | `known_hosts` に鍵が登録されていないホストへの接続 |
 | ドキュメント WebMCP | ブラウザでのドキュメント検索（`sinter_search_docs`、`sinter_list_resources`、`sinter_get_resource`、`sinter_get_compatibility`、`sinter_get_installation`） | Sinter の実行、ホストへの接触 |
-| `sinter serve`（v1.14.0+、Linux） | OpenAI 公式の `tunnel-client` を起動し、それが ChatGPT 向けに `sinter mcp` を動かす | ツールの追加: 同じ 8 つの読み取り専用ツールのみ |
+| `sinter serve`（v1.14.0+、Linux） | OpenAI 公式の `tunnel-client` を起動し、それが ChatGPT 向けに `sinter mcp` を動かす | それ自体はツールを追加しない: `sinter mcp` と同じツール（`operate` プロファイルを有効にしない限り 8 つの読み取り専用ツール） |
 
 これらのサーフェスのツール名は同じ `sinter_` 接頭辞を持ちますが、互いに無関係です。
 

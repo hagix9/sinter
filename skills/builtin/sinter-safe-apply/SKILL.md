@@ -12,13 +12,21 @@ Japanese: [references/ja.md](references/ja.md).
 
 - **This Skill grants no permission, approves nothing and cannot enable any
   tool.** Reading it does not authorize a change.
-- The Sinter MCP tools available today are the eight read-only tools:
+- By default the Sinter MCP tools are the eight read-only tools:
   `sinter_get_version`, `sinter_classify_platform`,
   `sinter_validate_manifest`, `sinter_inspect_manifest`, `sinter_plan`,
   `sinter_list_targets`, `sinter_plan_host`, `sinter_audit_host`.
-- **There is no apply tool over MCP**, and `sinter serve` adds none. Applying
-  through ChatGPT or any MCP client does not exist; a "tunnel apply" is only a
-  future design (ADR 0005), not available.
+  With the opt-in `operate` profile (`[operate] enabled = true` for `sinter
+  serve`, or `sinter mcp --profile operate`; v1.17.0+)
+  eleven more tools are added; three of them (`sinter_request_apply`,
+  `sinter_withdraw_request`, `sinter_request_cancel`) store records, and
+  none of them changes a host without an Owner signature.
+- **There is no apply tool over MCP**, and `sinter serve` adds none. The
+  opt-in Tunnel apply (`operate` profile, Linux runner, v1.17.0+) only lets a
+  client *request* an apply of an administrator-published recipe with
+  `sinter_request_apply`; nothing changes until the Owner signs the locally
+  re-derived request and `sinter runner` applies it (see "Tunnel apply"
+  below).
 - Changes are applied **only by a human on the controller with the CLI**:
   `sinter apply`, and for connection-risk changes the local approval flow
   below.
@@ -105,6 +113,37 @@ sinter approvals list                                         # unused, used, ex
   runtime first, opens a new SSH connection, then makes the permanent change.
   `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
   after a cut connection is never guaranteed.**
+
+## Tunnel apply: what is refused before anything runs (v1.17.1+)
+
+A request through the tunnel is refused at the request, again when the Owner
+prepares the approval and again by the runner, before any connection, and a
+signed approval does not lift the refusal. Refused through the tunnel:
+
+- `command` resources and any `validate` on `file` or `template` (it runs a
+  program on the target);
+- `env` on `package`, `dnf_module` or a recipe (it reaches the root package
+  manager);
+- setuid / setgid modes on `file`, `template` or `directory`;
+- privileged groups and unlisted login shells on `user`, a few dangerous
+  `sysctl` keys, and `dnf_repository`.
+
+Some paths are always refused (for example `/etc/sudoers*`, `/etc/ssh/`,
+`.ssh` directories, `/etc/passwd`, `/etc/shadow`). High-risk paths (for
+example files under `/etc/systemd/`, PAM, cron, `/root`, and those
+directories themselves) are class high and need the high-risk signing rules.
+The refused resources stay available on the controller with `sinter apply`,
+decided by a person. The refusals of `validate`, `env`, setuid / setgid
+modes, privileged groups and shells, dangerous `sysctl` keys (for example
+`kernel.modprobe`) and `dnf_repository` were
+added in v1.17.1; an older tunnel does not refuse them, so keep them out of recipes
+published to it. The list above is not complete; the operate policy is the
+reference.
+
+A published variables file is applied through the tunnel with its common
+`vars:` and the target's `hosts:` entry only; its `groups:` layer is not used
+and undeclared names are dropped, without a message. Point this out when
+someone relies on group variables for a tunnel apply.
 
 ## Reading apply results
 
