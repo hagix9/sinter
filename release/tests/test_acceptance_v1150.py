@@ -948,7 +948,8 @@ class TierAssess(unittest.TestCase):
 
     def test_every_shipped_code_path_is_tier_f(self):
         for path in ("src/package_removal/dnf.rs", "src/package_progress/apt.rs",
-                     "src/resources/exact_removal/rpm.rs", "src/fsbackup.sh", "src/fsstage.sh", "src/cli.rs",
+                     "src/resources/exact_removal/rpm.rs", "src/fsbackup.sh", "src/fsstage.sh", "src/fsvtree.sh",
+                     "src/cli.rs",
                      "plugins/first-party/x.toml", "build.rs", ".cargo/config.toml"):
             with self.subTest(path):
                 c = commit_on(self.repo, [self.docs_only], {path: "// changed\n"}, path)

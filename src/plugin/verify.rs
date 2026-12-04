@@ -427,7 +427,36 @@ pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8], shown: &str) -> Result<T>
 pub enum OpClass {
     Observe,
     Mutate,
+    /// Runs a product's configuration checker against a staged tree: only in
+    /// apply, under the mutation permit, never in plan, audit or MCP; never
+    /// usable as an observe or precheck operation (plugin-platform §3.2,
+    /// audit D-1, threat model TP-25).
+    Validator,
 }
+
+impl OpClass {
+    /// The class as a catalog writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpClass::Observe => "observe",
+            OpClass::Mutate => "mutate",
+            OpClass::Validator => "validator",
+        }
+    }
+    fn article(self) -> &'static str {
+        match self {
+            OpClass::Observe => "an observe",
+            OpClass::Mutate => "a mutate",
+            OpClass::Validator => "a validator",
+        }
+    }
+}
+
+/// The Core-generated slot of a validator template: the main file of the
+/// staged tree (`<root>/.sinter-vtree.XXXXXXXX/<main>`), produced only from
+/// an answer of `fsvtree.sh make` (plugin-platform §6.7). Never a declared
+/// slot and never a recipe value.
+pub const STAGED_ROOT_CONF: &str = "{staged_root_conf}";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgToken {
@@ -439,6 +468,8 @@ pub enum ArgToken {
         prefix: String,
         slot: String,
     },
+    /// [`STAGED_ROOT_CONF`]: validator operations only.
+    StagedRootConf,
 }
 
 /// One catalog operation that passed every Core rule. Only verification
@@ -783,7 +814,12 @@ pub(crate) fn verify_trust(bytes: &[u8], shown: &str) -> Result<TrustIndex> {
             )));
         }
         let mut seen = BTreeSet::new();
-        for op in c.attested_observe.iter().chain(c.allowed_mutate.iter()) {
+        for op in c
+            .attested_observe
+            .iter()
+            .chain(c.allowed_mutate.iter())
+            .chain(c.attested_validator.iter())
+        {
             if !lower_ident(op, 64) {
                 return Err(refuse(format!(
                     "{}: catalog {}: invalid operation id",
@@ -895,6 +931,25 @@ fn template_ok(tmpl: &str, slots: &BTreeMap<String, usize>) -> bool {
     true
 }
 
+/// Observe and validator operations must not carry a mutating-looking token
+/// (lint, a second line behind first-party review).
+fn lint_mutating_tokens(argv: &[ArgToken], op: &str) -> Result<()> {
+    for t in argv {
+        if let ArgToken::Literal(l) | ArgToken::Prefixed { prefix: l, .. } = t {
+            let low = l.to_ascii_lowercase();
+            if MUTATING_OPTION_PREFIXES.iter().any(|p| low.starts_with(p))
+                || MUTATING_WORDS.contains(&low.as_str())
+            {
+                return Err(refuse(format!(
+                    "operation {}: an observe or validator operation carries the mutating-looking token {:?} (lint)",
+                    op, l
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
     if !lower_ident(&d.id, 64) {
         return Err(refuse("invalid operation id"));
@@ -903,9 +958,10 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
     let class = match d.class.as_str() {
         "observe" => OpClass::Observe,
         "mutate" => OpClass::Mutate,
+        "validator" => OpClass::Validator,
         _ => {
             return Err(refuse(format!(
-                "operation {}: class must be observe or mutate",
+                "operation {}: class must be observe, mutate or validator",
                 op
             )))
         }
@@ -924,7 +980,21 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
     }
     let mut argv = Vec::with_capacity(d.argv.len());
     let mut after_dashdash = false;
+    let mut staged_root_conf = 0;
     for t in &d.argv {
+        if t == STAGED_ROOT_CONF {
+            // Core-generated (absolute, from an fsvtree.sh answer), so it may
+            // follow an option literal; only a validator has it.
+            if class != OpClass::Validator {
+                return Err(refuse(format!(
+                    "operation {}: {} is available to validator operations only",
+                    op, STAGED_ROOT_CONF
+                )));
+            }
+            staged_root_conf += 1;
+            argv.push(ArgToken::StagedRootConf);
+            continue;
+        }
         let tok = parse_token(t, after_dashdash, op)?;
         if tok == ArgToken::Literal("--".to_string()) {
             if after_dashdash {
@@ -942,6 +1012,20 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
             "operation {}: more than {} slots",
             op, MAX_SLOTS
         )));
+    }
+    if class == OpClass::Validator {
+        if staged_root_conf != 1 {
+            return Err(refuse(format!(
+                "operation {}: a validator names {} exactly once (it checks the staged tree, never a live file)",
+                op, STAGED_ROOT_CONF
+            )));
+        }
+        if !d.slots.is_empty() {
+            return Err(refuse(format!(
+                "operation {}: a validator has no declared slots (its only value is Core-generated)",
+                op
+            )));
+        }
     }
     let mut used = BTreeSet::new();
     for t in &argv {
@@ -1012,34 +1096,27 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
         )));
     }
     match class {
-        OpClass::Mutate => {
+        OpClass::Mutate | OpClass::Validator => {
             if exit.values().any(|v| v != "ok") {
                 return Err(refuse(format!(
-                    "operation {}: a mutate operation maps exit codes to \"ok\" only",
-                    op
+                    "operation {}: {} operation maps exit codes to \"ok\" only",
+                    op,
+                    class.article()
                 )));
             }
             if !d.stdout_map.is_empty() {
                 return Err(refuse(format!(
-                    "operation {}: a mutate operation has no stdout_map",
-                    op
+                    "operation {}: {} operation has no stdout_map",
+                    op,
+                    class.article()
                 )));
+            }
+            if class == OpClass::Validator {
+                lint_mutating_tokens(&argv, op)?;
             }
         }
         OpClass::Observe => {
-            for t in &argv {
-                if let ArgToken::Literal(l) | ArgToken::Prefixed { prefix: l, .. } = t {
-                    let low = l.to_ascii_lowercase();
-                    if MUTATING_OPTION_PREFIXES.iter().any(|p| low.starts_with(p))
-                        || MUTATING_WORDS.contains(&low.as_str())
-                    {
-                        return Err(refuse(format!(
-                            "operation {}: an observe operation carries the mutating-looking token {:?} (lint)",
-                            op, l
-                        )));
-                    }
-                }
-            }
+            lint_mutating_tokens(&argv, op)?;
             if !d.stdout_map.is_empty() {
                 if exit.values().any(|v| v != "ok") {
                     return Err(refuse(format!(
@@ -1076,6 +1153,7 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
     let enabled = match class {
         OpClass::Observe => trusted.attested_observe.contains(&d.id),
         OpClass::Mutate => trusted.allowed_mutate.contains(&d.id),
+        OpClass::Validator => trusted.attested_validator.contains(&d.id),
     };
     Ok(VerifiedOp {
         id: d.id.clone(),
@@ -1095,7 +1173,19 @@ fn verify_op(d: &OpDef, trusted: &TrustedCatalog) -> Result<VerifiedOp> {
 /// version 0.3.0).
 #[cfg(test)]
 pub(crate) fn verify_catalog_text_for_test(text: &str) -> Result<VerifiedCatalog> {
+    verify_catalog_text_trusted_for_test(text, &[], &[], &[])
+}
+
+/// Tests: like [`verify_catalog_text_for_test`] with the given trust lists.
+#[cfg(test)]
+pub(crate) fn verify_catalog_text_trusted_for_test(
+    text: &str,
+    observe: &[&str],
+    mutate: &[&str],
+    validator: &[&str],
+) -> Result<VerifiedCatalog> {
     use sha2::Digest;
+    let own = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let sha: String = sha2::Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{:02x}", b))
@@ -1104,8 +1194,9 @@ pub(crate) fn verify_catalog_text_for_test(text: &str) -> Result<VerifiedCatalog
         id: "firewalld".into(),
         version: "0.3.0".into(),
         sha256: sha.clone(),
-        attested_observe: Vec::new(),
-        allowed_mutate: Vec::new(),
+        attested_observe: own(observe),
+        allowed_mutate: own(mutate),
+        attested_validator: own(validator),
     };
     let leaked: &'static str = Box::leak(sha.clone().into_boxed_str());
     let fp = [super::FirstPartyCatalog {
@@ -1167,6 +1258,7 @@ pub(crate) fn verify_catalog(
     for (list, class) in [
         (&trusted.attested_observe, OpClass::Observe),
         (&trusted.allowed_mutate, OpClass::Mutate),
+        (&trusted.attested_validator, OpClass::Validator),
     ] {
         for id in list {
             match ops.get(id) {
@@ -1180,11 +1272,7 @@ pub(crate) fn verify_catalog(
                     return Err(refuse(format!(
                         "{}: the trust file lists {} operation {} under the wrong class",
                         shown,
-                        if op.class == OpClass::Observe {
-                            "observe"
-                        } else {
-                            "mutate"
-                        },
+                        op.class.as_str(),
                         id
                     )))
                 }
@@ -1218,10 +1306,10 @@ fn usable<'a>(
             "{}: operation {} is not {} in the trust file",
             ctx,
             id,
-            if class == OpClass::Observe {
-                "attested"
-            } else {
+            if class == OpClass::Mutate {
                 "allowed"
+            } else {
+                "attested"
             }
         )));
     }
@@ -1246,16 +1334,8 @@ fn defined<'a>(
             "{}: operation {} is {} operation; {} operation is required here",
             ctx,
             id,
-            if op.class == OpClass::Observe {
-                "an observe"
-            } else {
-                "a mutate"
-            },
-            if class == OpClass::Observe {
-                "an observe"
-            } else {
-                "a mutate"
-            }
+            op.class.article(),
+            class.article()
         )));
     }
     Ok(op)

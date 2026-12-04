@@ -24,6 +24,31 @@ All notable changes to Sinter are documented in this file.
   files; `sinter plugin list --json` reports `plugin_format` and `types`. No format-2 plugin is
   registered in this release; format 1 (firewalld 0.1.0–0.3.0), the trust file and the catalog
   registry are unchanged.
+- **Managed publication of plugin configuration files (v1.18.0 P2, not yet reachable from
+  recipes).** The pipeline that later product plugins use to change configuration files: Sinter
+  leftovers and include placements that could read a staging place are refused before anything
+  is written; changed files are staged beside their destination with owner, mode and preserved
+  attributes; with a staged tree, a private copy of the configuration is built by a third fixed
+  script (`src/fsvtree.sh`: `make`, `put`, `discard`; constant, SHA-256 pinned, never renames to
+  a live name, never follows a symbolic link, never reads a file) and checked by a new catalog
+  operation class `validator` before anything is published; live files are re-checked, published
+  included-first, then verified, including the SELinux label (a replaced file keeps its label, a
+  new file has the policy default type; a check that cannot be made is reported as NOT VERIFIED).
+  Pre-images stay in controller memory. A reload handler is judged by an effect probe
+  (`worker_generation`: master unchanged, a new worker generation, the old one drained, no
+  `[emerg]` line). New reason codes in this path: `path_refused`, `observe_failed`,
+  `validation_failed`, `validation_unknown`, `publish_failed`, `publish_unknown`,
+  `reload_failed`, `reload_not_effective`, `reload_unknown`. Validators are enabled only by a new
+  optional trust-file list `attested_validator`; `sinter plugin install` never adds one and keeps
+  an existing list. No product plugin uses the pipeline yet; plan, audit, the tunnel and MCP
+  cannot reach it. After the independent audit of P2: the include scanner follows the Nginx
+  backslash-escape rules and refuses any token it cannot classify (an escaped quote no longer
+  hides an include); an Apache-family pattern that matches the staging directory or an ancestor
+  of it counts as reaching it; the probe reads the new error-log bytes from the recorded offset
+  to the end and checks the log's size and identity around the read, and a log it cannot read
+  completely (rotated, truncated, more than 64 KiB new) never lets a reload count as effective;
+  the staged tree no longer mirrors dot files the product's glob skips; a tree or staging
+  directory left after success is listed as a leftover.
 
 ### Security
 

@@ -3,7 +3,11 @@
 Status: DESIGN, 2026-12-02; revision R1 2026-12-03 after the independent
 audit (TP-06, TP-13, TP-16, TP-21, TP-22, TP-25, TP-34 revised; TP-18,
 TP-35, TP-53 added; residual risk 3 corrected). Companion of `plugin-platform.md` and
-ADR 0008. Nothing implemented. Extends the v1.17.0 foundation's §2.1
+ADR 0008. Implementation status (2026-12-04): P0 and P1 implemented, P2
+(publication pipeline, `fsvtree.sh`, validator class, label check, effect
+probe) implemented on `work/v1.18.0-p2`, none released; see
+`plugin-platform.md` §15. The row markers below are the design-time
+classification. Extends the v1.17.0 foundation's §2.1
 (execution boundary, Owner decision A-03) and §2.2 (configuration content
 boundary, audit R2 H-1), ADR 0003 (T1–T9) and ADR 0005 §11. Where those
 documents already state a control, this file references it instead of

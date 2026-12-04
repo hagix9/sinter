@@ -369,15 +369,23 @@ fn catalog_entry_text(
     sha: &str,
     obs: &[String],
     mutate: &[String],
+    validator: &[String],
 ) -> String {
-    format!(
+    let mut text = format!(
         "[[catalog]]\nid = \"{}\"\nversion = \"{}\"\nsha256 = \"{}\"\nattested_observe = {}\nallowed_mutate = {}\n",
         id,
         version,
         sha,
         list_text(obs),
         list_text(mutate)
-    )
+    );
+    // Written only when the Owner attested validators (plugin-platform
+    // §3.2): a rebuilt trust file keeps them, and files without them stay
+    // byte-identical to earlier releases.
+    if !validator.is_empty() {
+        text.push_str(&format!("attested_validator = {}\n", list_text(validator)));
+    }
+    text
 }
 
 fn plugin_entry_text(id: &str, version: &str, sha: &str) -> String {
@@ -394,6 +402,7 @@ fn same_catalog(a: &TrustedCatalog, b: &TrustedCatalog) -> bool {
         && a.sha256 == b.sha256
         && set(&a.attested_observe) == set(&b.attested_observe)
         && set(&a.allowed_mutate) == set(&b.allowed_mutate)
+        && set(&a.attested_validator) == set(&b.attested_validator)
 }
 
 fn same_plugin(a: &TrustedPlugin, b: &TrustedPlugin) -> bool {
@@ -550,6 +559,10 @@ pub(crate) fn plan_install_with(
         sha256: e.catalog_sha256.to_string(),
         attested_observe: observe.clone(),
         allowed_mutate: allowed.clone(),
+        // install never attests validators (no first-party catalog has one
+        // in P2); an existing entry that lists some therefore differs and
+        // is never changed by install.
+        attested_validator: Vec::new(),
     };
     let want_plugin = TrustedPlugin {
         id: e.id.to_string(),
@@ -607,6 +620,7 @@ pub(crate) fn plan_install_with(
                 e.catalog_sha256,
                 &observe,
                 &allowed,
+                &[],
             ));
         }
         if add_plugin_entry {
@@ -732,6 +746,7 @@ fn clone_catalog(c: &TrustedCatalog) -> TrustedCatalog {
         sha256: c.sha256.clone(),
         attested_observe: c.attested_observe.clone(),
         allowed_mutate: c.allowed_mutate.clone(),
+        attested_validator: c.attested_validator.clone(),
     }
 }
 
@@ -1129,6 +1144,7 @@ fn rebuild_trust(
             &c.sha256,
             &c.attested_observe,
             &c.allowed_mutate,
+            &c.attested_validator,
         ));
     }
     for p in &tf.plugin {

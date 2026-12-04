@@ -33,6 +33,11 @@ pub struct TrustedCatalog {
     /// Mutate operations the Owner allows apply to run.
     #[serde(default)]
     pub allowed_mutate: Vec<String>,
+    /// Validator operations the Owner attests (class `validator`,
+    /// plugin-platform §3.2, audit D-1): they run product code as root, only
+    /// in apply, under the mutation permit, against a staged tree.
+    #[serde(default)]
+    pub attested_validator: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +62,7 @@ pub struct CatalogFile {
 #[serde(deny_unknown_fields)]
 pub struct OpDef {
     pub id: String,
-    /// `observe` or `mutate`.
+    /// `observe`, `mutate` or `validator`.
     pub class: String,
     pub program: String,
     pub argv: Vec<String>,

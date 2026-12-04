@@ -388,7 +388,7 @@ pub(crate) enum PublishKind {
 /// [`TargetFs::stage_link`] and left in place until it is published or
 /// discarded.
 #[derive(Debug, Clone)]
-pub(crate) struct StagedObject {
+pub struct StagedObject {
     dir: String,
     staged: crate::fsstage::Staged,
     link: bool,
@@ -852,6 +852,249 @@ impl TargetFs {
         req.sensitive = sensitive;
         req.timeout_secs = timeout_secs;
         req
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 P2: the staged validation tree, the validator channel and the
+    // effect-probe observations (plugin-platform §6.3–§6.8, OD-P5, OD-P11)
+    // -----------------------------------------------------------------------
+
+    /// Run one step of the fixed tree script (`crate::fsvtree`). It always
+    /// runs as the invocation's own identity (never a tree account): the
+    /// configuration roots it works in are trusted directories.
+    fn fsvtree_run(&mut self, op_args: &[String], stdin: Option<Vec<u8>>) -> Result<Output> {
+        self.identity_memo.clear();
+        let args = crate::fsvtree::argv(op_args);
+        let mut req = ExecRequest::new(crate::fsvtree::PROGRAM);
+        req.args = args;
+        req.env = base_env();
+        req.env.insert("HOME".to_string(), self.home_env());
+        req.stdin = stdin;
+        self.ex.run(&req)
+    }
+
+    /// `fsvtree.sh make`: a fresh private tree directly in `root` (whose
+    /// `device:inode` the caller observed). Requires the mutation permit.
+    pub(crate) fn vtree_make(
+        &mut self,
+        _permit: &MutationPermit,
+        root: &str,
+        root_id: &str,
+    ) -> std::result::Result<crate::fsvtree::Tree, crate::plugin::publish::Fail> {
+        use crate::plugin::publish::Fail;
+        let a = crate::fsvtree::make_args(root, root_id)
+            .ok_or_else(|| Fail::failed("the configuration root is not a valid tree root"))?;
+        let out = self
+            .fsvtree_run(&a, None)
+            .map_err(|e| vtree_error_fail(&e))?;
+        match out.completion {
+            Completion::Exited(0) => {
+                crate::fsvtree::parse_made(&out, root, root_id).ok_or_else(|| {
+                    Fail::unknown(
+                        "making the validation tree gave an answer that was not understood; a \
+                     .sinter-vtree.* directory may remain",
+                    )
+                })
+            }
+            Completion::Exited(c) if c == crate::fsvtree::EXIT_REJECT => Err(Fail::failed(
+                crate::fsvtree::reject_reason(&out)
+                    .unwrap_or_else(|| "the configuration root could not be proven".to_string()),
+            )),
+            Completion::Exited(c) => Err(Fail::failed(format!(
+                "making the validation tree failed (exit {}): {}",
+                c,
+                Self::fsstage_diagnostic(&out, self.redact)
+            ))),
+            Completion::Signaled(s) => Err(Fail::unknown(format!(
+                "making the validation tree was terminated by signal {}",
+                s
+            ))),
+            Completion::Indeterminate { ref reason, .. } => Err(Fail::unknown(reason.clone())),
+        }
+    }
+
+    /// `fsvtree.sh put`: one new file in the tree (content on standard input).
+    pub(crate) fn vtree_put(
+        &mut self,
+        _permit: &MutationPermit,
+        tree: &crate::fsvtree::Tree,
+        rel: &str,
+        mode: u32,
+        bytes: &[u8],
+    ) -> std::result::Result<(), crate::plugin::publish::Fail> {
+        use crate::plugin::publish::Fail;
+        if bytes.len() > crate::fsvtree::MAX_PUT_BYTES {
+            return Err(Fail::failed(
+                "a file is larger than the validation tree limit",
+            ));
+        }
+        let a = crate::fsvtree::put_args(tree, rel, mode)
+            .ok_or_else(|| Fail::failed("not a valid path or mode in the validation tree"))?;
+        let out = self
+            .fsvtree_run(&a, Some(bytes.to_vec()))
+            .map_err(|e| vtree_error_fail(&e))?;
+        match out.completion {
+            Completion::Exited(0) => Ok(()),
+            Completion::Exited(c) if c == crate::fsvtree::EXIT_REJECT => Err(Fail::failed(
+                crate::fsvtree::reject_reason(&out)
+                    .unwrap_or_else(|| "the validation tree could not be proven".to_string()),
+            )),
+            Completion::Exited(c) => Err(Fail::failed(format!(
+                "writing the validation tree failed (exit {}): {}",
+                c,
+                Self::fsstage_diagnostic(&out, self.redact)
+            ))),
+            Completion::Signaled(s) => Err(Fail::unknown(format!(
+                "writing the validation tree was terminated by signal {}",
+                s
+            ))),
+            Completion::Indeterminate { ref reason, .. } => Err(Fail::unknown(reason.clone())),
+        }
+    }
+
+    /// `fsvtree.sh discard`: empty the tree through its held descriptor and
+    /// remove it by name only after proving its identity. Never reports a
+    /// success it did not prove.
+    pub(crate) fn vtree_discard(
+        &mut self,
+        _permit: &MutationPermit,
+        tree: &crate::fsvtree::Tree,
+    ) -> Cleanup {
+        let a = crate::fsvtree::discard_args(tree);
+        match self.fsvtree_run(&a, None) {
+            Ok(out) => match out.completion {
+                Completion::Exited(0) | Completion::Exited(5) => {
+                    crate::fsvtree::parse_cleanup(&out)
+                }
+                _ => Cleanup::Unknown,
+            },
+            Err(_) => Cleanup::Unknown,
+        }
+    }
+
+    /// The validator channel: like [`Self::plugin_mutate`], only for a
+    /// [`crate::plugin::exec::ValidatorCall`] (an attested validator whose
+    /// only value is the staged main file) and only with the mutation permit,
+    /// so plan, audit and MCP can never reach it.
+    pub(crate) fn plugin_validate(
+        &mut self,
+        _permit: &MutationPermit,
+        call: &crate::plugin::exec::ValidatorCall,
+    ) -> Result<Output> {
+        self.identity_memo.clear();
+        let req = self.plugin_request(
+            call.program(),
+            call.argv(),
+            call.sensitive(),
+            call.timeout_secs(),
+        );
+        self.ex.run(&req).map_err(|mut e| {
+            e.message = format!("validator {}: {}", call.op_id(), e.message);
+            e
+        })
+    }
+
+    /// The read-only effect-probe channel (OD-P5): only the fixed shapes of
+    /// [`crate::plugin::probe::ProbeCommand`] (`ps`, `tail -c +<offset>`,
+    /// `matchpathcon -n`), checked again here.
+    pub(crate) fn probe_observe(
+        &mut self,
+        cmd: &crate::plugin::probe::ProbeCommand,
+    ) -> Result<Output> {
+        if !crate::plugin::probe::is_probe_shape(cmd.program(), cmd.args()) {
+            return Err(SinterError::apply(
+                "internal error: not an effect-probe observation",
+            ));
+        }
+        self.batch.forget();
+        let req = self.argv_request(cmd.program(), cmd.args(), false);
+        self.ex.run(&req)
+    }
+
+    /// The SELinux mode of the target (`getenforce`); anything not understood
+    /// is `Unknown`, which the label check reports as NOT VERIFIED.
+    pub(crate) fn selinux_mode(&mut self) -> crate::plugin::publish::SelinuxMode {
+        use crate::plugin::publish::SelinuxMode;
+        match self.run_argv(GETENFORCE, &[]) {
+            Ok(out) if matches!(out.completion, Completion::Exited(0)) => {
+                match String::from_utf8_lossy(&out.stdout).trim() {
+                    "Enforcing" => SelinuxMode::Enforcing,
+                    "Permissive" => SelinuxMode::Permissive,
+                    "Disabled" => SelinuxMode::Disabled,
+                    _ => SelinuxMode::Unknown,
+                }
+            }
+            _ => SelinuxMode::Unknown,
+        }
+    }
+
+    /// The policy default context of a path (`matchpathcon -n`).
+    pub(crate) fn policy_default_label(
+        &mut self,
+        path: &str,
+    ) -> std::result::Result<String, String> {
+        let cmd = crate::plugin::probe::ProbeCommand::matchpathcon(path)
+            .ok_or_else(|| "not a path matchpathcon is asked about".to_string())?;
+        match self.probe_observe(&cmd) {
+            Ok(out) if matches!(out.completion, Completion::Exited(0)) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let line = text.trim();
+                if line.is_empty() || line.contains('\n') || line.contains(char::is_whitespace) {
+                    Err("matchpathcon gave an answer that was not understood".to_string())
+                } else {
+                    Ok(line.to_string())
+                }
+            }
+            Ok(out) => Err(format!("matchpathcon failed ({:?})", out.completion)),
+            Err(e) => Err(e.message),
+        }
+    }
+
+    /// The names directly in a trusted directory (leftover check, unmanaged
+    /// files of a managed include directory): `find -P <dir> -mindepth 1
+    /// -maxdepth 1 -printf '%f\0'`, never following a link. A name with a
+    /// byte outside the portable set is returned as it is; callers match
+    /// names, they never build paths from an unchecked one.
+    pub(crate) fn dir_entries(&mut self, dir: &str) -> Result<Vec<String>> {
+        self.check_trusted_parents_observed(dir)?;
+        // The directory itself, never followed: a link or anything else
+        // would list nothing and hide a leftover.
+        let st = self.inspect(dir)?;
+        if st.kind != ObjKind::Dir {
+            return Err(SinterError::apply(format!(
+                "{} is not a directory (a {}); its entries are not listed",
+                if self.redact { "the entry" } else { dir },
+                st.kind.describe()
+            )));
+        }
+        let out = self.run_argv(
+            FIND,
+            &[
+                "-P".to_string(),
+                dir.to_string(),
+                "-mindepth".to_string(),
+                "1".to_string(),
+                "-maxdepth".to_string(),
+                "1".to_string(),
+                "-printf".to_string(),
+                "%f\\0".to_string(),
+            ],
+        )?;
+        match out.completion {
+            Completion::Exited(0) => Ok(out
+                .stdout
+                .split(|b| *b == 0)
+                .filter(|n| !n.is_empty())
+                .map(|n| String::from_utf8_lossy(n).into_owned())
+                .collect()),
+            Completion::Indeterminate { ref reason, .. } => {
+                Err(SinterError::indeterminate(reason.clone()))
+            }
+            _ => Err(SinterError::apply(format!(
+                "the entries of {} could not be listed",
+                if self.redact { "the directory" } else { dir }
+            ))),
+        }
     }
 
     /// The statistics handle of the executor (performance measurement).
@@ -4831,6 +5074,29 @@ pub fn b64_encode(data: &[u8]) -> String {
         }
     }
     out
+}
+
+const GETENFORCE: &str = "/usr/sbin/getenforce";
+const FIND: &str = "/usr/bin/find";
+
+/// A tree-script step that did not run to an answer: indeterminate when the
+/// error says so.
+pub(crate) fn vtree_error_fail(e: &SinterError) -> crate::plugin::publish::Fail {
+    if e.kind == crate::error::ErrorKind::Indeterminate {
+        crate::plugin::publish::Fail::unknown(e.message.clone())
+    } else {
+        crate::plugin::publish::Fail::failed(e.message.clone())
+    }
+}
+
+/// The SELinux label in a `security.selinux` value as `getfattr -e base64`
+/// reports it (`0s<base64>`, trailing NUL dropped). `None` when it is not
+/// that form or not printable.
+pub(crate) fn selinux_label_of(raw: &str) -> Option<String> {
+    let b = b64_decode(raw.strip_prefix("0s")?)?;
+    let b = b.strip_suffix(&[0]).unwrap_or(&b);
+    let s = std::str::from_utf8(b).ok()?;
+    (!s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic())).then(|| s.to_string())
 }
 
 /// Strict standard-alphabet base64 decoder (padding required). Returns None

@@ -4,7 +4,9 @@
   revision R1 2026-12-03** after the independent audit
   (`AUDIT-PLUGIN-PLATFORM.md`, CONDITIONAL GO): §3.8 corrected, §3.9–§3.12
   added for conditions C-1…C-4.
-  Nothing here is implemented. Implementation needs the Owner's decisions in
+  Implementation status (2026-12-04): P0, P1 and P2 are implemented on
+  development branches and not released (`plugin-platform.md` §15).
+  Implementation needs the Owner's decisions in
   `docs/design/v1.18.0/plugin-platform.md` §13 and an independent audit of
   this record, the design and the threat model
   (`docs/design/v1.18.0/plugin-threat-model.md`).

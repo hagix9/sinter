@@ -776,7 +776,7 @@ fn catalog_rules_refuse_unsafe_operations_even_when_pinned() {
             "class",
             "class = \"observe\"",
             "class = \"admin\"",
-            "observe or mutate",
+            "observe, mutate or validator",
         ),
         (
             "timeout 0",

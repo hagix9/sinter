@@ -26,6 +26,7 @@ pub mod filemerge;
 pub(crate) mod filemerge_engine;
 pub mod fsbackup;
 pub mod fsstage;
+pub mod fsvtree;
 pub mod hostname;
 pub(crate) mod hostname_engine;
 pub mod inifile;
