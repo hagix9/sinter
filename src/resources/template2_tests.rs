@@ -686,6 +686,93 @@ fn output_limit_4_mib() {
     assert_eq!(fx.err(&body).code, "template_output_limit");
 }
 
+/// Audit T1 L-1: a loop variable may have the name of a filter's working
+/// key (`pipe`, `pipe_default`); the filter neither reads nor removes it.
+#[test]
+fn loop_variables_named_like_the_filter_working_keys_survive() {
+    let fx = Fx::new()
+        .var("l", list(vec![s("a"), s("b")]))
+        .var("w", s("X"));
+    for name in ["pipe", "pipe_default", "p"] {
+        let body = format!(
+            "{{% for {name} in vars.l %}}{{{{ vars.w | quote | lower }}}}{{{{ {name} }}}};{{% endfor %}}"
+        );
+        assert_eq!(fx.text(&body), "\"x\"a;\"x\"b;", "{name}");
+        // `default` after a native filter, and an absent value through it.
+        let body = format!(
+            "{{% for {name} in vars.l %}}{{{{ vars.w | string | default(\"d\") }}}}{{{{ {name} }}}};{{% endfor %}}"
+        );
+        assert_eq!(fx.text(&body), "Xa;Xb;", "{name}");
+        // Nested loops with both names, and a filter inside each.
+        let body = "{% for pipe in vars.l %}{% for pipe_default in vars.l %}{{ pipe | string | upper }}{{ pipe_default | string | lower }}{{ pipe }},{% endfor %}{% endfor %}";
+        assert_eq!(fx.text(body), "Aaa,Aba,Bab,Bbb,", "{name}");
+    }
+}
+
+/// Audit T1 L-2: `indent` and `join` check the length of their result
+/// against the output limit before they build it; the limit and the error
+/// are those of the rendered text.
+#[test]
+fn indent_and_join_check_the_output_limit_before_building() {
+    // 1000 lines "a", indented by 4 including the first: 1999 + 4000 bytes.
+    let text = vec!["a"; 1000].join("\n");
+    let exact = text.len() + 1000 * 4;
+    let fx = Fx::new().var("t", s(&text));
+    let body = "{{ vars.t | indent(4, first=true) | length }}";
+    let at = |n: usize| Limits {
+        output: n,
+        ..Limits::default()
+    };
+    match fx.render_with(body, at(exact)).unwrap() {
+        Rendered::Text { text, .. } => assert_eq!(text, exact.to_string()),
+        Rendered::Unknown => panic!("unknown"),
+    }
+    let e = fx.render_with(body, at(exact - 1)).unwrap_err();
+    assert_eq!(e.code, "template_output_limit");
+    assert!(e
+        .message()
+        .contains(&format!("larger than {} bytes", exact - 1)));
+    // Blank lines get no pad and are not counted.
+    let fx2 = Fx::new().var("t", s("a\n\n\r\nb"));
+    let exact2 = "a\n\n\r\nb".len() + 2 * 3;
+    assert!(fx2
+        .render_with("{{ vars.t | indent(3, first=true) | length }}", at(exact2))
+        .is_ok());
+    assert_eq!(
+        fx2.render_with(
+            "{{ vars.t | indent(3, first=true) | length }}",
+            at(exact2 - 1)
+        )
+        .unwrap_err()
+        .code,
+        "template_output_limit"
+    );
+    // The default limit: 2 MiB of short lines and the widest pad stops
+    // before the text is built.
+    let big = "a\n".repeat(1024 * 1024);
+    let fx3 = Fx::new().var("t", s(&big));
+    assert_eq!(
+        fx3.err("{{ vars.t | indent(64, first=true) | length }}")
+            .code,
+        "template_output_limit"
+    );
+    // join: 100 items of 10 bytes and 99 two-byte separators.
+    let items: Vec<Value> = (0..100).map(|i| s(&format!("{i:010}"))).collect();
+    let exact = 100 * 10 + 99 * 2;
+    let fx = Fx::new().var("xs", list(items));
+    let body = "{{ vars.xs | join(\", \") | length }}";
+    assert!(fx.render_with(body, at(exact)).is_ok());
+    let e = fx.render_with(body, at(exact - 1)).unwrap_err();
+    assert_eq!(e.code, "template_output_limit");
+    // An empty list and one item have no separator.
+    let fx = Fx::new().var("xs", list(vec![s("abc")]));
+    assert!(fx.render_with(body, at(3)).is_ok());
+    assert_eq!(
+        fx.render_with(body, at(2)).unwrap_err().code,
+        "template_output_limit"
+    );
+}
+
 #[test]
 fn iteration_limit_100000() {
     let n = MAX_ITERATIONS;

@@ -51,6 +51,10 @@ pub(crate) const MAX_ITERATIONS: usize = 100_000;
 pub(crate) const MAX_FUEL: usize = 1_000_000;
 /// Most bytes of the rendered text.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+/// The working keys of a filter applied after a native one (not
+/// identifiers, so never a loop variable or a `with.vars` key).
+const PIPE_KEY: &str = "__|pipe";
+const PIPE_DEFAULT_KEY: &str = "__|pipe_default";
 /// Wall-clock safety net behind [`MAX_FUEL`] (non-deterministic).
 pub(crate) const MAX_RENDER_TIME: Duration = Duration::from_secs(2);
 /// Most filters after one `{{ }}` expression.
@@ -1615,16 +1619,24 @@ impl Ctx<'_, '_> {
         Ok(v)
     }
 
+    fn output_limit(&self, pos: Pos) -> TemplateError {
+        self.output_limit_at(Some(pos))
+    }
+
+    fn output_limit_at(&self, pos: Option<Pos>) -> TemplateError {
+        TemplateError::new(
+            "template_output_limit",
+            pos,
+            format!(
+                "the rendered text would be larger than {} bytes",
+                self.limits.output
+            ),
+        )
+    }
+
     fn emit(&mut self, s: &str, pos: Option<Pos>) -> Result<(), TemplateError> {
         if self.out.len().saturating_add(s.len()) > self.limits.output {
-            return Err(TemplateError::new(
-                "template_output_limit",
-                pos,
-                format!(
-                    "the rendered text would be larger than {} bytes",
-                    self.limits.output
-                ),
-            ));
+            return Err(self.output_limit_at(pos));
         }
         self.out.push_str(s);
         Ok(())
@@ -1808,21 +1820,28 @@ impl Ctx<'_, '_> {
         let sens = v.sensitive || args.iter().any(|a| a.sensitive);
         // E0 filters after a native one: the same E0 function, on the value.
         if f.kind == FilterKind::Default || f.kind.e0().is_some() {
-            const PIPE: &str = "__pipe";
-            let arg = Expr::TemplateVar(PIPE.to_string());
+            // Working keys that no loop variable (`__` + an ASCII
+            // identifier) and no `with.vars` key can be: `|` is not an
+            // identifier character, and the expression below is built
+            // here, never parsed from the body (audit T1 L-1).
+            let arg = Expr::TemplateVar(PIPE_KEY.to_string());
             let e = match f.kind.e0() {
                 Some(func) => Expr::Call(func, vec![arg]),
-                None => Expr::Coalesce(vec![arg, Expr::TemplateVar("__pipe_default".into())]),
+                None => Expr::Coalesce(vec![arg, Expr::TemplateVar(PIPE_DEFAULT_KEY.into())]),
             };
-            let saved = self.tmap.insert(PIPE.to_string(), v);
-            if let Some(d) = args.pop() {
-                self.tmap.insert("__pipe_default".to_string(), d);
-            }
+            let saved = self.tmap.insert(PIPE_KEY.to_string(), v);
+            let saved_default = match args.pop() {
+                Some(d) => self.tmap.insert(PIPE_DEFAULT_KEY.to_string(), d),
+                None => self.tmap.remove(PIPE_DEFAULT_KEY),
+            };
             let r = self.eval(&e, 3, pos);
-            self.tmap.remove(PIPE);
-            self.tmap.remove("__pipe_default");
+            self.tmap.remove(PIPE_KEY);
+            self.tmap.remove(PIPE_DEFAULT_KEY);
             if let Some(s) = saved {
-                self.tmap.insert(PIPE.to_string(), s);
+                self.tmap.insert(PIPE_KEY.to_string(), s);
+            }
+            if let Some(s) = saved_default {
+                self.tmap.insert(PIPE_DEFAULT_KEY.to_string(), s);
             }
             return r;
         }
@@ -1859,6 +1878,14 @@ impl Ctx<'_, '_> {
                     }
                 }
                 self.charge(items.len(), Some(pos))?;
+                // The length before the text is built (audit T1 L-2).
+                let len = parts
+                    .iter()
+                    .fold(0usize, |n, p| n.saturating_add(p.len()))
+                    .saturating_add(sep.len().saturating_mul(parts.len().saturating_sub(1)));
+                if len > self.limits.output {
+                    return Err(self.output_limit(pos));
+                }
                 Value::Str(parts.join(&sep))
             }
             FilterKind::Indent => {
@@ -1891,8 +1918,20 @@ impl Ctx<'_, '_> {
                         val.type_name()
                     )));
                 };
+                // The length before the text is built (audit T1 L-2): every
+                // non-blank line gets the pad, except the first unless
+                // `first`.
+                let padded = s
+                    .split('\n')
+                    .enumerate()
+                    .filter(|(i, line)| (*i > 0 || first) && !(line.is_empty() || *line == "\r"))
+                    .count();
+                self.charge(s.len() / 64 + 1, Some(pos))?;
+                if s.len().saturating_add(padded.saturating_mul(width)) > self.limits.output {
+                    return Err(self.output_limit(pos));
+                }
                 let pad = " ".repeat(width);
-                let mut res = String::with_capacity(s.len());
+                let mut res = String::with_capacity(s.len() + padded * width);
                 for (i, line) in s.split('\n').enumerate() {
                     if i > 0 {
                         res.push('\n');
@@ -1903,17 +1942,7 @@ impl Ctx<'_, '_> {
                     }
                     res.push_str(line);
                 }
-                self.charge(s.len() / 64 + 1, Some(pos))?;
-                if res.len() > self.limits.output {
-                    return Err(TemplateError::new(
-                        "template_output_limit",
-                        Some(pos),
-                        format!(
-                            "the rendered text would be larger than {} bytes",
-                            self.limits.output
-                        ),
-                    ));
-                }
+                debug_assert_eq!(res.len(), s.len() + padded * width);
                 Value::Str(res)
             }
             FilterKind::Sort => {
