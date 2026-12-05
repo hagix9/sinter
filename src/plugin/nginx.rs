@@ -133,7 +133,7 @@ fn plain_token(s: &str) -> bool {
 
 /// A server name: labels of letters, digits, `-` and `_` separated by
 /// single dots; no leading or trailing dot or `-` (no wildcard, no regex).
-fn server_name_ok(s: &str) -> bool {
+pub(crate) fn server_name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
         && s.split('.').all(|l| {
@@ -151,7 +151,7 @@ fn index_ok(s: &str) -> bool {
     plain_token(s) && !s.contains('/') && s != "." && s != ".."
 }
 
-fn strs<'a>(v: Option<&'a Value>, field: &str) -> Result<Vec<&'a str>, String> {
+pub(crate) fn strs<'a>(v: Option<&'a Value>, field: &str) -> Result<Vec<&'a str>, String> {
     match v {
         None => Ok(Vec::new()),
         Some(Value::List(items)) => items
@@ -165,7 +165,7 @@ fn strs<'a>(v: Option<&'a Value>, field: &str) -> Result<Vec<&'a str>, String> {
     }
 }
 
-fn flag(v: Option<&Value>, field: &str) -> Result<bool, String> {
+pub(crate) fn flag(v: Option<&Value>, field: &str) -> Result<bool, String> {
     match v {
         None => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),
@@ -245,6 +245,7 @@ pub fn dialect(main_conf: &str) -> DialectSpec {
         contexts: vec![vec!["http".to_string()]],
         relative_base: base,
         literal_may_be_directory: false,
+        relative_in_tree: true,
     }
 }
 

@@ -68,6 +68,12 @@ pub struct DialectSpec {
     /// Whether a literal argument may name a directory (Apache) or always
     /// names a file (Nginx).
     pub literal_may_be_directory: bool,
+    /// Whether a relative include resolves inside the staged tree (Nginx:
+    /// against the directory of the `-c` file, so the tree mirrors it, PoC
+    /// T2) or against a base outside the tree (Apache: `ServerRoot`,
+    /// measured on Rocky Linux 10 with httpd 2.4.63 in v1.18.0 P4: the live
+    /// file is read in place and must stay inside the declared roots).
+    pub relative_in_tree: bool,
 }
 
 /// One include directive found by the scanner.
@@ -413,9 +419,30 @@ fn scan_block(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
     Ok(found)
 }
 
-fn scan_line(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
+/// One directive line of a [`Family::Line`] configuration, as the walker
+/// sees it.
+struct LineDirective<'a> {
+    name: &'a str,
+    /// The text after the name, without the surrounding blanks.
+    args: &'a str,
+    /// Byte offset of `args` in the source.
+    arg_off: usize,
+    line: usize,
+    /// Enclosing containers, lower-case, outermost first.
+    context: &'a [String],
+    /// Whether the line continues the previous one or is continued.
+    continued: bool,
+}
+
+/// Walk the directive lines of a [`Family::Line`] configuration (Apache):
+/// comment lines and blank lines skipped, `<Section>`…`</Section>`
+/// containers tracked (unbalanced or unclosed ones refused), control
+/// characters refused.
+fn walk_line(
+    src: &str,
+    on: &mut dyn FnMut(&LineDirective<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut stack: Vec<String> = Vec::new();
-    let mut found = Vec::new();
     let mut offset = 0usize;
     let mut continued = false;
     for (idx, raw) in src.split_inclusive('\n').enumerate() {
@@ -458,51 +485,174 @@ fn scan_line(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
             stack.push(rest.trim_end_matches('>').to_ascii_lowercase());
             continue;
         }
-        let is_include = spec
-            .directives
-            .iter()
-            .any(|d| d.eq_ignore_ascii_case(first));
-        if !is_include {
-            continue;
-        }
-        if was_continued || continued {
-            return Err(refuse(format!(
-                "an include on a continued line (line {})",
-                line_no
-            )));
-        }
         let args = trimmed[first_end..].trim_matches([' ', '\t']);
         let arg_off = start
             + lead
             + first_end
             + (trimmed[first_end..].len()
                 - trimmed[first_end..].trim_start_matches([' ', '\t']).len());
-        let (text, quote, span) = if let Some(inner) = args.strip_prefix('"') {
-            let Some(inner) = inner.strip_suffix('"') else {
-                return Err(refuse(format!("an unterminated quote (line {})", line_no)));
-            };
-            if inner.contains('"') {
-                return Err(refuse(format!(
-                    "an include with several arguments (line {})",
-                    line_no
-                )));
-            }
-            (inner, Some('"'), (arg_off, arg_off + args.len()))
-        } else {
-            if args.contains([' ', '\t', '"', '\'']) {
-                return Err(refuse(format!(
-                    "an include with several arguments or quotes inside (line {})",
-                    line_no
-                )));
-            }
-            (args, None, (arg_off, arg_off + args.len()))
-        };
-        found.push(make_include(spec, text, span, quote, line_no, &stack)?);
+        on(&LineDirective {
+            name: first,
+            args,
+            arg_off,
+            line: line_no,
+            context: &stack,
+            continued: was_continued || continued,
+        })?;
     }
     if !stack.is_empty() {
         return Err(refuse("the configuration ends inside a container"));
     }
+    Ok(())
+}
+
+/// One argument: `(text, quote, span)`.
+type LineArg<'a> = (&'a str, Option<char>, (usize, usize));
+
+/// The single argument of a [`Family::Line`] directive: one double-quoted
+/// string or one word without blanks or quotes. `(text, quote, span)`.
+fn line_one_arg<'a>(d: &LineDirective<'a>, what: &str) -> Result<LineArg<'a>, String> {
+    let args = d.args;
+    if let Some(inner) = args.strip_prefix('"') {
+        let Some(inner) = inner.strip_suffix('"') else {
+            return Err(refuse(format!("an unterminated quote (line {})", d.line)));
+        };
+        if inner.contains('"') {
+            return Err(refuse(format!(
+                "{} with several arguments (line {})",
+                what, d.line
+            )));
+        }
+        Ok((inner, Some('"'), (d.arg_off, d.arg_off + args.len())))
+    } else {
+        if args.contains([' ', '\t', '"', '\'']) {
+            return Err(refuse(format!(
+                "{} with several arguments or quotes inside (line {})",
+                what, d.line
+            )));
+        }
+        Ok((args, None, (d.arg_off, d.arg_off + args.len())))
+    }
+}
+
+fn scan_line(spec: &DialectSpec, src: &str) -> Result<Vec<Include>, String> {
+    let mut found = Vec::new();
+    walk_line(src, &mut |d| {
+        if !spec
+            .directives
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(d.name))
+        {
+            return Ok(());
+        }
+        if d.continued {
+            return Err(refuse(format!(
+                "an include on a continued line (line {})",
+                d.line
+            )));
+        }
+        let (text, quote, span) = line_one_arg(d, "an include")?;
+        found.push(make_include(spec, text, span, quote, d.line, d.context)?);
+        Ok(())
+    })?;
     Ok(found)
+}
+
+/// One occurrence of a named [`Family::Line`] directive with a single
+/// literal argument (v1.18.0 P4: `ServerRoot`, `PidFile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineValue {
+    /// The argument, unquoted.
+    pub value: String,
+    pub line: usize,
+    /// Enclosing containers, outermost first (`[]`: server config level).
+    pub context: Vec<String>,
+}
+
+/// Every occurrence of the directive `name` (case-insensitive) in a
+/// [`Family::Line`] configuration. A continued line, more than one
+/// argument, an unterminated quote, a `$`/`${...}` expansion, a backslash or
+/// a control character in the argument refuses (`path_refused`): the value
+/// would depend on rules the scanner does not implement.
+pub fn line_values(src: &str, name: &str) -> Result<Vec<LineValue>, String> {
+    let mut out = Vec::new();
+    walk_line(src, &mut |d| {
+        if !d.name.eq_ignore_ascii_case(name) {
+            return Ok(());
+        }
+        if d.continued {
+            return Err(refuse(format!(
+                "a {} directive on a continued line (line {})",
+                name, d.line
+            )));
+        }
+        let (text, _, _) = line_one_arg(d, &format!("a {} directive", name))?;
+        arg_certain(text).map_err(|m| {
+            refuse(format!(
+                "{} (a {} directive, line {})",
+                m.replace("an include argument", "the argument"),
+                name,
+                d.line
+            ))
+        })?;
+        out.push(LineValue {
+            value: text.to_string(),
+            line: d.line,
+            context: d.context.to_vec(),
+        });
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// RECHECK-P2 R-L1 (v1.18.0 P4): the `ServerRoot` a [`Family::Line`] main
+/// configuration resolves its relative includes against must be the one the
+/// dialect assumes (`spec.relative_base`).
+///
+/// Measured on Rocky Linux 10 with httpd 2.4.63 (`httpd -t -f`, no `-d`): a
+/// relative `Include` resolves against the `ServerRoot` in effect at its
+/// line, which is the compiled-in default before the first `ServerRoot`
+/// directive and the directive's value after it (`-d` only replaces the
+/// compiled default); it never resolves against the directory of the `-f`
+/// file. So every `ServerRoot` directive must be at the server config level
+/// (not inside a container such as `<IfDefine>`, whose condition the scanner
+/// does not evaluate), literal, absolute in normal form and equal to the
+/// dialect's base, and `compiled_default` (OS profile data, measured with
+/// `httpd -V`) must be equal to it too. Anything else refuses
+/// (`path_refused`): the scanner could not tell which files an include reads.
+pub fn check_server_root(
+    spec: &DialectSpec,
+    src: &str,
+    compiled_default: &str,
+) -> Result<(), String> {
+    if spec.family != Family::Line {
+        return Ok(());
+    }
+    if compiled_default != spec.relative_base {
+        return Err(refuse(format!(
+            "the compiled-in ServerRoot of the OS profile ({}) is not the configuration root the includes are checked against ({})",
+            crate::diff::sanitize_line(compiled_default),
+            crate::diff::sanitize_line(&spec.relative_base)
+        )));
+    }
+    for v in line_values(src, "ServerRoot")? {
+        if !v.context.is_empty() {
+            return Err(refuse(format!(
+                "a ServerRoot directive inside a container ({}) (line {}); which ServerRoot applies would depend on a condition Sinter does not evaluate",
+                v.context.join(" > "),
+                v.line
+            )));
+        }
+        let norm = join_abs("/", &v.value).filter(|_| v.value.starts_with('/'));
+        if norm.as_deref() != Some(spec.relative_base.as_str()) {
+            return Err(refuse(format!(
+                "the ServerRoot directive (line {}) is not {}; relative includes would resolve elsewhere than Sinter checks",
+                v.line,
+                crate::diff::sanitize_line(&spec.relative_base)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Every include directive of a configuration, or a `path_refused` reason.
@@ -823,6 +973,12 @@ pub fn relative_mirrors(
     managed: &Include,
 ) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    if !spec.relative_in_tree {
+        // The relative base is outside the tree (Apache `ServerRoot`): a
+        // relative include reads the live file in place, like an absolute
+        // one, and `check_include_roots` keeps it inside the declared roots.
+        return Ok(out);
+    }
     for inc in includes {
         if !inc.relative || inc == managed {
             continue;
@@ -870,6 +1026,7 @@ mod tests {
             contexts: vec![vec![], vec!["http".into()]],
             relative_base: "/etc/nginx".into(),
             literal_may_be_directory: false,
+            relative_in_tree: true,
         }
     }
 
@@ -880,6 +1037,7 @@ mod tests {
             contexts: vec![vec![]],
             relative_base: "/etc/httpd".into(),
             literal_may_be_directory: true,
+            relative_in_tree: false,
         }
     }
 
@@ -1328,5 +1486,60 @@ mod tests {
         assert!(glob_match_entries(".*.conf", ".a.conf"));
         // Placement keeps the stricter match.
         assert!(glob_match("*.conf", ".a.conf"));
+    }
+
+    #[test]
+    fn r_l1_server_root_must_be_the_profile_root_at_server_level() {
+        let a = apache();
+        let ok = "ServerRoot \"/etc/httpd\"\nInclude conf.modules.d/*.conf\n";
+        check_server_root(&a, ok, "/etc/httpd").unwrap();
+        // Absent: the compiled-in default applies.
+        check_server_root(&a, "Include conf.d/*.conf\n", "/etc/httpd").unwrap();
+        // Unquoted and with a trailing slash: the same directory.
+        check_server_root(&a, "ServerRoot /etc/httpd/\n", "/etc/httpd").unwrap();
+        let refused = [
+            ("ServerRoot \"/srv/httpd\"\n", "/etc/httpd"),
+            ("ServerRoot \"/etc/httpd/../httpd\"\n", "/etc/httpd"),
+            ("ServerRoot etc/httpd\n", "/etc/httpd"),
+            ("ServerRoot \"${ROOT}\"\n", "/etc/httpd"),
+            ("ServerRoot \"/etc/httpd\" extra\n", "/etc/httpd"),
+            (
+                "<IfDefine X>\nServerRoot \"/etc/httpd\"\n</IfDefine>\n",
+                "/etc/httpd",
+            ),
+            ("ServerRoot \\\n  \"/etc/httpd\"\n", "/etc/httpd"),
+            // A second directive later in the file still counts.
+            (
+                "ServerRoot \"/etc/httpd\"\nInclude conf.d/*.conf\nserverroot /opt\n",
+                "/etc/httpd",
+            ),
+            // The compiled-in default differs from the dialect base.
+            ("Include conf.d/*.conf\n", "/usr/local/apache2"),
+        ];
+        for (src, compiled) in refused {
+            let e = check_server_root(&a, src, compiled).unwrap_err();
+            assert!(e.starts_with("path_refused"), "{src:?}: {e}");
+        }
+        // The block family has no ServerRoot.
+        check_server_root(&nginx(), "server_root /x;\n", "/x").unwrap();
+    }
+
+    #[test]
+    fn line_values_report_context_and_refuse_uncertain_arguments() {
+        let src = "PidFile run/a.pid\n<IfModule x>\n  PidFile \"/run/b.pid\"\n</IfModule>\n";
+        let v = line_values(src, "pidfile").unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].value.as_str(), v[0].line), ("run/a.pid", 1));
+        assert!(v[0].context.is_empty());
+        assert_eq!(v[1].context, vec!["ifmodule".to_string()]);
+        for bad in [
+            "PidFile \"/run/a.pid\n",
+            "PidFile /run/$X.pid\n",
+            "PidFile /run/a b\n",
+            "<IfModule x>\nPidFile /run/a.pid\n",
+            "</IfModule>\n",
+        ] {
+            assert!(line_values(bad, "PidFile").is_err(), "{bad:?}");
+        }
     }
 }

@@ -210,7 +210,7 @@ fn snapshot(root: &Path) -> Vec<String> {
 
 #[test]
 fn the_embedded_files_are_the_repository_files_with_their_digests() {
-    assert_eq!(FIRST_PARTY_BUNDLE.len(), 4);
+    assert_eq!(FIRST_PARTY_BUNDLE.len(), 5);
     for e in FIRST_PARTY_BUNDLE {
         let p = repo(&format!("plugins/{}-{}.plugin.toml", e.id, e.version));
         let c = repo(&format!(
@@ -253,8 +253,8 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
             (e.catalog_id, e.catalog_version)
         );
     }
-    // The exact digests reviewed for firewalld 0.1.0, 0.2.0, 0.3.0 and
-    // nginx 0.1.0.
+    // The exact digests reviewed for apache 0.1.0, firewalld 0.1.0, 0.2.0,
+    // 0.3.0 and nginx 0.1.0.
     let digests: Vec<(&str, &str)> = FIRST_PARTY_BUNDLE
         .iter()
         .map(|e| (e.plugin_sha256, e.catalog_sha256))
@@ -262,6 +262,10 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
     assert_eq!(
         digests,
         vec![
+            (
+                "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
+                "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31"
+            ),
             (
                 "47f33f171d239103cbb97450d17b57c857ce22436620ddf809fdd2be94948544",
                 "27741bcc6b72dfbf69d918282fb454c324e7229b764873334a5c6c0af04707ff"
@@ -374,10 +378,13 @@ fn list_without_a_root_shows_the_embedded_plugins_and_creates_nothing() {
     let r = f.list();
     assert_eq!(r.root, "absent");
     assert_eq!(r.exit_code(), 0);
-    assert_eq!(r.plugins.len(), 4);
+    assert_eq!(r.plugins.len(), 5);
     let ng = r.plugins.iter().find(|p| p.id == "nginx").unwrap();
     assert!(ng.available);
     assert_eq!(ng.plugin_format, Some(2));
+    let ap = r.plugins.iter().find(|p| p.id == "apache").unwrap();
+    assert!(ap.available);
+    assert_eq!(ap.plugin_format, Some(2));
     assert_eq!(ng.types, ["nginx.install", "nginx.site"]);
     for v in ["0.1.0", "0.2.0", "0.3.0"] {
         let p = entry(&r, v);
@@ -598,7 +605,7 @@ fn symbolic_links_and_unsafe_files_are_refused() {
         r.plugins
             .iter()
             .all(|p| (p.installed == Some(true) && p.status == "refused")
-                || ((p.version == "0.3.0" || p.id == "nginx")
+                || ((p.version == "0.3.0" || p.id == "nginx" || p.id == "apache")
                     && p.installed == Some(false)
                     && p.status == "not-trusted")),
         "{:?}",
@@ -639,6 +646,7 @@ fn list_orders_plugins_deterministically() {
         order,
         [
             "aaa@1.0.0",
+            "apache@0.1.0",
             "firewalld@0.1.0",
             "firewalld@0.2.0",
             "firewalld@0.3.0",
@@ -802,7 +810,7 @@ fn reports_serialize_to_json_with_states_only() {
     assert_eq!(l["format"], 1);
     assert_eq!(l["command"], "list");
     assert_eq!(l["root"], "absent");
-    assert_eq!(l["plugins"].as_array().unwrap().len(), 4);
+    assert_eq!(l["plugins"].as_array().unwrap().len(), 5);
     assert!(l.get("messages").is_none());
     let v = serde_json::to_value(f.verify(&[])).unwrap();
     assert_eq!(v["plugins"], serde_json::json!([]));

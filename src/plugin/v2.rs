@@ -64,6 +64,10 @@ pub const CORE_CAPABILITIES: &[(&str, u32)] = &[
     ("render.nginx", 1),
     // v1.18.0 P3: the `worker_generation` effect probe (`probe.rs`).
     ("probe.worker_generation", 1),
+    // v1.18.0 P4: the Core renderer `apache.vhost` (`apache.rs`).
+    ("render.apache", 1),
+    // v1.18.0 P4: the `child_generation` effect probe (`probe.rs`).
+    ("probe.child_generation", 1),
 ];
 
 /// Built-in types an expansion part may be, and the `with` keys a part may
@@ -96,22 +100,42 @@ const MAX_ENUM_VALUES: usize = 32;
 /// real-host measurement (plugin-platform §11 P3+). nginx 0.1.0 (v1.18.0
 /// P3): measured on Rocky Linux 10 aarch64, SELinux enforcing; its profile
 /// lists only that combination (OD-P10).
-pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[(
-    "nginx",
-    "0.1.0",
-    "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
-)];
+/// apache 0.1.0 (v1.18.0 P4): measured on Rocky Linux 10 aarch64, SELinux
+/// enforcing (httpd 2.4.63, event MPM); its profile lists only that
+/// combination.
+pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
+    (
+        "apache",
+        "0.1.0",
+        "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
+    ),
+    (
+        "nginx",
+        "0.1.0",
+        "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
+    ),
+];
 
 /// First-party registry data files of this release: `(file, sha256, bytes)`.
 /// The bytes are compiled in; a plugin root never supplies them.
-pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[(
-    "profiles/nginx-0.1.0.profile.toml",
-    "706f5dc61102d95a330a6056a85319b7d5f8cf67d3289c6caa55ac210e8e60ca",
-    include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/plugins/first-party/profiles/nginx-0.1.0.profile.toml"
-    )),
-)];
+pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[
+    (
+        "profiles/apache-0.1.0.profile.toml",
+        "faca4813b93dcf3998965edf9abcfd9a435d6da56749206298a89e2cdf421497",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/first-party/profiles/apache-0.1.0.profile.toml"
+        )),
+    ),
+    (
+        "profiles/nginx-0.1.0.profile.toml",
+        "706f5dc61102d95a330a6056a85319b7d5f8cf67d3289c6caa55ac210e8e60ca",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/first-party/profiles/nginx-0.1.0.profile.toml"
+        )),
+    ),
+];
 
 /// The format-2 registries one load uses: the release's, or a test's.
 #[derive(Debug, Clone, Default)]
@@ -231,7 +255,7 @@ pub struct TypeDefV2 {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigDef {
-    /// The Core renderer (`nginx.server`).
+    /// The Core renderer (`nginx.server`, `apache.vhost`).
     pub render: String,
     /// The file name: `sinter-{name}<suffix>` (`{name}`: the `name` field).
     pub file: String,
@@ -259,6 +283,16 @@ pub struct ConfigDef {
     pub error_log: Option<String>,
     pub deadline_secs: u64,
     pub drain_secs: u64,
+    /// v1.18.0 P4: profile paths key of the product's `ServerRoot` (the
+    /// compiled-in default; relative includes resolve against it). Required
+    /// by the `apache.vhost` renderer, refused by the others.
+    #[serde(default)]
+    pub server_root: Option<String>,
+    /// v1.18.0 P4: the master's command name (`ps -o comm=`). Required by
+    /// the `child_generation` probe (httpd leaves a stale pidfile behind
+    /// when the parent exits), refused by `worker_generation`.
+    #[serde(default)]
+    pub process: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1371,6 +1405,10 @@ pub struct ConfigSpec {
     pub error_log: Option<String>,
     pub deadline_secs: u64,
     pub drain_secs: u64,
+    /// Paths key of the `ServerRoot` (`apache.vhost` only).
+    pub server_root: Option<String>,
+    /// The master's command name (`child_generation` only).
+    pub process: Option<String>,
 }
 
 /// The paths of a config type on one target (from its selected profile).
@@ -1382,6 +1420,7 @@ pub struct ConfigPaths {
     pub live_read: Vec<String>,
     pub pidfile: String,
     pub error_log: Option<String>,
+    pub server_root: Option<String>,
 }
 
 impl ConfigSpec {
@@ -1417,6 +1456,10 @@ impl ConfigSpec {
                 Some(k) => Some(get(k)?),
                 None => None,
             },
+            server_root: match &self.server_root {
+                Some(k) => Some(get(k)?),
+                None => None,
+            },
         })
     }
 }
@@ -1436,11 +1479,26 @@ fn verify_config(
     let render_fields = match cd.render.as_str() {
         super::nginx::RENDER_SERVER => {
             require(declared, "render.nginx", "the nginx.server renderer", ctx)?;
+            if cd.server_root.is_some() {
+                return Err(bad(
+                    "server_root is a key of the apache.vhost renderer only".to_string(),
+                ));
+            }
             super::nginx::SERVER_FIELDS
+        }
+        super::apache::RENDER_VHOST => {
+            require(declared, "render.apache", "the apache.vhost renderer", ctx)?;
+            if cd.server_root.is_none() {
+                return Err(bad(
+                    "the apache.vhost renderer needs server_root (relative includes resolve against it)"
+                        .to_string(),
+                ));
+            }
+            super::apache::VHOST_FIELDS
         }
         other => {
             return Err(bad(format!(
-                "unknown renderer {} (this Sinter renders nginx.server)",
+                "unknown renderer {} (this Sinter renders nginx.server and apache.vhost)",
                 printable(other)
             )))
         }
@@ -1540,6 +1598,28 @@ fn verify_config(
                 "the worker_generation probe",
                 ctx,
             )?;
+            if cd.process.is_some() {
+                return Err(bad(
+                    "process is a key of the child_generation probe only".to_string()
+                ));
+            }
+        }
+        super::probe::ProbeKind::ChildGeneration => {
+            require(
+                declared,
+                "probe.child_generation",
+                "the child_generation probe",
+                ctx,
+            )?;
+            match cd.process.as_deref() {
+                Some(p) if super::probe::process_name_ok(p) => {}
+                _ => {
+                    return Err(bad(
+                        "the child_generation probe needs process, a command name of 1..=15 lowercase letters, digits, '.', '_' or '-'"
+                            .to_string(),
+                    ))
+                }
+            }
         }
     }
     if !(1..=super::probe::MAX_DEADLINE_SECS).contains(&cd.deadline_secs)
@@ -1556,6 +1636,9 @@ fn verify_config(
     let mut keys: Vec<&str> = vec![&cd.dir, &cd.conf_root, &cd.main, &cd.pidfile];
     if let Some(l) = &cd.error_log {
         keys.push(l);
+    }
+    if let Some(r) = &cd.server_root {
+        keys.push(r);
     }
     if cd.live_read.len() > 8 || cd.live_read.iter().any(|k| !lower_ident(k, 32)) {
         return Err(bad("live_read lists at most 8 paths keys".to_string()));
@@ -1577,12 +1660,26 @@ fn verify_config(
         let root = &p.paths[&cd.conf_root];
         let main = &p.paths[&cd.main];
         let dir = &p.paths[&cd.dir];
-        let main_parent = main.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        if main_parent != root {
+        // v1.18.0 P4: below the root, not only directly in it (EL httpd:
+        // `conf/httpd.conf` below `/etc/httpd`); the staged tree mirrors the
+        // same relative path.
+        let main_rel = main
+            .strip_prefix(&format!("{}/", root))
+            .filter(|r| crate::fsvtree::relpath_ok(r));
+        if main_rel.is_none() {
             return Err(bad(format!(
-                "OS profile {}: the main file must be directly in the configuration root",
+                "OS profile {}: the main file must be below the configuration root",
                 p.name
             )));
+        }
+        if let Some(k) = &cd.server_root {
+            let sr = &p.paths[k];
+            if !super::fields::path_syntax_ok(sr) {
+                return Err(bad(format!(
+                    "OS profile {}: server_root must be a normal absolute path",
+                    p.name
+                )));
+            }
         }
         let rel = dir
             .strip_prefix(&format!("{}/", root))
@@ -1609,6 +1706,8 @@ fn verify_config(
         error_log: cd.error_log.clone(),
         deadline_secs: cd.deadline_secs,
         drain_secs: cd.drain_secs,
+        server_root: cd.server_root.clone(),
+        process: cd.process.clone(),
     })
 }
 

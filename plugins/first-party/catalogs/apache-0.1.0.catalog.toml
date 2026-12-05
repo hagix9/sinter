@@ -1,0 +1,38 @@
+# Apache HTTP Server 0.1.0 (v1.18.0 P4). Two operations:
+# - check: the validator of the managed-publication pipeline. It runs only in
+#   apply, under the mutation permit, against a staged validation tree built
+#   by Sinter in the configuration root; never in plan, audit or MCP. The
+#   Owner must attest it (attested_validator) after reading the residual risk
+#   (it runs the httpd binary as root on a staged configuration). The staged
+#   main file keeps the product's ServerRoot, so relative includes are read
+#   in place; apachectl is not used (it is a wrapper).
+# - reload: the reload handler (a graceful restart: ExecReload of
+#   httpd.service is httpd -k graceful). A resource of type apache.vhost must
+#   notify a plugin handler of this operation; Sinter runs it only when a
+#   file changed, inside the child_generation effect probe (Owner decision
+#   OD-P5). The Owner must allow it (allowed_mutate).
+# Exit codes measured on Rocky Linux 10 aarch64 (httpd 2.4.63, event MPM,
+# SELinux enforcing): httpd -t answers 0 for a valid configuration and 1
+# otherwise; systemctl reload answers 0 when the graceful restart was
+# signalled, also when the parent then exits because a new Listen cannot be
+# bound (measured), so the probe decides.
+format = 1
+id = "apache"
+version = "0.1.0"
+
+[[op]]
+id = "check"
+class = "validator"
+program = "/usr/sbin/httpd"
+argv = ["-t", "-f", "{staged_root_conf}"]
+timeout_secs = 30
+exit = { "0" = "ok" }
+
+[[op]]
+id = "reload"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["reload", "--", "httpd.service"]
+timeout_secs = 60
+exit = { "0" = "ok" }
+role = "handler"
