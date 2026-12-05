@@ -336,7 +336,9 @@ pub fn verify_request_locally(
             &req.recipe.name,
             &h.host,
             &model,
-        ) != h.resolved_vars_digest
+        )
+        .map_err(|e| err(format!("request refused: {}", e.message)))?
+            != h.resolved_vars_digest
         {
             return Err(err(format!(
                 "request refused: host {}: the resolved-variables digest differs from the recipe, environment and variables",
@@ -387,6 +389,24 @@ pub fn verify_request_locally(
             if rec.observed["unknown"] != json!(false) {
                 return Err(err(format!(
                     "request refused: {}: an unknown plan cannot be approved",
+                    rec.id
+                )));
+            }
+            // v1.18.0 AB1: what the runner checks before the resource runs
+            // (applied and inputs digests) is well formed, and a resource
+            // the plan ran has a determined applied content; otherwise the
+            // runner would refuse it, so it is not approved.
+            let entry = crate::approved_plan::parse_entry(&rec.observed).map_err(|why| {
+                err(format!(
+                    "request refused: {}: the per-resource binding is {}",
+                    rec.id, why
+                ))
+            })?;
+            if matches!(entry.disposition.as_str(), "normal" | "guard_satisfied")
+                && entry.applied_digest.is_none()
+            {
+                return Err(err(format!(
+                    "request refused: {}: what it would apply could not be determined; it cannot be approved",
                     rec.id
                 )));
             }
@@ -527,6 +547,14 @@ fn body_shape(b: &J) -> Result<J> {
     if o.len() != KEYS.len() || !KEYS.iter().all(|k| o.contains_key(*k)) {
         return Err(err(
             "approval refused: the body does not match the approval schema",
+        ));
+    }
+    if b["schema"]
+        .as_str()
+        .is_some_and(|s| super::OLD_APPROVAL_SCHEMAS.contains(&s))
+    {
+        return Err(err(
+            "approval refused: the body was made by an older Sinter, before the per-resource binding of the applied content (v1.18.0 AB1); approve a new request",
         ));
     }
     if b["schema"] != super::APPROVAL_SCHEMA

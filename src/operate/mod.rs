@@ -68,12 +68,21 @@ pub const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
 /// Clock skew accepted for a `created_at` in the future (§10 M-2).
 pub const CLOCK_SKEW_SECS: u64 = 120;
 /// Request schema (`/2` since v1.18.0 V1: the environment, its files and
-/// each host's resolved-variables digest).
-pub const REQUEST_SCHEMA: &str = "sinter-operate-request/2";
+/// each host's resolved-variables digest; `/3` since v1.18.0 AB1: each
+/// record's `observed` binds the resource's applied digest and inputs
+/// digest, and the resolved-variables digest is the typed
+/// `sinter-resolved-vars/2`).
+pub const REQUEST_SCHEMA: &str = "sinter-operate-request/3";
+/// Request schemas of earlier versions, refused explicitly (no fallback).
+pub const OLD_REQUEST_SCHEMAS: &[&str] = &["sinter-operate-request/1", "sinter-operate-request/2"];
 /// Approval body schema (digest v2; `/3` since v1.18.0 V1: the environment,
 /// `vars_digest` over the file list and each host's resolved-variables
-/// digest).
-pub const APPROVAL_SCHEMA: &str = "sinter-approval/3";
+/// digest; `/4` since v1.18.0 AB1: it binds requests of
+/// [`REQUEST_SCHEMA`] `/3`, whose change digests cover the per-resource
+/// applied content).
+pub const APPROVAL_SCHEMA: &str = "sinter-approval/4";
+/// Approval body schemas of earlier versions, refused explicitly.
+pub const OLD_APPROVAL_SCHEMAS: &[&str] = &["sinter-approval/2", "sinter-approval/3"];
 /// Signed cancellation schema.
 pub const CANCEL_SCHEMA: &str = "sinter-cancel/1";
 /// Snapshot schema.

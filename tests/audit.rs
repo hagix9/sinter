@@ -3018,11 +3018,30 @@ fn f1f4_audit_unavailable_fact_in_with_is_error_when_file_present() {
         "r.yaml",
         "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/m1-present\n      content: \"{{ facts.boot.id }}\\n\"\n",
     );
+    // RECHECK-F1F4 LOW-R1: the audit observes a file through its scripted
+    // `stat` and `sha256sum` answers (not the fake filesystem), so the file
+    // is made present there; before the M-1 fix this case was
+    // `NotAuditable` with `no_drift` (an observed, present file).
     let fake = FakeTarget::rocky9()
         .without_boot_id()
-        .with_fs_file("/etc/m1-present", "old\n");
+        .with_observations("stat", vec![exited(0, &format!("{}\n", STAT_REGULAR), "")])
+        .with_observations(
+            "sha256sum",
+            vec![exited(
+                0,
+                &format!("{}  /etc/m1-present\n", "a".repeat(64)),
+                "",
+            )],
+        );
     let r = audit_fake(&recipe, fake);
     assert_unknown_fact_error(&r, "f", "boot.id");
+    // The present file was not observed: the fact error comes first.
+    assert!(
+        !r.commands
+            .iter()
+            .any(|c| c.args.iter().any(|a| a == "/etc/m1-present")),
+        "the file is not observed once the content cannot be evaluated"
+    );
 }
 
 #[test]

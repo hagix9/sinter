@@ -42,6 +42,56 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Most bytes of all the controller files of one load (64 MiB).
 pub const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 
+/// Most bytes of controller files held at once by the whole process, all
+/// loads together (a bundle loads one [`Registry`] per recipe): 256 MiB
+/// (v1.18.0 AB1, SR1 audit LOW-4 (a)). More is a refusal
+/// ([`Refusal::ProcessExceeded`]), never a truncation. Released when the
+/// last holder of a file drops it.
+pub const MAX_PROCESS_BYTES: usize = 256 * 1024 * 1024;
+
+/// The bytes of controller files the process holds (see
+/// [`MAX_PROCESS_BYTES`]).
+pub(crate) struct LiveBytes {
+    used: std::sync::atomic::AtomicUsize,
+    cap: usize,
+}
+
+impl LiveBytes {
+    pub(crate) const fn new(cap: usize) -> LiveBytes {
+        LiveBytes {
+            used: std::sync::atomic::AtomicUsize::new(0),
+            cap,
+        }
+    }
+
+    /// Reserve `n` bytes; `false` (nothing reserved) when that would pass
+    /// the cap.
+    pub(crate) fn reserve(&self, n: usize) -> bool {
+        use std::sync::atomic::Ordering;
+        self.used
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
+                u.checked_add(n).filter(|t| *t <= self.cap)
+            })
+            .is_ok()
+    }
+
+    pub(crate) fn release(&self, n: usize) {
+        use std::sync::atomic::Ordering;
+        let _ = self
+            .used
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
+                Some(u.saturating_sub(n))
+            });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> usize {
+        self.used.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+static LIVE: LiveBytes = LiveBytes::new(MAX_PROCESS_BYTES);
+
 /// Why a controller file has no usable bytes. Value-free: no byte of the
 /// file, no digest and no path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +103,9 @@ pub enum Refusal {
     TooLarge,
     /// The files of this load together exceed the total bound.
     TotalExceeded,
+    /// The controller files the whole process holds would exceed
+    /// [`MAX_PROCESS_BYTES`].
+    ProcessExceeded,
     /// The file changed while it was read.
     Changed,
     /// Any other failure to open or read it.
@@ -70,6 +123,10 @@ impl Refusal {
                 "the controller files of this run exceed the {} byte total limit",
                 MAX_TOTAL_BYTES
             ),
+            Refusal::ProcessExceeded => format!(
+                "the controller files held by this process exceed the {} byte limit",
+                MAX_PROCESS_BYTES
+            ),
             Refusal::Changed => "it changed while it was read".to_string(),
             Refusal::Unreadable(k) => format!("cannot be read ({})", k),
         }
@@ -83,6 +140,16 @@ pub struct ControllerFile {
     /// approval path it is followed (as before SR1); an approval path
     /// refuses it ([`ControllerFile::approval_refusal`]).
     followed_symlink: bool,
+    /// Bytes reserved in the process-wide count (released on drop).
+    reserved: usize,
+}
+
+impl Drop for ControllerFile {
+    fn drop(&mut self) {
+        if self.reserved > 0 {
+            LIVE.release(self.reserved);
+        }
+    }
 }
 
 impl std::fmt::Debug for ControllerFile {
@@ -260,6 +327,7 @@ fn read_shared(path: &Path, shared: &Shared) -> Arc<ControllerFile> {
         Err(r) => Arc::new(ControllerFile {
             outcome: Err(r),
             followed_symlink: false,
+            reserved: 0,
         }),
         Ok(r) => {
             if let Some(f) = st.by_identity.get(&r.identity) {
@@ -271,12 +339,22 @@ fn read_shared(path: &Path, shared: &Shared) -> Arc<ControllerFile> {
                 ControllerFile {
                     outcome: Err(Refusal::TotalExceeded),
                     followed_symlink: r.followed_symlink,
+                    reserved: 0,
+                }
+            } else if !LIVE.reserve(r.bytes.len()) {
+                // The bytes read are dropped (and zeroized) here.
+                ControllerFile {
+                    outcome: Err(Refusal::ProcessExceeded),
+                    followed_symlink: r.followed_symlink,
+                    reserved: 0,
                 }
             } else {
                 st.total += r.bytes.len();
+                let reserved = r.bytes.len();
                 ControllerFile {
                     outcome: Ok(r.bytes),
                     followed_symlink: r.followed_symlink,
+                    reserved,
                 }
             };
             let file = Arc::new(file);
@@ -348,11 +426,22 @@ pub fn read_bounded(path: &Path, limit: usize) -> std::result::Result<Read, Refu
             f(path)
         }
     });
-    let mut bytes = Zeroizing::new(Vec::with_capacity(before.size() as usize));
-    (&file)
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| Refusal::Unreadable(e.kind()))?;
+    // One buffer of the size read plus one byte, never grown (SR1 audit
+    // LOW-4 (b)): a file that grows while it is read fills the extra byte
+    // and is refused as changed, and no reallocation leaves an earlier,
+    // unzeroized copy of its bytes behind.
+    let want = before.size() as usize;
+    let mut bytes = Zeroizing::new(vec![0u8; want + 1]);
+    let mut n = 0usize;
+    while n < bytes.len() {
+        match (&file).read(&mut bytes[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Refusal::Unreadable(e.kind())),
+        }
+    }
+    bytes.truncate(n);
     if bytes.len() > limit {
         return Err(Refusal::TooLarge);
     }
@@ -572,6 +661,59 @@ mod tests {
         // Untouched: read.
         let f = Registry::default().source(&origin, "target").load();
         assert_eq!(f.bytes().unwrap(), b"abc");
+    }
+
+    /// SR1 audit LOW-4 (b): one buffer of the size plus one byte, never
+    /// grown (no reallocation leaves an unzeroized copy behind); a file
+    /// that grows while it is read, by a little or by a lot, is refused.
+    #[test]
+    fn the_read_buffer_is_never_grown() {
+        let d = dir();
+        let p = d.path().join("f");
+        std::fs::write(&p, vec![b'a'; 4096]).unwrap();
+        let r = read_bounded(&p, MAX_FILE_BYTES).unwrap();
+        assert_eq!(r.bytes.len(), 4096);
+        assert_eq!(r.bytes.capacity(), 4097, "one allocation of size + 1");
+        for grow in [1usize, 1024 * 1024] {
+            std::fs::write(&p, b"abc").unwrap();
+            MID_READ.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move |p: &Path| {
+                    let mut f = std::fs::OpenOptions::new().append(true).open(p).unwrap();
+                    std::io::Write::write_all(&mut f, &vec![b'z'; grow]).unwrap();
+                }))
+            });
+            assert_eq!(
+                read_bounded(&p, MAX_FILE_BYTES).err(),
+                Some(Refusal::Changed),
+                "grown by {grow}"
+            );
+        }
+    }
+
+    /// SR1 audit LOW-4 (a): the process-wide count of held controller
+    /// bytes refuses past its cap (never truncates) and is released.
+    #[test]
+    fn the_process_wide_cap_refuses_and_releases() {
+        let live = LiveBytes::new(10);
+        assert!(live.reserve(6));
+        assert!(!live.reserve(5), "6 + 5 > 10");
+        assert_eq!(live.used(), 6, "a refused reservation reserves nothing");
+        assert!(live.reserve(4));
+        assert!(!live.reserve(1));
+        live.release(6);
+        assert_eq!(live.used(), 4);
+        assert!(live.reserve(6));
+        assert!(!live.reserve(usize::MAX), "no overflow");
+        live.release(usize::MAX);
+        assert_eq!(live.used(), 0, "never below zero");
+        assert!(Refusal::ProcessExceeded.reason().contains("byte limit"));
+        // The process count is released when the last holder drops a file.
+        let d = dir();
+        std::fs::write(d.path().join("x"), vec![b'x'; 1000]).unwrap();
+        let origin = d.path().join("r.yaml").display().to_string();
+        let f = Registry::default().source(&origin, "x").load();
+        assert_eq!(f.reserved, 1000);
+        assert!(LIVE.used() >= 1000);
     }
 
     #[test]

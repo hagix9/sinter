@@ -1420,6 +1420,9 @@ fn content(host: &str, ids: &[(&str, &str, &str)]) -> serde_json::Value {
         "sinter_version": "test",
         "inputs_schema": crate::facts::INPUTS_SCHEMA,
         "resources": ids.iter().map(|(id, class, d)| json!({"id": id, "class": class, "change_digest": d, "type": "firewalld.port", "change": "changed", "fact_refs": [], "inputs_digest": null})).collect::<Vec<_>>(),
+        "plan_schema": crate::approved_plan::PLAN_SCHEMA,
+        "plan": ids.iter().map(|(id, _, _)| json!({"id": id, "disposition": "normal", "execution": "not_run", "change": "changed", "unknown": false, "applied_digest": "cd".repeat(32), "inputs_digest": null})).collect::<Vec<_>>(),
+        "handlers_pending": [],
     })
 }
 

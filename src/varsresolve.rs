@@ -186,6 +186,58 @@ pub fn resolved_vars_digest(
     sha256_hex(canonical(&digest_object(environment, recipe, host, model, sensitive)).as_bytes())
 }
 
+/// Schema of the tunnel's resolved-variables digest since v1.18.0 AB1
+/// (request `sinter-operate-request/3`, approval body `sinter-approval/4`;
+/// LOW-3 L3S1-L2): every value in the typed canonical form of
+/// [`crate::canonical`] (type tags at every depth), the schema of every
+/// typed variable and every Absent optional variable, as the local binding
+/// ([`approval_binding`]) has them. The display digest ([`DIGEST_SCHEMA`],
+/// `sinter vars`, run summaries) is unchanged.
+pub const TUNNEL_DIGEST_SCHEMA: &str = "sinter-resolved-vars/2";
+
+/// The tunnel's resolved-variables digest of one host
+/// ([`TUNNEL_DIGEST_SCHEMA`]): unkeyed SHA-256 (neither the approver nor
+/// the runner reads the controller key) over the environment, recipe label,
+/// host and every variable entry in name order, Absent optional ones
+/// included; a sensitive value is left out (`value` null: in this version a
+/// sensitive variable can only hold its recipe default, and sensitive
+/// resources are refused through the tunnel). `Err`: a value is nested too
+/// deeply (the request is refused).
+pub fn tunnel_vars_digest(
+    environment: Option<&str>,
+    recipe: &str,
+    host: &str,
+    model: &Model,
+) -> Result<String, crate::canonical::TooDeep> {
+    let schemas = &model.var_schemas;
+    let mut entries: Vec<(String, J)> = Vec::new();
+    for v in model.vars.values() {
+        let mut e = binding_entry(v, schemas.get(&v.name).map(|s| &**s))?;
+        if v.sensitive {
+            e["value"] = J::Null;
+        }
+        entries.push((v.name.clone(), e));
+    }
+    for name in &model.absent_vars {
+        entries.push((
+            name.clone(),
+            absent_entry(name, schemas.get(name).map(|s| &**s)),
+        ));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let vars: Vec<J> = entries.into_iter().map(|(_, e)| e).collect();
+    Ok(sha256_hex(
+        canonical(&json!({
+            "schema": TUNNEL_DIGEST_SCHEMA,
+            "environment": environment,
+            "recipe": recipe,
+            "host": host,
+            "vars": vars,
+        }))
+        .as_bytes(),
+    ))
+}
+
 /// The digest of a run: every execution's digest, in run order.
 pub fn run_digest(environment: Option<&str>, executions: &[(String, String, String)]) -> String {
     let list: Vec<J> = executions

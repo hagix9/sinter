@@ -90,6 +90,11 @@ impl Request {
     /// Internal consistency, before anything is rendered.
     pub fn check(&self) -> Result<()> {
         let bad = |why: &str| err(format!("request refused: {}", why));
+        if super::OLD_REQUEST_SCHEMAS.contains(&self.schema.as_str()) {
+            return Err(bad(
+                "written by an older Sinter, before the per-resource binding of the applied content (v1.18.0 AB1); make a new request",
+            ));
+        }
         if self.schema != super::REQUEST_SCHEMA {
             return Err(bad("unknown schema"));
         }

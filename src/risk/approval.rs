@@ -386,6 +386,15 @@ impl Store {
                 "the approval request's binding of the facts is {why}; no request was written"
             )));
         }
+        if let Err(why) = crate::approved_plan::check_plan_binding(
+            &content["plan_schema"],
+            &content["plan"],
+            &content["handlers_pending"],
+        ) {
+            return Err(err(format!(
+                "internal error: the approval request's per-resource plan binding is {why}; no request was written"
+            )));
+        }
         self.private_dir(dir)?;
         let key = self.key()?;
         let nonce = hex(&random_bytes::<16>()?);
@@ -474,6 +483,17 @@ impl Store {
                 "the request's binding of the facts (content.inputs_schema, fact_refs, inputs_digest) is {why}; it cannot be approved; make a new plan with --approval-request"
             )));
         }
+        // v1.18.0 AB1: the per-resource approved plan; a request written
+        // before it is refused explicitly (no fallback).
+        if let Err(why) = crate::approved_plan::check_plan_binding(
+            &content["plan_schema"],
+            &content["plan"],
+            &content["handlers_pending"],
+        ) {
+            return Err(err(format!(
+                "the request's per-resource plan binding (content.plan_schema, plan, handlers_pending) is {why}; it cannot be approved; make a new plan with --approval-request"
+            )));
+        }
         let request_digest = sha256_hex(canonical(&req).as_bytes());
         if !confirm(&req)? {
             return Err(err("not approved"));
@@ -512,6 +532,11 @@ impl Store {
         // The variables the plan resolved (DESIGN §43.4): always bound,
         // checked above (LOW-3 stage 1).
         rec["vars"] = content["vars"].clone();
+        // v1.18.0 AB1: the per-resource approved plan the apply is checked
+        // against before each change (checked above, bound by the MAC).
+        rec["plan_schema"] = content["plan_schema"].clone();
+        rec["plan"] = content["plan"].clone();
+        rec["handlers_pending"] = content["handlers_pending"].clone();
         let mac = self.keyed(&key, &rec);
         rec["mac"] = J::String(mac);
         let text = serde_json::to_string_pretty(&rec).unwrap() + "\n";
@@ -563,6 +588,15 @@ impl Store {
             return Err(err(format!(
                 "approval {id} was made before the facts each resource reads were bound ({}) and cannot be used; make a new plan with --approval-request and approve it",
                 crate::facts::INPUTS_SCHEMA
+            )));
+        }
+        if let Err(why) = crate::approved_plan::check_plan_binding(
+            &rec["plan_schema"],
+            &rec["plan"],
+            &rec["handlers_pending"],
+        ) {
+            return Err(err(format!(
+                "approval {id}: its per-resource plan binding is {why}; it cannot be used; make a new plan with --approval-request and approve it"
             )));
         }
         rec["mac"] = J::String(mac);
@@ -633,6 +667,9 @@ impl Store {
                     || (r["schema"] == RECORD_SCHEMA
                         && r.get("inputs_schema").is_none()
                         && r.get("vars").is_some())
+                    || (r["schema"] == RECORD_SCHEMA
+                        && r.get("inputs_schema").is_some()
+                        && r.get("plan_schema").is_none())
             })
     }
 

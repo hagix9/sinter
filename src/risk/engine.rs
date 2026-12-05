@@ -1228,28 +1228,35 @@ pub fn content_object(
     report: &crate::engine::RunReport,
     log: &RiskLog,
 ) -> J {
+    // v1.18.0 AB1 (S2-2): every resource in the typed canonical form with
+    // every frozen identifier ([`crate::approved_plan::frozen_part`], the
+    // same declared part the applied digest starts from). A value that
+    // cannot be canonicalised is marked; such a resource has no applied
+    // digest and is never run on the approval path.
     let model_repr: Vec<J> = model
         .resources
         .iter()
         .map(|r| {
-            json!({
-                "id": r.id,
-                "type": r.type_,
-                "with": format!("{:?}", r.with),
-                "when": r.when,
-                "depends_on": r.depends_on,
-                "notify": r.notify,
-                "sensitive": r.sensitive,
-                "loop_index": r.loop_index,
-                "loop_item": format!("{:?}", r.loop_item),
-            })
+            crate::approved_plan::frozen_part(r)
+                .unwrap_or_else(|_| json!({"id": r.id, "type": r.type_, "unbindable": true}))
         })
         .collect();
     let model_digest = store.keyed(key, &json!({"resources": model_repr, "handlers": model.handlers.iter().map(|h| format!("{:?}", (&h.id, &h.kind, &h.service, &h.action, &h.command, &h.plugin_op))).collect::<Vec<_>>()}));
+    let inputs_by_id: std::collections::BTreeMap<String, String> = report
+        .resource_inputs
+        .iter()
+        .map(|(id, i)| (id.clone(), i.keyed_digest(key)))
+        .collect();
+    let plan = crate::approved_plan::plan_entries(
+        report,
+        &inputs_by_id,
+        crate::approved_plan::BindingKind::Keyed,
+    );
     let resources: Vec<J> = report
         .resources
         .iter()
-        .map(|r| {
+        .zip(&plan)
+        .map(|(r, entry)| {
             let risk = log.records.iter().rev().find(|x| x.id == r.id);
             // F4 §11.5: the facts this resource references (names only) and
             // the keyed digest of what it read of them when it was
@@ -1272,6 +1279,9 @@ pub fn content_object(
                 "type": r.type_,
                 "change": r.change.label(),
                 "unknown": r.unknown,
+                "disposition": r.disposition.label(),
+                "execution": r.execution.label(),
+                "applied_digest": entry["applied_digest"],
                 "diff_digest": store.keyed(key, &J::String(format!("{:?}", r.diff))),
                 "class": risk.map(|x| x.class.label()).unwrap_or("-"),
                 "dynamic": risk.map(|x| x.dynamic.clone()).unwrap_or_default(),
@@ -1292,5 +1302,11 @@ pub fn content_object(
         "model_digest": model_digest,
         "inputs_schema": crate::facts::INPUTS_SCHEMA,
         "resources": resources,
+        // v1.18.0 AB1 (S2-1, S2-3): the per-resource approved plan the
+        // apply is checked against before each change, and the handlers
+        // the plan would run.
+        "plan_schema": crate::approved_plan::PLAN_SCHEMA,
+        "plan": plan,
+        "handlers_pending": report.handlers_pending,
     })
 }

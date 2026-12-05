@@ -5038,14 +5038,20 @@ fn execute(
                     return Err(e);
                 }
             };
+            let key = st.key()?;
+            // v1.18.0 AB1: the re-plan makes the keyed applied digests with
+            // the same function as the plan that wrote the request; they are
+            // part of the content compared below (early stop).
             let engine = engine
                 .with_observation_batching(false)
                 .with_secrets(sinter::secret_source::process_secrets())
+                .with_approval_binding(sinter::approved_plan::Binding::Keyed(
+                    zeroize::Zeroizing::new(key.clone()),
+                ))
                 .with_risk(risk_ctx(None));
             let log = engine.risk_log();
             let mut report = engine.run()?;
             replan_snapshot = report.approval_snapshot.take();
-            let key = st.key()?;
             let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut content =
                 sinter::risk::engine::content_object(st, &key, host, &model, &report, &log);
@@ -5101,11 +5107,20 @@ fn execute(
     // SR1 (design §11.8): the apply of an approval runs only with the
     // re-plan's snapshot (same facts, same controller files, same host and
     // boot); nothing is collected or read again.
-    let built = match (phase, &approval, replan_snapshot) {
-        (Phase::Apply, Some(_), Some(snap)) => {
-            Engine::new_approved_apply(model, opts, progress, snap)
+    let built = match (phase, &approval, replan_snapshot, &store) {
+        // v1.18.0 AB1: and with the approved plan of the record, checked
+        // before each resource with the same keyed functions.
+        (Phase::Apply, Some(rec), Some(snap), Some(st)) => {
+            sinter::approved_plan::ApprovedPlan::from_local_record(
+                rec,
+                zeroize::Zeroizing::new(st.key()?),
+            )
+            .and_then(|plan| Engine::new_approved_apply(model, opts, progress, snap, plan))
         }
-        (Phase::Apply, Some(_), None) => Err(SinterError::apply(format!(
+        (Phase::Apply, Some(_), Some(_), None) => Err(SinterError::apply(
+            "internal error: an approval without its store; nothing was changed",
+        )),
+        (Phase::Apply, Some(_), None, _) => Err(SinterError::apply(format!(
             "host {}: {}: the re-plan left no snapshot for the apply; nothing was changed",
             host,
             sinter::approval_snapshot::REQUIRED
@@ -5116,6 +5131,7 @@ fn execute(
         if e.message.contains(sinter::approval_snapshot::HOST_CHANGED)
             || e.message.contains(sinter::approval_snapshot::HOST_UNPROVEN)
             || e.message.contains(sinter::approval_snapshot::MISMATCH)
+            || e.message.starts_with(sinter::approved_plan::MISMATCH)
         {
             st.ledger(
                 "mismatch",
@@ -5130,6 +5146,13 @@ fn execute(
     engine = engine.with_backup_store(a.exec.backup_store());
     if let (Phase::Plan, Some((carry, label))) = (phase, plan_carry) {
         engine = engine.with_plan_carry(carry, label);
+    }
+    // v1.18.0 AB1: a plan that writes an approval request makes the keyed
+    // applied digest of every resource it dispatches.
+    if let (Phase::Plan, Some(_), Some(st)) = (phase, &a.approval_request, &store) {
+        engine = engine.with_approval_binding(sinter::approved_plan::Binding::Keyed(
+            zeroize::Zeroizing::new(st.key()?),
+        ));
     }
     if phase != Phase::Audit {
         engine = engine.with_risk(risk_ctx(approval.clone()));
@@ -5146,12 +5169,31 @@ fn execute(
                     Err(e) if e.kind == ErrorKind::Indeterminate => "indeterminate",
                     Err(_) => "failed",
                 };
+                // v1.18.0 AB1: a refusal before a change is recorded with
+                // what was changed before it and what was not run (ids
+                // only), and said on stderr; the run is a failure.
+                let mut entry =
+                    serde_json::json!({"approval_id": rec["approval_id"], "host": host});
+                if let Some(m) = run
+                    .as_ref()
+                    .ok()
+                    .and_then(sinter::approved_plan::mismatch_summary)
+                {
+                    eprintln!("sinter: {}", approved_plan_mismatch_line(host, &m));
+                    entry[sinter::approved_plan::MISMATCH] = m.clone();
+                    if let Err(e) = st.ledger(
+                        "mismatch",
+                        serde_json::json!({"approval_id": rec["approval_id"], "host": host, "approved_plan_mismatch": m}),
+                    ) {
+                        eprintln!(
+                            "sinter: warning: the approval ledger was not written: {}",
+                            sanitize_line(&e.message)
+                        );
+                    }
+                }
                 // The run's own result wins: a ledger failure is reported,
                 // never turned into an exit code that hides a change.
-                if let Err(e) = st.ledger(
-                    event,
-                    serde_json::json!({"approval_id": rec["approval_id"], "host": host}),
-                ) {
+                if let Err(e) = st.ledger(event, entry) {
                     eprintln!(
                         "sinter: warning: the approval ledger was not written: {}",
                         sanitize_line(&e.message)
@@ -5187,6 +5229,35 @@ fn execute(
         eprintln!("approval request written: {}", p.display());
     }
     Ok(outcome)
+}
+
+/// The stderr line of an AB1 refusal (ids and counts only).
+fn approved_plan_mismatch_line(host: &str, m: &serde_json::Value) -> String {
+    let ids = |k: &str| -> String {
+        let v: Vec<&str> = m[k]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+            .unwrap_or_default();
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.join(", ")
+        }
+    };
+    let who = m["resource"]
+        .as_str()
+        .map(|r| format!("resource {}", r))
+        .or_else(|| m["handler"].as_str().map(|h| format!("handler {}", h)))
+        .unwrap_or_default();
+    sanitize_line(&format!(
+        "host {}: {} ({}): {}: the apply stopped before changing it; changed before the stop: {}; not run: {}; re-plan and approve again",
+        host,
+        sinter::approved_plan::MISMATCH,
+        m["category"].as_str().unwrap_or("?"),
+        who,
+        ids("changed"),
+        ids("not_run"),
+    ))
 }
 
 /// `sinter approve` (DESIGN §43.4): a terminal on stdin and stdout, the full
@@ -5804,7 +5875,7 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
             // `load` checked the record's binding; this run's is built here.
             if want != rec["vars"] {
                 return Err(SinterError::schema(format!(
-                    "approval_vars_mismatch: host {}: the approval was made for other variables or another environment than this run resolves ({}); no host was contacted and no approval was used",
+                    "approval_vars_mismatch: host {}: the approval was made for other variables or another environment than this run resolves ({}); no host was contacted and no approval was used; a variable's source is bound too (a --var that repeats the recipe default is a different source than the default), so make a new plan with --approval-request and approve it again",
                     host,
                     sinter::varsresolve::binding_mismatch(
                         &rec["vars"],
@@ -7225,7 +7296,7 @@ resources:
         let st = sinter::risk::approval::Store::default_location().unwrap();
         let key = st.key().unwrap();
         let approve_with = |vars: serde_json::Value| {
-            let content = serde_json::json!({"host": "localhost", "inputs_schema": sinter::facts::INPUTS_SCHEMA, "resources": [], "vars": vars});
+            let content = serde_json::json!({"host": "localhost", "inputs_schema": sinter::facts::INPUTS_SCHEMA, "resources": [], "vars": vars, "plan_schema": sinter::approved_plan::PLAN_SCHEMA, "plan": [], "handlers_pending": []});
             let reqdir = state
                 .path()
                 .join(format!("req-{}", sinter::backup::new_run_id()));

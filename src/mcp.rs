@@ -1865,6 +1865,8 @@ mod tests {
             loop_index: None,
         };
         let report = RunReport {
+            applied_digests: None,
+            binding_kind: None,
             resources: vec![
                 mk("plain-file", "file", false),
                 mk("tpl", "template", false),
@@ -1881,6 +1883,7 @@ mod tests {
                 os_id: "ubuntu".to_string(),
                 records: Default::default(),
                 stale: Default::default(),
+                unlisted: Default::default(),
             },
             fact_snapshot: crate::facts::Facts::empty_for_tests().snapshot(),
             approval_snapshot: None,
@@ -1926,6 +1929,8 @@ mod tests {
             sensitive,
         };
         let report = RunReport {
+            applied_digests: None,
+            binding_kind: None,
             resources: vec![],
             handlers_run: vec![],
             handlers_pending: vec![],
@@ -1938,6 +1943,7 @@ mod tests {
                 os_id: "ubuntu".to_string(),
                 records: Default::default(),
                 stale: Default::default(),
+                unlisted: Default::default(),
             },
             fact_snapshot: crate::facts::Facts::empty_for_tests().snapshot(),
             approval_snapshot: None,

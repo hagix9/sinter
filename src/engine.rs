@@ -87,6 +87,13 @@ pub struct RunReport {
     /// The re-plan of an approval path only ([`Engine::new_approval_replan`]):
     /// what its apply must reuse (SR1). `None` for every other run.
     pub approval_snapshot: Option<crate::approval_snapshot::ApprovalSnapshot>,
+    /// v1.18.0 AB1: the applied digest of every resource this run dispatched
+    /// (`None` for one whose applied content could not be determined), when
+    /// the run made applied digests ([`Engine::with_approval_binding`], or
+    /// the apply of an approval path). `None`: none were made.
+    pub applied_digests: Option<BTreeMap<String, Option<String>>>,
+    /// How those digests were made.
+    pub binding_kind: Option<crate::approved_plan::BindingKind>,
     pub status: AggregateStatus,
     /// Full audit log of raw command invocations (instrumentation).
     pub commands: Vec<crate::executor::CommandRecord>,
@@ -305,6 +312,19 @@ pub struct Engine {
     pub(crate) resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
     /// How this run got its facts and controller files (SR1).
     pub(crate) snapshot_use: SnapshotUse,
+    /// v1.18.0 AB1: how this run makes applied digests (a plan that writes
+    /// or re-checks an approval, or the apply of an approval path). `None`:
+    /// it makes none.
+    pub(crate) binding: Option<crate::approved_plan::Binding>,
+    /// v1.18.0 AB1: the approved plan the apply of an approval path is
+    /// checked against before each resource. `None` on every other run.
+    pub(crate) approved: Option<crate::approved_plan::ApprovedPlan>,
+    /// v1.18.0 AB1: the applied digest of each dispatched resource.
+    pub(crate) applied_digests: BTreeMap<String, Option<String>>,
+    /// The decrypted secrets this run opened, by resource id (each opened
+    /// once per run). The apply of an approval path holds its re-plan's and
+    /// opens none (AB1, SR1 LOW-2).
+    pub(crate) controller_secrets: BTreeMap<String, crate::approval_snapshot::SecretBytes>,
     pub(crate) vars: BTreeMap<String, EvalVal>,
     /// The model's Absent optional variables (v1.18.0 V2).
     pub(crate) absent_vars: BTreeSet<String>,
@@ -474,11 +494,18 @@ impl Engine {
     /// collecting them, and runs only with the very controller files the
     /// re-plan read (`snapshot_mismatch`). An apply with an approval context
     /// built any other way refuses to run (`snapshot_required`).
+    ///
+    /// v1.18.0 AB1: it also takes the approved plan by value; before each
+    /// resource is dispatched, what it would apply and what it read of the
+    /// facts are checked against that plan, and while it runs no mutation is
+    /// permitted when the approval planned no change for it
+    /// ([`crate::approved_plan`]).
     pub fn new_approved_apply(
         model: Model,
         opts: RunOptions,
         progress: Arc<dyn ProgressSink>,
         snapshot: crate::approval_snapshot::ApprovalSnapshot,
+        approved: crate::approved_plan::ApprovedPlan,
     ) -> Result<Self> {
         if opts.mode != Mode::Apply {
             return Err(SinterError::schema(
@@ -486,7 +513,22 @@ impl Engine {
             ));
         }
         snapshot.check_model(&model)?;
-        Self::connect_reporting(model, opts, progress, Collect::Reuse(Box::new(snapshot)))
+        let mut e =
+            Self::connect_reporting(model, opts, progress, Collect::Reuse(Box::new(snapshot)))?;
+        e.binding = Some(approved.binding().duplicate());
+        e.approved = Some(approved);
+        Ok(e)
+    }
+
+    /// v1.18.0 AB1: make an applied digest of every resource this plan
+    /// dispatches ([`RunReport::applied_digests`]): a plan that writes an
+    /// approval request, or the re-plan of an approval path. A plan only;
+    /// nothing changes what the run does.
+    pub fn with_approval_binding(mut self, binding: crate::approved_plan::Binding) -> Self {
+        if self.opts.mode == Mode::Plan {
+            self.binding = Some(binding);
+        }
+        self
     }
 
     /// `new`, reporting the `connect` stage and keeping `progress` for
@@ -539,6 +581,7 @@ impl Engine {
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
         let collect_start = std::time::Instant::now();
+        let mut reused_secrets = BTreeMap::new();
         let (snapshot_use, reused) = match collect {
             Collect::Fresh => (SnapshotUse::Collected, None),
             Collect::ForApproval => (SnapshotUse::ApprovalReplan, None),
@@ -551,6 +594,7 @@ impl Engine {
             Some(snap) => {
                 let (boot, hostname) = read_host_identity(&mut ex)?;
                 snap.check_host(boot.as_deref(), &hostname)?;
+                reused_secrets = snap.secrets().clone();
                 let (uid, gid, home) = ex.target_identity()?;
                 (snap.facts().facts().clone(), uid, gid, home)
             }
@@ -661,6 +705,9 @@ impl Engine {
                 {
                     queries.push(crate::facts::FactQuery::BootId);
                     queries.sort();
+                    // Read for the host proof only: not listed in the
+                    // documents (SR1 audit LOW-1).
+                    facts.unlisted.insert(crate::facts::FactName::BootId);
                 }
                 gather_extended_facts(&mut fs, &mut facts, &queries, collect_start);
                 if snapshot_use == SnapshotUse::ApprovalReplan
@@ -681,6 +728,10 @@ impl Engine {
             fact_snapshot,
             resource_inputs: BTreeMap::new(),
             snapshot_use,
+            binding: None,
+            approved: None,
+            applied_digests: BTreeMap::new(),
+            controller_secrets: reused_secrets,
             absent_vars,
             vars,
             registers: BTreeMap::new(),
@@ -731,8 +782,14 @@ impl Engine {
                 t.nm = Some(Arc::new(std::sync::Mutex::new(copy)));
             }
         }
+        // AB1: the re-plan's own keyed plan is the approved plan (what a
+        // local request and record would bind).
+        const TEST_KEY: &[u8] = b"for-tests-with-risk-approval-key";
         let replan = Engine::new_approval_replan(model.clone(), plan)?
             .with_observation_batching(false)
+            .with_approval_binding(crate::approved_plan::Binding::Keyed(
+                zeroize::Zeroizing::new(TEST_KEY.to_vec()),
+            ))
             .with_risk(crate::risk::engine::RiskContext {
                 approval: None,
                 ..ctx.clone()
@@ -742,7 +799,11 @@ impl Engine {
             .approval_snapshot
             .take()
             .expect("an approval re-plan leaves a snapshot");
-        Ok(Engine::new_approved_apply(model, opts, Arc::new(NoopSink), snap)?.with_risk(ctx))
+        let approved = crate::approved_plan::ApprovedPlan::for_tests_from_report(&rep, TEST_KEY);
+        Ok(
+            Engine::new_approved_apply(model, opts, Arc::new(NoopSink), snap, approved)?
+                .with_risk(ctx),
+        )
     }
 
     /// Let the operate runner cancel this apply between resources.
@@ -967,6 +1028,8 @@ impl Engine {
         // queueing change was sensitive, so handler presentation can be
         // conservatively redacted.
         let mut notified: BTreeMap<String, bool> = BTreeMap::new();
+        // AB1: the resources that queued each handler in this run.
+        let mut notifiers: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut stopped = false;
         let mut stop_reason: Option<String> = None;
         // The resource that stopped the run was sensitive: its reason is never
@@ -1151,12 +1214,54 @@ impl Engine {
                 continue;
             }
 
+            // v1.18.0 AB1 (design §11.6, S2-1 to S2-3, S2-7 to S2-10): right
+            // before the dispatch, the applied digest of what this resource
+            // would apply, made with the same function at approval, at the
+            // re-plan and here. The apply of an approval path checks it and
+            // what the resource read of the facts against the approved plan;
+            // a difference refuses this resource before anything is done for
+            // it and stops the run (fail-fast).
+            let mut ab1_gate: Option<crate::approved_plan::Gate> = None;
+            if self.binding.is_some() {
+                let applied = self.applied_digest(&res, item.as_ref());
+                self.applied_digests.insert(res.id.clone(), applied.clone());
+                if let Some(approved) = &self.approved {
+                    // No recorded inputs is no match (never an empty digest
+                    // that could equal one).
+                    let inputs_digest =
+                        match (self.binding.as_ref(), self.resource_inputs.get(&res.id)) {
+                            (Some(b), Some(i)) => b.inputs(i),
+                            _ => String::new(),
+                        };
+                    let check =
+                        approved.check_dispatch(&res.id, applied.as_deref(), &inputs_digest);
+                    match check {
+                        Ok(g) => ab1_gate = Some(g),
+                        Err(msg) => {
+                            let mut r = failed_result_from_error(&res, &SinterError::apply(msg));
+                            r.change = Change::None;
+                            r.execution = Execution::Failed;
+                            stopped = true;
+                            stop_sensitive = false;
+                            stop_reason = r.reason.clone();
+                            results.insert(res.id.clone(), out_results.len());
+                            out_results.push(r);
+                            continue;
+                        }
+                    }
+                }
+            }
             self.fs.set_stats_scope(scope_label(&res.type_));
             let _ = self.fs.take_writable_used();
             if self.opts.mode == Mode::Apply {
                 self.dispatched.push(*ridx);
             }
-            let mut rr = match self.dispatch_resource(&res, item.as_ref()) {
+            let expect_change = ab1_gate.as_ref().map(|g| g.allow_mutation);
+            self.fs.set_approval_gate(ab1_gate);
+            let dispatched = self.dispatch_resource(&res, item.as_ref());
+            let tripped = self.fs.approval_gate_tripped();
+            self.fs.set_approval_gate(None);
+            let mut rr = match dispatched {
                 Ok(r) => r,
                 Err(e) => {
                     if self.opts.mode == Mode::Plan {
@@ -1167,6 +1272,27 @@ impl Engine {
                     failed_result_from_error(&res, &e)
                 }
             };
+            // AB1: the approval planned no change for this resource and the
+            // target refused the mutation it asked for; nothing was changed
+            // for it (the gate refuses the first permit).
+            if tripped {
+                let msg = crate::approved_plan::refusal(
+                    &res.id,
+                    "no_change_approved",
+                    "no change was approved for it, but the apply would change it",
+                );
+                rr = failed_result_from_error(&res, &SinterError::apply(msg));
+                rr.change = Change::None;
+                rr.execution = Execution::Failed;
+            } else if expect_change == Some(true)
+                && rr.change == Change::None
+                && rr.execution != Execution::Failed
+            {
+                rr.notes.push(
+                    "the approval planned a change for this resource; none was needed at apply"
+                        .to_string(),
+                );
+            }
             // DESIGN §63.2: a result that relied on `allow_writable_parents`
             // says so, in plan and apply, text and JSON.
             if let Some(d) = self.fs.take_writable_used() {
@@ -1200,6 +1326,7 @@ impl Engine {
                 for h in &res.notify {
                     let entry = notified.entry(h.clone()).or_insert(false);
                     *entry = *entry || res.sensitive;
+                    notifiers.entry(h.clone()).or_default().push(res.id.clone());
                 }
             }
             // F4 §11.3: a change (made, or planned) of a resource that the
@@ -1283,6 +1410,31 @@ impl Engine {
                     s.item_started(Some(ItemRef::handler(&h.id)));
                 }
                 let action = h.action_label();
+                // AB1: a handler the approval neither listed nor could have
+                // listed (a notifier approved as `possible`) does not run.
+                if let Some(ap) = self.approved.as_ref() {
+                    let by = notifiers.get(id).map(Vec::as_slice).unwrap_or(&[]);
+                    if !ap.allows_handler(id, by) {
+                        let hr = HandlerResult {
+                            id: h.id.clone(),
+                            kind: h.kind,
+                            service: h.service.clone(),
+                            action: action.to_string(),
+                            state: HandlerOutcomeState::Failed,
+                            reason: Some(crate::approved_plan::refusal(
+                                &h.id,
+                                "handler_not_approved",
+                                "this handler is not in the approved plan and nothing approved as a possible change notified it",
+                            )),
+                            sensitive: h.sensitive,
+                            provenance: None,
+                        };
+                        hstopped = true;
+                        hstop_reason = hr.reason.clone();
+                        handlers_run.push(hr);
+                        continue;
+                    }
+                }
                 // Outer errors must not discard already-processed resources or
                 // pending handler information. Convert them into a handler
                 // outcome and continue building the report.
@@ -1418,12 +1570,17 @@ impl Engine {
                 Some(crate::approval_snapshot::ApprovalSnapshot::from_replan(
                     self.fact_snapshot.clone(),
                     &self.model,
+                    self.controller_secrets.clone(),
                 )?)
             }
             _ => None,
         };
+        let binding_kind = self.binding.as_ref().map(|b| b.kind());
+        let applied_digests = binding_kind.map(|_| std::mem::take(&mut self.applied_digests));
         Ok(RunReport {
             approval_snapshot,
+            applied_digests,
+            binding_kind,
             resources: out_results,
             handlers_run,
             handlers_pending,

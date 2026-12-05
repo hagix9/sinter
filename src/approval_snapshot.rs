@@ -25,6 +25,20 @@
 //!
 //! The snapshot is controller memory only. It holds no probe (F3 is not
 //! implemented). Nothing here is written, logged or digested.
+//!
+//! # The controller inputs of an approval path (v1.18.0 AB1, SR1 LOW-2)
+//!
+//! What an approval-path run reads on the controller while it runs is a
+//! closed list, and each entry comes **only** from this snapshot in the
+//! apply: the body of a `template` and the `source` of a `file`
+//! ([`crate::ctlfile`], read once per load, before contact), and the
+//! plaintext of an encrypted secret named by `content: { secret: … }`
+//! (opened once by the re-plan, never again by the apply). The apply has no
+//! other way to read any of them ([`crate::engine::Engine`]'s accessors refuse
+//! with `snapshot_mismatch`), so a new kind of controller input cannot be
+//! read by an apply unless it is added here. Every entry is bound to the
+//! approval by the applied digest of its resource
+//! ([`crate::approved_plan`]).
 
 use crate::error::{Result, SinterError};
 use crate::facts::FactSnapshot;
@@ -37,12 +51,19 @@ pub struct ApprovalSnapshot {
     facts: FactSnapshot,
     /// Resource id -> the controller file the re-plan's model read.
     files: BTreeMap<String, Arc<crate::ctlfile::ControllerFile>>,
+    /// Resource id -> the decrypted secret the re-plan opened for it
+    /// (AB1, SR1 LOW-2). Zeroized when the last holder drops it.
+    secrets: BTreeMap<String, SecretBytes>,
 }
+
+/// The plaintext of one opened secret, shared within one approval path.
+pub type SecretBytes = Arc<zeroize::Zeroizing<Vec<u8>>>;
 
 impl std::fmt::Debug for ApprovalSnapshot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApprovalSnapshot")
             .field("files", &self.files.len())
+            .field("secrets", &self.secrets.len())
             .finish_non_exhaustive()
     }
 }
@@ -60,7 +81,11 @@ impl ApprovalSnapshot {
     /// The snapshot of a finished approval re-plan: its facts as collected
     /// when it connected, and every controller file its model read. Fails
     /// closed when `boot.id` is not known or a file was not read.
-    pub(crate) fn from_replan(facts: FactSnapshot, model: &crate::model::Model) -> Result<Self> {
+    pub(crate) fn from_replan(
+        facts: FactSnapshot,
+        model: &crate::model::Model,
+        secrets: BTreeMap<String, SecretBytes>,
+    ) -> Result<Self> {
         if facts.host_identity().0.is_none() {
             return Err(unproven());
         }
@@ -76,7 +101,28 @@ impl ApprovalSnapshot {
                 files.insert(r.id.clone(), f);
             }
         }
-        Ok(ApprovalSnapshot { facts, files })
+        for id in secrets.keys() {
+            if !model
+                .resources
+                .iter()
+                .any(|r| &r.id == id && r.secret.is_some())
+            {
+                return Err(SinterError::apply(format!(
+                    "{}: {}: a secret was opened for a resource that names none; nothing was changed",
+                    MISMATCH, id
+                )));
+            }
+        }
+        Ok(ApprovalSnapshot {
+            facts,
+            files,
+            secrets,
+        })
+    }
+
+    /// The secrets the re-plan opened, by resource id.
+    pub(crate) fn secrets(&self) -> &BTreeMap<String, SecretBytes> {
+        &self.secrets
     }
 
     /// The facts as the re-plan collected them (generation 0).
@@ -107,6 +153,18 @@ impl ApprovalSnapshot {
                 return Err(SinterError::apply(format!(
                     "{}: {}: the apply would use another controller file than the re-plan compared with the approval; nothing was changed",
                     MISMATCH, r.id
+                )));
+            }
+        }
+        for id in self.secrets.keys() {
+            if !model
+                .resources
+                .iter()
+                .any(|r| &r.id == id && r.secret.is_some())
+            {
+                return Err(SinterError::apply(format!(
+                    "{}: {}: the apply's recipe does not name the secret the re-plan opened; nothing was changed",
+                    MISMATCH, id
                 )));
             }
         }

@@ -3076,9 +3076,10 @@ impl Env {
             },
         )
         .unwrap()
+        .with_approval_binding(crate::approved_plan::Binding::Unkeyed)
         .run()
         .unwrap();
-        let rvd = super::plan::resolved_vars_digest(None, recipe, "web01", &model);
+        let rvd = super::plan::resolved_vars_digest(None, recipe, "web01", &model).unwrap();
         let mut hp = super::plan::host_plan("web01", &model, &report, &rvd).unwrap();
         if let Some(c) = class {
             for r in hp["resources"].as_array_mut().unwrap() {
@@ -5168,7 +5169,7 @@ fn v1_resolved_vars_digest_binds_values_layers_files_and_environment() {
         .unwrap()
         .pop()
         .unwrap();
-        super::plan::resolved_vars_digest(env, "a.yaml", "web01", &m)
+        super::plan::resolved_vars_digest(env, "a.yaml", "web01", &m).unwrap()
     };
     let a = "version: 1\nvars:\n  greeting: a\n";
     let base = d(Some("prod"), &[(V1_PROD, a)], None);
@@ -5905,7 +5906,8 @@ fn v1_old_formats_are_refused() {
     let req = v1_valid(&e);
     let mut old = req.clone();
     old.schema = "sinter-operate-request/1".into();
-    assert!(old.check().unwrap_err().message.contains("unknown schema"));
+    // v1.18.0 AB1: every request schema before `/3` is refused explicitly.
+    assert!(old.check().unwrap_err().message.contains("older Sinter"));
     let ctx = e.approver(super::now());
     let now = super::now();
     let body = approve::body(
@@ -6012,31 +6014,29 @@ fn cli_still_plans_and_applies_what_the_tunnel_refuses_or_classes_high() {
 }
 
 // ---------------------------------------------------------------------------
-// v1.18.0 F1 + F4 (design §11.7): until SR1 makes the apply run reuse the
-// re-plan's facts, a fact F1 adds is refused at every tunnel point (the
-// request tool, the approver, the co-sign step and the runner) before any
-// contact (`refused_until_snapshot_reuse`); a volatile fact bound in a value
-// is refused for good (`refused_volatile_fact`). The facts of v0.1 stay.
+// v1.18.0 F1 + F4 (design §11.7): a volatile fact is refused for good at
+// every tunnel point (the request tool, the approver, the co-sign step and
+// the runner) before any contact (`refused_volatile_fact`). Until v1.18.0
+// AB1 a fact F1 adds was refused there too (`refused_until_snapshot_reuse`);
+// AB1 (request `/3`, approval body `/4`) binds each resource's inputs digest
+// and checks it before each change, so that interim refusal is lifted and
+// the tunnel follows the local rules. The facts of v0.1 stay.
 // ---------------------------------------------------------------------------
 
 /// `when` reads a fact F1 adds.
 const F1_WHEN_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.memory.total_bytes > 0\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
 /// A volatile fact bound in the content.
 const F1_VOLATILE_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"up={{ facts.uptime_seconds }}\\n\"\n";
+/// A fact F1 adds, which the scripted target answers (lifted by AB1).
+const F1_OSID_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.os.id != \"\"\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ facts.os.id }}\\n\"\n";
 /// Only the facts of v0.1.
 const F1_LEGACY_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.os.family == \"redhat\" && facts.os.version_major >= 9\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ facts.hostname }}\\n\"\n";
 
-fn f1f4_cases() -> [(&'static str, &'static str); 2] {
-    [
-        (
-            F1_WHEN_RECIPE,
-            "refused_until_snapshot_reuse: app-conf: facts.memory.total_bytes",
-        ),
-        (
-            F1_VOLATILE_RECIPE,
-            "refused_volatile_fact: app-conf: facts.uptime_seconds",
-        ),
-    ]
+fn f1f4_cases() -> [(&'static str, &'static str); 1] {
+    [(
+        F1_VOLATILE_RECIPE,
+        "refused_volatile_fact: app-conf: facts.uptime_seconds",
+    )]
 }
 
 #[test]
@@ -6055,16 +6055,30 @@ fn f1f4_request_tool_refuses_new_facts_before_contact() {
         assert_eq!(e.requests_stored(), 0, "no request stored");
         assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
     }
-    // Control: the facts of v0.1 are accepted.
-    let e = env_with(true, "", F1_LEGACY_RECIPE);
+    // Control: the facts of v0.1 are accepted, and (v1.18.0 AB1) the facts
+    // F1 adds: no `refused_until_snapshot_reuse` any more. A fact the
+    // target does not answer leaves the plan unknown, which the tunnel
+    // refuses as before (never a code that names the fact as unbound).
+    for recipe in [F1_LEGACY_RECIPE, F1_OSID_RECIPE] {
+        let e = env_with(true, "", recipe);
+        let (st, _) = e.mcp_counting();
+        let v = e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": "app.yaml", "targets": ["web01"]}),
+        );
+        assert_eq!(v["_is_error"], false, "{}", v);
+        assert_eq!(e.requests_stored(), 1);
+    }
+    let e = env_with(true, "", F1_WHEN_RECIPE);
     let (st, _) = e.mcp_counting();
     let v = e.call(
         &st,
         "sinter_request_apply",
         json!({"recipe": "app.yaml", "targets": ["web01"]}),
     );
-    assert_eq!(v["_is_error"], false, "{}", v);
-    assert_eq!(e.requests_stored(), 1);
+    let m = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(!m.contains("refused_until_snapshot_reuse"), "{}", m);
 }
 
 #[test]
@@ -6125,12 +6139,11 @@ fn f1f4_refusals_name_each_resource_and_fact_once() {
     assert_eq!(
         codes,
         vec![
-            "refused_until_snapshot_reuse: a: facts.cpu.count".to_string(),
-            "refused_until_snapshot_reuse: a: facts.os.id".to_string(),
+            // v1.18.0 AB1: new facts are accepted through the tunnel; a
+            // volatile fact is refused for good, in `when` too (the
+            // approval binds the value each resource reads).
             "refused_volatile_fact: a: facts.swap.free_bytes".to_string(),
-            // A volatile fact in `when` only is not bound to a value: it is
-            // refused until SR1 like any new fact, not for good.
-            "refused_until_snapshot_reuse: b: facts.uptime_seconds".to_string(),
+            "refused_volatile_fact: b: facts.uptime_seconds".to_string(),
         ],
         "{:?}",
         got

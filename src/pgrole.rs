@@ -842,8 +842,8 @@ impl Engine {
         if res.secret.is_none() {
             return Ok(None);
         }
-        let secret = self.open_resource_secret(res)?;
-        let v = parse_verifier_secret(secret.expose()).map_err(|_| {
+        let secret = self.resource_secret(res)?;
+        let v = parse_verifier_secret(&secret[..]).map_err(|_| {
             SinterError::apply(format!(
                 "{}: password_verifier: {}",
                 res.id, VERIFIER_REJECTED

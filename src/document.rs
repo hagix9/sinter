@@ -78,11 +78,38 @@ pub fn parse_document(path: &Path) -> Result<Document> {
     document_from_value(root, path, &origin)
 }
 
+/// Largest recipe or bundle file read (v1.18.0 AB1, D7): the same bound as
+/// one controller file ([`crate::ctlfile`]).
+pub const MAX_RECIPE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Read a recipe or bundle file into the common value model, choosing the
 /// YAML or TOML front end by extension.
+///
+/// v1.18.0 AB1 (D7): at most [`MAX_RECIPE_BYTES`] are read; a larger file
+/// is refused (never truncated).
 pub fn parse_file_value(path: &Path) -> Result<Value> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| {
         SinterError::schema(format!("cannot read recipe {}: {}", path.display(), e))
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RECIPE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            SinterError::schema(format!("cannot read recipe {}: {}", path.display(), e))
+        })?;
+    if bytes.len() as u64 > MAX_RECIPE_BYTES {
+        return Err(SinterError::schema(format!(
+            "recipe {} is larger than {} bytes; it is not read",
+            path.display(),
+            MAX_RECIPE_BYTES
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        SinterError::schema(format!(
+            "cannot read recipe {}: stream did not contain valid UTF-8",
+            path.display()
+        ))
     })?;
     let ext = path
         .extension()
@@ -1026,4 +1053,36 @@ pub fn only_fields(map: &BTreeMap<String, Value>, allowed: &[&str], ctx: &str) -
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod ab1_d7_tests {
+    use super::*;
+
+    /// v1.18.0 AB1 D7: a recipe file larger than [`MAX_RECIPE_BYTES`] is
+    /// refused (never truncated); one at the limit is read. A deeply nested
+    /// TOML recipe is refused by the TOML front end's own recursion limit
+    /// without exhausting the stack.
+    #[test]
+    fn recipe_size_and_toml_depth_are_bounded() {
+        let d = tempfile::tempdir().unwrap();
+        let big = d.path().join("big.yaml");
+        let mut body = b"version: 1\n# ".to_vec();
+        body.resize(MAX_RECIPE_BYTES as usize + 1, b'x');
+        std::fs::write(&big, &body).unwrap();
+        let e = parse_file_value(&big).unwrap_err();
+        assert!(e.message.contains("larger than"), "{}", e.message);
+        body.truncate(MAX_RECIPE_BYTES as usize - 1);
+        body.push(b'\n');
+        std::fs::write(&big, &body).unwrap();
+        assert!(parse_file_value(&big).is_ok());
+        let deep = d.path().join("deep.toml");
+        std::fs::write(&deep, format!("x = {}1{}\n", "[".repeat(100_000), "]".repeat(100_000)))
+            .unwrap();
+        assert!(parse_file_value(&deep).is_err());
+        let bad = d.path().join("bad.yaml");
+        std::fs::write(&bad, [b'a', b':', b' ', 0xff, b'\n']).unwrap();
+        let e = parse_file_value(&bad).unwrap_err();
+        assert!(e.message.contains("valid UTF-8"), "{}", e.message);
+    }
 }

@@ -677,6 +677,36 @@ impl Engine {
         Ok(secret)
     }
 
+    /// The decrypted secret a resource names, opened at most once per run
+    /// (v1.18.0 AB1, SR1 LOW-2): the plan and the re-plan open it through
+    /// the source and keep it for the run (the re-plan hands it to its
+    /// snapshot); the apply of an approval path never opens the source and
+    /// takes only what its re-plan's snapshot holds, else it refuses
+    /// (`snapshot_mismatch`). Every failure carries fixed text only.
+    pub(crate) fn resource_secret(
+        &mut self,
+        res: &FrozenResource,
+    ) -> Result<crate::approval_snapshot::SecretBytes> {
+        if let Some(s) = self.controller_secrets.get(&res.id) {
+            return Ok(s.clone());
+        }
+        if self.snapshot_use == crate::engine::SnapshotUse::Reused {
+            return Err(redact_msg(
+                &res.id,
+                "secret unavailable",
+                &format!(
+                    "{}: the re-plan's snapshot holds no secret for this resource",
+                    crate::approval_snapshot::MISMATCH
+                ),
+            ));
+        }
+        let secret = self.open_resource_secret(res)?;
+        let bytes = std::sync::Arc::new(secret.into_zeroizing());
+        self.controller_secrets
+            .insert(res.id.clone(), bytes.clone());
+        Ok(bytes)
+    }
+
     /// The controller file `res` reads (a template body or a `file`
     /// `source`), as read once for the load (SR1). `spelled` is the source
     /// text this run evaluated: it must be the text the model was frozen
@@ -728,9 +758,9 @@ impl Engine {
         // `content: { secret: <path> }`: the bytes are the decrypted secret.
         // The resource is sensitive; every failure carries fixed text only.
         if res.secret.is_some() {
-            let secret = self.open_resource_secret(res)?;
+            let secret = self.resource_secret(res)?;
             return Ok(ContentSpec {
-                bytes: Some(secret.into_zeroizing()),
+                bytes: Some(Zeroizing::new(secret.to_vec())),
                 sensitive: true,
             });
         }
@@ -2919,6 +2949,68 @@ impl Engine {
     // -----------------------------------------------------------------------
     // template
     // -----------------------------------------------------------------------
+    /// The rendering of a template body (text, and whether it is
+    /// sensitive): the one function the template resource and the AB1
+    /// applied digest use ([`crate::approved_plan`]).
+    pub(crate) fn template_rendered(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+        template_text: &str,
+    ) -> Result<(String, bool)> {
+        // Template-local vars. Per DESIGN §26.4 these are literal values exposed
+        // under template.<name>; they are NOT interpolated and do not shadow any
+        // other namespace.
+        let mut tvals: BTreeMap<String, EvalVal> = BTreeMap::new();
+        if let Some(Value::Map(m)) = res.with.get("vars") {
+            for (k, v) in m {
+                tvals.insert(k.clone(), EvalVal::known(v.clone()));
+            }
+        }
+        // Checked again at render: validation read the same file earlier.
+        if let Some(tag) = crate::expressions::unsupported_template_tag(template_text) {
+            return Err(SinterError::apply(format!(
+                "{}: template rendering error: {}",
+                res.id,
+                tag.describe()
+            )));
+        }
+        let rendered = {
+            let scope = self.scope(item, None, Some(&tvals));
+            match crate::expressions::eval_interpolated(template_text, &scope) {
+                Ok(v) => match v.val {
+                    Some(Value::Str(s)) => (s, v.sensitive),
+                    Some(other) => (
+                        other.canonical_scalar_string().unwrap_or_default(),
+                        v.sensitive,
+                    ),
+                    None => {
+                        return Err(SinterError::apply(format!(
+                            "{}: template rendering produced Unknown",
+                            res.id
+                        )))
+                    }
+                },
+                Err(e) => {
+                    // DESIGN §31: fragments from a sensitive template body must
+                    // not appear raw in diagnostics.
+                    if res.sensitive || res.derived_sensitive {
+                        return Err(SinterError::apply(format!(
+                            "{}: template rendering error (value redacted): {}",
+                            res.id,
+                            e.category()
+                        )));
+                    }
+                    return Err(SinterError::apply(format!(
+                        "{}: template rendering error: {}",
+                        res.id, e
+                    )));
+                }
+            }
+        };
+        Ok(rendered)
+    }
+
     pub(crate) fn run_template(
         &mut self,
         res: &FrozenResource,
@@ -2971,56 +3063,7 @@ impl Engine {
             }
         })?;
 
-        // Template-local vars. Per DESIGN §26.4 these are literal values exposed
-        // under template.<name>; they are NOT interpolated and do not shadow any
-        // other namespace.
-        let mut tvals: BTreeMap<String, EvalVal> = BTreeMap::new();
-        if let Some(Value::Map(m)) = res.with.get("vars") {
-            for (k, v) in m {
-                tvals.insert(k.clone(), EvalVal::known(v.clone()));
-            }
-        }
-        // Checked again at render: validation read the same file earlier.
-        if let Some(tag) = crate::expressions::unsupported_template_tag(template_text) {
-            return Err(SinterError::apply(format!(
-                "{}: template rendering error: {}",
-                res.id,
-                tag.describe()
-            )));
-        }
-        let rendered = {
-            let scope = self.scope(item, None, Some(&tvals));
-            match crate::expressions::eval_interpolated(template_text, &scope) {
-                Ok(v) => match v.val {
-                    Some(Value::Str(s)) => (s, v.sensitive),
-                    Some(other) => (
-                        other.canonical_scalar_string().unwrap_or_default(),
-                        v.sensitive,
-                    ),
-                    None => {
-                        return Err(SinterError::apply(format!(
-                            "{}: template rendering produced Unknown",
-                            res.id
-                        )))
-                    }
-                },
-                Err(e) => {
-                    // DESIGN §31: fragments from a sensitive template body must
-                    // not appear raw in diagnostics.
-                    if res.sensitive || res.derived_sensitive {
-                        return Err(SinterError::apply(format!(
-                            "{}: template rendering error (value redacted): {}",
-                            res.id,
-                            e.category()
-                        )));
-                    }
-                    return Err(SinterError::apply(format!(
-                        "{}: template rendering error: {}",
-                        res.id, e
-                    )));
-                }
-            }
-        };
+        let rendered = self.template_rendered(res, item, template_text)?;
 
         let (validate, validate_sensitive) =
             match ev_validate(&vals, "validate", res.with.get("validate"))? {

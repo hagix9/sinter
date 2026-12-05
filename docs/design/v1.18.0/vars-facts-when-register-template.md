@@ -1437,7 +1437,7 @@ approver、co-sign、runner）は AB1 の `/4` で `inputs_digest` を拘束す�
   （`x || true`、`x && false` のように依存しない式は通常どおり決まる。AUDIT-F1F4 L-1）。
 - **firmware の判定（AUDIT-F1F4 L-2）**: `/usr/bin/stat -c %F|%a|%u|%g|%s|%d|%i|%y|%z --
   /sys/firmware/efi`（lstat。symlink を辿らない。§8.2）。既存の観測の許可リストにある stat の形と
-  `targetfs::interpret_stat` の不在の契約（終了 1 と "No such file or directory" だけ）を再利用する。
+  `targetfs::interpret_stat` の不在の契約（`classify_absence`: 0 以外の終了（127 を除く）で、stdout が空、stderr が切り詰めのない改行 1 つで終わる 1 行だけ、program の欄が `stat` か `/usr/bin/stat`、主語が `cannot statx '<path>'` か旧形式の `cannot stat '<path>'`、本文が `No such file or directory`（ENOENT）か `Not a directory`（ENOTDIR）。uutils の ` (os error 2)` / ` (os error 20)` の付いた形も同じ。いずれも「その path にディレクトリが無い」ことを表す）を再利用する（RECHECK-F1F4 LOW-R2 で記述を実装に合わせた）。
   directory は `uefi`、不在は `bios`、symlink とそれ以外の種類・答えは Unavailable。
 - **SR1 / AB1 への引き継ぎ（AUDIT-F1F4 L-4）**: `FactRefs` は凍結時に template の本文から計算し、
   本文は描画時に読み直す。本文が凍結と描画の間に変わると参照の集合と描画がずれうるので、SR1 / AB1

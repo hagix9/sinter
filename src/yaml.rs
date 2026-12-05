@@ -4,6 +4,10 @@ use saphyr_parser::{Event, Parser, ScalarStyle};
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
+/// Most nested sequences and mappings one YAML document may have (the
+/// common value depth limit, v1.18.0 AB1 D7).
+pub const MAX_DEPTH: usize = crate::canonical::MAX_DEPTH;
+
 fn schema_err(msg: impl Into<String>) -> SinterError {
     SinterError::schema(msg)
 }
@@ -12,12 +16,36 @@ fn schema_err(msg: impl Into<String>) -> SinterError {
 ///
 /// Rejects duplicate mapping keys, aliases, anchors, merge keys, custom tags,
 /// non-finite floats, and multiple documents.
+///
+/// v1.18.0 AB1 (D7): at most [`MAX_DEPTH`] nested sequences and mappings,
+/// the common limit of every bound value ([`crate::canonical::MAX_DEPTH`]),
+/// checked on the event stream before any value is built, so deep input
+/// (a recipe, a variables file, a `--var` value) is refused with a fixed
+/// message instead of exhausting the stack.
 pub fn parse_yaml(input: &str) -> Result<Value> {
     let mut parser = Parser::new_from_str(input);
     let mut events: Vec<Event<'_>> = Vec::new();
+    let mut depth: usize = 0;
     loop {
         match parser.next_event() {
-            Some(Ok((ev, _span))) => events.push(ev),
+            Some(Ok((ev, _span))) => {
+                match ev {
+                    Event::SequenceStart(..) | Event::MappingStart(..) => {
+                        depth += 1;
+                        if depth > MAX_DEPTH {
+                            return Err(schema_err(format!(
+                                "YAML nesting is deeper than {} levels; the content is not shown",
+                                MAX_DEPTH
+                            )));
+                        }
+                    }
+                    Event::SequenceEnd | Event::MappingEnd => {
+                        depth = depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+                events.push(ev)
+            }
             Some(Err(e)) => return Err(schema_err(format!("YAML parse error: {}", e))),
             None => break,
         }
@@ -323,6 +351,39 @@ fn split_sign(raw: &str) -> (bool, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v1.18.0 AB1 D7: the common depth limit applies to every YAML input
+    /// (recipes, variables files, `--var` values, typed or untyped):
+    /// [`MAX_DEPTH`] nested collections are accepted, one more is refused
+    /// with a fixed message (no content), and a very deep input is refused
+    /// without exhausting the stack.
+    #[test]
+    fn nesting_is_bounded_by_the_common_depth_limit() {
+        let flow = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+        let v = parse_yaml(&flow(MAX_DEPTH)).unwrap();
+        assert!(crate::canonical::typed_json(&v).is_ok(), "what YAML accepts can be bound");
+        let e = parse_yaml(&flow(MAX_DEPTH + 1)).unwrap_err();
+        assert!(e.message.contains("deeper than 128 levels"), "{}", e.message);
+        assert!(!e.message.contains("[["), "{}", e.message);
+        // Block mappings count the same way.
+        let mut block = String::new();
+        for i in 0..=MAX_DEPTH {
+            block.push_str(&format!("{}k{}:\n", "  ".repeat(i), i));
+        }
+        block.push_str(&format!("{}v: 1\n", "  ".repeat(MAX_DEPTH + 1)));
+        assert!(parse_yaml(&block).is_err());
+        // Far deeper than any stack could recurse: refused, not a crash.
+        assert!(parse_yaml(&flow(200_000)).is_err());
+        // The --var value path (the 64 KiB bound allows ~32k levels; the
+        // scanner itself stops flow nesting past 255 with a syntax error).
+        let deep = format!("x={}", flow(200));
+        let problems = crate::varsresolve::parse_cli_vars(&[deep]).unwrap_err();
+        assert!(problems[0].contains("nesting deeper than 128 levels"), "{problems:?}");
+        assert!(problems[0].contains("not shown"), "{problems:?}");
+        let deep = format!("x={}", flow(10_000));
+        let problems = crate::varsresolve::parse_cli_vars(&[deep]).unwrap_err();
+        assert!(problems[0].contains("not shown"), "{problems:?}");
+    }
 
     #[test]
     fn parses_simple_mapping() {

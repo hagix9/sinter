@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod approval_snapshot;
+pub mod approved_plan;
 pub mod audit;
 pub mod backup;
 pub mod bundle;

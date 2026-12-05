@@ -135,8 +135,13 @@ pub fn model_digest(model: &Model) -> String {
     super::digest(&json!({"resources": resources, "handlers": handlers, "backups": backups}))
 }
 
-/// The plan outcome of a resource, without message text.
-pub fn observed(r: &ResourceResult) -> J {
+/// The plan outcome of a resource, without message text, and (since
+/// v1.18.0 AB1, request `/3`) what it binds for the apply: its applied
+/// digest and inputs digest, unkeyed ([`crate::approved_plan`]); `null` for
+/// a resource the plan did not dispatch or did not evaluate, or whose
+/// applied content could not be determined (the approver refuses a
+/// dispatched one without it, and the runner never runs it).
+pub fn observed(r: &ResourceResult, entry: &crate::approved_plan::ApprovedResource) -> J {
     let diff = r.diff.as_ref().map(|d| match &d.body {
         DiffBody::Text { removed, added } => {
             json!({"kind": "text", "removed": removed, "added": added})
@@ -152,17 +157,23 @@ pub fn observed(r: &ResourceResult) -> J {
         "execution": r.execution.label(),
         "disposition": r.disposition.label(),
         "diff": diff,
+        "applied_digest": entry.applied_digest,
+        "inputs_digest": entry.inputs_digest,
     })
 }
 
 /// The record without its digest.
-pub fn record(res: &FrozenResource, rr: &ResourceResult) -> J {
+pub fn record(
+    res: &FrozenResource,
+    rr: &ResourceResult,
+    entry: &crate::approved_plan::ApprovedResource,
+) -> J {
     json!({
         "id": res.id,
         "type": res.type_,
         "class": super::policy::class_of(res),
         "desired": desired(res),
-        "observed": observed(rr),
+        "observed": observed(rr, entry),
         "steps": J::Array(Vec::new()),
     })
 }
@@ -181,12 +192,23 @@ pub fn change_digest(rec: &J) -> String {
 }
 
 /// The plan of one host: model digest and every record with its digest.
+/// The plan must have made unkeyed applied digests
+/// ([`crate::engine::Engine::with_approval_binding`] with
+/// [`crate::approved_plan::Binding::Unkeyed`]); any other is refused.
 pub fn host_plan(
     host: &str,
     model: &Model,
     report: &crate::engine::RunReport,
     resolved_vars_digest: &str,
 ) -> Result<J> {
+    if report.binding_kind != Some(crate::approved_plan::BindingKind::Unkeyed)
+        || report.applied_digests.is_none()
+    {
+        return Err(err(
+            "the plan made no unkeyed applied digests; a tunnel request needs them",
+        ));
+    }
+    let unkeyed = crate::approved_plan::Binding::Unkeyed;
     let by_id: BTreeMap<&str, &ResourceResult> = report
         .resources
         .iter()
@@ -197,7 +219,17 @@ pub fn host_plan(
         let rr = by_id
             .get(res.id.as_str())
             .ok_or_else(|| err(format!("{}: missing from the plan", res.id)))?;
-        let mut rec = record(res, rr);
+        let inputs = report
+            .resource_inputs
+            .get(&res.id)
+            .map(|i| unkeyed.inputs(i));
+        let entry = crate::approved_plan::entry_of(
+            rr,
+            report,
+            inputs,
+            crate::approved_plan::BindingKind::Unkeyed,
+        );
+        let mut rec = record(res, rr, &entry);
         rec["change_digest"] = J::String(change_digest(&rec));
         resources.push(rec);
     }
@@ -437,22 +469,19 @@ pub struct TunnelVars<'a> {
 }
 
 /// The resolved-variables digest of one host of a tunnel request (unkeyed,
-/// DESIGN §19.6): a sensitive value is left out (a sensitive variable can
-/// only hold its recipe default, and sensitive resources are refused
-/// through the tunnel).
+/// DESIGN §19.6; typed `sinter-resolved-vars/2` since v1.18.0 AB1,
+/// [`crate::varsresolve::tunnel_vars_digest`]): a sensitive value is left
+/// out (a sensitive variable can only hold its recipe default, and
+/// sensitive resources are refused through the tunnel). A value nested too
+/// deeply is refused.
 pub fn resolved_vars_digest(
     environment: Option<&str>,
     recipe_name: &str,
     host: &str,
     model: &Model,
-) -> String {
-    crate::varsresolve::resolved_vars_digest(
-        environment,
-        recipe_name,
-        host,
-        model,
-        crate::varsresolve::SensitiveValues::Omitted,
-    )
+) -> Result<String> {
+    crate::varsresolve::tunnel_vars_digest(environment, recipe_name, host, model)
+        .map_err(|e| err(format!("host {}: {}", host, e)))
 }
 
 fn redact_stage(msg: &str, dir: &Path) -> String {

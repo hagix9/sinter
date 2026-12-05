@@ -496,6 +496,12 @@ pub struct TargetFs {
     nofollow_dirs: std::collections::BTreeSet<String>,
     /// Observation batching state (DESIGN §69); inert unless enabled.
     batch: ObsBatch,
+    /// v1.18.0 AB1: while one resource of an approval-path apply runs, what
+    /// the approval allows it (`None` outside such a resource). A resource
+    /// the approval planned no change for gets no mutation permit.
+    approval_gate: Option<crate::approved_plan::Gate>,
+    /// A mutation permit the gate refused for the running resource.
+    gate_tripped: std::sync::atomic::AtomicBool,
 }
 
 /// What the resource being handled may do in a directory that other accounts
@@ -685,7 +691,22 @@ impl TargetFs {
             writable_used: None,
             nofollow_dirs: std::collections::BTreeSet::new(),
             batch: ObsBatch::default(),
+            approval_gate: None,
+            gate_tripped: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// v1.18.0 AB1: the gate of the resource about to run on an approval
+    /// path (`None` once it has run). Clears the tripped flag.
+    pub(crate) fn set_approval_gate(&mut self, gate: Option<crate::approved_plan::Gate>) {
+        self.approval_gate = gate;
+        self.gate_tripped
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the gate refused a mutation permit since it was set.
+    pub(crate) fn approval_gate_tripped(&self) -> bool {
+        self.gate_tripped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The directories of the recipe's `allow_writable_parents` (DESIGN §63).
@@ -740,6 +761,18 @@ impl TargetFs {
     /// the permit it must then thread into each mutation call; Audit code
     /// never calls this.
     pub(crate) fn mutation_permit(&self) -> Result<MutationPermit> {
+        // v1.18.0 AB1: on an approval path, a resource the approval planned
+        // no change for gets no permit (it would change something that was
+        // not approved). Nothing has been changed for it.
+        if let Some(g) = self.approval_gate.as_ref().filter(|g| !g.allow_mutation) {
+            self.gate_tripped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err(SinterError::apply(crate::approved_plan::refusal(
+                &g.resource,
+                "no_change_approved",
+                "no change was approved for it, but the apply would change it",
+            )));
+        }
         if self.allow_mutation {
             Ok(MutationPermit::new())
         } else {

@@ -50,25 +50,65 @@ fn out(code: i32, stdout: &str) -> Output {
     }
 }
 
-fn replan(
-    model: &Model,
-    t: FakeTarget,
-) -> (RunReport, sinter::approval_snapshot::ApprovalSnapshot) {
+/// A synthetic controller key for these tests (never a real key).
+const TEST_KEY: &[u8] = b"sr1-test-key-not-a-secret-000000";
+
+/// What an approval path hands from its re-plan to its apply: the snapshot
+/// (SR1) and the approved plan (v1.18.0 AB1, here the re-plan's own keyed
+/// plan, as a local request and record bind it).
+struct Approved {
+    snap: sinter::approval_snapshot::ApprovalSnapshot,
+    plan: sinter::approved_plan::ApprovedPlan,
+}
+
+impl std::ops::Deref for Approved {
+    type Target = sinter::approval_snapshot::ApprovalSnapshot;
+    fn deref(&self) -> &Self::Target {
+        &self.snap
+    }
+}
+
+fn plan_of(rep: &RunReport) -> sinter::approved_plan::ApprovedPlan {
+    let inputs: std::collections::BTreeMap<String, String> = rep
+        .resource_inputs
+        .iter()
+        .map(|(id, i)| (id.clone(), i.keyed_digest(TEST_KEY)))
+        .collect();
+    let rec = serde_json::json!({
+        "plan_schema": sinter::approved_plan::PLAN_SCHEMA,
+        "plan": sinter::approved_plan::plan_entries(rep, &inputs, sinter::approved_plan::BindingKind::Keyed),
+        "handlers_pending": rep.handlers_pending,
+    });
+    sinter::approved_plan::ApprovedPlan::from_local_record(
+        &rec,
+        zeroize::Zeroizing::new(TEST_KEY.to_vec()),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message))
+}
+
+fn replan(model: &Model, t: FakeTarget) -> (RunReport, Approved) {
     let mut rep = Engine::new_approval_replan(model.clone(), opts(Mode::Plan, t))
         .unwrap_or_else(|e| panic!("{}", e.message))
         .with_observation_batching(false)
+        .with_approval_binding(sinter::approved_plan::Binding::Keyed(
+            zeroize::Zeroizing::new(TEST_KEY.to_vec()),
+        ))
         .run()
         .unwrap_or_else(|e| panic!("{}", e.message));
     let snap = rep.approval_snapshot.take().expect("a snapshot");
-    (rep, snap)
+    let plan = plan_of(&rep);
+    (rep, Approved { snap, plan })
 }
 
-fn apply(
-    model: Model,
-    t: FakeTarget,
-    snap: sinter::approval_snapshot::ApprovalSnapshot,
-) -> sinter::error::Result<RunReport> {
-    Engine::new_approved_apply(model, opts(Mode::Apply, t), Arc::new(NoopSink), snap)?.run()
+fn apply(model: Model, t: FakeTarget, a: Approved) -> sinter::error::Result<RunReport> {
+    Engine::new_approved_apply(
+        model,
+        opts(Mode::Apply, t),
+        Arc::new(NoopSink),
+        a.snap,
+        a.plan,
+    )?
+    .run()
 }
 
 fn file_on(r: &RunReport, path: &str) -> Option<Vec<u8>> {
@@ -138,9 +178,15 @@ fn the_apply_model_must_read_the_files_of_the_replan() {
     let (_, snap) = replan(&model, target());
     let other = load_model(&r).unwrap();
     let t = target();
-    let e = Engine::new_approved_apply(other, opts(Mode::Apply, t), Arc::new(NoopSink), snap)
-        .err()
-        .expect("another load is refused");
+    let e = Engine::new_approved_apply(
+        other,
+        opts(Mode::Apply, t),
+        Arc::new(NoopSink),
+        snap.snap,
+        snap.plan,
+    )
+    .err()
+    .expect("another load is refused");
     assert!(
         e.message.starts_with("snapshot_mismatch: "),
         "{}",
@@ -312,7 +358,8 @@ fn an_approval_path_apply_cannot_run_without_the_snapshot() {
         model.clone(),
         opts(Mode::Plan, target()),
         Arc::new(NoopSink),
-        snap
+        snap.snap,
+        snap.plan
     )
     .is_err());
     // Without an approval context an apply is the ordinary CLI apply.

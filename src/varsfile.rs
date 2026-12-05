@@ -404,8 +404,8 @@ pub(crate) fn parse_yaml_quiet(text: &str) -> Result<Value, String> {
     }
     crate::yaml::parse_yaml(text).map_err(|_| {
         "unsupported or invalid YAML content (a duplicate key, an anchor, alias or \
-         merge key, a tag, an out-of-range number, or several documents); the position \
-         and the content are not shown"
+         merge key, a tag, an out-of-range number, nesting deeper than 128 levels, or \
+         several documents); the position and the content are not shown"
             .to_string()
     })
 }

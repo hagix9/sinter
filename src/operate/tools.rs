@@ -601,8 +601,11 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
         if opts.mode != Mode::Plan {
             return Err(refused("internal: the request tool plans read-only only"));
         }
+        // v1.18.0 AB1: the plan makes the unkeyed applied digests the
+        // request binds (no new side effect: nothing more is read or run).
         let engine = Engine::new(model.clone(), opts)
-            .map_err(|e| refused(redact_profile(&e.message, reg, t)))?;
+            .map_err(|e| refused(redact_profile(&e.message, reg, t)))?
+            .with_approval_binding(crate::approved_plan::Binding::Unkeyed);
         let report = engine
             .run()
             .map_err(|e| refused(redact_profile(&e.message, reg, t)))?;
@@ -611,7 +614,8 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             findings.extend(pr.into_iter().map(|m| format!("{}: {}", t, m)));
             continue;
         }
-        let rvd = super::plan::resolved_vars_digest(environment.as_deref(), recipe, t, &model);
+        let rvd = super::plan::resolved_vars_digest(environment.as_deref(), recipe, t, &model)
+            .map_err(core)?;
         let hp = super::plan::host_plan(t, &model, &report, &rvd).map_err(core)?;
         let hp: HostPlan =
             serde_json::from_value(hp).map_err(|_| refused("internal: plan shape"))?;

@@ -836,6 +836,10 @@ impl Runner {
                 }
             }
             .with_observation_batching(false)
+            // v1.18.0 AB1: the re-plan makes the unkeyed applied digests
+            // with the same function as the request tool, so the host plan
+            // compared below covers them.
+            .with_approval_binding(crate::approved_plan::Binding::Unkeyed)
             .with_risk(crate::risk::engine::RiskContext {
                 host: h.host.clone(),
                 expect_host_key: Some(host_key),
@@ -862,7 +866,7 @@ impl Runner {
                     &req.recipe.name,
                     &h.host,
                     model,
-                ),
+                )?,
             )?;
             let approved =
                 serde_json::to_value(h).map_err(|_| err("cannot serialize the approved plan"))?;
@@ -971,42 +975,51 @@ impl Runner {
                     crate::approval_snapshot::REQUIRED
                 ))
             })?;
-            let engine =
-                match Engine::new_approved_apply(model.clone(), opts, sink.clone(), snapshot) {
-                    Ok(e) => e,
-                    // Another host or boot than the re-plan's, or a boot id the
-                    // apply cannot read: this host fails before any change and
-                    // the hosts after it are not started (as a failed apply).
-                    Err(e)
-                        if [
-                            crate::approval_snapshot::HOST_CHANGED,
-                            crate::approval_snapshot::HOST_UNPROVEN,
-                            crate::approval_snapshot::MISMATCH,
-                        ]
-                        .iter()
-                        .any(|c| e.message.starts_with(c)) =>
-                    {
-                        let m = redact(&e.message, &live.exec, &h.host);
-                        host_states[i]["state"] = json!("failed");
-                        writer.set(json!({"hosts": host_states}))?;
-                        public.push(
-                            json!({"host": h.host, "state": "failed", "report": {"error": m}}),
-                        );
-                        full.push(
+            // v1.18.0 AB1: the apply is checked, resource by resource right
+            // before each change, against the host plan the approval body
+            // binds (through the change digests of the verified request).
+            let approved_plan = crate::approved_plan::ApprovedPlan::from_host_plan(
+                &serde_json::to_value(h).map_err(|_| err("cannot serialize the approved plan"))?,
+            )?;
+            let engine = match Engine::new_approved_apply(
+                model.clone(),
+                opts,
+                sink.clone(),
+                snapshot,
+                approved_plan,
+            ) {
+                Ok(e) => e,
+                // Another host or boot than the re-plan's, or a boot id the
+                // apply cannot read: this host fails before any change and
+                // the hosts after it are not started (as a failed apply).
+                Err(e)
+                    if [
+                        crate::approval_snapshot::HOST_CHANGED,
+                        crate::approval_snapshot::HOST_UNPROVEN,
+                        crate::approval_snapshot::MISMATCH,
+                    ]
+                    .iter()
+                    .any(|c| e.message.starts_with(c)) =>
+                {
+                    let m = redact(&e.message, &live.exec, &h.host);
+                    host_states[i]["state"] = json!("failed");
+                    writer.set(json!({"hosts": host_states}))?;
+                    public.push(json!({"host": h.host, "state": "failed", "report": {"error": m}}));
+                    full.push(
                         json!({"host": h.host, "state": "failed", "report": {"error": e.message}}),
                     );
-                        overall = Some("failed");
-                        continue;
-                    }
-                    Err(e) => return Err(e),
+                    overall = Some("failed");
+                    continue;
                 }
-                .with_stop(stop.clone())
-                .with_backup_run_id(runs::run_id_of(digest))
-                .with_risk(crate::risk::engine::RiskContext {
-                    host: h.host.clone(),
-                    expect_host_key: Some(host_key),
-                    ..Default::default()
-                });
+                Err(e) => return Err(e),
+            }
+            .with_stop(stop.clone())
+            .with_backup_run_id(runs::run_id_of(digest))
+            .with_risk(crate::risk::engine::RiskContext {
+                host: h.host.clone(),
+                expect_host_key: Some(host_key),
+                ..Default::default()
+            });
             #[cfg(test)]
             if self.faults.crash_during_apply.is_some() {
                 let _ = engine.run();
@@ -1028,6 +1041,16 @@ impl Runner {
                     };
                     let mut p = crate::mcp::plan_report_json(rep, true);
                     let mut f = crate::mcp::plan_report_json(rep, false);
+                    // v1.18.0 AB1: a refusal before a change says what was
+                    // changed before it and what was not run (ids only).
+                    if let Some(m) = crate::approved_plan::mismatch_summary(rep) {
+                        self.ledger.append(
+                            "mismatch",
+                            json!({"run_id": writer.run_id, "approval_digest": digest, "host": h.host, "approved_plan_mismatch": m}),
+                        )?;
+                        p[crate::approved_plan::MISMATCH] = m.clone();
+                        f[crate::approved_plan::MISMATCH] = m;
+                    }
                     if let Some(b) = &rep.backup {
                         p["backup"] = crate::output::backup_json(b);
                         f["backup"] = crate::output::backup_json(b);

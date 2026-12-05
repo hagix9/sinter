@@ -1422,8 +1422,8 @@ impl Engine {
                 res.id
             )));
         }
-        let secret = self.open_resource_secret(res)?;
-        let (kind, hash) = crate::passwd_hash::parse_secret(secret.expose()).map_err(|_| {
+        let secret = self.resource_secret(res)?;
+        let (kind, hash) = crate::passwd_hash::parse_secret(&secret[..]).map_err(|_| {
             redact_text(&res.id, "password_hash", crate::passwd_hash::Rejected::TEXT)
         })?;
         drop(secret);
