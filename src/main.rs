@@ -11028,6 +11028,18 @@ resources:
         );
         assert!(guarded.result.is_ok(), "{:?}", guarded.result.err());
         assert_eq!(std::fs::read_dir(&reqdir).unwrap().count(), 1);
+
+        // A command whose `when` is false is never dispatched, so it does
+        // not make the request unusable (RECHECK-AB1-STAGE2 RAB1-L1).
+        let w = fx.write(
+            "w.yaml",
+            "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a, content: \"a\\n\" }\n  - id: c\n    type: command\n    when: \"false\"\n    with:\n      program: /usr/bin/true\n",
+        );
+        let reqdir = fx.state.path().join("req-m1-when-false");
+        let reqdir_s = reqdir.display().to_string();
+        let skipped = fx.run(Phase::Plan, &[&w, "--approval-request", &reqdir_s], 1);
+        assert!(skipped.result.is_ok(), "{:?}", skipped.result.err());
+        assert_eq!(std::fs::read_dir(&reqdir).unwrap().count(), 1);
     }
 
     /// Owner §5: a `--var` equal to the recipe default is another source

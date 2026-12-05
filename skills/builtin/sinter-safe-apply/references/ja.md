@@ -162,7 +162,7 @@ sensitive な変数は名前を出さずに報告します。変数を変えた�
 後の資源が未実行として出ます）。どの承認でも実行できない資源は依頼を書く前に拒否します
 （`approval_unusable`。承認し直しても通りません）。plan は `command` を実行しないので、
 実行される `command` や `registers.*` を読む資源は `--approval` で適用できません。
-`creates` / `removes` の guard がすでに成り立つ（何もしない）`command` は受け付けます。
+`creates` / `removes` の guard がすでに成り立つ（何もしない）`command` と、`when` が false の `command` は受け付けます。
 それ以外は承認を使わない別のレシピで実行してください。レシピの既定値と同じ値の `--var` も由来が違うので、plan と
 承認をやり直してください。
 SR1 から、`apply --approval` は再計画の facts とコントローラーのファイルを使い

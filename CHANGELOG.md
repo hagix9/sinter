@@ -305,8 +305,8 @@ All notable changes to Sinter are documented in this file.
   before `plan --approval-request` writes a request, by `sinter approve`, when a local approval is
   loaded (before it is spent) and by the tunnel approver, one rule for all four. Plan never runs a
   `command`, so a `command` that would run is unknown in every plan: a recipe with one can no
-  longer be applied with `--approval` (before AB1 the command ran without being bound) or through
-  the tunnel. A `command` whose `creates` / `removes` guard already holds when the request is made
+  longer be applied with `--approval` (before AB1 the command ran without being bound). The
+  tunnel already refused `command` resources and unknown plans, so nothing changes there. A `command` whose `creates` / `removes` guard already holds when the request is made
   (it does nothing) or whose `when` is false is accepted; a resource that reads `registers.*` is
   refused likewise. Run such commands in a recipe applied without an approval.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A

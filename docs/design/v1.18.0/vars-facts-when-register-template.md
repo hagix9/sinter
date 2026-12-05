@@ -1552,8 +1552,8 @@ RECHECK-F1F4 の LOW-R1、LOW-R2、Owner 指示 §4（D7）、§5。W1 / R1 / F3
   失敗、または applied digest が決まらない資源を、1 つの関数 `approved_plan::unusable` で、ローカルの依頼を書く前
   （接続の後、何も書かない）、`sinter approve`、ローカルの記録の読み込み（使用済みにする前）、Tunnel の承認者
   （署名の前）の 4 か所で `approval_unusable` として拒否する。表示は「承認し直しても通らない」と言う。互換: plan は
-  `command` を実行しないので、実行される `command` はどの plan でも unknown で、それを含む recipe は承認の経路では
-  使えない（`creates` / `removes` の guard が依頼の時点で成り立つ、または `when` が false のものは受け付ける）。
+  `command` を実行しないので、実行される `command` はどの plan でも unknown で、それを含む recipe はローカルの承認の経路では
+  使えない（Tunnel は AB1 より前から `command` と unknown の plan を拒否しているので変化なし。`creates` / `removes` の guard が依頼の時点で成り立つ、または `when` が false のものは受け付ける）。
   `registers.*` を読む資源も同じ。§11.7 の `refused_until_approved_plan_binding` の「引き金なし」は `registers.*`
   については不正確だった: その参照は今のコードにあり、AB1 の後は `approval_unusable` で依頼の前に拒否される。
   `command` を argv の拘束で承認できるようにする設計は Owner 判断（未実装）。

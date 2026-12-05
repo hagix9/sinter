@@ -200,7 +200,7 @@ types are unchanged.
   approving again will not help). Plan never runs a `command`, so a `command`
   that would run, or a resource that reads `registers.*`, cannot be applied
   with `--approval`; a `command` whose `creates` / `removes` guard already
-  holds (it does nothing) is accepted. Run other commands in a recipe applied
+  holds (it does nothing) or whose `when` is false is accepted. Run other commands in a recipe applied
   without an approval.
 - `sinter approvals list` shows each approval and whether it is unused, used
   or expired; a used approval without a final result is shown as interrupted,

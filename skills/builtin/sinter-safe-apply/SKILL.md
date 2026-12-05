@@ -186,7 +186,7 @@ approval can let run is refused before the request is written
 (`approval_unusable`; approving again will not help): plan never runs a
 `command`, so a `command` that would run, or a resource that reads
 `registers.*`, cannot be applied with `--approval`. A `command` whose `creates`
-or `removes` guard already holds (it does nothing) is accepted; otherwise run it
+or `removes` guard already holds (it does nothing) or whose `when` is false is accepted; otherwise run it
 in a separate recipe applied without an approval. Since SR1, `apply --approval` uses the facts and controller files of its
 re-plan (nothing is read again between the re-plan and the change) and stops
 before any change when the target rebooted or its hostname differs
