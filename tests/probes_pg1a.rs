@@ -769,3 +769,88 @@ resources: []
     }
     assert!(seen >= 6, "{seen}");
 }
+
+/// The behaviour the v1.16.0 acceptance section (release/acceptance-harness,
+/// v116-pg-*) and its stand-in sinter (release/tests/test_acceptance_v1160.py)
+/// expect of the bundle step `04_initdb.yaml` since PG1a, through the
+/// production loader, engine and audit: on a host without a cluster
+/// (absent or empty) plan defers the command and apply runs initdb once, its
+/// audit is not_auditable; over an initialised cluster (or any other state)
+/// initdb is skipped by its condition in plan and apply and the audit is
+/// not_applicable, so a second apply never runs it over existing data.
+#[test]
+fn the_bundle_initdb_step_as_the_acceptance_section_expects_it() {
+    let ex: std::path::PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "examples",
+        "bundles",
+        "postgresql-pgdg17",
+        "04_initdb.yaml",
+    ]
+    .iter()
+    .collect();
+    let text = std::fs::read_to_string(&ex).unwrap();
+    let dir = trusted_root("pg1a-acceptance");
+    let p = write_recipe(&dir, "r.yaml", &text);
+    let audit = |t: FakeTarget| {
+        let model = sinter::model::load_model(&p).unwrap();
+        let e = sinter::engine::Engine::new(
+            model,
+            sinter::engine::RunOptions {
+                mode: Mode::Plan,
+                sudo: true,
+                target: sinter::engine::TargetSpec { ssh: None },
+                verbose: false,
+                fault: None,
+                fake_target: Some(t),
+            },
+        )
+        .unwrap();
+        let a = sinter::audit::run_audit(e).unwrap();
+        let j = sinter::output::audit_report_json(&a);
+        j["resources"][0]["status"].as_str().unwrap().to_string()
+    };
+    let setup = "/usr/pgsql-17/bin/postgresql-17-setup";
+    let ran = |r: &RunReport| r.commands.iter().filter(|c| c.program == setup).count();
+    let no_cluster = [
+        new_host(),
+        with_data(0o700, 26, 26, &[]).with_executable(setup),
+    ];
+    for t in no_cluster {
+        let r = run_recipe_fake(&p, Mode::Plan, true, t.clone());
+        let i = find(&r, "pg_initdb");
+        assert!(i.unknown && i.change == Change::None, "{:?}", i);
+        let r = run_recipe_fake(&p, Mode::Apply, true, t.clone());
+        let i = find(&r, "pg_initdb");
+        assert_eq!(
+            (i.execution, i.change),
+            (Execution::Succeeded, Change::Changed),
+            "{:?}",
+            i
+        );
+        assert_eq!(ran(&r), 1);
+        assert_eq!(audit(t), "not_auditable");
+    }
+    let mut running = initialized();
+    running.push(("postmaster.pid", "f:1\n"));
+    let existing = [
+        with_data(0o700, 26, 26, &initialized()).with_executable(setup),
+        with_data(0o700, 26, 26, &running).with_executable(setup),
+        with_data(0o700, 26, 26, &[("base", "d")]).with_executable(setup),
+    ];
+    for t in existing {
+        for mode in [Mode::Plan, Mode::Apply] {
+            let r = run_recipe_fake(&p, mode, true, t.clone());
+            let i = find(&r, "pg_initdb");
+            assert_eq!(
+                i.disposition,
+                sinter::result::Disposition::SkippedByCondition,
+                "{:?}",
+                i
+            );
+            assert_eq!((i.change, i.unknown), (Change::None, false), "{:?}", i);
+            assert_eq!(ran(&r), 0);
+        }
+        assert_eq!(audit(t), "not_applicable");
+    }
+}

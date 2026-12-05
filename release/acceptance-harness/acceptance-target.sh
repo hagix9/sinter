@@ -2259,20 +2259,27 @@ if [ "$V6RH" = yes ]; then
       check v116-pg-plan ok "on a fresh system plan exits 0 with the account, cluster and unit deferred to apply; audit drift (7)"
     else check v116-pg-plan FAIL "$GS1 accounts_absent=$GDA $(v6e pg1)"; v6diag pg1 pg2; fi
     v6t 900 "$EXE" apply "$PG/bundle.yaml" --sudo --format json > "$V6/pg3.json" 2> "$V6/pg3.err"; G3=$?
-    GA="apply=$G3:$(v6j "$V6/pg3.json" '[e["exit_code"] for e in d["executions"]]') rpm=$(rpm -q postgresql17-server > /dev/null 2>&1 && echo installed || echo missing) service=$(v6t 15 systemctl is-active postgresql-17 2> /dev/null) confd=$(v6st /var/lib/pgsql/17/data/conf.d '%U:%G:%a')"
+    # v1.18.0 PG1a: 04_initdb runs initdb only when the postgresql_data_dir
+    # probe finds the data directory absent or empty; on this fresh host it runs once
+    GA="apply=$G3:$(v6j "$V6/pg3.json" '[e["exit_code"] for e in d["executions"]]') initdb=$(v6j "$V6/pg3.json" '(by(d, "pg_initdb").get("change"), by(d, "pg_initdb").get("execution"))') rpm=$(rpm -q postgresql17-server > /dev/null 2>&1 && echo installed || echo missing) service=$(v6t 15 systemctl is-active postgresql-17 2> /dev/null) confd=$(v6st /var/lib/pgsql/17/data/conf.d '%U:%G:%a')"
     echo "== observe v116-pg-dnf repolist=$(v6t 120 sudo dnf -q repolist --enabled 2> /dev/null | awk '{print $1}' | grep -E '^pgdg(-common|17)$' | sort | tr '\n' ',') pgdg_key_imported=$(rpm -q gpg-pubkey --qf '%{SUMMARY}\n' 2> /dev/null | grep -ci postgresql) module=$(v6body /etc/dnf/modules.d/postgresql.module | sed -n 's/^state=//p' | head -1)"
     echo "V116_PG_APPLY $GA"
-    if [ "$GA" = "apply=0:[0, 0, 0, 0, 0, 0, 0] rpm=installed service=active confd=postgres:postgres:700" ]; then
+    if [ "$GA" = "apply=0:[0, 0, 0, 0, 0, 0, 0] initdb=('changed', 'succeeded') rpm=installed service=active confd=postgres:postgres:700" ]; then
       check v116-pg-apply ok "the bundle applied: PGDG repositories, server package, cluster, configuration validated by postgres, service active"
     else check v116-pg-apply FAIL "$GA $(v6e pg3)"; fi
     v6t 600 "$EXE" apply "$PG/bundle.yaml" --sudo --format json > "$V6/pg4.json" 2> "$V6/pg4.err"; G4=$?
-    GR="reapply=$G4:$(v6j "$V6/pg4.json" 'C(d)')"; echo "V116_PG_REAPPLY $GR"
-    if [ "$GR" = "reapply=0:['none']" ]; then check v116-pg-reapply ok "second apply of the bundle: no change"
+    # the initialised (or running) cluster is neither absent nor empty: initdb is
+    # skipped by its condition, never run over the existing data (PG1a)
+    GR="reapply=$G4:$(v6j "$V6/pg4.json" 'C(d)') initdb=$(v6j "$V6/pg4.json" '(by(d, "pg_initdb").get("change"), by(d, "pg_initdb").get("disposition"))')"; echo "V116_PG_REAPPLY $GR"
+    if [ "$GR" = "reapply=0:['none'] initdb=('none', 'skipped_by_condition')" ]; then check v116-pg-reapply ok "second apply of the bundle: no change, initdb skipped over the initialised cluster"
     else check v116-pg-reapply FAIL "$GR $(v6e pg4)"; fi
     v6t 300 "$EXE" audit "$PG/bundle.yaml" --sudo --format json > "$V6/pg5.json" 2> "$V6/pg5.err"; G5=$?
     GU="audit=$G5:$(v6j "$V6/pg5.json" '[(r["id"], r["status"]) for r in R(d) if r["status"] != "compliant"]')"; echo "V116_PG_AUDIT $GU"
-    case "$V6MAJ" in 9) GUW="audit=0:[('pg_initdb', 'not_auditable')]" ;; *) GUW="audit=0:[('pg_module_off', 'not_applicable'), ('pg_initdb', 'not_auditable')]" ;; esac
-    if [ "$GU" = "$GUW" ]; then check v116-pg-audit ok "audit of the applied bundle: compliant (the initdb command not auditable, the module step not applicable on EL 10)"
+    # v1.18.0 PG1a: the initialised cluster makes the initdb condition false, so
+    # the command is not_applicable (skipped by condition), no longer
+    # not_auditable (a command audit reached through its creates guard)
+    case "$V6MAJ" in 9) GUW="audit=0:[('pg_initdb', 'not_applicable')]" ;; *) GUW="audit=0:[('pg_module_off', 'not_applicable'), ('pg_initdb', 'not_applicable')]" ;; esac
+    if [ "$GU" = "$GUW" ]; then check v116-pg-audit ok "audit of the applied bundle: compliant (initdb not applicable over the initialised cluster, the module step not applicable on EL 10)"
     else check v116-pg-audit FAIL "$GU $(v6e pg5)"; fi
     v6_restore v6r_pg
   elif [ "$PGPRE" != absent/absent/none ] || [ "$PGD0" != absent ]; then

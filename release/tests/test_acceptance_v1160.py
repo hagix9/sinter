@@ -816,19 +816,65 @@ def t_command(r, w, mode_, carry, run):
         carry["opaque"] = carry["opaque"] or carry["me"]
         raise Unknown("the command may run")
     if run:
-        os.makedirs(os.path.dirname(hp(w["creates"])), exist_ok=True)
+        # what postgresql-17-setup initdb leaves: a 0700 cluster of postgres
+        # with PG_VERSION and global/pg_control
+        dd = os.path.dirname(w["creates"])
+        os.makedirs(hp(dd + "/global"), exist_ok=True)
         open(hp(w["creates"]), "w").write("17\n")
-        set_owner(os.path.dirname(w["creates"]), "postgres", "postgres")
+        open(hp(dd + "/global/pg_control"), "w").write("control")
+        os.chmod(hp(dd), 0o700)
+        set_owner(dd, "postgres", "postgres")
     return [("ran", "", "")]
 
 
+# ---------------------------------------------------------------- probes (v1.18.0 F3 / PG1a)
+def pg_data_dir_state(spec):
+    """The postgresql_data_dir classification (DESIGN §11, design §15.3), in its
+    order, over the fake host: nothing followed."""
+    p = spec["path"]
+    if os.path.islink(hp(p)):
+        return "symlink"
+    if exists(p) and not os.path.isdir(hp(p)):
+        return "not_empty_unrecognized"
+    if not exists(p):
+        return "absent"
+    want = "%s:%s" % (spec.get("owner", "postgres"), spec.get("group", "postgres"))
+    if owner(p) != want or mode(p) not in (0o700, 0o750):
+        return "bad_ownership"
+    if exists(p + "/postmaster.pid"):
+        return "running"
+    if not os.listdir(hp(p)):
+        return "empty"
+    pv = read(p + "/PG_VERSION")
+    if pv is not None and pv.strip() != str(spec["major_version"]):
+        return "version_mismatch"
+    if pv is not None and os.path.isfile(hp(p + "/global/pg_control")):
+        return "initialized"
+    return "not_empty_unrecognized"
+
+
+def probe_value(doc, name, field):
+    spec = (doc.get("probes") or {}).get(name)
+    if spec is None or spec.get("type") != "postgresql_data_dir" or field != "state":
+        raise LoadError("fake: probe %s.%s is not modelled" % (name, field))
+    return pg_data_dir_state(spec)
+
+
 # ---------------------------------------------------------------- one recipe
-def when_ok(r):
+def when_ok(r, doc):
     c = r.get("when")
     if c is None:
         return True
     m = re.fullmatch(r"facts\.os\.version_major < (\d+)", c.strip())
-    return facts()["major"] < int(m.group(1))
+    if m:
+        return facts()["major"] < int(m.group(1))
+    # v1.18.0 PG1a (04_initdb): probes.<n>.state == "<s>" joined by ||
+    terms = [re.fullmatch(r'probes\.(\w+)\.(\w+) == "(\w+)"', t.strip()) for t in c.split("||")]
+    if not all(terms):
+        raise LoadError("fake: the condition %r is not modelled" % c)
+    if DEFECT == "initdb-ignores-probe":
+        return True
+    return any(probe_value(doc, t.group(1), t.group(2)) == t.group(3) for t in terms)
 
 
 def run_recipe(path, phase, label, carry, skip=()):
@@ -847,7 +893,7 @@ def run_recipe(path, phase, label, carry, skip=()):
         out = {"id": r["id"], "type": r["type"], "change": "none", "unknown": False, "execution": "not_run",
                "verification": "not_performed", "disposition": "normal", "reason": None, "notes": ctx["notes"], "diff": None,
                "status": "compliant", "details": []}
-        if not when_ok(r):
+        if not when_ok(r, doc):
             out["disposition"] = "skipped_by_condition"; out["status"] = "not_applicable"
             resources.append(out); continue
         if failed:
@@ -1604,6 +1650,9 @@ class EachDefectFailsItsCheck(unittest.TestCase):
         "pg-apply-fail": ("rocky9", ["v116-pg-apply"]),
         "pg-noidem": ("rocky10", ["v116-pg-reapply"]),
         "pg-audit-drift": ("rocky9", ["v116-pg-audit"]),
+        # v1.18.0 PG1a: initdb decided by its creates guard alone, not the data
+        # directory probe (guard_satisfied on reapply, not_auditable in audit)
+        "initdb-ignores-probe": ("rocky9", ["v116-pg-reapply", "v116-pg-audit"]),
         "sysctl-sticky": ("rocky9", ["v116-no-residue"]),
         # M3 of audit G: another refusal sentence is not the documented refusal
         "refusal-other-text": ("ubuntu2404", ["v116-dnf-repository", "v116-dnf-module", "v116-crypto-policy"]),
