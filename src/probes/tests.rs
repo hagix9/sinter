@@ -12,6 +12,9 @@ fn spec(name: &str, ptype: ProbeType, path: Option<&str>) -> ProbeSpec {
         read_max: None,
         digest: false,
         refresh_on_use: false,
+        major_version: None,
+        owner: None,
+        group: None,
     }
 }
 
@@ -184,4 +187,98 @@ fn every_type_has_a_closed_key_and_field_set() {
     assert_eq!(ProbeType::from_name("command"), None);
     assert!(field_sensitive("content") && field_sensitive("sha256"));
     assert!(!field_sensitive("kind"));
+}
+
+#[test]
+fn pg_version_is_one_line_of_digits() {
+    assert_eq!(parse_pg_version(b"17\n").as_deref(), Some("17"));
+    assert_eq!(parse_pg_version(b"9.6\n").as_deref(), Some("9.6"));
+    assert_eq!(parse_pg_version(b"17").as_deref(), Some("17"));
+    for bad in [
+        &b""[..],
+        b"\n",
+        b"17\n\n",
+        b" 17\n",
+        b"17 \n",
+        b"v17\n",
+        b"1..7\n",
+        b"17.\n",
+        b"\xff\n",
+    ] {
+        assert_eq!(parse_pg_version(bad), None, "{:?}", bad);
+    }
+}
+
+#[test]
+fn pg_classification_follows_the_design_order() {
+    let base = PgObservation {
+        dir: EntryKind::Dir,
+        ownership_ok: true,
+        empty: false,
+        postmaster_pid: false,
+        pg_version: PgVersionObs::Content(Some("17".into())),
+        global_dir: true,
+        pg_control_file: true,
+    };
+    assert_eq!(classify_pg(&base, 17), ("initialized", true));
+    assert_eq!(classify_pg(&base, 16), ("version_mismatch", false));
+    let o = PgObservation {
+        dir: EntryKind::Symlink,
+        ownership_ok: false,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("symlink", false));
+    let o = PgObservation {
+        ownership_ok: false,
+        postmaster_pid: true,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("bad_ownership", false));
+    let o = PgObservation {
+        postmaster_pid: true,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("running", true));
+    let o = PgObservation {
+        postmaster_pid: true,
+        pg_version: PgVersionObs::Absent,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("running", false));
+    let o = PgObservation {
+        pg_control_file: false,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("not_empty_unrecognized", false));
+    let o = PgObservation {
+        pg_version: PgVersionObs::NotRegular,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("not_empty_unrecognized", false));
+    let o = PgObservation {
+        pg_version: PgVersionObs::Content(None),
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("not_empty_unrecognized", false));
+    let o = PgObservation {
+        empty: true,
+        pg_version: PgVersionObs::Absent,
+        global_dir: false,
+        pg_control_file: false,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("empty", false));
+    let o = PgObservation {
+        dir: EntryKind::Absent,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("absent", false));
+    let o = PgObservation {
+        dir: EntryKind::File,
+        ..base.clone()
+    };
+    assert_eq!(classify_pg(&o, 17), ("not_empty_unrecognized", false));
+    for s in PG_STATES {
+        assert_ne!(*s, "unobservable");
+    }
 }

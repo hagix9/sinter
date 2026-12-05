@@ -241,6 +241,7 @@ resources:
 | `service` | `name`, `refresh` | `exists`, `load_state`, `active_state`, `enabled` |
 | `mount` | `path`, `refresh` | `is_mountpoint`, `source`, `fstype`, `options` (from `/proc/self/mountinfo`) |
 | `free_space` | `path`, `refresh` | `avail_bytes`, `size_bytes`, `fstype` (`stat -f`) |
+| `postgresql_data_dir` | `path`, `major_version` (required), `owner`, `group` (both `postgres` by default), `refresh` | `state`, `initialized`, `pg_version`, `uid`, `gid`, `mode` |
 
 - Paths are observed without following a symbolic link (a link is reported as
   `kind: symlink`), after the same parent check as file resources; a path
@@ -251,6 +252,23 @@ resources:
   read. As with facts, the expression is unknown (`probe_unavailable`): plan
   shows the resource as unknown, apply fails it before its change, audit
   reports an error for it.
+- `postgresql_data_dir` classifies a PostgreSQL data directory, in this
+  order: `symlink` (the directory itself is a link), `not_empty_unrecognized`
+  (not a directory), `absent`, `bad_ownership` (owner or group not the
+  expected one, or a mode other than `0700` / `0750`; the contents are then
+  not looked at), `running` (`postmaster.pid` is there), `empty`,
+  `version_mismatch` (`PG_VERSION` is another version), `initialized`
+  (`PG_VERSION` is `major_version`, `global/pg_control` is a regular file) and
+  otherwise `not_empty_unrecognized`. `initialized` is true for an
+  initialised directory, also while it is `running`. When any part cannot be
+  observed the probe is unavailable, so a condition such as
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` is unknown, never
+  false: an initdb guarded by it is never skipped silently, it fails. Nothing
+  re-checks the directory right before the guarded resource runs, and a state
+  that should be an error (`version_mismatch`, `bad_ownership`) only skips
+  it; keep `creates:` as a second guard. A directory at the top of a mount
+  point is `not_empty_unrecognized` because of `lost+found`: put the data
+  directory below the mount point.
 - Probes are taken once with the facts, before any resource (the snapshot
   plan and apply share). A resource that changes or may change something
   makes the probes it may affect **stale** (`probe_stale`, "known after

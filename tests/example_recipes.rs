@@ -104,6 +104,10 @@ fn the_v151_recipes_use_the_features_they_document() {
     assert!(os.contains("facts.os.version_major"));
     let pgdg = read("postgresql-pgdg17.yaml");
     assert!(pgdg.contains("source: pgdg/PGDG-RPM-GPG-KEY-RHEL"));
+    // v1.18.0 PG1a: initdb is decided by the data directory's state, not by
+    // PG_VERSION alone (design §15.1).
+    assert!(pgdg.contains("type: postgresql_data_dir"));
+    assert!(pgdg.contains("when: probes.pg.state == \"absent\" || probes.pg.state == \"empty\""));
     assert!(
         !pgdg.contains("reporpms"),
         "no unverified repo RPM from a URL"

@@ -95,6 +95,9 @@ pub mod cause {
     pub const ABSENT: &str = "absent";
     /// The path of a free space probe is a symbolic link (never followed).
     pub const SYMLINK: &str = "symlink";
+    /// The `owner` or `group` of a `postgresql_data_dir` probe cannot be
+    /// resolved on the target (v1.18.0 PG1a).
+    pub const OWNER_LOOKUP: &str = "owner_lookup_failed";
 }
 
 /// The probe types (closed set, design §10.4).
@@ -108,10 +111,13 @@ pub enum ProbeType {
     Service,
     Mount,
     FreeSpace,
+    /// v1.18.0 PG1a (design §15.3, §15.5): the state of a PostgreSQL data
+    /// directory.
+    PostgresqlDataDir,
 }
 
 impl ProbeType {
-    pub const ALL: [ProbeType; 8] = [
+    pub const ALL: [ProbeType; 9] = [
         ProbeType::Path,
         ProbeType::File,
         ProbeType::Directory,
@@ -120,6 +126,7 @@ impl ProbeType {
         ProbeType::Service,
         ProbeType::Mount,
         ProbeType::FreeSpace,
+        ProbeType::PostgresqlDataDir,
     ];
 
     pub fn name(self) -> &'static str {
@@ -132,6 +139,7 @@ impl ProbeType {
             ProbeType::Service => "service",
             ProbeType::Mount => "mount",
             ProbeType::FreeSpace => "free_space",
+            ProbeType::PostgresqlDataDir => "postgresql_data_dir",
         }
     }
 
@@ -160,6 +168,9 @@ impl ProbeType {
             }
             ProbeType::Package | ProbeType::Service => &["type", "name", "refresh"],
             ProbeType::Mount | ProbeType::FreeSpace => &["type", "path", "refresh"],
+            ProbeType::PostgresqlDataDir => {
+                &["type", "path", "major_version", "owner", "group", "refresh"]
+            }
         }
     }
 }
@@ -172,6 +183,22 @@ const PACKAGE_FIELDS: &[&str] = &["installed", "instances"];
 const SERVICE_FIELDS: &[&str] = &["exists", "load_state", "active_state", "enabled"];
 const MOUNT_FIELDS: &[&str] = &["is_mountpoint", "source", "fstype", "options"];
 const FREE_SPACE_FIELDS: &[&str] = &["avail_bytes", "size_bytes", "fstype"];
+/// v1.18.0 PG1a: the fields of a `postgresql_data_dir` probe.
+const PG_FIELDS: &[&str] = &["state", "initialized", "pg_version", "uid", "gid", "mode"];
+/// The values `state` may take (design §15.3; `unobservable` is never a
+/// value: a probe that cannot observe is unavailable, §15.5).
+pub const PG_STATES: &[&str] = &[
+    "absent",
+    "empty",
+    "initialized",
+    "version_mismatch",
+    "not_empty_unrecognized",
+    "bad_ownership",
+    "symlink",
+    "running",
+];
+/// Longest `PG_VERSION` read (a major version and a newline need far less).
+pub const PG_VERSION_MAX_BYTES: usize = 16;
 /// A field whose value is never shown and may be read only in a `when`.
 pub fn field_sensitive(field: &str) -> bool {
     matches!(field, "content" | "sha256")
@@ -200,6 +227,8 @@ pub struct ProbeDecl {
     pub read_max: Option<usize>,
     pub digest: bool,
     pub refresh_on_use: bool,
+    /// `major_version` of a `postgresql_data_dir` probe.
+    pub major_version: Option<i64>,
     pub origin: String,
 }
 
@@ -218,6 +247,11 @@ pub struct ProbeSpec {
     pub digest: bool,
     /// `refresh: on_use`.
     pub refresh_on_use: bool,
+    /// `postgresql_data_dir`: the expected major version, owner and group
+    /// (`postgres` by default).
+    pub major_version: Option<i64>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
 }
 
 impl ProbeSpec {
@@ -231,6 +265,7 @@ impl ProbeSpec {
             ProbeType::Service => SERVICE_FIELDS.to_vec(),
             ProbeType::Mount => MOUNT_FIELDS.to_vec(),
             ProbeType::FreeSpace => FREE_SPACE_FIELDS.to_vec(),
+            ProbeType::PostgresqlDataDir => PG_FIELDS.to_vec(),
         };
         if self.read_max.is_some() {
             f.push("content");
@@ -259,6 +294,14 @@ impl ProbeSpec {
             ProbeType::Service => format!("probe {} (systemctl show {})", self.name, n),
             ProbeType::Mount => format!("probe {} (/proc/self/mountinfo for {})", self.name, p),
             ProbeType::FreeSpace => format!("probe {} (stat -f {})", self.name, p),
+            ProbeType::PostgresqlDataDir => format!(
+                "probe {} (postgresql data directory {}, major {}, owner {}:{}; not followed)",
+                self.name,
+                p,
+                self.major_version.unwrap_or(0),
+                self.owner.as_deref().unwrap_or(""),
+                self.group.as_deref().unwrap_or("")
+            ),
         }
     }
 }
@@ -270,6 +313,17 @@ fn valid_probe_name(n: &str) -> bool {
             .next()
             .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// An account name (`owner` / `group` of a `postgresql_data_dir` probe):
+/// at most 32 bytes of `[A-Za-z0-9_.-]`, not starting with `-` (an operand
+/// of `getent`, never an option).
+fn valid_account_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 32
+        && !n.starts_with('-')
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 /// A package or unit name: printable, no white space or `/`, not empty, at
@@ -331,7 +385,7 @@ pub fn parse_decls(v: &Value, origin: &str) -> Result<Vec<ProbeDecl>> {
             }
         }
         let mut strings = BTreeMap::new();
-        for key in ["path", "name"] {
+        for key in ["path", "name", "owner", "group"] {
             if let Some(v) = m.get(key) {
                 if !matches!(v, Value::Str(_)) {
                     return Err(bad(format!("{} must be a string", key)));
@@ -372,6 +426,18 @@ pub fn parse_decls(v: &Value, origin: &str) -> Result<Vec<ProbeDecl>> {
             Some(Value::Bool(b)) => *b,
             Some(_) => return Err(bad("digest must be true or false".into())),
         };
+        let major_version = match (ptype, m.get("major_version")) {
+            (ProbeType::PostgresqlDataDir, Some(Value::Int(n))) if (1..=9999).contains(n) => {
+                Some(*n)
+            }
+            (ProbeType::PostgresqlDataDir, Some(_)) => {
+                return Err(bad("major_version must be an integer from 1 to 9999".into()))
+            }
+            (ProbeType::PostgresqlDataDir, None) => {
+                return Err(bad("missing required field major_version".into()))
+            }
+            _ => None,
+        };
         let refresh_on_use = match m.get("refresh") {
             None => false,
             Some(Value::Str(s)) if s == "on_use" => true,
@@ -385,6 +451,7 @@ pub fn parse_decls(v: &Value, origin: &str) -> Result<Vec<ProbeDecl>> {
             read_max,
             digest,
             refresh_on_use,
+            major_version,
             origin: origin.to_string(),
         });
     }
@@ -409,6 +476,21 @@ pub fn resolve(
         };
         let path = get("path")?;
         let target = get("name")?;
+        let (owner, group) = if d.ptype == ProbeType::PostgresqlDataDir {
+            let o = get("owner")?.unwrap_or_else(|| "postgres".to_string());
+            let g = get("group")?.unwrap_or_else(|| "postgres".to_string());
+            for (k, v) in [("owner", &o), ("group", &g)] {
+                if !valid_account_name(v) {
+                    return Err(SinterError::schema(format!(
+                        "{}: {} must be an account name (letters, digits, _, -, ., not starting with -)",
+                        ctx, k
+                    )));
+                }
+            }
+            (Some(o), Some(g))
+        } else {
+            (None, None)
+        };
         if let Some(p) = &path {
             crate::paths::validate_path(p)
                 .map_err(|e| SinterError::schema(format!("{}: path: {}", ctx, e.message)))?;
@@ -429,6 +511,9 @@ pub fn resolve(
             read_max: d.read_max,
             digest: d.digest,
             refresh_on_use: d.refresh_on_use,
+            major_version: d.major_version,
+            owner,
+            group,
         });
     }
     Ok(out)
@@ -976,6 +1061,83 @@ pub fn parse_statfs(
     f.insert("size_bytes", FieldVal::Known(Value::Int(size_bytes as i64)));
     f.insert("fstype", FieldVal::Known(Value::Str(fstype.to_string())));
     Ok(f)
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 PG1a: the state of a PostgreSQL data directory (design §15.3)
+// ---------------------------------------------------------------------------
+
+/// What a `PG_VERSION` entry is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PgVersionObs {
+    Absent,
+    /// Not a regular file (a link, a directory, ...).
+    NotRegular,
+    /// A regular file: its version text (one line of digits and dots), or
+    /// `None` when the content is not of that form.
+    Content(Option<String>),
+}
+
+/// The observations a `postgresql_data_dir` probe classifies (all taken
+/// without following; any observation that failed made the probe
+/// unavailable before this point: design §15.3 `unobservable` first, §15.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgObservation {
+    pub dir: EntryKind,
+    /// Owner, group and mode (0700 or 0750) as expected (a directory only).
+    pub ownership_ok: bool,
+    /// No entry at all (a directory only).
+    pub empty: bool,
+    /// `postmaster.pid` is there (any kind).
+    pub postmaster_pid: bool,
+    pub pg_version: PgVersionObs,
+    /// `global` is a directory (not a link).
+    pub global_dir: bool,
+    /// `global/pg_control` is a regular file.
+    pub pg_control_file: bool,
+}
+
+/// The `PG_VERSION` text: one line of digits, optionally `.digits` parts,
+/// with or without a final newline.
+pub fn parse_pg_version(bytes: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    let line = s.strip_suffix('\n').unwrap_or(s);
+    let ok = !line.is_empty()
+        && line
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        && line.len() <= PG_VERSION_MAX_BYTES;
+    ok.then(|| line.to_string())
+}
+
+/// Design §15.3: the state of a data directory, in the order of the design
+/// (`unobservable` is handled by the caller): `symlink` → a kind that is not
+/// a directory (`not_empty_unrecognized`) → `absent` → `bad_ownership` →
+/// `running` → `empty` → `version_mismatch` → `initialized` →
+/// `not_empty_unrecognized`. Returns the state and whether the directory is
+/// initialised for `major` (`PG_VERSION` is `major`, `global/pg_control` a
+/// regular file, ownership as expected).
+pub fn classify_pg(o: &PgObservation, major: i64) -> (&'static str, bool) {
+    let major_s = major.to_string();
+    let initialized = o.dir == EntryKind::Dir
+        && o.ownership_ok
+        && matches!(&o.pg_version, PgVersionObs::Content(Some(v)) if *v == major_s)
+        && o.global_dir
+        && o.pg_control_file;
+    let state = match o.dir {
+        EntryKind::Symlink => "symlink",
+        EntryKind::File | EntryKind::Other => "not_empty_unrecognized",
+        EntryKind::Absent => "absent",
+        EntryKind::Dir if !o.ownership_ok => "bad_ownership",
+        EntryKind::Dir if o.postmaster_pid => "running",
+        EntryKind::Dir if o.empty => "empty",
+        EntryKind::Dir => match &o.pg_version {
+            PgVersionObs::Content(Some(v)) if *v != major_s => "version_mismatch",
+            _ if initialized => "initialized",
+            _ => "not_empty_unrecognized",
+        },
+    };
+    (state, initialized)
 }
 
 /// The closed cause of a failed observation (never its message text in the

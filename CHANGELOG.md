@@ -105,6 +105,21 @@ All notable changes to Sinter are documented in this file.
   probe value; `sinter_plan` refuses them. Reductions against the design: `package` has no
   versions or architectures, `service` no `sub_state`, path probes give `uid` / `gid` and no
   names.
+- **PostgreSQL data directory probe; the PGDG examples no longer trust a missing `PG_VERSION`
+  (v1.18.0 PG1a, DESIGN §11).** The probe type `postgresql_data_dir` (`path`, `major_version`,
+  `owner` / `group`, default `postgres`) classifies a data directory without following links:
+  `symlink`, `not_empty_unrecognized`, `absent`, `bad_ownership` (owner, group, or a mode other
+  than `0700` / `0750`; contents not looked at), `running` (`postmaster.pid`), `empty`,
+  `version_mismatch`, `initialized` (`PG_VERSION` is the major version and `global/pg_control` a
+  regular file). Fields `state`, `initialized`, `pg_version`, `uid`, `gid`, `mode`. A directory
+  that cannot be observed, a read that fails, an owner that does not resolve or a directory that
+  changes while observed make the probe unavailable, so the condition is Unknown and never
+  false. `examples/bundles/postgresql-pgdg17/04_initdb.yaml` and
+  `examples/recipes/postgresql-pgdg17.yaml` now run `initdb` only when the state is `absent` or
+  `empty`, keeping the `creates` guard; the generic form is documented as weaker than a
+  dedicated resource (no re-check right before initdb, an error state is a skip). Compatibility:
+  a recipe that uses these examples can no longer be used on an approval path (probes are
+  refused there). The dedicated `postgresql_cluster` resource (PG1b) is not implemented.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented

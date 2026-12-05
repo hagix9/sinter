@@ -167,7 +167,12 @@ audit は実行しません（plan では `?`、audit では `NOT_AUDITABLE`）�
   `directory` / `symlink`（`path`。フィールド `kind`、`uid`、`gid`、`mode`、`size`、
   `mtime`、`empty`、`target`。`read: { max_bytes }` で `content`、`digest: true` で
   `sha256`。どちらも sensitive で `when` でだけ読める）、`package` / `service`
-  （`name`）、`mount` / `free_space`（`path`）。probe はコマンドを実行しません。
+  （`name`）、`mount` / `free_space`（`path`）、`postgresql_data_dir`（`path`、
+  `major_version`、`owner` / `group`。`state` は `absent` / `empty` / `initialized` /
+  `version_mismatch` / `not_empty_unrecognized` / `bad_ownership` / `symlink` /
+  `running`、ほかに `initialized`、`pg_version`。initdb は
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` で守り、`creates:` も
+  残す）。probe はコマンドを実行しません。
   コマンド・シェル・argv の型はありません。リンクはたどりません。**普通の `plan` /
   `apply` / `audit` だけで使えます**: `plan --approval-request`、`apply --approval`、
   トンネルは probe のあるレシピを拒否します（`refused_until_approved_plan_binding`）。

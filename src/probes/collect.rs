@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use super::{cause, cause_of, FieldVal, ProbeRecord, ProbeSet, ProbeSpec, ProbeStatus, ProbeType};
+use super::{EntryKind, PgObservation, PgVersionObs, PG_VERSION_MAX_BYTES};
 use super::{SensitiveValue, MAX_DIGEST_BYTES, MAX_REFRESHES, MOUNTINFO_MAX_BYTES};
 use crate::engine::Engine;
 use crate::executor::{Completion, Output};
@@ -151,6 +152,7 @@ impl Engine {
             ProbeType::Service => self.take_service(s),
             ProbeType::Mount => self.take_mount(s),
             ProbeType::FreeSpace => self.take_free_space(s),
+            ProbeType::PostgresqlDataDir => self.take_pg_data_dir(s),
             _ => ProbeStatus::Unavailable(cause::OBSERVATION_FAILED),
         };
         self.fs.set_observation_timeout(None);
@@ -388,5 +390,123 @@ impl Engine {
             Ok(f) => ProbeStatus::Ok(f),
             Err(c) => ProbeStatus::Unavailable(c),
         }
+    }
+
+    /// v1.18.0 PG1a (design §15.3, §15.5): the state of a PostgreSQL data
+    /// directory. Nothing is followed: the directory by the `lstat` of the
+    /// parent walk, its entries by plain `lstat`s (they belong to the
+    /// database owner, which the walk would not accept as a parent), and
+    /// `PG_VERSION` read without following between two `lstat`s. The contents
+    /// of a directory whose owner, group or mode is not the expected one are
+    /// not looked at (`bad_ownership`). Any observation that fails, and a
+    /// directory or `global` that changed while observed, makes the probe
+    /// unavailable: `state` is then Unknown, never a value (§15.5).
+    fn take_pg_data_dir(&mut self, s: &ProbeSpec) -> ProbeStatus {
+        let path = s.path.clone().unwrap_or_default();
+        let major = s.major_version.unwrap_or(0);
+        let st = match self.probe_lstat(&path) {
+            Ok(st) => st,
+            Err(c) => return ProbeStatus::Unavailable(c),
+        };
+        let mut obs = PgObservation {
+            dir: EntryKind::of(st.kind),
+            ownership_ok: false,
+            empty: false,
+            postmaster_pid: false,
+            pg_version: PgVersionObs::Absent,
+            global_dir: false,
+            pg_control_file: false,
+        };
+        if st.kind == ObjKind::Dir {
+            let owner = s.owner.clone().unwrap_or_default();
+            let group = s.group.clone().unwrap_or_default();
+            let (Ok(ou), Ok(og)) = (
+                self.fs.resolve_uid_sensitive(&owner, false),
+                self.fs.resolve_gid_sensitive(&group, false),
+            ) else {
+                return ProbeStatus::Unavailable(cause::OWNER_LOOKUP);
+            };
+            let mode = st.mode & 0o7777;
+            obs.ownership_ok = st.uid == ou && st.gid == og && (mode == 0o700 || mode == 0o750);
+            if obs.ownership_ok {
+                if let Err(c) = self.pg_inside(&path, &mut obs) {
+                    return ProbeStatus::Unavailable(c);
+                }
+                // The directory is still the one first seen, unchanged.
+                match self.fs.inspect(&path) {
+                    Ok(after) if same_object(&st, &after) => {}
+                    Ok(_) => return ProbeStatus::Unavailable(cause::CHANGED),
+                    Err(e) => return ProbeStatus::Unavailable(cause_of(&e)),
+                }
+            }
+        }
+        let (state, initialized) = super::classify_pg(&obs, major);
+        let present = st.kind != ObjKind::Absent;
+        let opt = |v: Value| FieldVal::Known(if present { v } else { Value::Null });
+        let mut f = BTreeMap::new();
+        f.insert("state", FieldVal::Known(Value::Str(state.to_string())));
+        f.insert("initialized", FieldVal::Known(Value::Bool(initialized)));
+        f.insert(
+            "pg_version",
+            FieldVal::Known(match &obs.pg_version {
+                PgVersionObs::Content(Some(v)) => Value::Str(v.clone()),
+                _ => Value::Null,
+            }),
+        );
+        f.insert("uid", opt(int(st.uid as u64)));
+        f.insert("gid", opt(int(st.gid as u64)));
+        f.insert(
+            "mode",
+            opt(Value::Str(crate::paths::mode_to_string(st.mode))),
+        );
+        ProbeStatus::Ok(f)
+    }
+
+    /// The entries of a data directory whose ownership is as expected.
+    fn pg_inside(
+        &mut self,
+        dir: &str,
+        obs: &mut PgObservation,
+    ) -> std::result::Result<(), &'static str> {
+        let base = dir.trim_end_matches('/');
+        let child = |n: &str| format!("{}/{}", base, n);
+        obs.empty = !self.first_entry(dir)?;
+        if obs.empty {
+            return Ok(());
+        }
+        let pid = self
+            .fs
+            .inspect(&child("postmaster.pid"))
+            .map_err(|e| cause_of(&e))?;
+        obs.postmaster_pid = pid.kind != ObjKind::Absent;
+        let pv_path = child("PG_VERSION");
+        let pv = self.fs.inspect(&pv_path).map_err(|e| cause_of(&e))?;
+        obs.pg_version = match pv.kind {
+            ObjKind::Absent => PgVersionObs::Absent,
+            ObjKind::File => match self.read_nofollow(&pv_path, &pv, PG_VERSION_MAX_BYTES) {
+                Ok(b) => PgVersionObs::Content(super::parse_pg_version(&b)),
+                // Longer than any version: not a PostgreSQL PG_VERSION.
+                Err(c) if c == cause::TOO_LARGE => PgVersionObs::Content(None),
+                // A read that failed is not "uninitialised".
+                Err(c) => return Err(c),
+            },
+            _ => PgVersionObs::NotRegular,
+        };
+        let g_path = child("global");
+        let g = self.fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
+        obs.global_dir = g.kind == ObjKind::Dir;
+        if obs.global_dir {
+            let c = self
+                .fs
+                .inspect(&child("global/pg_control"))
+                .map_err(|e| cause_of(&e))?;
+            obs.pg_control_file = c.kind == ObjKind::File;
+            // `global` was not swapped (for a link) while pg_control was seen.
+            let g2 = self.fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
+            if !same_object(&g, &g2) {
+                return Err(cause::CHANGED);
+            }
+        }
+        Ok(())
     }
 }

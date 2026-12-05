@@ -177,7 +177,12 @@ unless a guard, a false `when` or an earlier failure stops it.
   `gid`, `mode`, `size`, `mtime`, `empty`, `target`; `read: { max_bytes }`
   gives `content`, `digest: true` gives `sha256`, both sensitive and readable
   only in `when`), `package` / `service` (`name`), `mount` / `free_space`
-  (`path`). A probe never runs a command; there is no command, shell or argv
+  (`path`), `postgresql_data_dir` (`path`, `major_version`, `owner`/`group`:
+  `state` = `absent` / `empty` / `initialized` / `version_mismatch` /
+  `not_empty_unrecognized` / `bad_ownership` / `symlink` / `running`, plus
+  `initialized`, `pg_version`; guard initdb with
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` and keep
+  `creates:`). A probe never runs a command; there is no command, shell or argv
   type. Links are never followed. **Plain `plan` / `apply` / `audit` only**:
   `plan --approval-request`, `apply --approval` and the tunnel refuse a
   recipe with probes (`refused_until_approved_plan_binding`); MCP host tools

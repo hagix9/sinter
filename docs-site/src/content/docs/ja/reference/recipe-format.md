@@ -236,6 +236,7 @@ resources:
 | `service` | `name`、`refresh` | `exists`、`load_state`、`active_state`、`enabled` |
 | `mount` | `path`、`refresh` | `is_mountpoint`、`source`、`fstype`、`options`（`/proc/self/mountinfo` から） |
 | `free_space` | `path`、`refresh` | `avail_bytes`、`size_bytes`、`fstype`（`stat -f`） |
+| `postgresql_data_dir` | `path`、`major_version`（必須）、`owner`、`group`（どちらも既定は `postgres`）、`refresh` | `state`、`initialized`、`pg_version`、`uid`、`gid`、`mode` |
 
 - パスはシンボリックリンクをたどらずに観測します（リンクは `kind: symlink`）。
   ファイルのリソースと同じ親ディレクトリの検査をし、無いディレクトリの下のパスは
@@ -245,6 +246,21 @@ resources:
   親、タイムアウト、大きすぎる、UTF-8 でない、読む間に変わった）。facts と同じく式は
   不明（`probe_unavailable`）になり、plan はそのリソースを不明と示し、apply は変更の前に
   そのリソースを失敗にし、audit はそのリソースのエラーにします。
+- `postgresql_data_dir` は PostgreSQL のデータディレクトリを次の順で分類します:
+  `symlink`（ディレクトリ自身がリンク）、`not_empty_unrecognized`（ディレクトリでない）、
+  `absent`、`bad_ownership`（所有者かグループが期待と違う、または mode が `0700` /
+  `0750` 以外。このときは中身を見ない）、`running`（`postmaster.pid` がある）、`empty`、
+  `version_mismatch`（`PG_VERSION` が別の版）、`initialized`（`PG_VERSION` が
+  `major_version`、`global/pg_control` が通常のファイル）、それ以外は
+  `not_empty_unrecognized`。`initialized` は初期化済みのディレクトリで true で、
+  `running` のときも true です。どこかを観測できないと probe は unavailable になるので、
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` のような条件は false では
+  なく不明になります。それで守った initdb は黙って skip されず、失敗します。守ったリソースの
+  直前にディレクトリを確かめ直すものはなく、エラーにすべき状態（`version_mismatch`、
+  `bad_ownership`）は skip にしかならないので、`creates:` を 2 つ目の guard として
+  残してください。マウントポイントの最上位のディレクトリは `lost+found` のため
+  `not_empty_unrecognized` になります。データディレクトリはマウントポイントの下に置いて
+  ください。
 - probe は facts といっしょに、どのリソースよりも前に 1 回取ります（plan と apply が
   共有するスナップショット）。何かを変えた、または変えたかもしれないリソースは、影響し
   うる probe を **stale**（`probe_stale`、「apply の後に分かる」）にします。`file`、

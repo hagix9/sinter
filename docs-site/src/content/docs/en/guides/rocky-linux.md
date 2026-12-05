@@ -126,7 +126,12 @@ not yet a release acceptance claim:
   declares the PGDG repository as files with a pinned, fingerprint-checked key
   and `gpgcheck`/`repo_gpgcheck` on. Installing the PGDG repo RPM from a URL is
   not recommended: dnf does not check a local/URL RPM's signature by default
-  (`localpkg_gpgcheck=0`).
+  (`localpkg_gpgcheck=0`). Since v1.18.0 it runs `initdb` only when a
+  `postgresql_data_dir` probe finds the data directory absent or empty (a
+  non-empty, mismatched, wrongly owned or linked directory is skipped, an
+  unobservable one fails the run), instead of trusting a missing
+  `PG_VERSION`. This generic form is weaker than a dedicated resource; see the
+  [recipe format](/en/reference/recipe-format/).
 - **EPEL and CRB/PowerTools:** [`examples/recipes/epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml). dnf imports a
   repository's key from its `gpgkey` file on first use; the key file is the
   trust anchor, so pin it (manage it as a file) for third-party repositories.
