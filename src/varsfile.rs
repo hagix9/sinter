@@ -2365,8 +2365,13 @@ mod tests {
         // Nothing overridden: the established model.
         let vf = vars("version: 1\n");
         let units = vec![recipe(&d, "plain.yaml", "version: 1\nvars:\n  x: { value: 1 }\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/f, content: \"{{ vars.x }}\" }\n")];
-        let m = freeze_executions(&units, &vf, &Mode::Single, &pairs(&[(0, "h")])).unwrap();
+        let mut m = freeze_executions(&units, &vf, &Mode::Single, &pairs(&[(0, "h")])).unwrap();
         let established = crate::model::load_model(&units[0].path).unwrap();
+        // The file consulted is recorded for the approval binding (LOW-3
+        // stage 1); everything a run evaluates is the established model.
+        assert_eq!(m[0].var_files, vf.files);
+        assert_eq!(m[0].var_files.len(), 1);
+        m[0].var_files.clear();
         assert_eq!(format!("{:?}", m[0]), format!("{established:?}"));
     }
 
