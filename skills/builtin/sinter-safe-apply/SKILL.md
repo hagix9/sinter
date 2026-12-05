@@ -171,16 +171,22 @@ comment) is refused (`approval_vars_mismatch`) before contact, and the
 approval stays unused. The message names the non-sensitive variables that
 differ, never a value; a sensitive one is reported without its name. Make a
 new plan and a new approval after changing variables. Approvals of an older
-Sinter (`sinter-approval/1`) are refused. Known limit until LOW-3 stage 2
-(AB1 and SR1): the approval binds the variables, not yet every evaluated value
-of a resource or a controller file read at apply time (template bodies, `file`
-`source`):
-a change there is caught only where the plan's diff shows it.
+Sinter (`sinter-approval/1`) are refused. Known limit until AB1 (LOW-3
+stage 2): the approval binds the variables, not yet every evaluated value of a
+resource or the bytes of a controller file (template bodies, `file` `source`):
+a change there before the re-plan is caught only where the plan's diff shows
+it. Since SR1, `apply --approval` uses the facts and controller files of its
+re-plan (nothing is read again between the re-plan and the change) and stops
+before any change when the target rebooted or its hostname differs
+(`snapshot_host_changed`) or its boot id cannot be read
+(`snapshot_host_unproven`); the approval is then spent, so make a new plan and
+approval. A template or `source` that is a symbolic link, larger than 16 MiB
+or changed while read is refused before contact (`refused_controller_file`).
 The facts added in v1.18.0 (`facts.cpu.count`, `facts.kernel.release`, ...)
-are refused on every approval path, tunnel and `--approval`, before contact
-(`refused_until_snapshot_reuse`; `refused_volatile_fact` for
-`facts.uptime_seconds` or `facts.swap.free_bytes` in a value) until the apply
-reuses the plan's facts. Approvals made before the facts binding are refused.
+are accepted by `--approval`, except `facts.uptime_seconds` and
+`facts.swap.free_bytes` anywhere in a resource (`refused_volatile_fact`); the
+tunnel still refuses them before contact (`refused_until_snapshot_reuse`)
+until AB1. Approvals made before the facts binding are refused.
 
 ## Reading apply results
 

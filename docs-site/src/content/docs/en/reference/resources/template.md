@@ -69,6 +69,11 @@ no handler notification.
 - Missing `source` file or template evaluation errors fail at
   validation/apply with a descriptive error — sensitive values are redacted
   from the message.
+- The template is read once, when the recipe is loaded (from v1.18.0): at
+  most 16 MiB (64 MiB for all controller files of one load), never truncated,
+  and refused when it changes while it is read. A later change of the file
+  does not reach the run. An approval path (`--approval`) also refuses a
+  template that is a symbolic link.
 - A `{{ vars.<name> }}` that the recipe does not declare, or a
   `{{ template.<name> }}` that this resource's `vars` does not define, fails
   validation (exit 2) and names the variable, before any host is contacted.

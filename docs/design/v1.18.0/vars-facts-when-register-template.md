@@ -1331,6 +1331,13 @@ R2 の対応（再レビューの案 (a) を採る）:
    ホスト全体の比較で fail-closed に止まる）。CLI の承認なしの apply と MCP の読み取りでは
    拒否しない。
 
+**SR1 の実装での扱い（2026-12-05、未リリース。詳細は §11.11）**: ローカルの承認の経路では 2 の
+`refused_until_snapshot_reuse` を外した（F1 で増えた facts を受け付ける）。Tunnel（request tool、
+approver、co-sign、runner）は AB1 の `/4` で `inputs_digest` を拘束するまで 2 を続ける。3 の `when` は
+設計（SR1 の後は許す）から外れて、ローカルの経路でも拒否のままにした（`inputs_digest` が値を拘束する
+ので、承認と再 plan が常に食い違う。Owner の判断事項）。`refused_until_approved_plan_binding` は AB1 の
+監査まで残す（今は引き金が無い）。
+
 **既知の残留（OD-AB1 の判断材料）**: SR1 の後も、AB1 が入るまでは次の窓が残る。
 
 - 各資源の自身の観測（今の資源の observe）は、apply の資源の番で行い直す。plan のし直しから
@@ -1371,6 +1378,9 @@ R2 の対応（再レビューの案 (a) を採る）:
   §8.2 の新しい facts を承認の経路で使えるのは SR1 の後とする。AB1 は SR1 に依存する（AB1 の
   `inputs_digest` の照合は、plan のし直しと同じスナップショットを前提にする）。
 - 独立監査: 承認の経路の値の出どころを変えるので、F4 と一緒に P0 と同じ水準で取る。
+- **実装（2026-12-05、未リリース）**: §11.11。`Engine::with_snapshot` ではなく、専用の生成子
+  `Engine::new_approval_replan`（再 plan）と `Engine::new_approved_apply`（スナップショットを値で取る
+  apply）にした。probes は F3 が無いので空。
 
 ### 11.9 テスト計画、工数、依存（F4）
 
@@ -1436,6 +1446,58 @@ R2 の対応（再レビューの案 (a) を採る）:
 - **MCP の `fact_records`（AUDIT-F1F4 L-3。記録のみ）**: MCP の plan の `fact_records` は参照された
   `boot.id` と `kernel.version` の値を示しうる。値を MCP で伏せるか、Owner が受け入れるかは Owner の
   判断事項として残す（この工程では変えない）。
+
+### 11.11 SR1 の実装で決めたこと（2026-12-05、未リリース。LOW-3 段階 2 工程 2）
+
+`low3-approval-binding.md` §3 の S2-4、S2-5、S2-6、S2-11 と S2-10 の一部（`ContentSpec.sensitive`）。
+AB1（資源ごとの照合、Tunnel の承認の形式の変更、controller ファイルの digest の拘束）は含まない。
+
+- **スナップショット（S2-5）**: `approval_snapshot::ApprovalSnapshot`（`Clone` でない。Debug は件数だけ）。
+  再 plan の `FactSnapshot`（generation 0）と、モデルが読んだ controller ファイル（資源 id ごとの
+  `Arc<ControllerFile>`）。probes の場所は F3 まで空。controller のメモリだけで、書き出し・ログ・
+  digest をしない。
+- **再 plan（S2-6、D-2）**: `Engine::new_approval_replan`（Plan のみ）。接続の前にモデルの controller
+  ファイルをすべて読み、承認の経路で使えないもの（`refused_controller_file`）を接続の前に拒否する。
+  `FactQuery::BootId` を参照の有無にかかわらず取り、取れなければ `snapshot_host_unproven` で止める。
+  報告（`RunReport.approval_snapshot`）がスナップショットを持つ。
+- **apply（S2-5、S2-6）**: `Engine::new_approved_apply(model, opts, progress, snapshot)`（Apply のみ。
+  スナップショットを値で取る）。接続の前に、モデルが再 plan と同じ controller ファイル（メモリ上の同じ
+  バイト。`Arc::ptr_eq`）を読むことを確かめ（`snapshot_mismatch`）、接続の直後に `hostname` と
+  `boot.id` だけを読む（`/bin/hostname` と BootId の固定の argv）。boot.id が違えば・読めなければ・
+  hostname が違えば変更の前に止める（`snapshot_host_changed` / `snapshot_host_unproven`）。facts は
+  スナップショットのものを使い、取り直さない（拡張の facts も取らない）。§11.3 の無効化はそのまま働く。
+  型の強制: 承認（`RiskContext.approval`）か固定のホスト鍵（`expect_host_key`、runner）を持つ Apply の
+  Engine は、`new_approved_apply` 以外で作ると実行の最初に `snapshot_required` で止まる。
+- **経路**: ローカル（`main.rs` の `execute`）は再 plan の報告からスナップショットを取り出して apply に
+  渡す。照合の失敗では承認は使用済みのまま、ledger に `mismatch` を書く。runner は preflight の再 plan
+  の報告をホストごとに集めて `apply_hosts` に渡す。再 plan の失敗は run の `mismatch`、apply の照合の
+  失敗はそのホストの `failed`（後のホストは開始しない）。
+- **controller ファイル（S2-4、S2-11）**: `src/ctlfile.rs`。読み込み（`Prepared` / `LoadState`）ごとの
+  `Registry` が（解決したパス、書かれた綴り）ごとに 1 回だけ読み、凍結した各モデルとその複製が同じ
+  `Arc` を共有する。読み方: 最後の要素を `O_NOFOLLOW`（`ELOOP` なら辿って読み、symlink だったと
+  記録する）、通常ファイルだけ、上限 + 1 バイトまで読む（超えれば拒否。切り詰めない）、読む前後の
+  fstat（dev、ino、size、mtime、ctime）と長さ、読んだ後に名前が同じ inode を指すこと（lstat）を
+  確かめる。上限は 1 ファイル 16 MiB、1 回の読み込みの合計 64 MiB（同じ inode は 1 回と数える）。
+  中身は `Zeroizing`。template は凍結時に読む（検査、参照する facts、描画が同じバイトを使う。L-4 を
+  解消）。`source` は実行が最初に必要としたときに読む（Tunnel と MCP の凍結に読み取りを足さない）。
+- **承認の経路以外の挙動（互換）**: symlink は従来どおり辿る（承認の経路だけ拒否）。template の上限
+  超過・UTF-8 でない・読み取り中の変更は、どの経路でも読み込みのエラー（以前は描画時のエラー、または
+  読み直した本文で描画）。`source` の上限超過・読み取り中の変更は、その資源を必要とした実行のエラー
+  （以前は 16 MiB 以上も全体を読んだ。互換の変更）。不在・読めない `source` は従来どおり実行時の
+  エラー。凍結の後に template を変えても実行には届かない（以前は描画時に読み直した。
+  `tests/template_syntax.rs` の試験を改めた）。
+- **S2-10（SR1 の分）**: `source` から読んだ内容の `ContentSpec.sensitive` を資源の `sensitive` と
+  `derived_sensitive`（と `source` の綴りの sensitive）から決める（以前は常に false で、ほかの欄から
+  sensitive になった資源の差分が出ていた）。`source` を sensitive な変数から作ることは従来どおり
+  読み込みで拒否。digest の拘束は AB1。
+- **§11.7 の扱い**: ローカルの経路で `refused_until_snapshot_reuse` を外し、F1 の facts を受け付ける。
+  volatile な facts は `when` を含む資源のどこでも拒否（`refused_volatile_fact`。§11.7 の 3 からの
+  逸脱）、facts でない名前は `refused_unknown_fact`。Tunnel は AB1 の `/4` まで今のまま。
+  `refused_until_approved_plan_binding` は AB1 の監査まで残す。
+- **残る窓（AB1 へ）**: controller ファイルの中身は再 plan の差分（plan の diff）でだけ承認と照合される
+  （digest の拘束は AB1）。暗号化した秘密のファイル（`content: {secret}`）は Engine ごとに読む（SR1 の
+  範囲外）。各資源の自身の観測の窓（§11.7 の既知の残留の 1 つ目）は残る。bundle は recipe ごとに
+  `Registry` を持つ（同じファイルを 2 つの recipe が読めば 2 回読む）。
 
 ---
 

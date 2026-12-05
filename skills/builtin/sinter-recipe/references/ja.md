@@ -92,9 +92,11 @@ handlers: []                     # 任意
   ものは unknown（`fact_unavailable`）で、false にはなりません（結果がそれに依存する
   限り式は unknown のまま）。plan は unknown を示し、apply は変更の前にその資源を
   失敗させ、audit はその資源をエラーにします（`when`、`with`、テンプレート本文の
-  いずれでも）。承認は当面これらを拒否します
-  （`refused_until_snapshot_reuse`）。トンネルや `--approval` で適用するレシピには
-  使わないでください。
+  いずれでも）。`--approval` はこれらを受け付けます（apply が再計画の facts を
+  引き継ぐため）。ただし `facts.uptime_seconds` と `facts.swap.free_bytes` は承認が
+  拘束できないので拒否します（`refused_volatile_fact`）。トンネルは引き続き拒否する
+  ので（`refused_until_snapshot_reuse`）、トンネルで適用するレシピには使わないで
+  ください。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
   短絡評価。関数も裸の識別子もありません。
 - `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness

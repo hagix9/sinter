@@ -216,9 +216,9 @@ All notable changes to Sinter are documented in this file.
   `sinter-approval/2` with the binding required; `/1` requests and records, and a missing or
   malformed binding, are refused with their own message (`sinter approvals list` shows older
   records as `unsupported (older format)`). Tunnel request `/2`, approval `/3` and signed approvals
-  are unchanged. Known limit until AB1 / SR1 (required before v1.18.0 is released): the evaluated
-  content of a resource and controller files read at apply time (template bodies, `file` `source`)
-  are bound only through the plan's diff.
+  are unchanged. Known limit until AB1 (required before v1.18.0 is released): the evaluated
+  content of a resource and the bytes of controller files (template bodies, `file` `source`) are
+  bound only through the plan's diff (since SR1 the apply uses the controller files its re-plan read).
 - **Approvals refuse the new facts until the apply reuses the plan's facts (v1.18.0 F1 + F4,
   DESIGN §11, §43.4).** The tunnel request tool, approver, co-sign and runner, and the local
   `plan --approval-request`, `sinter approve` and `apply --approval` refuse a recipe that
@@ -227,7 +227,29 @@ All notable changes to Sinter are documented in this file.
   (`refused_volatile_fact`, for good), before any contact. The facts of earlier versions stay
   usable. Local requests and records now bind `inputs_schema` and, per resource, the referenced
   fact names and the keyed `inputs_digest`; a request or record without them is refused (no
-  compatibility path; the schema names stay `/2`). Comparing the digest at apply is AB1.
+  compatibility path; the schema names stay `/2`). Comparing the digest at apply is AB1. Since SR1
+  (next entry) the local path accepts the new facts.
+- **The apply of an approval reuses its re-plan's snapshot (v1.18.0 SR1, DESIGN §11, §43.4).**
+  `apply --approval` and the operate runner hand the facts and controller files of the read-only
+  re-plan that was compared with the approval to the apply, which collects no fact and reads no
+  file again. The re-plan always reads `boot.id` and stops when it cannot
+  (`snapshot_host_unproven`); the apply reads only `hostname` and `boot.id` and stops before any
+  change when the target rebooted or its hostname differs (`snapshot_host_changed`; locally the
+  approval is spent and the ledger records `mismatch`, the runner reports the host `failed`). An
+  approval-path apply built without the snapshot refuses to run (`snapshot_required`). With that,
+  the local approval path accepts the facts F1 adds; `uptime_seconds` and `swap.free_bytes` are now
+  refused anywhere in a resource, `when` included (`refused_volatile_fact`), and a name that is not
+  a fact is `refused_unknown_fact`. Tunnel approvals keep `refused_until_snapshot_reuse` until AB1.
+- **Controller files are read once, bounded (v1.18.0 SR1; compatibility change).** Template bodies
+  and `file` `source` files are read at most once per load (templates when the recipe is loaded,
+  sources when a run first needs them), at most 16 MiB per file and 64 MiB per load, never
+  truncated, the last component opened without following a symbolic link, and refused when they
+  change while read; the bytes stay in memory only. A template changed after the recipe was loaded
+  no longer reaches the run (it used to be read again at render), and a file over the limit is now
+  refused where it used to be read whole. Outside approvals a symbolic link is still followed; an
+  approval path refuses it, and a file over a limit or changed while read, before contact
+  (`refused_controller_file`). Content read from a `source` is now as sensitive as its resource
+  (also when another field made it sensitive), so its diff is redacted.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

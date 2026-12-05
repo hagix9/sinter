@@ -26,7 +26,7 @@ and mode — or is absent.
 | `path` | yes | string (absolute path) | — | Managed file path. |
 | `state` | no | string | `present` | `present` or `absent`. |
 | `content` | no | string, or `{ secret: <path> }` | — | Literal content, or an encrypted secret (see [sinter secrets](/en/reference/secrets/#using-a-secret-in-a-recipe)). Mutually exclusive with `source`. |
-| `source` | no | string | — | Controller-side file copied to `path`; relative paths are resolved against the recipe file's directory. Mutually exclusive with `content`. |
+| `source` | no | string | — | Controller-side file copied to `path`; relative paths are resolved against the recipe file's directory. Mutually exclusive with `content`. Read once per load when a run first needs it (from v1.18.0): at most 16 MiB (64 MiB for all controller files of one load), never truncated, refused when it changes while read; an approval path (`--approval`) also refuses a symbolic link. |
 | `owner` | no | string | — | Owner name. |
 | `group` | no | string | — | Group name. |
 | `mode` | no | string | — | Quoted four-digit octal, e.g. `"0644"`. |

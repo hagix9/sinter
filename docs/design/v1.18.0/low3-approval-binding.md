@@ -188,6 +188,22 @@ controller の鍵なしで読んだ者に分かるのは次の 3 つだけであ
 UTF-8 を含む）で変更の前に止まること、`disposition` の違い（skip → 実行）で止まること、凍結された `path` の違い、
 facts / probe の変化、スナップショットを渡さずに承認の経路の Engine を作れないこと、上限超過の拒否。
 
+### 3.4 SR1 の実装状況（2026-12-05、未リリース。LOW-3 段階 2 工程 2）
+
+詳細は設計 `vars-facts-when-register-template.md` §11.11。独立監査は未実施（本工程の自己レビューのみ）。
+
+| ID | SR1 で入れたもの | AB1 に残すもの |
+|---|---|---|
+| S2-4 | `src/ctlfile.rs` の読み込みごとの `Registry`。template の本文と `file` の `source` を 1 回だけ、上限付き・最後の要素を `O_NOFOLLOW`・通常ファイルだけ・読み取り中の変更を拒否して読む。`resources.rs` / `audit.rs` / `model.rs` の `std::fs::read` / `read_to_string` は無くなった。承認の経路は接続の前にすべて読み、symlink・上限超過・変更を `refused_controller_file` で拒否 | 本文の鍵付き digest を承認の content に入れ、apply で照合すること |
+| S2-5 | `ApprovalSnapshot`（facts と controller ファイル。probes は F3 まで空）を `Engine::new_approval_replan` の報告から `Engine::new_approved_apply` に値で渡す。apply は facts を取り直さず、controller ファイルを読み直さない（`Arc::ptr_eq` で同じバイトを確認、`snapshot_mismatch`）。承認・固定ホスト鍵を持つ Apply を他の生成子で作ると `snapshot_required`。ローカルと runner の両方 | — |
+| S2-6 | ローカルの `execute` に runner と同じ規則で入れた。再 plan は boot.id を常に読み、読めなければ `snapshot_host_unproven`。apply は `hostname` と `boot.id` だけ読み、違えば `snapshot_host_changed`（ローカルは ledger に `mismatch`、runner はそのホストの `failed`） | — |
+| S2-7 | ローカルの経路で `refused_until_snapshot_reuse` を外した（F1 の facts を受け付ける。volatile は `when` を含めて拒否、facts でない名前は `refused_unknown_fact`）。Tunnel は続ける。`refused_until_approved_plan_binding` は残す | `inputs_digest` の照合、Tunnel `/4` |
+| S2-10 | `source` 由来の本文の `ContentSpec.sensitive` を資源の `sensitive` / `derived_sensitive` から決める（以前は常に false）。sensitive な変数からの `source` は従来どおり読み込みで拒否 | 本文の鍵付き digest の拘束（256 KiB 超・非 UTF-8・sensitive） |
+| S2-11 | 1 ファイル 16 MiB、1 回の読み込みの合計 64 MiB（同じ inode は 1 回）。超過は拒否（切り詰めない）。メモリだけ（`Zeroizing`）、ディスクに書かない。承認・ledger・ログ・エラーに本文も鍵なしの digest も出さない（sensitive な資源のエラーはパスも出さない） | — |
+
+§3.3 のテストのうち「template の本文と `source` を再 plan と apply の間で変える」は、SR1 では apply が再 plan の
+バイトをそのまま使うこと（変更は届かない）で確かめた。承認と再 plan の間の変更を本文の digest で止めるのは AB1。
+
 ---
 
 ## 4. 段階 1 の残り（LOW）と再評価点

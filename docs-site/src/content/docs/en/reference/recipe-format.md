@@ -381,9 +381,17 @@ Used in `when`, `changed_when`, and interpolation:
   is still true). After a
   `hostname` resource changes the name, `facts.hostname` is unknown
   (`fact_stale`) for the rest of the run. The JSON output lists each collected
-  fact in `fact_records`. Approvals (tunnel and `--approval`) refuse a recipe
-  that uses these facts for now (`refused_until_snapshot_reuse`, and
-  `refused_volatile_fact` for `uptime_seconds` or `swap.free_bytes` in a value).
+  fact in `fact_records`. A local approval (`plan --approval-request`,
+  `apply --approval`) accepts these facts: its apply uses the facts and the
+  controller files (template bodies, `file` `source`) of the re-plan that was
+  compared with the approval and stops before any change when the target
+  rebooted or its hostname differs (`snapshot_host_changed`). It refuses
+  `uptime_seconds` and `swap.free_bytes` anywhere in a resource
+  (`refused_volatile_fact`), and a template or `source` that is a symbolic
+  link, larger than 16 MiB or changed while read (`refused_controller_file`).
+  Tunnel approvals still refuse a recipe that uses these facts
+  (`refused_until_snapshot_reuse`; `refused_volatile_fact` for the two
+  volatile facts in a value).
 - `&&` and `||` short-circuit: the right operand is not evaluated when the
   left one decides the result.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.

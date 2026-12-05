@@ -26,7 +26,7 @@ description: 通常ファイルの内容とメタデータを管理する。
 | `path` | はい | string（絶対パス） | — | 管理対象ファイルのパス。 |
 | `state` | いいえ | string | `present` | `present` または `absent`。 |
 | `content` | いいえ | string、または `{ secret: <path> }` | — | リテラルな内容、または暗号化されたシークレット（[sinter secrets](/ja/reference/secrets/#レシピでシークレットを使う) を参照）。`source` とは排他。 |
-| `source` | いいえ | string | — | `path` にコピーするコントローラ側ファイル。相対パスはレシピファイルのディレクトリから解決されます。`content` とは排他。 |
+| `source` | いいえ | string | — | `path` にコピーするコントローラ側ファイル。相対パスはレシピファイルのディレクトリから解決されます。`content` とは排他。v1.18.0 から、実行が最初に必要としたときに読み込みごとに一度だけ読みます。上限は 16 MiB（一回の読み込みの controller ファイル全体で 64 MiB）で、切り詰めず、読み取り中に変わったものは拒否します。承認経路（`--approval`）はシンボリックリンクも拒否します。 |
 | `owner` | いいえ | string | — | 所有者名。 |
 | `group` | いいえ | string | — | グループ名。 |
 | `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。例: `"0644"`。 |

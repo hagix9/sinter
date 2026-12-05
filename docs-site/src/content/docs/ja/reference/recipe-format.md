@@ -369,9 +369,16 @@ content: "listen = {{ vars.port }}"
   読むことはありません。結果がその fact に依存する限り式は unknown のままです
   （`x || true` は true のまま）。`hostname` 資源が名前を変えた後は、その実行の
   残りで `facts.hostname` は unknown（`fact_stale`）です。JSON 出力は取得した fact を
-  `fact_records` に並べます。承認（トンネルと `--approval`）は、当面これらの facts を
-  使うレシピを拒否します（`refused_until_snapshot_reuse`。値の中の `uptime_seconds`
-  と `swap.free_bytes` は `refused_volatile_fact`）。
+  `fact_records` に並べます。ローカルの承認（`plan --approval-request`、
+  `apply --approval`）はこれらの facts を受け付けます。その apply は、承認と照合した
+  再計画の facts と controller ファイル（テンプレート本文、`file` の `source`）を使い、
+  対象が再起動した場合やホスト名が異なる場合は変更の前に止まります
+  （`snapshot_host_changed`）。資源のどこであっても `uptime_seconds` と
+  `swap.free_bytes` は拒否し（`refused_volatile_fact`）、シンボリックリンク、16 MiB を
+  超えるもの、読み取り中に変わったテンプレートや `source` も拒否します
+  （`refused_controller_file`）。トンネルの承認は、これらの facts を使うレシピを引き続き
+  拒否します（`refused_until_snapshot_reuse`。値の中の二つの揮発 fact は
+  `refused_volatile_fact`）。
 - `&&` と `||` は短絡評価です。左のオペランドで結果が決まるとき、右は評価しません。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。
 - ユーザ定義関数なし。裸の識別子なし。
