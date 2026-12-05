@@ -772,7 +772,9 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 > Status 2026-12-06 (series D, design only, not approved for implementation): detailed design in
 > [`samba-plugin.md`](samba-plugin.md). It supersedes the table below where they differ (notably: `interfaces` /
 > `bind interfaces only` are moved out of the initial `samba.global` pending OD-S5, because a reload did not rebind in M0;
-> the probe is `probe.smb_share_list@1`). Open decisions OD-S1..OD-S12.
+> the probe is `probe.smb_share_list@1`). Revision R1 (2026-12-06) addresses the independent design review
+> (publication of several shares through one main file, effective-configuration check by allow-list). Open decisions
+> OD-S1..OD-S17.
 
 | | Initial | Future |
 |---|---|---|
@@ -802,7 +804,8 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 > generic capabilities C-1..C-9) and P7b (data-only Squid plugin) in
 > [`squid-config-directive.md`](squid-config-directive.md). It supersedes the table below where they differ (notably:
 > `cache_dir` / `cache_mem` are not in the initial scope; `cache_dir` is refused in the effective configuration per Owner
-> §6.2). Open decisions OD-P7, OD-P10, OD-Q1..OD-Q10.
+> §6.2). Revision R1 (2026-12-06) addresses the independent design review (built-in condition names, embedded IPv4
+> ranges, required M4 head rules). Open decisions OD-P7, OD-P10, OD-Q1..OD-Q13.
 
 | | Initial | Future |
 |---|---|---|
