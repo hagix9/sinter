@@ -35,8 +35,10 @@ description: 公式 Apache プラグイン (format 2)。httpd をインストー
 | Ubuntu 26.04 | x86_64 | `apache2` 2.4.66 | `ubuntu2604` |
 
 RHEL 9 と 10 (x86_64) は EL のプロファイルを使います。同じパッケージですが、RHEL の
-ホストは測定していないので未確認です。それ以外の OS、バージョン、アーキテクチャ (たとえば
-Debian、aarch64 の AlmaLinux や Ubuntu、Rocky Linux 8) では、両タイプとも何も実行する
+ホストは測定していないので **RHEL 9 と 10 は未確認**です。Ubuntu のプロファイルは測定した
+リリースだけに一致します (`VERSION_ID` がちょうど `24.04` または `26.04`)。中間リリースの
+24.10 と 26.10 には対応しません。それ以外の OS、バージョン、アーキテクチャ (たとえば
+Debian、aarch64 の AlmaLinux や Ubuntu、Ubuntu 24.10、Rocky Linux 8) では、両タイプとも何も実行する
 前に `os_unsupported` でリソースを拒否します。Sinter はほかのリポジトリから Apache を
 インストールしません。
 
@@ -71,7 +73,7 @@ Sinter のほかの対象ホストと同じく、`attr` パッケージ (`/usr/b
    [[plugin]]
    id = "apache"
    version = "0.2.0"
-   sha256 = "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350"
+   sha256 = "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9"
    ```
 
    失敗した reload が止めたサービスを復旧で起動させるには、`allowed_mutate` に
@@ -186,8 +188,18 @@ plan と apply がホストを使う前に、Sinter は検証する設定がサ�
 - Ubuntu で、`/etc/apache2/envvars` にパッケージの行以外のもの (たとえば
   `APACHE_ARGUMENTS`、ほかの変数、source、コマンド置換) がある、値がプロファイルと違う、
   または `/usr/sbin/apachectl` が `apache2ctl` へのパッケージのリンクでない。
+- systemd の manager 環境 (`systemctl show-environment`。これも読み取りのみ) が、
+  サービスが読む変数を設定している。EL では `OPTIONS` (ユニットのコマンド行が
+  `$OPTIONS` を展開します)、Ubuntu ではすべての `APACHE_*` 変数 (`APACHE_CONFDIR`、
+  `APACHE_ENVVARS`、`APACHE_ARGUMENTS`、`APACHE_HTTPD` など。`apache2ctl` が読みます)。
+  systemd は `systemctl set-environment`、`DefaultEnvironment=`、`systemd.setenv=` で
+  設定されたこの環境をすべてのサービスに渡します。reason は変数名を示します (値は示しません)。
+  `systemctl unset-environment NAME` で消してください。
 - サービスは動いているが、pidfile が systemd の main process を指していない (Sinter が
   読まない include されたファイルの `PidFile` があると、こうなります)。
+
+同じ確認を、復旧後の 1 回だけの起動 (後述) の直前にもう一度行います。apply の途中で
+変わっていれば、サービスは停止したままです。
 
 ## plan、apply、audit の動作
 
@@ -296,17 +308,25 @@ handler の provenance には、分類にかかわらず、復旧の後に Sinte
 1. trust ファイルが、ホストの OS の start 操作 (`allowed_mutate` の `start` または
    `start_apache2`) を許している。
 2. この apply の開始時にユニットが動いていて、reload の直前にも変わっていなかった
-   (invocation と main process が同じ)。誰かが止めたサービスは起動しません。
+   (invocation と main process が同じ)。誰かが止めたサービスは起動しません。「apply の
+   開始時」とは、そのユニットの設定リソースのうち最初に変更のあるものを、公開の前に
+   Sinter が読んだときの状態です。同じ実行でそれより前のリソースがサービスに触れうる
+   ことをした場合 (パッケージのインストール、`service` や `command` のリソース。
+   `directory`、`validate` のない `file`、そのプラグインの設定リソースは数えません)、
+   その状態が apply 前の状態とは言えないので、Sinter はサービスを起動しません。
 3. この reload がサービスを止めた。120 秒以内にユニットが遷移を終え、結果 `exit-code` の
    `failed` で、invocation は同じ、main process は古い親、その間に再起動がない。さらに
    reload の後のエラーログに `emerg` か `alert` の行がある (ログはローテートされていない)。
 4. 実際の設定全体が検証を通る (戻したファイルの複製ツリー上の validator)。
 5. 復旧の後に何も動いていない。ユニットは同じ invocation の失敗したユニットのままで、
-   親プロセスは動いていない。
+   親プロセスは動いておらず、上の実行時確認 (ユニット、drop-in、環境ファイル、manager
+   環境、リンク) がすべてまだ成り立つ。
 
 Ubuntu では条件 3 を満たせません。エラーログは `syslog` グループが書き込める `/var/log`
 の下にあるので、Sinter はそれを信頼できるものとして読まず、分類は `needs_start` のままです
-(24.04 と 26.04 で測定)。
+(24.04 と 26.04 で測定)。これはこの版の既知の制限です。Sinter はログを読むために
+パス信頼の規則を緩めないので、Ubuntu で失敗した reload が止めたサービスは、常に手で
+起動する必要があります。
 
 Sinter はそれから start 操作をちょうど 1 回実行し、最大 30 秒、新しい invocation で動く
 ユニット、その main process を指す pidfile、戻したファイルの読み込み、新しい `emerg` や
@@ -314,7 +334,9 @@ Sinter はそれから start 操作をちょうど 1 回実行し、最大 30 �
 起動は `needs_start` で、reason に `one start ... (not retried)` を含みます。handler と
 実行はどの場合も失敗のままです。起動で戻るのは前の設定で、変更ではないからです。provenance
 には `safe_start=attempted` と `safe_start=confirmed`、reload 後のユニットの状態
-(`unit_after_reload=`) を示します。
+(`unit_after_reload=`) を示します。起動の後にエラーログを読めなかったときは、reason に
+`emerg`/`alert` の確認をしていないことを示し、provenance に
+`safe_start_log_check=unreadable` を加えます。
 
 リソースの `reason` の先頭にも、JSON とテキスト出力の両方で同じことを示します。サービスが
 動いていないときは、reason の末尾が `the service is not running (Sinter did not start it)`

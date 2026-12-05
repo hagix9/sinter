@@ -1282,3 +1282,13 @@ properties now read as empty, state properties must be present); audit ran
 the publication prechecks (a busy port turned drift into an audit error);
 the resource reason after a failed one-time start said that Sinter did not
 start the service. Implementer evidence: `audit-artifacts/v1.18.0-impl/p4r1/`.
+
+AUDIT-P4R1 remediation (CONDITIONAL GO, MEDIUM 2): the systemd manager
+environment is read (`systemctl show-environment`, a sensitive read-only
+probe) and a variable the service would read refuses (M-1); the condition-5
+read before the one start runs every OD-A4 check again (M-2); the state
+"running before the apply" is refused when an earlier acting resource of
+the run may have touched the service (L-1); the Ubuntu profiles match the
+measured `VERSION_ID` only (generic profile key `version_id`, L-4); an
+unreadable error log after the start is recorded (L-3). Tests added for
+the auditor's four surviving mutants (L-2).

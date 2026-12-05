@@ -36,9 +36,11 @@ have a profile:
 | Ubuntu 26.04 | x86_64 | `apache2` 2.4.66 | `ubuntu2604` |
 
 RHEL 9 and 10 (x86_64) use the EL profiles. They ship the same packages,
-but no RHEL host was measured, so they are not verified. On any other OS,
-version or architecture (for example Debian, AlmaLinux or Ubuntu on aarch64,
-or Rocky Linux 8), both types refuse the resource with `os_unsupported`
+but no RHEL host was measured, so **RHEL 9 and 10 are not verified**. The
+Ubuntu profiles match the measured releases only (`VERSION_ID` exactly
+`24.04` or `26.04`); the interim releases 24.10 and 26.10 are not supported.
+On any other OS, version or architecture (for example Debian, AlmaLinux or
+Ubuntu on aarch64, Ubuntu 24.10, or Rocky Linux 8), both types refuse the resource with `os_unsupported`
 before anything runs. Sinter never installs Apache from another repository.
 
 Like every Sinter target, the host needs the `attr` package
@@ -73,7 +75,7 @@ validator in `trust.toml`, so you set it up by hand:
    [[plugin]]
    id = "apache"
    version = "0.2.0"
-   sha256 = "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350"
+   sha256 = "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9"
    ```
 
    To let a restore start a service that its failed reload stopped, also add
@@ -199,9 +201,20 @@ when:
   (for example `APACHE_ARGUMENTS`, another variable, sourcing or a command
   substitution), or values other than the profile's; or `/usr/sbin/apachectl`
   is not the package's link to `apache2ctl`;
+- the systemd manager environment (`systemctl show-environment`, also
+  read-only) sets a variable the service would read: `OPTIONS` on EL (the
+  unit's command line expands `$OPTIONS`), or any `APACHE_*` variable on
+  Ubuntu (`APACHE_CONFDIR`, `APACHE_ENVVARS`, `APACHE_ARGUMENTS`,
+  `APACHE_HTTPD`, ...: `apache2ctl` reads them). systemd passes this
+  environment, set with `systemctl set-environment`, `DefaultEnvironment=`
+  or `systemd.setenv=`, to every service. The reason names the variable
+  (never its value); remove it with `systemctl unset-environment NAME`;
 - the service is running, but the pidfile does not name systemd's main
   process (a `PidFile` in an included file, which Sinter does not scan,
   would move it).
+
+The same checks run again just before the one start after a restore (see
+below): a change made during the apply keeps the service stopped.
 
 ## What plan, apply and audit do
 
@@ -326,7 +339,14 @@ the reason names the first condition that did not hold:
    `start_apache2` in `allowed_mutate`);
 2. the unit was running when this apply began, and was unchanged (same
    invocation and main process) just before the reload: a service someone
-   stopped is never started;
+   stopped is never started. "When this apply began" is the unit state Sinter
+   reads at the first configuration resource of the unit that changes
+   something, before it publishes. When an earlier resource of the same run
+   did something that may touch the service (a package install, a
+   `service` or `command` resource; a `directory`, a `file` without
+   `validate` and the plugin's own configuration resources do not count),
+   that state is not known to be the state before the apply, and Sinter does
+   not start the service;
 3. this reload stopped it: within 120 seconds the unit leaves its
    transition and is `failed` with result `exit-code`, the same invocation,
    the old parent as its main process and no restart in between, and the
@@ -335,11 +355,16 @@ the reason names the first condition that did not hold:
 4. the whole live configuration now validates (the validator on a staged
    tree of the restored files);
 5. nothing acted after the restore: the unit is still the failed one of the
-   same invocation, and no parent is running.
+   same invocation, no parent is running, and every runtime check above
+   (unit, drop-ins, environment files, the manager environment, links)
+   still holds.
 
 On Ubuntu condition 3 cannot be met: the error log is below `/var/log`,
 which the `syslog` group can write, so Sinter does not read it as trusted
-and the class stays `needs_start` (measured on 24.04 and 26.04).
+and the class stays `needs_start` (measured on 24.04 and 26.04). This is a
+known limit of this version: Sinter does not relax its path-trust rule to
+read the log, so on Ubuntu a service stopped by a failed reload is always
+left for you to start by hand.
 
 Sinter then runs the start operation exactly once and waits up to 30
 seconds for a running unit with a new invocation, a pidfile that names its
@@ -349,7 +374,9 @@ line. It never retries: a start that fails or is not confirmed is
 and the run stay failed in every case: the start puts back the previous
 configuration, not the change. The provenance shows
 `safe_start=attempted` and `safe_start=confirmed`, and the unit state after
-the reload (`unit_after_reload=`).
+the reload (`unit_after_reload=`). When the error log could not be read
+after the start, the reason says that no `emerg`/`alert` check was made and
+the provenance adds `safe_start_log_check=unreadable`.
 
 The resources say the same at the start of their `reason`, in the JSON and
 text output alike. When the service is not running, the reason ends with

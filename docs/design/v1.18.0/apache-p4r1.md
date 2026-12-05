@@ -46,10 +46,15 @@ plus RHEL in the EL profiles (acceptance exception):
 | `el9` | rocky, almalinux, rhel | 9 | x86_64 | EL |
 | `el10` | rocky, almalinux, rhel | 10 | x86_64 | EL |
 | `el10a` | rocky | 10 | aarch64 | EL |
-| `ubuntu2404` | ubuntu | 24 | x86_64 | Ubuntu |
-| `ubuntu2604` | ubuntu | 26 | x86_64 | Ubuntu |
+| `ubuntu2404` | ubuntu | 24 (VERSION_ID exactly `24.04`) | x86_64 | Ubuntu |
+| `ubuntu2604` | ubuntu | 26 (VERSION_ID exactly `26.04`) | x86_64 | Ubuntu |
 
 Anything else (Debian, Fedora, other arches, other majors) is `os_unsupported`.
+The Ubuntu profiles carry the generic optional key `version_id` (a list of
+exact os-release `VERSION_ID` values inside `version_major`): the interim
+releases 24.10 and 26.10 were never measured and are `os_unsupported`
+(AUDIT-P4R1 L-4). The EL profiles keep the major range (minor releases share
+one package stream).
 
 New, generic profile tables (`osprofile.rs`; every key and value has a fixed
 syntax, nothing is executed):
@@ -92,11 +97,11 @@ probe channel (no shell, no file sourcing). It records `ActiveState`,
 
 | Owner condition | How it is decided |
 |---|---|
-| 1 running before this apply | at the first view of the config resource in apply (before any publication): `ActiveState=active`, `SubState=running`, `MainPID` = the pidfile's pid named `process`. Kept in controller memory per handler (S0). Absent → no start |
+| 1 running before this apply | at the first view of a config resource of the unit in this apply (before any publication): `ActiveState=active`, `SubState=running`, `MainPID` = the pidfile's pid named `process`. Kept in controller memory per unit (S0). Absent → no start. "Before the apply" is decided at that view (AUDIT-P4R1 L-1): when a resource dispatched earlier in the same run did something (any result other than succeeded with no change) and is not on the allow-list of steps known to leave the service alone (`directory`, `file` without `validate`, a config resource of the same plugin) — for example a package install that started the service, a `command`, a `service` resource — S0 is not the state before the apply and the start is refused (`needs_start`, naming the resources). Handlers run after all resources and cannot precede S0 |
 | 2 stopped by this change | just before the reload: same `InvocationID` and `MainPID` as S0 (S1). After the probe verdict (`reload_failed` or `reload_unknown` with no master): poll the unit (bounded, ≤ 120 s) until it is no longer `reloading`/`activating`/`deactivating`; then require `ActiveState=failed`, `Result=exit-code`, `ExecMainCode=1` (exited), `ExecMainPID` = S0 master, `InvocationID` = S0, `NRestarts` = S0, and an `emerg` or `alert` line in the error log written after the reload began. A stop by an operator or another tool gives `inactive`/`success`; a kill gives `Result=signal`; a restart by someone else gives a new `InvocationID`: all keep `needs_start` |
 | 3 restored safely | `publish::restore` returned `Restored` for every plan of this handler (conflict check, validation of the whole previous tree, write-back verified) |
 | 4 whole configuration valid | a fresh validation of the live tree (unmanaged files included, the same staged-tree validator) immediately before the start |
-| 5 no competing operation | the unit is re-read immediately before the start: unchanged from the decision (same `InvocationID`, still `failed`); no running master named `process` (pidfile and `ps`) |
+| 5 no competing operation | the unit is re-read immediately before the start: unchanged from the decision (same `InvocationID`, still `failed`); no running master named `process` (pidfile and `ps`); and every OD-A4 runtime check (§6, the systemd manager environment included) holds again on that read (AUDIT-P4R1 M-2: a drop-in, an environment file, the wrapper link or the manager environment changed during the apply would make the start read something the validator did not) — otherwise no start, `needs_start` with the check that failed |
 | 6 confirmed after the start | exactly one `systemctl start -- <unit>` (catalog operation `start` / `start_apache2`, enabled in the trust file; not a recipe handler). Then a bounded poll (≤ deadline): `active`/`running`, a new `InvocationID`, `MainPID` = pidfile pid named `process`, the load check `Loaded` for every restored file, no new `emerg`/`alert` |
 | 7 apply stays failed | the handler stays Failed; the class is `restore_class=started` (`restored` code) with the text "the previous configuration was restored and the service was started once"; exit code 5 as before |
 
@@ -134,13 +139,19 @@ OD-A1 start. Any mismatch is `path_refused`.
 |---|---|
 | systemd unit | `systemctl show` (fixed argv): `LoadState=loaded`, `FragmentPath` = profile, `DropInPaths` empty (any drop-in refuses: it can change `Environment`, `ExecStart`, `ExecReload`), `ExecStart`/`ExecReload` exactly one command whose `argv[]` equals the profile, `Environment` equals the profile, `EnvironmentFiles` empty, `RootDirectory`/`RootImage` empty |
 | EL `/etc/sysconfig/httpd` | absent, or every line blank, a comment or `NAME=VALUE` (static grammar); `OPTIONS` empty. (The EL units do not read the file; the check is the Owner's and stays fail-closed) |
-| `$OPTIONS` in `ExecStart` | unset because neither `Environment` nor an environment file sets it (both checked) |
+| systemd manager environment | `systemctl show-environment` (fixed argv, read-only probe; its output is not logged and no value is ever shown). Every line must be `NAME=VALUE` with a valid name. Refused when it sets a variable the unit expands in `ExecStart`/`ExecReload` (`$OPTIONS` on EL) or, on a profile with the `apachectl` wrapper (Ubuntu), any `APACHE_*` variable (`APACHE_CONFDIR`, `APACHE_ENVVARS`, `APACHE_ARGUMENTS`, `APACHE_HTTPD`, ...): systemd passes the manager environment (`systemctl set-environment`, `DefaultEnvironment=`, `systemd.setenv=`) to every unit (AUDIT-P4R1 M-1). The reason names the variable and `systemctl unset-environment`. A failed or truncated read is `observe_failed` |
+| `$OPTIONS` in `ExecStart` | not set by the unit `Environment`, an environment file or the systemd manager environment (all three checked; the earlier statement that it is unset because only the first two were checked was inaccurate, AUDIT-P4R1 M-1) |
 | Ubuntu envvars | static grammar only: comments, blank lines, `unset HOME`, the package's `SUFFIX` block, `export NAME=VALUE` for `APACHE_RUN_USER`, `APACHE_RUN_GROUP`, `APACHE_PID_FILE`, `APACHE_RUN_DIR`, `APACHE_LOCK_DIR`, `APACHE_LOG_DIR`, `LANG` (value `[A-Za-z0-9._/:-]` with an optional literal `$SUFFIX`, expanded to empty), `export LANG`. Anything else (`APACHE_ARGUMENTS`, sourcing, other variables, command substitution) refuses. The parsed `APACHE_*` values must equal the profile's `defines` |
 | Ubuntu `APACHE_CONFDIR` / `-d` / `-f` | the unit `Environment` is exactly `APACHE_STARTED_BY_SYSTEMD=true` (no `APACHE_CONFDIR`, `APACHE_ENVVARS`, `APACHE_ARGUMENTS`), `ExecStart` is exactly `/usr/sbin/apachectl start`, the wrapper link `/usr/sbin/apachectl` reads `apache2ctl` |
 | ServerRoot | every `ServerRoot` of the main file equals the profile (unchanged from P4); none on Ubuntu (compiled `/etc/apache2`) |
 | PidFile | main file: literal or `${NAME}` of a profile define, equal to the profile pidfile (through a checked alias); **new runtime cross-check:** when the unit is active, the pidfile's pid must equal systemd's `MainPID` — a `PidFile` in any included file (not scanned) that moved the pidfile is detected here |
 
 Shell evaluation and sourcing are never used.
+
+Points in time (AUDIT-P4R1 L-1, M-2): the checks run at every view (plan,
+apply, audit) and again on the condition-5 read immediately before an
+OD-A1 start. A change between that read and systemd's own start is outside
+what a read-only check can close (the same window as any check-then-act).
 
 ## 7. Re-evaluated P4 limits
 
@@ -220,3 +231,14 @@ runs are kept as first-failure evidence):
    absent, and the image's package lists are stale (`apt-get install`
    fails with 404 until `apt-get update`). Sinter does not install the
    former or refresh the latter.
+
+## 11. Audit remediation (AUDIT-P4R1)
+
+| Finding | Treatment |
+|---|---|
+| M-1 manager environment | fixed: `systemctl show-environment` probe, refusal of the watched variables (§6) |
+| M-2 OD-A4 before the start | fixed: condition 5 runs every OD-A4 check again (§4) |
+| L-1 "running before the apply" | fixed to the safe side: an earlier acting resource refuses the start (§4, condition 1) |
+| L-4 Ubuntu interim releases | fixed: `version_id` 24.04 / 26.04 only (§3) |
+| L-2 surviving mutants | tests added for the four mutants (condition-5 `InvocationID`, pidfile = `MainPID` after the start, `emerg` after the start, the `sites-enabled` link form) |
+| Other LOW/INFO | recorded with the reason and the re-evaluation point in the implementation report |

@@ -152,22 +152,25 @@ All notable changes to Sinter are documented in this file.
   there is no free-form directive. Sinter never writes `Include`, `LoadModule`, `ServerRoot` or
   `PidFile`, never runs `a2enmod`, and never changes SELinux. OS profiles (P4-R1, measured):
   `el9` and `el10` (Rocky Linux and AlmaLinux x86_64; RHEL uses them but is not verified),
-  `el10a` (Rocky Linux 10 aarch64), `ubuntu2404`, `ubuntu2604` (x86_64); every other OS, version
+  `el10a` (Rocky Linux 10 aarch64), `ubuntu2404`, `ubuntu2604` (x86_64; `VERSION_ID` exactly 24.04
+  or 26.04, so 24.10 and 26.10 are not supported); every other OS, version
   or architecture, Debian included, is `os_unsupported`. Each profile picks its catalog operation
   variants (`check`/`check_apache2`, `reload`/`reload_apache2`, `start`/`start_apache2`), checked
   at load. Before plan and apply use a host, a static runtime check (fixed `systemctl show`, no
   shell, no sourcing) refuses a unit with drop-ins or with `ExecStart`, `ExecReload`,
   `Environment`, `EnvironmentFile`, `RootDirectory` or `RootImage` other than the profile's,
   `OPTIONS` in `/etc/sysconfig/httpd`, an Ubuntu `envvars` other than the package's, an
-  `apachectl` that is not the package's link, and a pidfile that does not name systemd's main
-  process. New core renderer `render.apache@1` and probe `child_generation`
+  `apachectl` that is not the package's link, a pidfile that does not name systemd's main
+  process, and a systemd manager environment (`systemctl show-environment`; values never shown)
+  that sets `OPTIONS` (EL) or any `APACHE_*` variable (Ubuntu). The same checks run again just
+  before the one-time start below. New core renderer `render.apache@1` and probe `child_generation`
   (`probe.child_generation@1`): the `worker_generation` criteria with the master checked by name,
   Apache's log format, an `emerg`/`alert` line that decides only after a 3-second settle, and a
   load check that also needs the pidfile to be written after the file. When the graceful restart
   makes the service exit (measured: a `Listen` that cannot be bound), the files are restored; the
   result is `restore_failed` with `restore_class=needs_start` and the service stays stopped,
   unless the trust file allows `start` and every safe-start condition holds (running before the
-  apply, stopped by this reload as the unit's failure signature shows, an `emerg`/`alert` line,
+  apply, with no earlier resource of the run that may have touched the service, stopped by this reload as the unit's failure signature shows, an `emerg`/`alert` line,
   the whole live configuration validated, no other operation seen). Then Sinter starts it exactly
   once, confirms it within 30 seconds (`restore_class=started`) and never retries; the handler and
   the run stay failed. On Ubuntu the safe start is never attempted (measured: the error log below
