@@ -100,9 +100,12 @@ const MAX_ENUM_VALUES: usize = 32;
 /// real-host measurement (plugin-platform §11 P3+). nginx 0.1.0 (v1.18.0
 /// P3): measured on Rocky Linux 10 aarch64, SELinux enforcing; its profile
 /// lists only that combination (OD-P10).
-/// apache 0.1.0 (v1.18.0 P4): measured on Rocky Linux 10 aarch64, SELinux
-/// enforcing (httpd 2.4.63, event MPM); its profile lists only that
-/// combination.
+/// apache 0.2.0 (v1.18.0 P4-R1; replaces the unreleased 0.1.0 of P4, which
+/// was measured on Rocky Linux 10 aarch64 only): its profile lists only the
+/// (OS, version, architecture) rows measured on real hosts (EL 9 and EL 10
+/// x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 and 26.04 x86_64; RHEL is
+/// listed under the acceptance exception and NOT VERIFIED without a run; see
+/// the profile file and `docs/design/v1.18.0/apache-p4r1.md`).
 pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
     (
         "apache",

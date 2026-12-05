@@ -359,7 +359,8 @@ const ATTESTED_PLUGIN_SHA256: &str =
 #[test]
 fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
     // Exactly five entries, each the digest of a repository file measured on
-    // real hosts: apache 0.1.0 (v1.18.0 P4), firewalld 0.1.0 (2026-11-01),
+    // real hosts: apache 0.2.0 (v1.18.0 P4-R1; replaces the unreleased
+    // 0.1.0 of P4), firewalld 0.1.0 (2026-11-01),
     // 0.2.0 (2026-11-09) and 0.3.0 (2026-11-20, v1.15.0 P7-R1), nginx 0.1.0
     // (v1.18.0 P3).
     const CATALOG_020: &str =

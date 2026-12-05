@@ -502,7 +502,8 @@ fn the_config_keys_are_bound_to_their_renderer_and_probe() {
 }
 
 // ---------------------------------------------------------------------------
-// OS gating: EL10 aarch64 only; Debian/Ubuntu fail closed
+// OS gating: only the measured (OS, version, architecture) profile rows of
+// apache 0.2.0 run; every other combination fails closed
 // ---------------------------------------------------------------------------
 
 #[test]

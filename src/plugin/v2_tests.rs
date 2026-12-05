@@ -598,7 +598,7 @@ fn a_trusted_format2_plugin_that_is_not_first_party_is_refused() {
     assert!(e.starts_with("plugin_refused: "), "{}", e);
     assert!(e.contains("not a first-party format-2 plugin"), "{}", e);
     // The release registry lists exactly the measured format-2 plugins
-    // (apache 0.1.0, v1.18.0 P4; nginx 0.1.0, v1.18.0 P3) and their profile
+    // (apache 0.2.0, v1.18.0 P4-R1; nginx 0.1.0, v1.18.0 P3) and their profile
     // data.
     assert_eq!(
         super::v2::FIRST_PARTY_PLUGINS_V2

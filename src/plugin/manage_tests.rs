@@ -253,7 +253,7 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
             (e.catalog_id, e.catalog_version)
         );
     }
-    // The exact digests reviewed for apache 0.1.0, firewalld 0.1.0, 0.2.0,
+    // The exact digests reviewed for apache 0.2.0, firewalld 0.1.0, 0.2.0,
     // 0.3.0 and nginx 0.1.0.
     let digests: Vec<(&str, &str)> = FIRST_PARTY_BUNDLE
         .iter()
