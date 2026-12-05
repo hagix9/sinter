@@ -89,6 +89,7 @@ pub mod toml_front;
 pub mod tuned;
 pub(crate) mod tuned_engine;
 pub mod value;
+pub mod varschema;
 pub mod varsfile;
 pub mod varsresolve;
 pub mod yaml;

@@ -3822,10 +3822,14 @@ fn vars_gate(
             problems,
         ))));
     }
-    let cli_map: std::collections::BTreeMap<String, sinter::value::Value> = cli_vars
-        .iter()
-        .map(|c| (c.name.clone(), c.value.clone()))
-        .collect();
+    // One map shared by every recipe's merged file (AUDIT-V1 L-5).
+    let cli_map: std::sync::Arc<std::collections::BTreeMap<String, sinter::value::Value>> =
+        std::sync::Arc::new(
+            cli_vars
+                .iter()
+                .map(|c| (c.name.clone(), c.value.clone()))
+                .collect(),
+        );
     let mut vars = vars;
     let mut per_recipe = per_recipe;
     for f in vars.iter_mut().chain(per_recipe.iter_mut().flatten()) {

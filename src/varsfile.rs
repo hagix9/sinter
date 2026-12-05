@@ -59,7 +59,9 @@ pub struct VarsFile {
     /// `--var` values (v1.18.0 V1): above every layer of every file, for the
     /// recipes that declare them. Checked by
     /// [`crate::varsresolve::cli_var_problems`], never by the file checks.
-    pub command_line: BTreeMap<String, Value>,
+    /// Shared, not copied, by the merged file of every recipe of a run
+    /// (AUDIT-V1 L-5).
+    pub command_line: std::sync::Arc<BTreeMap<String, Value>>,
     /// With the project file's `recipe_vars` and environments: the names the
     /// environment files give are checked once against every recipe of the
     /// run ([`environment_name_problems`]), so a recipe's own check does not
@@ -105,7 +107,10 @@ pub fn merge_vars_files(files: Vec<VarsFile>) -> Option<VarsFile> {
             }
         }
         out.origins.extend(from);
-        out.command_line.extend(f.command_line);
+        if !f.command_line.is_empty() {
+            std::sync::Arc::make_mut(&mut out.command_line)
+                .extend(f.command_line.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         out.environment_names_checked |= f.environment_names_checked;
         out.path = f.path;
     }
@@ -434,7 +439,7 @@ fn check_schema(path: &Path, ctx: &str, root: &Value) -> Result<VarsFile, Proble
         origins: BTreeMap::new(),
         files: Vec::new(),
         history: BTreeMap::new(),
-        command_line: BTreeMap::new(),
+        command_line: Default::default(),
         environment_names_checked: false,
     };
     let Some(map) = root.as_map() else {
@@ -546,7 +551,7 @@ impl VarsFile {
             origins: BTreeMap::new(),
             files: Vec::new(),
             history: BTreeMap::new(),
-            command_line: BTreeMap::new(),
+            command_line: Default::default(),
             environment_names_checked: false,
         }
     }
@@ -670,7 +675,7 @@ impl VarsFile {
         for (n, v) in self.hosts.get(host).into_iter().flatten() {
             values.insert(n, (v, format!("hosts.{host}")));
         }
-        for (n, v) in &self.command_line {
+        for (n, v) in self.command_line.iter() {
             values.insert(n, (v, crate::varsresolve::LAYER_COMMAND_LINE.to_string()));
         }
         let mut out = VarOverrides::default();
@@ -884,7 +889,7 @@ fn override_problems(
             Some((hosts, groups))
         }
     };
-    let declared: Vec<BTreeMap<&str, (&Value, bool)>> = units
+    let declared: Vec<BTreeMap<&str, (&'static str, bool)>> = units
         .iter()
         .map(|u| u.item.declared().map(|(n, v, s)| (n, (v, s))).collect())
         .collect();
@@ -913,7 +918,7 @@ fn override_problems(
                      file cannot override a sensitive variable",
                     u.label
                 )));
-            } else if in_scope && default.type_name() != value.type_name() {
+            } else if in_scope && *default != value.type_name() {
                 problems.push(coded(
                     mode,
                     "vars_type",
@@ -921,8 +926,8 @@ fn override_problems(
                     "{label}: variable {name}{from}: recipe {} declares {} {}, the variables file \
                      gives {} {}",
                     u.label,
-                    article(default.type_name()),
-                    default.type_name(),
+                    article(default),
+                    *default,
                     article(value.type_name()),
                     value.type_name()
                 ),
@@ -1151,7 +1156,7 @@ fn freeze_pairs(
     mode: &Mode,
     pairs: &[(usize, String)],
 ) -> Result<Vec<Model>, Problems> {
-    let declared: Vec<BTreeMap<&str, (&Value, bool)>> = units
+    let declared: Vec<BTreeMap<&str, (&'static str, bool)>> = units
         .iter()
         .map(|u| u.item.declared().map(|(n, v, s)| (n, (v, s))).collect())
         .collect();

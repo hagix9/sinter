@@ -290,6 +290,8 @@ pub struct Engine {
     pub(crate) fs: TargetFs,
     pub(crate) facts: Facts,
     pub(crate) vars: BTreeMap<String, EvalVal>,
+    /// The model's Absent optional variables (v1.18.0 V2).
+    pub(crate) absent_vars: BTreeSet<String>,
     pub(crate) registers: BTreeMap<String, EvalVal>,
     pub(crate) opts: RunOptions,
     /// Backup run id shared across one invocation's targets; generated on
@@ -500,6 +502,7 @@ impl Engine {
                 facts.os_name, facts.os_family
             )));
         }
+        let absent_vars = model.absent_vars.clone();
         let mut vars = BTreeMap::new();
         for (name, v) in &model.vars {
             vars.insert(
@@ -531,6 +534,7 @@ impl Engine {
             model,
             fs,
             facts,
+            absent_vars,
             vars,
             registers: BTreeMap::new(),
             opts,
@@ -1463,6 +1467,7 @@ impl Engine {
     ) -> Scope<'a> {
         Scope {
             vars: Some(&self.vars),
+            absent_vars: Some(&self.absent_vars),
             facts: Some(&self.facts),
             registers: Some(&self.registers),
             item,

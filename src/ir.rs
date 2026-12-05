@@ -13,10 +13,20 @@ pub struct Recipe {
 #[derive(Debug, Clone)]
 pub struct VarDecl {
     pub name: String,
-    pub value: Value,
+    /// The recipe default. `None` only for a typed variable (v1.18.0 V2) that
+    /// is `required` (a later layer must give it a value) or `optional` (no
+    /// value means Absent).
+    pub value: Option<Value>,
     pub sensitive: bool,
-    /// A variables file must give it a value (DESIGN §40.5); `value` gives the type.
+    /// A variables file must give it a value (DESIGN §40.5); `value` or the
+    /// schema's `type` gives the type.
     pub required: bool,
+    /// No layer has to give it a value; then it is Absent, never null
+    /// (v1.18.0 V2). Needs `type`; excludes `required`, `value`, `sensitive`.
+    pub optional: bool,
+    /// The declared schema (`type` and constraints, v1.18.0 V2). `None`: the
+    /// type is inferred from `value` as before.
+    pub schema: Option<std::sync::Arc<crate::varschema::Schema>>,
     pub origin: String,
 }
 
@@ -171,4 +181,20 @@ pub const HANDLER_FIELDS: &[&str] = &[
     "plugin",
     "op",
 ];
-pub const VAR_FIELDS: &[&str] = &["value", "sensitive", "required"];
+pub const VAR_FIELDS: &[&str] = &[
+    "value",
+    "sensitive",
+    "required",
+    "optional",
+    // The schema keys of v1.18.0 V2 (`crate::varschema`); which ones apply
+    // depends on `type`.
+    "type",
+    "min",
+    "max",
+    "enum",
+    "format",
+    "items",
+    "max_items",
+    "fields",
+    "values",
+];

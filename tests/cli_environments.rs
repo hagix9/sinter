@@ -625,3 +625,162 @@ fn validate_names_the_environment_files_it_checked() {
         all(&o)
     );
 }
+
+/// v1.18.0 V2 (design §6): a typed recipe for the schema tests below.
+const TYPED_WEB: &str = "version: 1\ntargets:\n  groups: [web]\nvars:\n  port: { type: int, min: 1, max: 9000, value: 8080 }\n  greeting: { type: string, enum: [hi, hello, from-common], value: hi }\n  motd: { type: string, value: none }\n  db: { type: string, format: fqdn, required: true }\n  flag: { type: string, optional: true }\nresources:\n  - id: conf\n    type: file\n    with: { path: /etc/app/conf, content: \"{{ vars.greeting }}:{{ vars.port }}:{{ vars.db }}:{{ vars.flag ?? 'off' }}\" }\n";
+
+/// V2-1: the final value from every layer (environment common and
+/// environment files, `--vars-file`, bundle `vars`, `--var`) is checked
+/// against the schema before anything connects; no value is shown.
+#[test]
+fn typed_values_from_every_layer_are_checked_before_contact() {
+    let f = Fx::new();
+    f.write("work/recipes/web.yaml", TYPED_WEB);
+    let db = "db=db.example.com";
+    // Valid everywhere: explained without contact.
+    let doc = f.explain(&["web.yaml", "--env", "dev", "--var", db]);
+    assert_eq!(var(&doc, "port")["value"], 8000);
+    assert_eq!(var(&doc, "db")["value"], "db.example.com");
+    assert_eq!(f.ssh_calls(), 0);
+    // An environment file.
+    f.write(
+        "work/environments/dev.yaml",
+        "version: 1\nvars:\n  port: 9001\n",
+    );
+    let out = f.refused(
+        &["plan", "web.yaml", "--env", "dev", "--var", db],
+        "schema_range: variable port",
+    );
+    assert!(!out.contains("9001"), "{out}");
+    f.refused(
+        &["vars", "explain", "web.yaml", "--env", "dev", "--var", db],
+        "schema_range",
+    );
+    f.write(
+        "work/environments/dev.yaml",
+        "version: 1\nvars:\n  port: 8000\n",
+    );
+    // The common environment file, with a value that must not be shown.
+    f.write(
+        "work/environments/common.yaml",
+        &format!("version: 1\nvars:\n  greeting: {CANARY}\n"),
+    );
+    let out = f.refused(
+        &["plan", "web.yaml", "--env", "dev", "--var", db],
+        "schema_enum: variable greeting",
+    );
+    assert!(!out.contains(CANARY), "{out}");
+    f.write(
+        "work/environments/common.yaml",
+        "version: 1\nvars:\n  greeting: hello\n",
+    );
+    // `--var`: the declared type exactly (no conversion), then the schema.
+    f.refused(
+        &[
+            "plan", "web.yaml", "--env", "dev", "--var", db, "--var", "port=0",
+        ],
+        "schema_range",
+    );
+    f.refused(
+        &[
+            "plan",
+            "web.yaml",
+            "--env",
+            "dev",
+            "--var",
+            db,
+            "--var",
+            "port=\"80\"",
+        ],
+        "declares an integer",
+    );
+    let out = f.refused(
+        &[
+            "plan",
+            "web.yaml",
+            "--env",
+            "dev",
+            "--var",
+            &format!("db={CANARY}"),
+        ],
+        "schema_format: variable db",
+    );
+    assert!(!out.contains(CANARY), "{out}");
+    // `--vars-file` (beside the environment, in another variable).
+    f.write("work/extra.yaml", "version: 1\nvars:\n  db: not_an_fqdn\n");
+    f.refused(
+        &[
+            "plan",
+            "web.yaml",
+            "--env",
+            "dev",
+            "--vars-file",
+            "extra.yaml",
+        ],
+        "schema_format: variable db",
+    );
+    // A bundle default (no environment file sets the variable, so the
+    // bundle's value is final).
+    f.write("work/environments/common.yaml", "version: 1\n");
+    f.write(
+        "work/site.yaml",
+        "version: 1\nname: site\nvars:\n  greeting: hey\nrecipes:\n  - recipes/web.yaml\n",
+    );
+    f.refused(
+        &["plan", "site.yaml", "--env", "dev", "--var", db],
+        "schema_enum: variable greeting",
+    );
+}
+
+/// V2-2: a typed `required` variable needs a value from some layer
+/// (`required_missing`); an `optional` one without a value is Absent and is
+/// read through `??`; an unguarded reference is refused at load.
+#[test]
+fn required_and_optional_typed_variables() {
+    let f = Fx::new();
+    f.write("work/recipes/web.yaml", TYPED_WEB);
+    f.refused(
+        &["plan", "web.yaml", "--env", "dev"],
+        "required_missing: variable db",
+    );
+    f.refused(
+        &["validate", "web.yaml", "--env", "dev"],
+        "required_missing",
+    );
+    let doc = f.explain(&["web.yaml", "--env", "dev", "--var", "db=db.example.com"]);
+    let names: Vec<&str> = doc["executions"][0]["vars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"flag"), "{doc}");
+    let doc = f.explain(&[
+        "web.yaml",
+        "--env",
+        "dev",
+        "--var",
+        "db=db.example.com",
+        "--var",
+        "flag=on",
+    ]);
+    assert_eq!(var(&doc, "flag")["value"], "on");
+    f.write(
+        "work/recipes/web.yaml",
+        &TYPED_WEB.replace("{{ vars.flag ?? 'off' }}", "{{ vars.flag }}"),
+    );
+    f.refused(
+        &[
+            "plan",
+            "web.yaml",
+            "--env",
+            "dev",
+            "--var",
+            "db=db.example.com",
+            "--var",
+            "flag=on",
+        ],
+        "absent_unguarded",
+    );
+    assert_eq!(f.ssh_calls(), 0);
+}

@@ -1,7 +1,7 @@
 use crate::value::{format_float, Value};
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a value is Unknown (DESIGN §7.7, §7.9). Unknown is never read as a
 /// concrete value; the reason is for the record and messages only and never
@@ -147,6 +147,7 @@ impl ExprError {
             ("missing_key", "missing key"),
             ("index_out_of_range", "index out of range"),
             ("absent_value", "absent value"),
+            ("absent_unguarded", "absent value"),
             ("invalid_subscript", "invalid subscript"),
             ("invalid_version", "invalid version"),
             ("unknown_function", "unknown function"),
@@ -1015,6 +1016,99 @@ fn static_type(e: &Expr, var_type: &dyn Fn(&str) -> Option<&'static str>) -> Opt
 /// The pre-E0 operators (`==`, `<`, `&&`, `!` ...) keep their run-time
 /// checks, so a recipe that loads today still loads (§7.9). A value whose
 /// type is not known statically is checked when it is evaluated.
+/// The first reference to a declared `optional` variable (v1.18.0 V2) that
+/// nothing guards against its being Absent, or `None`. Decided from the text
+/// alone (design §6.3): a reference is guarded when it is
+///
+/// - inside `defined(...)`;
+/// - a reference operand of `??` other than the last (`vars.x ?? d`,
+///   `vars.x.k ?? d`);
+/// - in a later operand of `&&` after an operand `defined(<a reference to the
+///   same variable>)`, or of `||` after `!defined(...)` of it (both short
+///   circuit before the reference is read).
+///
+/// Anything else is unguarded and refused at load (`absent_unguarded`), even
+/// when a run happens to give the variable a value. A missing key of a map
+/// value (an optional field) is not decided here: reading it unguarded is
+/// the runtime error `missing_key`.
+pub fn unguarded_optional_ref(e: &Expr, optional: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut guarded = Vec::new();
+    unguarded_in(e, optional, &mut guarded)
+}
+
+/// The variable a reference reads, when it is rooted at `vars.<name>`.
+fn var_root(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Var(n) => Some(n),
+        Expr::Path(root, _) => var_root(root),
+        _ => None,
+    }
+}
+
+fn defined_var(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Call(Func::Defined, args) => args.first().and_then(var_root),
+        _ => None,
+    }
+}
+
+fn unguarded_in(
+    e: &Expr,
+    optional: &dyn Fn(&str) -> bool,
+    guarded: &mut Vec<String>,
+) -> Option<String> {
+    match e {
+        Expr::Var(n) => (optional(n) && !guarded.iter().any(|g| g == n)).then(|| n.clone()),
+        Expr::Call(Func::Defined, _) => None,
+        Expr::Coalesce(items) => {
+            let last = items.len().saturating_sub(1);
+            for (i, item) in items.iter().enumerate() {
+                if i < last && var_root(item).is_some() {
+                    // Only the root may be Absent-guarded; an index inside
+                    // the reference is a literal, so nothing else is read.
+                    continue;
+                }
+                if let Some(n) = unguarded_in(item, optional, guarded) {
+                    return Some(n);
+                }
+            }
+            None
+        }
+        Expr::And(items) | Expr::Or(items) => {
+            let is_and = matches!(e, Expr::And(_));
+            let depth = guarded.len();
+            let mut found = None;
+            for item in items {
+                if let Some(n) = unguarded_in(item, optional, guarded) {
+                    found = Some(n);
+                    break;
+                }
+                let guard = if is_and {
+                    defined_var(item)
+                } else {
+                    match item {
+                        Expr::Not(inner) => defined_var(inner),
+                        _ => None,
+                    }
+                };
+                if let Some(g) = guard {
+                    guarded.push(g.to_string());
+                }
+            }
+            guarded.truncate(depth);
+            found
+        }
+        _ => {
+            for c in e.children() {
+                if let Some(n) = unguarded_in(c, optional, guarded) {
+                    return Some(n);
+                }
+            }
+            None
+        }
+    }
+}
+
 pub fn check_static_types(
     e: &Expr,
     var_type: &dyn Fn(&str) -> Option<&'static str>,
@@ -1085,6 +1179,9 @@ pub fn check_static_types(
 
 pub struct Scope<'a> {
     pub vars: Option<&'a BTreeMap<String, EvalVal>>,
+    /// Declared `optional` variables without a value (v1.18.0 V2): reading
+    /// one is Absent, not an undefined name.
+    pub absent_vars: Option<&'a BTreeSet<String>>,
     pub facts: Option<&'a crate::facts::Facts>,
     pub registers: Option<&'a BTreeMap<String, EvalVal>>,
     pub item: Option<&'a EvalVal>,
@@ -1096,6 +1193,7 @@ impl<'a> Scope<'a> {
     pub fn empty() -> Self {
         Scope {
             vars: None,
+            absent_vars: None,
             facts: None,
             registers: None,
             item: None,
@@ -1107,12 +1205,19 @@ impl<'a> Scope<'a> {
     pub fn static_scope(vars: &'a BTreeMap<String, EvalVal>, item: Option<&'a EvalVal>) -> Self {
         Scope {
             vars: Some(vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item,
             result: None,
             template: None,
         }
+    }
+
+    /// This scope with the Absent optional variables of a model (v1.18.0 V2).
+    pub fn with_absent(mut self, absent: &'a BTreeSet<String>) -> Self {
+        self.absent_vars = Some(absent);
+        self
     }
 }
 
@@ -1130,6 +1235,8 @@ enum AbsentWhat {
     },
     /// `vars.environment` of a run without `--env` (v1.18.0 V1, OD-V9).
     NoEnvironment,
+    /// A declared `optional` variable no layer gave a value (v1.18.0 V2).
+    OptionalUnset(String),
 }
 
 /// A value inside the evaluator: like [`EvalVal`], but a value read from the
@@ -1202,6 +1309,10 @@ fn absent_error(what: &AbsentWhat, sensitive: bool) -> ExprError {
             "index_out_of_range: index {} of a list of {} element(s); test it with length() or \
              give a default with `??`",
             index, len
+        ),
+        (AbsentWhat::OptionalUnset(name), _) => format!(
+            "absent_unguarded: vars.{name} is absent: the variable is optional and no layer \
+             gives it a value; guard it with defined(vars.{name}) or give a default with `??`"
         ),
         (AbsentWhat::NoEnvironment, _) => {
             "absent_unguarded: vars.environment is absent: this run names no environment \
@@ -1434,6 +1545,13 @@ impl<'a> Ctx<'_, 'a> {
                             sensitive: false,
                         })
                     }
+                    // A declared optional variable without a value (V2).
+                    None if self.scope.absent_vars.is_some_and(|a| a.contains(name)) => {
+                        return Ok(Out::Absent {
+                            what: AbsentWhat::OptionalUnset(name.clone()),
+                            sensitive: false,
+                        })
+                    }
                     None => return err(format!("undefined variable: vars.{}", name)),
                 }
             }
@@ -1526,7 +1644,13 @@ impl<'a> Ctx<'_, 'a> {
     /// type is a type error; Unknown stays Unknown. A borrowed value is
     /// read in place and an owned one is taken apart, so no step copies.
     fn path(&self, root: &Expr, path: &[Accessor]) -> Result<Out<'a>, ExprError> {
-        let base = self.val(root)?;
+        // An Absent root (an optional variable without a value, or
+        // `vars.environment` without `--env`) stays Absent through the rest of
+        // the chain (DESIGN §7.9), so `vars.opt.k ?? d` is the default.
+        let base = match self.out(root)? {
+            Out::V(v) => v,
+            absent @ Out::Absent { .. } => return Ok(absent),
+        };
         let sensitive = base.sensitive;
         let mut cur = match base.val {
             None => return Ok(Out::V(base)),
@@ -2373,6 +2497,7 @@ mod tests {
     fn scope_with(vars: &BTreeMap<String, EvalVal>) -> Scope<'_> {
         Scope {
             vars: Some(vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item: None,
@@ -2443,6 +2568,7 @@ mod tests {
         vars.insert("u".to_string(), EvalVal::unknown());
         let s = Scope {
             vars: Some(&vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item: None,
@@ -2483,6 +2609,7 @@ mod tests {
         vars.insert("n".to_string(), EvalVal::known(Value::Int(5)));
         let s = Scope {
             vars: Some(&vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item: None,
@@ -2512,6 +2639,7 @@ mod tests {
         );
         let s = Scope {
             vars: Some(&vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item: None,
@@ -2721,6 +2849,7 @@ mod tests {
         );
         let s = Scope {
             vars: Some(&vars),
+            absent_vars: None,
             facts: None,
             registers: None,
             item: Some(&item),
@@ -2746,6 +2875,77 @@ mod tests {
 
     fn s(v: &str) -> Value {
         Value::Str(v.into())
+    }
+
+    /// v1.18.0 V2: a declared optional variable without a value is Absent.
+    fn with_absent(src: &str) -> Result<EvalVal, ExprError> {
+        let vars = BTreeMap::from([("x".to_string(), EvalVal::known(Value::Int(1)))]);
+        let absent = BTreeSet::from(["opt".to_string()]);
+        let scope = Scope::static_scope(&vars, None).with_absent(&absent);
+        eval_expr(&parse_expr(src)?, &scope)
+    }
+
+    #[test]
+    fn an_absent_optional_variable_reads_only_through_defined_and_coalesce() {
+        let v = |src: &str| with_absent(src).unwrap().val.unwrap();
+        assert_eq!(v("vars.opt ?? 7"), Value::Int(7));
+        assert_eq!(v("vars.opt.k ?? 8"), Value::Int(8));
+        assert_eq!(v("vars.opt[0] ?? 9"), Value::Int(9));
+        assert_eq!(v("defined(vars.opt)"), Value::Bool(false));
+        assert_eq!(v("defined(vars.opt.k)"), Value::Bool(false));
+        assert_eq!(v("defined(vars.opt) && vars.opt == 1"), Value::Bool(false));
+        assert_eq!(v("!defined(vars.opt) || vars.opt == 1"), Value::Bool(true));
+        for bad in [
+            "vars.opt",
+            "vars.opt == 1",
+            "vars.opt.k",
+            "vars.opt is null",
+            "length(vars.opt)",
+        ] {
+            let e = with_absent(bad).unwrap_err();
+            assert!(
+                e.0.starts_with("absent_unguarded: vars.opt is absent"),
+                "{bad}: {}",
+                e.0
+            );
+            assert_eq!(e.category(), "absent value");
+        }
+        // Without the declaration it stays an undefined name.
+        let e = with_absent("vars.nope ?? 1").unwrap_err();
+        assert!(e.0.contains("undefined variable"), "{}", e.0);
+    }
+
+    #[test]
+    fn unguarded_optional_references_are_found_from_the_text() {
+        let opt = |n: &str| n == "o" || n == "p";
+        let find = |src: &str| unguarded_optional_ref(&parse_expr(src).unwrap(), &opt);
+        for ok in [
+            "vars.o ?? 1",
+            "vars.o.a[0] ?? vars.p ?? 2",
+            "defined(vars.o)",
+            "defined(vars.o.k) && vars.o.k == 1",
+            "defined(vars.o) && defined(vars.p) && vars.o == vars.p",
+            "!defined(vars.o) || vars.o == 1",
+            "vars.x == 1",
+            "(vars.o ?? 1) == 1 && vars.x",
+        ] {
+            assert_eq!(find(ok), None, "{ok}");
+        }
+        for (bad, name) in [
+            ("vars.o", "o"),
+            ("vars.o == 1", "o"),
+            ("vars.o ?? vars.p", "p"),
+            ("(vars.o == 1) ?? false", "o"),
+            ("vars.o == 1 && defined(vars.o)", "o"),
+            ("defined(vars.o) && vars.p == 1", "p"),
+            ("defined(vars.o) || vars.o == 1", "o"),
+            ("!(defined(vars.o) && true) || vars.o", "o"),
+            ("(defined(vars.o) && true) && vars.o", "o"),
+            ("vars.x in vars.o", "o"),
+            ("length(vars.o.k) > 0", "o"),
+        ] {
+            assert_eq!(find(bad).as_deref(), Some(name), "{bad}");
+        }
     }
 
     #[test]
@@ -2856,6 +3056,7 @@ mod tests {
         regs.insert("r".to_string(), EvalVal::known(Value::Map(m)));
         let sc = Scope {
             vars: None,
+            absent_vars: None,
             facts: None,
             registers: Some(&regs),
             item: None,

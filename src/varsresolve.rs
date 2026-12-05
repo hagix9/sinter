@@ -327,12 +327,12 @@ pub fn cli_var_problems(
                     "--var {name}: recipe {} declares it sensitive; a sensitive variable cannot be given on the command line",
                     u.label
                 ));
-            } else if default.type_name() != cv.value.type_name() {
+            } else if default != cv.value.type_name() {
                 problems.push(format!(
                     "--var {name}: recipe {} declares {} {}, the command line gives {} {} (no conversion: quote a string, e.g. --var '{name}=\"...\"')",
                     u.label,
-                    article(default.type_name()),
-                    default.type_name(),
+                    article(default),
+                    default,
                     article(cv.value.type_name()),
                     cv.value.type_name()
                 ));

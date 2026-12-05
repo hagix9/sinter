@@ -4710,6 +4710,59 @@ fn z0_accepted_file_runs_end_to_end() {
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// v1.18.0 V2: typed variable schemas through the tunnel. The schema is part
+// of the recipe text (bound by the recipe set digest); the final value of a
+// typed variable is checked at the request tool, the approver and the
+// runner, before any host is contacted. No value is shown.
+// ---------------------------------------------------------------------------
+
+const V2_RECIPE: &str = "version: 1\nvars:\n  greeting:\n    type: string\n    enum: [hello, hi]\n    value: hello\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting={{ vars.greeting }}\\n\"\n";
+
+fn v2_env(vars: &str) -> Env {
+    let e = env_with(true, "", V2_RECIPE);
+    e.publish_recipe(Z0_VARS, vars);
+    e
+}
+
+/// V2-T1: a value outside the schema is refused by the request tool, and a
+/// signed snapshot carrying it is refused by the runner, before contact.
+#[test]
+fn v2_schema_violations_are_refused_before_contact() {
+    let bad = "version: 1\nvars:\n  greeting: V2-TUNNEL-CANARY\n";
+    let e = v2_env(bad);
+    let (v, n) = z0_request(&e, &["web01"]);
+    assert_eq!(v["_is_error"], true, "{}", v);
+    assert_eq!(n, 0, "no host contacted");
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    let m = v["error"]["message"].as_str().unwrap();
+    assert!(m.contains("schema_enum: variable greeting"), "{}", m);
+    assert!(!m.contains("V2-TUNNEL-CANARY"), "{}", m);
+    let req = z0_forged(&e);
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    let m = approve::prepare(&ctx, &req.request_id, None)
+        .err()
+        .map(|er| er.message)
+        .unwrap_or_default();
+    assert!(m.contains("schema_enum"), "{}", m);
+    assert!(!m.contains("V2-TUNNEL-CANARY"), "{}", m);
+    let e = v2_env(bad);
+    let req = z0_forged(&e);
+    let d = e.signed_snapshot(&req);
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    let why = reason_of(&e, &d);
+    assert!(why.contains("schema_enum"), "{}", why);
+    assert!(!why.contains("V2-TUNNEL-CANARY"), "{}", why);
+    assert_eq!(e.applies(), 0);
+    assert!(!e.ledger_events().iter().any(|x| x == "applying"));
+    // A value inside the schema runs.
+    let e = v2_env("version: 1\nvars:\n  greeting: hi\n");
+    let (v, _) = z0_request(&e, &["web01"]);
+    assert_eq!(v["_is_error"], false, "{}", v);
+}
+
 // v1.18.0 V1: environments through the tunnel (DESIGN §43.4). A target's
 // policy names its environment; the request names it too and carries the
 // environment files the policy derives (environment_common, then the

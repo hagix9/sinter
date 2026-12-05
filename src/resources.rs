@@ -3312,6 +3312,7 @@ impl Engine {
         );
         let scope = Scope {
             vars: Some(&self.vars),
+            absent_vars: Some(&self.absent_vars),
             facts: Some(&self.facts),
             registers: Some(&self.registers),
             item: None,

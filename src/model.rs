@@ -29,6 +29,34 @@ pub struct VarDef {
     pub source: Option<crate::varsresolve::VarSource>,
 }
 
+/// A declared variable before freezing (v1.18.0 V2): like [`VarDef`], but a
+/// typed declaration may have no value yet (`required`: a later layer must
+/// give one; `optional`: without one it is Absent).
+#[derive(Debug, Clone)]
+pub struct DeclVar {
+    pub name: String,
+    pub value: Option<Value>,
+    pub sensitive: bool,
+    pub required: bool,
+    pub optional: bool,
+    pub schema: Option<std::sync::Arc<crate::varschema::Schema>>,
+    pub origin: String,
+    pub source: Option<crate::varsresolve::VarSource>,
+}
+
+impl DeclVar {
+    /// The declared type as a [`Value::type_name`]: the schema's `type`, else
+    /// the type of the default. A declaration without a schema always has a
+    /// default (the parser refuses it otherwise).
+    pub fn type_name(&self) -> &'static str {
+        match (&self.schema, &self.value) {
+            (Some(s), _) => s.ty.value_type_name(),
+            (None, Some(v)) => v.type_name(),
+            (None, None) => unreachable!("an untyped declaration always has a value"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FrozenResource {
     pub id: String,
@@ -102,6 +130,9 @@ impl FrozenHandler {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub vars: BTreeMap<String, VarDef>,
+    /// Declared `optional` variables no layer gave a value (v1.18.0 V2):
+    /// Absent, so only `defined()` and `??` may read them. Not in `vars`.
+    pub absent_vars: BTreeSet<String>,
     pub resources: Vec<FrozenResource>,
     pub handlers: Vec<FrozenHandler>,
     pub handler_index: BTreeMap<String, usize>,
@@ -165,6 +196,7 @@ impl Model {
     pub fn unfrozen_stub(targets: Option<TargetSelector>) -> Model {
         Model {
             vars: BTreeMap::new(),
+            absent_vars: BTreeSet::new(),
             resources: Vec::new(),
             handlers: Vec::new(),
             handler_index: BTreeMap::new(),
@@ -355,16 +387,17 @@ impl Prepared {
         self.state.targets.as_ref()
     }
 
-    /// Declared variables, include graph included: (name, default, sensitive).
-    pub fn declared(&self) -> impl Iterator<Item = (&str, &Value, bool)> {
+    /// Declared variables, include graph included: (name, declared type as a
+    /// [`Value::type_name`], sensitive).
+    pub fn declared(&self) -> impl Iterator<Item = (&str, &'static str, bool)> {
         self.state
             .vars
             .iter()
-            .map(|v| (v.name.as_str(), &v.value, v.sensitive))
+            .map(|v| (v.name.as_str(), v.type_name(), v.sensitive))
     }
 
-    /// The declared variables themselves (default and its provenance).
-    pub fn var_defs(&self) -> &[VarDef] {
+    /// The declared variables themselves (default, schema and provenance).
+    pub fn var_defs(&self) -> &[DeclVar] {
         &self.state.vars
     }
 
@@ -392,11 +425,11 @@ impl Prepared {
                 "variable {name} is declared sensitive; a bundle cannot give it a value"
             ));
         }
-        if v.value.type_name() != value.type_name() {
+        if v.type_name() != value.type_name() {
             return Err(format!(
                 "variable {name}: the recipe declares {} {}, the bundle gives {} {}",
-                crate::varsresolve::article(v.value.type_name()),
-                v.value.type_name(),
+                crate::varsresolve::article(v.type_name()),
+                v.type_name(),
                 crate::varsresolve::article(value.type_name()),
                 value.type_name()
             ));
@@ -411,7 +444,7 @@ impl Prepared {
             }
         };
         overridden.dedup();
-        v.value = value.clone();
+        v.value = Some(value.clone());
         v.source = Some(crate::varsresolve::VarSource {
             layer,
             file: None,
@@ -434,11 +467,13 @@ impl Prepared {
         self.state
             .var_names
             .insert(crate::varsresolve::RESERVED_ENVIRONMENT.to_string());
-        self.state.vars.push(VarDef {
+        self.state.vars.push(DeclVar {
             name: crate::varsresolve::RESERVED_ENVIRONMENT.to_string(),
-            value: Value::Str(env.to_string()),
+            value: Some(Value::Str(env.to_string())),
             sensitive: false,
             required: false,
+            optional: false,
+            schema: None,
             origin: "--env".to_string(),
             source: Some(crate::varsresolve::VarSource {
                 layer: crate::varsresolve::LAYER_ENVIRONMENT.to_string(),
@@ -471,7 +506,15 @@ impl Prepared {
             ..VarOverrides::default()
         };
         for v in self.state.vars.iter().filter(|v| !v.sensitive) {
-            overrides.insert(&v.name, v.value.clone(), "recipe default");
+            // A typed declaration without a default (v1.18.0 V2): a required
+            // one is probed with a neutral value of its type (never frozen
+            // into a model that runs); an optional one stays Absent.
+            let value = match (&v.value, &v.schema) {
+                (Some(val), _) => val.clone(),
+                (None, Some(sch)) if v.required => crate::varschema::neutral(sch),
+                (None, _) => continue,
+            };
+            overrides.insert(&v.name, value, "recipe default");
         }
         freeze(self.state.clone(), &self.entry, &overrides).map(|_| ())
     }
@@ -507,16 +550,16 @@ impl Prepared {
                     layer, name
                 )));
             }
-            if v.value.type_name() != value.type_name() {
+            if v.type_name() != value.type_name() {
                 return Err(SinterError::schema(format!(
                     "{}: variable {} must be {}, not {}",
                     layer,
                     name,
-                    v.value.type_name(),
+                    v.type_name(),
                     value.type_name()
                 )));
             }
-            v.value = value.clone();
+            v.value = Some(value.clone());
             let below = match &v.source {
                 None => vec![crate::varsresolve::LAYER_DEFAULT.to_string()],
                 Some(s) => {
@@ -578,6 +621,8 @@ struct Tolerance<'a> {
     /// value of its declared type, so only what holds for any value is left
     /// to judge.
     probe_vars: &'a BTreeMap<String, EvalVal>,
+    /// The Absent optional variables of the probe (v1.18.0 V2).
+    absent: &'a BTreeSet<String>,
     item: Option<&'a EvalVal>,
     with: &'a BTreeMap<String, Value>,
     ctx: &'a str,
@@ -621,7 +666,7 @@ impl Tolerance<'_> {
                     EvalVal::known(Value::Bool(combo >> i & 1 == 1)),
                 );
             }
-            let scope = Scope::static_scope(&vars, self.item);
+            let scope = Scope::static_scope(&vars, self.item).with_absent(self.absent);
             static_string(self.with, field, &scope, self.ctx, true, true).is_ok()
         })
     }
@@ -794,7 +839,7 @@ fn collect_sensitive_vars(
 #[derive(Clone)]
 struct LoadState {
     seen: HashSet<PathBuf>,
-    vars: Vec<VarDef>,
+    vars: Vec<DeclVar>,
     resources: Vec<RawResource>,
     handlers: Vec<FrozenHandler>,
     var_names: HashSet<String>,
@@ -1019,11 +1064,13 @@ fn expand_document(canon: &Path, doc: Document, state: &mut LoadState) -> Result
                 v.name, v.origin
             )));
         }
-        state.vars.push(VarDef {
+        state.vars.push(DeclVar {
             name: v.name.clone(),
             value: v.value.clone(),
             sensitive: v.sensitive,
             required: v.required,
+            optional: v.optional,
+            schema: v.schema.clone(),
             origin: v.origin.clone(),
             source: None,
         });
@@ -2413,8 +2460,46 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         for v in state.vars.iter().filter(|v| v.required) {
             if overrides.value(&v.name).is_none() {
                 return Err(SinterError::schema(format!(
-                    "{}: variable {} is required: give it a value with --vars-file",
+                    "{}: required_missing: variable {} is required: give it a value with --vars-file (or an environment file or --var)",
                     v.origin, v.name
+                )));
+            }
+        }
+    }
+
+    // The final value of each variable after every layer (v1.18.0 V2): a
+    // typed declaration may have none. A structure-only probe gives a
+    // required one the neutral value `check_structure` chose; an optional one
+    // without a value is Absent.
+    let final_value = |v: &DeclVar| -> Option<Value> {
+        match &v.value {
+            Some(val) => Some(val.clone()),
+            None if overrides.structure_only => overrides.value(&v.name).cloned(),
+            None => None,
+        }
+    };
+    // Schema check of every final value (design §6.3): after the layers are
+    // merged, before any resource is evaluated with it and before anything
+    // connects. The order (variable names) is fixed, so the first reported
+    // violation is deterministic. A structure-only probe holds the recipe's
+    // own defaults (checked when the recipe was parsed) or neutral values, so
+    // it is not checked again.
+    if !overrides.structure_only {
+        let mut ordered: Vec<&DeclVar> = state.vars.iter().collect();
+        ordered.sort_by(|a, b| a.name.cmp(&b.name));
+        for v in ordered {
+            let (Some(schema), Some(val)) = (&v.schema, &v.value) else {
+                continue;
+            };
+            if let Err(violation) = crate::varschema::validate(schema, val) {
+                let from = v
+                    .source
+                    .as_ref()
+                    .map_or_else(|| "recipe default".to_string(), |s| s.shown());
+                return Err(SinterError::schema(format!(
+                    "{} (value from {})",
+                    violation.message(&v.name, v.sensitive),
+                    from
                 )));
             }
         }
@@ -2422,17 +2507,39 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
 
     // Build variables.
     let mut vars = BTreeMap::new();
+    let mut absent_vars: BTreeSet<String> = BTreeSet::new();
     let mut static_vars: BTreeMap<String, EvalVal> = BTreeMap::new();
     let mut sensitive_var_names: BTreeSet<String> = BTreeSet::new();
+    // Declared optional variables, whether or not this execution gives them a
+    // value: whether a reference is guarded does not depend on one run's
+    // values (design §6.3).
+    let optional_var_names: BTreeSet<String> = state
+        .vars
+        .iter()
+        .filter(|v| v.optional)
+        .map(|v| v.name.clone())
+        .collect();
     for v in &state.vars {
         if v.sensitive {
             sensitive_var_names.insert(v.name.clone());
         }
+        let Some(value) = final_value(v) else {
+            if v.optional {
+                absent_vars.insert(v.name.clone());
+                continue;
+            }
+            // Unreachable: a required variable without a value failed above,
+            // and every other declaration has a default. Fail closed anyway.
+            return Err(SinterError::schema(format!(
+                "{}: required_missing: variable {} has no value",
+                v.origin, v.name
+            )));
+        };
         vars.insert(
             v.name.clone(),
             VarDef {
                 name: v.name.clone(),
-                value: v.value.clone(),
+                value: value.clone(),
                 sensitive: v.sensitive,
                 required: v.required,
                 origin: v.origin.clone(),
@@ -2442,9 +2549,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         static_vars.insert(
             v.name.clone(),
             if v.sensitive {
-                EvalVal::known_sensitive(v.value.clone())
+                EvalVal::known_sensitive(value)
             } else {
-                EvalVal::known(v.value.clone())
+                EvalVal::known(value)
             },
         );
     }
@@ -2457,10 +2564,11 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     // The type of each whole variable: a variables file may replace a value
     // only by one of the same type (§19.5), so E0 operators and functions
     // applied to `vars.<name>` are type-checked here, at load (DESIGN §7.9).
+    // A typed variable has its declared type even when it is Absent.
     let var_types: BTreeMap<String, &'static str> = state
         .vars
         .iter()
-        .map(|v| (v.name.clone(), v.value.type_name()))
+        .map(|v| (v.name.clone(), v.type_name()))
         .collect();
     // The scope of a structure-only probe (see [`Tolerance`]); built for no
     // other freeze.
@@ -2468,13 +2576,14 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         state
             .vars
             .iter()
-            .map(|v| {
+            .filter_map(|v| {
+                let value = final_value(v)?;
                 let val = if v.sensitive {
-                    EvalVal::known_sensitive(v.value.clone())
+                    EvalVal::known_sensitive(value)
                 } else {
-                    EvalVal::known(neutral_value(&v.value))
+                    EvalVal::known(neutral_value(&value))
                 };
-                (v.name.clone(), val)
+                Some((v.name.clone(), val))
             })
             .collect()
     } else {
@@ -2554,6 +2663,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             let item_eval = r.loop_item.as_ref().map(|v| EvalVal::known(v.clone()));
             let scope = Scope {
                 vars: Some(&static_vars),
+                absent_vars: Some(&absent_vars),
                 facts: None,
                 registers: None,
                 item: item_eval.as_ref(),
@@ -2564,6 +2674,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 on: overrides.structure_only,
                 refs: &refs,
                 probe_vars: &probe_vars,
+                absent: &absent_vars,
                 item: item_eval.as_ref(),
                 with: &r.with,
                 ctx: &r.id,
@@ -2600,12 +2711,21 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
                         }
                     })?;
+                    check_absent_guards(&expr, &optional_var_names, &r.id, "when")?;
                     collect_register_refs(&expr, &mut expr_register_refs, &mut scratch_names);
+                }
+                // changed_when is validated with the command's fields; only
+                // its guards of optional variables are checked here.
+                if let Some(Value::Str(cw)) = r.with.get("changed_when") {
+                    if let Ok(expr) = parse_expr(cw) {
+                        check_absent_guards(&expr, &optional_var_names, &r.id, "changed_when")?;
+                    }
                 }
                 for v in r.with.values() {
                     check_value_static_types(
                         v,
                         &var_types,
+                        &optional_var_names,
                         &r.id,
                         r.sensitive,
                         &sensitive_var_names,
@@ -3815,6 +3935,12 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         })?;
                         let mut names = BTreeSet::new();
                         collect_register_refs(&expr, &mut body_regs, &mut names);
+                        check_absent_guards(
+                            &expr,
+                            &optional_var_names,
+                            &resource_ctx,
+                            "the template",
+                        )?;
                         // A template body may only name what the recipe
                         // declares: a variable of the recipe, or a key of
                         // this resource's `vars` map. Checked here, before
@@ -3829,7 +3955,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         };
                         let missing = var_refs
                             .iter()
-                            .find(|n| !vars.contains_key(n.as_str()))
+                            .find(|n| {
+                                !vars.contains_key(n.as_str()) && !absent_vars.contains(n.as_str())
+                            })
                             .map(|n| format!("vars.{}", n))
                             .or_else(|| {
                                 template_refs
@@ -4021,6 +4149,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     }
     Ok(Model {
         vars,
+        absent_vars,
         resources: frozen,
         handlers: state.handlers,
         handler_index,
@@ -4148,11 +4277,35 @@ pub fn resolve_source_pub(origin: &str, source: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
+/// Refuse a reference to a declared `optional` variable (v1.18.0 V2) that
+/// nothing guards (`absent_unguarded`, design §6.3; the rule is
+/// [`crate::expressions::unguarded_optional_ref`]). The message names the
+/// variable (never sensitive: an optional variable cannot be) and the place,
+/// never the expression text.
+fn check_absent_guards(
+    expr: &Expr,
+    optional_vars: &BTreeSet<String>,
+    ctx: &str,
+    place: &str,
+) -> Result<()> {
+    if optional_vars.is_empty() {
+        return Ok(());
+    }
+    match crate::expressions::unguarded_optional_ref(expr, &|n| optional_vars.contains(n)) {
+        None => Ok(()),
+        Some(name) => Err(SinterError::schema(format!(
+            "{ctx}: absent_unguarded: {place} reads vars.{name}, an optional variable, without \
+             defined(vars.{name}) or `??`; it is absent when no layer gives it a value"
+        ))),
+    }
+}
+
 /// Load-time type check of the E0 operators and functions in every
 /// interpolation of a `with` value (see [`check_static_types`]).
 fn check_value_static_types(
     v: &Value,
     var_types: &BTreeMap<String, &'static str>,
+    optional_vars: &BTreeSet<String>,
     ctx: &str,
     decl_sensitive: bool,
     sensitive_vars: &BTreeSet<String>,
@@ -4177,14 +4330,29 @@ fn check_value_static_types(
                         ))
                     }
                 })?;
+                check_absent_guards(&expr, optional_vars, ctx, "an interpolation")?;
             }
             Ok(())
         }
         Value::List(items) => items.iter().try_for_each(|i| {
-            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+            check_value_static_types(
+                i,
+                var_types,
+                optional_vars,
+                ctx,
+                decl_sensitive,
+                sensitive_vars,
+            )
         }),
         Value::Map(m) => m.values().try_for_each(|i| {
-            check_value_static_types(i, var_types, ctx, decl_sensitive, sensitive_vars)
+            check_value_static_types(
+                i,
+                var_types,
+                optional_vars,
+                ctx,
+                decl_sensitive,
+                sensitive_vars,
+            )
         }),
         _ => Ok(()),
     }
@@ -5160,8 +5328,8 @@ mod vars_tests {
                 let mut p = prepare(f).unwrap();
                 let mut any = false;
                 for v in p.state.vars.iter_mut().filter(|v| !v.sensitive) {
-                    if matches!(v.value, Value::Str(_)) {
-                        v.value = Value::Str(held.to_string());
+                    if matches!(v.value, Some(Value::Str(_))) {
+                        v.value = Some(Value::Str(held.to_string()));
                         any = true;
                     }
                 }
@@ -5580,6 +5748,7 @@ mod vars_tests {
             on: true,
             refs: &refs,
             probe_vars: &probe,
+            absent: &BTreeSet::new(),
             item: None,
             with: &with,
             ctx: "a",
@@ -5697,9 +5866,13 @@ mod vars_tests {
         assert_eq!(format!("{a1:?}"), format!("{a2:?}"));
         assert_ne!(format!("{a1:?}"), format!("{b:?}"));
         // The prepared recipe keeps its defaults.
-        let defaults: BTreeMap<&str, &Value> = pr.declared().map(|(n, v, _)| (n, v)).collect();
-        assert_eq!(defaults["site_root"], &s("CHANGE_ME"));
-        assert_eq!(defaults["port"], &Value::Int(80));
+        let defaults: BTreeMap<&str, Option<&Value>> = pr
+            .var_defs()
+            .iter()
+            .map(|v| (v.name.as_str(), v.value.as_ref()))
+            .collect();
+        assert_eq!(defaults["site_root"], Some(&s("CHANGE_ME")));
+        assert_eq!(defaults["port"], Some(&Value::Int(80)));
         drop(a1);
         assert_eq!(a2.resources[0].path.as_deref(), Some("/srv/a/index.html"));
     }
@@ -6178,5 +6351,295 @@ mod vars_tests {
             .unwrap_err();
         assert_eq!(e.message, established);
         assert!(!e.message.contains(CANARY));
+    }
+}
+
+/// v1.18.0 V2: typed variable schemas through the loader and the freeze
+/// (design §6). No host is involved: every check here runs before contact.
+#[cfg(test)]
+mod v2_schema_tests {
+    use super::*;
+
+    const CANARY: &str = "V2_SCHEMA_CANARY_DO_NOT_PRINT";
+
+    fn recipe(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("r.yaml");
+        std::fs::write(&p, body).unwrap();
+        p
+    }
+
+    fn ov(pairs: &[(&str, Value)]) -> VarOverrides {
+        let mut o = VarOverrides::default();
+        for (n, v) in pairs {
+            o.insert(n, v.clone(), "vars");
+        }
+        o
+    }
+
+    fn s(x: &str) -> Value {
+        Value::Str(x.to_string())
+    }
+
+    fn err_of(r: Result<Model>) -> String {
+        match r {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e.message,
+        }
+    }
+
+    const TYPED: &str = "version: 1\nvars:\n  port: { type: int, min: 1, max: 65535, value: 8080 }\n  db: { type: string, format: fqdn, required: true }\n  sub: { type: string, format: name, optional: true }\nresources:\n  - id: conf\n    type: file\n    with:\n      path: \"/srv/{{ vars.sub ?? 'default' }}/app.conf\"\n      content: \"{{ vars.db }}:{{ vars.port }}\"\n";
+
+    #[test]
+    fn a_required_typed_variable_needs_a_value_from_a_layer() {
+        let d = tempfile::tempdir().unwrap();
+        let p = recipe(d.path(), TYPED);
+        let pr = prepare(&p).unwrap();
+        let declared: BTreeMap<&str, &str> = pr.declared().map(|(n, t, _)| (n, t)).collect();
+        assert_eq!(declared["db"], "string");
+        assert_eq!(declared["port"], "integer");
+        assert_eq!(declared["sub"], "string");
+        let e = err_of(pr.clone().freeze_default());
+        assert!(
+            e.contains("required_missing: variable db is required"),
+            "{e}"
+        );
+        let m = pr.freeze_with(&ov(&[("db", s("db.example.com"))])).unwrap();
+        assert_eq!(m.vars["db"].value, s("db.example.com"));
+        // The recipe no host runs is still checked for structure only.
+        pr.check_structure().unwrap();
+    }
+
+    #[test]
+    fn final_values_are_checked_against_the_schema_without_showing_them() {
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(d.path(), TYPED)).unwrap();
+        let cases: Vec<(Vec<(&str, Value)>, &str)> = vec![
+            (vec![("db", s(CANARY))], "schema_format: variable db"),
+            (
+                vec![("db", s("db.example.com")), ("port", Value::Int(70000))],
+                "schema_range: variable port: expected an integer from 1 to 65535",
+            ),
+            (
+                vec![("db", s("db.example.com")), ("port", Value::Int(0))],
+                "schema_range",
+            ),
+            (
+                vec![
+                    ("db", s("db.example.com")),
+                    ("sub", s(&format!("-{CANARY}"))),
+                ],
+                "schema_format: variable sub",
+            ),
+        ];
+        for (o, want) in cases {
+            let e = err_of(pr.freeze_with(&ov(&o)));
+            assert!(e.contains(want), "{want}: {e}");
+            assert!(e.contains("(value from vars)"), "{e}");
+            assert!(!e.contains(CANARY) && !e.contains("70000"), "{e}");
+        }
+        // The declared type of an intermediate layer is still exact.
+        let e = err_of(pr.freeze_with(&ov(&[("db", Value::Int(1))])));
+        assert!(e.contains("variable db must be string, not integer"), "{e}");
+        let e = err_of(pr.freeze_with(&ov(&[("db", s("db.example.com")), ("port", s("8080"))])));
+        assert!(
+            e.contains("variable port must be integer, not string"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_first_violation_is_reported_in_name_order() {
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(
+            d.path(),
+            "version: 1\nvars:\n  b: { type: int, max: 1, value: 0 }\n  a: { type: int, max: 1, value: 0 }\nresources: []\n",
+        ))
+        .unwrap();
+        let o = ov(&[("b", Value::Int(5)), ("a", Value::Int(5))]);
+        let first = err_of(pr.freeze_with(&o));
+        assert!(first.starts_with("schema_range: variable a:"), "{first}");
+        for _ in 0..5 {
+            assert_eq!(err_of(pr.freeze_with(&o)), first);
+        }
+    }
+
+    #[test]
+    fn an_optional_variable_is_absent_without_a_value_and_is_read_through_its_guard() {
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(d.path(), TYPED)).unwrap();
+        let db = ("db", s("db.example.com"));
+        let m = pr.freeze_with(&ov(std::slice::from_ref(&db))).unwrap();
+        assert!(m.absent_vars.contains("sub"));
+        assert!(!m.vars.contains_key("sub"));
+        assert_eq!(
+            m.resources[0].path.as_deref(),
+            Some("/srv/default/app.conf")
+        );
+        let m = pr.freeze_with(&ov(&[db, ("sub", s("blue"))])).unwrap();
+        assert!(m.absent_vars.is_empty());
+        assert_eq!(m.resources[0].path.as_deref(), Some("/srv/blue/app.conf"));
+    }
+
+    fn opt_recipe(expr_field: &str) -> String {
+        format!(
+            "version: 1\nvars:\n  opt: {{ type: map, values: {{ type: string }}, optional: true }}\n  flag: {{ type: string, optional: true }}\nresources:\n  - id: r\n    type: file\n{expr_field}"
+        )
+    }
+
+    #[test]
+    fn unguarded_references_to_optional_variables_are_refused_at_load() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = [
+            "    when: \"vars.flag == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    when: \"vars.flag is null\"\n    with: { path: /a, content: x }\n",
+            "    when: \"length(vars.opt) > 0\"\n    with: { path: /a, content: x }\n",
+            "    when: \"vars.flag ?? vars.flag == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    when: \"(vars.flag == 'x') ?? false\"\n    with: { path: /a, content: x }\n",
+            "    when: \"vars.flag == 'x' && defined(vars.flag)\"\n    with: { path: /a, content: x }\n",
+            "    when: \"defined(vars.opt) && vars.flag == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    with: { path: /a, content: \"{{ vars.flag }}\" }\n",
+            "    with: { path: \"/srv/{{ vars.opt.k }}\", content: x }\n",
+        ];
+        for b in bad {
+            let pr = prepare(&recipe(d.path(), &opt_recipe(b))).unwrap();
+            for o in [ov(&[]), ov(&[("flag", s("x"))])] {
+                let e = err_of(pr.freeze_with(&o));
+                assert!(e.contains("absent_unguarded"), "{b}: {e}");
+            }
+            let e = pr.check_structure().unwrap_err().message;
+            assert!(e.contains("absent_unguarded"), "{b}: {e}");
+        }
+    }
+
+    #[test]
+    fn guarded_references_to_optional_variables_load() {
+        let d = tempfile::tempdir().unwrap();
+        let good = [
+            "    when: \"defined(vars.flag) && vars.flag == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    when: \"!defined(vars.flag) || vars.flag == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    when: \"(vars.flag ?? 'y') == 'x'\"\n    with: { path: /a, content: x }\n",
+            "    when: \"defined(vars.opt.k)\"\n    with: { path: /a, content: x }\n",
+            "    with: { path: \"/srv/{{ vars.opt.k ?? 'd' }}\", content: \"{{ vars.flag ?? '' }}\" }\n",
+        ];
+        for g in good {
+            let pr = prepare(&recipe(d.path(), &opt_recipe(g))).unwrap();
+            pr.check_structure()
+                .unwrap_or_else(|e| panic!("{g}: {}", e.message));
+            pr.freeze_with(&ov(&[]))
+                .unwrap_or_else(|e| panic!("{g}: {}", e.message));
+            let mut with_values = ov(&[("flag", s("x"))]);
+            with_values.insert(
+                "opt",
+                Value::Map(BTreeMap::from([("k".to_string(), s("v"))])),
+                "vars",
+            );
+            let m = pr
+                .freeze_with(&with_values)
+                .unwrap_or_else(|e| panic!("{g}: {}", e.message));
+            if g.contains("/srv/") {
+                assert_eq!(m.resources[0].path.as_deref(), Some("/srv/v"));
+            }
+        }
+    }
+
+    #[test]
+    fn template_bodies_follow_the_same_guard_rule() {
+        let d = tempfile::tempdir().unwrap();
+        let body = |t: &str| {
+            std::fs::write(d.path().join("t.tmpl"), t).unwrap();
+            prepare(&recipe(
+                d.path(),
+                "version: 1\nvars:\n  flag: { type: string, optional: true }\nresources:\n  - id: t\n    type: template\n    with: { path: /etc/t, source: t.tmpl }\n",
+            ))
+            .unwrap()
+            .freeze_with(&ov(&[]))
+        };
+        let e = err_of(body("a {{ vars.flag }} b\n"));
+        assert!(e.contains("absent_unguarded"), "{e}");
+        body("a {{ vars.flag ?? 'none' }} b\n").unwrap();
+    }
+
+    #[test]
+    fn declaration_rules() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = [
+            (
+                "x: { type: int, required: true, optional: true }",
+                "both required and optional",
+            ),
+            (
+                "x: { type: int, optional: true, value: 1 }",
+                "optional and have a value",
+            ),
+            (
+                "x: { type: int, optional: true, sensitive: true, value: 1 }",
+                "optional",
+            ),
+            ("x: { optional: true }", "needs type"),
+            ("x: { type: int }", "has a type but no value"),
+            ("x: { min: 1, value: 2 }", "needs type"),
+            ("x: { type: integer, value: 2 }", "unknown type"),
+            ("x: { type: int, value: \"2\" }", "schema_type_mismatch"),
+            ("x: { type: float, value: 2 }", "schema_type_mismatch"),
+            ("x: { type: int, min: 3, value: 2 }", "schema_range"),
+            (
+                "x: { type: map, fields: { a: { type: int } }, values: { type: int }, value: {} }",
+                "fields and values",
+            ),
+            (
+                "x: { type: int, required: true, sensitive: true }",
+                "required and sensitive",
+            ),
+            (
+                "x: { type: int, optional: yes }",
+                "optional must be a boolean",
+            ),
+        ];
+        for (decl, want) in bad {
+            let e = prepare(&recipe(
+                d.path(),
+                &format!("version: 1\nvars:\n  {decl}\nresources: []\n"),
+            ))
+            .map(|_| ())
+            .unwrap_err()
+            .message;
+            assert!(e.contains(want), "{decl}: want {want}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_sensitive_variable_may_have_a_schema_and_its_errors_carry_the_class_only() {
+        let d = tempfile::tempdir().unwrap();
+        let e = prepare(&recipe(
+            d.path(),
+            &format!(
+                "version: 1\nvars:\n  tok: {{ type: string, format: port, sensitive: true, value: \"{CANARY}\" }}\nresources: []\n"
+            ),
+        ))
+        .map(|_| ())
+        .unwrap_err()
+        .message;
+        assert!(e.contains("schema_format: variable tok (sensitive)"), "{e}");
+        assert!(!e.contains(CANARY) && !e.contains("port"), "{e}");
+        let m = load_model(&recipe(
+            d.path(),
+            "version: 1\nvars:\n  tok: { type: string, format: port, sensitive: true, value: \"8443\" }\nresources: []\n",
+        ))
+        .unwrap();
+        assert!(m.vars["tok"].sensitive);
+    }
+
+    #[test]
+    fn untyped_declarations_keep_their_meaning() {
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(
+            d.path(),
+            "version: 1\nvars:\n  big: { value: [1, [2, [3, [4, [5, [6, [7, [8, [9]]]]]]]]] }\nresources: []\n",
+        ))
+        .unwrap();
+        // No schema, no V2 bound: as before.
+        pr.clone().freeze_default().unwrap();
+        let e = err_of(pr.freeze_with(&ov(&[("big", s("x"))])));
+        assert!(e.contains("must be list, not string"), "{e}");
     }
 }
