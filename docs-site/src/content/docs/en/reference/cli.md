@@ -173,8 +173,17 @@ types are unchanged.
 - `sinter apply <recipe> --approval <id>` (one per host) checks and spends the
   approvals before contacting any host, re-plans read-only, and stops before
   any change if the result differs from what was approved.
+- *From v1.18.0* every approval binds the environment and every variable of
+  the host (recipe defaults, bundle `vars`, environment and variables files,
+  `--var`; used or not; keyed digests only) and the variables files read,
+  whatever options the plan used. `apply --approval` with any other value,
+  layer, file (also a comment-only edit) or environment is exit 2
+  `approval_vars_mismatch` before contact, and the approval stays unused; the
+  message names the non-sensitive variables that differ, never a value.
+  Approvals and requests of an older Sinter are refused.
 - `sinter approvals list` shows each approval and whether it is unused, used
-  or expired; a used approval without a final result is shown as interrupted.
+  or expired; a used approval without a final result is shown as interrupted,
+  and one of an older format as `unsupported (older format)`.
 - `--management-path loopback` (with `--host`), or `management_path:
   loopback` for an inventory host, declares a direct local connection over
   the loopback interface. Without it a loopback connection is treated as
@@ -1057,11 +1066,11 @@ sinter vars explain site --env prod [--format json]
   validate print `vars: environment <e>, <n> variable(s), digest
   sha256:<hex>` and add `variables` to the JSON (layers and files, no
   values). `apply --expect-vars-digest <hex>` stops before contact with
-  `vars_digest_mismatch` when the resolution differs. A local approval made
-  with these options binds the environment and every resolved value:
-  `apply --approval` with other values, another environment, or without
-  them, is exit 2 `approval_vars_mismatch` before contact, and the approval
-  stays unused.
+  `vars_digest_mismatch` when the resolution differs. Every local approval
+  (with or without these options) binds the environment and every resolved
+  value: `apply --approval` with other values or another environment is
+  exit 2 `approval_vars_mismatch` before contact, and the approval stays
+  unused.
 
 ## Project file
 

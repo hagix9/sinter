@@ -5027,9 +5027,7 @@ fn execute(
             let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut content =
                 sinter::risk::engine::content_object(st, &key, host, &model, &report, &log);
-            if let Some(v) = approval_vars(a, st, &key, host, &model) {
-                content["vars"] = v;
-            }
+            content["vars"] = approval_vars(a, &key, host, &model)?;
             let digest = sinter::risk::approval::sha256_hex(
                 sinter::risk::approval::canonical(&content).as_bytes(),
             );
@@ -5117,9 +5115,7 @@ fn execute(
         let key = st.key()?;
         let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut content = sinter::risk::engine::content_object(st, &key, host, model, report, &log);
-        if let Some(v) = approval_vars(a, st, &key, host, model) {
-            content["vars"] = v;
-        }
+        content["vars"] = approval_vars(a, &key, host, model)?;
         let summary: Vec<serde_json::Value> = log
             .records
             .iter()
@@ -5380,19 +5376,19 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             "sinter: {}",
             sanitize_line(content["sinter_version"].as_str().unwrap_or("?"))
         );
-        if content["vars"].is_object() {
-            println!(
-                "environment: {}",
-                sanitize_line(content["vars"]["environment"].as_str().unwrap_or("(none)"))
-            );
-            println!(
-                "variables: keyed digest {}",
-                sanitize_line(
-                    content["vars"]["resolved_vars_digest"]
-                        .as_str()
-                        .unwrap_or("?")
-                )
-            );
+        // `approve` checked the binding before asking (LOW-3 stage 1).
+        let vars = &content["vars"];
+        println!(
+            "environment: {}",
+            sanitize_line(vars["environment"].as_str().unwrap_or("(none)"))
+        );
+        match vars["variables"].as_u64().unwrap_or(0) {
+            0 => println!("variables: none (bound as the empty set)"),
+            n => println!(
+                "variables: {} bound, keyed digest {}",
+                n,
+                sanitize_line(vars["digest"].as_str().unwrap_or("?"))
+            ),
         }
         if let Some(rs) = content["resources"].as_array() {
             for r in rs {
@@ -5609,33 +5605,28 @@ fn approvals_command(a: ApprovalsArgs) -> Result<u8, SinterError> {
     }
 }
 
-/// What an approval binds of the variables (DESIGN §43.4, §5): the
-/// environment and the keyed digest of every resolved value of the host,
-/// so an approval made for one environment or one set of values never
-/// applies another. `None` when the run uses no environment, `--var` or
-/// `--expect-vars-digest`, so other approvals are unchanged.
+/// What an approval binds of the variables (DESIGN §43.4, v1.18.0 LOW-3
+/// stage 1): the environment and keyed digests of every variable of the
+/// host's execution (recipe defaults, bundle `vars`, every variables and
+/// environment file, `--var`; used or not) and of the files consulted, so
+/// an approval made for one environment or one set of values never applies
+/// another. Always bound, whatever options the run uses; an execution
+/// without variables binds the empty set.
 fn approval_vars(
     a: &TargetArgs,
-    st: &sinter::risk::approval::Store,
     key: &[u8],
     host: &str,
     model: &Model,
-) -> Option<serde_json::Value> {
-    if !a.exec.uses_v1_vars() {
-        return None;
-    }
+) -> Result<serde_json::Value, SinterError> {
     let env = a.exec.resolved.environment.as_deref();
-    let obj = sinter::varsresolve::digest_object(
-        env,
-        "-",
-        host,
-        model,
-        sinter::varsresolve::SensitiveValues::Keyed(key),
-    );
-    Some(serde_json::json!({
-        "environment": env,
-        "resolved_vars_digest": st.keyed(key, &obj),
-    }))
+    sinter::varsresolve::approval_binding(key, env, host, &model.vars, &model.var_files).map_err(
+        |e| {
+            SinterError::schema(format!(
+                "host {}: the variables cannot be bound to an approval: {}",
+                host, e
+            ))
+        },
+    )
 }
 
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
@@ -5714,11 +5705,22 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
             let Some(rec) = records.get(host) else {
                 continue;
             };
-            let want = approval_vars(a, st, &key, host, model).unwrap_or(serde_json::Value::Null);
+            let want = approval_vars(a, &key, host, model)?;
+            // `load` checked the record's binding; this run's is built here.
             if want != rec["vars"] {
                 return Err(SinterError::schema(format!(
-                    "approval_vars_mismatch: host {}: the approval was made for other variables or another environment than this run resolves; no host was contacted and no approval was used",
-                    host
+                    "approval_vars_mismatch: host {}: the approval was made for other variables or another environment than this run resolves ({}); no host was contacted and no approval was used",
+                    host,
+                    sinter::varsresolve::binding_mismatch(
+                        &rec["vars"],
+                        &want,
+                        &model
+                            .vars
+                            .values()
+                            .filter(|v| v.sensitive)
+                            .map(|v| v.name.clone())
+                            .collect()
+                    )
                 )));
             }
         }
@@ -7090,10 +7092,10 @@ mod tests {
     /// store) at their own directory.
     static XDG_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// v1.18.0 V1 (DESIGN §43.4): an approval binds the environment and the
-    /// resolved variables; `apply --approval` with other values (also ones
-    /// no diff shows) or without the binding is refused before contact and
-    /// before the approval is spent.
+    /// v1.18.0 V1 + LOW-3 stage 1 (DESIGN §43.4): every approval binds the
+    /// environment and the resolved variables, whatever options the plan ran
+    /// with; `apply --approval` with other values (also ones no diff shows)
+    /// is refused before contact and before the approval is spent.
     #[test]
     fn approval_binds_the_resolved_variables_before_contact() {
         let _xdg = XDG_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -7122,11 +7124,8 @@ resources:
         std::env::set_var("XDG_STATE_HOME", state.path());
         let st = sinter::risk::approval::Store::default_location().unwrap();
         let key = st.key().unwrap();
-        let approve_with = |vars: Option<serde_json::Value>| {
-            let mut content = serde_json::json!({"host": "localhost", "resources": []});
-            if let Some(v) = vars {
-                content["vars"] = v;
-            }
+        let approve_with = |vars: serde_json::Value| {
+            let content = serde_json::json!({"host": "localhost", "resources": [], "vars": vars});
             let reqdir = state
                 .path()
                 .join(format!("req-{}", sinter::backup::new_run_id()));
@@ -7136,27 +7135,26 @@ resources:
             let rec = st.approve(&p, 600, "test", |_| Ok(true)).unwrap();
             rec["approval_id"].as_str().unwrap().to_string()
         };
-        let with_var = |id: &str| {
-            target_args(
-                Phase::Apply,
-                &["r-a.yaml", "--approval", id, "--var", "unused=\"a\""],
-            )
-        };
-        let probe = with_var("0123456789abcdef0123456789abcdef");
-        let bound = approval_vars(&probe, &st, &key, "localhost", &ma).unwrap();
+        let plain = |id: &str| target_args(Phase::Apply, &["r-a.yaml", "--approval", id]);
+        let probe = plain("0123456789abcdef0123456789abcdef");
+        // Bound without any V1 option (LOW-3 stage 1: always).
+        let bound = approval_vars(&probe, &key, "localhost", &ma).unwrap();
         assert_eq!(bound["environment"], serde_json::Value::Null);
+        assert_eq!(bound["variables"], 1);
+        assert_eq!(bound["named"][0]["name"], "unused");
         // Approved for `a`; the run resolves `b` (no diff shows it).
-        let id = approve_with(Some(bound.clone()));
+        let id = approve_with(bound.clone());
         FAKE_TARGETS.with(|f| f.borrow_mut().clear());
         FAKE_TARGETS.with(|f| f.borrow_mut().push_back(base()));
         let e = risk_gate(
             Phase::Apply,
-            &with_var(&id),
+            &plain(&id),
             &[("localhost".to_string(), mb.clone())],
         )
         .unwrap_err();
         assert!(
-            e.message.contains("approval_vars_mismatch"),
+            e.message.contains("approval_vars_mismatch")
+                && e.message.contains("variables differ: unused"),
             "{}",
             e.message
         );
@@ -7165,15 +7163,28 @@ resources:
         // Not spent: the matching run still uses it.
         risk_gate(
             Phase::Apply,
-            &with_var(&id),
+            &plain(&id),
             &[("localhost".to_string(), ma.clone())],
         )
         .unwrap();
-        // An approval made without the binding, used by a run with `--var`.
-        let id = approve_with(None);
+        // Made with `--var`, used by a run without it (same value, another
+        // layer) and the other way round: both refused.
+        let with_var = |id: &str| {
+            target_args(
+                Phase::Apply,
+                &["r-a.yaml", "--approval", id, "--var", "unused=\"a\""],
+            )
+        };
+        let mut mv = ma.clone();
+        mv.vars.get_mut("unused").unwrap().source = Some(sinter::varsresolve::VarSource {
+            layer: sinter::varsresolve::LAYER_COMMAND_LINE.to_string(),
+            ..Default::default()
+        });
+        let by_var = approval_vars(&with_var("0"), &key, "localhost", &mv).unwrap();
+        let id = approve_with(by_var.clone());
         let e = risk_gate(
             Phase::Apply,
-            &with_var(&id),
+            &plain(&id),
             &[("localhost".to_string(), ma.clone())],
         )
         .unwrap_err();
@@ -7182,10 +7193,13 @@ resources:
             "{}",
             e.message
         );
-        // An approval with the binding, used by a run without V1 options.
-        let id = approve_with(Some(bound));
-        let plain = target_args(Phase::Apply, &["r-a.yaml", "--approval", &id]);
-        let e = risk_gate(Phase::Apply, &plain, &[("localhost".to_string(), ma)]).unwrap_err();
+        let id = approve_with(bound);
+        let e = risk_gate(
+            Phase::Apply,
+            &with_var(&id),
+            &[("localhost".to_string(), mv)],
+        )
+        .unwrap_err();
         assert!(
             e.message.contains("approval_vars_mismatch"),
             "{}",
@@ -7193,6 +7207,501 @@ resources:
         );
         FAKE_TARGETS.with(|f| f.borrow_mut().clear());
         std::env::remove_var("XDG_STATE_HOME");
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 LOW-3 stage 1: plan --approval-request, approve and
+    // apply --approval through the real wiring, for every way a variable
+    // gets its value, with and without the V1 options.
+    // -----------------------------------------------------------------------
+
+    /// `p` decides the path (the §0 example of the LOW-3 study: both paths
+    /// are absent, so the plan of either is the same); `unused` is used by
+    /// nothing.
+    const LOW3_RECIPE: &str = "version: 1\nvars:\n  p: { value: a }\n  unused: { value: u }\nresources:\n  - id: f\n    type: file\n    with: { path: \"/etc/perf/{{ vars.p }}.conf\", content: \"x\\n\" }\n";
+    const LOW3_CANARY: &str = "LOW3_CANARY_VALUE_DO_NOT_PRINT_7c41";
+    const LOW3_SECRET: &str = "LOW3_SECRET_CANARY_DO_NOT_PRINT_9e02";
+
+    /// A store of its own (`XDG_STATE_HOME`), held for the whole test.
+    struct ApprovalFx {
+        dir: tempfile::TempDir,
+        state: tempfile::TempDir,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for ApprovalFx {
+        fn drop(&mut self) {
+            FAKE_TARGETS.with(|f| f.borrow_mut().clear());
+            std::env::remove_var("XDG_STATE_HOME");
+        }
+    }
+
+    impl ApprovalFx {
+        fn new() -> Self {
+            let lock = XDG_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let state = fixture();
+            std::env::set_var("XDG_STATE_HOME", state.path());
+            ApprovalFx {
+                dir: fixture(),
+                state,
+                _lock: lock,
+            }
+        }
+
+        fn store(&self) -> sinter::risk::approval::Store {
+            sinter::risk::approval::Store::default_location().unwrap()
+        }
+
+        fn write(&self, name: &str, body: &str) -> String {
+            let p = self.dir.path().join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            p.display().to_string()
+        }
+
+        /// One run with `targets` scripted targets; the project file is
+        /// applied as the CLI does when `--config` is given.
+        fn run(&self, phase: Phase, argv: &[&str], targets: usize) -> VarsRun {
+            let mut a = target_args(phase, argv);
+            if argv.contains(&"--config") {
+                match apply_project(Some(phase), &a.recipe, None, &a.exec) {
+                    Ok((recipe, _, exec)) => {
+                        a.recipe = recipe;
+                        a.exec = exec;
+                    }
+                    Err(e) => {
+                        return VarsRun {
+                            resolving: Vec::new(),
+                            result: Err(e),
+                            untouched_targets: targets,
+                            models: Vec::new(),
+                        }
+                    }
+                }
+            }
+            let format = parse_format(&a.format).unwrap();
+            let w = wiring(ProgressMode::Disabled);
+            FAKE_TARGETS.with(|f| *f.borrow_mut() = (0..targets).map(|_| base()).collect());
+            EXECUTED_MODELS.with(|m| m.borrow_mut().clear());
+            RESOLVING.with(|r| r.borrow_mut().clear());
+            let result = run_phase_with(phase, &a, format, &w.opts);
+            let untouched_targets = FAKE_TARGETS.with(|f| f.borrow_mut().drain(..).count());
+            let models = EXECUTED_MODELS.with(|m| std::mem::take(&mut *m.borrow_mut()));
+            let resolving = RESOLVING.with(|r| std::mem::take(&mut *r.borrow_mut()));
+            VarsRun {
+                resolving,
+                result,
+                untouched_targets,
+                models,
+            }
+        }
+
+        /// Plan with `--approval-request`, then approve the request (one
+        /// host). Returns the approval id and the request's path.
+        fn plan_and_approve(&self, argv: &[&str]) -> (String, std::path::PathBuf) {
+            let reqdir = self
+                .state
+                .path()
+                .join(format!("req-{}", sinter::backup::new_run_id()));
+            let reqdir_s = reqdir.display().to_string();
+            let mut a = argv.to_vec();
+            a.extend_from_slice(&["--approval-request", &reqdir_s]);
+            let run = self.run(Phase::Plan, &a, 1);
+            assert!(run.result.is_ok(), "plan: {:?}", run.result.err());
+            let mut reqs: Vec<_> = std::fs::read_dir(&reqdir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            assert_eq!(reqs.len(), 1, "{reqs:?}");
+            let p = reqs.remove(0);
+            let rec = self.store().approve(&p, 600, "test", |_| Ok(true)).unwrap();
+            (rec["approval_id"].as_str().unwrap().to_string(), p)
+        }
+
+        fn state_of(&self, id: &str) -> String {
+            self.store()
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|(r, _)| r["approval_id"] == id)
+                .map(|(_, s)| s.to_string())
+                .unwrap_or_default()
+        }
+
+        /// Every file of the store and the request, as text.
+        fn store_text(&self) -> String {
+            fn walk(p: &std::path::Path, out: &mut String) {
+                if p.is_dir() {
+                    for e in std::fs::read_dir(p).unwrap() {
+                        walk(&e.unwrap().path(), out);
+                    }
+                } else if let Ok(t) = std::fs::read(p) {
+                    out.push_str(&String::from_utf8_lossy(&t));
+                }
+            }
+            let mut s = String::new();
+            walk(self.state.path(), &mut s);
+            s
+        }
+    }
+
+    /// One supply path: files written first, the plan's arguments, the
+    /// files changed after approval, the apply's arguments, and what the
+    /// refusal must name.
+    struct Low3Case {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        plan: Vec<&'static str>,
+        change: Vec<(&'static str, String)>,
+        apply: Vec<&'static str>,
+        want: &'static str,
+        /// An inventory run (`--env` binds one): one execution on web01.
+        inventory: bool,
+    }
+
+    fn low3_cases() -> Vec<Low3Case> {
+        let r = || ("r.yaml", LOW3_RECIPE.to_string());
+        let vars = |body: &str| ("v.yaml", format!("version: 1\nvars:\n{body}"));
+        let env_recipe =
+            LOW3_RECIPE.replace("version: 1\n", "version: 1\ntargets:\n  groups: [web]\n");
+        let env_project = "version: 1\nrecipe_paths: [.]\nallow_implicit_apply: true\nenvironments:\n  names: [dev, prod]\n  bind:\n    dev: { inventory: ./hosts1.yaml }\n    prod: { inventory: ./hosts1.yaml }\n".to_string();
+        let hosts1 = "hosts:\n  web01:\n    address: 127.0.0.1\n    port: 20101\n    user: u\ngroups:\n  web:\n    hosts: [web01]\n".to_string();
+        vec![
+            Low3Case {
+                name: "recipe default, no V1 option",
+                files: vec![r()],
+                plan: vec!["r.yaml"],
+                change: vec![("r.yaml", LOW3_RECIPE.replace("value: a", "value: b"))],
+                apply: vec!["r.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "an unused variable's default, no V1 option",
+                files: vec![r()],
+                plan: vec!["r.yaml"],
+                change: vec![("r.yaml", LOW3_RECIPE.replace("value: u", "value: w"))],
+                apply: vec!["r.yaml"],
+                want: "variables differ: unused",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--vars-file, no V1 option (post-expansion path change)",
+                files: vec![r(), vars("  p: a\n")],
+                plan: vec!["r.yaml", "--vars-file", "v.yaml"],
+                change: vec![vars("  p: b\n")],
+                apply: vec!["r.yaml", "--vars-file", "v.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--vars-file, a comment only (provenance, OD-L3-4)",
+                files: vec![r(), vars("  p: a\n")],
+                plan: vec!["r.yaml", "--vars-file", "v.yaml"],
+                change: vec![vars("  p: a\n# edited\n")],
+                apply: vec!["r.yaml", "--vars-file", "v.yaml"],
+                want: "files consulted differ",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--vars-file, a variable no resource uses",
+                files: vec![r(), vars(&format!("  unused: {LOW3_CANARY}\n"))],
+                plan: vec!["r.yaml", "--vars-file", "v.yaml"],
+                change: vec![vars(&format!("  unused: {LOW3_CANARY}x\n"))],
+                apply: vec!["r.yaml", "--vars-file", "v.yaml"],
+                want: "variables differ: unused",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--vars-file added at apply, no variable it sets",
+                files: vec![r(), ("e.yaml", "version: 1\n".to_string())],
+                plan: vec!["r.yaml"],
+                change: vec![],
+                apply: vec!["r.yaml", "--vars-file", "e.yaml"],
+                want: "files consulted differ",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--var (V1 option)",
+                files: vec![r()],
+                plan: vec!["r.yaml", "--var", "p=\"a\""],
+                change: vec![],
+                apply: vec!["r.yaml", "--var", "p=\"b\""],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--var at plan only",
+                files: vec![r()],
+                plan: vec!["r.yaml", "--var", "p=\"a\""],
+                change: vec![],
+                apply: vec!["r.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--var at apply only (same value, another layer)",
+                files: vec![r()],
+                plan: vec!["r.yaml"],
+                change: vec![],
+                apply: vec!["r.yaml", "--var", "p=\"a\""],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "bundle vars, no V1 option",
+                files: vec![
+                    r(),
+                    ("site.yaml", "version: 1\nname: site\nvars:\n  p: a\nrecipes: [r.yaml]\n".to_string()),
+                ],
+                plan: vec!["site.yaml"],
+                change: vec![("site.yaml", "version: 1\nname: site\nvars:\n  p: b\nrecipes: [r.yaml]\n".to_string())],
+                apply: vec!["site.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "a sensitive default (not named)",
+                files: vec![(
+                    "r.yaml",
+                    LOW3_RECIPE.replace(
+                        "  unused: { value: u }\n",
+                        &format!("  unused: {{ value: u }}\n  db_token_low3: {{ value: {LOW3_SECRET}, sensitive: true }}\n"),
+                    ),
+                )],
+                plan: vec!["r.yaml"],
+                change: vec![(
+                    "r.yaml",
+                    LOW3_RECIPE.replace(
+                        "  unused: { value: u }\n",
+                        &format!("  unused: {{ value: u }}\n  db_token_low3: {{ value: {LOW3_SECRET}2, sensitive: true }}\n"),
+                    ),
+                )],
+                apply: vec!["r.yaml"],
+                want: "a sensitive variable differs (not named)",
+                inventory: false,
+            },
+            Low3Case {
+                name: "project vars_files, no V1 option",
+                files: vec![
+                    r(),
+                    ("pv.yaml", "version: 1\nvars:\n  p: a\n".to_string()),
+                    ("sinter.yaml", "version: 1\nvars_files: [./pv.yaml]\n".to_string()),
+                ],
+                plan: vec!["r.yaml", "--config", "sinter.yaml"],
+                change: vec![("pv.yaml", "version: 1\nvars:\n  p: b\n".to_string())],
+                apply: vec!["r.yaml", "--config", "sinter.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "project recipe_vars, no V1 option",
+                files: vec![
+                    r(),
+                    ("rv.yaml", "version: 1\nvars:\n  p: a\n".to_string()),
+                    ("sinter.yaml", "version: 1\nrecipe_vars:\n  r: [./rv.yaml]\n".to_string()),
+                ],
+                plan: vec!["r.yaml", "--config", "sinter.yaml"],
+                change: vec![("rv.yaml", "version: 1\nvars:\n  p: b\n".to_string())],
+                apply: vec!["r.yaml", "--config", "sinter.yaml"],
+                want: "variables differ: p",
+                inventory: false,
+            },
+            Low3Case {
+                name: "--env, the environment file changed",
+                files: vec![
+                    ("r.yaml", env_recipe.clone()),
+                    ("sinter.yaml", env_project.clone()),
+                    ("hosts1.yaml", hosts1.clone()),
+                    ("known_hosts", String::new()),
+                    ("environments/dev.yml", "version: 1\nvars:\n  p: a\n".to_string()),
+                    ("environments/prod.yml", "version: 1\nvars:\n  p: a\n".to_string()),
+                ],
+                plan: vec!["r.yaml", "--config", "sinter.yaml", "--env", "dev", "--no-ssh-config"],
+                change: vec![("environments/dev.yml", "version: 1\nvars:\n  p: b\n".to_string())],
+                apply: vec!["r.yaml", "--config", "sinter.yaml", "--env", "dev", "--no-ssh-config"],
+                want: "variables differ: p",
+                inventory: true,
+            },
+            Low3Case {
+                name: "--env, another environment with the same values",
+                files: vec![
+                    ("r.yaml", env_recipe),
+                    ("sinter.yaml", env_project),
+                    ("hosts1.yaml", hosts1),
+                    ("known_hosts", String::new()),
+                    ("environments/dev.yml", "version: 1\nvars:\n  p: a\n".to_string()),
+                    ("environments/prod.yml", "version: 1\nvars:\n  p: a\n".to_string()),
+                ],
+                plan: vec!["r.yaml", "--config", "sinter.yaml", "--env", "dev", "--no-ssh-config"],
+                change: vec![],
+                apply: vec!["r.yaml", "--config", "sinter.yaml", "--env", "prod", "--no-ssh-config"],
+                want: "the environment differs (approved: dev, this run: prod)",
+                inventory: true,
+            },
+        ]
+    }
+
+    /// Study §7 / Owner §4.4: each supply path changed after approval is
+    /// refused before any contact (no scripted target consumed, no model
+    /// executed) and without spending the approval; with the original
+    /// inputs restored the same approval then applies.
+    #[test]
+    fn low3_every_supply_path_is_bound_before_contact() {
+        for case in low3_cases() {
+            let fx = ApprovalFx::new();
+            let abs = |argv: &[&'static str]| -> Vec<String> {
+                argv.iter()
+                    .map(|a| {
+                        if a.ends_with(".yaml") {
+                            fx.dir.path().join(a).display().to_string()
+                        } else {
+                            a.to_string()
+                        }
+                    })
+                    .collect()
+            };
+            for (n, body) in &case.files {
+                fx.write(n, body);
+            }
+            let plan = abs(&case.plan);
+            let plan: Vec<&str> = plan.iter().map(String::as_str).collect();
+            let (id, request) = fx.plan_and_approve(&plan);
+            // The request and the record always bind the variables.
+            let req: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&request).unwrap()).unwrap();
+            assert_eq!(req["schema"], sinter::risk::approval::REQUEST_SCHEMA);
+            assert_eq!(
+                req["content"]["vars"]["schema"],
+                sinter::varsresolve::APPROVAL_BINDING_SCHEMA,
+                "{}",
+                case.name
+            );
+            for (n, body) in &case.change {
+                fx.write(n, body);
+            }
+            let mut apply = abs(&case.apply);
+            apply.extend(["--approval".to_string(), id.clone()]);
+            let apply: Vec<&str> = apply.iter().map(String::as_str).collect();
+            // Two targets per execution: the re-plan and the apply.
+            let run = fx.run(Phase::Apply, &apply, 2);
+            let e = run.result.expect_err(case.name);
+            assert!(
+                e.message.contains("approval_vars_mismatch") && e.message.contains(case.want),
+                "{}: {}",
+                case.name,
+                e.message
+            );
+            assert!(e
+                .message
+                .contains("no host was contacted and no approval was used"));
+            assert!(!e.message.contains(LOW3_CANARY) && !e.message.contains(LOW3_SECRET));
+            assert!(!e.message.contains("db_token_low3"), "{}", e.message);
+            assert_eq!(run.untouched_targets, 2, "{}: contacted", case.name);
+            assert!(run.models.is_empty(), "{}: executed", case.name);
+            if !case.inventory {
+                assert!(run.resolving.is_empty(), "{}", case.name);
+            }
+            assert_eq!(fx.state_of(&id), "unused", "{}", case.name);
+            // Restored: the same approval applies (and is spent).
+            for (n, body) in &case.files {
+                fx.write(n, body);
+            }
+            let mut again = abs(&case.plan);
+            again.extend(["--approval".to_string(), id.clone()]);
+            let again: Vec<&str> = again.iter().map(String::as_str).collect();
+            let run = fx.run(Phase::Apply, &again, 2);
+            assert_eq!(
+                run.result.as_ref().map_err(|e| e.message.clone()),
+                Ok(&0),
+                "{}",
+                case.name
+            );
+            assert_eq!(fx.state_of(&id), "used", "{}", case.name);
+            let text = fx.store_text();
+            assert!(
+                !text.contains(LOW3_CANARY) && !text.contains(LOW3_SECRET),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    /// An execution without variables binds the empty set explicitly
+    /// (never omitted), and no secret or value reaches the request, the
+    /// record, the ledger, a refusal or the provenance (canaries).
+    #[test]
+    fn low3_no_variables_is_bound_and_canaries_stay_out() {
+        {
+            let fx = ApprovalFx::new();
+            let r = fx.write("r.yaml", RECIPE);
+            let (_, request) = fx.plan_and_approve(&[&r]);
+            let req: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&request).unwrap()).unwrap();
+            let vars = &req["content"]["vars"];
+            assert_eq!(vars["variables"], 0);
+            assert_eq!(vars["named"], serde_json::json!([]));
+            assert!(sinter::varsresolve::check_approval_binding(vars).is_ok());
+        }
+        let fx = ApprovalFx::new();
+        let r = fx.write(
+            "r.yaml",
+            &LOW3_RECIPE.replace(
+                "  unused: { value: u }\n",
+                &format!("  unused: {{ value: u }}\n  db_token_low3: {{ value: {LOW3_SECRET}, sensitive: true }}\n"),
+            ),
+        );
+        let v = fx.write(
+            "v.yaml",
+            &format!("version: 1\nvars:\n  unused: {LOW3_CANARY}\n"),
+        );
+        let (id, _) = fx.plan_and_approve(&[&r, "--vars-file", &v, "--var", "p=\"a\""]);
+        let text = fx.store_text();
+        assert!(!text.contains(LOW3_CANARY) && !text.contains(LOW3_SECRET));
+        assert!(
+            !text.contains("db_token_low3"),
+            "a sensitive name is not listed"
+        );
+        // No unkeyed digest of a value either (what a reader could guess).
+        for value in [LOW3_CANARY, LOW3_SECRET] {
+            let typed =
+                sinter::canonical::canonical_value(&sinter::value::Value::Str(value.to_string()))
+                    .unwrap();
+            for d in [
+                sinter::risk::approval::sha256_hex(typed.as_bytes()),
+                sinter::risk::approval::sha256_hex(value.as_bytes()),
+            ] {
+                assert!(!text.contains(&d));
+            }
+        }
+        std::fs::write(&v, format!("version: 1\nvars:\n  unused: {LOW3_CANARY}2\n")).unwrap();
+        let run = fx.run(
+            Phase::Apply,
+            &[&r, "--vars-file", &v, "--var", "p=\"a\"", "--approval", &id],
+            2,
+        );
+        let e = run.result.unwrap_err();
+        assert!(
+            e.message.contains("approval_vars_mismatch"),
+            "{}",
+            e.message
+        );
+        assert!(!e.message.contains(LOW3_CANARY) && !e.message.contains(LOW3_SECRET));
+        let text = fx.store_text();
+        assert!(!text.contains(LOW3_CANARY) && !text.contains(LOW3_SECRET));
+        // The provenance of the models that ran names layers and files only.
+        let run = fx.run(Phase::Plan, &[&r, "--vars-file", &v, "--var", "p=\"a\""], 1);
+        assert!(run.result.is_ok(), "{:?}", run.result.err());
+        assert_eq!(run.models.len(), 1);
+        let prov = serde_json::to_string(&sinter::varsresolve::provenance(&run.models[0])).unwrap();
+        assert!(
+            prov.contains("v.yaml") && prov.contains("command line"),
+            "{prov}"
+        );
+        assert!(
+            !prov.contains(LOW3_CANARY) && !prov.contains(LOW3_SECRET),
+            "{prov}"
+        );
     }
 
     #[test]

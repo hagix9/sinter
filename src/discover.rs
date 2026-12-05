@@ -1362,6 +1362,7 @@ pub fn empty_model() -> crate::model::Model {
         warnings: Vec::new(),
         plugins: None,
         writable_parents: Vec::new(),
+        var_files: Vec::new(),
     }
 }
 

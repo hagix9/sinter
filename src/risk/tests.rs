@@ -1398,9 +1398,23 @@ fn canonical_form_is_sorted_and_compact() {
     );
 }
 
+/// The explicit "no variables" binding every local approval needs (LOW-3
+/// stage 1). Only its shape is checked by the store; the key is the run's.
+fn no_vars(host: &str) -> serde_json::Value {
+    crate::varsresolve::approval_binding(
+        &[0u8; 32],
+        None,
+        host,
+        &std::collections::BTreeMap::new(),
+        &[],
+    )
+    .unwrap()
+}
+
 fn content(host: &str, ids: &[(&str, &str, &str)]) -> serde_json::Value {
     json!({
         "host": host,
+        "vars": no_vars(host),
         "sinter_version": "test",
         "resources": ids.iter().map(|(id, class, d)| json!({"id": id, "class": class, "change_digest": d, "type": "firewalld.port", "change": "changed"})).collect::<Vec<_>>(),
     })
@@ -1863,4 +1877,146 @@ fn a_declared_loopback_on_a_remote_connection_is_unknown() {
     );
     n.loopback_declared = true;
     assert!(matches!(path::determine(&n), PathState::Unknown(_)));
+}
+
+/// LOW-3 stage 1 (OD-L3-8): the local request and record schemas are `/2`
+/// and bind the variables; the `/1` formats, a missing binding and a
+/// malformed one are refused with their own message, before any use, and a
+/// refused record is never marked used. No compatibility path.
+#[test]
+fn old_missing_and_malformed_variable_bindings_are_refused() {
+    let (d, s) = store();
+    let key = s.key().unwrap();
+    let hosts: std::collections::BTreeSet<String> = ["web01".to_string()].into();
+    assert_eq!(approval::REQUEST_SCHEMA, "sinter-approval-request/2");
+    assert_eq!(approval::RECORD_SCHEMA, "sinter-approval/2");
+    // A request without a binding is never written.
+    let mut bare = content("web01", &[("p", "R", "x")]);
+    bare.as_object_mut().unwrap().remove("vars");
+    let e = s
+        .write_request(&d.path().join("w0"), "web01", bare.clone(), json!({}))
+        .unwrap_err();
+    assert!(
+        e.message.contains("no request was written"),
+        "{}",
+        e.message
+    );
+    // Hand-written requests with a valid MAC (as an older Sinter wrote them).
+    let write_raw = |name: &str, schema: &str, content: serde_json::Value| {
+        let dir = d.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = json!({
+            "schema": schema,
+            "content": content,
+            "content_digest": approval::sha256_hex(approval::canonical(&content).as_bytes()),
+            "summary": {},
+            "created_at": approval::now_secs(),
+            "nonce": "00".repeat(16),
+        });
+        req["mac"] = json!(approval::keyed(&key, &req));
+        let p = dir.join("web01.request.json");
+        std::fs::write(&p, serde_json::to_string(&req).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    };
+    let p = write_raw("old", approval::OLD_REQUEST_SCHEMA, bare.clone());
+    let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(
+        e.message
+            .contains("older Sinter (sinter-approval-request/1"),
+        "{}",
+        e.message
+    );
+    let p = write_raw("nobind", approval::REQUEST_SCHEMA, bare.clone());
+    let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(
+        e.message
+            .contains("binding of the variables (content.vars) is missing"),
+        "{}",
+        e.message
+    );
+    let mut bad = content("web01", &[("p", "R", "x")]);
+    bad["vars"]["digest"] = json!("not-a-digest");
+    let p = write_raw("malformed", approval::REQUEST_SCHEMA, bad);
+    let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(e.message.contains("is malformed"), "{}", e.message);
+    let mut v1 = content("web01", &[("p", "R", "x")]);
+    v1["vars"] = json!({"environment": null, "resolved_vars_digest": "ab".repeat(32)});
+    let p = write_raw("v1shape", approval::REQUEST_SCHEMA, v1);
+    assert!(
+        s.approve(&p, 600, "t", |_| Ok(true)).is_err(),
+        "the V1 shape"
+    );
+    // Records: an older one, one without a binding, one with a malformed one
+    // (each with a valid MAC), and an edited binding (MAC broken).
+    let write_record = |id: &str, rec: serde_json::Value| {
+        let mut rec = rec;
+        rec["approval_id"] = json!(id);
+        rec["mac"] = json!(approval::keyed(&key, &rec));
+        let p = s.root().join("approvals").join(format!("{id}.json"));
+        std::fs::write(&p, serde_json::to_string(&rec).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let good = approve(&s, &d.path().join("g"), "web01", &[("p", "R", "x")], 600);
+    let mut base = good.clone();
+    base.as_object_mut().unwrap().remove("mac");
+    let id_old = "1".repeat(32);
+    let mut old = base.clone();
+    old["schema"] = json!(approval::OLD_RECORD_SCHEMA);
+    old.as_object_mut().unwrap().remove("vars");
+    old["request_digest"] = json!("1".repeat(64));
+    write_record(&id_old, old);
+    let e = s.load(&id_old).unwrap_err();
+    assert!(
+        e.message.contains("older Sinter (sinter-approval/1"),
+        "{}",
+        e.message
+    );
+    let id_nob = "2".repeat(32);
+    let mut nob = base.clone();
+    nob.as_object_mut().unwrap().remove("vars");
+    nob["request_digest"] = json!("2".repeat(64));
+    write_record(&id_nob, nob);
+    let e = s.load(&id_nob).unwrap_err();
+    assert!(
+        e.message.contains("binding of the variables is missing"),
+        "{}",
+        e.message
+    );
+    let id_mal = "3".repeat(32);
+    let mut mal = base.clone();
+    mal["vars"]["named"] = json!([{"name": "x"}]);
+    mal["request_digest"] = json!("3".repeat(64));
+    write_record(&id_mal, mal);
+    assert!(s.load(&id_mal).unwrap_err().message.contains("malformed"));
+    // An edited binding without the key: the MAC fails.
+    let gid = good["approval_id"].as_str().unwrap().to_string();
+    let gp = s.root().join("approvals").join(format!("{gid}.json"));
+    let mut edited: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gp).unwrap()).unwrap();
+    let orig = edited["vars"]["digest"].clone();
+    edited["vars"]["digest"] = json!("0".repeat(64));
+    std::fs::write(&gp, serde_json::to_string(&edited).unwrap()).unwrap();
+    assert!(s.load(&gid).unwrap_err().message.contains("integrity"));
+    edited["vars"]["digest"] = orig;
+    std::fs::write(&gp, serde_json::to_string(&edited).unwrap()).unwrap();
+    // None is used by a run, and nothing is marked used.
+    for id in [&id_old, &id_nob, &id_mal] {
+        assert!(s.use_for_run(std::slice::from_ref(id), &hosts).is_err());
+    }
+    let used = std::fs::read_dir(s.root().join("used")).unwrap().count();
+    assert_eq!(used, 0);
+    // Listing shows the older record as unsupported and never loads it.
+    let list = s.list().unwrap();
+    let state = |id: &str| {
+        list.iter()
+            .find(|(r, _)| r["approval_id"] == id)
+            .map(|(_, st)| *st)
+    };
+    assert_eq!(state(&id_old), Some("unsupported (older format)"));
+    assert_eq!(state(&gid), Some("unused"));
+    assert_eq!(state(&id_nob), None);
+    // The valid record still works.
+    assert!(s.use_for_run(&[gid], &hosts).is_ok());
 }

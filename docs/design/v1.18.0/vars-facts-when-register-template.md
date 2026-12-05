@@ -627,6 +627,14 @@ resolved_vars_digest = SHA-256( canonical JSON {
   これで、承認の後に `--env` や `--var` を変えて、diff に出ない値（変更なしになる資源の値など）
   を差し替えることを止める。ローカル承認の content digest は HMAC（鍵つき）なので、sensitive な
   変数の HMAC を入れてよい。
+- **LOW-3 段階 1（2026-12-05、OD-L3-1〜8）**: V1 の実装は上の照合を V1 オプション（`--env`・`--var`・
+  `--expect-vars-digest`）を使った実行だけに入れていた（AUDIT-V1 L-3）。段階 1 で、**すべての**ローカル承認が
+  変数を拘束するようにした: 環境、全変数（使われない変数・sensitive を含む）の型・由来（`layer`、`file_sha256`）・
+  値（入れ子にも型の札を付ける `src/canonical.rs` の正規形）、参照したすべての変数ファイル・環境ファイルの
+  SHA-256。変数が無い実行も空集合を拘束する。digest はすべて controller の鍵の HMAC。依頼・記録の schema は
+  `sinter-approval-request/2`・`sinter-approval/2`（拘束が必須、`/1` は明示の拒否）。仕様と、評価後の内容の拘束
+  （段階 2、AB1 / SR1 の必須要件）は `low3-approval-binding.md`。段階 1 だけで G-1〜G-3（LOW-3 調査）が
+  すべて解消したとは扱わない。
 
 ### 5.9 Tunnel Apply と承認 digest
 
@@ -1289,9 +1297,11 @@ R2 の対応（再レビューの案 (a) を採る）:
   スナップショットを使わない。
 - §11.3 の無効化は今の設計のまま、引き継いだスナップショットに対して働く（apply の途中の変更で
   無効になった値は stale）。`refresh: on_use` は AB1 まで拒否のまま（§11.7）。
-- ローカル承認の apply が 1 つの Engine の実行で plan と apply を行っているなら、スナップ
-  ショットはもともと 1 回しか取られず、SR1 の作業は確認と試験だけになる（推測。§2.13 のとおり
-  ローカル承認の apply のコードの構造は追っていない。実装の最初に確かめる）。
+- ~~ローカル承認の apply が 1 つの Engine の実行で plan と apply を行っているなら、SR1 の作業は
+  確認と試験だけになる（推測）。~~ **訂正（LOW-3、2026-12-05、実ファイル確認済み）**: ローカル承認の
+  apply も、再 plan（`Mode::Plan` の Engine）と apply（別の Engine）を別々に実行する（`src/main.rs` の
+  `execute`）。ローカル承認にも SR1 の実装が要る。template の本文と `file` の `source` も Engine ごとに
+  読み直される。詳細と必須要件は `low3-approval-binding.md` §3。
 - テスト: plan のし直しの後・apply の前に、facts の元のファイルと probe の対象を変える故障注入で、
   apply の `when` と `with` が plan のし直しの値を使うこと、apply の Engine が phase G の取得を
   しないこと（fake executor の実行記録）、`boot.id` の違いで変更の前に止まること、スナップ
