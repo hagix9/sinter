@@ -36,6 +36,10 @@ use crate::value::Value;
 
 /// Most bytes one fact read may return. A longer answer makes the fact
 /// unavailable (required facts: a connection error); it is never truncated.
+/// The `stat -c` format of the firmware query: the one every managed path is
+/// observed with (exact argv already on the observation allow-lists).
+pub const FIRMWARE_STAT_FORMAT: &str = "%F|%a|%u|%g|%s|%d|%i|%y|%z";
+
 pub const MAX_FACT_READ: usize = 64 * 1024;
 
 /// Schema (and keyed-digest domain) of [`ResourceInputs`].
@@ -250,8 +254,10 @@ impl FactQuery {
 
     /// The exact argv. Files are read with `head -c 65537 -- <file>`; the
     /// virtualisation queries end with their option so the two share one
-    /// batch shape; the firmware query asks `test -d /sys/firmware/efi` and
-    /// reads only its exit status (no `find`: it can delete and execute).
+    /// batch shape; the firmware query is the fixed `stat` observation of
+    /// every managed path (`stat` without `-L` does not follow a symbolic
+    /// link; no `find`: it can delete and execute), read with the same
+    /// contract ([`crate::targetfs::interpret_stat`]).
     pub fn argv(self) -> (&'static str, Vec<String>) {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         if let Some(f) = self.file() {
@@ -261,7 +267,10 @@ impl FactQuery {
             FactQuery::CpuCount => ("/usr/bin/nproc", v(&["--all"])),
             FactQuery::VirtVm => ("/usr/bin/systemd-detect-virt", v(&["--vm"])),
             FactQuery::VirtContainer => ("/usr/bin/systemd-detect-virt", v(&["--container"])),
-            FactQuery::Firmware => ("/usr/bin/test", v(&["-d", "/sys/firmware/efi"])),
+            FactQuery::Firmware => (
+                "/usr/bin/stat",
+                v(&["-c", FIRMWARE_STAT_FORMAT, "--", "/sys/firmware/efi"]),
+            ),
             _ => unreachable!("file queries returned above"),
         }
     }
@@ -283,7 +292,7 @@ impl FactQuery {
             FactQuery::CpuCount => "/usr/bin/nproc --all",
             FactQuery::VirtVm => "/usr/bin/systemd-detect-virt --vm",
             FactQuery::VirtContainer => "/usr/bin/systemd-detect-virt --container",
-            FactQuery::Firmware => "/usr/bin/test -d /sys/firmware/efi",
+            FactQuery::Firmware => "/usr/bin/stat /sys/firmware/efi (not followed)",
             _ => "",
         }
     }
@@ -1112,14 +1121,23 @@ pub fn interpret(q: FactQuery, out: &Output) -> Vec<(FactName, FactStatus)> {
                     _ => Err(cause::MALFORMED),
                 }))
         }
-        // Exit 0 (a directory) is UEFI, exit 1 (absent) is BIOS; both must
-        // print nothing. Any other status or any output is unavailable.
+        // A directory (not followed) is UEFI; a clean "no such file" is
+        // BIOS; a symbolic link or anything else is not a firmware
+        // directory, and an observation that does not prove either is
+        // unavailable.
         FactQuery::Firmware => one(match out.completion {
             Completion::Exited(127) => Err(cause::NOT_INSTALLED),
-            _ if !out.stdout.is_empty() || !out.stderr.is_empty() => Err(cause::DIAGNOSTIC),
-            Completion::Exited(0) => Ok(Value::Str("uefi".to_string())),
-            Completion::Exited(1) => Ok(Value::Str("bios".to_string())),
-            Completion::Exited(_) => Err(cause::EXIT_STATUS),
+            Completion::Exited(_) => {
+                match crate::targetfs::interpret_stat(out, "/sys/firmware/efi") {
+                    Ok(st) => match st.kind {
+                        crate::targetfs::ObjKind::Dir => Ok(Value::Str("uefi".to_string())),
+                        crate::targetfs::ObjKind::Absent => Ok(Value::Str("bios".to_string())),
+                        _ => Err(cause::UNKNOWN_VALUE),
+                    },
+                    Err(_) if out.exit_code() == Some(0) => Err(cause::MALFORMED),
+                    Err(_) => Err(cause::DIAGNOSTIC),
+                }
+            }
             _ => Err(cause::COMMAND_FAILED),
         }),
     }

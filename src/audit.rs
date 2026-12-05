@@ -410,6 +410,16 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
             return r;
         }
     }
+    // F1 (design §11.4, audit M-1): a value (`with`, a template body) that
+    // reads a fact the target did not give, or a stale one, is a failed
+    // observation: an error of this resource, before anything is observed,
+    // whether or not the target exists (never not-auditable, drift or
+    // no-drift). The reason names the fact and the cause, never a value.
+    if let Some(why) = bound_fact_unknown(engine, res) {
+        let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
+        r.reason = Some(format!("a value is unknown{}", why));
+        return r;
+    }
     // v1.18.0 P1 (E-6): no OS profile of the format-2 type matches this
     // target: an error of this resource, nothing observed for it.
     if let Some(why) = engine.plugin_os_refusal(res) {
@@ -579,6 +589,25 @@ fn compare_metadata(
             }
         }
     }
+}
+
+/// The first fact (in name order) that `res` binds in a value (`with`, its
+/// interpolations, a template body) and that is Unknown because the target
+/// did not give it (`fact_unavailable`) or a change made it stale
+/// (`fact_stale`), as ` (<code>: facts.<name>, ...)`. A name that is not a
+/// fact is left to the evaluation (its error is reported as before).
+fn bound_fact_unknown(engine: &Engine, res: &FrozenResource) -> Option<String> {
+    use crate::expressions::UnknownReason as R;
+    res.fact_refs.bound.iter().find_map(|p| {
+        let ev = engine.facts.lookup(std::slice::from_ref(p)).ok()?;
+        let info = ev.reason?;
+        match info.reason {
+            R::FactUnavailable { .. } | R::FactStale { .. } => {
+                Some(crate::engine::unknown_reason_text(Some(&info)))
+            }
+            _ => None,
+        }
+    })
 }
 
 /// Fold a `Result<T>` observation into either a value or an `Error` result,

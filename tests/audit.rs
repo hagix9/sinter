@@ -61,10 +61,7 @@ fn assert_observation_only(report: &AuditReport) {
         let args: Vec<&str> = c.args.iter().map(|a| a.as_str()).collect();
         let ok = match c.program.as_str() {
             // Capability/fact probes.
-            "/usr/bin/test" => matches!(
-                args.as_slice(),
-                ["-r", "/etc/os-release"] | ["-x", _] | ["-d", "/sys/firmware/efi"]
-            ),
+            "/usr/bin/test" => matches!(args.as_slice(), ["-r", "/etc/os-release"] | ["-x", _]),
             "/bin/hostname" | "/usr/bin/hostname" => args.is_empty(),
             "/usr/bin/id" => matches!(args.as_slice(), ["-u"] | ["-g"]),
             "/bin/cat" => matches!(args.as_slice(), ["/etc/os-release"] | ["--", _]),
@@ -375,7 +372,18 @@ fn audit_with_every_new_fact_stays_observation_only() {
                 (FactQuery::CpuCount, ok("1\n", 0)),
                 (FactQuery::VirtVm, ok("kvm\n", 0)),
                 (FactQuery::VirtContainer, ok("none\n", 1)),
-                (FactQuery::Firmware, ok("", 1)),
+                (
+                    FactQuery::Firmware,
+                    Output {
+                        completion: Completion::Exited(1),
+                        stdout: Vec::new(),
+                        stderr:
+                            b"stat: cannot statx '/sys/firmware/efi': No such file or directory\n"
+                                .to_vec(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                    },
+                ),
             ]);
         }
         let r = audit_fake(&recipe, fake);
@@ -2976,5 +2984,72 @@ fn audit_interpolated_invalid_state_is_error_for_every_path_resource() {
         let r = audit_fake(&recipe, FakeTarget::ubuntu2404());
         assert_eq!(afind(&r, "r").status, AuditResourceStatus::Error, "{kind}");
         assert_observation_only(&r);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT-F1F4 M-1: a fact the target did not give, read from `with` or from a
+// template body, is an audit Error with its reason (as for `when`), never
+// not_auditable / no_drift / drift. The target answers no new fact here, so
+// facts.boot.id / facts.kernel.release are unavailable.
+// ---------------------------------------------------------------------------
+
+fn assert_unknown_fact_error(r: &AuditReport, id: &str, fact: &str) {
+    let res = afind(r, id);
+    assert_eq!(res.status, AuditResourceStatus::Error, "{}: {:?}", id, res);
+    let reason = res.reason.as_deref().unwrap_or("");
+    assert!(
+        reason.contains(&format!("fact_unavailable: facts.{}", fact)),
+        "{}: {}",
+        id,
+        reason
+    );
+    assert!(r.summary.errors >= 1);
+    assert!(!r.summary.no_drift());
+    assert_observation_only(r);
+}
+
+#[test]
+fn f1f4_audit_unavailable_fact_in_with_is_error_when_file_present() {
+    let dir = trusted_root("audit-m1-with-present");
+    let recipe = write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/m1-present\n      content: \"{{ facts.boot.id }}\\n\"\n",
+    );
+    let fake = FakeTarget::rocky9().with_fs_file("/etc/m1-present", "old\n");
+    let r = audit_fake(&recipe, fake);
+    assert_unknown_fact_error(&r, "f", "boot.id");
+}
+
+#[test]
+fn f1f4_audit_unavailable_fact_in_with_is_error_when_file_absent() {
+    let dir = trusted_root("audit-m1-with-absent");
+    let recipe = write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/m1-absent\n      content: \"{{ facts.kernel.release }}\\n\"\n",
+    );
+    let r = audit_fake(&recipe, FakeTarget::rocky9());
+    assert_unknown_fact_error(&r, "f", "kernel.release");
+}
+
+#[test]
+fn f1f4_audit_unavailable_fact_in_template_body_is_error() {
+    let dir = trusted_root("audit-m1-tmpl");
+    write_recipe(&dir, "t.tmpl", "kernel={{ facts.kernel.release }}\n");
+    let recipe = write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1\nresources:\n  - id: t\n    type: template\n    with:\n      path: /opt/m1-out\n      source: t.tmpl\n",
+    );
+    // Present and absent target file: both are Error.
+    for present in [true, false] {
+        let mut fake = FakeTarget::rocky9();
+        if present {
+            fake = fake.with_fs_file("/opt/m1-out", "kernel=old\n");
+        }
+        let r = audit_fake(&recipe, fake);
+        assert_unknown_fact_error(&r, "t", "kernel.release");
     }
 }

@@ -20,6 +20,11 @@ use std::path::PathBuf;
 
 const LABELS: [&str; 4] = ["rocky9", "rocky10", "alma9", "ubuntu2404"];
 
+/// `stat -c %F|%a|%u|%g|%s|%d|%i|%y|%z -- /sys/firmware/efi` answers.
+const STAT_EFI_DIR: &str = "directory|755|0|0|0|23|1234|2026-12-05 12:00:00.000000000 +0000|2026-12-05 12:00:00.000000000 +0000\n";
+const STAT_EFI_LINK: &str = "symbolic link|777|0|0|20|23|1235|2026-12-05 12:00:00.000000000 +0000|2026-12-05 12:00:00.000000000 +0000\n";
+const STAT_EFI_NOENT: &str = "stat: cannot statx '/sys/firmware/efi': No such file or directory\n";
+
 fn out(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
     Output {
         completion: Completion::Exited(code),
@@ -53,8 +58,8 @@ fn answers(label: &str) -> Vec<(FactQuery, Output)> {
         out(if t == "none\n" { 1 } else { 0 }, t.as_bytes(), b"")
     };
     let firmware = match fixture(label, "firmware").as_str() {
-        "uefi\n" => out(0, b"", b""),
-        "bios\n" => out(1, b"", b""),
+        "uefi\n" => out(0, STAT_EFI_DIR.as_bytes(), b""),
+        "bios\n" => out(1, b"", STAT_EFI_NOENT.as_bytes()),
         other => panic!("firmware fixture {:?}", other),
     };
     vec![
@@ -364,7 +369,15 @@ fn the_queries_are_the_documented_fixed_argv() {
         ("/usr/bin/nproc", vec!["--all"]),
         ("/usr/bin/systemd-detect-virt", vec!["--vm"]),
         ("/usr/bin/systemd-detect-virt", vec!["--container"]),
-        ("/usr/bin/test", vec!["-d", "/sys/firmware/efi"]),
+        (
+            "/usr/bin/stat",
+            vec![
+                "-c",
+                "%F|%a|%u|%g|%s|%d|%i|%y|%z",
+                "--",
+                "/sys/firmware/efi",
+            ],
+        ),
     ];
     let got: Vec<(&str, Vec<String>)> = FactQuery::ALL.iter().map(|q| q.argv()).collect();
     assert_eq!(got.len(), want.len());
@@ -566,12 +579,40 @@ fn detect_virt_and_firmware_accept_only_their_documented_forms() {
             .1
             .clone()
     };
-    assert_eq!(fw(0, "", ""), s("uefi"));
-    assert_eq!(fw(1, "", ""), s("bios"));
-    assert_eq!(fw(2, "", ""), FactStatus::Unavailable("exit_status"));
+    assert_eq!(fw(0, STAT_EFI_DIR, ""), s("uefi"));
+    assert_eq!(fw(1, "", STAT_EFI_NOENT), s("bios"));
+    // A symbolic link is not followed and is not a firmware directory
+    // (design §8.2), whatever it points to; nor is a regular file.
+    assert_eq!(
+        fw(0, STAT_EFI_LINK, ""),
+        FactStatus::Unavailable("unknown_value")
+    );
+    assert_eq!(
+        fw(
+            0,
+            &STAT_EFI_DIR.replacen("directory", "regular file", 1),
+            ""
+        ),
+        FactStatus::Unavailable("unknown_value")
+    );
     assert_eq!(fw(127, "", ""), FactStatus::Unavailable("not_installed"));
-    assert_eq!(fw(0, "x", ""), FactStatus::Unavailable("diagnostic"));
-    assert_eq!(fw(1, "", "test: x"), FactStatus::Unavailable("diagnostic"));
+    // Only a clean "no such file" proves absence: another diagnostic, an
+    // empty answer, a malformed record are unavailable, never BIOS.
+    assert_eq!(
+        fw(
+            1,
+            "",
+            "stat: cannot statx '/sys/firmware/efi': Permission denied\n"
+        ),
+        FactStatus::Unavailable("diagnostic")
+    );
+    assert_eq!(fw(1, "", ""), FactStatus::Unavailable("diagnostic"));
+    assert_eq!(fw(2, "", ""), FactStatus::Unavailable("diagnostic"));
+    assert_eq!(fw(0, "", ""), FactStatus::Unavailable("malformed"));
+    assert_eq!(
+        fw(0, "directory\n", ""),
+        FactStatus::Unavailable("malformed")
+    );
 }
 
 /// A target without the tools (every preset answers 127): the connection
