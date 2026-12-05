@@ -843,7 +843,7 @@ mod tests {
 
     use crate::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
     use crate::executor::FakeTarget;
-    use crate::result::{Change, Execution, HandlerOutcomeState};
+    use crate::result::HandlerOutcomeState;
 
     const KEY: &[u8] = b"approved-plan-test-key-not-secret";
 

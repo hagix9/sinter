@@ -10851,7 +10851,8 @@ resources:
             v[1000] = c;
             v
         };
-        let cases: Vec<(&str, &str, &str, Vec<u8>, Vec<u8>)> = vec![
+        type Case = (&'static str, &'static str, &'static str, Vec<u8>, Vec<u8>);
+        let cases: Vec<Case> = vec![
             (
                 "sensitive template",
                 "version: 1\nresources:\n  - id: t\n    type: template\n    sensitive: true\n    with:\n      path: /etc/perf/t.conf\n      source: t.in\n",
