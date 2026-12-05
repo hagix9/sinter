@@ -29,8 +29,15 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Result, SinterError};
 
-pub const REQUEST_SCHEMA: &str = "sinter-approval-request/1";
-pub const RECORD_SCHEMA: &str = "sinter-approval/1";
+/// Schemas of a local approval request and record (v1.18.0 LOW-3 stage 1):
+/// `/2` binds the variables in every request and record
+/// (`content.vars`, `vars`; [`crate::varsresolve::approval_binding`]).
+pub const REQUEST_SCHEMA: &str = "sinter-approval-request/2";
+pub const RECORD_SCHEMA: &str = "sinter-approval/2";
+/// The schemas before the variables binding (v1.15.0 to v1.18.0 V1). Never
+/// accepted (OD-L3-8): refused with their own message, no compatibility path.
+pub const OLD_REQUEST_SCHEMA: &str = "sinter-approval-request/1";
+pub const OLD_RECORD_SCHEMA: &str = "sinter-approval/1";
 /// Default and maximum validity of an approval.
 pub const DEFAULT_EXPIRY_SECS: u64 = 30 * 60;
 pub const MAX_EXPIRY_SECS: u64 = 24 * 60 * 60;
@@ -320,6 +327,13 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .map_err(|e| err(format!("cannot create {}: {}", parent.display(), e)))?;
         }
+        // Every request binds the variables (LOW-3 stage 1); a content
+        // without a valid binding is never written.
+        if let Err(why) = crate::varsresolve::check_approval_binding(&content["vars"]) {
+            return Err(err(format!(
+                "internal error: the approval request's variables binding is {why}; no request was written"
+            )));
+        }
         self.private_dir(dir)?;
         let key = self.key()?;
         let nonce = hex(&random_bytes::<16>()?);
@@ -367,6 +381,11 @@ impl Store {
         let text = read_small(request, 4 * 1024 * 1024)?;
         let mut req: J =
             serde_json::from_str(&text).map_err(|_| err("the request is not valid JSON"))?;
+        if req["schema"] == OLD_REQUEST_SCHEMA {
+            return Err(err(format!(
+                "this approval request was written by an older Sinter ({OLD_REQUEST_SCHEMA}, without the binding of the variables) and cannot be approved; make a new plan with --approval-request"
+            )));
+        }
         if req["schema"] != REQUEST_SCHEMA {
             return Err(err("not an approval request"));
         }
@@ -392,6 +411,11 @@ impl Store {
         let host = content["host"].as_str().unwrap_or("").to_string();
         if !valid_host_label(&host) {
             return Err(err("the request names no valid host"));
+        }
+        if let Err(why) = crate::varsresolve::check_approval_binding(&content["vars"]) {
+            return Err(err(format!(
+                "the request's binding of the variables (content.vars) is {why}; it cannot be approved; make a new plan with --approval-request"
+            )));
         }
         let request_digest = sha256_hex(canonical(&req).as_bytes());
         if !confirm(&req)? {
@@ -425,11 +449,9 @@ impl Store {
             "expires_at": now + expires,
             "approver": approver,
         });
-        // The variables the plan resolved (DESIGN §43.4), only when the plan
-        // bound them, so other records keep their shape.
-        if content["vars"].is_object() {
-            rec["vars"] = content["vars"].clone();
-        }
+        // The variables the plan resolved (DESIGN §43.4): always bound,
+        // checked above (LOW-3 stage 1).
+        rec["vars"] = content["vars"].clone();
         let mac = self.keyed(&key, &rec);
         rec["mac"] = J::String(mac);
         let text = serde_json::to_string_pretty(&rec).unwrap() + "\n";
@@ -450,6 +472,11 @@ impl Store {
         let text = read_small(&p, 1024 * 1024)?;
         let mut rec: J = serde_json::from_str(&text)
             .map_err(|_| err(format!("approval {} is not valid JSON", id)))?;
+        if rec["schema"] == OLD_RECORD_SCHEMA {
+            return Err(err(format!(
+                "approval {id} was made by an older Sinter ({OLD_RECORD_SCHEMA}, without the binding of the variables) and cannot be used; make a new plan with --approval-request and approve it"
+            )));
+        }
         let mac = rec["mac"].as_str().unwrap_or("").to_string();
         if let J::Object(m) = &mut rec {
             m.remove("mac");
@@ -461,6 +488,11 @@ impl Store {
             return Err(err(format!(
                 "approval {} fails its integrity check (altered or not made here)",
                 id
+            )));
+        }
+        if let Err(why) = crate::varsresolve::check_approval_binding(&rec["vars"]) {
+            return Err(err(format!(
+                "approval {id}: its binding of the variables is {why}; it cannot be used; make a new plan with --approval-request and approve it"
             )));
         }
         rec["mac"] = J::String(mac);
@@ -516,7 +548,20 @@ impl Store {
         Ok(by_host)
     }
 
-    /// Records with their state (`unused`, `used`, `expired`) for listing.
+    /// Whether record `id` is of [`OLD_RECORD_SCHEMA`] (for listing only; such
+    /// a record is never loaded or used).
+    fn is_old_record(&self, id: &str) -> bool {
+        let Ok(p) = self.record_path(id) else {
+            return false;
+        };
+        read_small(&p, 1024 * 1024)
+            .ok()
+            .and_then(|t| serde_json::from_str::<J>(&t).ok())
+            .is_some_and(|r| r["schema"] == OLD_RECORD_SCHEMA)
+    }
+
+    /// Records with their state (`unused`, `used`, `expired`, or
+    /// `unsupported (older format)`) for listing.
     pub fn list(&self) -> Result<Vec<(J, &'static str)>> {
         let dir = self.root.join("approvals");
         let mut out = Vec::new();
@@ -530,7 +575,14 @@ impl Store {
             let Some(id) = name.strip_suffix(".json") else {
                 continue;
             };
-            let Ok(rec) = self.load(id) else { continue };
+            let rec = match self.load(id) {
+                Ok(r) => r,
+                Err(_) if self.is_old_record(id) => {
+                    out.push((json!({"approval_id": id}), "unsupported (older format)"));
+                    continue;
+                }
+                Err(_) => continue,
+            };
             let used = self
                 .root
                 .join("used")

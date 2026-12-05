@@ -153,7 +153,8 @@ compliant または drift です。そこにあるシンボリックリンクや
 - `sinter plan <recipe> --approval-request <dir>` は、ホストごとに `<dir>/<host>.request.json` を書きます。
 - `sinter approve <request> [--expires <分>]` は、端末に要求を表示し、内容の digest の先頭 16 桁を入力させます。要求 1 つにつき承認を 1 つ書き（既定 30 分、最大 24 時間）、その id を表示します。端末が無ければ拒否します。
 - `sinter apply <recipe> --approval <id>`（ホストごとに 1 つ）は、どのホストにも接続する前に承認を検査して使用済みにし、読み取り専用で plan をやり直し、承認した内容と違えば何も変えずに止まります。
-- `sinter approvals list` は、各承認が未使用・使用済み・期限切れのどれかを表示します。結果の記録が無い使用済みの承認は、中断として表示します。
+- *v1.18.0 から*、すべての承認は、plan のオプションに関係なく、環境とホストのすべての変数（レシピの既定値、bundle の `vars`、環境ファイルと変数ファイル、`--var`。使われない変数も含む。鍵付きの digest だけ）と、読んだ変数ファイルを拘束します。違う値・層・ファイル（コメントだけの編集も）・環境での `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は使われずに残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。古い Sinter の承認と要求は拒否します。
+- `sinter approvals list` は、各承認が未使用・使用済み・期限切れのどれかを表示します。結果の記録が無い使用済みの承認は中断として、古い形式の承認は `unsupported (older format)` として表示します。
 - `--management-path loopback`（`--host` と一緒に）、またはインベントリのホストの `management_path: loopback` は、ループバック interface による直接のローカル接続であることを宣言します。宣言が無ければ、ループバックの接続は不明として扱います。
 
 承認は `$XDG_STATE_HOME/sinter`（無ければ `~/.local/state/sinter`）に、コントローラのアカウント専用で置かれます。間違い、古い確認、再使用は防ぎますが、同じアカウントで動くプロセスは防げません。接続が切れた後の回復は保証しません。
@@ -980,8 +981,8 @@ sinter vars explain site --env prod [--format json]
   validate は `vars: environment <e>, <n> variable(s), digest sha256:<hex>` を表示し、
   JSON に `variables`（層とファイル。値は含めない）を足します。
   `apply --expect-vars-digest <hex>` は、解決結果が違えば接続の前に
-  `vars_digest_mismatch` で止まります。これらのオプションで作ったローカル承認は
-  環境と解決済みのすべての値を拘束します。違う値・違う環境・オプションなしの
+  `vars_digest_mismatch` で止まります。すべてのローカル承認は（これらの
+  オプションの有無に関係なく）環境と解決済みのすべての値を拘束します。違う値・違う環境での
   `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は
   使われずに残ります。
 

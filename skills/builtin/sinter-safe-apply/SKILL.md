@@ -162,14 +162,19 @@ same `environment` (else `environment_required_by_target` or
 environment files (`environment-<name>.yaml` in a recipe root) are taken from
 the policy, never chosen by the requester, and are shown and bound in the
 approval with each host's resolved-variables digest. On the controller,
-an approval made from a plan run with `--env`, `--var` or
-`--expect-vars-digest` binds the resolved variables: `apply --approval` with
-another environment, other files or `--var` values, or without those options,
-is refused (`approval_vars_mismatch`) before contact. An approval made without
-any of those options binds no variables digest: only the plan content (the
-resources' fields, diff and class) is checked again at apply, so a
-variables-file value that changes no planned resource is not caught. Use `--env`, `--var` or `--expect-vars-digest` when the values
-themselves must be approved.
+every approval (v1.18.0+, whatever options the plan used) binds the
+environment and every resolved variable (recipe defaults, bundle `vars`,
+environment and variables files, `--var`; used or not) and the files they
+were read from, as keyed digests only: `apply --approval` with another
+environment, another value, another layer or a changed variables file (even a
+comment) is refused (`approval_vars_mismatch`) before contact, and the
+approval stays unused. The message names the non-sensitive variables that
+differ, never a value; a sensitive one is reported without its name. Make a
+new plan and a new approval after changing variables. Approvals of an older
+Sinter (`sinter-approval/1`) are refused. Known limit until v1.18.0's AB1:
+the approval binds the variables, not yet every evaluated value of a resource
+or a controller file read at apply time (template bodies, `file` `source`):
+a change there is caught only where the plan's diff shows it.
 
 ## Reading apply results
 

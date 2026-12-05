@@ -110,8 +110,9 @@ groups:
   value, layer and file (SHA-256) without contacting hosts. Plan prints
   `vars: environment <e>, N variable(s), digest sha256:...`;
   `apply --expect-vars-digest <hex>` refuses a different resolution before
-  contact, and `apply --approval` refuses values or an environment other
-  than the approved ones (`approval_vars_mismatch`).
+  contact, and `apply --approval` refuses values, files or an environment
+  other than the approved ones (`approval_vars_mismatch`), with or without
+  `--env` / `--var` (every approval binds the variables since v1.18.0).
 
 ## Project file (v1.10.0+)
 

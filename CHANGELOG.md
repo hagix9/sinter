@@ -155,6 +155,25 @@ All notable changes to Sinter are documented in this file.
   `resolved_vars_digest`, `vars_digest` over the file list); older requests and approvals are
   refused. Nothing like `--var` exists through the tunnel. A tunnel variables file that does not
   parse is now refused with `vars_refused` / `vars_parse` (Z0 LOW-2).
+- **Every local approval binds the variables (v1.18.0 LOW-3 stage 1, DESIGN §43.4; compatibility
+  change).** The binding no longer depends on `--env`, `--var` or `--expect-vars-digest`: every
+  `plan --approval-request` binds the environment, every variable of the host's execution (recipe
+  defaults, bundle `vars`, environment files, project `vars_files` and `recipe_vars`,
+  `--vars-file`, `--var`; used or not; with its type, layer and file SHA-256) and the bytes of every
+  variables file consulted, as HMAC digests with the controller key in a typed canonical form
+  (`"1"`, `1`, `1.0`, `true`, `null`, `[]` and `{}` never share a digest, nested or not). An
+  execution without variables binds the empty set. `apply --approval` with any other environment,
+  value, layer or file (also a comment-only edit of a variables file, and values no diff shows,
+  such as a variable that only builds a `path`) is exit 2 `approval_vars_mismatch` before any
+  contact and without spending the approval; the message names the environments and the
+  non-sensitive variables that differ, reports a sensitive one without its name, and never shows
+  a value or a digest. Local request and record schemas are now `sinter-approval-request/2` and
+  `sinter-approval/2` with the binding required; `/1` requests and records, and a missing or
+  malformed binding, are refused with their own message (`sinter approvals list` shows older
+  records as `unsupported (older format)`). Tunnel request `/2`, approval `/3` and signed approvals
+  are unchanged. Known limit until AB1 / SR1 (required before v1.18.0 is released): the evaluated
+  content of a resource and controller files read at apply time (template bodies, `file` `source`)
+  are bound only through the plan's diff.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

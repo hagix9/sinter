@@ -163,6 +163,13 @@ pub struct Model {
     /// other accounts can write to in which this recipe, and only this one,
     /// may publish or remove whole files. Never merged across recipes.
     pub writable_parents: Vec<String>,
+    /// The variables and environment files consulted for this execution,
+    /// lowest precedence first, with the SHA-256 of the bytes read (v1.18.0
+    /// LOW-3 stage 1). Empty without any file. Bound, as digests only, by a
+    /// local approval (DESIGN §43.4), so a file the approval was made with
+    /// cannot be swapped even where no variable of this recipe takes a value
+    /// from it. Never changes what a run does.
+    pub var_files: Vec<crate::varsfile::FileRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +216,7 @@ impl Model {
             warnings: Vec::new(),
             plugins: None,
             writable_parents: Vec::new(),
+            var_files: Vec::new(),
         }
     }
 
@@ -4162,6 +4170,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         warnings,
         plugins: state.plugins,
         writable_parents: state.writable_parents,
+        var_files: Vec::new(),
     })
 }
 
