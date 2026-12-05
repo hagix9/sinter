@@ -1751,11 +1751,26 @@ fn r1_od_a1_a_service_stopped_by_this_reload_is_started_once_and_the_apply_stays
         why
     );
     assert!(why.ends_with("; the original failure stands"), "{}", why);
+    // AUDIT-R0 LOW-1: the only file was created by this run and removed by
+    // the restore, so no file time exists to compare the generation with:
+    // the load is reported as `by_bracket` (absent before and after the
+    // start, new invocation), never as a comparison that was not made.
     let prov = h.provenance.as_deref().unwrap();
     assert!(
-        prov.contains(" safe_start=attempted safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed restore_class=started service_after_restore=running"),
+        prov.contains(" safe_start=attempted safe_start_files=confirmed safe_start_service=confirmed safe_start_load=by_bracket safe_start=confirmed restore_class=started service_after_restore=running"),
         "{}",
         prov
+    );
+    assert!(!prov.contains("safe_start_load=confirmed"), "{}", prov);
+    assert!(
+        why.contains("the load: every restored file was removed, so there is no file time to compare; the new invocation started after their absence was verified and they were still absent after it)"),
+        "{}",
+        why
+    );
+    assert!(
+        !why.contains("its configuration generation started after"),
+        "{}",
+        why
     );
     assert_eq!(starts(&r), 1, "exactly one start");
     assert_eq!(reloads(&r), 1, "no second reload");
@@ -3582,6 +3597,9 @@ fn r0_od6_an_observation_error_before_the_start_means_no_start() {
             why
         );
         assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+        // AUDIT-R0 LOW-2: the files are not called "back".
+        assert!(why.contains("(restore_class=needs_start): the previous files were restored and verified (but one no longer holds that state), but a stopped service"), "{}", why);
+        assert!(!why.contains("the previous files are back"), "{}", why);
         assert!(why.ends_with("check the files and the service by hand. A later plan, apply or audit reports the state again"), "{}", why);
         assert!(h
             .provenance

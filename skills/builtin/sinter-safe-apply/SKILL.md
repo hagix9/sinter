@@ -144,9 +144,13 @@ Tell the two kinds of refusal apart when suggesting a next step:
   `inputs_changed_since_plan`, `no_change_approved`, `handler_not_approved`,
   `snapshot_host_changed`, a tunnel `mismatch`).
 - **Recipe change** (approving again will not help): `approval_unusable`,
-  `unknown_at_approval`, `undeterminable` while the resource reads a value an
-  approval path cannot bind, and every type the tunnel refuses.
+  `unknown_at_approval`, and every type the tunnel refuses.
   `plan_failed`: fix the cause first, then a new plan and approval.
+- `undeterminable`: what the resource would apply was determined when it was
+  approved but not now. Usually a value became unreadable on the host after
+  the approval (the reason says which): the person fixes that, then a new
+  plan and approval. Only a resource that reads a value an approval path
+  cannot bind needs a recipe change.
 
 ## Tunnel apply: what is refused before anything runs (v1.18.0+)
 

@@ -1254,9 +1254,17 @@ impl Engine {
                                     Err(_) => None,
                                 }
                             };
+                            // AUDIT-R0 LOW-2: when the check before the
+                            // start found a restored file changed or
+                            // unreadable, the files are not "back".
+                            let files = if probe_note.contains(" safe_start_files=not_confirmed") {
+                                "the previous files were restored and verified (but one no longer holds that state)"
+                            } else {
+                                "the previous files are back"
+                            };
                             service = format!(
-                                "the service is not running after the restore (restore_class=needs_start): the previous files are back, but a stopped service runs no configuration, so nothing is in effect, and a reload cannot bring it back; {}; {}",
-                                why, START_BY_HAND
+                                "the service is not running after the restore (restore_class=needs_start): {}, but a stopped service runs no configuration, so nothing is in effect, and a reload cannot bring it back; {}; {}",
+                                files, why, START_BY_HAND
                             );
                             if rank(ReasonCode::RestoreFailed) > rank(worst) {
                                 worst = ReasonCode::RestoreFailed;
@@ -2080,15 +2088,29 @@ impl Engine {
                 }
             }
         }
-        probe_note.push_str(
-            " safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed",
-        );
+        // AUDIT-R0 LOW-1: when the restore removed every file (a plan of
+        // files this run created), no modification time exists to compare
+        // the generation with; the load then rests on the files' absence
+        // before and after the start and the new invocation, and says so
+        // (`by_bracket`) instead of claiming a comparison that was not made.
+        // The success decision is unchanged.
+        let by_bracket = mtimes.is_empty();
+        probe_note.push_str(if by_bracket {
+            " safe_start_files=confirmed safe_start_service=confirmed safe_start_load=by_bracket safe_start=confirmed"
+        } else {
+            " safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed"
+        });
         if !log_checked {
             probe_note.push_str(" safe_start_log_check=unreadable");
         }
         StartOutcome::Started(format!(
-            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files (the files: restored and unchanged across the start; the service: a new invocation whose pidfile names its main process; the load: its configuration generation started after the files were restored){}",
+            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files (the files: restored and unchanged across the start; the service: a new invocation whose pidfile names its main process; the load: {}){}",
             call.op_id(),
+            if by_bracket {
+                "every restored file was removed, so there is no file time to compare; the new invocation started after their absence was verified and they were still absent after it"
+            } else {
+                "its configuration generation started after the files were restored"
+            },
             if log_checked {
                 ""
             } else {

@@ -250,7 +250,10 @@ used to observe the restored files with `filter_map(... .ok())`: a file
 that could not be observed was dropped, and when every observation failed
 (or when the plan had only files the publication created, so nothing
 existed after the restore) the load check ran on an empty set and passed.
-It also did not compare the content again after the restore.
+It also did not compare the content again after the restore. Since R0 the
+created-files-only case is no longer passed on an empty comparison: it is
+decided by the files' absence before and after the start and the new
+invocation, and reported as `safe_start_load=by_bracket` (LOW-1 below).
 
 | Owner requirement | Implementation (`src/plugin/run.rs` `safe_start`, `src/plugin/publish.rs` `check_restored`) |
 |---|---|
@@ -263,7 +266,8 @@ It also did not compare the content again after the restore.
 | positive load confirmation | the existing criteria are kept (generation start ≥ every restored mtime: pidfile write and oldest child) and supplemented by the bracket: the files are the same unchanged objects before and after the start, and a fresh start reads its configuration at start. No content probe of what the service serves exists for a start; none is added |
 | unconfirmed is not success | service never confirmed → `StartFailed` → `needs_start` (as before); service confirmed but load or files not → new internal `StartOutcome::Unconfirmed` → `restore_failed`, class `failed`, handler `Failed`, run `apply_failed` (exit 5), resource `reverted on disk: …`; never `started` |
 | original apply stays failed, one start | unchanged; no path retries the start |
-| distinguish the three confirmations | provenance `safe_start_files=`, `safe_start_service=`, `safe_start_load=` (`confirmed` / `not_confirmed`); `safe_start=confirmed` only when all three are confirmed |
+| distinguish the three confirmations | provenance `safe_start_files=`, `safe_start_service=`, `safe_start_load=` (`confirmed` / `not_confirmed`, and `by_bracket` for the load, below); `safe_start=confirmed` only when files and service are confirmed and the load is `confirmed` or `by_bracket` |
+| plan of created files only (AUDIT-R0 LOW-1) | when the restore removed every file, no modification time exists to compare the generation with, so the load comparison has no target. The success decision is unchanged (the files are verified absent before and after the start, and the service runs under a new invocation that started after that), but the load is reported as `safe_start_load=by_bracket` and the reason says that the load rests on that bracket, never as a comparison that was made |
 | log-unreadable note on the resource row | `resource_mark` adds the same note as the handler reason when `safe_start_log_check=unreadable` |
 
 Compatibility: no new JSON key, reason code, restore class or exit code;

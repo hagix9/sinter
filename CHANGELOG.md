@@ -327,8 +327,10 @@ All notable changes to Sinter are documented in this file.
   OD-1/OD-10; wording only, behaviour unchanged).** `approved_plan_mismatch` (per resource and in
   the run summary) and `approval_unusable` now say what is needed: a new plan and approval when
   the target or the recipe changed since the approval; a recipe change (approving again will not
-  help) for `unknown_at_approval`, for `approval_unusable` and for `undeterminable` while the
-  resource reads a value an approval path cannot bind; fixing the cause first for `plan_failed`.
+  help) for `unknown_at_approval` and for `approval_unusable`; fixing the cause first for
+  `plan_failed`; for `undeterminable` (determined when approved, not now) first fixing the value
+  that became unreadable on the host, and a recipe change only for a value an approval path
+  cannot bind.
   The `command` reference, the CLI reference, the tunnel apply guide and the `sinter-safe-apply`
   Skill (en/ja) describe splitting a recipe into an approved part and a part with commands
   applied without an approval. No new warning is added.

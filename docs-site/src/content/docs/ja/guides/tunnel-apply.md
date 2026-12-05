@@ -380,13 +380,17 @@ runner の起動にはこのディレクトリ（所有者 `sinter-runner`、モ
   および下に挙げるもの以外の資源ごとの `approved_plan_mismatch` の分類）。
   依頼し直してください。
 - **レシピの変更**: どの承認でも資源を実行できない場合。plan が不明な資源
-  （`unknown_at_approval`、`approval_unusable`）、この経路が束縛できない値を
-  読む資源（`undeterminable`）、tunnel が拒否するすべての type（`command`、
-  `include`、`source`、下の一覧）です。同じレシピを依頼し直しても、承認し
+  （`unknown_at_approval`、`approval_unusable`）と、tunnel が拒否するすべての
+  type（`command`、`include`、`source`、下の一覧）です。同じレシピを依頼し直しても、承認し
   直しても通りません。それらの資源は tunnel で依頼するレシピから外し、
   ローカルで適用する別のレシピ（`sinter apply`。必要で可能ならローカルの
   承認を使う）に入れてください。plan の失敗（`plan_failed`）は、まず原因を
   直してから依頼し直します。
+- **`undeterminable`**: 承認の時点では資源が何を適用するか決まっていたのに、
+  実行の時点では決まらなかったことを示します。多くの場合、承認の後にホストで
+  値が読めなくなっています（どの値かは reason に出ます）。それを直してから、
+  新しい plan と承認で依頼し直してください。この経路が束縛できない値を読む
+  資源の場合に限り、レシピの変更が必要です。
 
 ## v1.17.0 で対応していないもの
 

@@ -130,9 +130,13 @@ plan は `command` を実行しないので、実行される command が何を�
   `handler_not_approved` の `approved_plan_mismatch`、
   `snapshot_host_changed`、tunnel の `mismatch`）。
 - **レシピの変更**（承認し直しても通らない）: `approval_unusable`、
-  `unknown_at_approval`、承認経路が束縛できない値を読む限りの
-  `undeterminable`、tunnel が拒否するすべての type。`plan_failed` は、
+  `unknown_at_approval`、tunnel が拒否するすべての type。`plan_failed` は、
   まず原因を直してから新しい plan と承認を作ります。
+- `undeterminable`: 承認の時点では資源が何を適用するか決まっていたのに、
+  今は決まらないことを示します。多くの場合、承認の後にホストで値が読めなく
+  なっています（どの値かは reason に出ます）。人がそれを直してから、新しい
+  plan と承認を作ります。承認経路が束縛できない値を読む資源に限り、レシピの
+  変更が必要です。
 
 ## Tunnel apply: 実行前に拒否されるもの（v1.18.0+）
 

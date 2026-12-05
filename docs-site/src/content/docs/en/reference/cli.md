@@ -209,10 +209,11 @@ types are unchanged.
   `handler_not_approved` mean the target or the recipe changed since the
   approval: re-plan and approve again. `unknown_at_approval` and
   `approval_unusable` mean approving again will not help: the recipe has to
-  change. `undeterminable` also needs a recipe change while the resource
-  reads a value an approval path cannot bind (only a value that was merely
-  unavailable on the host this time is fixed on the host, then re-planned
-  and approved). `plan_failed`: fix why the plan failed first, then make a
+  change. `undeterminable` means what the resource would apply was
+  determined when it was approved but not now: usually a value became
+  unreadable on the host after the approval (the reason says which); fix
+  that, then re-plan and approve again. Only if the resource reads a value
+  an approval path cannot bind does the recipe have to change. `plan_failed`: fix why the plan failed first, then make a
   new plan and approval. `approval_vars_mismatch` needs a new plan and
   approval with the values to be used.
 - `sinter approvals list` shows each approval and whether it is unused, used

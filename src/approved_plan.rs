@@ -410,10 +410,13 @@ pub fn next_step(category: &str) -> &'static str {
         "unknown_at_approval" => {
             "approving it again will not help (see approval_unusable): the recipe has to change: keep it out of the approved run (for example in a separate recipe applied without an approval), or make what it does known in the plan"
         }
-        // An unknown value or an input this path cannot bind: structural
-        // unless the value was only unavailable on the host this time.
+        // AUDIT-R0 LOW-3: at apply this category is reached only by a
+        // resource whose applied content was determined when it was
+        // approved (check_dispatch), so the usual cause is a value that
+        // became unreadable on the host since; a value an approval path
+        // cannot bind comes second.
         "undeterminable" => {
-            "approving it again will not help while it reads a value an approval path cannot bind (registers.*, or an input this path refuses): change the recipe to keep it out of the approved run; only if a value it reads was merely unavailable on the host this time, fix that, then re-plan and approve again"
+            "what it would apply could be determined when it was approved but not now: fix what became unreadable on the host since the approval (the reason says which value), then re-plan and approve again; approving it again without that will not help, and if it reads a value an approval path cannot bind (registers.*, or an input this path refuses), the recipe has to change"
         }
         "plan_failed" => {
             "approving the same plan again will not help: fix why its plan failed, then re-plan and approve again"
@@ -840,8 +843,18 @@ mod tests {
                     assert!(!m.contains("re-plan and approve again"), "{m}");
                 }
                 "undeterminable" => {
-                    assert!(m.contains("approving it again will not help while"), "{m}");
-                    assert!(m.contains("change the recipe"), "{m}");
+                    // AUDIT-R0 LOW-3: the host cause leads, the recipe
+                    // change follows.
+                    let host = m
+                        .find("fix what became unreadable on the host since the approval")
+                        .expect(&m);
+                    let recipe = m.find("the recipe has to change").expect(&m);
+                    assert!(host < recipe, "{m}");
+                    assert!(m.contains("then re-plan and approve again"), "{m}");
+                    assert!(
+                        m.contains("approving it again without that will not help"),
+                        "{m}"
+                    );
                 }
                 "plan_failed" => {
                     assert!(

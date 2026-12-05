@@ -382,14 +382,19 @@ A refusal says which of two things is needed (v1.18.0):
   approval (`mismatch`, and the per-resource `approved_plan_mismatch`
   categories other than the ones below). Request again.
 - **A recipe change** when no approval can let the resource run: a resource
-  whose plan is unknown (`unknown_at_approval`, `approval_unusable`), one
-  that reads a value this path cannot bind (`undeterminable`), and every
-  type the tunnel refuses (`command`, `include`, `source`, the list below).
+  whose plan is unknown (`unknown_at_approval`, `approval_unusable`) and
+  every type the tunnel refuses (`command`, `include`, `source`, the list
+  below).
   Requesting or approving the same recipe again will not help. Keep those
   resources out of the recipe you request through the tunnel: put them in a
   separate recipe applied locally (`sinter apply`, with a local approval
   where one is needed and possible). A failed plan (`plan_failed`) is fixed
   first, then requested again.
+- **`undeterminable`**: what the resource would apply was determined when
+  it was approved but not at the run. Usually a value became unreadable on
+  the host after the approval (the reason says which): fix that, then
+  request again with a new plan and approval. Only if the resource reads a
+  value this path cannot bind does the recipe have to change.
 
 ## Not supported in v1.17.0
 

@@ -418,7 +418,10 @@ seconds, confirms three things separately:
 - the load (`safe_start_load=`): the configuration generation of that process
   started at or after the modification time of every restored file (the
   pidfile's last write and the oldest child, as in the reload-pending check
-  below; no file is left out because it could not be read);
+  below; no file is left out because it could not be read). When the restore
+  removed every file (the apply had only created files), there is no file
+  time to compare: the load is then reported as `by_bracket`, resting on the
+  files' absence before and after the start and the new invocation;
 - the files (`safe_start_files=`): after the start, every restored file still
   has its restored state and is the same file, unchanged, as before the start
   (identity, times and bytes). httpd reads its configuration when it starts,
