@@ -274,6 +274,38 @@ Variable names must be unique after include expansion.
 Duplicate variable names are validation errors.
 There is no override precedence in v0.1.
 
+4.4.1 Typed variable schemas (v1.18.0 V2)
+
+A declaration may add a schema: `type` and constraints. Without `type` the type is inferred from `value` exactly as before, and no constraint may be written (a constraint without `type` is a validation error).
+
+vars:
+  app_port: { type: int, min: 1, max: 65535, value: 8080 }
+  log_level: { type: string, enum: [debug, info, warn], value: info }
+  db_host: { type: string, format: fqdn, required: true }
+  vhosts:
+    type: list
+    max_items: 64
+    items:
+      type: map
+      fields:
+        server_name: { type: string, format: fqdn }
+        root: { type: string, format: abs_path }
+        tls: { type: bool, optional: true }
+    value: []
+  extra_opts: { type: map, values: { type: string }, optional: true }
+
+Types (closed): string, int, float, bool, list, map; they are the value types string, integer, float, boolean, list, map, and there is no implicit conversion (an integer is never a float or a string). Constraints (closed), by type: string: enum, format; int: min, max, enum; list: items, max_items (1..1024); map: fields (a closed set of keys; an entry may say `optional: true`, meaning the key may be missing) or values (any key, every value of one schema), not both; float and bool: none. Formats (closed, judged by Sinter's own parsers, no regular expressions): name (the inventory name rule), fqdn (at most 253 characters, no trailing dot, at least two labels of 1-63 letters, digits and hyphens not starting or ending with a hyphen, last label not all digits), ipv4, ipv6 (the standard textual forms, abbreviations included, no zone), ip, cidr (an address, `/`, a prefix within the family, no host bit set), abs_path (the managed path rule of §4.10), port (a decimal string 1..65535 without sign or leading zero), duration (`<digits><unit>` parts with units d, h, m, s, each at most once and in that order). A schema nests at most 8 levels of lists and maps.
+
+Declaration fields: value, sensitive, required, optional. With `type`, `value` may be left out when the variable is `required` (some later layer must give a value, else exit 2 `required_missing`) or `optional`. `optional: true` means: when no layer gives a value the variable is Absent (never null). It needs `type` and excludes `required`, `value` and `sensitive`. A `value` written with `type` must match the schema at load.
+
+Checks. Every layer is checked for the exact declared type as before (§19.5, §19.6); the final value after all layers (recipe default, bundle, environment and variables files, `--var`; through the tunnel the request's files) is checked against the whole schema in the static gate, before any resource is evaluated with it and before anything connects, at the CLI, the tunnel request tool, the approver and the runner. Violations, all exit 2: schema_type_mismatch, schema_enum, schema_range, schema_format, schema_unknown_field, schema_missing_field, schema_limit, required_missing. A message names the variable, a path inside it whose keys come from the schema (`vhosts[2].root`; a key of an open `values` map shows as `[<key>]`, an unknown key is not named) and the kind of constraint, never a value; for a sensitive variable only the class and the name. Variables are checked in name order and the first violation is reported, so the result is deterministic.
+
+Bounds of a typed value (schema_limit): at most 8 levels of nested lists and maps, 1024 list elements (or max_items), 1024 map keys, 65536 bytes per string. The work of a check is linear in the size of the value. An untyped declaration keeps its previous behaviour (no new bound). The bound of 256 KiB on a variable's canonical size (design §6.3) is applied with the shared canonical form of the approval binding (LOW-3 stage 1) and is not yet in force.
+
+Absent variables. An optional variable without a value is Absent (§7.9): only `defined()` and `??` read it, and a reference rooted at it stays Absent along its keys and indexes (`vars.opt.k ?? d` is `d`). A reference to an optional variable must be guarded in the text, whether or not a run gives it a value: inside `defined(...)`, as a non-last operand of `??`, or after `defined(<it>)` in an `&&` chain or `!defined(<it>)` in an `||` chain. Any other reference in a `when`, a `changed_when`, an interpolation or a template body is exit 2 `absent_unguarded` at load. A missing key of a map value (an optional field) is a run-time `missing_key` as before. An Absent variable is not part of `vars` of the model, of provenance or of the resolved-variables digest in this step; how it is bound by the approval digest is settled with LOW-3 stage 1.
+
+Tunnel and approvals. The schema is recipe text, so the recipe set digest of a tunnel request binds it. Sensitivity is unchanged: a schema never makes a variable sensitive or not.
+
 4.5 Includes
 
 include is an ordered list of relative or absolute recipe paths.
@@ -686,7 +718,7 @@ Limits.
 - One evaluation of one expression takes at most 10,000 steps (one per node visited, plus one per element an in compares or keys / values / items produces): evaluation_limit, a run-time error.
 - A reference reads its value in place and never copies it, so it costs the same whatever the size of the value. All evaluation of one load of a recipe, and of one run (plan, apply or audit) on one host, shares a total budget of 20,000,000 work units: one per step, plus one per value node and one per 8 bytes of string that an evaluation compares, scans, builds or copies out (the result of an expression, text put into an interpolated string). Exceeding it is evaluation_limit (at load: exit 2, a diagnostic in the MCP validate tool; in a run: an error), and every later evaluation in the same load or run fails too. Many small expressions over a large value therefore cannot add up to unbounded work (E0 audit finding M-1). Measuring a value for this budget never walks more than the budget left, and the left side of `in` is charged at least once, also against an empty list (recheck finding R-1). Plan and apply have separate budgets and do not see the same work: in plan a register is Unknown, so an expression over it is nearly free, while apply charges the size of the real register value (up to 1 MiB of captured output). A recipe that plans successfully can therefore stop in apply with evaluation_limit; the stop happens while evaluating that resource, before any change to it, with the earlier resources already applied, like any other run-time expression error (recheck finding R-2). The default 20,000,000 is kept.
 
-Not changed by E0: has_interpolation and the operate policy's literal checks (a value with {{ }} is not a literal whatever is inside it, so S-1, S-3, S-4, A-1 and F-1 still refuse such values through the tunnel); the namespaces available in each context (§7.3, design §4.4); the register rules (§10.5); template bodies render only {{ }} (§26.4). Recording the four outcomes of a condition (true / false / unknown / error), new namespaces (probes, resources, outputs), optional variables (Absent variables) and provenance of values come with later steps (W1, F1, F3, F4, V1, V2).
+Not changed by E0: has_interpolation and the operate policy's literal checks (a value with {{ }} is not a literal whatever is inside it, so S-1, S-3, S-4, A-1 and F-1 still refuse such values through the tunnel); the namespaces available in each context (§7.3, design §4.4); the register rules (§10.5); template bodies render only {{ }} (§26.4). Recording the four outcomes of a condition (true / false / unknown / error), new namespaces (probes, resources, outputs), optional variables (Absent variables) and provenance of values come with later steps (W1, F1, F3, F4, V1, V2). V2 (§4.4.1) adds Absent optional variables and makes a reference rooted at an Absent value stay Absent along the rest of its keys and indexes (before V2, `vars.environment.x` without `--env` was an error even inside `??` or `defined()`).
 
 8. Evaluation phases
 
@@ -1442,6 +1474,8 @@ Bundle variables. A bundle may hold `vars: {name: value}` (at most 1024): defaul
 Provenance. Every variable of every execution carries its layer (`recipe default`, `bundle <label>`, `vars`, `groups.<g>`, `hosts.<h>`, `command line`, `environment (--env)`), its file and that file's SHA-256, and the layers it overrides (labels and files only, never values). `sinter vars explain <recipe|bundle> [selector] [--env <e>] [--var …] [--vars-file …] [--format json]` runs the static gate of plan and shows, per execution, each variable's final value (`<redacted>` for a sensitive one), type, layer, file with SHA-256 and overridden layers; nothing is contacted and ssh is not run.
 
 Resolved-variables digest. Per execution, `resolved_vars_digest` is the SHA-256 of the canonical object `{schema: "sinter-resolved-vars/1", environment, recipe, host, vars: [{name, type, sensitive, layer, file_sha256, value | value_hmac | null}]}` (sorted by name). A sensitive value is left out (`null`): in this version a sensitive variable can only hold its recipe default, which the recipe text binds; local approvals use `value_hmac` with the controller key instead (§43.4). The digest of a run is the SHA-256 of `{schema: "sinter-resolved-vars-run/1", environment, executions: [{recipe, host, digest}]}` in run order. It is computed from the models that run, so it covers exactly the values applied.
+
+The unkeyed digest is not a protection of values: a non-sensitive value with few possibilities (a port, `true`/`false`, an environment name, a short `--var` value) can be guessed from it by trying candidates. Non-sensitive values are shown by plan diffs and `vars explain` anyway; only the keyed form (local approvals) resists guessing (AUDIT-V1 L-4).
 
 Output. With `--env`, `--var` or `--expect-vars-digest`, plan, apply, audit and validate print `vars: environment <e>, <n> variable(s), digest sha256:<run digest>` before anything connects and add `variables` to the JSON (`environment`, `resolved_vars_digest`, `variable_count`, and per execution `recipe`, `host`, `resolved_vars_digest` and the provenance entries without values); the text shows `environment: <e> (--env)`, the environment files and the bound inventory, and `resolved.environment` names them. Without these options the output is unchanged. `--expect-vars-digest <hex>` stops the run before contact with `vars_digest_mismatch` when the run digest differs.
 

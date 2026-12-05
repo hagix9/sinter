@@ -184,6 +184,31 @@ vars:
   [Host and group variables](/en/reference/cli/#host-and-group-variables)
   (available from v1.6.0).
 
+### Typed variables (*v1.18.0+*)
+
+```yaml
+vars:
+  app_port: { type: int, min: 1, max: 65535, value: 8080 }
+  db_host: { type: string, format: fqdn, required: true }
+  extra_opts: { type: map, values: { type: string }, optional: true }
+```
+
+- `type` is one of `string`, `int`, `float`, `bool`, `list`, `map`; values are never
+  converted (`8080` is not `"8080"`, `1` is not `1.0`). Without `type` the type comes
+  from `value`, as before, and no constraint may be written.
+- Constraints: `min` / `max` / `enum` for `int`; `enum` / `format` for `string`
+  (`name`, `fqdn`, `ipv4`, `ipv6`, `ip`, `cidr`, `abs_path`, `port`, `duration`);
+  `items` / `max_items` for `list`; `fields` (only these keys; a field may say
+  `optional: true`) or `values` (any key) for `map`.
+- With `type`, a `required` variable may leave out `value`; an `optional: true`
+  variable without a value from any layer is *absent*: read it only through
+  `defined(vars.x)` or `vars.x ?? default`. Any other reference is refused when the
+  recipe loads (`absent_unguarded`).
+- The final value (after the bundle, environment and variables files and `--var`) is
+  checked before any host is contacted: `schema_type_mismatch`, `schema_enum`,
+  `schema_range`, `schema_format`, `schema_unknown_field`, `schema_missing_field`,
+  `schema_limit`, `required_missing`. Messages never show the value.
+
 ## plugins
 
 *Available from v1.9.0.* Enables [Resource Plugins](/en/reference/resource-plugins/) by

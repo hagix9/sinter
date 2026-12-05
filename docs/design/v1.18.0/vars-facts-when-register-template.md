@@ -816,6 +816,52 @@ vars:
 
 2〜3 人日。依存: E0（Absent と `??`）。完了条件: §6.6 と DESIGN §4.4 の改訂。
 
+### 6.8 V2 実装（Phase A、2026-12-05）の設計判断と LOW-3 との統合点
+
+状態: **Phase A 実装（branch `work/v1.18.0-v2`、ローカル commit のみ）。** 正規化・承認 digest に依存しない部分を
+実装した。LOW-3 段階 1 の監査済みの正規化（型付き canonical form）と鍵付き digest が入った後に Phase B で統合する。
+独立監査は未実施。DESIGN §4.4.1 に規則を書いた。
+
+§6 が決めていない点は fail-closed の側を選び、次の判断として **Owner レビューの対象**とする。
+
+| ID | 判断 | 理由 |
+|---|---|---|
+| V2-D1 | 型は `string` `int` `float` `bool` `list` `map` の閉じた集合。別名（`integer` `boolean` など）は拒否 | §6.2 の例の語。`float` は既定値からの推論に既にある型なので含めた |
+| V2-D2 | 制約は `type` が必要。`type` の無い宣言は今と同じ推論（§6.5 の互換）で、制約を書けば exit 2 | 暗黙の型で制約を解釈しない |
+| V2-D3 | 制約の適用先: string = `enum` `format`、int = `min` `max` `enum`、list = `items` `max_items`、map = `fields` / `values`（排他）、float・bool = なし。他の組は exit 2。`max_items` は 1〜1024 | §6.2 に書かれた組だけ。float の範囲・列挙は等値・丸めの扱いが要るので入れない |
+| V2-D4 | `items` / `fields` / `values` の中では `type` と制約だけ。`fields` の項目だけ `optional` を書ける。`value` `required` `sensitive` は入れ子に書けない。項目名は `[A-Za-z0-9_.-]` 1〜128 文字 | 入れ子の既定値・秘密は §6 に無い |
+| V2-D5 | 最上位の `optional: true` は `type` が必要、`required` `value` `sensitive` と排他 | 既定値があれば Absent にならない。sensitive は層から値を受けられない（DESIGN §19.6）ので常に Absent になる |
+| V2-D6 | `type` があり `value` が無い宣言は `required` か `optional` が必要（どちらも無ければ exit 2） | 値の無い通常の変数を作らない |
+| V2-D7 | 上限（深さ 8、リスト 1024、マップ 1024、文字列 64 KiB）は `type` のある変数だけに適用。`type` の無い変数は今のまま | §6.5「`type` を書かない既存のレシピは今と同じ」 |
+| V2-D8 | 1 変数の正規化した大きさ 256 KiB は **Phase B**（LOW-3 の canonical form で測る）。Phase A では未適用 | 二つ目の正規化を作らない（Owner 指示 §6） |
+| V2-D9 | `format` の定義: `name` = inventory の名前の規則、`fqdn` = 253 文字以下・末尾の点なし・2 ラベル以上・各 1〜63 の英数字とハイフン（先頭・末尾はハイフン不可）・最後のラベルは数字だけ不可、`ipv4` / `ipv6` / `ip` = 標準の表記（省略形可、zone 不可）、`cidr` = アドレス/接頭長、**ホスト部が 0 のものだけ**、`abs_path` = DESIGN §4.10 の管理パスの規則、`port` = 文字列の 1〜65535（符号・先頭の 0 なし）、`duration` = `d` `h` `m` `s` の部分を各 1 回・この順（例 `1h30m`） | §6.2 は名前だけ。最も狭い解釈を選んだ（特に `cidr` のホスト部と `fqdn` の 1 ラベル拒否） |
+| V2-D10 | メッセージは区分・変数名・パス・期待する型や制約の種類だけ。パスのキーは `fields` の名前（スキーマ由来）だけを出し、`values` のキーは `[<key>]`、未知のキーは名前を出さない。sensitive は区分と変数名だけ | 値から取ったキーも値の一部として扱う（§4.7） |
+| V2-D11 | 最初の違反だけを報告する。変数は名前順、値は深さ優先・リストの添字順・マップのキーのバイト順 | 決定性 |
+| V2-D12 | `absent_unguarded` の静的判定: 参照が `defined(...)` の中、`??` の最後以外のオペランド（参照そのもの）、`&&` で前に `defined(<同じ変数>)`、`||` で前に `!defined(<同じ変数>)` がある場合だけ守られている。それ以外は、その実行で値が与えられていても読み込み時に exit 2。対象は `when`、`changed_when`、補間、template 本文 | 判定を実行ごとの値に依らせない。短絡評価で読まれない形だけを許す |
+| V2-D13 | Absent の参照の連鎖は Absent のまま（`vars.opt.k ?? d` は `d`）。E0 の評価器の `path` を直した（以前は根が Absent だとエラー） | §4.2 の「Absent は参照の連鎖の残りでも Absent のまま」 |
+| V2-D14 | Absent の optional 変数は model の `vars`・由来・`vars explain`・resolved-vars digest に出さない（Phase A）。値を与えれば現れるので、有無は今の digest でも区別される。明示的な表現は Phase B で LOW-3 の canonical form に合わせる | 統合点 I-1 |
+| V2-D15 | 途中の層は型の一致だけ（今と同じ）、スキーマ全体は層の合成後の最終値に対して凍結（freeze）の中で検査する。CLI・Tunnel の依頼・承認者・runner は同じ freeze を通る | §6.3 |
+| V2-D16 | スキーマ自体はローカル承認の digest に別に入れない（値は変数の拘束で、スキーマはレシピ本文で決まる）。Tunnel は `recipe_set` の SHA-256 で拘束（§6.5） | 統合点 I-4。Owner / LOW-3 の判断事項 |
+
+LOW-3 段階 1 との統合点（Phase B で配線する。Phase A では偽の正規化を作っていない）:
+
+- **I-1 Absent の拘束**: LOW-3 は「変数が存在しない場合も拘束を省略しない」。optional で Absent の変数を、
+  LOW-3 の canonical form で `{name, absent}` のように明示的に表すかを LOW-3 の API に合わせて決め、digest に入れる。
+- **I-2 型付きの既定値と `--var` の同値**: V2 は値の表現を変えない（暗黙の変換なし）。Phase B で、スキーマで検査した
+  既定値と、同じ値の `--var` が、LOW-3 の canonical form で同じ値の符号化になること（層は OD-L3-4 で別に拘束）を
+  テストで確かめる。
+- **I-3 256 KiB の上限**: `src/varschema.rs` の `CANONICAL_SIZE_INTEGRATION`。LOW-3 の canonical 符号化の長さで測り、
+  超えれば `schema_limit`。
+- **I-4 スキーマの拘束**: ローカル承認の digest にスキーマ（または recipe の digest）を入れるかを LOW-3 と決める
+  （V2-D16）。
+- **I-5 入れ子の型**: `[1.5]` と `["1.5"]` は V2 の検査では区別されるが、V1 の digest では衝突する（LOW-3 調査 G-4）。
+  LOW-3 の型付き正規化で閉じる。
+
+AUDIT-V1 の LOW（V2 の開始条件、将来機能台帳 §29）: L-4 は DESIGN §19.6 に「鍵なしの digest は値の保護ではない」を
+足した。L-5 は `--var` の値をすべての recipe の合成済みファイルで共有する（`Arc`）ようにした。環境ファイルの合成の
+recipe ごとの複写は残る（各 1 MiB 以下 × recipe_vars のファイル数。V2 は合成の構造を変えないので、再評価点は
+recipe_vars と環境の合成を作り直す時）。
+
 ---
 
 ## 7. V3 age で暗号化した秘密の変数（FR-061）

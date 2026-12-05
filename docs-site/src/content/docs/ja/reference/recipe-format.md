@@ -181,6 +181,30 @@ vars:
   [ホスト変数とグループ変数](/ja/reference/cli/#ホスト変数とグループ変数)を
   参照してください（v1.6.0 から利用できます）。
 
+### 型付きの変数（*v1.18.0 から*）
+
+```yaml
+vars:
+  app_port: { type: int, min: 1, max: 65535, value: 8080 }
+  db_host: { type: string, format: fqdn, required: true }
+  extra_opts: { type: map, values: { type: string }, optional: true }
+```
+
+- `type` は `string`、`int`、`float`、`bool`、`list`、`map` のどれかです。値は変換しません
+  （`8080` は `"8080"` ではなく、`1` は `1.0` ではありません）。`type` が無ければ今までどおり
+  `value` から型が決まり、制約は書けません。
+- 制約: `int` は `min` / `max` / `enum`、`string` は `enum` / `format`（`name`、`fqdn`、
+  `ipv4`、`ipv6`、`ip`、`cidr`、`abs_path`、`port`、`duration`）、`list` は `items` /
+  `max_items`、`map` は `fields`（このキーだけ。項目に `optional: true` を書けます）か
+  `values`（任意のキー）。
+- `type` があれば、`required` の変数は `value` を省略できます。`optional: true` の変数は、
+  どの層も値を与えなければ *absent* です。`defined(vars.x)` か `vars.x ?? 既定値` を通して
+  だけ読めます。それ以外の参照はレシピの読み込みで拒否します（`absent_unguarded`）。
+- bundle・環境ファイル・変数ファイル・`--var` を合成した最終の値を、ホストに接続する前に
+  検査します: `schema_type_mismatch`、`schema_enum`、`schema_range`、`schema_format`、
+  `schema_unknown_field`、`schema_missing_field`、`schema_limit`、`required_missing`。
+  メッセージに値は出ません。
+
 ## plugins
 
 *v1.9.0 から利用できます。* [Resource Plugins](/ja/reference/resource-plugins/) を `id` と

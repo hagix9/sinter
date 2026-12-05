@@ -45,6 +45,23 @@ All notable changes to Sinter are documented in this file.
   `vars: environment <e>, <n> variable(s), digest sha256:<hex>` and add `variables` (layers and
   files, no values) to the JSON; `apply --expect-vars-digest` stops a different resolution before
   contact (`vars_digest_mismatch`). Runs without these options are unchanged.
+- **Typed variable schemas (v1.18.0 V2, DESIGN §4.4.1).** A recipe variable may declare `type`
+  (`string`, `int`, `float`, `bool`, `list`, `map`; no aliases, no implicit conversion) and
+  constraints: `min`/`max`/`enum` (int), `enum`/`format` (string; `name`, `fqdn`, `ipv4`, `ipv6`,
+  `ip`, `cidr`, `abs_path`, `port`, `duration`, judged by Sinter's own parsers), `items`/`max_items`
+  (list), `fields` (closed keys, `optional: true` per field) or `values` (map). With `type`, a
+  `required` variable may omit `value` (no value from any layer is exit 2 `required_missing`), and an
+  `optional: true` variable without a value is Absent: only `defined()` and `??` read it, and an
+  unguarded reference in a `when`, `changed_when`, interpolation or template body is exit 2
+  `absent_unguarded` at load. The final value after every layer is checked in the static gate before
+  anything connects (CLI, tunnel request tool, approver and runner): `schema_type_mismatch`,
+  `schema_enum`, `schema_range`, `schema_format`, `schema_unknown_field`, `schema_missing_field`,
+  `schema_limit` (typed values: depth 8, 1024 list elements or `max_items`, 1024 map keys, 64 KiB
+  strings); messages show the variable, a schema path and the kind of constraint, never a value (a
+  sensitive variable: the class only). Declarations without `type` behave as before. A reference
+  rooted at an Absent value now stays Absent along its keys (`vars.opt.k ?? d`). The 256 KiB bound on a
+  variable's canonical size and the approval binding of Absent variables come with the shared
+  canonical form of LOW-3 stage 1 (not yet in force).
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented
