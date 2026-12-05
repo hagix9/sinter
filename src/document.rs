@@ -100,6 +100,95 @@ pub fn parse_file_value(path: &Path) -> Result<Value> {
     }
 }
 
+/// One entry of `vars:` (DESIGN §4.4; v1.18.0 V2 adds `type`, constraints and
+/// `optional`, see [`crate::varschema`]). Errors name the variable and the
+/// rule, never a value.
+fn parse_var_decl(name: &str, dm: &BTreeMap<String, Value>, origin: &str) -> Result<VarDecl> {
+    let fail = |m: String| SinterError::schema(format!("{}: variable {} {}", origin, name, m));
+    let flag = |key: &str| -> Result<bool> {
+        match dm.get(key) {
+            None => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(fail(format!("{} must be a boolean", key))),
+        }
+    };
+    let schema = crate::varschema::parse_decl_schema(dm)
+        .map_err(|e| fail(format!("has an invalid schema: {}", e)))?;
+    let sensitive = flag("sensitive")?;
+    let required = flag("required")?;
+    let optional = flag("optional")?;
+    let value = dm.get("value").cloned();
+    if value.as_ref().is_some_and(Value::is_null) {
+        return Err(SinterError::schema(format!(
+            "{}: variable {} may not be null",
+            origin, name
+        )));
+    }
+    if required && sensitive {
+        return Err(SinterError::schema(format!(
+            "{}: variable {} cannot be both required and sensitive: a variables file cannot set a sensitive variable",
+            origin, name
+        )));
+    }
+    if optional {
+        if required {
+            return Err(fail(
+                "cannot be both required and optional (required: a value must be given; optional: it may be absent)"
+                    .to_string(),
+            ));
+        }
+        if schema.is_none() {
+            return Err(fail(
+                "is optional and so needs type (there is no value to infer it from)".to_string(),
+            ));
+        }
+        if value.is_some() {
+            return Err(fail(
+                "cannot be optional and have a value (a variable with a default is never absent)"
+                    .to_string(),
+            ));
+        }
+        if sensitive {
+            return Err(fail(
+                "cannot be both optional and sensitive: no file, bundle or --var can give a sensitive variable a value, so it would always be absent"
+                    .to_string(),
+            ));
+        }
+    }
+    if value.is_none() {
+        if schema.is_none() {
+            return Err(SinterError::schema(format!(
+                "{}: variable {} is missing required field value",
+                origin, name
+            )));
+        }
+        if !required && !optional {
+            return Err(fail(
+                "has a type but no value: give it a value, or declare it required or optional"
+                    .to_string(),
+            ));
+        }
+    }
+    if let (Some(sch), Some(v)) = (&schema, &value) {
+        crate::varschema::validate(sch, v).map_err(|e| {
+            SinterError::schema(format!(
+                "{}: {} (recipe default)",
+                origin,
+                e.message(name, sensitive)
+            ))
+        })?;
+    }
+    Ok(VarDecl {
+        name: name.to_string(),
+        value,
+        sensitive,
+        required,
+        optional,
+        schema: schema.map(std::sync::Arc::new),
+        origin: origin.to_string(),
+    })
+}
+
 pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Document> {
     let map = root.as_map().ok_or_else(|| {
         SinterError::schema(format!("{}: recipe top level must be a map", origin))
@@ -148,51 +237,7 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
                 ))
             })?;
             only_fields(dm, VAR_FIELDS, &format!("{}: variable {}", origin, name))?;
-            let value = dm.get("value").ok_or_else(|| {
-                SinterError::schema(format!(
-                    "{}: variable {} is missing required field value",
-                    origin, name
-                ))
-            })?;
-            if value.is_null() {
-                return Err(SinterError::schema(format!(
-                    "{}: variable {} may not be null",
-                    origin, name
-                )));
-            }
-            let sensitive = match dm.get("sensitive") {
-                None => false,
-                Some(Value::Bool(b)) => *b,
-                Some(_) => {
-                    return Err(SinterError::schema(format!(
-                        "{}: variable {} sensitive must be a boolean",
-                        origin, name
-                    )))
-                }
-            };
-            let required = match dm.get("required") {
-                None => false,
-                Some(Value::Bool(b)) => *b,
-                Some(_) => {
-                    return Err(SinterError::schema(format!(
-                        "{}: variable {} required must be a boolean",
-                        origin, name
-                    )))
-                }
-            };
-            if required && sensitive {
-                return Err(SinterError::schema(format!(
-                    "{}: variable {} cannot be both required and sensitive: a variables file cannot set a sensitive variable",
-                    origin, name
-                )));
-            }
-            vars.push(VarDecl {
-                name: name.clone(),
-                value: value.clone(),
-                sensitive,
-                required,
-                origin: origin.to_string(),
-            });
+            vars.push(parse_var_decl(name, dm, origin)?);
         }
     }
 

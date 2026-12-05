@@ -213,42 +213,80 @@ const DOMAIN_FILES: &str = "sinter-approval-vars/2 files";
 /// Most names one mismatch message lists.
 pub const MAX_NAMES_SHOWN: usize = 20;
 
+/// The schemas of an execution's typed variables, by name (v1.18.0 V2,
+/// [`crate::model::Model::var_schemas`]).
+pub type VarSchemas = std::collections::BTreeMap<String, std::sync::Arc<crate::varschema::Schema>>;
+
 /// One variable as a local approval binds it: name, type, sensitivity,
 /// provenance (layer and file digest, OD-L3-4) and the typed value
-/// ([`crate::canonical`]). Never written anywhere; only digested with the
-/// controller key.
-fn binding_entry(v: &crate::model::VarDef) -> Result<J, crate::canonical::TooDeep> {
+/// ([`crate::canonical`]); for a typed variable also its schema (v1.18.0 V2,
+/// design §6.8 I-4). Never written anywhere; only digested with the
+/// controller key. An untyped variable's entry has no `schema` key, exactly
+/// as LOW-3 stage 1 bound it.
+fn binding_entry(
+    v: &crate::model::VarDef,
+    schema: Option<&crate::varschema::Schema>,
+) -> Result<J, crate::canonical::TooDeep> {
     let src = v.source.clone().unwrap_or_else(|| VarSource {
         layer: LAYER_DEFAULT.to_string(),
         ..Default::default()
     });
-    Ok(json!({
+    let mut e = json!({
         "name": v.name,
         "type": v.value.type_name(),
         "sensitive": v.sensitive,
         "layer": src.layer,
         "file_sha256": src.file_sha256,
         "value": crate::canonical::typed_json(&v.value)?,
-    }))
+    });
+    if let Some(schema) = schema {
+        e["schema"] = schema.binding_json();
+    }
+    Ok(e)
+}
+
+/// The entry of an `optional` variable no layer gave a value (v1.18.0 V2,
+/// design §6.8 I-1): bound explicitly, never omitted. It has `absent: true`
+/// and no `value`, `layer` or `file_sha256`, so it differs from the entry of
+/// every value (`null` included: a variable is never null). Optional
+/// variables are never sensitive (V2-D5) and always typed.
+fn absent_entry(name: &str, schema: Option<&crate::varschema::Schema>) -> J {
+    json!({
+        "name": name,
+        "absent": true,
+        "type": schema.map(|s| s.ty.value_type_name()),
+        "sensitive": false,
+        "schema": schema.map(crate::varschema::Schema::binding_json),
+    })
 }
 
 /// The variables binding of a local approval for one host (v1.18.0 LOW-3
-/// stage 1, DESIGN §43.4, OD-L3-1 (a), OD-L3-4, OD-L3-5):
+/// stage 1, DESIGN §43.4, OD-L3-1 (a), OD-L3-4, OD-L3-5; v1.18.0 V2 design
+/// §6.8 I-1, I-4):
 ///
 /// * `schema`: [`APPROVAL_BINDING_SCHEMA`];
 /// * `environment`: the name given to `--env`, or null;
-/// * `variables`: how many variables the execution has (0 is an explicit
-///   binding of "no variables", never an omission);
+/// * `variables`: how many variables the execution declares, Absent optional
+///   ones included (0 is an explicit binding of "no variables", never an
+///   omission);
 /// * `digest`: keyed digest of the whole set: environment, host, every
-///   variable (used or not, sensitive or not) with its type, provenance and
-///   typed value, and every variables or environment file consulted
+///   variable (used or not, sensitive or not, Absent or not) with its type,
+///   schema (typed variables), provenance and typed value, and every
+///   variables or environment file consulted
 ///   ([`crate::model::Model::var_files`], digests only);
-/// * `named`: for each non-sensitive variable, by name, a keyed digest of its
-///   entry, so a mismatch can name it (OD-L3-5);
+/// * `named`: for each non-sensitive variable (Absent ones included), by
+///   name, a keyed digest of its entry, so a mismatch can name it (OD-L3-5);
 /// * `sensitive_digest`: one keyed digest of all sensitive variables
 ///   together (their names are not listed: a mismatch there is reported
 ///   without a name);
 /// * `files_digest`: keyed digest of the files consulted.
+///
+/// `schemas` holds the schema of every typed variable and `absent` the
+/// Absent optional variables ([`crate::model::Model::var_schemas`],
+/// [`crate::model::Model::absent_vars`]). A name both in `vars` and in
+/// `absent` cannot come from a frozen model; it would be bound twice, which
+/// [`check_approval_binding`] refuses (names strictly ordered), so it fails
+/// closed.
 ///
 /// Every digest is HMAC-SHA256 with the controller key
 /// ([`crate::canonical::keyed_digest`], one domain each), so the request,
@@ -258,24 +296,37 @@ pub fn approval_binding(
     environment: Option<&str>,
     host: &str,
     vars: &std::collections::BTreeMap<String, crate::model::VarDef>,
+    schemas: &VarSchemas,
+    absent: &BTreeSet<String>,
     files: &[crate::varsfile::FileRef],
 ) -> Result<J, crate::canonical::TooDeep> {
     use crate::canonical::keyed_digest;
-    let mut all = Vec::with_capacity(vars.len());
+    // Name order over both kinds; a name in both yields two entries.
+    let mut entries: Vec<(&str, bool, J)> = Vec::with_capacity(vars.len() + absent.len());
+    for v in vars.values() {
+        let e = binding_entry(v, schemas.get(&v.name).map(|s| &**s))?;
+        entries.push((v.name.as_str(), v.sensitive, e));
+    }
+    for name in absent {
+        let e = absent_entry(name, schemas.get(name).map(|s| &**s));
+        entries.push((name.as_str(), false, e));
+    }
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut all = Vec::with_capacity(entries.len());
     let mut sensitive = Vec::new();
     let mut named = Vec::new();
-    for v in vars.values() {
-        let e = binding_entry(v)?;
-        if v.sensitive {
+    for (name, is_sensitive, e) in entries {
+        if is_sensitive {
             sensitive.push(e.clone());
         } else {
             named.push(json!({
-                "name": v.name,
+                "name": name,
                 "digest": keyed_digest(key, DOMAIN_VARIABLE, &e),
             }));
         }
         all.push(e);
     }
+    let count = all.len();
     let files: Vec<J> = files
         .iter()
         .map(|f| json!({"environment": f.environment, "sha256": f.sha256}))
@@ -289,7 +340,7 @@ pub fn approval_binding(
     Ok(json!({
         "schema": APPROVAL_BINDING_SCHEMA,
         "environment": environment,
-        "variables": vars.len(),
+        "variables": count,
         "digest": keyed_digest(key, DOMAIN_SET, &set),
         "named": named,
         "sensitive_digest": keyed_digest(key, DOMAIN_SENSITIVE, &J::Array(sensitive)),
@@ -571,12 +622,12 @@ pub fn cli_var_problems(
                     "--var {name}: recipe {} declares it sensitive; a sensitive variable cannot be given on the command line",
                     u.label
                 ));
-            } else if default.type_name() != cv.value.type_name() {
+            } else if default != cv.value.type_name() {
                 problems.push(format!(
                     "--var {name}: recipe {} declares {} {}, the command line gives {} {} (no conversion: quote a string, e.g. --var '{name}=\"...\"')",
                     u.label,
-                    article(default.type_name()),
-                    default.type_name(),
+                    article(default),
+                    default,
                     article(cv.value.type_name()),
                     cv.value.type_name()
                 ));
@@ -706,7 +757,16 @@ mod tests {
     }
 
     fn bind(vars: &BTreeMap<String, VarDef>, files: &[FileRef]) -> J {
-        approval_binding(&KEY, None, "web01", vars, files).unwrap()
+        approval_binding(
+            &KEY,
+            None,
+            "web01",
+            vars,
+            &Default::default(),
+            &Default::default(),
+            files,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -759,12 +819,30 @@ mod tests {
             "sensitive not named"
         );
         // Environment.
-        let env = approval_binding(&KEY, Some("prod"), "web01", &base, &[]).unwrap();
+        let env = approval_binding(
+            &KEY,
+            Some("prod"),
+            "web01",
+            &base,
+            &Default::default(),
+            &Default::default(),
+            &[],
+        )
+        .unwrap();
         assert_ne!(env["digest"], b0["digest"]);
         assert_eq!(env["environment"], "prod");
         // Another host.
         assert_ne!(
-            approval_binding(&KEY, None, "web02", &base, &[]).unwrap()["digest"],
+            approval_binding(
+                &KEY,
+                None,
+                "web02",
+                &base,
+                &Default::default(),
+                &Default::default(),
+                &[]
+            )
+            .unwrap()["digest"],
             b0["digest"]
         );
         // Provenance: same value from a file layer (OD-L3-4).
@@ -805,7 +883,16 @@ mod tests {
         moved.path = "elsewhere/x.yaml".into();
         assert_eq!(one["digest"], bind(&base, &[moved])["digest"]);
         // Keyed: another key, other digests.
-        let k2 = approval_binding(&[1u8; 32], None, "web01", &base, &[]).unwrap();
+        let k2 = approval_binding(
+            &[1u8; 32],
+            None,
+            "web01",
+            &base,
+            &Default::default(),
+            &Default::default(),
+            &[],
+        )
+        .unwrap();
         assert_ne!(k2["digest"], b0["digest"]);
         assert_ne!(k2["named"], b0["named"]);
         // Deterministic.
@@ -908,8 +995,16 @@ mod tests {
         assert_eq!(m, "variables differ: c (only in this run)");
         let m = binding_mismatch(&bind(&vars(1, "s1", true), &[]), &base, &none);
         assert_eq!(m, "variables differ: c (only in the approval)");
-        let env =
-            approval_binding(&KEY, Some("prod"), "web01", &vars(1, "s1", false), &[]).unwrap();
+        let env = approval_binding(
+            &KEY,
+            Some("prod"),
+            "web01",
+            &vars(1, "s1", false),
+            &Default::default(),
+            &Default::default(),
+            &[],
+        )
+        .unwrap();
         let m = binding_mismatch(&base, &env, &none);
         assert_eq!(
             m,
@@ -952,8 +1047,16 @@ mod tests {
         for _ in 0..=crate::canonical::MAX_DEPTH {
             v = Value::List(vec![v]);
         }
-        let e = approval_binding(&KEY, None, "h", &set(vec![var("x", v, false, None)]), &[])
-            .unwrap_err();
+        let e = approval_binding(
+            &KEY,
+            None,
+            "h",
+            &set(vec![var("x", v, false, None)]),
+            &Default::default(),
+            &Default::default(),
+            &[],
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("not shown"));
     }
 

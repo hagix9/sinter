@@ -1349,6 +1349,7 @@ pub fn host_label(name: &str, address: &str) -> String {
 /// An empty model: discover builds a plan-mode engine with no resource.
 pub fn empty_model() -> crate::model::Model {
     crate::model::Model {
+        absent_vars: std::collections::BTreeSet::new(),
         vars: BTreeMap::new(),
         resources: Vec::new(),
         handlers: Vec::new(),
@@ -1362,6 +1363,7 @@ pub fn empty_model() -> crate::model::Model {
         warnings: Vec::new(),
         plugins: None,
         writable_parents: Vec::new(),
+        var_schemas: Default::default(),
         var_files: Vec::new(),
     }
 }

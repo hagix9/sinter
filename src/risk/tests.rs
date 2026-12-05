@@ -1406,6 +1406,8 @@ fn no_vars(host: &str) -> serde_json::Value {
         None,
         host,
         &std::collections::BTreeMap::new(),
+        &Default::default(),
+        &Default::default(),
         &[],
     )
     .unwrap()

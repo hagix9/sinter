@@ -137,9 +137,16 @@ fn all(o: &Output) -> String {
 fn apply_with_other_variables_is_refused_before_contact() {
     let f = Fx::new();
     let key = f.store().key().unwrap();
-    let none =
-        sinter::varsresolve::approval_binding(&key, None, "127.0.0.1", &Default::default(), &[])
-            .unwrap();
+    let none = sinter::varsresolve::approval_binding(
+        &key,
+        None,
+        "127.0.0.1",
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &[],
+    )
+    .unwrap();
     let id = f.approve("127.0.0.1", none);
     assert_eq!(f.state_of(&id), "host=127.0.0.1 unused");
     let port = f.port.to_string();
