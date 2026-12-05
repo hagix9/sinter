@@ -589,14 +589,45 @@ versions. No extension is proposed; the 2027-01-24 review stays.
 
 ## 9. Open decisions for the Owner
 
+Status (2026-12-06, Owner decision OD-9 of the v1.18.0 round 2026-12-06-2:
+record the decisions already adopted; anything that needs a new decision or
+conflicts with an earlier Owner decision is reported, not decided here). Each
+status line names what the tree at work/v1.18.0 `29a3606e` implements; it
+changes no rule.
+
 1. L26: option A (no version in the embedded copy) vs B (build-time
    injection) vs D (move at step 2).
+   **Status: RECORDED — option A** (implementation note above; the embedded
+   resource reference carries no version).
 2. L26: adopt sub-step 2c (candidate `D` before freeze) and the full Linux
    verify-local at 12b (moves a cost from 17b to before approval).
+   **Status: RECORDED — both adopted** (RELEASE.md §Step 2c and §Step 12b:
+   the D-impacted product tests and the full `release/verify-local.sh` on the
+   local Linux VM at `D`).
 3. L27/L28: let `ci.yml` call `verify-local.sh --only …`; add the coverage
    job with pinned upload/download actions; skip policy (expected-skips list
    vs maximum count).
+   **Status: RECORDED — adopted as proposed**: `ci.yml` runs
+   `release/verify-local.sh --only …` (contract test
+   `release/tests/test_workflow_contract.py`), the coverage job uses
+   SHA-pinned `upload-artifact` / `download-artifact`, and the skip policy is
+   the committed list `release/expected-skips.txt` (not a maximum count).
 4. L29: separate-process writer vs binary-wide writer lock; whether to apply
    it to all 28 surveyed files in v1.18.0 or only to the gateway suite first.
+   **Status: RECORDED — separate-process writer** (`tests/common/exec_stub.rs`;
+   shared with `src/` and the gateway tests), applied to the surveyed stub
+   writers in v1.18.0, not to the gateway suite only. Not part of this record:
+   the acceptance runs of §5 (strace check, repeat loops) are evidence items,
+   not decisions.
 5. L20: the area for `install.sh` (new `installer` area vs `full_scope`).
+   **Status: interim only — `install.sh` stays in `full_scope`**
+   (`release/acceptance-impact.toml`: "an `installer` area is not decided
+   yet"). The choice of a separate `installer` area was not made; it needs
+   the acceptance-model owner and is reported to the Owner as still open,
+   not recorded as decided.
 6. L24: schedule of the infrastructure audit that covers 7d5f66c and L22.
+   **Status: not decided — reported.** The register keeps "check together in
+   the next infrastructure audit" (V117-L24), and no audited tree hash of the
+   adapter is recorded. Until an audit is scheduled and done, §6.3 applies: a
+   gate result produced with that adapter is reported as "adapter
+   self-reviewed only".
