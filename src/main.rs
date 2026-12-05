@@ -11173,6 +11173,8 @@ resources:
             ("with.vars", "    value: 2\n", "    value: 3\n"),
             ("condition", "    value: false\n", "    value: true\n"),
             ("literal vars", "names: [a, b]", "names: [a, c]"),
+            // The evaluated destination path (Owner §5.2).
+            ("path", "path: /etc/perf/t1.conf", "path: /etc/perf/t2.conf"),
         ] {
             let (fx, r) = t1_fx();
             let (id, _) = fx.plan_and_approve(&[&r]);
