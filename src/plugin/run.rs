@@ -1147,6 +1147,27 @@ impl Engine {
                             }
                         }
                     }
+                    // RECHECK-P4 N-1: the read before the second reload no
+                    // longer holds when that reload was not confirmed; read
+                    // the master again (read-only) so a parent that exited
+                    // on the second graceful restart is reported stopped.
+                    if v != super::probe::Verdict::Effective {
+                        running = match super::probe::running_master_named(
+                            &mut self.fs,
+                            pidfile,
+                            params.process.as_deref(),
+                        ) {
+                            Ok(Some(_)) => Some(true),
+                            Ok(None) => {
+                                service.push_str(&format!(
+                                    "; the service is not running after that reload; {}",
+                                    START_BY_HAND
+                                ));
+                                Some(false)
+                            }
+                            Err(_) => None,
+                        };
+                    }
                 }
             }
         }

@@ -1407,3 +1407,114 @@ fn l3_a_mixed_nginx_and_apache_run_keeps_the_no_reload_allow_list_per_plugin() {
     );
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
 }
+
+// ---------------------------------------------------------------------------
+// RECHECK-P4 remediation (N-1, RI-1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn n1_a_parent_that_exits_on_the_second_reload_is_reported_stopped() {
+    // RECHECK-P4 N-1: the first graceful restart is not effective, the
+    // restore puts the file back, the master is running, and the second
+    // graceful restart makes the parent exit. The state read before the
+    // second reload no longer holds: the master is read again, and the
+    // provenance, the handler text and the resource reason say stopped.
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut q = vec![named(100, "httpd"), ps(&[(101, 100, 500)])];
+    for i in 0..131 {
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(101, 100, 500 + i)]));
+    }
+    // running_master_named before the second reload, then its probe
+    // (before), then the parent is gone (probe poll, re-read).
+    q.extend([
+        named(100, "httpd"),
+        named(100, "httpd"),
+        ps(&[(101, 100, 700)]),
+    ]);
+    q.extend([gone(), gone(), gone(), gone()]);
+    let fake = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", q)
+        .with_observations("httpd", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("the service did not come back on the previous configuration"),
+        "{}",
+        why
+    );
+    assert!(
+        why.contains("the service is not running after that reload; "),
+        "{}",
+        why
+    );
+    assert!(
+        why.contains("fix the cause of the failure first"),
+        "{}",
+        why
+    );
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains("restore_reload_verdict=reload_failed restore_class=failed service_after_restore=stopped"),
+        "{}",
+        prov
+    );
+    assert!(!prov.contains("service_after_restore=running"), "{}", prov);
+    let d = docs(&r).reason.as_deref().unwrap().to_string();
+    assert!(d.starts_with("reverted on disk: "), "{}", d);
+    assert!(
+        d.ends_with("; the service is not running (Sinter does not start it)"),
+        "{}",
+        d
+    );
+    assert_eq!(reloads(&r), 2);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}
+
+#[test]
+fn ri1_a_restore_without_a_reload_of_a_file_changed_by_someone_else_is_impossible() {
+    // RECHECK-P4 RI-1 (AUDIT-P4 M-1, second variant): after the publication
+    // another step changes the published file (here an allow-listed `file`
+    // resource stands in for a third party), then a later resource fails
+    // before the handler. The restore without a reload finds the file
+    // changed since publication, writes nothing and is `impossible`.
+    let s = Setup::new();
+    let m = s
+        .model(&format!(
+            "{}{}resources:\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n  - id: edit\n    type: file\n    depends_on: [docs]\n    with:\n      path: {}\n      content: \"# edited\\n\"\n      mode: \"0644\"\n  - id: fails\n    type: file\n    depends_on: [edit]\n    with:\n      path: /var/lib/p4-missing-parent/x.txt\n      content: x\n",
+            HEAD, HANDLER, DOCS, SITE
+        ))
+        .unwrap();
+    let fake = running(host(), true).with_observations("httpd", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    let why = docs(&r).reason.as_deref().unwrap().to_string();
+    assert!(
+        why.starts_with(
+            "not reverted: the published file stays on disk (OD-P4 restore_impossible, restore_class=impossible); "
+        ),
+        "{}",
+        why
+    );
+    let note = docs(&r)
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .unwrap()
+        .clone();
+    assert!(
+        note.contains("changed after Sinter published it"),
+        "{}",
+        note
+    );
+    assert_eq!(reloads(&r), 0);
+    assert_eq!(
+        r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+        b"# edited\n",
+        "the other change is never overwritten"
+    );
+}

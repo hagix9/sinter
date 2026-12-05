@@ -1242,3 +1242,8 @@ product test of the no-reload allow-list; L-4 `OPTIONS` of
 would be a new check: Owner decision); L-5 the docs no longer say reason
 values are unchanged. Where: `src/plugin/run.rs`, `src/plugin/apache_tests.rs`,
 the guides.
+
+RECHECK-P4 (GO) N-1: when the reload after a restore is not confirmed, the
+master is read again (read-only), so `service_after_restore` reflects the
+state after that reload; RI-1: a test of the third-party-change variant of
+the restore without a reload (`impossible`).
