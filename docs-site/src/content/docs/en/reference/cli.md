@@ -201,7 +201,20 @@ types are unchanged.
   that would run, or a resource that reads `registers.*`, cannot be applied
   with `--approval`; a `command` whose `creates` / `removes` guard already
   holds (it does nothing) or whose `when` is false is accepted. Run other commands in a recipe applied
-  without an approval.
+  without an approval (see [command](/en/reference/resources/command/#approvals-and-the-tunnel)).
+- *What a refusal asks for (v1.18.0).* Each refusal says whether a new plan
+  and approval are enough or the recipe has to change:
+  `not_in_plan`, `disposition_differs`, `content_differs`,
+  `inputs_changed_since_plan`, `no_change_approved` and
+  `handler_not_approved` mean the target or the recipe changed since the
+  approval: re-plan and approve again. `unknown_at_approval` and
+  `approval_unusable` mean approving again will not help: the recipe has to
+  change. `undeterminable` also needs a recipe change while the resource
+  reads a value an approval path cannot bind (only a value that was merely
+  unavailable on the host this time is fixed on the host, then re-planned
+  and approved). `plan_failed`: fix why the plan failed first, then make a
+  new plan and approval. `approval_vars_mismatch` needs a new plan and
+  approval with the values to be used.
 - `sinter approvals list` shows each approval and whether it is unused, used
   or expired; a used approval without a final result is shown as interrupted,
   and one of an older format as `unsupported (older format)`.

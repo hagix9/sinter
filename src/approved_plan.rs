@@ -310,24 +310,33 @@ pub fn unusable(id: &str, e: &ApprovedResource) -> Option<String> {
     if !e.dispatched() {
         return None;
     }
-    let (category, why) = if e.unknown {
+    // v1.18.0 R0 (OD-10, REFUSAL-WORDING): what is needed instead is a
+    // change of the recipe (unknown, undeterminable) or of the cause of the
+    // failed plan; never only a new approval.
+    let (category, why, instead) = if e.unknown {
         (
             "unknown_at_approval",
             "what it would do is not known when it is planned (plan never runs a command, so a command that would run is unknown unless a creates or removes guard already holds; a value read from registers.* is also unknown)",
+            "the recipe has to change: keep it out of the approved run (for example in a separate recipe applied without an approval), or make what it does known in the plan (for a command, a creates or removes guard that already holds)",
         )
     } else if matches!(e.execution.as_str(), "failed" | "indeterminate") {
-        ("plan_failed", "its plan failed")
+        (
+            "plan_failed",
+            "its plan failed",
+            "fix why its plan failed (the plan says why), then make a new plan and approval",
+        )
     } else if e.applied_digest.is_none() {
         (
             "undeterminable",
             "what it would apply cannot be determined when it is planned (an input this approval path cannot bind)",
+            "the recipe has to change: keep it out of the approved run (for example in a separate recipe applied without an approval)",
         )
     } else {
         return None;
     };
     Some(format!(
-        "{}: {}: {}: {}; an apply with an approval would refuse it before changing anything for it, so approving it again will not help: keep it out of the approved run, or make what it does known in the plan",
-        UNUSABLE, id, category, why
+        "{}: {}: {}: {}; an apply with an approval would refuse it before changing anything for it, so approving it again will not help: {}",
+        UNUSABLE, id, category, why, instead
     ))
 }
 
@@ -390,20 +399,44 @@ pub const CATEGORIES: &[&str] = &[
     "handler_not_approved",
 ];
 
+/// What an operator needs after an AB1 refusal of `category` (v1.18.0 R0,
+/// Owner decision OD-10, REFUSAL-WORDING): a new plan and approval when the
+/// target or the recipe changed since the approval; a change of the recipe
+/// when no approval can let the resource run (approving again will not
+/// help); fixing the cause first when its plan failed. Never a value.
+pub fn next_step(category: &str) -> &'static str {
+    match category {
+        // Unknown in every plan (AB1-M1).
+        "unknown_at_approval" => {
+            "approving it again will not help (see approval_unusable): the recipe has to change: keep it out of the approved run (for example in a separate recipe applied without an approval), or make what it does known in the plan"
+        }
+        // An unknown value or an input this path cannot bind: structural
+        // unless the value was only unavailable on the host this time.
+        "undeterminable" => {
+            "approving it again will not help while it reads a value an approval path cannot bind (registers.*, or an input this path refuses): change the recipe to keep it out of the approved run; only if a value it reads was merely unavailable on the host this time, fix that, then re-plan and approve again"
+        }
+        "plan_failed" => {
+            "approving the same plan again will not help: fix why its plan failed, then re-plan and approve again"
+        }
+        // not_in_plan, disposition_differs, content_differs,
+        // inputs_changed_since_plan, no_change_approved,
+        // handler_not_approved: the target or the recipe changed since the
+        // approval.
+        _ => "the target or the recipe changed since it was approved: re-plan and approve again (a new plan and approval are needed)",
+    }
+}
+
 /// The message of an AB1 refusal of resource (or handler) `id`: reason
 /// code, id, category and a fixed reason; never a value, digest or path.
 pub fn refusal(id: &str, category: &str, why: &str) -> String {
     debug_assert!(CATEGORIES.contains(&category));
-    // A resource unknown when it was approved is unknown in every plan
-    // (AB1-M1): approving it again cannot help.
-    let next = if category == "unknown_at_approval" {
-        "approving it again will not help (see approval_unusable)"
-    } else {
-        "re-plan and approve again"
-    };
     format!(
         "{}: {}: {}: {}; nothing was changed for this resource, {}",
-        MISMATCH, id, category, why, next
+        MISMATCH,
+        id,
+        category,
+        why,
+        next_step(category)
     )
 }
 
@@ -786,6 +819,72 @@ mod tests {
             "handlers_pending": handlers,
         });
         ApprovedPlan::from_host_plan(&h).unwrap()
+    }
+
+    /// v1.18.0 R0 (Owner OD-10, REFUSAL-WORDING): a refusal says whether a
+    /// new plan and approval are enough or the recipe has to change; a
+    /// structural refusal never tells the operator only to approve again.
+    #[test]
+    fn r0_refusal_wording_tells_a_new_approval_from_a_recipe_change() {
+        for c in CATEGORIES {
+            let m = refusal("r1", c, "a reason");
+            assert!(m.starts_with("approved_plan_mismatch: r1: "), "{m}");
+            assert!(m.contains("nothing was changed for this resource"), "{m}");
+            match *c {
+                "unknown_at_approval" => {
+                    assert!(
+                        m.contains("approving it again will not help (see approval_unusable)"),
+                        "{m}"
+                    );
+                    assert!(m.contains("the recipe has to change"), "{m}");
+                    assert!(!m.contains("re-plan and approve again"), "{m}");
+                }
+                "undeterminable" => {
+                    assert!(m.contains("approving it again will not help while"), "{m}");
+                    assert!(m.contains("change the recipe"), "{m}");
+                }
+                "plan_failed" => {
+                    assert!(
+                        m.contains("approving the same plan again will not help"),
+                        "{m}"
+                    );
+                    assert!(m.contains("fix why its plan failed"), "{m}");
+                }
+                _ => {
+                    assert!(
+                        m.contains(
+                            "re-plan and approve again (a new plan and approval are needed)"
+                        ),
+                        "{m}"
+                    );
+                    assert!(!m.contains("will not help"), "{m}");
+                }
+            }
+        }
+        let unknown = ApprovedResource {
+            disposition: "normal".into(),
+            execution: "succeeded".into(),
+            change: "unknown".into(),
+            unknown: true,
+            applied_digest: None,
+            inputs_digest: None,
+        };
+        let m = unusable("c1", &unknown).unwrap();
+        assert!(
+            m.contains("approving it again will not help: the recipe has to change"),
+            "{m}"
+        );
+        assert!(
+            m.contains("separate recipe applied without an approval"),
+            "{m}"
+        );
+        let failed = ApprovedResource {
+            execution: "failed".into(),
+            unknown: false,
+            ..unknown
+        };
+        let m = unusable("c1", &failed).unwrap();
+        assert!(m.contains("fix why its plan failed"), "{m}");
     }
 
     #[test]

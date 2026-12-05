@@ -60,6 +60,37 @@ description: Execute a program on the target with exact argv and a fixed environ
 - Non-success exit code → failed resource; remaining resources blocked
   (fail-fast).
 
+## Approvals and the tunnel
+
+`plan` never runs a command, so what a `command` that would run does is
+unknown in every plan. Approvals bind what each resource will do (v1.18.0),
+so such a command cannot be approved:
+
+- **Local approvals** (`plan --approval-request`, `sinter approve`,
+  `apply --approval`): a `command` that would run, or any resource that reads
+  `registers.*`, is refused as `approval_unusable` before a request is
+  written, by `sinter approve` and when an approval is loaded. Approving it
+  again will not help; **the recipe has to change**. A `command` whose
+  `creates` / `removes` guard already holds when the request is made (it does
+  nothing, `guard_satisfied`) or whose `when` is false is accepted.
+- **Tunnel** (`sinter_request_apply`): `command` resources are always refused,
+  as before.
+
+Approvals are needed only for connection-risk resources (R, and C resources
+on the management path). Split such a recipe in two:
+
+1. a recipe with the resources that need an approval and no `command` that
+   would run, applied with `plan --approval-request` / `sinter approve` /
+   `apply --approval`;
+2. a recipe with the commands (and what depends on their `register`),
+   applied with a plain `sinter apply` and no approval.
+
+Keep the order explicit (apply one recipe, check, then the other); a guard
+(`creates` / `removes`) or a `when` lets the command recipe do nothing when
+it has nothing to do. Sinter adds no warning of its own for this case; the
+refusal is the signal. Whether a `command` could be approved by binding its
+argv is not decided (it is not implemented).
+
 ## Platform notes
 
 Applies to all supported targets. `program` must be an absolute path on the

@@ -374,6 +374,23 @@ you change `host_lock_dir`, change the unit's `ReadWritePaths=` too. The runner 
 5. When the host state is understood, request again; a fresh plan and a new
    approval are required.
 
+## When a request or a run is refused: new approval or recipe change
+
+A refusal says which of two things is needed (v1.18.0):
+
+- **A new plan and approval** when the host or the recipe changed since the
+  approval (`mismatch`, and the per-resource `approved_plan_mismatch`
+  categories other than the ones below). Request again.
+- **A recipe change** when no approval can let the resource run: a resource
+  whose plan is unknown (`unknown_at_approval`, `approval_unusable`), one
+  that reads a value this path cannot bind (`undeterminable`), and every
+  type the tunnel refuses (`command`, `include`, `source`, the list below).
+  Requesting or approving the same recipe again will not help. Keep those
+  resources out of the recipe you request through the tunnel: put them in a
+  separate recipe applied locally (`sinter apply`, with a local approval
+  where one is needed and possible). A failed plan (`plan_failed`) is fixed
+  first, then requested again.
+
 ## Not supported in v1.17.0
 
 Refused through the tunnel: `command` resources and handlers, `include`,

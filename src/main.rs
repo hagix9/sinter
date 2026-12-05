@@ -5257,11 +5257,7 @@ fn approved_plan_mismatch_line(host: &str, m: &serde_json::Value) -> String {
         who,
         ids("changed"),
         ids("not_run"),
-        if m["category"] == "unknown_at_approval" {
-            "approving it again will not help (see approval_unusable)"
-        } else {
-            "re-plan and approve again"
-        },
+        sinter::approved_plan::next_step(m["category"].as_str().unwrap_or("")),
     ))
 }
 

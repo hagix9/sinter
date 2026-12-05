@@ -61,6 +61,37 @@ description: 正確な argv と固定された環境でターゲット上のプ�
 - 成功でない終了コード → リソース失敗。残りのリソースは blocked
   （fail-fast）。
 
+## 承認と Tunnel
+
+`plan` はコマンドを実行しないので、実行される `command` が何をするかは
+どの plan でも不明です。承認は各資源が何をするかを束縛する
+（v1.18.0）ため、このような command は承認できません。
+
+- **ローカルの承認**（`plan --approval-request`、`sinter approve`、
+  `apply --approval`）: 実行される `command` や `registers.*` を読む資源は、
+  依頼を書く前、`sinter approve`、承認の読み込みの時点で
+  `approval_unusable` として拒否します。承認し直しても通りません。
+  **レシピの変更が必要です。** 依頼の時点で `creates` / `removes` の guard
+  がすでに成り立つ（何もしない、`guard_satisfied`）`command` と、`when`
+  が false の `command` は受け付けます。
+- **Tunnel**（`sinter_request_apply`）: `command` 資源はこれまでどおり常に
+  拒否します。
+
+承認が必要なのは接続リスクのある資源（R と、管理経路上の C）だけです。
+そのようなレシピは二つに分けます。
+
+1. 承認が必要な資源を持ち、実行される `command` を持たないレシピ。
+   `plan --approval-request` / `sinter approve` / `apply --approval` で
+   適用します。
+2. command（とその `register` に依存する資源）を持つレシピ。承認なしの
+   `sinter apply` で適用します。
+
+順序は明示的にします（一方を適用して確認してから、もう一方）。guard
+（`creates` / `removes`）や `when` を使うと、command のレシピはすること
+が無いときに何もしません。この場合に Sinter が独自の警告を出すことは
+ありません。拒否がその合図です。`command` の argv を束縛して承認できる
+ようにするかどうかは決まっていません（実装されていません）。
+
 ## プラットフォームに関する補足
 
 すべての対応ターゲットに適用されます。`program` はターゲット上の

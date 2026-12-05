@@ -323,6 +323,15 @@ All notable changes to Sinter are documented in this file.
   tunnel already refused `command` resources and unknown plans, so nothing changes there. A `command` whose `creates` / `removes` guard already holds when the request is made
   (it does nothing) or whose `when` is false is accepted; a resource that reads `registers.*` is
   refused likewise. Run such commands in a recipe applied without an approval.
+- **Approval refusals tell a new approval from a recipe change (v1.18.0 R0, Owner decisions
+  OD-1/OD-10; wording only, behaviour unchanged).** `approved_plan_mismatch` (per resource and in
+  the run summary) and `approval_unusable` now say what is needed: a new plan and approval when
+  the target or the recipe changed since the approval; a recipe change (approving again will not
+  help) for `unknown_at_approval`, for `approval_unusable` and for `undeterminable` while the
+  resource reads a value an approval path cannot bind; fixing the cause first for `plan_failed`.
+  The `command` reference, the CLI reference, the tunnel apply guide and the `sinter-safe-apply`
+  Skill (en/ja) describe splitting a recipe into an approved part and a part with commands
+  applied without an approval. No new warning is added.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

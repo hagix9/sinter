@@ -114,6 +114,40 @@ sinter approvals list                                         # unused, used, ex
   `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
   after a cut connection is never guaranteed.**
 
+## Recipes with `command` and approvals (v1.18.0+)
+
+Plan never runs a `command`, so what one that would run does is unknown in
+every plan, and an approval cannot bind it:
+
+- A local approval refuses a `command` that would run, or a resource that
+  reads `registers.*` (`approval_unusable` before the request is written,
+  and at `sinter approve` and when the approval is loaded). A `command`
+  whose `creates` / `removes` guard already holds (it does nothing) or whose
+  `when` is false is accepted.
+- The tunnel refuses every `command` resource.
+
+When a recipe mixes connection-risk resources (which need an approval) with
+commands, suggest splitting it: one recipe with the approved resources and no
+`command` that would run, applied with `plan --approval-request` / `sinter
+approve` / `apply --approval`; another with the commands (and what reads their
+`register`), applied by the person with a plain `sinter apply`, in an explicit
+order. Guards or `when` let the command recipe do nothing when nothing is to
+be done. This is a recipe change the person decides; never move a command
+into the approved recipe or the tunnel to get around the refusal, and never
+present the split as making the commands approved.
+
+Tell the two kinds of refusal apart when suggesting a next step:
+
+- **New plan and approval**: the target or the recipe changed since the
+  approval (`approval_vars_mismatch`, `approved_plan_mismatch` with
+  `not_in_plan`, `disposition_differs`, `content_differs`,
+  `inputs_changed_since_plan`, `no_change_approved`, `handler_not_approved`,
+  `snapshot_host_changed`, a tunnel `mismatch`).
+- **Recipe change** (approving again will not help): `approval_unusable`,
+  `unknown_at_approval`, `undeterminable` while the resource reads a value an
+  approval path cannot bind, and every type the tunnel refuses.
+  `plan_failed`: fix the cause first, then a new plan and approval.
+
 ## Tunnel apply: what is refused before anything runs (v1.18.0+)
 
 A request through the tunnel is refused at the request, again when the Owner

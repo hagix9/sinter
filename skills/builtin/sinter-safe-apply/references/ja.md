@@ -101,6 +101,39 @@ sinter approvals list                                         # 未使用、使�
   ロールバック付きの NetworkManager チェックポイントを使います。**接続が切れた後
   の復旧は決して保証されません。**
 
+## `command` を含むレシピと承認（v1.18.0+）
+
+plan は `command` を実行しないので、実行される command が何をするかは
+どの plan でも不明で、承認はそれを束縛できません。
+
+- ローカルの承認は、実行される `command` や `registers.*` を読む資源を
+  拒否します（依頼を書く前、`sinter approve`、承認の読み込みの時点で
+  `approval_unusable`）。`creates` / `removes` の guard がすでに成り立つ
+  （何もしない）`command` と、`when` が false の `command` は受け付けます。
+- tunnel はすべての `command` 資源を拒否します。
+
+接続リスクのある資源（承認が必要）と command が混ざったレシピには、
+分割を提案します。承認する資源を持ち、実行される `command` を持たない
+レシピを `plan --approval-request` / `sinter approve` / `apply --approval`
+で適用し、command（とその `register` を読む資源）を持つ別のレシピを、
+人が承認なしの `sinter apply` で、順序を明示して適用します。guard や
+`when` を使うと、command のレシピはすることが無いときに何もしません。
+これは人が決めるレシピの変更です。拒否を避けるために command を承認する
+レシピや tunnel に移してはいけません。また、分割で command が承認された
+かのように説明してはいけません。
+
+次の手順を提案するときは、二種類の拒否を区別します。
+
+- **新しい plan と承認**: 承認の後にターゲットかレシピが変わった場合
+  （`approval_vars_mismatch`、`not_in_plan`・`disposition_differs`・
+  `content_differs`・`inputs_changed_since_plan`・`no_change_approved`・
+  `handler_not_approved` の `approved_plan_mismatch`、
+  `snapshot_host_changed`、tunnel の `mismatch`）。
+- **レシピの変更**（承認し直しても通らない）: `approval_unusable`、
+  `unknown_at_approval`、承認経路が束縛できない値を読む限りの
+  `undeterminable`、tunnel が拒否するすべての type。`plan_failed` は、
+  まず原因を直してから新しい plan と承認を作ります。
+
 ## Tunnel apply: 実行前に拒否されるもの（v1.18.0+）
 
 トンネル経由の依頼は、依頼の時点、Owner が承認を準備する時点、runner の時点の
