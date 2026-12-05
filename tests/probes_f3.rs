@@ -742,7 +742,10 @@ fn syntax2_template_bodies_cannot_read_sensitive_probe_fields() {
         "fi-c7",
         "{% if probes.nope.kind == \"file\" %}x\n{% endif %}",
     );
-    let e = sinter::model::load_model(&p).err().expect("loaded").message;
+    let Err(e) = sinter::model::load_model(&p) else {
+        panic!("fi-c7: loaded");
+    };
+    let e = e.message;
     assert!(e.contains("is not a declared probe"), "{e}");
 }
 
