@@ -133,7 +133,7 @@ file would never be loaded.
 | `redirect` | Up to 16 tables `{ path, to, status }`: `Redirect <status> <path> <to>`. `path` is a URL path (`/...`), `to` an `http` or `https` URL with a host name, `status` 301 (default), 302, 303, 307 or 308. |
 | `proxy` | Up to 16 tables `{ path, backend, reverse }`: `ProxyPass <path> <backend>` and, unless `reverse: false`, `ProxyPassReverse`. `path` and the backend's path end with `/`; the backend is an `http` URL. Rendered longest path first. |
 | `listen` | `true` also writes `Listen <port>` for every port, after the port checks below (default `false`: the package's `Listen` is used). |
-| `enabled` | `false` disables the site: the file then holds only a comment and defines nothing (validated, published and reloaded like any change). |
+| `enabled` | `false` disables the site: the file then holds only a comment and defines nothing (validated, published and reloaded like any change). It applies to this Sinter-owned site only: the package's default sites (`welcome.conf` on EL, `000-default` on Ubuntu) are never enabled, disabled or otherwise managed. |
 
 The file also has a `<Directory>` section for the document root with
 `AllowOverride None` and `Require all granted`. Every value must be literal.

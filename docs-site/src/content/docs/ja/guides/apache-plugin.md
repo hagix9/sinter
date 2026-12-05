@@ -130,7 +130,7 @@ handler は論理操作 `reload` を名指しします。Ubuntu では Sinter �
 | `redirect` | 最大 16 個の表 `{ path, to, status }`。`Redirect <status> <path> <to>` になります。`path` は URL のパス (`/...`)、`to` はホスト名を持つ `http` か `https` の URL、`status` は 301 (既定)、302、303、307、308。 |
 | `proxy` | 最大 16 個の表 `{ path, backend, reverse }`。`ProxyPass <path> <backend>` と、`reverse: false` でなければ `ProxyPassReverse` になります。`path` と backend のパスは `/` で終わり、backend は `http` の URL です。長いパスから順に書きます。 |
 | `listen` | `true` にすると、後述のポート確認の後、各ポートの `Listen <port>` も書きます (既定 `false` で、パッケージの `Listen` を使います)。 |
-| `enabled` | `false` でサイトを無効にします。ファイルはコメントだけになり、何も定義しません (ほかの変更と同じく検証、公開、reload します)。 |
+| `enabled` | `false` でサイトを無効にします。ファイルはコメントだけになり、何も定義しません (ほかの変更と同じく検証、公開、reload します)。対象はこの Sinter 管理のサイトだけです。パッケージの既定のサイト (EL の `welcome.conf`、Ubuntu の `000-default`) を有効・無効にしたり管理したりすることはありません。 |
 
 ファイルには、ドキュメントルートの `<Directory>` セクション (`AllowOverride None` と
 `Require all granted`) も入ります。値はすべてリテラルでなければなりません。`with` と
