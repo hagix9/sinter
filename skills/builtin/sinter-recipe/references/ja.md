@@ -84,6 +84,15 @@ handlers: []                     # 任意
   `facts.os.version`、`facts.os.version_major`（v1.5.1+、整数）、`facts.arch`、
   `registers.<name>.<field>`、`item`、`result.<field>`（`changed_when` 内）、
   `template.<name>`（テンプレート）。
+- v1.18.0 で追加された facts: `facts.os.id`、`facts.os.id_like`（リスト）、
+  `facts.kernel.release`、`facts.kernel.version`、`facts.cpu.count`、
+  `facts.memory.total_bytes`、`facts.swap.total_bytes`、`facts.swap.free_bytes`、
+  `facts.virtualization.type`、`facts.virtualization.container`、
+  `facts.boot.firmware`、`facts.uptime_seconds`、`facts.boot.id`。対象が返さない
+  ものは unknown（`fact_unavailable`）で、false にはなりません。plan は unknown を
+  示し、apply は変更の前にその資源を失敗させます。承認は当面これらを拒否します
+  （`refused_until_snapshot_reuse`）。トンネルや `--approval` で適用するレシピには
+  使わないでください。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
   短絡評価。関数も裸の識別子もありません。
 - `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness

@@ -1380,6 +1380,44 @@ R2 の対応（再レビューの案 (a) を採る）:
 - 工数 3〜4 人日（AB1 は別の工程）。依存: F1 と同時に枠を作る（取得元と時刻の記録は F1 の
   中で使う。§17.1 の依存は「F1 と同時」で、循環ではない）、E0。
 
+### 11.10 F1 + F4 の実装で決めたこと（2026-12-05、未リリース。独立監査の前）
+
+- **SR1 のスナップショットの構造（S2-5）**: `facts::FactSnapshot`。接続時の取得（generation 0）の
+  `Facts` の複製で、実行中の無効化（`stale`）を含まない。各 fact の §11.2 の記録（`FactRecord`:
+  `source`、`collected_at`、`generation`、`status`）を持つ。`host_identity()` が `(boot.id, hostname)`
+  を返す（`boot.id` が取れていなければ `None` で、同じホストの証明にならない）。`probe_count()` は
+  F3 が無いので常に 0（probes を足す場所は `FactSnapshot` と `ResourceInputs` の `probes`）。
+  `RunReport.fact_snapshot` と `Engine.fact_snapshot` に入る。`Engine::with_snapshot` と
+  `snapshot_host_changed` の照合は SR1 で作る（この工程では作らない）。
+- **取得は参照された facts だけ**: 実行が問い合わせるのは、資源が参照した facts（`FactRefs`: `when`、
+  `with` の値と補間、`changed_when`、template の本文）のクエリだけ（`facts::queries_for`）。参照の
+  無いレシピは追加のコマンドを 1 つも実行しない（既存のコマンド数の固定試験がそのまま通る）。
+  **SR1 への引き継ぎ**: 承認の経路の再 plan では、参照の有無にかかわらず `FactQuery::BootId` を
+  取る必要がある（§11.8 の同じホストの確認のため）。
+- **inputs_digest の本体**: `sinter-resource-inputs/1`。参照した各 fact の名前と状態（`ok` の値は
+  `src/canonical.rs` の typed 形式、`unavailable` は原因、`stale` は資源 id）と、空の `probes`。
+  時刻と取得元は入れない（同じ状態は別の実行でも同じ digest）。変数は段階 1 の `vars` の拘束が
+  別に持つので入れない。鍵は controller の `approval.key`（`canonical::keyed_digest`）。資源ごとに、
+  評価の時点（それより前の資源による無効化の後）の値で作る。
+- **承認の形式**: ローカルの依頼 / 記録の schema の名前は `/2` のまま（v1.18.0 は未リリース。`/3` は
+  Tunnel の `sinter-approval/3` と紛らわしい。L3S1-L1）。`content.inputs_schema` と、資源ごとの
+  `fact_refs` と `inputs_digest`、記録の `inputs_schema` と `changes[*].inputs_digest` を必須にし、
+  無いもの・不正なものは明示の拒否（自動の互換は無い）。Tunnel の依頼 `/2`、承認 `/3` は変えない
+  （Tunnel の `inputs_digest` は AB1 の `/4` で入れる）。
+- **§11.7 の暫定の拒否の実装**: `refused_until_snapshot_reuse`（F1 で増えた facts と、facts でない
+  名前を、どこで参照しても）と `refused_volatile_fact`（`uptime_seconds`、`swap.free_bytes` を
+  `with`、template の本文、`changed_when` に入れたとき。恒久）。v0.1 の 6 つの facts は通す。
+  Tunnel の request tool・approver・co-sign・runner（`operate::policy::refusals`）、ローカルの
+  `plan --approval-request` と `apply --approval`（`main.rs` の `risk_gate`、接続の前）、
+  `sinter approve`（依頼の `fact_refs` の検査）。`refused_until_approved_plan_binding` は、この工程では
+  引き金が無い（probes・`resources.*` は予約名のまま、`allow_skipped` も `refresh` も無い）。
+- **記録の時刻**: plan / apply / audit の JSON と MCP の `fact_records` には `collected_at` を
+  出さない（記録とスナップショットには持つ）。同じ状態の文書が同じバイトになる既存の契約
+  （batching の有無、audit の policy の各モード、MCP の 2 つの世代）を守るため。§11.2 からの
+  逸脱で、Owner の判断事項として報告する。
+- **新しい理由コード**: `fact_stale`（設計は probes の `probe_stale` だけを名付けていた）。
+  audit では `fact_unavailable` の `when` を Error とする（drift や not applicable にしない）。
+
 ---
 
 ## 12. W1 when の拡張

@@ -64,6 +64,20 @@ All notable changes to Sinter are documented in this file.
   typed variable's schema with its value and binds an Absent optional variable explicitly (never
   omitted), so giving it a value, or changing a schema, after approval is `approval_vars_mismatch`
   before any contact. The tunnel formats are unchanged.
+- **More facts, with records (v1.18.0 F1 + F4, DESIGN §11).** New facts: `os.id`,
+  `os.id_like`, `kernel.release`, `kernel.version`, `cpu.count`, `memory.total_bytes`,
+  `swap.total_bytes`, `swap.free_bytes`, `virtualization.type`, `virtualization.container`,
+  `boot.firmware`, `uptime_seconds` and `boot.id`. They are read with fixed, read-only commands (no
+  shell, at most 64 KiB per answer), only when a resource references them, and batched with the
+  other observations of a plan. A fact the target does not give (a missing tool, an unexpected
+  answer) is `unavailable` with a cause code: the expression is Unknown (`fact_unavailable`), plan
+  shows the resource as unknown, apply fails that resource before its change, audit reports an
+  error, and the connection goes on; it is never read as false or as a default. The five
+  required facts are unchanged (a failure is still exit 3). The plan, apply and audit JSON and the
+  MCP plan carry `fact_records` (source, generation, status and the value or cause of each
+  collected fact). A `hostname` resource that changes the name makes `facts.hostname` stale for
+  the rest of the run (Unknown `fact_stale`; compatibility change: before, the old name was
+  read). Each resource's evaluation records a keyed `inputs_digest` of the facts it read.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented
@@ -202,6 +216,15 @@ All notable changes to Sinter are documented in this file.
   are unchanged. Known limit until AB1 / SR1 (required before v1.18.0 is released): the evaluated
   content of a resource and controller files read at apply time (template bodies, `file` `source`)
   are bound only through the plan's diff.
+- **Approvals refuse the new facts until the apply reuses the plan's facts (v1.18.0 F1 + F4,
+  DESIGN §11, §43.4).** The tunnel request tool, approver, co-sign and runner, and the local
+  `plan --approval-request`, `sinter approve` and `apply --approval` refuse a recipe that
+  references a fact added in v1.18.0 (`refused_until_snapshot_reuse`), and one that binds
+  `uptime_seconds` or `swap.free_bytes` in `with`, a template body or `changed_when`
+  (`refused_volatile_fact`, for good), before any contact. The facts of earlier versions stay
+  usable. Local requests and records now bind `inputs_schema` and, per resource, the referenced
+  fact names and the keyed `inputs_digest`; a request or record without them is refused (no
+  compatibility path; the schema names stay `/2`). Comparing the digest at apply is AB1.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

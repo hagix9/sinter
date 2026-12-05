@@ -92,6 +92,16 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   `facts.os.family`, `facts.os.version`, `facts.os.version_major` (v1.5.1+,
   integer), `facts.arch`, `registers.<name>.<field>`, `item`,
   `result.<field>` (in `changed_when`), `template.<name>` (templates).
+- Facts added in v1.18.0: `facts.os.id`, `facts.os.id_like` (list),
+  `facts.kernel.release`, `facts.kernel.version`, `facts.cpu.count`,
+  `facts.memory.total_bytes`, `facts.swap.total_bytes`,
+  `facts.swap.free_bytes`, `facts.virtualization.type`,
+  `facts.virtualization.container`, `facts.boot.firmware`,
+  `facts.uptime_seconds`, `facts.boot.id`. One the target does not give is
+  unknown (`fact_unavailable`), never false: plan shows unknown, apply fails
+  that resource before changing it. Approvals refuse them for now
+  (`refused_until_snapshot_reuse`); keep them out of recipes applied through
+  the tunnel or `--approval`.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
   `&&` / `||` short-circuit. No functions, no bare identifiers.
 - `when` and `changed_when` must be strings that yield a boolean; there is no

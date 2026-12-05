@@ -357,6 +357,19 @@ content: "listen = {{ vars.port }}"
   ときにだけ存在し、そうでなければ使うとエラーになります（推測した数値には
   なりません）。family と組み合わせて使ってください:
   `when: "facts.os.family == 'redhat' && facts.os.version_major < 10"`。
+- 追加の facts（*v1.18.0+*）: `facts.os.id`、`facts.os.id_like`（リスト）、
+  `facts.kernel.release`、`facts.kernel.version`、`facts.cpu.count`、
+  `facts.memory.total_bytes`、`facts.swap.total_bytes`、`facts.swap.free_bytes`、
+  `facts.virtualization.type`、`facts.virtualization.container`（ないときは `none`）、
+  `facts.boot.firmware`（`uefi` か `bios`）、`facts.uptime_seconds`、`facts.boot.id`。
+  資源が参照したときだけ、固定の読み取り専用のコマンドで読みます。対象が返さない
+  fact は **unavailable** です。式は unknown（`fact_unavailable`）になり、plan は資源を
+  unknown と示し、apply は変更の前にその資源を失敗させ、audit はエラーを報告します。
+  false として読むことはありません。`hostname` 資源が名前を変えた後は、その実行の
+  残りで `facts.hostname` は unknown（`fact_stale`）です。JSON 出力は取得した fact を
+  `fact_records` に並べます。承認（トンネルと `--approval`）は、当面これらの facts を
+  使うレシピを拒否します（`refused_until_snapshot_reuse`。値の中の `uptime_seconds`
+  と `swap.free_bytes` は `refused_volatile_fact`）。
 - `&&` と `||` は短絡評価です。左のオペランドで結果が決まるとき、右は評価しません。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。
 - ユーザ定義関数なし。裸の識別子なし。

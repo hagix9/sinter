@@ -176,6 +176,11 @@ Sinter (`sinter-approval/1`) are refused. Known limit until LOW-3 stage 2
 of a resource or a controller file read at apply time (template bodies, `file`
 `source`):
 a change there is caught only where the plan's diff shows it.
+The facts added in v1.18.0 (`facts.cpu.count`, `facts.kernel.release`, ...)
+are refused on every approval path, tunnel and `--approval`, before contact
+(`refused_until_snapshot_reuse`; `refused_volatile_fact` for
+`facts.uptime_seconds` or `facts.swap.free_bytes` in a value) until the apply
+reuses the plan's facts. Approvals made before the facts binding are refused.
 
 ## Reading apply results
 

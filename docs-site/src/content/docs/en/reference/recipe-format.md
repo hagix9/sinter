@@ -366,6 +366,21 @@ Used in `when`, `changed_when`, and interpolation:
   only when `VERSION_ID` is a plain numeric version; otherwise using it is an
   error (never a guessed number). Combine it with the family:
   `when: "facts.os.family == 'redhat' && facts.os.version_major < 10"`.
+- More facts (*v1.18.0+*): `facts.os.id`, `facts.os.id_like` (a list),
+  `facts.kernel.release`, `facts.kernel.version`, `facts.cpu.count`,
+  `facts.memory.total_bytes`, `facts.swap.total_bytes`, `facts.swap.free_bytes`,
+  `facts.virtualization.type`, `facts.virtualization.container` (`none` when
+  there is none), `facts.boot.firmware` (`uefi` or `bios`),
+  `facts.uptime_seconds` and `facts.boot.id`. They are read with fixed
+  read-only commands only when a resource references them. A fact the target
+  does not give is **unavailable**: the expression is unknown
+  (`fact_unavailable`), plan shows the resource as unknown, apply fails it
+  before its change, audit reports an error; it is never read as false. After a
+  `hostname` resource changes the name, `facts.hostname` is unknown
+  (`fact_stale`) for the rest of the run. The JSON output lists each collected
+  fact in `fact_records`. Approvals (tunnel and `--approval`) refuse a recipe
+  that uses these facts for now (`refused_until_snapshot_reuse`, and
+  `refused_volatile_fact` for `uptime_seconds` or `swap.free_bytes` in a value).
 - `&&` and `||` short-circuit: the right operand is not evaluated when the
   left one decides the result.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
