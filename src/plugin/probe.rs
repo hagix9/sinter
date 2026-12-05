@@ -428,10 +428,28 @@ pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> Load
     }
 }
 
-/// Whether new error-log bytes contain an `[emerg]` or `[alert]` line.
+/// Whether new error-log bytes contain an `[emerg]` or `[alert]` line
+/// written by the latest reconfiguration.
+///
+/// The master handles one reconfiguration at a time and logs the notice
+/// `reconfiguring` (the whole message) when it starts one. A failed
+/// reconfiguration that is still retrying `bind()` (5 tries, 500 ms apart)
+/// keeps writing `[emerg]` lines after an earlier probe has decided; those
+/// lines precede the next `reconfiguring` notice. So when the new bytes hold
+/// that notice, only the lines after the last one count (P3 real-host
+/// measurement: the OD-P4 restore reload was reported not effective from the
+/// first reload's late retries). Without the notice (log level above
+/// `notice`, or the reconfiguration started before the bytes read) every
+/// line counts. The signal line (`signal 1 (SIGHUP) received from N,
+/// reconfiguring`) is written asynchronously and is not the notice. This
+/// criterion never decides success alone.
 pub fn log_has_emergency(bytes: &[u8]) -> bool {
-    String::from_utf8_lossy(bytes)
-        .lines()
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let is_notice = |l: &str| l.contains(" [notice] ") && l.trim_end().ends_with(": reconfiguring");
+    let from = lines.iter().rposition(|l| is_notice(l)).unwrap_or(0);
+    lines[from..]
+        .iter()
         .any(|l| l.contains("[emerg]") || l.contains("[alert]"))
 }
 
@@ -1363,6 +1381,32 @@ mod tests {
         // Polled until deadline + drain, never beyond.
         assert_eq!(t.waits, 8);
         assert!(notes.iter().any(|n| n.contains("no new error-log bytes")));
+    }
+
+    #[test]
+    fn only_the_latest_reconfiguration_counts_for_emergency_lines() {
+        // Real nginx (P3): the first reload's late bind() retries are logged
+        // before the master starts the next reconfiguration.
+        let late = b"2026/12/05 10:48:29 [emerg] 10#10: bind() to 0.0.0.0:8009 failed (98: Address already in use)\n\
+2026/12/05 10:48:29 [emerg] 10#10: still could not bind()\n\
+2026/12/05 10:48:31 [notice] 10#10: signal 1 (SIGHUP) received from 19, reconfiguring\n\
+2026/12/05 10:48:31 [notice] 10#10: reconfiguring\n\
+2026/12/05 10:48:31 [notice] 10#10: start worker process 20\n";
+        assert!(!log_has_emergency(late));
+        // An [emerg] after the latest notice still counts.
+        let mut again = late.to_vec();
+        again.extend_from_slice(b"2026/12/05 10:48:31 [emerg] 10#10: bind() failed\n");
+        assert!(log_has_emergency(&again));
+        // The asynchronous signal line is not the notice.
+        let signal_only = b"2026/12/05 [emerg] 10#10: still could not bind()\n\
+2026/12/05 [notice] 10#10: signal 1 (SIGHUP) received from 19, reconfiguring\n";
+        assert!(log_has_emergency(signal_only));
+        // Without any notice every line counts.
+        assert!(log_has_emergency(b"x [alert] y\n"));
+        // A notice before the [emerg] of the same reconfiguration.
+        assert!(log_has_emergency(
+            b"a [notice] 1#1: reconfiguring\nb [emerg] 1#1: bind() failed\n"
+        ));
     }
 
     #[test]

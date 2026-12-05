@@ -96,7 +96,8 @@ All notable changes to Sinter are documented in this file.
   reported as emitted. The tunnel and MCP keep refusing every plugin operation. The
   `worker_generation` probe now counts a worker as new when its elapsed time is not larger than
   the time since the handler (both in whole seconds, read after the listing): the stricter P2
-  rule reported real reloads in the same rounded second as `reload_not_effective`.
+  rule reported real reloads in the same rounded second as `reload_not_effective`. Error-log
+  lines written before the master's latest `reconfiguring` notice no longer count against a reload.
 
 ### Security
 

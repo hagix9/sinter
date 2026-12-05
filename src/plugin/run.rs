@@ -640,7 +640,7 @@ impl Engine {
             let original = verdict
                 .reason()
                 .unwrap_or_else(|| "reload_unknown: undecided".into());
-            let (code, restore_text) = self.restore_after_reload(
+            let (code, restore_text, files_restored) = self.restore_after_reload(
                 &plans,
                 &paths.pidfile,
                 &params,
@@ -658,6 +658,8 @@ impl Engine {
             };
             let tail = if code == super::reason::ReasonCode::Restored {
                 String::new()
+            } else if files_restored {
+                format!("; {}", RESTORED_NOT_CONFIRMED)
             } else {
                 format!("; {}", super::config_run::DIVERGENCE)
             };
@@ -693,6 +695,11 @@ impl Engine {
     }
 }
 
+/// Handler text when every file holds its previous state again but the
+/// service did not confirm it (restore_failed / restore_unknown with all
+/// files restored): the files no longer diverge, the running state does.
+pub(crate) const RESTORED_NOT_CONFIRMED: &str = "the files hold their previous state again (verified), but the running service is not confirmed on it; check the service by hand (a restart would load the previous files). A later plan, apply or audit reports the change again and checks the running state";
+
 impl Engine {
     /// After a reload that failed, was not effective or could not be
     /// decided (OD-P4): restore every plan, then, if anything was restored,
@@ -705,7 +712,7 @@ impl Engine {
         params: &super::probe::WorkerGenerationParams,
         reload: &dyn Fn(&mut crate::targetfs::TargetFs) -> super::probe::HandlerResult,
         probe_note: &mut String,
-    ) -> (super::reason::ReasonCode, String) {
+    ) -> (super::reason::ReasonCode, String, bool) {
         use super::publish::RestoreOutcome;
         use super::reason::ReasonCode;
         if plans.is_empty() {
@@ -714,6 +721,7 @@ impl Engine {
                 ReasonCode::RestoreImpossible.msg(
                     "no file was published for this handler in this run (an earlier run published it, and its previous version is not recorded); nothing was restored",
                 ),
+                false,
             );
         }
         let rank = |c: ReasonCode| match c {
@@ -736,11 +744,13 @@ impl Engine {
                         ReasonCode::RestoreImpossible.msg(e),
                         ids.join(", ")
                     ),
+                    false,
                 )
             }
         };
         let r = super::publish::restore(&mut self.fs, &merged);
         let restored_any = !matches!(r, RestoreOutcome::Impossible(_));
+        let files_restored = matches!(r, RestoreOutcome::Restored { .. });
         let mut worst = r.code();
         let mut text0 = format!("resources {}: {}", ids.join(", "), r.reason());
         if let RestoreOutcome::Restored { notes, .. } = &r {
@@ -816,7 +826,7 @@ impl Engine {
             text.push_str(&format!("; {}", service));
         }
         text.push_str("; the original failure stands");
-        (worst, text)
+        (worst, text, files_restored)
     }
 }
 

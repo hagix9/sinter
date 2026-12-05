@@ -1119,6 +1119,7 @@ only; an independent audit is still required.
 | OD-P4 restore base | §6.3 step 11, §6.9: merged per failed handler notification, validated, re-checked, verified, one more reload + probe; partial publication restored at once | `src/plugin/publish.rs` (`RestorePlan`, `restore`), `src/plugin/run.rs`, `src/plugin/config_run.rs` |
 | OD-C9 detection | load check (§6.9 table); audit drift `runtime` also when no master runs | `src/plugin/probe.rs`, `src/plugin/config_run.rs` |
 | §6.7 criterion 3 rounding (real-host finding) | "started after the reload" is decided with whole-second values rounded down: a new process id whose `etimes` is not larger than the time since the handler, that time read after the listing returned. The P2 strict "shorter than" reported real reloads in the same rounded second as `reload_not_effective` at every poll | `src/plugin/probe.rs` |
+| §6.7 criterion 4 scope (real-host finding) | When the new error-log bytes hold the master's `reconfiguring` notice (the whole message), only the `[emerg]`/`[alert]` lines after the last one count. nginx retries `bind()` 5 times 500 ms apart and keeps writing `[emerg]` lines after the first probe decided; the OD-P4 restore reload was reported `reload_not_effective` from those late lines although its new generation ran. Without the notice every line counts; the criterion never decides success alone | `src/plugin/probe.rs` |
 
 Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
 (§6.9). Recorded, not implemented: install support for format-2 plugins

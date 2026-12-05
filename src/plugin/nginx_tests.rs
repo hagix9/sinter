@@ -966,7 +966,11 @@ fn a_restore_the_service_does_not_confirm_is_restore_failed() {
         "{}",
         why
     );
-    assert!(why.contains(super::config_run::DIVERGENCE), "{}", why);
+    // Every file holds its previous state again: no "published files stay
+    // on disk" text, the unconfirmed running state instead.
+    assert!(!why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert!(why.contains(super::run::RESTORED_NOT_CONFIRMED), "{}", why);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
 }
 
