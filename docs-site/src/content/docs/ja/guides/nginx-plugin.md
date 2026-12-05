@@ -192,7 +192,9 @@ handler の結果は復旧の分類も示します (`restore_class=reload`、ngi
 サイトの reason に `no_reload` か `no_reload_blocked` を示します)。各サイトの `reason` の先頭は `reverted: `、
 `reverted on disk: `、`reverted without a reload: `、`not reverted: ` のいずれかです。
 各接頭辞の意味は [Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
-JSON のキーと値は変わりません。
+JSON のキー、enum の値、status、reason code、終了コードは変わりません。`reason` と
+provenance の文字列は新しい文になり、provenance には `service_after_restore=running`、
+`stopped`、`unknown` も示します。
 
 reload が行われない場合 (後のリソースが失敗した、先の handler が失敗した、
 handler を飛ばす指定で実行を取り消した) は、nginx がまだ読み込んでいないので、

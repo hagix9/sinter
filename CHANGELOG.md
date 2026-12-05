@@ -140,8 +140,11 @@ All notable changes to Sinter are documented in this file.
 - **Restore results are easier to read (v1.18.0 P4, R-L1).** Handler results of a restore now carry
   `restore_class=` (`reload`, `needs_start`, `impossible`, `failed`, `unknown`; the resource reason
   names `no_reload` or `no_reload_blocked` when the reload never ran), and the `reason` of each config resource starts
-  with `reverted: `, `reverted on disk: `, `reverted without a reload: ` or `not reverted: `. JSON
-  keys, statuses, reason codes and exit codes are unchanged. A restore without a reload now says
+  with `reverted: `, `reverted on disk: `, `reverted without a reload: ` or `not reverted: `; the
+  handler provenance adds `service_after_restore=running|stopped|unknown` for every class, and a
+  reason ends with `the service is not running (Sinter does not start it)` when it is stopped. JSON
+  keys, enum values, statuses, reason codes and exit codes are unchanged; the reason and provenance
+  strings are new text. A restore without a reload now says
   that a reload or restart by someone else in the meantime is outside what Sinter observes.
 
 ### Security

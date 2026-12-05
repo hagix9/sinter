@@ -210,13 +210,20 @@ the restore could do:
 | Result | `restore_class` | Meaning |
 |--------|-----------------|---------|
 | `restored` | `reload` | The previous configuration is back on disk and httpd is confirmed running it. |
-| `restore_failed` | `needs_start` | The previous configuration is back on disk, but httpd is not running (the parent exited). A reload cannot bring it back, and Sinter has no start operation, so **httpd stays stopped**: start it by hand (`systemctl start httpd`). It is never reported as running. |
+| `restore_failed` | `needs_start` | The previous configuration is back on disk, but httpd is not running (the parent exited). A reload cannot bring it back, and Sinter has no start operation, so **httpd stays stopped**. A start reads the whole live configuration, unmanaged files included, so fix the cause first (for example remove or correct the `Listen` that cannot be bound), or the start fails the same way; then start it by hand (`systemctl start httpd`). It is never reported as running. |
 | `restore_impossible` | `impossible` | Nothing was restored: a file was changed by someone else, the previous configuration no longer validates, or the file was published by an earlier run. |
 | `restore_failed` | `failed` | The restore was attempted but failed (the result lists the files restored before the failure), or the reload after it did not take effect. |
 | `restore_unknown` | `unknown` | The restore or the reload after it could not be confirmed (exit 6). |
 
+The handler's provenance also says what Sinter read of the service after
+the restore, whatever the class: `service_after_restore=running`, `stopped`
+or `unknown`. A stopped service is never started by Sinter.
+
 The resources say the same at the start of their `reason`, in the JSON and
-text output alike (the JSON keys and values are unchanged):
+text output alike. When the service is not running, the reason ends with
+`the service is not running (Sinter does not start it)`. The JSON keys, enum
+values, statuses, reason codes and exit codes are unchanged; the `reason` and
+provenance strings are new text:
 
 | Prefix | Meaning |
 |--------|---------|
@@ -271,6 +278,12 @@ The reload-pending check has known limits:
   correction, VM resume) can make an unloaded file look loaded.
 - Only `httpd.conf` is checked for `ServerRoot` and `PidFile`; a file it
   includes that sets them is not detected.
+- `OPTIONS` in `/etc/sysconfig/httpd` (passed to `httpd` by the unit) is not
+  read. The distribution leaves it empty. With `-D` names, sections inside
+  `<IfDefine>` are validated differently from what the service runs; with
+  `-f`, `-d` or `-C`, the service reads another main file, root or directive
+  than Sinter checks and publishes for, and the probe can still see a new
+  generation. Keep `OPTIONS` empty for managed hosts.
 
 ## Verification
 

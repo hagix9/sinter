@@ -193,13 +193,19 @@ Sinter はそのとき、前の設定を復旧します。
 | 結果 | `restore_class` | 意味 |
 |------|-----------------|------|
 | `restored` | `reload` | 前の設定がディスクに戻り、httpd がそれで動いていることを確認しました。 |
-| `restore_failed` | `needs_start` | 前の設定はディスクに戻りましたが、httpd が動いていません (親プロセスが終了した)。reload では戻せず、Sinter には start 操作がないので、**httpd は停止したまま**です。手で起動してください (`systemctl start httpd`)。動いているとは報告しません。 |
+| `restore_failed` | `needs_start` | 前の設定はディスクに戻りましたが、httpd が動いていません (親プロセスが終了した)。reload では戻せず、Sinter には start 操作がないので、**httpd は停止したまま**です。start は管理外のファイルを含む実際の設定全体を読むので、先に原因を直してください (たとえば bind できない `Listen` を消すか直す)。直さないと start も同じ理由で失敗します。その後、手で起動してください (`systemctl start httpd`)。動いているとは報告しません。 |
 | `restore_impossible` | `impossible` | 何も戻していません。ほかの人がファイルを変えた、前の設定が検証を通らない、またはファイルを公開したのが前の実行である、のいずれかです。 |
 | `restore_failed` | `failed` | 復旧を試みましたが失敗したか (失敗の前に戻したファイルを一覧にします)、復旧後の reload が効きませんでした。 |
 | `restore_unknown` | `unknown` | 復旧またはその後の reload を確認できませんでした (終了コード 6)。 |
 
-リソースの `reason` の先頭にも、JSON とテキスト出力の両方で同じことを示します (JSON の
-キーと値は変わりません)。
+handler の provenance には、分類にかかわらず、復旧の後に Sinter が読んだサービスの状態も
+示します (`service_after_restore=running`、`stopped`、`unknown`)。停止したサービスを
+Sinter が起動することはありません。
+
+リソースの `reason` の先頭にも、JSON とテキスト出力の両方で同じことを示します。サービスが
+動いていないときは、reason の末尾が `the service is not running (Sinter does not start it)`
+になります。JSON のキー、enum の値、status、reason code、終了コードは変わりません。
+`reason` と provenance の文字列は新しい文になります。
 
 | 接頭辞 | 意味 |
 |--------|------|
@@ -247,6 +253,11 @@ reload pending の確認には、既知の限界があります。
   読み込まれたように見えることがあります。
 - `ServerRoot` と `PidFile` を確認するのは `httpd.conf` だけです。そこから include
   されるファイルがそれらを設定しても検出しません。
+- `/etc/sysconfig/httpd` の `OPTIONS` (unit が `httpd` に渡す) は読みません。
+  ディストリビューションの既定は空です。`-D` があると `<IfDefine>` の中の区画の検証が
+  サービスの実行と食い違い、`-f`、`-d`、`-C` があるとサービスは Sinter が確認して公開した
+  ものと別の main file、ルート、ディレクティブを読みますが、probe は新しい世代を見ることが
+  あります。管理するホストでは `OPTIONS` を空にしてください。
 
 ## 検証
 

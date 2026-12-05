@@ -1231,3 +1231,14 @@ re-validating apply); a stopped service (M-3, `needs_start`).
 
 Owner decisions open: a start operation for `needs_start` (the §7.3 row);
 Debian/Ubuntu registration; `Redirect`/`ProxyPass`.
+
+AUDIT-P4 remediation (CONDITIONAL GO): M-1 the restore without a reload
+reports a refused restore as `restore_class=impossible` (was `failed`); L-1
+the master is read after every restore class (no second reload unless every
+file is back) and the provenance names `service_after_restore=`; L-2 the
+start advice says the cause must be fixed first; L-3 a mixed nginx + apache
+product test of the no-reload allow-list; L-4 `OPTIONS` of
+`/etc/sysconfig/httpd` documented as a limitation (refusing a non-empty value
+would be a new check: Owner decision); L-5 the docs no longer say reason
+values are unchanged. Where: `src/plugin/run.rs`, `src/plugin/apache_tests.rs`,
+the guides.

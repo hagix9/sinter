@@ -650,23 +650,27 @@ impl Engine {
             let original = verdict
                 .reason()
                 .unwrap_or_else(|| "reload_unknown: undecided".into());
-            let (code, restore_text, files_restored, needs_start) = self.restore_after_reload(
-                &plans,
-                &paths.pidfile,
-                &params,
-                &reload,
-                &mut probe_note,
-            );
+            let (code, restore_text, files_restored, needs_start, running) = self
+                .restore_after_reload(&plans, &paths.pidfile, &params, &reload, &mut probe_note);
             // v1.18.0 P4 (Owner §5.2): the restore class, explicit for every
             // outcome. `reload`: files back and the service confirmed on them
             // by a second reload; `needs_start`: files back but the service
             // is not running (an Apache graceful restart whose parent exited,
             // WA-10); `impossible`, `failed`, `unknown`: the restore codes.
             let class = restore_class(code, needs_start);
-            probe_note.push_str(&format!(" restore_class={}", class));
+            // AUDIT-P4 L-1: the service state read after the restore, for
+            // every class (not only after a complete restore), so a stopped
+            // service is visible whatever the restore could do.
+            probe_note.push_str(&format!(
+                " restore_class={} service_after_restore={}",
+                class,
+                service_word(running)
+            ));
             for (id, _) in &plans {
-                self.restore_marks
-                    .insert(id.clone(), resource_mark(code, files_restored, class));
+                self.restore_marks.insert(
+                    id.clone(),
+                    resource_mark(code, files_restored, class, running),
+                );
             }
             if invoked.get() {
                 self.reloaded_plugins.insert(plugin_id.clone());
@@ -839,7 +843,18 @@ impl Engine {
                                 );
                                 t.push_str("; the files not restored stay on disk and are not loaded by a reload of this run; a restart or reboot would load them. A later plan, apply or audit reports them as reload pending");
                             }
-                            _ => {
+                            RestoreOutcome::Impossible(..) => {
+                                // AUDIT-P4 M-1: refused before any write
+                                // (a third-party change, or the previous
+                                // tree no longer validates): impossible,
+                                // never "failed".
+                                mark = format!(
+                                    "not reverted: the published file stays on disk (OD-P4 restore_impossible, restore_class=impossible); {}",
+                                    why
+                                );
+                                t.push_str("; the files not restored stay on disk and are not loaded by a reload of this run; a restart or reboot would load them. A later plan, apply or audit reports them as reload pending");
+                            }
+                            RestoreOutcome::Failed(..) => {
                                 mark = format!(
                                     "not reverted: the restore failed (OD-P4 {}, restore_class=failed); {}",
                                     r.code().as_str(),
@@ -973,17 +988,23 @@ impl Engine {
         params: &super::probe::WorkerGenerationParams,
         reload: &dyn Fn(&mut crate::targetfs::TargetFs) -> super::probe::HandlerResult,
         probe_note: &mut String,
-    ) -> (super::reason::ReasonCode, String, bool, bool) {
+    ) -> (super::reason::ReasonCode, String, bool, bool, Option<bool>) {
         use super::publish::RestoreOutcome;
         use super::reason::ReasonCode;
         if plans.is_empty() {
+            let (running, service) = self.service_after_nothing_restored(pidfile, params);
             return (
                 ReasonCode::RestoreImpossible,
-                ReasonCode::RestoreImpossible.msg(
-                    "no file was published for this handler in this run (an earlier run published it, and its previous version is not recorded); nothing was restored",
+                format!(
+                    "{}; {}",
+                    ReasonCode::RestoreImpossible.msg(
+                        "no file was published for this handler in this run (an earlier run published it, and its previous version is not recorded); nothing was restored",
+                    ),
+                    service
                 ),
                 false,
                 false,
+                running,
             );
         }
         let mut needs_start = false;
@@ -1000,16 +1021,19 @@ impl Engine {
         let merged = match super::publish::RestorePlan::merge(&only) {
             Ok(m) => m,
             Err(e) => {
+                let (running, service) = self.service_after_nothing_restored(pidfile, params);
                 return (
                     ReasonCode::RestoreImpossible,
                     format!(
-                        "{}; nothing was restored ({}); the original failure stands",
+                        "{}; nothing was restored ({}); {}; the original failure stands",
                         ReasonCode::RestoreImpossible.msg(e),
-                        ids.join(", ")
+                        ids.join(", "),
+                        service
                     ),
                     false,
                     false,
-                )
+                    running,
+                );
             }
         };
         self.restore_handled.extend(merged.paths());
@@ -1030,20 +1054,36 @@ impl Engine {
         }
         let parts = [text0];
         let mut service = String::new();
+        let mut running: Option<bool> = None;
         if matches!(r, RestoreOutcome::Failed(..) | RestoreOutcome::Unknown(..)) {
             // Not every file is back (AUDIT-P3 M-1): no second reload, which
             // could load an unvalidated mix; the master is only read.
             service = match super::probe::running_master_named(&mut self.fs, pidfile, params.process.as_deref()) {
-                Ok(Some(m)) => format!(
-                    "the service was not reloaded again because not every file is back (its master {} is running)",
-                    m
-                ),
-                Ok(None) => "the service was not reloaded again because not every file is back (it is not running)".into(),
+                Ok(Some(m)) => {
+                    running = Some(true);
+                    format!(
+                        "the service was not reloaded again because not every file is back (its master {} is running)",
+                        m
+                    )
+                }
+                Ok(None) => {
+                    running = Some(false);
+                    format!(
+                        "the service was not reloaded again because not every file is back (it is not running; {})",
+                        START_BY_HAND
+                    )
+                }
                 Err(e) => format!(
                     "the service was not reloaded again because not every file is back (its state cannot be read: {})",
                     e
                 ),
             };
+        } else if matches!(r, RestoreOutcome::Impossible(..)) {
+            // AUDIT-P4 L-1: nothing was written; the master is only read so
+            // that a service the failed reload stopped is visible.
+            let (state, text) = self.service_after_nothing_restored(pidfile, params);
+            running = state;
+            service = text;
         }
         if files_restored {
             // Re-check the real service state on the previous configuration.
@@ -1054,7 +1094,11 @@ impl Engine {
             ) {
                 Ok(None) => {
                     needs_start = true;
-                    service = "the service is not running after the restore (restore_class=needs_start): the previous files are back, but a stopped service runs no configuration, so nothing is in effect; a reload cannot bring it back and Sinter has no start operation for it, so it was not started (start the service by hand, for example with systemctl start)".into();
+                    running = Some(false);
+                    service = format!(
+                        "the service is not running after the restore (restore_class=needs_start): the previous files are back, but a stopped service runs no configuration, so nothing is in effect; a reload cannot bring it back and Sinter has no start operation for it, so it was not started; {}",
+                        START_BY_HAND
+                    );
                     if rank(ReasonCode::RestoreFailed) > rank(worst) {
                         worst = ReasonCode::RestoreFailed;
                     }
@@ -1064,6 +1108,7 @@ impl Engine {
                     worst = ReasonCode::RestoreUnknown;
                 }
                 Ok(Some(_)) => {
+                    running = Some(true);
                     let (v, notes) =
                         super::probe::run_worker_generation(&mut self.fs, params, |fs| reload(fs));
                     probe_note.push_str(&format!(
@@ -1110,7 +1155,55 @@ impl Engine {
             text.push_str(&format!("; {}", service));
         }
         text.push_str("; the original failure stands");
-        (worst, text, files_restored, needs_start)
+        (worst, text, files_restored, needs_start, running)
+    }
+
+    /// AUDIT-P4 L-1: the service state when a restore wrote nothing (no
+    /// second reload; the master is only read).
+    fn service_after_nothing_restored(
+        &mut self,
+        pidfile: &str,
+        params: &super::probe::WorkerGenerationParams,
+    ) -> (Option<bool>, String) {
+        match super::probe::running_master_named(&mut self.fs, pidfile, params.process.as_deref())
+        {
+            Ok(Some(m)) => (
+                Some(true),
+                format!(
+                    "the service was not reloaded again because nothing was restored (its master {} is running)",
+                    m
+                ),
+            ),
+            Ok(None) => (
+                Some(false),
+                format!(
+                    "the service was not reloaded again because nothing was restored (it is not running; {})",
+                    START_BY_HAND
+                ),
+            ),
+            Err(e) => (
+                None,
+                format!(
+                    "the service was not reloaded again because nothing was restored (its state cannot be read: {})",
+                    e
+                ),
+            ),
+        }
+    }
+}
+
+/// AUDIT-P4 L-2: what a manual start needs. A start reads the whole live
+/// configuration, unmanaged files included, so the cause of the failure
+/// (for example a `Listen` on a port that cannot be bound) makes it fail
+/// again until it is fixed.
+const START_BY_HAND: &str = "Sinter does not start it; a start reads the whole live configuration, unmanaged files included, so fix the cause of the failure first (for example an unmanaged Listen on a port that cannot be bound), or the start fails the same way; then start the service by hand, for example with systemctl start";
+
+/// The `service_after_restore=` word of the handler provenance.
+pub(crate) fn service_word(running: Option<bool>) -> &'static str {
+    match running {
+        Some(true) => "running",
+        Some(false) => "stopped",
+        None => "unknown",
     }
 }
 
@@ -1133,6 +1226,23 @@ pub(crate) fn restore_class(code: super::reason::ReasonCode, needs_start: bool) 
 /// so the row no longer reads as a change in effect. Starts with
 /// `reverted` or `not reverted` (stable prefixes).
 pub(crate) fn resource_mark(
+    code: super::reason::ReasonCode,
+    files_restored: bool,
+    class: &str,
+    running: Option<bool>,
+) -> String {
+    // AUDIT-P4 L-1: a stopped service is named in the reason whatever the
+    // restore could do (the handler result says what a start needs).
+    let stopped = if running == Some(false) {
+        "; the service is not running (Sinter does not start it)"
+    } else {
+        ""
+    };
+    let base = resource_mark_base(code, files_restored, class);
+    format!("{}{}", base, stopped)
+}
+
+fn resource_mark_base(
     code: super::reason::ReasonCode,
     files_restored: bool,
     class: &str,

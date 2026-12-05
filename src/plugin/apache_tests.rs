@@ -1090,3 +1090,320 @@ fn the_guide_recipe_loads_and_plans_on_the_supported_host() {
     assert_eq!(docs(&r).change, Change::Changed);
     assert!(format!("{:?}", docs(&r).diff).contains("ServerAlias www.docs.example.org"));
 }
+
+// ---------------------------------------------------------------------------
+// AUDIT-P4 remediation (M-1, L-1, L-2, L-3)
+// ---------------------------------------------------------------------------
+
+/// A recipe whose `docs` publication is followed by a `file` resource that
+/// fails before the handler phase (missing parent directory).
+fn docs_then_failing_file() -> String {
+    format!(
+        "{}{}resources:\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n  - id: fails\n    type: file\n    depends_on: [docs]\n    with:\n      path: /var/lib/p4-missing-parent/x.txt\n      content: x\n",
+        HEAD, HANDLER, DOCS
+    )
+}
+
+#[test]
+fn m1_a_restore_without_a_reload_that_is_refused_is_impossible_not_failed() {
+    // AUDIT-P4 M-1: the handler never runs (a later resource failed), and
+    // the restore without a reload is refused before any write because the
+    // previous tree no longer validates (second validator answer 1). The
+    // class is `impossible` (nothing was written), consistent with the code
+    // and with the reload path; the old code said `restore_class=failed`.
+    let s = Setup::new();
+    let m = s.model(&docs_then_failing_file()).unwrap();
+    let fake = running(host(), true).with_observations("httpd", vec![exited(0, ""), exited(1, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    let why = docs(&r).reason.as_deref().unwrap().to_string();
+    assert!(
+        why.starts_with(
+            "not reverted: the published file stays on disk (OD-P4 restore_impossible, restore_class=impossible); "
+        ),
+        "{}",
+        why
+    );
+    assert!(!why.contains("restore_class=failed"), "{}", why);
+    assert!(!why.contains("the restore failed"), "{}", why);
+    let note = docs(&r)
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .unwrap()
+        .clone();
+    assert!(note.contains("restore_impossible"), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    assert_eq!(
+        validations(&r).len(),
+        2,
+        "publication + restore re-validation"
+    );
+    assert_eq!(
+        r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+        rendered().as_bytes(),
+        "nothing written: the published file stays"
+    );
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}
+
+#[test]
+fn l1_an_impossible_restore_after_the_parent_exited_names_the_stopped_service() {
+    // AUDIT-P4 L-1: WA-10 (the parent exits after the graceful restart), and
+    // the restore is impossible (the previous tree no longer validates).
+    // Nothing is written and nothing is reloaded, but the master is read so
+    // the stopped service is visible in the handler result, its provenance
+    // and the resource reason; a start needs the cause fixed first (L-2).
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations(
+            "ps",
+            vec![named(100, "httpd"), ps(&[(101, 100, 500)]), gone(), gone()],
+        )
+        .with_observations("httpd", vec![exited(0, ""), exited(1, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("reload_failed: "), "{}", why);
+    assert!(why.contains("; restore_impossible: "), "{}", why);
+    assert!(
+        why.contains(
+            "the service was not reloaded again because nothing was restored (it is not running; "
+        ),
+        "{}",
+        why
+    );
+    assert!(
+        why.contains("fix the cause of the failure first"),
+        "{}",
+        why
+    );
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains(" restore_class=impossible service_after_restore=stopped"),
+        "{}",
+        prov
+    );
+    assert_eq!(reloads(&r), 1, "no second reload");
+    let d = docs(&r).reason.as_deref().unwrap().to_string();
+    assert!(d.starts_with("not reverted: "), "{}", d);
+    assert!(
+        d.ends_with("; the service is not running (Sinter does not start it)"),
+        "{}",
+        d
+    );
+}
+
+#[test]
+fn l1_l2_needs_start_and_running_states_are_named_consistently() {
+    // WA-10 with a complete restore: needs_start, stopped, and the start
+    // advice says the cause must be fixed first (a start reads the whole
+    // live configuration). A confirmed restore says running.
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations(
+            "ps",
+            vec![
+                named(100, "httpd"),
+                ps(&[(101, 100, 500), (102, 100, 500)]),
+                gone(),
+                gone(),
+            ],
+        )
+        .with_observations("httpd", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("restore_class=needs_start"), "{}", why);
+    assert!(
+        why.contains("a start reads the whole live configuration, unmanaged files included"),
+        "{}",
+        why
+    );
+    assert!(why.contains("or the start fails the same way"), "{}", why);
+    assert!(h
+        .provenance
+        .as_deref()
+        .unwrap()
+        .contains(" restore_class=needs_start service_after_restore=stopped"));
+    assert!(docs(&r)
+        .reason
+        .as_deref()
+        .unwrap()
+        .ends_with("; the service is not running (Sinter does not start it)"));
+
+    // A restore confirmed by a second graceful restart: running.
+    let mut q = vec![named(100, "httpd"), ps(&[(101, 100, 500)])];
+    for i in 0..131 {
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(101, 100, 500 + i)]));
+    }
+    q.extend([
+        named(100, "httpd"),
+        named(100, "httpd"),
+        ps(&[(101, 100, 700)]),
+    ]);
+    for _ in 0..3 {
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(401, 100, 0)]));
+    }
+    let fake = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", q)
+        .with_observations("httpd", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let prov = r.handlers_run[0].provenance.as_deref().unwrap().to_string();
+    assert!(
+        prov.contains(" restore_class=reload service_after_restore=running"),
+        "{}",
+        prov
+    );
+    assert!(!docs(&r).reason.as_deref().unwrap().contains("not running"));
+}
+
+const NG_CATALOG: &str =
+    include_str!("../../plugins/first-party/catalogs/nginx-0.1.0.catalog.toml");
+const NG_PLUGIN: &str = include_str!("../../plugins/first-party/plugins/nginx-0.1.0.plugin.toml");
+const NG_PROFILE: &str =
+    include_str!("../../plugins/first-party/profiles/nginx-0.1.0.profile.toml");
+
+/// A plugin root and test registry with both shipped web-server plugins.
+fn mixed_ctx(tmp: &tempfile::TempDir) -> (PluginContext, PathBuf) {
+    let boundary = tmp.path().to_path_buf();
+    let root = boundary.join("plugins-root");
+    for d in [&root, &root.join("catalogs"), &root.join("plugins")] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_mode(
+        &root.join("catalogs/apache-0.1.0.catalog.toml"),
+        CATALOG,
+        0o644,
+    );
+    write_mode(
+        &root.join("plugins/apache-0.1.0.plugin.toml"),
+        PLUGIN,
+        0o644,
+    );
+    write_mode(
+        &root.join("catalogs/nginx-0.1.0.catalog.toml"),
+        NG_CATALOG,
+        0o644,
+    );
+    write_mode(
+        &root.join("plugins/nginx-0.1.0.plugin.toml"),
+        NG_PLUGIN,
+        0o644,
+    );
+    let t = format!(
+        "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\"]\nallowed_mutate = [\"reload\"]\n\n[[catalog]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\"]\nallowed_mutate = [\"reload\"]\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n\n[[plugin]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n",
+        sha256_hex(CATALOG.as_bytes()),
+        sha256_hex(NG_CATALOG.as_bytes()),
+        sha256_hex(PLUGIN.as_bytes()),
+        sha256_hex(NG_PLUGIN.as_bytes())
+    );
+    write_mode(&root.join("trust.toml"), &t, 0o600);
+    let ctx = PluginContext::TestV2 {
+        root,
+        boundary: boundary.clone(),
+        registry: FIRST_PARTY_CATALOGS.to_vec(),
+        v2: V2Registry {
+            plugins: vec![
+                (
+                    "apache".into(),
+                    "0.1.0".into(),
+                    sha256_hex(PLUGIN.as_bytes()),
+                ),
+                (
+                    "nginx".into(),
+                    "0.1.0".into(),
+                    sha256_hex(NG_PLUGIN.as_bytes()),
+                ),
+            ],
+            data: vec![
+                (
+                    PROFILE_FILE.into(),
+                    sha256_hex(PROFILE.as_bytes()),
+                    PROFILE.as_bytes().to_vec(),
+                ),
+                (
+                    "profiles/nginx-0.1.0.profile.toml".into(),
+                    sha256_hex(NG_PROFILE.as_bytes()),
+                    NG_PROFILE.as_bytes().to_vec(),
+                ),
+            ],
+        },
+    };
+    (ctx, boundary)
+}
+
+fn mixed_host() -> FakeTarget {
+    host()
+        .with_fs_dir("/etc/nginx")
+        .with_fs_dir("/etc/nginx/conf.d")
+        .with_fs_file(
+            "/etc/nginx/nginx.conf",
+            "user nginx;\npid /run/nginx.pid;\nevents {}\nhttp {\n    include /etc/nginx/conf.d/*.conf;\n}\n",
+        )
+        .with_fs_dir("/usr/share")
+        .with_fs_dir("/usr/share/nginx")
+        .with_fs_dir("/usr/share/nginx/modules")
+        .with_fs_dir("/var/log/nginx")
+        .with_fs_file(
+            "/var/log/nginx/error.log",
+            "2026/10/02 00:00:00 [notice] 1#1: start\n",
+        )
+        .with_service("nginx.service", ("loaded", "active", "enabled"))
+}
+
+#[test]
+fn l3_a_mixed_nginx_and_apache_run_keeps_the_no_reload_allow_list_per_plugin() {
+    // AUDIT-P4 L-3 (RECHECK-P3 R-M1 / RECHECK2-P3 R2-M1 across plugins):
+    // nginx.site, then apache.vhost, then a failing file; no handler runs.
+    // The nginx publication is followed by a config resource of another
+    // plugin, which is not on nginx's allow-list: its restore without a
+    // reload is blocked (fail closed) and the file stays. The apache
+    // publication is followed only by an allow-listed `file` step: it is
+    // restored without a reload. No reload of either service.
+    let tmp = tempfile::tempdir().unwrap();
+    let (ctx, boundary) = mixed_ctx(&tmp);
+    let recipe = format!(
+        "version: 1\nplugins:\n  - {{ id: nginx, version: 0.1.0 }}\n  - {{ id: apache, version: 0.1.0 }}\nhandlers:\n  - {{ id: reload-nginx, type: plugin, plugin: nginx, op: reload }}\n  - {{ id: reload-httpd, type: plugin, plugin: apache, op: reload }}\nresources:\n  - id: ndocs\n    type: nginx.site\n    with: {{ name: docs, listen: [8081], root: /var/www/docs, index: [index.html] }}\n    notify: [reload-nginx]\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n    depends_on: [ndocs]\n  - id: fails\n    type: file\n    depends_on: [docs]\n    with:\n      path: /var/lib/p4-missing-parent/x.txt\n      content: x\n",
+        DOCS
+    );
+    let p = boundary.join("r.yml");
+    std::fs::write(&p, recipe).unwrap();
+    let m = load_model_with_plugins(&p, &ctx).unwrap();
+    let fake = mixed_host()
+        .with_observations("nginx", vec![exited(0, "")])
+        .with_observations("httpd", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    assert_eq!(reloads(&r), 0, "no reload at all");
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert!(fs.file_bytes(SITE).is_none(), "apache publication restored");
+    let d = docs(&r).reason.as_deref().unwrap().to_string();
+    assert!(d.starts_with("reverted without a reload: "), "{}", d);
+    assert!(d.contains("restore_class=no_reload"), "{}", d);
+    assert!(
+        fs.file_bytes("/etc/nginx/conf.d/sinter-docs.conf")
+            .is_some(),
+        "nginx publication kept (blocked)"
+    );
+    let n = r.resources.iter().find(|x| x.id == "ndocs").unwrap();
+    let nr = n.reason.as_deref().unwrap();
+    assert!(nr.starts_with("not reverted: "), "{}", nr);
+    assert!(nr.contains("restore_class=no_reload_blocked"), "{}", nr);
+    let note = n.notes.iter().find(|x| x.starts_with("OD-P4: ")).unwrap();
+    assert!(
+        note.contains("resource docs") && note.contains("nothing was restored"),
+        "{}",
+        note
+    );
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}

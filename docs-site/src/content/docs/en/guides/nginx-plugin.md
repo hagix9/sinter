@@ -197,7 +197,9 @@ The handler result also names the class of the restore (`restore_class=reload`,
 the reload never ran, the site's reason names `no_reload` or `no_reload_blocked`), and the
 `reason` of each site starts with `reverted: `, `reverted on disk: `, `reverted without a reload: ` or
 `not reverted: `. The [Apache plugin guide](/en/guides/apache-plugin/) explains each
-prefix. The JSON keys and values are unchanged.
+prefix. The JSON keys, enum values, statuses, reason codes and exit codes are
+unchanged; the `reason` and provenance strings are new text, and the provenance
+also names `service_after_restore=running`, `stopped` or `unknown`.
 
 If the reload never happens (a later resource failed, an earlier handler
 failed, or the run was cancelled with the handlers skipped), Sinter restores
