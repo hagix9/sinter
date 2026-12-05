@@ -190,9 +190,18 @@ types are unchanged.
   the run with exit 5 `approved_plan_mismatch: <id>: <category>` on any
   difference, without showing values; nothing is changed for that resource.
   A resource unknown when approved never runs, one approved without a change
-  is not changed, and a handler runs only when approved. The JSON's
-  `approved_plan_mismatch` lists the resources already `changed` apart from
-  those `not_run`, which are never reported as successful.
+  is not changed, and a handler runs only when approved. Standard error and
+  the approval ledger's `approved_plan_mismatch` list the resources already
+  `changed` apart from those `not_run`, which are never reported as
+  successful (the JSON shows the refused resource failed and the later ones
+  not run).
+- A resource no approval can let run is refused before a request is written,
+  by `sinter approve` and when an approval is loaded (`approval_unusable`;
+  approving again will not help). Plan never runs a `command`, so a `command`
+  that would run, or a resource that reads `registers.*`, cannot be applied
+  with `--approval`; a `command` whose `creates` / `removes` guard already
+  holds (it does nothing) is accepted. Run other commands in a recipe applied
+  without an approval.
 - `sinter approvals list` shows each approval and whether it is unused, used
   or expired; a used approval without a final result is shown as interrupted,
   and one of an older format as `unsupported (older format)`.

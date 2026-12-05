@@ -298,6 +298,17 @@ All notable changes to Sinter are documented in this file.
   at load; controller-file buffers are never grown and all controller-file bytes alive together
   are limited to 256 MiB. A `--var` equal to the recipe default still needs a new approval; the
   message now says so.
+- **Resources no approval can let run are refused before anything is approved (v1.18.0 AB1,
+  AUDIT-AB1-STAGE2 AB1-M1; compatibility change).** A resource the plan runs whose result is
+  unknown, whose plan failed or whose applied content cannot be determined is refused as
+  `approval_unusable: <id>: <category>: ...` (the message says approving again will not help)
+  before `plan --approval-request` writes a request, by `sinter approve`, when a local approval is
+  loaded (before it is spent) and by the tunnel approver, one rule for all four. Plan never runs a
+  `command`, so a `command` that would run is unknown in every plan: a recipe with one can no
+  longer be applied with `--approval` (before AB1 the command ran without being bound) or through
+  the tunnel. A `command` whose `creates` / `removes` guard already holds when the request is made
+  (it does nothing) or whose `when` is false is accepted; a resource that reads `registers.*` is
+  refused likewise. Run such commands in a recipe applied without an approval.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

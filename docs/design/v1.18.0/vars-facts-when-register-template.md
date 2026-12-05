@@ -1347,6 +1347,8 @@ change digest の中で拘束し、承認者はそれを含む依頼に署名し
 `refused_until_approved_plan_binding`（1 の probes・register・`resources.<id>`・`allow_skipped`）は**残す**:
 理由は、これらは W1 / R1 / F3 が入れる機能で、AB1 はその実行時の値（apply の途中で変わる register など）を
 照合する仕組みを持たないため（AB1 は W1 / R1 を実装しない）。今も引き金は無い（それらの構文がまだ無い）。
+`registers.*` の参照は今のコードにあり、AB1 の後は `approval_unusable`（§11.12）で依頼の前に拒否される
+（AUDIT-AB1-STAGE2 AB1-M1。「引き金なし」は probes・`resources.<id>`・`allow_skipped` についてだけ正しい）。
 2 の解除はこの branch の中だけで、AB1 の独立監査が GO になるまで main には入らない（OD-AB1 の「監査の前に
 緩めない」は merge の条件で守る）。
 
@@ -1517,10 +1519,15 @@ AB1（資源ごとの照合、Tunnel の承認の形式の変更、controller �
 RECHECK-F1F4 の LOW-R1、LOW-R2、Owner 指示 §4（D7）、§5。W1 / R1 / F3 は含まない。
 
 - **拘束（S2-1、S2-2、S2-10）**: `src/approved_plan.rs`。資源ごとの `applied_digest` は
-  `Engine::applied_body` が作る 1 つの型付きの正規の本体（`src/canonical.rs`）の digest。中身は評価後の
-  `with`（値ごとに型）、凍結された識別子（`frozen_part`: path、名前、unit ほか `FrozenResource` の全部）、
-  host、environment、評価後の条件、依存と通知、変数の拘束、`inputs_digest`、template の本文と描画結果、
-  `source` のバイト、秘密のバイト（それぞれ鍵付き digest）。ローカルは controller の鍵の HMAC
+  `Engine::applied_body` が作る 1 つの型付きの正規の本体（`src/canonical.rs`）の digest。中身は id と型、評価後の
+  `with`（値ごとに型）、凍結された識別子（`frozen_part`: path、package・service・account の名前、program、
+  creates、removes、`controller_source`、`secret` の参照）、書かれたままの `with`、`when` の式の文字列、依存と通知、
+  sensitive、loop の位置と値、register 名、plugin origin、参照する facts の名前、template の本文と描画結果、
+  `source` のバイト、秘密のバイト（それぞれ本体の中の SHA-256。本体全体を鍵付きで digest する）。
+  **本体には入らず別の仕組みで拘束されるもの**（AUDIT-AB1-STAGE2 AB1-L3 で訂正）: host と target（content の
+  `host`・`target`、SR1 の boot.id）、environment と変数（ローカル `sinter-approval-vars/2`、Tunnel
+  `resolved_vars_digest`）、facts（`inputs_digest`。`check_dispatch` が別に比べる）、条件の結果（dispatch に至った
+  ことと disposition の比較）。ローカルは controller の鍵の HMAC
   （`Binding::Keyed`）、Tunnel は鍵なし SHA-256（`Binding::Unkeyed`。sensitive と controller の入力は
   Tunnel が拒否するので、鍵なしの本体にそれらは入らない。入りうる場合は digest を作らず undeterminable）。
   256 KiB を超える本文・非 UTF-8・sensitive も本文の digest で拘束する（diff の表示の規則は変えない）。
@@ -1536,9 +1543,20 @@ RECHECK-F1F4 の LOW-R1、LOW-R2、Owner 指示 §4（D7）、§5。W1 / R1 / F3
   `plan_failed`、`undeterminable`、`content_differs`、`inputs_changed_since_plan`、`no_change_approved`、
   `handler_not_approved`。表示 `approved_plan_mismatch: <id>: <分類>: <理由>; nothing was changed for this
   resource, re-plan and approve again`（値・sensitive な資源のパス・digest を出さない）。
-- **途中の不一致**: JSON の `approved_plan_mismatch` に `changed`、`unchanged`、`not_run`、
-  `handlers_pending` を分けて出す。未実行を成功と見せない。ローカルは ledger に `mismatch`、runner は
-  ホストの `failed` と ledger の `mismatch`。
+- **途中の不一致**: 要約 `approved_plan_mismatch` に `changed`、`unchanged`、`not_run`、
+  `handlers_pending` を分けて出す。未実行を成功と見せない。ローカルは ledger の `mismatch` の entry と標準エラーに
+  出す（標準出力の plan / apply の JSON には要約は無く、資源ごとの結果で拒否された資源が `failed`、後の資源が
+  `blocked_by_fail_fast` などとして出る。AB1-L3 で記述を訂正）。runner はホストの report、ホストの `failed`、
+  ledger の `mismatch`。
+- **どの承認でも実行できない資源（AUDIT-AB1-STAGE2 AB1-M1）**: plan で dispatch されて結果が unknown、plan が
+  失敗、または applied digest が決まらない資源を、1 つの関数 `approved_plan::unusable` で、ローカルの依頼を書く前
+  （接続の後、何も書かない）、`sinter approve`、ローカルの記録の読み込み（使用済みにする前）、Tunnel の承認者
+  （署名の前）の 4 か所で `approval_unusable` として拒否する。表示は「承認し直しても通らない」と言う。互換: plan は
+  `command` を実行しないので、実行される `command` はどの plan でも unknown で、それを含む recipe は承認の経路では
+  使えない（`creates` / `removes` の guard が依頼の時点で成り立つ、または `when` が false のものは受け付ける）。
+  `registers.*` を読む資源も同じ。§11.7 の `refused_until_approved_plan_binding` の「引き金なし」は `registers.*`
+  については不正確だった: その参照は今のコードにあり、AB1 の後は `approval_unusable` で依頼の前に拒否される。
+  `command` を argv の拘束で承認できるようにする設計は Owner 判断（未実装）。
 - **Tunnel**: 依頼 `sinter-operate-request/3`、承認本文 `sinter-approval/4`。`observed` に
   `applied_digest` と `inputs_digest`（change digest が覆う）。`resolved_vars_digest` は型付きの
   `sinter-resolved-vars/2`（`varsresolve::tunnel_vars_digest`。L3S1-L2 を解消）。表示用の `/1` は不変。
@@ -2151,6 +2169,15 @@ resources:
   `read`・`digest` の拒否（§10.6）を適用する。
 - **plan の時点で決まらない値**は、今の「unknown の plan は承認できない」規則
   （`src/operate/approve.rs` 225〜229 行）で承認の外に置かれる。この規則を保つ。
+  AB1 の後はこの規則を `approved_plan::unusable` にまとめ、ローカルの依頼・`sinter approve`・記録の読み込みと
+  共用する（AUDIT-AB1-STAGE2 AB1-M1）。
+- **鍵なしの digest（AB1、AUDIT-AB1-STAGE2 AB1-L4）**: Tunnel の `applied_digest` と `inputs_digest` は鍵なしの
+  SHA-256 で、入るのは sensitive でない値と facts だけ（policy が sensitive・controller ファイル・秘密を拒否し、
+  それらには鍵なしの applied digest を作らない）。依頼の読み手は依頼に平文である recipe から本体の残りを作れるので、
+  低エントロピーの facts の値（`cpu.count`、`memory.total_bytes`、`kernel.release`、`virtualization.type` など）は
+  候補を試して `inputs_digest` から戻せる。facts は秘密ではない（plan の出力と `fact_records` に出る）。`boot.id` は
+  128 bit の乱数で戻せない。鍵付きにするには承認者と runner が共有する鍵が要るので、Tunnel の形式の次の変更の時に
+  再評価する。
 - **既存の Tunnel の安全性を弱めない（R1 で明記。M-13）**: P0 の F-1（`validate.program` の
   Tunnel での拒否）、A-1（package、dnf_module、レシピの `env:` が root のパッケージマネージャに
   届く経路の拒否）、S-1（setuid / setgid のモード）、S-2（高リスクのパス）、S-3（特権グループと

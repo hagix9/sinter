@@ -178,9 +178,16 @@ it read) and whether it changes; `apply --approval` checks each resource right
 before changing it and stops with `approved_plan_mismatch: <id>: <category>`
 (no values) on any difference. A resource unknown when approved never runs, one
 approved without a change is not changed, and a handler runs only when
-approved. The JSON then lists the resources already changed apart from those
-not run (never successful). A `--var` that repeats the recipe default is
-another source: make a new plan and approval. Since SR1, `apply --approval` uses the facts and controller files of its
+approved. Standard error and the approval ledger then list the resources
+already changed apart from those not run (never successful); the JSON shows the
+refused resource failed and the later ones not run. A `--var` that repeats the
+recipe default is another source: make a new plan and approval. A resource no
+approval can let run is refused before the request is written
+(`approval_unusable`; approving again will not help): plan never runs a
+`command`, so a `command` that would run, or a resource that reads
+`registers.*`, cannot be applied with `--approval`. A `command` whose `creates`
+or `removes` guard already holds (it does nothing) is accepted; otherwise run it
+in a separate recipe applied without an approval. Since SR1, `apply --approval` uses the facts and controller files of its
 re-plan (nothing is read again between the re-plan and the change) and stops
 before any change when the target rebooted or its hostname differs
 (`snapshot_host_changed`) or its boot id cannot be read
