@@ -152,7 +152,7 @@ sinter approvals list                                         # 未使用、使�
 `apply --approval` は、接続の前に拒否され（`approval_vars_mismatch`）、承認は未使用の
 まま残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。
 sensitive な変数は名前を出さずに報告します。変数を変えたら、plan と承認をやり直して
-ください。古い Sinter の承認（`sinter-approval/1`）は拒否されます。v1.18.0 の AB1 までの
+ください。古い Sinter の承認（`sinter-approval/1`）は拒否されます。現時点の
 既知の制限: 承認が拘束するのは変数であり、資源の評価後の値や、apply の時に読む
 コントローラーのファイル（template の本文、`file` の `source`）のすべてではありません。
 それらの変更は plan の差分に現れる範囲でだけ検出されます。

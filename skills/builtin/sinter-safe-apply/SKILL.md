@@ -171,7 +171,7 @@ comment) is refused (`approval_vars_mismatch`) before contact, and the
 approval stays unused. The message names the non-sensitive variables that
 differ, never a value; a sensitive one is reported without its name. Make a
 new plan and a new approval after changing variables. Approvals of an older
-Sinter (`sinter-approval/1`) are refused. Known limit until v1.18.0's AB1:
+Sinter (`sinter-approval/1`) are refused. Known current limit:
 the approval binds the variables, not yet every evaluated value of a resource
 or a controller file read at apply time (template bodies, `file` `source`):
 a change there is caught only where the plan's diff shows it.
