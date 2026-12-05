@@ -196,9 +196,14 @@ If the reload never happens (a later resource failed, an earlier handler
 failed, or the run was cancelled with the handlers skipped), Sinter restores
 the files this run published for it without a reload, because nginx never
 loaded them; the outcome is a note on each resource and the run fails. If
-another reload of nginx already ran in the same run, or any other handler ran
-that may have restarted or reloaded nginx (a `service` or `command` handler,
-or a handler of another plugin), Sinter does not restore them and says so.
+another reload of nginx already ran in the same run, or any other step ran
+after the publication that might have started, restarted or reloaded nginx,
+Sinter does not restore them and says so. Only these steps are known not to:
+other nginx config resources, `file` resources without `validate`,
+`directory` resources, and steps that did not run. Any other resource or
+handler (for example a `command` or `service` resource, or a `service`,
+`command` or other plugin's handler), even a failed one, keeps the files on
+disk.
 
 When files were not restored, they stay on disk, and a restart or reboot
 loads them (or fails to start). The next `plan`, `apply` and `audit` then

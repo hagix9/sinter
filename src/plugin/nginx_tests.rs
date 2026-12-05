@@ -1581,7 +1581,7 @@ fn r_m1_a_another_plugins_handler_that_ran_first_blocks_a_restore_without_a_relo
         .expect("note");
     assert!(
         note.contains(
-            "handler reload-fw ran in this run and may have restarted or reloaded the service"
+            "handler reload-fw ran in this run after the publication and may have started, restarted or reloaded the service"
         ),
         "{}",
         note
@@ -1642,7 +1642,7 @@ fn r_m1_b_a_service_or_command_handler_that_ran_blocks_a_restore_without_a_reloa
             .find(|n| n.starts_with("OD-P4: "))
             .unwrap_or_else(|| panic!("{}: note {:?}", label, d.notes));
         assert!(
-            note.contains("handler first, bad ran in this run and may have restarted or reloaded the service"),
+            note.contains("handler first, bad ran in this run after the publication and may have started, restarted or reloaded the service"),
             "{}: {}",
             label,
             note
@@ -1657,4 +1657,141 @@ fn r_m1_b_a_service_or_command_handler_that_ran_blocks_a_restore_without_a_reloa
         );
         assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed, "{}", label);
     }
+}
+
+/// docs (published), then `middle`, then a resource that fails: the run
+/// stops before the handlers (RECHECK2-P3 R2-M1).
+fn docs_then(middle: &str, failing: &str) -> String {
+    format!(
+        "{}{}resources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n{}{}",
+        HEAD, HANDLER, DOCS, middle, failing
+    )
+}
+
+fn assert_blocked(r: &RunReport, step: &str, label: &str) {
+    assert!(r.handlers_run.is_empty(), "{}: {:?}", label, r.handlers_run);
+    assert_eq!(
+        r.handlers_pending,
+        vec!["reload-nginx".to_string()],
+        "{}",
+        label
+    );
+    let note = docs(r)
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .unwrap_or_else(|| panic!("{}: {:?}", label, docs(r).notes))
+        .clone();
+    assert!(
+        note.contains(&format!(
+            "{} ran in this run after the publication and may have started, restarted or reloaded the service",
+            step
+        )),
+        "{}: {}",
+        label,
+        note
+    );
+    assert!(note.contains("nothing was restored"), "{}: {}", label, note);
+    assert!(!note.contains("no reload is needed"), "{}: {}", label, note);
+    assert_eq!(
+        r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+        rendered().as_bytes(),
+        "{}: the published site stays on disk",
+        label
+    );
+    assert_eq!(
+        r.status,
+        crate::engine::AggregateStatus::ApplyFailed,
+        "{}",
+        label
+    );
+}
+
+#[test]
+fn r2_m1_a_command_resource_after_the_publication_blocks_a_restore_without_a_reload() {
+    // RECHECK2-P3 R2-M1, the auditor's reproduction: a command resource
+    // reloads nginx by hand after docs was published, then a later
+    // resource fails. nginx may serve the new site: nothing is restored.
+    let s = Setup::new();
+    let m = s
+        .model(&docs_then(
+            "  - id: reload-by-hand\n    type: command\n    with:\n      program: /usr/bin/systemctl\n      args: [reload, nginx.service]\n    depends_on: [docs]\n",
+            "  - id: fails\n    type: command\n    with:\n      program: /usr/bin/false\n    depends_on: [reload-by-hand]\n",
+        ))
+        .unwrap();
+    let fake = running(host(), true).with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert!(
+        r.commands
+            .iter()
+            .any(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload")),
+        "the reload by hand was sent"
+    );
+    assert_blocked(&r, "resource reload-by-hand", "command");
+}
+
+#[test]
+fn r2_m1_a_service_resource_that_starts_nginx_blocks_a_restore_without_a_reload() {
+    // A service resource starts a stopped nginx after docs was published
+    // (nginx reads the new site when it starts), then a later resource
+    // fails: nothing is restored.
+    let s = Setup::new();
+    let m = s
+        .model(&docs_then(
+            "  - id: start-nginx\n    type: service\n    with:\n      name: nginx.service\n      state: running\n    depends_on: [docs]\n",
+            "  - id: fails\n    type: command\n    with:\n      program: /usr/bin/false\n    depends_on: [start-nginx]\n",
+        ))
+        .unwrap();
+    let fake = host()
+        .with_service("nginx.service", ("loaded", "inactive", "disabled"))
+        .with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let st = r.resources.iter().find(|x| x.id == "start-nginx").unwrap();
+    assert_ne!(st.execution, Execution::NotRun, "{:?}", st);
+    assert!(
+        r.commands
+            .iter()
+            .any(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "start")),
+        "the start was sent: {:?}",
+        r.commands
+            .iter()
+            .map(|c| (&c.program, &c.args))
+            .collect::<Vec<_>>()
+    );
+    assert_blocked(&r, "resource start-nginx, fails", "service");
+}
+
+#[test]
+fn r2_m1_only_allow_listed_steps_after_the_publication_still_restore_without_a_reload() {
+    // The allow-list positive case (M-2 kept): after docs, only a
+    // `directory`, a `file` without `validate` and another nginx config
+    // resource run; the last one fails validation. None of them can start,
+    // restart or reload a service, so docs is restored without a reload.
+    let s = Setup::new();
+    let m = s
+        .model(&format!(
+            "{}{}resources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n  - id: webroot\n    type: directory\n    with:\n      path: /var/www/docs\n  - id: page\n    type: file\n    with:\n      path: /var/www/docs/index.html\n      content: hello\n  - id: blog\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n",
+            HEAD, HANDLER, DOCS, BLOG_WITH
+        ))
+        .unwrap();
+    let fake = running(host(), true)
+        .with_observations("nginx", vec![exited(0, ""), exited(1, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    for id in ["webroot", "page"] {
+        let x = r.resources.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(x.execution, Execution::Succeeded, "{}: {:?}", id, x);
+    }
+    assert_eq!(res(&r, "blog").execution, Execution::Failed);
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    let note = docs(&r)
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note")
+        .clone();
+    assert!(note.contains("resources docs: restored: "), "{}", note);
+    assert!(note.contains("no reload is needed"), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
 }

@@ -719,12 +719,12 @@ impl Engine {
     /// the same rules as every restore (re-check, never over a third-party
     /// change, distinct outcomes): the service never loaded them, so the
     /// previous files match it again. When a handler of the same plugin did
-    /// ask the service to reload in this run, or any other handler ran that
-    /// may have restarted or reloaded it (a service or command handler, a
-    /// mutate handler of another plugin or another op of this plugin;
-    /// RECHECK-P3 R-M1), a restore without a reload could leave the service
-    /// on files no longer on disk: nothing is restored and the divergence is
-    /// reported. The outcome is a note on
+    /// ask the service to reload in this run, or any step ran after the
+    /// publication that is not on the allow-list of
+    /// [`Engine::steps_not_known_safe`] (fail closed; RECHECK-P3 R-M1,
+    /// RECHECK2-P3 R2-M1), a restore without a reload could leave the
+    /// service on files no longer on disk: nothing is restored and the
+    /// divergence is reported. The outcome is a note on
     /// every contributing resource. Returns (a failure floor for the run,
     /// an indeterminate outcome).
     pub(crate) fn restore_unrun_handlers(
@@ -758,45 +758,21 @@ impl Engine {
                 format!("handler {} did not run ({})", hid, cause)
             };
             floor = true;
-            // RECHECK-P3 R-M1: any other handler that ran in this run may
-            // have restarted or reloaded the service (a service or command
-            // handler, a mutate handler of another plugin or another op of
-            // this one), so the service may have loaded the files.
-            let touched: Vec<String> = ran
-                .iter()
-                .filter(|hr| hr.state != crate::result::HandlerOutcomeState::NotRun)
-                .filter(|hr| {
-                    let Some(&i) = self.model.handler_index.get(&hr.id) else {
-                        return true;
-                    };
-                    let other = &self.model.handlers[i];
-                    match other.kind {
-                        crate::ir::HandlerKind::CaTrust => false,
-                        crate::ir::HandlerKind::Plugin => match &other.plugin_op {
-                            Some((p, op)) => {
-                                p != &plugin
-                                    || self.model.plugins.as_ref().is_none_or(|set| {
-                                        super::config_run::probe_spec_for_handler(set, p, op)
-                                            .is_none()
-                                    })
-                            }
-                            None => true,
-                        },
-                        _ => true,
-                    }
-                })
-                .map(|hr| hr.id.clone())
-                .collect();
+            // RECHECK2-P3 R2-M1 (fail closed): a restore without a reload
+            // is allowed only when every step that ran after the first
+            // publication of these files is known to leave the service
+            // alone; any other resource or handler that ran (or was
+            // attempted, failed included) blocks it.
+            let blockers = self.steps_not_known_safe(&ids, &plugin, ran);
             let text = if self.reloaded_plugins.contains(&plugin) {
                 format!(
                     "{}; another handler of plugin {} asked the service to reload in this run, so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
                     why, plugin
                 )
-            } else if !touched.is_empty() {
+            } else if let Some(steps) = blockers {
                 format!(
-                    "{}; handler {} ran in this run and may have restarted or reloaded the service, so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
-                    why,
-                    touched.join(", ")
+                    "{}; {} ran in this run after the publication and may have started, restarted or reloaded the service (only config resources of plugin {}, `file` resources without `validate`, `directory` resources and the plugin's reload handler before its reload are known not to), so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
+                    why, steps, plugin
                 )
             } else {
                 let only: Vec<super::publish::RestorePlan> =
@@ -836,6 +812,76 @@ impl Engine {
             }
         }
         (floor, unknown)
+    }
+}
+
+impl Engine {
+    /// RECHECK2-P3 R2-M1: the steps of this run, after the first dispatch of
+    /// the resources `ids`, that are not on the allow-list of steps known to
+    /// leave the service alone; `None` when there are none. Allowed: a
+    /// resource not dispatched (skipped, blocked, never reached), a config
+    /// resource of `plugin`, a `file` resource without `validate`, a
+    /// `directory` resource; a handler that did not run, or a handler running
+    /// `plugin`'s own probe handler (whether it asked for a reload is
+    /// tracked by `reloaded_plugins`). Everything else blocks, whatever its
+    /// outcome. Unknown positions block too (fail closed).
+    fn steps_not_known_safe(
+        &self,
+        ids: &[String],
+        plugin: &str,
+        ran: &[crate::result::HandlerResult],
+    ) -> Option<String> {
+        let set = self.model.plugins.as_ref();
+        let first = self
+            .dispatched
+            .iter()
+            .position(|&i| ids.contains(&self.model.resources[i].id));
+        let mut resources: Vec<String> = Vec::new();
+        match first {
+            None => resources.push("(the publication could not be located)".into()),
+            Some(first) => {
+                for &i in &self.dispatched[first + 1..] {
+                    let res = &self.model.resources[i];
+                    let safe = match res.type_.as_str() {
+                        "directory" => true,
+                        "file" => !res.with.contains_key("validate"),
+                        t => set
+                            .and_then(|s| s.config_type(t))
+                            .is_some_and(|(p, _)| p.id() == plugin),
+                    };
+                    if !safe {
+                        resources.push(res.id.clone());
+                    }
+                }
+            }
+        }
+        let handlers: Vec<String> = ran
+            .iter()
+            .filter(|hr| hr.state != crate::result::HandlerOutcomeState::NotRun)
+            .filter(|hr| {
+                let own = self
+                    .model
+                    .handler_index
+                    .get(&hr.id)
+                    .and_then(|&i| self.model.handlers[i].plugin_op.as_ref())
+                    .is_some_and(|(p, op)| {
+                        p == plugin
+                            && set.is_some_and(|s| {
+                                super::config_run::probe_spec_for_handler(s, p, op).is_some()
+                            })
+                    });
+                !own
+            })
+            .map(|hr| hr.id.clone())
+            .collect();
+        let mut parts = Vec::new();
+        if !resources.is_empty() {
+            parts.push(format!("resource {}", resources.join(", ")));
+        }
+        if !handlers.is_empty() {
+            parts.push(format!("handler {}", handlers.join(", ")));
+        }
+        (!parts.is_empty()).then(|| parts.join(" and "))
     }
 }
 

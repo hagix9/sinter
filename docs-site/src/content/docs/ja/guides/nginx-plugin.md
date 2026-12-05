@@ -191,9 +191,12 @@ reload が行われない場合 (後のリソースが失敗した、先の hand
 handler を飛ばす指定で実行を取り消した) は、nginx がまだ読み込んでいないので、
 Sinter はこの実行で公開したファイルを reload なしで戻します。結果は各リソースの
 注記に書き、実行は失敗になります。同じ実行で nginx の reload が別に行われていた
-とき、または nginx を再起動・reload した可能性のある別の handler (`service` や
-`command` の handler、別の plugin の handler) が実行されていたときは、戻さずに
-その旨を書きます。
+とき、または公開の後に nginx を起動・再起動・reload した可能性のある別の処理が
+実行されていたときは、戻さずにその旨を書きます。そうしないと分かっている処理は、
+ほかの nginx の設定リソース、`validate` のない `file` リソース、`directory`
+リソース、実行されなかった処理だけです。それ以外のリソースや handler (たとえば
+`command` や `service` のリソース、`service` や `command` や別の plugin の
+handler) は、失敗した場合も含めて、ファイルをディスクに残します。
 
 戻せなかったファイルはディスクに残り、再起動や reboot の後に読み込まれます
 (または起動に失敗します)。次の `plan`、`apply`、`audit` は **reload pending** を報告します。

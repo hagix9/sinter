@@ -325,6 +325,11 @@ pub struct Engine {
     pub(crate) reloaded_plugins: std::collections::BTreeSet<String>,
     /// Paths a restore of this run already handled (never restored twice).
     pub(crate) restore_handled: std::collections::BTreeSet<String>,
+    /// Apply only: the model index of every resource dispatched in this run,
+    /// in order (RECHECK2-P3 R2-M1: a restore without a reload is allowed
+    /// only when every step after the publication is known to leave the
+    /// service alone).
+    pub(crate) dispatched: Vec<usize>,
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -541,6 +546,7 @@ impl Engine {
             config_restores: BTreeMap::new(),
             reloaded_plugins: std::collections::BTreeSet::new(),
             restore_handled: std::collections::BTreeSet::new(),
+            dispatched: Vec::new(),
         })
     }
 
@@ -928,6 +934,9 @@ impl Engine {
 
             self.fs.set_stats_scope(scope_label(&res.type_));
             let _ = self.fs.take_writable_used();
+            if self.opts.mode == Mode::Apply {
+                self.dispatched.push(*ridx);
+            }
             let mut rr = match self.dispatch_resource(&res, item.as_ref()) {
                 Ok(r) => r,
                 Err(e) => {
