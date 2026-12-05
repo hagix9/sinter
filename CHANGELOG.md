@@ -98,6 +98,8 @@ All notable changes to Sinter are documented in this file.
   the time since the handler (both in whole seconds, read after the listing): the stricter P2
   rule reported real reloads in the same rounded second as `reload_not_effective`. Error-log
   lines written before the master's latest `reconfiguring` notice no longer count against a reload.
+  After an incomplete restore Sinter no longer reloads again; publications whose reload never ran
+  are restored without a reload; an unchanged file with nginx stopped is reported as not verified.
 
 ### Security
 

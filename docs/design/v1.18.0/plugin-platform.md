@@ -364,7 +364,21 @@ For one plugin resource (which may own several files):
     written), `restore_failed` or `restore_unknown`; never a partial success
     (one member that cannot be restored makes the whole restore impossible).
     A publication that fails partway (step 8 or 9) restores the files
-    published so far at once (no handler ran).
+    published so far at once (no handler ran). The second reload happens
+    only when every file is back and verified (`restored` so far); after
+    `restore_failed` / `restore_unknown` the master is only read, never
+    reloaded, so an unvalidated mix is never loaded, and the text lists the
+    files restored before the failure and states the running state only as
+    far as the first reload's verdict proves it (AUDIT-P3 M-1).
+    **When the handler does not reload** (the run stopped after a resource
+    failed, an earlier handler failed, a cancellation skipped the handlers,
+    or the handler stopped before its reload), the publications waiting for
+    it are restored **without** a reload under the same rules (the service
+    never loaded them); when a handler of the same plugin asked the service
+    to reload in this run, nothing is restored and the divergence is
+    reported. The outcome is a note on every contributing resource and makes
+    the run `apply_failed` (`indeterminate` for `restore_unknown`)
+    (AUDIT-P3 M-2).
 
 Idempotency: step 2 makes a second apply a no-op; the handler is notified
 only when a file definitely changed (§18 unchanged).
@@ -591,14 +605,24 @@ running state are reported separately. Covered states, none healthy:
 | Sinter stopped during a restore | the file differs (previous bytes) or a leftover | normal change, or refused (leftover) | drift `content`, or leftover |
 | file matches, running configuration older | as the first row | as the first row | drift `runtime` |
 | undecidable (no worker, unparseable answers) | treated as not loaded | as the first row | drift `runtime` (`unknown`) |
-| no running master | not checked (reload pointless; the service reads the file at start) | unchanged | drift `runtime` (never compliant) |
+| no running master | not checked (reload pointless; the service reads the file at start) | no change, verification `not_performed` with the reason (never verified; AUDIT-P3 M-3) | drift `runtime` (never compliant) |
 
 A past success record is never used. Limits (DESIGN §38.19): all workers
 respawned after crashes look loaded; a modification time set back by hand
 can hide a pending reload; publication and reload less than about 2 s apart
 cannot be separated. With nginx stopped, the validator (`nginx -t`) creates an
 empty pidfile, so the stopped service reads as `unknown` (`reload_unknown`,
-`restore_unknown`), never as running (P3 real-host finding P3-RF-3).
+`restore_unknown`), never as running (P3 real-host finding P3-RF-3). A step
+of the target's wall clock after the publication (NTP correction, VM resume)
+moves the computed worker start: a step forward can make an unloaded file
+look loaded (a step back is fail-safe). A stale pidfile whose process id was
+reused by another process after a crash is read as that process (the
+`ps` shape has no command name); re-evaluated with the Apache child
+generation probe in P4 (AUDIT-P3 L-2). The removal of a file the
+publication created re-checks its state and then runs `rm -f --`; a
+replacement in between would be removed (no inode check at unlink time;
+AUDIT-P3 L-5, re-evaluated in P4). `PreImage` and `FileState` print no
+bytes or attribute values in `Debug` (AUDIT-P3 L-3).
 
 **Reuse.** Samba, MariaDB and Squid configuration types can use the same
 plan, merge and restore with their own validator and probe. Database
@@ -1121,7 +1145,8 @@ only; an independent audit is still required.
 | OD-P4 restore base | §6.3 step 11, §6.9: merged per failed handler notification, validated, re-checked, verified, one more reload + probe; partial publication restored at once | `src/plugin/publish.rs` (`RestorePlan`, `restore`), `src/plugin/run.rs`, `src/plugin/config_run.rs` |
 | OD-C9 detection | load check (§6.9 table); audit drift `runtime` also when no master runs | `src/plugin/probe.rs`, `src/plugin/config_run.rs` |
 | §6.7 criterion 3 rounding (real-host finding) | "started after the reload" is decided with whole-second values rounded down: a new process id whose `etimes` is not larger than the time since the handler, that time read after the listing returned. The P2 strict "shorter than" reported real reloads in the same rounded second as `reload_not_effective` at every poll | `src/plugin/probe.rs` |
-| §6.7 criterion 4 scope (real-host finding) | When the new error-log bytes hold the master's `reconfiguring` notice (the whole message), only the `[emerg]`/`[alert]` lines after the last one count. nginx retries `bind()` 5 times 500 ms apart and keeps writing `[emerg]` lines after the first probe decided; the OD-P4 restore reload was reported `reload_not_effective` from those late lines although its new generation ran. Without the notice every line counts; the criterion never decides success alone | `src/plugin/probe.rs` |
+| §6.7 criterion 4 scope (real-host finding) | When the new error-log bytes hold the master's `reconfiguring` notice (the whole message), only the `[emerg]`/`[alert]` lines after the last one count. nginx retries `bind()` 5 times 500 ms apart and keeps writing `[emerg]` lines after the first probe decided; the OD-P4 restore reload was reported `reload_not_effective` from those late lines although its new generation ran. Without the notice an `[emerg]`/`[alert]` line keeps the poll pending until the last poll, then decides `reload_not_effective` (it may be an earlier reconfiguration's late retry: AUDIT-P3 L-1); never success before; the criterion never decides success alone | `src/plugin/probe.rs` |
+| AUDIT-P3 remediation | M-1: second reload only after `restored`; M-2: restore without reload when the handler never reloads (none when the same plugin reloaded); M-3: no running master → `not_performed`; L-1: notice-less `[emerg]` pending until the last poll; L-3: redacted `Debug`; L-4: reload-pending publication keeps its restore plan; L-2 / L-5 recorded as limits (§6.9) | `src/plugin/run.rs`, `src/engine.rs`, `src/plugin/config_run.rs`, `src/plugin/probe.rs`, `src/plugin/publish.rs` |
 
 Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
 (§6.9). Recorded, not implemented: install support for format-2 plugins

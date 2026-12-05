@@ -321,6 +321,10 @@ pub struct Engine {
     /// Controller memory only; a failed or undecided reload restores them.
     pub(crate) config_restores:
         BTreeMap<String, Vec<(String, crate::plugin::publish::RestorePlan)>>,
+    /// Plugins whose handler asked the service to reload in this run.
+    pub(crate) reloaded_plugins: std::collections::BTreeSet<String>,
+    /// Paths a restore of this run already handled (never restored twice).
+    pub(crate) restore_handled: std::collections::BTreeSet<String>,
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -535,6 +539,8 @@ impl Engine {
             carry: None,
             stop: None,
             config_restores: BTreeMap::new(),
+            reloaded_plugins: std::collections::BTreeSet::new(),
+            restore_handled: std::collections::BTreeSet::new(),
         })
     }
 
@@ -1090,6 +1096,20 @@ impl Engine {
             }
         }
 
+        // AUDIT-P3 M-2: publications whose reload handler never reloaded.
+        let (restore_floor, restore_unknown) = if self.opts.mode == Mode::Apply {
+            let cause = if stopped && cancelled {
+                "the run was cancelled and the handlers were skipped"
+            } else if stopped {
+                "the run stopped before the handlers"
+            } else {
+                "an earlier handler failed"
+            };
+            self.restore_unrun_handlers(&mut out_results, &handlers_run, cause)
+        } else {
+            (false, false)
+        };
+
         // Manager synchronization at the end of the run (apply), or the
         // projection of it (plan). Skipped after any stop: a failed run never
         // starts new work, it reports what was left unsynchronized.
@@ -1127,10 +1147,15 @@ impl Engine {
             }
         } else if handler_indeterminate
             || manager_indeterminate
+            || restore_unknown
             || out_results.iter().any(|r| r.is_indeterminate())
         {
             AggregateStatus::Indeterminate
-        } else if handler_failed || manager_failed || out_results.iter().any(|r| r.is_failure()) {
+        } else if handler_failed
+            || manager_failed
+            || restore_floor
+            || out_results.iter().any(|r| r.is_failure())
+        {
             AggregateStatus::ApplyFailed
         } else {
             AggregateStatus::Success

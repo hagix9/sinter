@@ -444,13 +444,34 @@ pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> Load
 /// reconfiguring`) is written asynchronously and is not the notice. This
 /// criterion never decides success alone.
 pub fn log_has_emergency(bytes: &[u8]) -> bool {
+    emergency_in(bytes) != Emergency::None
+}
+
+/// The `[emerg]`/`[alert]` lines of new error-log bytes (see
+/// [`log_has_emergency`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emergency {
+    /// None that counts.
+    None,
+    /// After the latest `reconfiguring` notice: this reconfiguration's.
+    Scoped,
+    /// No notice in the bytes: the lines may be the late retries of an
+    /// earlier reconfiguration (AUDIT-P3 L-1), so the runner decides on
+    /// them only at its last poll and never reports success before.
+    Unscoped,
+}
+
+pub fn emergency_in(bytes: &[u8]) -> Emergency {
     let text = String::from_utf8_lossy(bytes);
     let lines: Vec<&str> = text.lines().collect();
     let is_notice = |l: &str| l.contains(" [notice] ") && l.trim_end().ends_with(": reconfiguring");
-    let from = lines.iter().rposition(|l| is_notice(l)).unwrap_or(0);
-    lines[from..]
-        .iter()
-        .any(|l| l.contains("[emerg]") || l.contains("[alert]"))
+    let is_emerg = |l: &&str| l.contains("[emerg]") || l.contains("[alert]");
+    match lines.iter().rposition(|l| is_notice(l)) {
+        Some(from) if lines[from..].iter().any(is_emerg) => Emergency::Scoped,
+        Some(_) => Emergency::None,
+        None if lines.iter().any(is_emerg) => Emergency::Unscoped,
+        None => Emergency::None,
+    }
 }
 
 /// Size and identity of the error log (not following a final symbolic
@@ -564,11 +585,21 @@ pub fn decide_worker_generation(
     // Criterion 4: no [emerg]/[alert] in the new log bytes; never decides
     // success alone.
     match (&after.new_log, &after.log_skipped) {
-        (Some(bytes), _) if log_has_emergency(bytes) => {
+        (Some(bytes), _) if emergency_in(bytes) != Emergency::None => {
+            if emergency_in(bytes) == Emergency::Unscoped && !last {
+                // Possibly an earlier reconfiguration's late retries: wait
+                // for this one's notice (or the last poll); never success.
+                let n = "error-log [emerg]/[alert] without a reconfiguring notice yet: waiting"
+                    .to_string();
+                if !notes.contains(&n) {
+                    notes.push(n);
+                }
+                return Verdict::Pending;
+            }
             return Verdict::NotEffective(
                 "the error log has an [emerg] or [alert] line written after the handler"
                     .to_string(),
-            )
+            );
         }
         (None, Some(why)) => {
             let n = format!("error-log criterion skipped: {}", why);
@@ -1014,9 +1045,23 @@ mod tests {
             b"2026/12/04 [emerg] 1#1: bind() to 127.0.0.1:22 failed (13: Permission denied)\n"
                 .to_vec(),
         );
-        assert_eq!(d(&a, false).code(), Some(ReasonCode::ReloadNotEffective));
+        // AUDIT-P3 L-1: without a reconfiguring notice the line may be an
+        // earlier reconfiguration's late retry: pending (never success,
+        // although a new generation runs) until the last poll.
+        assert_eq!(d(&a, false), Verdict::Pending);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
         a.new_log = Some(b"x [alert] y\n".to_vec());
+        assert_eq!(d(&a, false), Verdict::Pending);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
+        // With this reconfiguration's notice before it: decided at once.
+        a.new_log = Some(b"t [notice] 1#1: reconfiguring\nt [emerg] 1#1: bind() failed\n".to_vec());
         assert_eq!(d(&a, false).code(), Some(ReasonCode::ReloadNotEffective));
+        // Late retries before the notice, nothing after it: the process
+        // criteria decide.
+        a.new_log = Some(
+            b"t [emerg] 1#1: still could not bind()\nt [notice] 1#1: reconfiguring\n".to_vec(),
+        );
+        assert_eq!(d(&a, false), Verdict::Effective);
         // Unreadable log: skipped and noted; the process criteria still decide.
         let mut a = after(vec![row(101, 100, 503)], 3);
         a.new_log = None;

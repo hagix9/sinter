@@ -71,8 +71,10 @@ impl Fail {
     }
 }
 
-/// One live file as the held-descriptor reader saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One live file as the held-descriptor reader saw it. `Debug` never shows
+/// the bytes or the attribute values (AUDIT-P3 L-3): a configuration file
+/// may hold secrets.
+#[derive(Clone, PartialEq, Eq)]
 pub struct FileState {
     pub exists: bool,
     pub bytes: Vec<u8>,
@@ -297,8 +299,9 @@ pub enum Status {
 }
 
 /// The bytes and metadata of a replaced file, kept in controller memory for
-/// the run only (§6.3 step 7). Never written to the target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the run only (§6.3 step 7). Never written to the target, and its
+/// `Debug` never shows the bytes or the attribute values (AUDIT-P3 L-3).
+#[derive(Clone, PartialEq, Eq)]
 pub struct PreImage {
     pub path: String,
     pub bytes: Vec<u8>,
@@ -307,6 +310,50 @@ pub struct PreImage {
     pub gid: u32,
     pub xattrs: Vec<(String, String)>,
     pub label: Option<String>,
+}
+
+fn xattr_names(x: &[(String, String)]) -> Vec<&str> {
+    x.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+impl std::fmt::Debug for PreImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreImage")
+            .field("path", &self.path)
+            .field(
+                "bytes",
+                &format_args!("<{} bytes redacted>", self.bytes.len()),
+            )
+            .field("mode", &format_args!("{:o}", self.mode))
+            .field("uid", &self.uid)
+            .field("gid", &self.gid)
+            .field("xattrs", &xattr_names(&self.xattrs))
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for FileState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileState")
+            .field("exists", &self.exists)
+            .field(
+                "bytes",
+                &format_args!("<{} bytes redacted>", self.bytes.len()),
+            )
+            .field("dev", &self.dev)
+            .field("ino", &self.ino)
+            .field("size", &self.size)
+            .field("mtime", &self.mtime)
+            .field("ctime", &self.ctime)
+            .field("mode", &format_args!("{:o}", self.mode))
+            .field("uid", &self.uid)
+            .field("gid", &self.gid)
+            .field("xattrs", &xattr_names(&self.xattrs))
+            .field("label", &self.label)
+            .field("nlink", &self.nlink)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

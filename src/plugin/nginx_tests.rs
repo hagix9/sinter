@@ -694,7 +694,7 @@ fn a_reload_that_does_not_take_effect_fails_and_the_next_runs_report_it() {
         why
     );
     assert!(why.contains("the original failure stands"), "{}", why);
-    assert!(why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert!(why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
     assert_eq!(
         r1.commands
             .iter()
@@ -861,7 +861,7 @@ fn a_failed_reload_restores_the_previous_configuration_and_stays_failed() {
         why
     );
     assert!(why.contains("the original failure stands"), "{}", why);
-    assert!(!why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert!(!why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
     let txt = format!("{:?}", h);
     assert!(txt.contains("restore_reload_verdict=effective"), "{}", txt);
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
@@ -968,7 +968,7 @@ fn a_restore_the_service_does_not_confirm_is_restore_failed() {
     );
     // Every file holds its previous state again: no "published files stay
     // on disk" text, the unconfirmed running state instead.
-    assert!(!why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert!(!why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
     assert!(why.contains(super::run::RESTORED_NOT_CONFIRMED), "{}", why);
     assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
@@ -1043,7 +1043,7 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     // The handler program refuses (systemctl exits 1: the unit is unknown).
     let mut fake = running(host(), true)
         .with_fs_file("/etc/nginx/conf.d/other.conf", other)
-        .with_observations("nginx", vec![exited(0, "")]);
+        .with_observations("nginx", vec![exited(0, ""), exited(1, "")]);
     fake.services.remove("nginx.service");
     let r = run(&m, Mode::Apply, fake);
     let h = &r.handlers_run[0];
@@ -1055,7 +1055,15 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     );
     let why = h.reason.as_deref().unwrap();
     assert!(why.contains("reload_failed: "), "{}", why);
-    assert!(why.contains(super::config_run::DIVERGENCE), "{}", why);
+    // AUDIT-P3 L-7: the previous configuration is answered explicitly
+    // (refused), so the restore is impossible and nothing is written.
+    assert!(why.contains("; restore_impossible: "), "{}", why);
+    assert!(
+        why.contains("the previous configuration was not accepted"),
+        "{}",
+        why
+    );
+    assert!(why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
     let fs = r.fake_fs.as_ref().unwrap();
     // The unmanaged file and the main file are byte-identical.
     assert_eq!(
@@ -1071,7 +1079,7 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     let fake = host()
         .with_fs_file(PIDFILE, "100\n")
         .with_observations("ps", q)
-        .with_observations("nginx", vec![exited(0, "")]);
+        .with_observations("nginx", vec![exited(0, ""), exited(1, "")]);
     let r = run(&m, Mode::Apply, fake);
     let h = &r.handlers_run[0];
     assert_eq!(
@@ -1082,6 +1090,14 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     );
     assert!(
         h.reason.as_deref().unwrap().contains("reload_failed: "),
+        "{:?}",
+        h
+    );
+    assert!(
+        h.reason
+            .as_deref()
+            .unwrap()
+            .contains("; restore_impossible: "),
         "{:?}",
         h
     );
@@ -1096,7 +1112,7 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     let fake = host()
         .with_fs_file(PIDFILE, "100\n")
         .with_observations("ps", q)
-        .with_observations("nginx", vec![exited(0, "")]);
+        .with_observations("nginx", vec![exited(0, ""), exited(1, "")]);
     let r = run(&m, Mode::Apply, fake);
     let h = &r.handlers_run[0];
     assert_eq!(
@@ -1107,5 +1123,352 @@ fn a_refused_or_undecided_reload_is_never_success_and_unmanaged_files_stay() {
     );
     let why = h.reason.as_deref().unwrap();
     assert!(why.contains("reload_unknown: "), "{}", why);
+    assert!(why.contains("; restore_impossible: "), "{}", why);
     assert_eq!(r.status, crate::engine::AggregateStatus::Indeterminate);
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT-P3 remediation (M-1, M-2, M-3, L-7)
+// ---------------------------------------------------------------------------
+
+fn reloads(r: &RunReport) -> usize {
+    r.commands
+        .iter()
+        .filter(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload"))
+        .count()
+}
+
+fn lost() -> Output {
+    Output {
+        completion: Completion::Indeterminate {
+            started: true,
+            reason: "lost".into(),
+        },
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+const BLOG: &str = "/etc/nginx/conf.d/sinter-blog.conf";
+const BLOG_WITH: &str = "{ name: blog, listen: [8082], root: /var/www/blog, index: [index.html] }";
+
+fn two_sites(blog_handler: &str) -> String {
+    let handlers = if blog_handler == "reload-nginx" {
+        HANDLER.to_string()
+    } else {
+        format!(
+            "handlers:\n  - {{ id: reload-nginx, type: plugin, plugin: nginx, op: reload }}\n  - {{ id: {}, type: plugin, plugin: nginx, op: reload }}\n",
+            blog_handler
+        )
+    };
+    format!(
+        "{}{}resources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n  - id: blog\n    type: nginx.site\n    with: {}\n    notify: [{}]\n",
+        HEAD, handlers, DOCS, BLOG_WITH, blog_handler
+    )
+}
+
+fn res<'a>(r: &'a RunReport, id: &str) -> &'a crate::result::ResourceResult {
+    r.resources.iter().find(|x| x.id == id).unwrap()
+}
+
+#[test]
+fn m1_a_restore_that_restored_nothing_does_not_reload_and_says_so() {
+    // The auditor's reproduction (AUDIT-P3 M-1): validating the previous
+    // configuration does not finish, nothing is restored, so no second
+    // reload; the text never claims the previous configuration runs.
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = after_restore(true).with_observations("nginx", vec![exited(0, ""), lost()]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(
+        h.state,
+        crate::result::HandlerOutcomeState::Indeterminate,
+        "{:?}",
+        h
+    );
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("; restore_unknown: "), "{}", why);
+    assert!(why.contains("nothing was restored"), "{}", why);
+    assert!(
+        !why.contains("reloaded on the previous configuration"),
+        "{}",
+        why
+    );
+    assert!(!why.contains("keeps its previous configuration"), "{}", why);
+    assert!(
+        why.contains("not reloaded again because not every file is back"),
+        "{}",
+        why
+    );
+    assert!(why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
+    assert!(
+        why.contains("keeps the configuration it had before the reload"),
+        "{}",
+        why
+    );
+    assert_eq!(reloads(&r), 1, "no second reload");
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_some());
+    assert!(!format!("{:?}", h).contains("restore_reload_verdict"));
+    assert_eq!(r.status, crate::engine::AggregateStatus::Indeterminate);
+}
+
+#[test]
+fn m1_a_partial_restore_does_not_reload_and_lists_what_came_back() {
+    // Two sites of one notification; blog replaced an existing file, docs
+    // is new. Someone rewrites docs after the restore's re-check: blog is
+    // put back, docs is not removed (restore_failed), no second reload.
+    let s = Setup::new();
+    let m = s.model(&two_sites("reload-nginx")).unwrap();
+    let old = format!(
+        "{}server {{\n    listen 8090;\n    root /var/www/blog;\n    index index.html;\n}}\n",
+        super::nginx::HEADER
+    );
+    let fake = after_restore(true)
+        .with_fs_file(BLOG, &old)
+        .with_observations("nginx", vec![exited(0, ""), exited(0, ""), exited(0, "")])
+        .with_fs_event(
+            "sh",
+            "publish",
+            2,
+            vec![crate::executor::FsEventAction::PutFile {
+                path: SITE.into(),
+                data: b"# someone else\n".to_vec(),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+            }],
+        );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(
+        h.state,
+        crate::result::HandlerOutcomeState::Failed,
+        "{:?}",
+        h
+    );
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("; restore_failed: "), "{}", why);
+    assert!(
+        why.contains(&format!("restored before: {}", BLOG)),
+        "{}",
+        why
+    );
+    assert!(why.contains("it is not overwritten"), "{}", why);
+    assert!(
+        !why.contains("reloaded on the previous configuration"),
+        "{}",
+        why
+    );
+    assert!(why.contains(super::run::NOT_RESTORED_MARK), "{}", why);
+    assert_eq!(reloads(&r), 1, "no second reload");
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert_eq!(fs.file_bytes(BLOG).unwrap(), old.as_bytes());
+    assert_eq!(fs.file_bytes(SITE).unwrap(), b"# someone else\n");
+}
+
+#[test]
+fn m2_a_later_resource_failure_restores_without_a_reload() {
+    // docs is published, blog's validation fails: the run stops before the
+    // handlers. docs is restored (removed: it was new) without a reload.
+    let s = Setup::new();
+    let m = s.model(&two_sites("reload-nginx")).unwrap();
+    let fake = running(host(), true)
+        .with_observations("nginx", vec![exited(0, ""), exited(1, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    assert_eq!(r.handlers_pending, vec!["reload-nginx".to_string()]);
+    let d = res(&r, "docs");
+    let note = d
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note");
+    assert!(
+        note.contains("handler reload-nginx did not run (the run stopped before the handlers)"),
+        "{}",
+        note
+    );
+    assert!(note.contains("resources docs: restored: "), "{}", note);
+    assert!(note.contains("no reload is needed"), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}
+
+#[test]
+fn m2_an_earlier_handler_that_never_reloaded_lets_the_next_restore_without_a_reload() {
+    // No pidfile: reload-nginx fails before any reload (its own restore
+    // runs); reload-nginx-2 stays pending, and blog is restored without a
+    // reload because no handler of the plugin reloaded the service.
+    let s = Setup::new();
+    let m = s.model(&two_sites("reload-nginx-2")).unwrap();
+    let fake = host().with_observations(
+        "nginx",
+        vec![exited(0, ""), exited(0, ""), exited(0, ""), exited(0, "")],
+    );
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(r.handlers_run.len(), 1, "{:?}", r.handlers_run);
+    assert_eq!(r.handlers_pending, vec!["reload-nginx-2".to_string()]);
+    let b = res(&r, "blog");
+    let note = b
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note");
+    assert!(
+        note.contains("handler reload-nginx-2 did not run (an earlier handler failed)"),
+        "{}",
+        note
+    );
+    assert!(note.contains("resources blog: restored: "), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert!(fs.file_bytes(SITE).is_none());
+    assert!(fs.file_bytes(BLOG).is_none());
+    assert_eq!(r.status, crate::engine::AggregateStatus::Indeterminate);
+}
+
+#[test]
+fn m2_after_a_reload_of_the_same_service_nothing_is_restored_without_a_reload() {
+    // reload-nginx reloads (not effective) and restores docs; blog belongs
+    // to reload-nginx-2, which stays pending. The service was reloaded in
+    // this run, so blog is not restored without a reload: the divergence
+    // is reported instead.
+    let s = Setup::new();
+    let m = s.model(&two_sites("reload-nginx-2")).unwrap();
+    let fake = after_restore(true)
+        .with_observations("nginx", vec![exited(0, ""), exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(r.handlers_run.len(), 1, "{:?}", r.handlers_run);
+    let b = res(&r, "blog");
+    let note = b
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note");
+    assert!(
+        note.contains("another handler of plugin nginx asked the service to reload"),
+        "{}",
+        note
+    );
+    assert!(note.contains("nothing was restored"), "{}", note);
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert!(
+        fs.file_bytes(SITE).is_none(),
+        "docs restored by its handler"
+    );
+    assert!(fs.file_bytes(BLOG).is_some(), "blog left, reported");
+    assert_eq!(reloads(&r), 2);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}
+
+struct CancelAt(&'static str, std::sync::Arc<crate::engine::StopControl>);
+
+impl crate::progress::ProgressSink for CancelAt {
+    fn emit(&self, event: &crate::progress::ProgressEvent) {
+        if let crate::progress::ProgressEvent::Progress {
+            current: Some(item),
+            ..
+        } = event
+        {
+            if item.id == self.0 {
+                use std::sync::atomic::Ordering::SeqCst;
+                self.1.skip_handlers.store(true, SeqCst);
+                self.1.requested.store(true, SeqCst);
+            }
+        }
+    }
+}
+
+#[test]
+fn m2_a_cancellation_that_skips_the_handlers_restores_without_a_reload() {
+    let s = Setup::new();
+    let m = s.model(&two_sites("reload-nginx")).unwrap();
+    let stop = std::sync::Arc::new(crate::engine::StopControl::default());
+    let fake = running(host(), true).with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+    let r = Engine::new_with_progress(
+        m.clone(),
+        opts(Mode::Apply, fake),
+        std::sync::Arc::new(CancelAt("blog", stop.clone())),
+    )
+    .unwrap()
+    .with_stop(stop)
+    .run()
+    .unwrap();
+    assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+    let d = res(&r, "docs");
+    let note = d
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note");
+    assert!(
+        note.contains("did not run (the run was cancelled and the handlers were skipped)"),
+        "{}",
+        note
+    );
+    assert!(note.contains("resources docs: restored: "), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_ne!(r.status, crate::engine::AggregateStatus::Success);
+}
+
+#[test]
+fn m3_a_stopped_service_with_the_desired_file_is_not_verified() {
+    // No pidfile, the file already desired: no change, but never verified,
+    // and audit is drift (never compliant).
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let r = run(&m, Mode::Apply, host().with_fs_file(SITE, &rendered()));
+    let d = docs(&r);
+    assert_eq!(d.execution, Execution::Succeeded, "{:?}", d.reason);
+    assert_eq!(d.change, Change::None, "{:?}", d.reason);
+    assert_eq!(d.verification, crate::result::Verification::NotPerformed);
+    assert!(
+        d.reason
+            .as_deref()
+            .unwrap()
+            .contains("the service is not running"),
+        "{:?}",
+        d.reason
+    );
+    assert_eq!(reloads(&r), 0);
+    let rep = run_audit(
+        Engine::new(
+            m.clone(),
+            opts(Mode::Plan, host().with_fs_file(SITE, &rendered())),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let a = rep.resources.into_iter().find(|r| r.id == "docs").unwrap();
+    assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
+    // A running, loaded service stays verified.
+    let (fake, _) = loaded_host(40, 0);
+    let d = docs(&run(&m, Mode::Apply, fake)).clone();
+    assert_eq!(d.verification, crate::result::Verification::Verified);
+}
+
+#[test]
+fn l3_debug_output_never_shows_pre_image_bytes() {
+    let p = super::publish::PreImage {
+        path: SITE.into(),
+        bytes: b"secret_key s3cr3t-value;\n".to_vec(),
+        mode: 0o640,
+        uid: 0,
+        gid: 0,
+        xattrs: vec![("user.x".into(), "c2VjcmV0".into())],
+        label: None,
+    };
+    let t = format!("{:?}", p);
+    assert!(!t.contains("s3cr3t") && !t.contains("c2VjcmV0"), "{}", t);
+    assert!(t.contains("bytes redacted"), "{}", t);
+    let mut f = super::publish::FileState::absent();
+    f.bytes = b"s3cr3t".to_vec();
+    f.xattrs = vec![("user.x".into(), "c2VjcmV0".into())];
+    let t = format!("{:?}", f);
+    assert!(!t.contains("s3cr3t") && !t.contains("c2VjcmV0"), "{}", t);
 }

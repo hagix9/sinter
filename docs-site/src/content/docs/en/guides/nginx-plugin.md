@@ -177,7 +177,10 @@ then restores the previous configuration:
 2. It validates the previous configuration with `nginx -t` on a staged tree.
 3. It puts the previous files back (same owner, mode and SELinux label) and
    removes the files this run created, then reads them back.
-4. It reloads nginx once more and checks the effect with the probe.
+4. Only when every file is back, it reloads nginx once more and checks the
+   effect with the probe. If some files could not be put back, it does not
+   reload again (a mix of old and new files is never loaded) and lists the
+   files it restored.
 
 The run still exits with failure. The handler result gives the reload error
 first, then the restore result:
@@ -186,12 +189,18 @@ first, then the restore result:
 |--------|---------|
 | `restored` | The previous configuration is back on disk and nginx is confirmed running it. |
 | `restore_impossible` | Nothing was restored: a file was changed by someone else, the previous configuration no longer validates, or the file was published by an earlier run. |
-| `restore_failed` | The restore was attempted but failed, or nginx did not come back on the previous configuration (or is not running: Sinter does not start it). |
+| `restore_failed` | The restore was attempted but failed (the result lists the files restored before the failure), or nginx did not come back on the previous configuration (or is not running: Sinter does not start it). |
 | `restore_unknown` | The restore or the reload after it could not be confirmed (exit 6). |
 
-When nothing was restored, the new file stays on disk while the running
-nginx keeps its previous configuration, and a restart or reboot loads the
-new file (or fails to start). The next `plan`, `apply` and `audit` then
+If the reload never happens (a later resource failed, an earlier handler
+failed, or the run was cancelled with the handlers skipped), Sinter restores
+the files this run published for it without a reload, because nginx never
+loaded them; the outcome is a note on each resource and the run fails. If
+another reload of nginx already ran in the same run, Sinter does not restore
+them and says so.
+
+When files were not restored, they stay on disk, and a restart or reboot
+loads them (or fails to start). The next `plan`, `apply` and `audit` then
 report **reload pending**. Sinter compares the file's modification time with
 the start time of the oldest running worker (both on the target clock). If
 the workers are older, the running nginx has not loaded the file: plan
@@ -206,13 +215,18 @@ or restore the previous file and reload nginx by hand.
 The reload-pending check has known limits:
 
 - When nginx is not running (no pidfile), plan and apply do not report a
-  pending reload (nginx reads the file when it starts); audit reports drift.
+  pending reload (nginx reads the file when it starts); apply reports the
+  file as unchanged but not verified, and audit reports drift.
 - If every worker was restarted after a crash, the old configuration can look
   loaded.
 - A modification time set back by hand (`cp -p`, `touch -d`) can hide a
   pending reload.
 - A publication and reload less than about two seconds apart cannot be told
   apart.
+- A forward step of the target's clock after the publication (NTP
+  correction, VM resume) can make an unloaded file look loaded.
+- A stale pidfile whose process id was reused by another process after a
+  crash is read as that process.
 
 ## Verification
 

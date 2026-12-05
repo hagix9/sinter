@@ -14,11 +14,10 @@
 //! Everything the pipeline needs about includes is derived here, in
 //! [`derive_config`], from the bytes observed in this run (audit P2 L-2).
 //!
-//! Without the Owner decision OD-P4 there is no automatic restore: a reload
-//! that fails after publication leaves the new file on disk while the
-//! running daemon keeps the previous configuration. That is reported as a
-//! failure with the divergence spelled out ([`DIVERGENCE`]), never as a
-//! success.
+//! A reload that fails after publication restores the previous files
+//! (OD-P4, `publish::restore`); files that cannot be restored stay on disk
+//! and are reported as a failure with the divergence spelled out
+//! (`run::not_restored_text`), never as a success.
 
 use super::include::{
     check_include_roots, managed_include, relative_mirrors, rewrite_managed, scan, Include,
@@ -38,8 +37,6 @@ use std::sync::Arc;
 /// What a failed, ineffective or undecided reload leaves behind (F-C1).
 /// Used when the restore of OD-P4 did not bring the previous configuration
 /// back (impossible, failed or unknown).
-pub const DIVERGENCE: &str = "the published files (written in this run or, on a reload-pending apply, in an earlier one) stay on disk while the running service keeps its previous configuration; a restart or reboot would load the new files (or fail to start). Fix the cause, then apply again, or restore the previous file and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports the file as not loaded (reload pending) until a reload takes effect";
-
 /// Everything plan, apply and audit need about one config resource.
 pub(crate) struct ConfigView {
     pub provenance: String,
@@ -330,17 +327,26 @@ impl Engine {
         let v = self.plugin_config_view(res)?;
         let sensitive = v.sensitive;
         if !v.changed && !v.reload_pending() {
+            // AUDIT-P3 M-3: with no running master the running configuration
+            // is not confirmed, so the result is never "verified".
+            let stopped = matches!(v.runtime, Some(LoadState::NotRunning));
             let mut r = result(
                 res,
                 sensitive,
                 Execution::Succeeded,
                 Change::None,
-                Verification::Verified,
+                if stopped {
+                    Verification::NotPerformed
+                } else {
+                    Verification::Verified
+                },
             );
-            r.reason = Some(
+            r.reason = Some(if stopped {
+                "the Sinter-owned configuration file already has the desired bytes and metadata, but the service is not running, so the running configuration was not confirmed (the service reads the file when it starts; Sinter does not start it)".into()
+            } else {
                 "the Sinter-owned configuration file already has the desired bytes and metadata"
-                    .into(),
-            );
+                    .into()
+            });
             r.notes.push(format!(
                 "{} file={} unchanged=yes runtime={}",
                 v.provenance,
@@ -386,7 +392,17 @@ impl Engine {
                     res.id, spec.validator
                 ))
             })?;
-            let (mut r, _) = apply_view_with_restore(&mut self.fs, res, &v, validator, true)?;
+            let (mut r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, true)?;
+            // AUDIT-P3 L-4: a file changed after the view makes the pipeline
+            // publish; its restore plan waits like any other.
+            if let Some(plan) = plan {
+                for h in &res.notify {
+                    self.config_restores
+                        .entry(h.clone())
+                        .or_default()
+                        .push((res.id.clone(), plan.clone()));
+                }
+            }
             r.change = Change::Changed;
             r.reason = Some(format!(
                 "reload pending: nothing was written; the live tree was validated again and the handler is notified ({})",
@@ -529,7 +545,7 @@ pub(crate) fn apply_view_with_restore<T: PublishTarget>(
     }
     if !out.pre_images.is_empty() {
         notes.push(format!(
-            "pre-image of {} kept in controller memory for this run only (restored if the reload fails or is not confirmed, OD-P4)",
+            "pre-image of {} kept in controller memory for this run only (restored when the reload fails, is not confirmed or does not take place, unless someone else changed the file; OD-P4)",
             out.pre_images
                 .iter()
                 .map(|p| p.path.as_str())
