@@ -24,8 +24,8 @@ v1.18.0 (not released yet) adds `nginx` 0.1.0, the first plugin in file format 2
 setup, recipe and limits are in the [Nginx plugin guide](/en/guides/nginx-plugin/).
 `sinter plugin install` refuses it, since only you can attest its validator.
 
-v1.18.0 also adds `apache` 0.1.0 (`apache.install` and `apache.vhost`, Rocky Linux 10
-aarch64 only), set up the same way; see the [Apache plugin guide](/en/guides/apache-plugin/).
+v1.18.0 also adds `apache` 0.2.0 (`apache.install` and `apache.vhost`; Rocky Linux and
+AlmaLinux 9 and 10 x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 and 26.04 x86_64), set up the same way; see the [Apache plugin guide](/en/guides/apache-plugin/).
 
 Catalogs from anyone else are not supported: a catalog is used only when it is one
 of the reviewed first-party catalogs compiled into this Sinter, and any other

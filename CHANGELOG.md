@@ -139,23 +139,41 @@ All notable changes to Sinter are documented in this file.
   After an incomplete restore Sinter no longer reloads again; publications whose reload never ran
   are restored without a reload only when every other step that ran after the publication is known
   not to start, restart or reload a service (fail closed); an unchanged file with nginx stopped is reported as not verified.
-- **Apache plugin 0.1.0 (v1.18.0 P4).** `apache.install` installs the distribution's `httpd`
-  package and runs `httpd.service`; `apache.vhost` manages one Sinter-owned `<VirtualHost>` file,
-  `conf.d/sinter-<name>.conf` (`port`, `server_name`, `document_root` below `/var/www`,
-  `indexes`), through the same pipeline as Nginx: `httpd -t -f` on a staged tree, atomic
-  publication with the policy SELinux label, a graceful reload only when the file changed, and the
-  OD-P4 restore. Sinter never writes `Listen`, `Include`, `LoadModule`, `ServerRoot` or `PidFile`;
-  `Redirect`, `ProxyPass` and the Debian `apache.site` type are not included. New core renderer
-  `render.apache@1` and probe `child_generation` (`probe.child_generation@1`): the
-  `worker_generation` criteria with the master checked by name (a stale pidfile whose process id
-  was reused is not the master), Apache's log format, an `emerg`/`alert` line that decides only
-  after a 3-second settle, and a load check that also needs the pidfile to be written after the
-  file. Relative includes are resolved against `ServerRoot` (measured), and a main file whose
-  `ServerRoot` or `PidFile` differs from the OS profile is refused (`path_refused`). When the
-  graceful restart makes httpd exit (measured: a `Listen` that cannot be bound), the files are
-  restored and the result is `restore_failed` with `restore_class=needs_start`: Sinter does not
-  start the unit and never reports it as running. Supported only on Rocky Linux 10 aarch64; Debian
-  and Ubuntu are `os_unsupported`.
+- **Apache plugin 0.2.0 (v1.18.0 P4, P4-R1).** `apache.install` installs the distribution's
+  package (`httpd` on EL, `apache2` on Ubuntu) and runs its service; `apache.vhost` manages one
+  Sinter-owned `<VirtualHost>` file, `sinter-<name>.conf` in `conf.d` (EL) or `sites-enabled`
+  (Ubuntu), through the same pipeline as Nginx: `httpd -t -f` (or `apache2 -t -f`) on a staged
+  tree, atomic publication with the policy SELinux label, a graceful reload only when the file
+  changed, and the OD-P4 restore. Fields: `port`, `server_name`, `document_root` below `/var/www`,
+  `indexes`, and since P4-R1 typed `redirect` (`Redirect <status> <path> <url>`), `proxy`
+  (`ProxyPass`/`ProxyPassReverse` to an `http` backend), `listen` (`Listen <port>` after an
+  SELinux `http_port_t` check on EL and an `ss` check that the port is free) and `enabled`. Values
+  that could end a directive, open a section, quote, escape or expand a variable are refused;
+  there is no free-form directive. Sinter never writes `Include`, `LoadModule`, `ServerRoot` or
+  `PidFile`, never runs `a2enmod`, and never changes SELinux. OS profiles (P4-R1, measured):
+  `el9` and `el10` (Rocky Linux and AlmaLinux x86_64; RHEL uses them but is not verified),
+  `el10a` (Rocky Linux 10 aarch64), `ubuntu2404`, `ubuntu2604` (x86_64); every other OS, version
+  or architecture, Debian included, is `os_unsupported`. Each profile picks its catalog operation
+  variants (`check`/`check_apache2`, `reload`/`reload_apache2`, `start`/`start_apache2`), checked
+  at load. Before plan and apply use a host, a static runtime check (fixed `systemctl show`, no
+  shell, no sourcing) refuses a unit with drop-ins or with `ExecStart`, `ExecReload`,
+  `Environment`, `EnvironmentFile`, `RootDirectory` or `RootImage` other than the profile's,
+  `OPTIONS` in `/etc/sysconfig/httpd`, an Ubuntu `envvars` other than the package's, an
+  `apachectl` that is not the package's link, and a pidfile that does not name systemd's main
+  process. New core renderer `render.apache@1` and probe `child_generation`
+  (`probe.child_generation@1`): the `worker_generation` criteria with the master checked by name,
+  Apache's log format, an `emerg`/`alert` line that decides only after a 3-second settle, and a
+  load check that also needs the pidfile to be written after the file. When the graceful restart
+  makes the service exit (measured: a `Listen` that cannot be bound), the files are restored; the
+  result is `restore_failed` with `restore_class=needs_start` and the service stays stopped,
+  unless the trust file allows `start` and every safe-start condition holds (running before the
+  apply, stopped by this reload as the unit's failure signature shows, an `emerg`/`alert` line,
+  the whole live configuration validated, no other operation seen). Then Sinter starts it exactly
+  once, confirms it within 30 seconds (`restore_class=started`) and never retries; the handler and
+  the run stay failed. On Ubuntu the safe start is never attempted (measured: the error log below
+  the `syslog`-writable `/var/log` is not read as trusted, so the `emerg` condition cannot be
+  seen) and the class stays `needs_start`. Audit skips the port and module checks (a busy port is drift, not an audit
+  error).
 - **Restore results are easier to read (v1.18.0 P4, R-L1).** Handler results of a restore now carry
   `restore_class=` (`reload`, `needs_start`, `impossible`, `failed`, `unknown`; the resource reason
   names `no_reload` or `no_reload_blocked` when the reload never ran), and the `reason` of each config resource starts

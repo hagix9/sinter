@@ -752,6 +752,21 @@ of the stopped unit is refused and only a start brings it back.
 | Load check | also not loaded when the pidfile was last written before the file | httpd rewrites the pidfile for each generation, while children can be replaced without a restart |
 | Restore after the parent exited | files restored, no second reload, `restore_failed` with `restore_class=needs_start`; Sinter does **not** start the unit | the row above says the restore starts the unit; starting is a mutate operation outside the approved catalog (`check`, `reload`), so P4 stops at the explicit class and the text "start the service by hand"; adding a start operation is an Owner decision |
 
+#### 7.3.2 P4-R1 (apache 0.2.0, 2026-12-05)
+
+Owner instruction 2026-12-05-3 §2 (OD-A1 to OD-A4) replaced several P4
+decisions of §7.3.1; the full design, the measured per-OS facts and the
+acceptance criteria are in `apache-p4r1.md`. In short:
+
+| Item | P4-R1 decision |
+|---|---|
+| Profiles (OD-A2) | `el9`, `el10` (Rocky Linux and AlmaLinux x86_64; RHEL maps to them, acceptance exception kept), `el10a` (Rocky Linux 10 aarch64, the P4 `el10`), `ubuntu2404`, `ubuntu2604` (x86_64); each with measured paths, unit digest, `ExecStart`/`ExecReload`, pidfile, `ss`, `http_port_t` (EL), Ubuntu `envvars` values and `Define` prelude, and an `ops` map to catalog variants (`*_apache2` on Ubuntu) verified at load; Debian out of scope; unregistered systems `os_unsupported` |
+| Start after a restore (OD-A1) | catalog `start`/`start_apache2` (optional in the trust file); one start only when every safe-start condition holds (§4 of `apache-p4r1.md`), confirmed within 30 s, never retried; otherwise `needs_start`; handler and run stay failed |
+| `Listen` (OD-A3) | `listen: true` renders `Listen <port>`; plan and apply refuse a new port outside the profile's `http_port_t` list or already listened on (`ss`); audit skips these checks; a later race is WA-10, handled by the restore and the one start |
+| `Redirect`, `ProxyPass` (OD-A3) | typed `redirect` and `proxy` tables, one token per value, injection refused, ambiguous prefixes refused; Ubuntu needs the package's `mods-enabled` links for proxy (Sinter never runs `a2enmod`) |
+| Site enable (OD-A3) | `enabled: false` renders a comment-only file in the managed directory (`conf.d` or `sites-enabled`) |
+| Runtime checks (OD-A4) | `src/plugin/apache_runtime.rs`: fixed `systemctl show`, sysconfig `OPTIONS`, drop-ins, `EnvironmentFile`, `ExecStart`/`ExecReload`, `RootDirectory`/`RootImage`, Ubuntu `envvars` and `apachectl`, pidfile = `MainPID`; no shell, nothing sourced |
+
 ### 7.4 Samba
 
 | | Initial | Future |
@@ -1247,3 +1262,23 @@ RECHECK-P4 (GO) N-1: when the reload after a restore is not confirmed, the
 master is read again (read-only), so `service_after_restore` reflects the
 state after that reload; RI-1: a test of the third-party-change variant of
 the restore without a reload (`impossible`).
+
+### 15.7 P4-R1 (2026-12-05, branch `work/v1.18.0-p4r1`, not released)
+
+Implemented as in §7.3.2 and `apache-p4r1.md` (DESIGN §38.20). Self-review
+only; an independent audit is still required.
+
+| Item | P4-R1 | Where |
+|---|---|---|
+| Apache 0.2.0 | profiles `el9`, `el10`, `el10a`, `ubuntu2404`, `ubuntu2604`; catalog variants `check`/`check_apache2`, `reload`/`reload_apache2`, `start`/`start_apache2` | `plugins/first-party/`, `src/plugin/osprofile.rs`, `src/plugin/v2.rs`, `src/plugin/bundle.rs` |
+| OD-A1 safe start | `safe_start`, `restore_class=started`, `safe_start=attempted/confirmed`, unmet condition named | `src/plugin/run.rs` |
+| OD-A3 typed inputs | `redirect`, `proxy`, `listen`, `enabled`; port and module prechecks (plan and apply only) | `src/plugin/apache.rs`, `src/plugin/config_run.rs` |
+| OD-A4 runtime checks | static unit, sysconfig, envvars and pidfile checks | `src/plugin/apache_runtime.rs` |
+| Ubuntu layout | `sites-enabled`, link mirror (`link_source`), `Define` prelude, `/var/run` and `apachectl` link checks | `src/plugin/apache.rs`, `src/plugin/publish.rs`, `src/plugin/config_run.rs`, `src/plugin/v2.rs` |
+
+Real-host findings fixed during P4-R1: `systemctl show` leaves out
+`EnvironmentFiles` when it is empty (every target was refused; such
+properties now read as empty, state properties must be present); audit ran
+the publication prechecks (a busy port turned drift into an audit error);
+the resource reason after a failed one-time start said that Sinter did not
+start the service. Implementer evidence: `audit-artifacts/v1.18.0-impl/p4r1/`.

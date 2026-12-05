@@ -23,8 +23,8 @@ v1.18.0 (未リリース) では、ファイル形式 2 の最初のプラグイ
 レシピ、限界は [Nginx プラグインのガイド](/ja/guides/nginx-plugin/) を参照してください。
 validator を attest できるのは利用者本人だけなので、`sinter plugin install` はこのプラグインを拒否します。
 
-v1.18.0 では `apache` 0.1.0 (`apache.install` と `apache.vhost`。Rocky Linux 10 aarch64
-のみ) も加わり、同じ方法で準備します。[Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
+v1.18.0 では `apache` 0.2.0 (`apache.install` と `apache.vhost`。Rocky Linux と
+AlmaLinux 9、10 の x86_64、Rocky Linux 10 aarch64、Ubuntu 24.04、26.04 の x86_64) も加わり、同じ方法で準備します。[Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
 
 他者の catalog には対応していません。catalog は、この Sinter に組み込まれたレビュー済みの
 公式 catalog である場合にだけ使われ、それ以外は pin してあっても拒否されます。v1.12.0 より前の

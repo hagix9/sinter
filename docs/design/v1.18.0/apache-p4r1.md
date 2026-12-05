@@ -186,3 +186,37 @@ shown as PASS.
 | WA-10 + OD-A1 start | | | | | | | | NOT VERIFIED |
 | external stop → needs_start | | | | | | | | NOT VERIFIED |
 | OD-A4 refusals | | | | | | | | NOT VERIFIED |
+
+## 10. Real-host findings during implementation
+
+Found by the first real-host runs and fixed before acceptance (the failed
+runs are kept as first-failure evidence):
+
+1. `systemctl show --property=...` leaves out `EnvironmentFiles` (and other
+   list properties) when it is empty, so the first build refused every
+   target. Properties that systemd may omit when empty now read as empty;
+   the state properties (`ActiveState`, `SubState`, `Result`,
+   `InvocationID`, `MainPID`, `ExecMainPID`, `NRestarts`, ...) must still be
+   present, and an omitted `ExecStart` reads as empty and therefore
+   mismatches the profile (fail closed).
+2. Audit ran the publication prechecks (§5): after a WA-10 failure with the
+   port still held, audit returned an error instead of drift. Audit now
+   skips the `Listen` and module prechecks; plan and apply keep them.
+3. After a one-time start that failed, the resource reason ended with "the
+   service is not running (Sinter did not start it)", and the handler
+   reason said "(not retried)" twice. The resource reason now says that one
+   start was attempted and did not succeed, and "(not retried)" appears once
+   per operation.
+4. Ubuntu 24.04 and 26.04: `/var/log` is `root:syslog 775`, so the
+   trusted-parent check refuses the error log. The effect probe confirms
+   reloads without the error-log criterion (noted in the provenance), and
+   OD-A1 condition 3 (an `emerg`/`alert` line) cannot be read, so the safe
+   start is never attempted on Ubuntu and the class stays `needs_start`
+   (fail closed). The FakeTarget test of the Ubuntu start models a trusted
+   log; it checks the operation mapping only. Trusting a `syslog`-writable
+   parent would be a change to the core path-trust rule (Owner decision).
+5. Target prerequisites seen on the Ubuntu cloud images: the `attr` package
+   (`/usr/bin/getfattr`, already a documented Sinter prerequisite) is
+   absent, and the image's package lists are stale (`apt-get install`
+   fails with 404 until `apt-get update`). Sinter does not install the
+   former or refresh the latter.
