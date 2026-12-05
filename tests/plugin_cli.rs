@@ -431,7 +431,7 @@ fn plugin_list_and_verify_accept_the_installed_first_party_files() {
     assert_eq!(entry("firewalld", "0.1.0")["status"], "installed");
     assert_eq!(entry("firewalld", "0.1.0")["mutate_allowed"], 2);
     assert_eq!(entry("firewalld", "0.2.0")["status"], "available");
-    assert_eq!(entry("apache", "0.1.0")["status"], "available");
+    assert_eq!(entry("apache", "0.2.0")["status"], "available");
     assert_eq!(v.status.code(), Some(0), "{}", text(&v));
     let vj = json_of(&v);
     assert_eq!(vj["ok"], true);
