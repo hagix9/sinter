@@ -2997,3 +2997,42 @@ fn l3_an_unreadable_log_after_the_start_is_recorded() {
         prov
     );
 }
+
+/// RECHECK-P4R1 N-2: a manager environment answer that was cut off is
+/// never read as complete, even when every line that arrived looks valid
+/// (the cut may have dropped a watched name): `observe_failed`, on EL and
+/// Ubuntu alike.
+#[test]
+fn n2_a_truncated_manager_environment_is_observe_failed() {
+    let s = Setup::new();
+    let truncated = |text: &str| {
+        let mut o = env_out(text);
+        o.stdout_truncated = true;
+        o
+    };
+    for (what, text) in [
+        // Every line complete and harmless, but the answer was cut after it.
+        ("complete lines", "LANG=C.UTF-8\nPATH=/usr/sbin:/usr/bin\n"),
+        // The last line has no newline and an unclosed $'...' value.
+        ("cut inside a value", "LANG=C.UTF-8\nPATH=$'/usr/sbin:/us"),
+    ] {
+        for ubuntu in [false, true] {
+            let mut fake = if ubuntu {
+                ub_host()
+            } else {
+                host_with_show(el_running())
+            };
+            fake.manager.manager_env = vec![truncated(text)].into();
+            let why = refused(&s, DOCS, fake);
+            assert!(
+                why.starts_with(
+                    "docs: observe_failed: systemctl show-environment did not answer completely"
+                ),
+                "{} (ubuntu {}): {}",
+                what,
+                ubuntu,
+                why
+            );
+        }
+    }
+}
