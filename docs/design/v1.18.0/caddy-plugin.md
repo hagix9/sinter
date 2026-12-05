@@ -17,7 +17,9 @@ for the Owner decision of 2026-12-05: OD-P4 (common config restore in the
 P2 base) and OD-C9 (per-product "published but not loaded" detection) are
 both **approved** and mandatory for P3, P4 and P4b; Caddy reuses the common
 restore base built on `work/v1.18.0-p3` (§11.6, §16.2, §17, §19.5). R4 adds
-the WA-08 scenario-to-test table (§13). Base:
+the WA-08 scenario-to-test table (§13). R5 (recheck3 R3-M1) states the
+run-wide restore scope required from the common base (§11.6) and adds R-35
+(§19.6). Base:
 `work/v1.18.0` at
 `acd0e478c7358e2145ff891dd61a456064347d2f` (P1 + P2 + E0 integrated).
 
@@ -880,6 +882,25 @@ Resolution (both parts are **mandatory** for registering the Caddy plugin):
    probe's step 7 sees the marker advance past them → `restored`, and the
    next plan sees `loaded` (tests R-6, R-30). There is no "warning only"
    variant.
+   **Requirement on the common base (R5, recheck3 R3-M1).** The Caddy
+   handler is deduplicated and runs once per run, and one `/load` reads all
+   site files transactionally, so restoring one resource and reloading
+   would fail again on another broken file. The restore scope is therefore
+   **every publication of the run that contributed to the failed handler
+   notification** (all `caddy.site` resources and the M2 import line);
+   all of them are restored first (each with the base's re-check and
+   third-party refusal), and only then **one** forced reload and **one**
+   `caddy_load` probe run. If any publication in the scope cannot be
+   restored, no reload is attempted for the partial state and the outcome
+   is the base's restore impossible/failed for the whole scope. Caddy does
+   not bind to the base until the base meets this requirement (part of the
+   §17 condition "after the base's independent audit"); the same holds for
+   Nginx P3, whose handler is also deduplicated. Test R-35.
+   **Probe-to-outcome mapping (R5, R3-L1):** restore reload exits non-zero
+   → `restore_failed`; restore reload exits 0 but the marker tuple does not
+   advance, or any probe criterion is undecided → `restore_unknown` (the
+   old configuration being served cannot be proven); all criteria met →
+   `restored`.
 2. **Read-only "published but not loaded" detection** (§11.8) for the cases
    restore cannot cover: `restore_unknown`, a run that stopped between
    publication and the handler (`handlers_pending`), a controller crash, and
@@ -1050,9 +1071,10 @@ approved yet (Caddy package installs and VMs need a separate approval).
 | R-29 (R1, M-6) | web-root symlink lint | symlink below `/srv/www/<site>` to the key file | warning in plan/apply; lint "not checked" above the entry cap |
 | R-30 (R2, N-1) | unchanged-JSON reloads on EPEL 10 | with the `--force` drop-in: comment-only change of a site file; M2 comment-only edit of the main file; OD-P4 restore after an induced `reload_failed` (also R-6) | one forced reload each, marker advances, probe effective / `restored`; the next plan/apply/audit shows `loaded`, no handler, no drift (converges) |
 | R-31 (R2, N-1) | `--force` precheck | EPEL 10 unit without drop-in; drop-in with `--force`; drop-in created earlier in the same run | refused before any change (`os_unsupported: ExecReload without --force`) / accepted / plan `deferred`, apply accepted after manager synchronization |
-| R-32 (R4, WA-08 #4) | reload reports success but is not effective | fake target: handler exit 0 with (i) marker tuple unchanged, (ii) a declared port not a listener of `MainPID`, (iii) `files` leaf digest mismatch; real Caddy (fault injection): `autosave.json` made unwritable for the daemon (`chattr +i`), then a content change | `reload_not_effective` in every case (never success), restore of §11.6 runs, result stays failed; real case: Caddy serves the new config but the marker does not advance → `reload_not_effective` (documented fail-closed residual of §11.8) |
+| R-32 (R4, WA-08 #4) | reload reports success but is not effective | fake target: handler exit 0 with (i) marker tuple unchanged, (ii) a declared port not a listener of `MainPID`, (iii) `files` leaf digest mismatch; real Caddy (fault injection): `autosave.json` made unwritable for the daemon (`chattr +i`), then a content change | `reload_not_effective` in every case (never success), restore of §11.6 runs, result stays failed; real case: Caddy serves the new config but the marker does not advance → `reload_not_effective` (documented fail-closed residual of §11.8), and the restore outcome is `restore_unknown` (marker cannot advance; R5, R3-L1) |
 | R-33 (R4, WA-08 #6, #7) | restore outcomes and third-party conflict through the common restore base | fake target: base outcome restore impossible / failed / unknown; restore-reload probe undecided; a Sinter-owned file changed by a third party between publication and restore | each base outcome reported unchanged and distinct, Caddy adds no outcome; undecided probe → `restore_unknown`; third-party change → restore refused (not overwritten), original result failed, §11.8 keeps reporting the pending state; unmanaged files untouched |
 | R-34 (R4, WA-08 #10) | abnormal end inside a multi-file publication | fake target: M2 run killed after the site files are published and before the `import` line is appended; M1 run killed after the first of two site files | no partial file (atomic rename), next plan shows the remaining change or `published_not_loaded`, next apply completes and reloads once; nothing reported as success for the killed run |
+| R-35 (R5, R3-M1; WA-08 #5) | multi-site restore | real Caddy: two `caddy.site` resources changed in one run, only one fails provisioning (missing key file) | one handler run fails; both publications are restored (base re-check per file), then one forced reload and one probe: `restored`, original result failed, the other site's previous configuration is served; next plan `loaded`, nothing to do |
 
 
 **Common acceptance items (R3).** The web-server acceptance items
@@ -1077,7 +1099,7 @@ each is the run JSON, probe records and command records of that test.
 | 2 | validation failure refuses publication | R-3 (also R-4, R-22 for imports) | real | — |
 | 3 | reload failure after publication | R-6 | real | — |
 | 4 | reload reports success but not effective | R-7 (probe criteria), **R-32** (new) | R-7 real; R-32 fake + real fault injection | was a gap: no test forced exit 0 without effect |
-| 5 | restore to the old config succeeds | R-6, R-30 | real | — |
+| 5 | restore to the old config succeeds | R-6, R-30, **R-35** (two sites, one broken; R5) | real | was a gap: multi-resource restore (R3-M1) |
 | 6 | restore fails or result unknown | R-17 (`restore_unknown`), **R-33** (new) | R-17 real; R-33 fake | was a gap: impossible / failed / unknown not distinguished |
 | 7 | conflict with third-party changes | R-23 (change between observe and publish), R-4 (unmanaged bytes), **R-33** (change before restore) | R-23 fake; R-4 real; R-33 fake | was a gap: restore-time conflict |
 | 8 | re-apply after failure | R-17 | real | — |
@@ -1123,8 +1145,8 @@ expansion boundary tests (origin records), F-1-style tunnel refusals.
 | **Total P4b** (R3) | **18.5–25** |
 | OD-P4 common restore base — approved 2026-12-05, built and counted in P3 (`work/v1.18.0-p3`); not a P4b cost | 0 |
 | Nginx / Apache impact | no change to their types; P2 changes C-2/C-3 need Nginx regression; Apache benefits from C-2; OD-C9 (approved) requires their own per-product detection, counted in P3/P4 |
-| Independent audit | design re-check of R1 (targeted) + implementation audit (1–2 rounds) |
-| Real-host acceptance | **4.5–7.5** (R1, review L-7; R2 adds R-30/R-31: EL10 x86_64 + aarch64 primary, EL9 COPR labels only after OD-C3, R-1…R-34 (R-33/R-34 fake target only), network isolation; Pebble only on Ubuntu, which is not a P4b label, so Pebble is deferred) |
+| Independent audit | design reviews done (review, recheck, recheck2, recheck3; R5); remaining: targeted check of R5 §11.6/§13 + implementation audit (1–2 rounds) |
+| Real-host acceptance | **4.5–7.5** (R1, review L-7; R2 adds R-30/R-31: EL10 x86_64 + aarch64 primary, EL9 COPR labels only after OD-C3, R-1…R-35 (R-33/R-34 fake target only; the one real case of R-32 and the real R-35 are inside this range, R5), network isolation; Pebble only on Ubuntu, which is not a P4b label, so Pebble is deferred) |
 | v1.18.0 impact | +18.5–25 on 92–125.5 (about +15 % to +27 %) (R3; OD-P4 is in P3) |
 
 Not counted: a typed apt repository resource (needed before any Ubuntu
@@ -1222,7 +1244,7 @@ priority plugin item; keep this design (R1) as the agreed basis.** Reasons:
    not supportable in P4b because Sinter's apt path never refreshes
    repository metadata and the universe package is too old (review M-4).
 3. New risk classes (admin API, ACME, storage) and the closed auto-HTTPS
-   matrix need their own acceptance work (§13: R-1…R-34, network isolation),
+   matrix need their own acceptance work (§13: R-1…R-35, network isolation),
    and real-host work needs package-install approval that is not granted.
 4. v1.18.0 is already 92–125.5 person-days; P4b adds 18.5–25 (about +15 %
    to +27 %; R3, OD-P4 counted in P3).
@@ -1341,3 +1363,12 @@ NV-1…NV-6 stay open; NV-1 is made safe by the §5.1 refusals, NV-2/NV-3 by
 | OD-C9 (per-product detection) approved, mandatory for P3/P4/P4b | F-C1 marked decided; Nginx/Apache detection counted in P3/P4 | §11.8 last paragraph, §14, §16.3, §17 OD-C9 |
 | Common acceptance | WA-01…WA-10 (plan §2.6) and the 12 WA-08 scenarios referenced as P4b acceptance conditions, mapped to R-tests; WA-10 N/A for Caddy. R4: per-scenario table (plan §2.6.1) with real/fake marking; gaps #4, #6, #7, #10 closed by R-32…R-34 | §13 |
 | Effort / recommendation | OD-P4 no longer a P4b cost (+0.5–1 binding); total 18.5–25 (about +15 % to +27 %); P4b-min 12.5–17; recommendation unchanged (v1.19.0), reason 1 and re-evaluation point updated | §14, §17 |
+
+### 19.6 Recheck3 findings → changes (R5, `RECHECK3-CADDY-P4B.md`, sha256 `c3cc242f…`)
+
+| Finding | Resolution | Where |
+|---|---|---|
+| R3-M1 (MEDIUM) per-resource restore vs one deduplicated reload | requirement on the common base: restore scope = every publication of the run that contributed to the failed handler notification, all restored first, then one forced reload and one probe; partial restore → no reload; Caddy binds only when the base meets it; real test R-35 (two sites, one broken); WA-08 #5 row updated | §11.6, §13 |
+| R3-L1 (LOW) probe-to-outcome mapping | fixed: non-zero → `restore_failed`; marker not advanced or undecided → `restore_unknown`; all met → `restored`; R-32 real case expects `restore_unknown` | §11.6, §13 R-32 |
+| R3-L2 (LOW) §14 audit row wording | fixed | §14 |
+| R3-L3 (LOW) R-32 real case in effort | fixed: stated inside the 4.5–7.5 range (with R-35) | §14 |
