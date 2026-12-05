@@ -79,11 +79,17 @@ All notable changes to Sinter are documented in this file.
   `worker_generation` probe sees the new configuration take effect. A site must notify a `plugin`
   handler of `reload`. `nginx.conf` and unmanaged files are never changed. A managed file with
   several hard links is refused. `path_under` roots are checked against the selected profile.
-  After a reload that failed or did not take effect, the new file stays on disk and nothing is
-  restored (Owner decision OD-P4 is open). The failure says so. Later `plan`, `apply` and `audit`
-  runs report the file as `reload pending` (audit: drift on `runtime`) by comparing its
-  modification time with the running worker generation on the target clock. `apply` then
-  re-validates the configuration without writing and reloads again. Supported only on Rocky
+  After a reload that failed, did not take effect or could not be confirmed, Sinter restores the
+  previous configuration (Owner decision OD-P4): every file the run published for that reload is
+  checked to be unchanged since publication (a file someone else changed is never overwritten),
+  the previous configuration is validated with `nginx -t`, the previous files are put back with
+  their owner, mode and SELinux label (files the run created are removed), and nginx is reloaded
+  once more and probed. The run still fails; the handler result adds `restored`,
+  `restore_impossible`, `restore_failed` or `restore_unknown` (the middle two are new reason
+  codes). When nothing was restored, later `plan`, `apply` and `audit` runs report the file as
+  `reload pending` (audit: drift on `runtime`; also when nginx is not running) by comparing its
+  modification time with the running worker generation on the target clock (Owner decision
+  OD-C9). `apply` then re-validates the configuration without writing and reloads again. Supported only on Rocky
   Linux 10 aarch64, where it was measured; every other target is `os_unsupported`.
   `sinter plugin install` refuses format-2 plugins (the validator must be attested by hand),
   `sinter plugin list` and `describe` show them, and the pipeline and probe reason codes are now

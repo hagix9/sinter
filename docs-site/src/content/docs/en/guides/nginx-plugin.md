@@ -125,8 +125,8 @@ could end a directive, open a block, quote, or expand an Nginx variable.
   When the file already has the desired bytes and metadata, nothing is
   validated, written or reloaded.
 - **audit** compares the file with the desired bytes, mode and owner, and
-  checks whether the running nginx has loaded it. It never validates or
-  reloads.
+  checks whether the running nginx has loaded it. It never validates,
+  reloads or restores.
 - `sinter mcp` (and the Tunnel Apply path) refuses every recipe that
   declares `plugins`.
 
@@ -167,27 +167,46 @@ never reported as success.
 
 A configuration error that `nginx -t` detects never reaches the live file:
 apply fails with `validation_failed` and changes nothing. A reload can still
-fail after publication, for example when a port is already in use or when
-nginx stopped. Sinter does not restore the previous file. In that case:
+fail after publication, for example when a port is already in use. Sinter
+then restores the previous configuration:
 
-- the handler result says so: the new file stays on disk, the running nginx
-  keeps its previous configuration, and a restart or reboot loads the new file
-  (or fails to start). The run exits with failure.
-- the next `plan`, `apply` or `audit` reports **reload pending**. Sinter
-  compares the file's modification time with the start time of the oldest
-  running worker (both on the target clock). If the workers are older, the
-  running nginx has not loaded the file. plan reports a change, audit
-  reports drift on `runtime`, and apply validates the live configuration
-  again without writing anything, then reloads and probes again. A failure
-  stays a failure until a reload takes effect.
+1. It takes every file this run published for the failed reload (all the
+   `nginx.site` resources that notified it), and checks that each one still
+   has exactly what Sinter wrote. A file that someone changed in the
+   meantime is never overwritten.
+2. It validates the previous configuration with `nginx -t` on a staged tree.
+3. It puts the previous files back (same owner, mode and SELinux label) and
+   removes the files this run created, then reads them back.
+4. It reloads nginx once more and checks the effect with the probe.
 
-To recover, fix the cause (free the port, start nginx) and run apply again, or
-restore the previous file and reload nginx by hand.
+The run still exits with failure. The handler result gives the reload error
+first, then the restore result:
+
+| Result | Meaning |
+|--------|---------|
+| `restored` | The previous configuration is back on disk and nginx is confirmed running it. |
+| `restore_impossible` | Nothing was restored: a file was changed by someone else, the previous configuration no longer validates, or the file was published by an earlier run. |
+| `restore_failed` | The restore was attempted but failed, or nginx did not come back on the previous configuration (or is not running: Sinter does not start it). |
+| `restore_unknown` | The restore or the reload after it could not be confirmed (exit 6). |
+
+When nothing was restored, the new file stays on disk while the running
+nginx keeps its previous configuration, and a restart or reboot loads the
+new file (or fails to start). The next `plan`, `apply` and `audit` then
+report **reload pending**. Sinter compares the file's modification time with
+the start time of the oldest running worker (both on the target clock). If
+the workers are older, the running nginx has not loaded the file: plan
+reports a change, audit reports drift on `runtime`, and apply validates the
+live configuration again without writing anything, then reloads and probes
+again. A failure stays a failure until a reload takes effect. Audit also
+reports `runtime` drift when nginx is not running.
+
+To recover, fix the cause (free the port, start nginx) and run apply again,
+or restore the previous file and reload nginx by hand.
 
 The reload-pending check has known limits:
 
-- When nginx is not running (no pidfile), it is not checked. nginx reads the
-  file when it starts.
+- When nginx is not running (no pidfile), plan and apply do not report a
+  pending reload (nginx reads the file when it starts); audit reports drift.
 - If every worker was restarted after a crash, the old configuration can look
   loaded.
 - A modification time set back by hand (`cp -p`, `touch -d`) can hide a
