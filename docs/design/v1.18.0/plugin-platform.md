@@ -769,6 +769,11 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 
 ### 7.4 Samba
 
+> Status 2026-12-06 (series D, design only, not approved for implementation): detailed design in
+> [`samba-plugin.md`](samba-plugin.md). It supersedes the table below where they differ (notably: `interfaces` /
+> `bind interfaces only` are moved out of the initial `samba.global` pending OD-S5, because a reload did not rebind in M0;
+> the probe is `probe.smb_share_list@1`). Open decisions OD-S1..OD-S12.
+
 | | Initial | Future |
 |---|---|---|
 | Types | `samba.share` (M3: one `[name]` section; keys `path` (path_under `share_root`), `comment`, `read only`, `browseable`, `valid users`/`write list` (names), `create mask`/`directory mask` (octal domain), `guest ok` (high-risk lint)), `samba.global` (closed key set: `workgroup`, `server string`, `server min protocol` (≥ SMB2), `map to guest`, `interfaces`/`bind interfaces only`) | `samba.user` (`smbpasswd -a -s` with the password on stdin from age, sensitive), AD membership (separate design), `include` files per share (M1+M2) |
@@ -792,6 +797,12 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 | Refused | `init_file`, `plugin_load*`, `general_log_file`/`slow_query_log_file` outside the log root, `!include*`, `secure_file_priv` widening, grants on `*.*`, `GRANT OPTION`, `SUPER`/`FILE` privileges for third-party/tunnel | — |
 
 ### 7.6 Squid
+
+> Status 2026-12-06 (series D, design only, not approved for implementation): detailed design of P7a (`config.directive`
+> generic capabilities C-1..C-9) and P7b (data-only Squid plugin) in
+> [`squid-config-directive.md`](squid-config-directive.md). It supersedes the table below where they differ (notably:
+> `cache_dir` / `cache_mem` are not in the initial scope; `cache_dir` is refused in the effective configuration per Owner
+> §6.2). Open decisions OD-P7, OD-P10, OD-Q1..OD-Q10.
 
 | | Initial | Future |
 |---|---|---|
