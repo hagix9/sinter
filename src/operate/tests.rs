@@ -3533,6 +3533,40 @@ fn f1_indirect_paths_are_refused() {
     );
 }
 
+/// v1.18.0 T1: a `syntax: 2` template is refused through the tunnel like
+/// every template (`source:` is a controller file; design §14.8, §16).
+#[test]
+fn t1_syntax_2_template_is_refused_through_the_tunnel() {
+    let tmpl = "version: 1\nresources:\n  - id: app-tmpl\n    type: template\n    with:\n      path: /etc/app/app.conf\n      source: app.conf.tmpl\n      syntax: 2\n";
+    let m = request_err(tmpl, "");
+    assert!(m.contains("source"), "{}", m);
+    let e = env();
+    let dir = e.base.join("cli-t1");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("app.conf.tmpl"),
+        "{% for x in template.l %}{{ x }}{% endfor %}\n",
+    )
+    .unwrap();
+    let model = cli_model(
+        &dir,
+        "t.yaml",
+        &tmpl.replace(
+            "      syntax: 2\n",
+            "      syntax: 2\n      vars: { l: [a] }\n",
+        ),
+    );
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter()
+            .any(|x| x == "app-tmpl: source: is refused through the tunnel"),
+        "{:?}",
+        r
+    );
+}
+
 /// No policy setting re-enables `validate` through the tunnel: a target that
 /// allows every offered type and the path still refuses it.
 #[test]

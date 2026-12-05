@@ -40,6 +40,7 @@
         "source": "コントローラ側テンプレートのパス。レシピからの相対パスで解決される。",
         "state": "present または absent。",
         "vars": "template.<name> として参照できるテンプレートローカルな値。",
+        "syntax": "1（既定）: {{ 式 }} の埋め込みだけ。{% %} と {# #} は拒否。2（v1.18.0 から）: {% if %} / {% elif %} / {% else %}、loop.* つきの {% for %}、{# コメント #}、{% raw %}、- による空白の制御、フィルタ default、join、length、lower、upper、trim、indent、sort、items、keys、values、quote、string も使える。vars の値はほかの with の値と同じく評価される。include、import、macro、set は無い。本文は 1 MiB まで。入れ子、ループの反復、評価の手数、出力（4 MiB）に上限がある。",
         "owner": "ファイルの所有者名。",
         "group": "ファイルのグループ名。",
         "mode": "引用符付きの 4 桁 8 進数文字列。",

@@ -1856,6 +1856,15 @@ mod tests {
         }
     }
 
+    /// v1.18.0 T1: a `syntax: 2` template still needs `source:`, which MCP
+    /// refuses; the control syntax opens no new way in (design §14.8).
+    #[test]
+    fn t1_syntax_2_template_is_refused_like_any_template() {
+        let m = "version: 1\nresources:\n  - id: f\n    type: template\n    with:\n      path: /t\n      source: /x\n      syntax: 2\n";
+        let e = check_mcp_manifest_authority(&host_doc(m)).unwrap_err();
+        assert!(e.message.contains("source:"), "{}", e.message);
+    }
+
     #[test]
     fn r2_include_rejected_in_all_forms() {
         for inc in [

@@ -117,12 +117,23 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 
 ## Templates
 
-- `template` renders a controller-side `source` file. Only `{{ expression }}`
-  is rendered. Jinja tags (`{% ... %}`, `{# ... #}`) are a validation error;
-  use `file` with `source` to publish such a file unchanged.
-- `with.vars` values become `template.<name>` and are passed as written: a
-  `{{ ... }}` inside them is not evaluated (`validate` warns). Use
-  `vars.*` / `facts.*` in the template body instead.
+- `template` renders a controller-side `source` file. With the default
+  `syntax: 1` only `{{ expression }}` is rendered; Jinja tags (`{% ... %}`,
+  `{# ... #}`) are a validation error; use `file` with `source` to publish
+  such a file unchanged.
+- `syntax: 2` (v1.18.0+) adds `{% if %}` / `{% elif %}` / `{% else %}`,
+  `{% for x in list %}` (and `for k, v in items(map)`) with `loop.*`,
+  `{# #}`, `{% raw %}`, `-` whitespace control and the filters `default`,
+  `join`, `length`, `lower`, `upper`, `trim`, `indent`, `sort`, `items`,
+  `keys`, `values`, `quote`, `string`. Conditions must be booleans and
+  `{{ }}` output must be a scalar. No include/import/macro/set, no file,
+  environment or program access. Body at most 1 MiB; nesting 16; 100,000
+  loop iterations; 4 MiB output. Subscripts are literals only
+  (`vars.m["a"]`, not `vars.m[vars.k]`): loop over `items(vars.m)` instead.
+- `with.vars` values become `template.<name>`. With `syntax: 1` they are
+  passed as written: a `{{ ... }}` inside them is not evaluated (`validate`
+  warns); use `vars.*` / `facts.*` in the template body instead. With
+  `syntax: 2` they are evaluated like other `with` values.
 - A `{{ template.<name> }}` that `with.vars` does not define fails
   `validate` (v1.16.0+).
 

@@ -1798,6 +1798,7 @@ fn validate_declaration_shape(
                 )));
             }
             validate_with_fields(&d.with, TEMPLATE_FIELDS, ctx)?;
+            check_template_syntax2_with(&d.with, ctx, d.sensitive)?;
             validate_path_state(&d.with, "template", ctx)?;
             require_static_string_field(&d.with, "path", ctx, field_sensitive("path"))?;
             require_static_string_field(&d.with, "source", ctx, field_sensitive("source"))?;
@@ -4060,7 +4061,11 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 (Some(_), Some(cf)) if fr.type_ == "template" => Some(cf.load()),
                 _ => None,
             };
+            // T1: the expressions of a `syntax: 2` body, for the facts it
+            // references and its sensitivity below.
+            let mut syntax2_exprs: Option<Vec<Expr>> = None;
             if fr.type_ == "template" {
+                check_template_syntax2_with(&fr.with, &resource_ctx, template_sensitive)?;
                 if let (Some(src), Some(file)) = (&fr.controller_source, &template_file) {
                     let body = controller_text(file).map_err(|why| {
                         if template_sensitive {
@@ -4077,42 +4082,127 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             ))
                         }
                     })?;
-                    if let Some(tag) = crate::expressions::unsupported_template_tag(body) {
-                        return Err(SinterError::schema(if template_sensitive {
-                            format!("{}: template: {}", resource_ctx, tag.describe())
-                        } else {
-                            format!(
-                                "{}: template {}: {}",
-                                resource_ctx,
-                                src.display(),
-                                tag.describe()
-                            )
-                        }));
+                    let syntax = crate::resources::template_syntax(&fr.with)
+                        .map_err(|m| SinterError::schema(format!("{}: {}", resource_ctx, m)))?;
+                    // The expressions of the body: every `{{ }}` (syntax 1),
+                    // or every expression of the parsed control syntax
+                    // (syntax 2, T1), each checked the same way below.
+                    let mut body_exprs: Vec<Expr> = Vec::new();
+                    // Syntax 2: the optional variables an enclosing
+                    // `{% if defined(vars.x) %}` guards, per expression.
+                    let mut body_guards: Vec<Vec<String>> = Vec::new();
+                    if syntax == 2 {
+                        let parsed = crate::resources::template2::parse(body).map_err(|e| {
+                            SinterError::schema(if template_sensitive {
+                                format!("{}: template: {}", resource_ctx, e.redacted())
+                            } else {
+                                format!(
+                                    "{}: template {}: {}",
+                                    resource_ctx,
+                                    src.display(),
+                                    e.message()
+                                )
+                            })
+                        })?;
+                        let ex = parsed.expressions();
+                        // No implicit truthiness and no iteration of a
+                        // scalar, where the text or the declared type
+                        // already shows it (the render checks every value).
+                        for (e, want) in ex
+                            .conds
+                            .iter()
+                            .map(|e| (*e, "boolean"))
+                            .chain(ex.iters.iter().map(|e| (*e, "list")))
+                        {
+                            if let Some(got) = template_static_type(e, &var_types) {
+                                if got != want {
+                                    return Err(SinterError::schema(format!(
+                                        "{}: template: template_type_error: {} must be a {}, got {}{}",
+                                        resource_ctx,
+                                        if want == "boolean" { "an if condition" } else { "a for source" },
+                                        want,
+                                        got,
+                                        if want == "boolean" {
+                                            " (there is no implicit conversion; compare or use length())"
+                                        } else {
+                                            ""
+                                        }
+                                    )));
+                                }
+                            }
+                        }
+                        for (e, guarded) in ex.all {
+                            body_exprs.push(e.clone());
+                            body_guards.push(guarded);
+                        }
+                    } else {
+                        if let Some(tag) = crate::expressions::unsupported_template_tag(body) {
+                            return Err(SinterError::schema(if template_sensitive {
+                                format!("{}: template: {}", resource_ctx, tag.describe())
+                            } else {
+                                format!(
+                                    "{}: template {}: {}",
+                                    resource_ctx,
+                                    src.display(),
+                                    tag.describe()
+                                )
+                            }));
+                        }
+                        for tok in extract_interpolation_exprs(body) {
+                            let expr = parse_expr(&tok).map_err(|e| {
+                                // DESIGN §31: body-derived fragments (including numeric
+                                // literals) are sensitive when the resource is sensitive
+                                // explicitly or through derived sensitivity.
+                                if template_sensitive {
+                                    SinterError::schema(format!(
+                                        "{}: invalid template interpolation (value redacted): {}",
+                                        resource_ctx,
+                                        e.category()
+                                    ))
+                                } else {
+                                    SinterError::schema(format!(
+                                        "{}: invalid template interpolation: {}",
+                                        resource_ctx, e
+                                    ))
+                                }
+                            })?;
+                            body_exprs.push(expr);
+                        }
                     }
                     let mut body_regs: BTreeSet<String> = BTreeSet::new();
-                    for tok in extract_interpolation_exprs(body) {
-                        let expr = parse_expr(&tok).map_err(|e| {
-                            // DESIGN §31: body-derived fragments (including numeric
-                            // literals) are sensitive when the resource is sensitive
-                            // explicitly or through derived sensitivity.
-                            if template_sensitive {
-                                SinterError::schema(format!(
-                                    "{}: invalid template interpolation (value redacted): {}",
-                                    resource_ctx,
-                                    e.category()
-                                ))
-                            } else {
-                                SinterError::schema(format!(
-                                    "{}: invalid template interpolation: {}",
-                                    resource_ctx, e
-                                ))
-                            }
-                        })?;
+                    for (i, expr) in body_exprs.iter().enumerate() {
+                        if syntax == 2 {
+                            check_static_types(expr, &|n| var_types.get(n).copied()).map_err(
+                                |e| {
+                                    if template_sensitive {
+                                        SinterError::schema(format!(
+                                            "{}: invalid template expression (value redacted): {}",
+                                            resource_ctx,
+                                            e.category()
+                                        ))
+                                    } else {
+                                        SinterError::schema(format!(
+                                            "{}: invalid template expression: {}",
+                                            resource_ctx, e
+                                        ))
+                                    }
+                                },
+                            )?;
+                        }
+                        let expr = expr.clone();
                         let mut names = BTreeSet::new();
                         collect_register_refs(&expr, &mut body_regs, &mut names);
+                        let unguarded_optional: BTreeSet<String> = match body_guards.get(i) {
+                            Some(g) if !g.is_empty() => optional_var_names
+                                .iter()
+                                .filter(|n| !g.contains(n))
+                                .cloned()
+                                .collect(),
+                            _ => optional_var_names.clone(),
+                        };
                         check_absent_guards(
                             &expr,
-                            &optional_var_names,
+                            &unguarded_optional,
                             &resource_ctx,
                             "the template",
                         )?;
@@ -4137,7 +4227,13 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             .or_else(|| {
                                 template_refs
                                     .iter()
-                                    .find(|n| !template_keys.contains(n.as_str()))
+                                    .find(|n| {
+                                        !template_keys.contains(n.as_str())
+                                            && !(syntax == 2
+                                                && n.starts_with(
+                                                    crate::resources::template2::LOOP_PREFIX,
+                                                ))
+                                    })
                                     .map(|n| format!("template.{}", n))
                             });
                         if let Some(name) = missing {
@@ -4155,6 +4251,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                                 )
                             }));
                         }
+                    }
+                    if syntax == 2 {
+                        syntax2_exprs = Some(body_exprs);
                     }
                     for reg in &body_regs {
                         let producer = register_producers.get(reg).ok_or_else(|| {
@@ -4208,7 +4307,14 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     _ => crate::facts::FactRefs::add_value(&mut fact_refs.bound, v),
                 }
             }
-            if let Some(file) = &template_file {
+            if let Some(exprs) = &syntax2_exprs {
+                for expr in exprs {
+                    expr.fact_refs(&mut fact_refs.bound);
+                    if expr_references_sensitive_var(expr, &sensitive_var_names) {
+                        derived = true;
+                    }
+                }
+            } else if let Some(file) = &template_file {
                 if let Ok(body) = controller_text(file) {
                     crate::facts::FactRefs::add_text(&mut fact_refs.bound, body);
                     for tok in extract_interpolation_exprs(body) {
@@ -4301,7 +4407,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         ));
     }
     for fr in &frozen {
-        if fr.type_ != "template" {
+        // T1: `syntax: 2` evaluates `with.vars` (OD-T2).
+        if fr.type_ != "template" || crate::resources::template_syntax(&fr.with) == Ok(2) {
             continue;
         }
         if let Some(Value::Map(m)) = fr.with.get("vars") {
@@ -4386,6 +4493,75 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         var_files: Vec::new(),
         probes: probe_specs,
     })
+}
+
+/// T1: the `with` of a `syntax: 2` template. `syntax` must be the literal
+/// 1 or 2; with syntax 2, `vars` must be a map whose keys do not start
+/// with the loop prefix (`__`, reserved for loop variables).
+fn check_template_syntax2_with(
+    with: &BTreeMap<String, Value>,
+    ctx: &str,
+    sensitive: bool,
+) -> Result<()> {
+    let syntax = crate::resources::template_syntax(with)
+        .map_err(|m| SinterError::schema(format!("{}: {}", ctx, m)))?;
+    if syntax != 2 {
+        return Ok(());
+    }
+    match with.get("vars") {
+        None => Ok(()),
+        Some(Value::Map(m)) => {
+            match m
+                .keys()
+                .find(|k| k.starts_with(crate::resources::template2::LOOP_PREFIX))
+            {
+                None => Ok(()),
+                Some(k) => Err(SinterError::schema(format!(
+                    "{}: template vars key {} starts with {}, which is reserved for loop \
+                     variables in syntax 2",
+                    ctx,
+                    if sensitive {
+                        "(name redacted)".to_string()
+                    } else {
+                        format!("{:?}", k)
+                    },
+                    crate::resources::template2::LOOP_PREFIX
+                ))),
+            }
+        }
+        Some(_) => Err(SinterError::schema(format!(
+            "{}: template vars must be a map",
+            ctx
+        ))),
+    }
+}
+
+/// The type a template `if` condition or `for` source is known to have
+/// before rendering: a literal, a whole declared variable, or a function
+/// whose result type is fixed. `None` when only the value shows it.
+fn template_static_type(
+    e: &Expr,
+    var_types: &BTreeMap<String, &'static str>,
+) -> Option<&'static str> {
+    use crate::expressions::Func;
+    match e {
+        Expr::Str(_) => Some("string"),
+        Expr::Int(_) => Some("integer"),
+        Expr::Float(_) => Some("float"),
+        Expr::Bool(_) => Some("boolean"),
+        Expr::Null => Some("null"),
+        Expr::Var(n) => var_types.get(n).copied(),
+        Expr::Cmp(..) | Expr::In(..) | Expr::IsNull(..) | Expr::Not(_) => Some("boolean"),
+        Expr::Call(f, _) => match f {
+            Func::Length => Some("integer"),
+            Func::Lower | Func::Upper | Func::Trim => Some("string"),
+            Func::Keys | Func::Values | Func::Items => Some("list"),
+            Func::Defined | Func::StartsWith | Func::EndsWith | Func::VersionCompare => {
+                Some("boolean")
+            }
+        },
+        _ => None,
+    }
 }
 
 /// The `vars.<name>` and `template.<name>` references of an expression.
@@ -5216,7 +5392,7 @@ pub const FILE_FIELDS: &[&str] = &[
 pub const DIR_FIELDS: &[&str] = &["path", "state", "owner", "group", "mode", "parents"];
 pub const LINK_FIELDS: &[&str] = &["path", "target", "state"];
 pub const TEMPLATE_FIELDS: &[&str] = &[
-    "path", "state", "source", "owner", "group", "mode", "vars", "validate",
+    "path", "state", "source", "owner", "group", "mode", "vars", "validate", "syntax",
 ];
 pub const COMMAND_FIELDS: &[&str] = &[
     "program",

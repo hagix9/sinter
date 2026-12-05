@@ -252,6 +252,31 @@ All notable changes to Sinter are documented in this file.
   keys, enum values, statuses, reason codes and exit codes are unchanged; the reason and provenance
   strings are new text. A restore without a reload now says
   that a reload or restart by someone else in the meantime is outside what Sinter observes.
+- **Template control structures (v1.18.0 T1, DESIGN §26.4.1).** A `template` resource may set
+  `syntax: 2` to use `{% if %}` / `{% elif %}` / `{% else %}`, `{% for x in list %}` and
+  `{% for k, v in items(map) %}` with `{% else %}` and `loop.index` / `index0` / `first` / `last` /
+  `length`, `{# comments #}`, `{% raw %}`, the `-` whitespace control and the filters `default`,
+  `join`, `length`, `lower`, `upper`, `trim`, `indent`, `sort`, `items`, `keys`, `values`, `quote`
+  and `string`. It is Sinter's own implementation (no Jinja) on the E0 evaluator: conditions must
+  be booleans, loops take lists, `{{ }}` output must be a scalar, and an undefined name or wrong
+  type is an error, never empty text. `include`, `import`, `extends`, `macro`, `call`, `set` and
+  the like are refused with the line and column; there is no file, environment, program or network
+  access. Limits: body 1 MiB, nesting 16, 100,000 loop iterations, a fixed evaluation fuel,
+  4 MiB output, 8 filters per output, plus a 2-second wall-clock safety net; nothing is truncated.
+  Under `syntax: 2` the `with.vars` values are evaluated like other `with` values. Every branch is
+  checked at load (undeclared variables, registers, unguarded optional variables, facts read), an
+  Unknown value makes the content Unknown, and a sensitive value read anywhere makes the content
+  sensitive (redacted diff; errors show only the code and position). `syntax` is part of the
+  approved body, plan and apply use the same renderer, and templates stay refused through the
+  tunnel and MCP. Templates without `syntax` (or with `syntax: 1`) behave as before, except below.
+  Dynamic subscripts (`vars.m[vars.k]`) are still not available; loop over `items(vars.m)`.
+
+### Changed
+
+- **A list or map interpolated into a template is an error (v1.18.0 T1).** A template body
+  that was a single `{{ }}` whose value is a list or a map used to publish an empty file; it now
+  fails (`interpolated value must be a scalar`), like the same interpolation inside other text
+  already did.
 
 ### Security
 

@@ -11146,4 +11146,196 @@ resources:
         assert_eq!(run.untouched_targets, 2, "no host contacted");
         assert_eq!(fx.state_of(&id), "unused", "no approval used");
     }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 T1 (design §14.8, Owner instruction 2026-12-06 #2 §5.2): a
+    // `syntax: 2` template on the local approval path. The body is read once
+    // (SR1), its rendering and the evaluated `with` (including `vars`) are in
+    // the AB1 applied digest, and the volatile / unknown fact refusals cover
+    // the facts read in `{% if %}` and `{% for %}`.
+    // -----------------------------------------------------------------------
+
+    const T1_RECIPE: &str = "version: 1\nvars:\n  workers:\n    type: int\n    value: 2\n  tls:\n    type: bool\n    value: false\nresources:\n  - id: t\n    type: template\n    with:\n      path: /etc/perf/t1.conf\n      source: t1.tmpl\n      syntax: 2\n      vars:\n        names: [a, b]\n        workers: \"{{ vars.workers }}\"\n";
+    const T1_BODY: &str = "{% if facts.os.family == \"debian\" %}user www-data\n{% endif %}workers {{ template.workers }}\n{% for n in template.names %}server {{ n }}{% if vars.tls %} tls{% endif %}\n{% endfor %}";
+
+    fn t1_fx() -> (ApprovalFx, String) {
+        let fx = ApprovalFx::new();
+        fx.write("t1.tmpl", T1_BODY);
+        let r = fx.write("r.yaml", T1_RECIPE);
+        (fx, r)
+    }
+
+    fn t1_refused_as_changed(fx: &ApprovalFx, id: &str, run: &VarsRun, what: &str) {
+        let e = run.result.as_ref().expect_err(what);
+        assert!(
+            e.message.contains("differs from the approved plan"),
+            "{what}: {}",
+            e.message
+        );
+        assert!(
+            e.message.contains("nothing was changed"),
+            "{what}: {}",
+            e.message
+        );
+        assert_eq!(
+            run.untouched_targets, 1,
+            "{what}: the apply's target untouched"
+        );
+        assert_eq!(
+            ledger_events(fx, id).last().map(String::as_str),
+            Some("mismatch"),
+            "{what}"
+        );
+    }
+
+    #[test]
+    fn t1_cli_a_syntax_2_template_is_approved_and_applied() {
+        let (fx, r) = t1_fx();
+        let (id, request) = fx.plan_and_approve(&[&r]);
+        let req: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&request).unwrap()).unwrap();
+        // The facts the body reads in `{% if %}` are bound like any other.
+        assert_eq!(
+            req["content"]["resources"][0]["fact_refs"],
+            serde_json::json!(["os.family"])
+        );
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+        // Spent: the same approval cannot be used again.
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert!(run.result.is_err());
+    }
+
+    #[test]
+    fn t1_cli_the_source_changed_after_approval_is_refused() {
+        for (what, after) in [
+            ("a changed branch", T1_BODY.replace("www-data", "nobody")),
+            (
+                "a changed loop",
+                T1_BODY.replace("server {{ n }}", "server {{ n | upper }}"),
+            ),
+            // The same output from another body: the body digest differs.
+            ("an added comment", format!("{{# note #}}{T1_BODY}")),
+        ] {
+            let (fx, r) = t1_fx();
+            let (id, _) = fx.plan_and_approve(&[&r]);
+            fx.write("t1.tmpl", &after);
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            t1_refused_as_changed(&fx, &id, &run, what);
+        }
+    }
+
+    #[test]
+    fn t1_cli_a_variable_changed_after_approval_is_refused() {
+        // A recipe default read through the evaluated `with.vars` (OD-T2),
+        // and one read only in a condition.
+        for (what, from, to) in [
+            ("with.vars", "    value: 2\n", "    value: 3\n"),
+            ("condition", "    value: false\n", "    value: true\n"),
+            ("literal vars", "names: [a, b]", "names: [a, c]"),
+            // The evaluated destination path (Owner §5.2).
+            ("path", "path: /etc/perf/t1.conf", "path: /etc/perf/t2.conf"),
+        ] {
+            let (fx, r) = t1_fx();
+            let (id, _) = fx.plan_and_approve(&[&r]);
+            fx.write("r.yaml", &T1_RECIPE.replace(from, to));
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            let e = run.result.as_ref().expect_err(what);
+            if e.message.starts_with("approval_vars_mismatch: ") {
+                // A recipe variable: refused before any contact.
+                assert_eq!(run.untouched_targets, 2, "{what}: no host contacted");
+                assert_eq!(fx.state_of(&id), "unused", "{what}");
+            } else {
+                // A literal of the recipe: the re-plan's applied digest.
+                // (The approval was taken for this apply and is spent; the
+                // ledger records the mismatch and nothing was changed.)
+                t1_refused_as_changed(&fx, &id, &run, what);
+            }
+        }
+        // A command-line variable: refused before any contact.
+        let (fx, r) = t1_fx();
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let run = fx.run(
+            Phase::Apply,
+            &[&r, "--approval", &id, "--var", "tls=true"],
+            2,
+        );
+        let e = run.result.expect_err("--var");
+        assert!(
+            e.message.starts_with("approval_vars_mismatch: "),
+            "{}",
+            e.message
+        );
+        assert_eq!(run.untouched_targets, 2, "no host contacted");
+        assert_eq!(fx.state_of(&id), "unused");
+    }
+
+    #[test]
+    fn t1_cli_the_apply_never_reads_the_body_again() {
+        let (fx, r) = t1_fx();
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let dir = fx.dir.path().to_path_buf();
+        BETWEEN_REPLAN_AND_APPLY.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(dir.join("t1.tmpl"), "{% include \"x\" %}\n").unwrap();
+            }))
+        });
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        BETWEEN_REPLAN_AND_APPLY.with(|h| h.borrow_mut().take());
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+    }
+
+    #[test]
+    fn t1_cli_volatile_unknown_facts_and_symlinks_are_refused_before_contact() {
+        for (body, want) in [
+            (
+                "{% if facts.uptime_seconds > 0 %}x{% endif %}\n",
+                "refused_volatile_fact: t: facts.uptime_seconds",
+            ),
+            (
+                "{% for x in facts.nope %}{% endfor %}\n",
+                "refused_unknown_fact: t: facts.nope",
+            ),
+            (
+                "{{ \"a\" | default(facts.uptime_seconds) }}\n",
+                "refused_volatile_fact: t: facts.uptime_seconds",
+            ),
+        ] {
+            let (fx, _) = t1_fx();
+            fx.write("t1.tmpl", body);
+            let r = fx.write("r.yaml", T1_RECIPE);
+            let reqdir = fx.state.path().join("req-t1");
+            let reqdir_s = reqdir.display().to_string();
+            let run = fx.run(Phase::Plan, &[&r, "--approval-request", &reqdir_s], 1);
+            let e = run.result.expect_err(want);
+            assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+            assert!(e.message.contains(want), "{}", e.message);
+            assert_eq!(run.untouched_targets, 1, "contacted");
+            assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
+        }
+        // A template source that is a symbolic link: refused on the
+        // approval path (SR1), as in syntax 1.
+        let (fx, _) = t1_fx();
+        fx.write("real.tmpl", T1_BODY);
+        std::fs::remove_file(fx.dir.path().join("t1.tmpl")).unwrap();
+        std::os::unix::fs::symlink(
+            fx.dir.path().join("real.tmpl"),
+            fx.dir.path().join("t1.tmpl"),
+        )
+        .unwrap();
+        let r = fx.write("r.yaml", T1_RECIPE);
+        let reqdir = fx.state.path().join("req-t1-link");
+        let reqdir_s = reqdir.display().to_string();
+        let run = fx.run(Phase::Plan, &[&r, "--approval-request", &reqdir_s], 1);
+        let e = run.result.expect_err("symlink");
+        assert!(
+            e.message.contains("refused_controller_file"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("symbolic link"), "{}", e.message);
+        assert_eq!(run.untouched_targets, 1, "contacted");
+    }
 }

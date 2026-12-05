@@ -26,6 +26,34 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 mod exact_removal;
+pub(crate) mod template2;
+
+/// How a template body rendered ([`Engine::render_template_body`]).
+pub(crate) enum TemplateOutcome {
+    /// The text, and whether a sensitive value was read.
+    Text(String, bool),
+    /// A value read was Unknown.
+    Unknown,
+}
+
+/// A template rendering error: the full message, and the message for a
+/// sensitive template (no body text, no value).
+#[derive(Debug)]
+pub(crate) struct TemplateFailure {
+    pub(crate) full: String,
+    pub(crate) redacted: String,
+}
+
+/// The `syntax` of a template resource (v1.18.0 T1): absent or `1` is the
+/// `{{ }}`-only syntax (DESIGN §26.4), `2` the control syntax (§26.4.1).
+/// Anything else is refused (the load refuses it first).
+pub(crate) fn template_syntax(with: &BTreeMap<String, Value>) -> std::result::Result<u8, String> {
+    match with.get("syntax") {
+        None | Some(Value::Int(1)) => Ok(1),
+        Some(Value::Int(2)) => Ok(2),
+        Some(_) => Err("template syntax must be the literal integer 1 or 2".to_string()),
+    }
+}
 
 /// Metadata desired for a filesystem object.
 #[derive(Debug, Clone)]
@@ -2951,13 +2979,53 @@ impl Engine {
     // -----------------------------------------------------------------------
     /// The rendering of a template body (text, and whether it is
     /// sensitive): the one function the template resource and the AB1
-    /// applied digest use ([`crate::approved_plan`]).
+    /// applied digest use ([`crate::approved_plan`]). Unknown is an error
+    /// here (plan, apply); audit tells it apart through
+    /// [`Engine::render_template_body`].
     pub(crate) fn template_rendered(
         &self,
         res: &FrozenResource,
         item: Option<&EvalVal>,
         template_text: &str,
     ) -> Result<(String, bool)> {
+        match self.render_template_body(res, item, template_text) {
+            Ok(TemplateOutcome::Text(s, sensitive)) => Ok((s, sensitive)),
+            Ok(TemplateOutcome::Unknown) => Err(SinterError::apply(format!(
+                "{}: template rendering produced Unknown",
+                res.id
+            ))),
+            Err(f) => Err(SinterError::apply(format!(
+                "{}: {}",
+                res.id,
+                // DESIGN §31: fragments from a sensitive template body must
+                // not appear raw in diagnostics.
+                if res.sensitive || res.derived_sensitive {
+                    f.redacted
+                } else {
+                    f.full
+                }
+            ))),
+        }
+    }
+
+    /// Render a template body read once for the load (SR1), with the
+    /// resource's `syntax` (1: `{{ }}` only, DESIGN §26.4; 2: the control
+    /// syntax of T1, DESIGN §26.4.1). The only rendering of a template
+    /// resource: plan, apply, audit and the AB1 applied digest all come
+    /// here, so they use the same evaluation rules.
+    pub(crate) fn render_template_body(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+        template_text: &str,
+    ) -> std::result::Result<TemplateOutcome, TemplateFailure> {
+        let syntax = template_syntax(&res.with).map_err(|m| TemplateFailure {
+            full: format!("template rendering error: {m}"),
+            redacted: format!("template rendering error: {m}"),
+        })?;
+        if syntax == 2 {
+            return self.render_syntax2(res, item, template_text);
+        }
         // Template-local vars. Per DESIGN §26.4 these are literal values exposed
         // under template.<name>; they are NOT interpolated and do not shadow any
         // other namespace.
@@ -2969,46 +3037,81 @@ impl Engine {
         }
         // Checked again at render: validation read the same file earlier.
         if let Some(tag) = crate::expressions::unsupported_template_tag(template_text) {
-            return Err(SinterError::apply(format!(
-                "{}: template rendering error: {}",
-                res.id,
-                tag.describe()
-            )));
+            let m = format!("template rendering error: {}", tag.describe());
+            return Err(TemplateFailure {
+                full: m.clone(),
+                redacted: m,
+            });
         }
-        let rendered = {
-            let scope = self.scope(item, None, Some(&tvals));
-            match crate::expressions::eval_interpolated(template_text, &scope) {
-                Ok(v) => match v.val {
-                    Some(Value::Str(s)) => (s, v.sensitive),
-                    Some(other) => (
-                        other.canonical_scalar_string().unwrap_or_default(),
-                        v.sensitive,
-                    ),
-                    None => {
-                        return Err(SinterError::apply(format!(
-                            "{}: template rendering produced Unknown",
-                            res.id
-                        )))
-                    }
+        let scope = self.scope(item, None, Some(&tvals));
+        match crate::expressions::eval_interpolated(template_text, &scope) {
+            Ok(v) => match v.val {
+                Some(Value::Str(s)) => Ok(TemplateOutcome::Text(s, v.sensitive)),
+                Some(other) => match other.canonical_scalar_string() {
+                    Some(s) => Ok(TemplateOutcome::Text(s, v.sensitive)),
+                    // A body that is one interpolation of a list or a map
+                    // (T1: was published as an empty file).
+                    None => Err(TemplateFailure {
+                        full: format!(
+                            "template rendering error: interpolated value must be a scalar, got {}",
+                            other.type_name()
+                        ),
+                        redacted: "template rendering error (value redacted): type error"
+                            .to_string(),
+                    }),
                 },
-                Err(e) => {
-                    // DESIGN §31: fragments from a sensitive template body must
-                    // not appear raw in diagnostics.
-                    if res.sensitive || res.derived_sensitive {
-                        return Err(SinterError::apply(format!(
-                            "{}: template rendering error (value redacted): {}",
-                            res.id,
-                            e.category()
-                        )));
-                    }
-                    return Err(SinterError::apply(format!(
-                        "{}: template rendering error: {}",
-                        res.id, e
-                    )));
-                }
-            }
+                None => Ok(TemplateOutcome::Unknown),
+            },
+            Err(e) => Err(TemplateFailure {
+                full: format!("template rendering error: {}", e),
+                redacted: format!(
+                    "template rendering error (value redacted): {}",
+                    e.category()
+                ),
+            }),
+        }
+    }
+
+    /// `syntax: 2`: `with.vars` values are evaluated like the other `with`
+    /// values (OD-T2) and exposed under `template.<name>`; the body is
+    /// parsed (the load parsed the same bytes) and rendered under the T1
+    /// limits.
+    fn render_syntax2(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+        template_text: &str,
+    ) -> std::result::Result<TemplateOutcome, TemplateFailure> {
+        let fail = |e: template2::TemplateError| TemplateFailure {
+            full: format!("template rendering error: {}", e.message()),
+            redacted: format!(
+                "template rendering error (value redacted): {}",
+                e.redacted()
+            ),
         };
-        Ok(rendered)
+        let parsed = template2::parse(template_text).map_err(fail)?;
+        let scope = self.scope(item, None, None);
+        let mut tvals: BTreeMap<String, EvalVal> = BTreeMap::new();
+        if let Some(Value::Map(m)) = res.with.get("vars") {
+            for (k, v) in m {
+                let ev = eval_value_interpolated(v, &scope).map_err(|e| TemplateFailure {
+                    full: format!("template rendering error: with.vars.{k}: {e}"),
+                    redacted: format!(
+                        "template rendering error (value redacted): with.vars: {}",
+                        e.category()
+                    ),
+                })?;
+                tvals.insert(k.clone(), ev);
+            }
+        }
+        match template2::render(&parsed, &scope, tvals, template2::Limits::default())
+            .map_err(fail)?
+        {
+            template2::Rendered::Text { text, sensitive } => {
+                Ok(TemplateOutcome::Text(text, sensitive))
+            }
+            template2::Rendered::Unknown => Ok(TemplateOutcome::Unknown),
+        }
     }
 
     pub(crate) fn run_template(
