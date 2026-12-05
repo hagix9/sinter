@@ -120,6 +120,29 @@ All notable changes to Sinter are documented in this file.
   After an incomplete restore Sinter no longer reloads again; publications whose reload never ran
   are restored without a reload only when every other step that ran after the publication is known
   not to start, restart or reload a service (fail closed); an unchanged file with nginx stopped is reported as not verified.
+- **Apache plugin 0.1.0 (v1.18.0 P4).** `apache.install` installs the distribution's `httpd`
+  package and runs `httpd.service`; `apache.vhost` manages one Sinter-owned `<VirtualHost>` file,
+  `conf.d/sinter-<name>.conf` (`port`, `server_name`, `document_root` below `/var/www`,
+  `indexes`), through the same pipeline as Nginx: `httpd -t -f` on a staged tree, atomic
+  publication with the policy SELinux label, a graceful reload only when the file changed, and the
+  OD-P4 restore. Sinter never writes `Listen`, `Include`, `LoadModule`, `ServerRoot` or `PidFile`;
+  `Redirect`, `ProxyPass` and the Debian `apache.site` type are not included. New core renderer
+  `render.apache@1` and probe `child_generation` (`probe.child_generation@1`): the
+  `worker_generation` criteria with the master checked by name (a stale pidfile whose process id
+  was reused is not the master), Apache's log format, an `emerg`/`alert` line that decides only
+  after a 3-second settle, and a load check that also needs the pidfile to be written after the
+  file. Relative includes are resolved against `ServerRoot` (measured), and a main file whose
+  `ServerRoot` or `PidFile` differs from the OS profile is refused (`path_refused`). When the
+  graceful restart makes httpd exit (measured: a `Listen` that cannot be bound), the files are
+  restored and the result is `restore_failed` with `restore_class=needs_start`: Sinter does not
+  start the unit and never reports it as running. Supported only on Rocky Linux 10 aarch64; Debian
+  and Ubuntu are `os_unsupported`.
+- **Restore results are easier to read (v1.18.0 P4, R-L1).** Handler results of a restore now carry
+  `restore_class=` (`reload`, `needs_start`, `impossible`, `failed`, `unknown`; the resource reason
+  names `no_reload` or `no_reload_blocked` when the reload never ran), and the `reason` of each config resource starts
+  with `reverted: `, `reverted on disk: `, `reverted without a reload: ` or `not reverted: `. JSON
+  keys, statuses, reason codes and exit codes are unchanged. A restore without a reload now says
+  that a reload or restart by someone else in the meantime is outside what Sinter observes.
 
 ### Security
 
