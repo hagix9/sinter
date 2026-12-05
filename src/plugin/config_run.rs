@@ -36,7 +36,7 @@ use crate::value::Value;
 use std::sync::Arc;
 
 /// What a failed, ineffective or undecided reload leaves behind (F-C1).
-pub const DIVERGENCE: &str = "the files published in this run stay on disk while the running service keeps its previous configuration; a restart or reboot would load the new files (or fail to start). Sinter does not restore them (Owner decision OD-P4 is open): fix the cause, then apply again, or restore the previous file and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports the file as not loaded (reload pending) until a reload takes effect";
+pub const DIVERGENCE: &str = "the published files (written in this run or, on a reload-pending apply, in an earlier one) stay on disk while the running service keeps its previous configuration; a restart or reboot would load the new files (or fail to start). Sinter does not restore them (Owner decision OD-P4 is open): fix the cause, then apply again, or restore the previous file and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports the file as not loaded (reload pending) until a reload takes effect";
 
 /// Everything plan, apply and audit need about one config resource.
 pub(crate) struct ConfigView {

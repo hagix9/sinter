@@ -23,7 +23,7 @@ Only the combination measured on a real host is supported:
 
 | OS | Architecture | nginx | SELinux |
 |----|--------------|-------|---------|
-| Rocky Linux 10 | aarch64 | the distribution package (1.26) | enforcing |
+| Rocky Linux 10 | aarch64 | the distribution package (1.26.3) | enforcing |
 
 On any other OS, version or architecture, both types refuse the resource with
 `os_unsupported` before anything runs. This includes Rocky Linux 9, RHEL,
@@ -197,18 +197,29 @@ The reload-pending check has known limits:
 
 ## Verification
 
-Measured on Rocky Linux 10 aarch64 (native virtualization), with the
-distribution's nginx and SELinux enforcing:
+Measured on Rocky Linux 10.2 aarch64 (native virtualization), with the
+distribution's nginx 1.26.3 and SELinux enforcing:
 
-- validation of a staged tree;
-- atomic publication with the policy label;
-- a reload confirmed by real listening and served content;
-- a reload that did not take effect;
-- the reload-pending report in the next runs.
+- `nginx.install` starting and enabling `nginx.service`, and a second apply
+  with no change;
+- a first publication and a port change, each validated on a staged tree,
+  published with the policy label (`httpd_config_t`) and reloaded, confirmed
+  by the listening port and the served content;
+- a second apply and audit with no change;
+- an invalid unmanaged file in `conf.d`: `validation_failed`, the live file
+  unchanged;
+- a port already in use: `reload_not_effective` from the `[emerg]` line, the
+  old configuration still served, then reload pending in plan, drift in
+  audit, a failed re-validating apply while the port was busy, and a
+  successful one after it was freed;
+- a managed file with a second hard link refused;
+- no SELinux denial during the run.
 
 Not verified:
 
 - Every other OS, version and architecture (refused as `os_unsupported`).
 - x86_64 and Ubuntu.
-- `nginx.install` on a host where the package cannot be installed from the
-  configured repositories.
+- `nginx.install` installing the package. On the test host Sinter's dnf
+  metadata check refused the package step (the host's dnf cache had two
+  directories for one repository), so the package was installed by hand from
+  the distribution repository and only the service step was measured.

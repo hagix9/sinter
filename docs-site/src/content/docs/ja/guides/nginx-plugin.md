@@ -23,7 +23,7 @@ Sinter 自身が書きます。プラグインが実行できるプログラム�
 
 | OS | アーキテクチャ | nginx | SELinux |
 |----|----------------|-------|---------|
-| Rocky Linux 10 | aarch64 | ディストリビューションのパッケージ (1.26) | enforcing |
+| Rocky Linux 10 | aarch64 | ディストリビューションのパッケージ (1.26.3) | enforcing |
 
 それ以外の OS、バージョン、アーキテクチャでは、どちらのタイプも何も実行する前に
 `os_unsupported` でリソースを拒否します。Rocky Linux 9、RHEL、AlmaLinux、Ubuntu、
@@ -191,17 +191,28 @@ reload pending の確認には次の既知の限界があります。
 
 ## 検証
 
-Rocky Linux 10 aarch64 (ネイティブ仮想化) で、ディストリビューションの nginx と
-SELinux enforcing の環境で、次のことを測定しました。
+Rocky Linux 10.2 aarch64 (ネイティブ仮想化) で、ディストリビューションの
+nginx 1.26.3 と SELinux enforcing の環境で、次のことを測定しました。
 
-- 複製したツリーの検証
-- ポリシーのラベルでの原子的な公開
-- 実際の待ち受けと配信内容で確認した reload
-- 効かなかった reload
-- 次の実行での reload pending の報告
+- `nginx.install` による `nginx.service` の起動と自動起動の有効化、および変更の
+  ない 2 回目の apply
+- 初回の公開とポートの変更。どちらも複製したツリーで検証し、ポリシーのラベル
+  (`httpd_config_t`) で公開して reload し、待ち受けポートと配信内容で確認
+- 変更のない 2 回目の apply と audit
+- `conf.d` に置いた Sinter 管理外の誤ったファイル: `validation_failed` になり、
+  実際のファイルは変わらない
+- 使用中のポート: `[emerg]` の行から `reload_not_effective` になり、古い設定の
+  まま配信が続く。その後、plan は reload pending、audit は drift を報告し、
+  ポートが使用中の間の再検証 apply は失敗、ポートを空けた後の apply は成功
+- ハードリンクが 2 つある管理対象ファイルの拒否
+- 実行中に SELinux の拒否がないこと
 
 未確認:
 
 - それ以外のすべての OS、バージョン、アーキテクチャ (`os_unsupported` で拒否)。
 - x86_64 と Ubuntu。
-- 設定済みのリポジトリからパッケージをインストールできないホストでの `nginx.install`。
+- `nginx.install` によるパッケージのインストール。テストホストでは、ホストの
+  dnf キャッシュに 1 つのリポジトリのディレクトリが 2 つあったため、Sinter の
+  dnf メタデータ確認がパッケージの手順を拒否しました。パッケージは
+  ディストリビューションのリポジトリから手作業でインストールし、サービスの手順
+  だけを測定しました。

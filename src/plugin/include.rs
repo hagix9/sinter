@@ -1203,6 +1203,32 @@ mod tests {
                 "{src:?}: {e}"
             );
         }
+        // M-1 (P3 real-host): nginx 1.26.3 on Rocky Linux 10 followed the
+        // include in each of these configurations (an invalid directive in
+        // the included file made `nginx -t` fail, a valid one passed). The
+        // scanner must find the same include, and nothing else.
+        for (src, arg) in [
+            (
+                "events {}\nhttp {\nadd_header X \" \\\" \";\ninclude /d/bad/*.conf;\nadd_header Y \\\";\n}\n",
+                "/d/bad/*.conf",
+            ),
+            (
+                "events {}\nhttp {\nadd_header X ' \\' ';\nadd_header Z \"it's\";\ninclude bad/*.conf;\n}\n",
+                "bad/*.conf",
+            ),
+            (
+                "events {}\nhttp {\nadd_header X \"\\\"\";\ninclude /d/bad/*.conf;\nadd_header W \\\";\n}\n",
+                "/d/bad/*.conf",
+            ),
+            (
+                "events {}\nhttp { server { location ~ \\.php$ { return 404; } include /d/bad/*.conf; } }\n",
+                "/d/bad/*.conf",
+            ),
+        ] {
+            let inc = scan(&nginx(), src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+            assert_eq!(inc.len(), 1, "{src:?}: {inc:?}");
+            assert_eq!(inc[0].arg, arg, "{src:?}");
+        }
         // R-L3: `)` right after a closing quote (an `if` condition) is read
         // as nginx reads it, and the include after it is found.
         let src =
