@@ -207,6 +207,255 @@ pub fn run_digest(environment: Option<&str>, executions: &[(String, String, Stri
     )
 }
 
+/// Schema of the variables binding of a local approval (v1.18.0 LOW-3
+/// stage 1, DESIGN §43.4): every local approval request and record holds one,
+/// whatever options the plan ran with.
+pub const APPROVAL_BINDING_SCHEMA: &str = "sinter-approval-vars/2";
+const DOMAIN_SET: &str = "sinter-approval-vars/2 set";
+const DOMAIN_VARIABLE: &str = "sinter-approval-vars/2 variable";
+const DOMAIN_SENSITIVE: &str = "sinter-approval-vars/2 sensitive";
+const DOMAIN_FILES: &str = "sinter-approval-vars/2 files";
+/// Most names one mismatch message lists.
+pub const MAX_NAMES_SHOWN: usize = 20;
+
+/// One variable as a local approval binds it: name, type, sensitivity,
+/// provenance (layer and file digest, OD-L3-4) and the typed value
+/// ([`crate::canonical`]). Never written anywhere; only digested with the
+/// controller key.
+fn binding_entry(v: &crate::model::VarDef) -> Result<J, crate::canonical::TooDeep> {
+    let src = v.source.clone().unwrap_or_else(|| VarSource {
+        layer: LAYER_DEFAULT.to_string(),
+        ..Default::default()
+    });
+    Ok(json!({
+        "name": v.name,
+        "type": v.value.type_name(),
+        "sensitive": v.sensitive,
+        "layer": src.layer,
+        "file_sha256": src.file_sha256,
+        "value": crate::canonical::typed_json(&v.value)?,
+    }))
+}
+
+/// The variables binding of a local approval for one host (v1.18.0 LOW-3
+/// stage 1, DESIGN §43.4, OD-L3-1 (a), OD-L3-4, OD-L3-5):
+///
+/// * `schema`: [`APPROVAL_BINDING_SCHEMA`];
+/// * `environment`: the name given to `--env`, or null;
+/// * `variables`: how many variables the execution has (0 is an explicit
+///   binding of "no variables", never an omission);
+/// * `digest`: keyed digest of the whole set: environment, host, every
+///   variable (used or not, sensitive or not) with its type, provenance and
+///   typed value, and every variables or environment file consulted
+///   ([`crate::model::Model::var_files`], digests only);
+/// * `named`: for each non-sensitive variable, by name, a keyed digest of its
+///   entry, so a mismatch can name it (OD-L3-5);
+/// * `sensitive_digest`: one keyed digest of all sensitive variables
+///   together (their names are not listed: a mismatch there is reported
+///   without a name);
+/// * `files_digest`: keyed digest of the files consulted.
+///
+/// Every digest is HMAC-SHA256 with the controller key
+/// ([`crate::canonical::keyed_digest`], one domain each), so the request,
+/// the record and every message hold no value and no unkeyed digest of one.
+pub fn approval_binding(
+    key: &[u8],
+    environment: Option<&str>,
+    host: &str,
+    vars: &std::collections::BTreeMap<String, crate::model::VarDef>,
+    files: &[crate::varsfile::FileRef],
+) -> Result<J, crate::canonical::TooDeep> {
+    use crate::canonical::keyed_digest;
+    let mut all = Vec::with_capacity(vars.len());
+    let mut sensitive = Vec::new();
+    let mut named = Vec::new();
+    for v in vars.values() {
+        let e = binding_entry(v)?;
+        if v.sensitive {
+            sensitive.push(e.clone());
+        } else {
+            named.push(json!({
+                "name": v.name,
+                "digest": keyed_digest(key, DOMAIN_VARIABLE, &e),
+            }));
+        }
+        all.push(e);
+    }
+    let files: Vec<J> = files
+        .iter()
+        .map(|f| json!({"environment": f.environment, "sha256": f.sha256}))
+        .collect();
+    let set = json!({
+        "environment": environment,
+        "host": host,
+        "vars": all,
+        "files": files,
+    });
+    Ok(json!({
+        "schema": APPROVAL_BINDING_SCHEMA,
+        "environment": environment,
+        "variables": vars.len(),
+        "digest": keyed_digest(key, DOMAIN_SET, &set),
+        "named": named,
+        "sensitive_digest": keyed_digest(key, DOMAIN_SENSITIVE, &J::Array(sensitive)),
+        "files_digest": keyed_digest(key, DOMAIN_FILES, &J::Array(files)),
+    }))
+}
+
+fn is_digest(v: &J) -> bool {
+    v.as_str().is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+/// Check the shape of a variables binding read from a request or record:
+/// exactly the keys of [`approval_binding`], the current schema, digests of
+/// 64 lowercase hex digits, valid and strictly ordered names. `Err` holds a
+/// fixed description (no content of the binding).
+pub fn check_approval_binding(v: &J) -> Result<(), &'static str> {
+    let Some(o) = v.as_object() else {
+        return Err("missing (every local approval binds the variables)");
+    };
+    let keys: BTreeSet<&str> = o.keys().map(String::as_str).collect();
+    let want: BTreeSet<&str> = [
+        "schema",
+        "environment",
+        "variables",
+        "digest",
+        "named",
+        "sensitive_digest",
+        "files_digest",
+    ]
+    .into_iter()
+    .collect();
+    if keys != want {
+        return Err("malformed (unexpected or missing keys)");
+    }
+    if o["schema"] != APPROVAL_BINDING_SCHEMA {
+        return Err("of an unsupported schema");
+    }
+    match &o["environment"] {
+        J::Null => {}
+        J::String(e) if crate::project::valid_environment_name(e) => {}
+        _ => return Err("malformed (environment)"),
+    }
+    let Some(count) = o["variables"].as_u64() else {
+        return Err("malformed (variables)");
+    };
+    if !is_digest(&o["digest"])
+        || !is_digest(&o["sensitive_digest"])
+        || !is_digest(&o["files_digest"])
+    {
+        return Err("malformed (digest)");
+    }
+    let Some(named) = o["named"].as_array() else {
+        return Err("malformed (named)");
+    };
+    if named.len() as u64 > count {
+        return Err("malformed (named)");
+    }
+    let mut last: Option<&str> = None;
+    for n in named {
+        let Some(e) = n.as_object() else {
+            return Err("malformed (named)");
+        };
+        if e.len() != 2 || !is_digest(&e.get("digest").cloned().unwrap_or(J::Null)) {
+            return Err("malformed (named)");
+        }
+        let Some(name) = e.get("name").and_then(J::as_str) else {
+            return Err("malformed (named)");
+        };
+        if !crate::varsfile::valid_var_name(name) || last.is_some_and(|l| l >= name) {
+            return Err("malformed (named)");
+        }
+        last = Some(name);
+    }
+    Ok(())
+}
+
+/// What differs between an approved binding and this run's (OD-L3-5): the
+/// environment (names of environments are not secret), the names of the
+/// non-sensitive variables whose entry differs or that only one side has,
+/// that some sensitive variable differs (never which), and that the files
+/// consulted differ. Never a value or a digest. When nothing can be told
+/// apart safely, the whole set is reported as different. Both bindings must
+/// have passed [`check_approval_binding`]. `now_sensitive` holds the names
+/// this run's recipe declares sensitive: a name the approval listed that is
+/// sensitive now is not shown (it counts as a sensitive difference).
+pub fn binding_mismatch(approved: &J, now: &J, now_sensitive: &BTreeSet<String>) -> String {
+    let mut parts = Vec::new();
+    if approved["environment"] != now["environment"] {
+        let shown = |v: &J| v.as_str().unwrap_or("(none)").to_string();
+        parts.push(format!(
+            "the environment differs (approved: {}, this run: {})",
+            shown(&approved["environment"]),
+            shown(&now["environment"])
+        ));
+    }
+    let entries = |v: &J| -> std::collections::BTreeMap<String, String> {
+        v["named"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        Some((
+                            e["name"].as_str()?.to_string(),
+                            e["digest"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (a, b) = (entries(approved), entries(now));
+    let mut changed = Vec::new();
+    let mut hidden = false;
+    for (name, d) in &a {
+        match b.get(name) {
+            Some(e) if crate::risk::approval::same_digest(d, e) => {}
+            Some(_) => changed.push(name.clone()),
+            None if now_sensitive.contains(name) => hidden = true,
+            None => changed.push(format!("{name} (only in the approval)")),
+        }
+    }
+    for name in b.keys() {
+        if !a.contains_key(name) {
+            changed.push(format!("{name} (only in this run)"));
+        }
+    }
+    if !changed.is_empty() {
+        let more = changed.len().saturating_sub(MAX_NAMES_SHOWN);
+        changed.truncate(MAX_NAMES_SHOWN);
+        let mut list = changed.join(", ");
+        if more > 0 {
+            list.push_str(&format!(" and {more} more"));
+        }
+        parts.push(format!("variables differ: {list}"));
+    }
+    let digest_differs = |k: &str| {
+        !crate::risk::approval::same_digest(
+            approved[k].as_str().unwrap_or(""),
+            now[k].as_str().unwrap_or(""),
+        )
+    };
+    if hidden || digest_differs("sensitive_digest") {
+        parts.push("a sensitive variable differs (not named)".to_string());
+    }
+    if digest_differs("files_digest") {
+        parts.push(
+            "the variables or environment files consulted differ (contents, set or order)"
+                .to_string(),
+        );
+    }
+    if parts.is_empty() {
+        "the variables differ as a whole".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
 /// One `--var` option, checked on its own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CliVar {
@@ -436,6 +685,281 @@ mod tests {
         let e = parse_cli_vars(&[big]).unwrap_err();
         assert!(e[0].contains("larger than 65536 bytes"), "{e:?}");
         assert!(!e[0].contains("xxxx"));
+    }
+
+    // ---- LOW-3 stage 1: the variables binding of a local approval ----
+
+    use crate::model::VarDef;
+    use crate::varsfile::FileRef;
+    use std::collections::BTreeMap;
+
+    const KEY: [u8; 32] = [42u8; 32];
+
+    fn var(name: &str, value: Value, sensitive: bool, source: Option<VarSource>) -> VarDef {
+        VarDef {
+            name: name.to_string(),
+            value,
+            sensitive,
+            required: false,
+            origin: "r.yaml".to_string(),
+            source,
+        }
+    }
+
+    fn set(vars: Vec<VarDef>) -> BTreeMap<String, VarDef> {
+        vars.into_iter().map(|v| (v.name.clone(), v)).collect()
+    }
+
+    fn bind(vars: &BTreeMap<String, VarDef>, files: &[FileRef]) -> J {
+        approval_binding(&KEY, None, "web01", vars, files).unwrap()
+    }
+
+    #[test]
+    fn binding_separates_types_at_every_depth() {
+        let s = |x: &str| Value::Str(x.into());
+        let values = vec![
+            Value::Null,
+            s(""),
+            s("1"),
+            Value::Int(1),
+            Value::Float(1.0),
+            Value::Bool(true),
+            Value::List(vec![]),
+            Value::Map(BTreeMap::new()),
+            Value::List(vec![Value::Float(1.5)]),
+            Value::List(vec![s("1.5")]),
+            Value::List(vec![Value::Int(1)]),
+            Value::List(vec![s("1")]),
+            Value::Map([("k".to_string(), Value::Null)].into()),
+            Value::Map([("k".to_string(), s(""))].into()),
+            Value::Float(0.0),
+            Value::Float(-0.0),
+        ];
+        let digests: Vec<String> = values
+            .iter()
+            .map(|v| bind(&set(vec![var("x", v.clone(), false, None)]), &[])["digest"].to_string())
+            .collect();
+        for (i, a) in digests.iter().enumerate() {
+            for (j, b) in digests.iter().enumerate() {
+                assert!(i == j || a != b, "{:?} and {:?}", values[i], values[j]);
+            }
+        }
+        // Absent (undeclared) differs from null and from the empty string.
+        let none = bind(&BTreeMap::new(), &[]);
+        assert!(!digests.contains(&none["digest"].to_string()));
+        assert_eq!(none["variables"], 0);
+    }
+
+    #[test]
+    fn binding_covers_environment_provenance_files_and_sensitive_values() {
+        let base = set(vec![
+            var("port", Value::Int(80), false, None),
+            var("token", Value::Str("s3cret".into()), true, None),
+        ]);
+        let b0 = bind(&base, &[]);
+        assert!(check_approval_binding(&b0).is_ok(), "{b0}");
+        assert_eq!(
+            b0["named"].as_array().unwrap().len(),
+            1,
+            "sensitive not named"
+        );
+        // Environment.
+        let env = approval_binding(&KEY, Some("prod"), "web01", &base, &[]).unwrap();
+        assert_ne!(env["digest"], b0["digest"]);
+        assert_eq!(env["environment"], "prod");
+        // Another host.
+        assert_ne!(
+            approval_binding(&KEY, None, "web02", &base, &[]).unwrap()["digest"],
+            b0["digest"]
+        );
+        // Provenance: same value from a file layer (OD-L3-4).
+        let mut from_file = base.clone();
+        from_file.get_mut("port").unwrap().source = Some(VarSource {
+            layer: "vars".into(),
+            file: Some("v.yaml".into()),
+            file_sha256: Some("ab".repeat(32)),
+            overridden: vec![],
+        });
+        let b1 = bind(&from_file, &[]);
+        assert_ne!(b1["digest"], b0["digest"]);
+        assert_ne!(b1["named"], b0["named"]);
+        assert_eq!(b1["sensitive_digest"], b0["sensitive_digest"]);
+        // A sensitive value: only the sensitive and whole digests move.
+        let mut sens = base.clone();
+        sens.get_mut("token").unwrap().value = Value::Str("other".into());
+        let b2 = bind(&sens, &[]);
+        assert_ne!(b2["digest"], b0["digest"]);
+        assert_eq!(b2["named"], b0["named"]);
+        assert_ne!(b2["sensitive_digest"], b0["sensitive_digest"]);
+        // Files consulted: contents, order and the environment mark.
+        let f = |sha: &str, environment: bool| FileRef {
+            path: "x.yaml".into(),
+            sha256: sha.repeat(32),
+            environment,
+        };
+        let one = bind(&base, &[f("01", false)]);
+        assert_ne!(one["digest"], b0["digest"]);
+        assert_ne!(one["files_digest"], b0["files_digest"]);
+        assert_eq!(one["named"], b0["named"]);
+        let ab = bind(&base, &[f("01", false), f("02", false)]);
+        let ba = bind(&base, &[f("02", false), f("01", false)]);
+        assert_ne!(ab["digest"], ba["digest"]);
+        assert_ne!(one["digest"], bind(&base, &[f("01", true)])["digest"]);
+        // The path a file is named by is not bound, only its bytes.
+        let mut moved = f("01", false);
+        moved.path = "elsewhere/x.yaml".into();
+        assert_eq!(one["digest"], bind(&base, &[moved])["digest"]);
+        // Keyed: another key, other digests.
+        let k2 = approval_binding(&[1u8; 32], None, "web01", &base, &[]).unwrap();
+        assert_ne!(k2["digest"], b0["digest"]);
+        assert_ne!(k2["named"], b0["named"]);
+        // Deterministic.
+        assert_eq!(bind(&base, &[]), b0);
+    }
+
+    #[test]
+    fn binding_holds_no_value_and_no_unkeyed_digest() {
+        let secret = "LOW3_UNIT_SECRET_CANARY";
+        let plain = "LOW3_UNIT_PLAIN_CANARY";
+        let vars = set(vec![
+            var("a", Value::Str(plain.into()), false, None),
+            var("t", Value::Str(secret.into()), true, None),
+            var("flag", Value::Bool(true), false, None),
+        ]);
+        let text = bind(&vars, &[]).to_string();
+        assert!(!text.contains(secret) && !text.contains(plain));
+        for v in [
+            Value::Str(secret.into()),
+            Value::Str(plain.into()),
+            Value::Bool(true),
+        ] {
+            let typed = crate::canonical::canonical_value(&v).unwrap();
+            assert!(!text.contains(&crate::risk::approval::sha256_hex(typed.as_bytes())));
+        }
+        assert!(!text.contains(&crate::risk::approval::sha256_hex(b"true")));
+        // The sensitive name is not listed.
+        assert!(!text.contains("\"t\""), "{text}");
+    }
+
+    #[test]
+    fn binding_shape_is_checked_strictly() {
+        let good = bind(&set(vec![var("a", Value::Int(1), false, None)]), &[]);
+        assert!(check_approval_binding(&good).is_ok());
+        let edit = |f: &dyn Fn(&mut J)| {
+            let mut b = good.clone();
+            f(&mut b);
+            check_approval_binding(&b)
+        };
+        assert!(check_approval_binding(&J::Null)
+            .unwrap_err()
+            .contains("missing"));
+        assert!(edit(&|b| b["schema"] = json!("sinter-approval-vars/1")).is_err());
+        assert!(edit(&|b| b["extra"] = json!(1)).is_err());
+        assert!(edit(&|b| {
+            b.as_object_mut().unwrap().remove("files_digest");
+        })
+        .is_err());
+        assert!(edit(&|b| b["digest"] = json!("AB".repeat(32))).is_err());
+        assert!(edit(&|b| b["digest"] = json!("ab")).is_err());
+        assert!(edit(&|b| b["environment"] = json!("bad name")).is_err());
+        assert!(edit(&|b| b["environment"] = json!(3)).is_err());
+        assert!(edit(&|b| b["variables"] = json!(-1)).is_err());
+        assert!(
+            edit(&|b| b["variables"] = json!(0)).is_err(),
+            "more named than variables"
+        );
+        assert!(edit(&|b| b["named"][0]["name"] = json!("bad-name!")).is_err());
+        assert!(edit(&|b| b["named"][0]["extra"] = json!(1)).is_err());
+        let two = bind(
+            &set(vec![
+                var("a", Value::Int(1), false, None),
+                var("b", Value::Int(1), false, None),
+            ]),
+            &[],
+        );
+        assert!(check_approval_binding(&two).is_ok());
+        let mut swapped = two.clone();
+        swapped["named"].as_array_mut().unwrap().reverse();
+        assert!(
+            check_approval_binding(&swapped).is_err(),
+            "names out of order"
+        );
+        let mut dup = two.clone();
+        dup["named"][1] = dup["named"][0].clone();
+        assert!(check_approval_binding(&dup).is_err(), "a name twice");
+    }
+
+    #[test]
+    fn mismatch_names_only_what_is_safe() {
+        let vars = |a: i64, t: &str, extra: bool| {
+            let mut v = vec![
+                var("a", Value::Int(a), false, None),
+                var("b", Value::Int(2), false, None),
+                var("db_token", Value::Str(t.into()), true, None),
+            ];
+            if extra {
+                v.push(var("c", Value::Int(3), false, None));
+            }
+            set(v)
+        };
+        let none = BTreeSet::new();
+        let base = bind(&vars(1, "s1", false), &[]);
+        let m = binding_mismatch(&base, &bind(&vars(9, "s1", false), &[]), &none);
+        assert_eq!(m, "variables differ: a");
+        let m = binding_mismatch(&base, &bind(&vars(1, "s2", false), &[]), &none);
+        assert_eq!(m, "a sensitive variable differs (not named)");
+        assert!(!m.contains("db_token") && !m.contains("s1") && !m.contains("s2"));
+        let m = binding_mismatch(&base, &bind(&vars(1, "s1", true), &[]), &none);
+        assert_eq!(m, "variables differ: c (only in this run)");
+        let m = binding_mismatch(&bind(&vars(1, "s1", true), &[]), &base, &none);
+        assert_eq!(m, "variables differ: c (only in the approval)");
+        let env =
+            approval_binding(&KEY, Some("prod"), "web01", &vars(1, "s1", false), &[]).unwrap();
+        let m = binding_mismatch(&base, &env, &none);
+        assert_eq!(
+            m,
+            "the environment differs (approved: (none), this run: prod)"
+        );
+        let f = FileRef {
+            path: "x".into(),
+            sha256: "0".repeat(64),
+            environment: false,
+        };
+        let m = binding_mismatch(&base, &bind(&vars(1, "s1", false), &[f]), &none);
+        assert!(m.contains("files consulted differ"), "{m}");
+        // A variable that became sensitive is not named.
+        let mut became = vars(1, "s1", false);
+        became.get_mut("a").unwrap().sensitive = true;
+        let sens_now: BTreeSet<String> = ["a".to_string(), "db_token".to_string()].into();
+        let m = binding_mismatch(&base, &bind(&became, &[]), &sens_now);
+        assert_eq!(m, "a sensitive variable differs (not named)");
+        // Nothing to tell apart: the whole set.
+        let mut whole = base.clone();
+        whole["digest"] = json!("0".repeat(64));
+        assert_eq!(
+            binding_mismatch(&base, &whole, &none),
+            "the variables differ as a whole"
+        );
+        // At most MAX_NAMES_SHOWN names.
+        let many = |v: i64| {
+            set((0..30)
+                .map(|i| var(&format!("v{i:02}"), Value::Int(v), false, None))
+                .collect())
+        };
+        let m = binding_mismatch(&bind(&many(1), &[]), &bind(&many(2), &[]), &none);
+        assert!(m.ends_with(" and 10 more"), "{m}");
+        assert_eq!(m.matches(", ").count(), MAX_NAMES_SHOWN - 1);
+    }
+
+    #[test]
+    fn too_deep_values_are_refused_not_truncated() {
+        let mut v = Value::Int(1);
+        for _ in 0..=crate::canonical::MAX_DEPTH {
+            v = Value::List(vec![v]);
+        }
+        let e = approval_binding(&KEY, None, "h", &set(vec![var("x", v, false, None)]), &[])
+            .unwrap_err();
+        assert!(e.to_string().contains("not shown"));
     }
 
     #[test]

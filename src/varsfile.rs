@@ -1181,7 +1181,13 @@ fn freeze_pairs(
             }
         };
         match &frozen[i].2 {
-            Ok(m) => out.push(m.clone()),
+            Ok(m) => {
+                // Every file this execution's values were resolved from,
+                // bound by a local approval (LOW-3 stage 1).
+                let mut m = m.clone();
+                m.var_files = vf.files.clone();
+                out.push(m)
+            }
             Err(msg) => failures.entry((*unit, msg.clone())).or_default().push(host),
         }
     }

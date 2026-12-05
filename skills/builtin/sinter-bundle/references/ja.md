@@ -100,8 +100,9 @@ groups:
 - `sinter vars explain <recipe|bundle> --env <e>` は、ホストに接続せずに各変数の
   値・層・ファイル（SHA-256）を示します。plan は `vars: environment <e>, N
   variable(s), digest sha256:...` を表示し、`apply --expect-vars-digest <hex>` は
-  違う解決結果を接続の前に拒否します。`apply --approval` は、承認と違う値や環境を
-  拒否します（`approval_vars_mismatch`）。
+  違う解決結果を接続の前に拒否します。`apply --approval` は、承認と違う値・ファイル・
+  環境を拒否します（`approval_vars_mismatch`）。`--env` や `--var` の有無に関係なく、
+  v1.18.0 以後のすべての承認が変数を拘束します。
 
 ## プロジェクトファイル（v1.10.0+）
 

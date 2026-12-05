@@ -845,6 +845,24 @@ fn hmac_style_record_is_refused() {
     expect_refused(&e, &d, "refused", "snapshot schema");
 }
 
+/// LOW-3 stage 1: a local approval record of the new schema is no tunnel
+/// approval either (the tunnel's own formats are unchanged, OD-L3-3).
+#[test]
+fn hmac_style_record_v2_is_refused() {
+    let e = env();
+    let appr = e.open().dir(layout::APPROVALS).unwrap();
+    let rec = json!({"schema": crate::risk::approval::RECORD_SCHEMA, "approval_id": "0".repeat(32), "vars": {}, "mac": "ab".repeat(32)});
+    let d = "e".repeat(64);
+    appr.publish_excl(
+        &format!("{}.json", d),
+        super::canonical(&rec).as_bytes(),
+        0o640,
+        None,
+    )
+    .unwrap();
+    expect_refused(&e, &d, "refused", "snapshot schema");
+}
+
 /// Rewrite the queued request file (as a compromised sinter-mcp could).
 fn edit_request(e: &Env, id: &str, edit: impl FnOnce(&mut J)) {
     let p = e.file(&format!("requests/{}.json", id));
