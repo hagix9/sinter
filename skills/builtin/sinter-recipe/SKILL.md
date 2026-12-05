@@ -186,8 +186,9 @@ unless a guard, a false `when` or an earlier failure stops it.
   type. Links are never followed. **Plain `plan` / `apply` / `audit` only**:
   `plan --approval-request`, `apply --approval` and the tunnel refuse a
   recipe with probes (`refused_until_approved_plan_binding`); MCP host tools
-  accept them only inside the target's `probe_paths`, only in `when`, without
-  `read` / `digest`, and never return a probe value.
+  accept them only inside the target's `probe_paths` (empty by default: none;
+  `package` / `service` probes are always refused there), only in `when`,
+  without `read` / `digest`, and never return a probe value.
 
 ## Strictness
 

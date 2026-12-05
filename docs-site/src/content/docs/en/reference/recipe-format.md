@@ -266,7 +266,11 @@ resources:
   false: an initdb guarded by it is never skipped silently, it fails. Nothing
   re-checks the directory right before the guarded resource runs, and a state
   that should be an error (`version_mismatch`, `bad_ownership`) only skips
-  it; keep `creates:` as a second guard. A directory at the top of a mount
+  it; keep `creates:` as a second guard. When resources before it change the
+  host (installing the server package, for example), give the probe
+  `refresh: on_use`: otherwise the snapshot is stale and the guarded resource
+  fails on a new host; with it apply reads the directory again right before
+  that resource (still a separate observation, not one step with it). A directory at the top of a mount
   point is `not_empty_unrecognized` because of `lost+found`: put the data
   directory below the mount point.
 - Probes are taken once with the facts, before any resource (the snapshot
@@ -279,8 +283,11 @@ resources:
   value, a template body or `changed_when` is refused when the recipe loads)
   and they are never printed. The JSON output lists each probe in
   `probe_records` (source, identity, generation, status, the other fields).
-- Limits: 64 probes, 64 KiB per `content`, 30 s per observation, 120 s for
-  all of them; one after the other. Only the top-level recipe may declare
+- Limits: 64 probes, 64 KiB per `content`, 30 s per observation; no probe
+  starts after 120 s of collecting, and no `refresh: on_use` re-read starts
+  after 256 re-reads or 120 s of re-reading in a run (a probe already started
+  finishes, so a probe of many observations can go past 120 s; a probe not
+  started is unavailable, `budget_exhausted`). One after the other. Only the top-level recipe may declare
   probes.
 - **Plain CLI only.** A recipe that declares probes cannot be used on an
   approval path in v1.18.0: `plan --approval-request`, `apply --approval`

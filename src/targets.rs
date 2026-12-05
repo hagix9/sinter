@@ -58,7 +58,8 @@ struct ProfileToml {
     sudo: bool,
     /// v1.18.0 F3 (design §10.6, OD-F2 (a)): the absolute path globs a
     /// recipe's probes may observe through MCP `plan_host` / `audit_host` on
-    /// this target. Empty (the default) allows no probe.
+    /// this target. Empty (the default) allows no probe of any type;
+    /// `package` / `service` probes (no path) are refused over MCP anyway.
     #[serde(default)]
     probe_paths: Vec<String>,
 }

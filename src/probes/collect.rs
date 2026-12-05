@@ -1,6 +1,7 @@
 //! Taking probes on the target (v1.18.0 F3): read-only, one probe after the
-//! other, each command with [`super::COMMAND_TIMEOUT_SECS`], the whole
-//! collection within [`super::COLLECTION_BUDGET_SECS`]. Nothing here obtains a
+//! other, each command with [`super::COMMAND_TIMEOUT_SECS`], no probe of the
+//! collection started after [`super::COLLECTION_BUDGET_SECS`] and no re-read
+//! after [`super::REFRESH_BUDGET_SECS`] of re-reading. Nothing here obtains a
 //! mutation permit; every observation is a fixed argv with the declared path
 //! or name as its only recipe value.
 
@@ -9,12 +10,12 @@ use std::time::Instant;
 
 use super::{cause, cause_of, FieldVal, ProbeRecord, ProbeSet, ProbeSpec, ProbeStatus, ProbeType};
 use super::{EntryKind, PgObservation, PgVersionObs, PG_VERSION_MAX_BYTES};
-use super::{SensitiveValue, MAX_DIGEST_BYTES, MAX_REFRESHES, MOUNTINFO_MAX_BYTES};
+use super::{SensitiveValue, MAX_DIGEST_BYTES, MOUNTINFO_MAX_BYTES};
 use crate::engine::Engine;
 use crate::executor::{Completion, Output};
 use crate::facts::CollectedAt;
 use crate::model::FrozenResource;
-use crate::targetfs::{ObjKind, Observed, ProbeQuery, Stat};
+use crate::targetfs::{ObjKind, Observed, ProbeQuery, Stat, TargetFs};
 use crate::value::Value;
 
 /// A complete answer: exit 0, nothing on stderr, nothing truncated.
@@ -52,6 +53,78 @@ pub(crate) fn same_object(a: &Stat, b: &Stat) -> bool {
         && a.mode == b.mode
         && a.uid == b.uid
         && a.gid == b.gid
+}
+
+/// Audit F3PG1A L-1: run the observations that follow a probe's `lstat`
+/// through [`TargetFs::observed`], so they use the identity the parent walk
+/// of DESIGN §23 settled for `path` (inside an unprivileged account's tree,
+/// that account through `setpriv`, as FS-3 requires of every later file
+/// operation) and never follow a component the walk did not accept. A path
+/// that is gone or whose walk is refused by now changed while observed.
+fn under_gate<T>(
+    fs: &mut TargetFs,
+    path: &str,
+    observe: impl FnOnce(&mut TargetFs) -> T,
+) -> std::result::Result<T, &'static str> {
+    match fs.observed(path, |fs| Ok(observe(fs))) {
+        Ok(Observed::Value(v)) => Ok(v),
+        Ok(Observed::Gone) | Ok(Observed::ParentAbsent) => Err(cause::CHANGED),
+        Ok(Observed::Refused(e)) => Err(match cause_of(&e) {
+            cause::PERMISSION_DENIED => cause::PERMISSION_DENIED,
+            cause::INCOMPLETE => cause::INCOMPLETE,
+            _ => cause::UNTRUSTED_PARENT,
+        }),
+        Err(e) => Err(cause_of(&e)),
+    }
+}
+
+/// Whether the directory `dir`, seen as `before`, has at least one entry.
+/// It is looked at again afterwards: `find` started on a link prints
+/// nothing, which would read as empty (audit F3PG1A L-1).
+fn first_entry(
+    fs: &mut TargetFs,
+    dir: &str,
+    before: &Stat,
+) -> std::result::Result<bool, &'static str> {
+    let out = fs
+        .f3_observe(ProbeQuery::FirstEntry(dir))
+        .map_err(|e| cause_of(&e))?;
+    clean(&out)?;
+    let after = fs.inspect(dir).map_err(|e| cause_of(&e))?;
+    if after.kind != ObjKind::Dir || after.dev != before.dev || after.ino != before.ino {
+        return Err(cause::CHANGED);
+    }
+    Ok(!out.stdout.is_empty())
+}
+
+/// At most `limit` bytes of the regular file `path` seen as `before`,
+/// never through a link, between two `lstat`s that must agree (and agree
+/// with the number of bytes read). A longer file is `too_large` without
+/// being read.
+fn read_nofollow(
+    fs: &mut TargetFs,
+    path: &str,
+    before: &Stat,
+    limit: usize,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    if before.kind != ObjKind::File {
+        return Err(cause::OBSERVATION_FAILED);
+    }
+    if before.size > limit as u64 {
+        return Err(cause::TOO_LARGE);
+    }
+    let out = fs
+        .f3_observe(ProbeQuery::ReadNoFollow(path, limit + 1))
+        .map_err(|e| cause_of(&e))?;
+    clean(&out)?;
+    if out.stdout.len() > limit {
+        return Err(cause::TOO_LARGE);
+    }
+    let after = fs.inspect(path).map_err(|e| cause_of(&e))?;
+    if !same_object(before, &after) || out.stdout.len() as u64 != after.size {
+        return Err(cause::CHANGED);
+    }
+    Ok(out.stdout)
 }
 
 fn int(n: u64) -> Value {
@@ -115,11 +188,15 @@ impl Engine {
                 .map(|r| r.generation + 1)
                 .unwrap_or(1);
             let start = Instant::now();
-            let status = if self.facts.probes.refreshes >= MAX_REFRESHES {
-                ProbeStatus::Unavailable(cause::BUDGET)
+            let status = if let Some(c) =
+                super::refresh_refusal(self.facts.probes.refreshes, self.facts.probes.refresh_spent)
+            {
+                ProbeStatus::Unavailable(c)
             } else {
                 self.facts.probes.refreshes += 1;
-                self.take_probe(&spec)
+                let st = self.take_probe(&spec);
+                self.facts.probes.refresh_spent += start.elapsed();
+                st
             };
             let rec = ProbeRecord {
                 name: spec.name.clone(),
@@ -194,10 +271,42 @@ impl Engine {
         ] {
             f.insert(k, if absent { null() } else { FieldVal::Known(v) });
         }
+        let wants_read = s.read_max.is_some() || s.digest;
+        let limit = if s.digest {
+            MAX_DIGEST_BYTES
+        } else {
+            s.read_max.unwrap_or(0)
+        };
+        // The observations after the lstat, as the identity of its walk.
+        type FollowUps = (
+            Option<std::result::Result<bool, &'static str>>,
+            Option<std::result::Result<String, &'static str>>,
+            Option<std::result::Result<Vec<u8>, &'static str>>,
+        );
+        let follow: std::result::Result<FollowUps, &'static str> = match st.kind {
+            ObjKind::Dir => under_gate(&mut self.fs, &path, |fs| {
+                (Some(first_entry(fs, &path, &st)), None, None)
+            }),
+            ObjKind::Symlink => under_gate(&mut self.fs, &path, |fs| {
+                (
+                    None,
+                    Some(fs.readlink(&path).map_err(|e| cause_of(&e))),
+                    None,
+                )
+            }),
+            ObjKind::File if wants_read => under_gate(&mut self.fs, &path, |fs| {
+                (None, None, Some(read_nofollow(fs, &path, &st, limit)))
+            }),
+            _ => Ok((None, None, None)),
+        };
+        let (empty, target, read) = match follow {
+            Ok(v) => v,
+            Err(c) => (Some(Err(c)), Some(Err(c)), Some(Err(c))),
+        };
         f.insert(
             "empty",
             if st.kind == ObjKind::Dir {
-                match self.first_entry(&path) {
+                match empty.unwrap_or(Err(cause::OBSERVATION_FAILED)) {
                     Ok(has) => FieldVal::Known(Value::Bool(!has)),
                     Err(c) => FieldVal::Unavailable(c),
                 }
@@ -208,25 +317,16 @@ impl Engine {
         f.insert(
             "target",
             if st.kind == ObjKind::Symlink {
-                match self.fs.readlink(&path) {
+                match target.unwrap_or(Err(cause::OBSERVATION_FAILED)) {
                     Ok(t) => FieldVal::Known(Value::Str(t)),
-                    Err(e) => FieldVal::Unavailable(cause_of(&e)),
+                    Err(c) => FieldVal::Unavailable(c),
                 }
             } else {
                 null()
             },
         );
-        if s.read_max.is_some() || s.digest {
-            let limit = if s.digest {
-                MAX_DIGEST_BYTES
-            } else {
-                s.read_max.unwrap_or(0)
-            };
-            let read = if st.kind == ObjKind::File {
-                Some(self.read_nofollow(&path, &st, limit))
-            } else {
-                None
-            };
+        if wants_read {
+            let read = if st.kind == ObjKind::File { read } else { None };
             if let Some(max) = s.read_max {
                 f.insert(
                     "content",
@@ -255,47 +355,6 @@ impl Engine {
             }
         }
         ProbeStatus::Ok(f)
-    }
-
-    /// Whether a directory has at least one entry.
-    pub(crate) fn first_entry(&mut self, dir: &str) -> std::result::Result<bool, &'static str> {
-        let out = self
-            .fs
-            .f3_observe(ProbeQuery::FirstEntry(dir))
-            .map_err(|e| cause_of(&e))?;
-        clean(&out)?;
-        Ok(!out.stdout.is_empty())
-    }
-
-    /// At most `limit` bytes of the regular file `path` seen as `before`,
-    /// never through a link, between two `lstat`s that must agree (and agree
-    /// with the number of bytes read). A longer file is `too_large` without
-    /// being read.
-    pub(crate) fn read_nofollow(
-        &mut self,
-        path: &str,
-        before: &Stat,
-        limit: usize,
-    ) -> std::result::Result<Vec<u8>, &'static str> {
-        if before.kind != ObjKind::File {
-            return Err(cause::OBSERVATION_FAILED);
-        }
-        if before.size > limit as u64 {
-            return Err(cause::TOO_LARGE);
-        }
-        let out = self
-            .fs
-            .f3_observe(ProbeQuery::ReadNoFollow(path, limit + 1))
-            .map_err(|e| cause_of(&e))?;
-        clean(&out)?;
-        if out.stdout.len() > limit {
-            return Err(cause::TOO_LARGE);
-        }
-        let after = self.fs.inspect(path).map_err(|e| cause_of(&e))?;
-        if !same_object(before, &after) || out.stdout.len() as u64 != after.size {
-            return Err(cause::CHANGED);
-        }
-        Ok(out.stdout)
     }
 
     fn take_package(&mut self, s: &ProbeSpec) -> ProbeStatus {
@@ -373,19 +432,26 @@ impl Engine {
             ObjKind::Symlink => return ProbeStatus::Unavailable(cause::SYMLINK),
             _ => {}
         }
-        let out = match self.fs.f3_observe(ProbeQuery::StatFs(&path)) {
-            Ok(o) => o,
-            Err(e) => return ProbeStatus::Unavailable(cause_of(&e)),
+        let taken = under_gate(&mut self.fs, &path, |fs| {
+            let out = fs
+                .f3_observe(ProbeQuery::StatFs(&path))
+                .map_err(|e| cause_of(&e))?;
+            clean(&out)?;
+            // The object is still the one the lstat saw (not swapped for a link).
+            match fs.inspect(&path) {
+                Ok(after)
+                    if after.kind == st.kind && after.dev == st.dev && after.ino == st.ino =>
+                {
+                    Ok(out)
+                }
+                Ok(_) => Err(cause::CHANGED),
+                Err(e) => Err(cause_of(&e)),
+            }
+        });
+        let out = match taken {
+            Ok(Ok(o)) => o,
+            Ok(Err(c)) | Err(c) => return ProbeStatus::Unavailable(c),
         };
-        if let Err(c) = clean(&out) {
-            return ProbeStatus::Unavailable(c);
-        }
-        // The object is still the one the lstat saw (not swapped for a link).
-        match self.fs.inspect(&path) {
-            Ok(after) if after.kind == st.kind && after.dev == st.dev && after.ino == st.ino => {}
-            Ok(_) => return ProbeStatus::Unavailable(cause::CHANGED),
-            Err(e) => return ProbeStatus::Unavailable(cause_of(&e)),
-        }
         match super::parse_statfs(&out.stdout) {
             Ok(f) => ProbeStatus::Ok(f),
             Err(c) => ProbeStatus::Unavailable(c),
@@ -394,9 +460,9 @@ impl Engine {
 
     /// v1.18.0 PG1a (design §15.3, §15.5): the state of a PostgreSQL data
     /// directory. Nothing is followed: the directory by the `lstat` of the
-    /// parent walk, its entries by plain `lstat`s (they belong to the
-    /// database owner, which the walk would not accept as a parent), and
-    /// `PG_VERSION` read without following between two `lstat`s. The contents
+    /// parent walk, its entries by `lstat`s run as the identity that walk
+    /// settled (the database owner inside its own tree, audit F3PG1A L-1),
+    /// and `PG_VERSION` read without following between two `lstat`s. The contents
     /// of a directory whose owner, group or mode is not the expected one are
     /// not looked at (`bad_ownership`). Any observation that fails, and a
     /// directory or `global` that changed while observed, makes the probe
@@ -429,14 +495,18 @@ impl Engine {
             let mode = st.mode & 0o7777;
             obs.ownership_ok = st.uid == ou && st.gid == og && (mode == 0o700 || mode == 0o750);
             if obs.ownership_ok {
-                if let Err(c) = self.pg_inside(&path, &mut obs) {
+                // Everything inside, as the identity of the directory's walk.
+                let inside = under_gate(&mut self.fs, &path, |fs| {
+                    pg_inside(fs, &path, &st, &mut obs)?;
+                    // The directory is still the one first seen, unchanged.
+                    match fs.inspect(&path) {
+                        Ok(after) if same_object(&st, &after) => Ok(()),
+                        Ok(_) => Err(cause::CHANGED),
+                        Err(e) => Err(cause_of(&e)),
+                    }
+                });
+                if let Ok(Err(c)) | Err(c) = inside {
                     return ProbeStatus::Unavailable(c);
-                }
-                // The directory is still the one first seen, unchanged.
-                match self.fs.inspect(&path) {
-                    Ok(after) if same_object(&st, &after) => {}
-                    Ok(_) => return ProbeStatus::Unavailable(cause::CHANGED),
-                    Err(e) => return ProbeStatus::Unavailable(cause_of(&e)),
                 }
             }
         }
@@ -461,52 +531,52 @@ impl Engine {
         );
         ProbeStatus::Ok(f)
     }
+}
 
-    /// The entries of a data directory whose ownership is as expected.
-    fn pg_inside(
-        &mut self,
-        dir: &str,
-        obs: &mut PgObservation,
-    ) -> std::result::Result<(), &'static str> {
-        let base = dir.trim_end_matches('/');
-        let child = |n: &str| format!("{}/{}", base, n);
-        obs.empty = !self.first_entry(dir)?;
-        if obs.empty {
-            return Ok(());
-        }
-        let pid = self
-            .fs
-            .inspect(&child("postmaster.pid"))
-            .map_err(|e| cause_of(&e))?;
-        obs.postmaster_pid = pid.kind != ObjKind::Absent;
-        let pv_path = child("PG_VERSION");
-        let pv = self.fs.inspect(&pv_path).map_err(|e| cause_of(&e))?;
-        obs.pg_version = match pv.kind {
-            ObjKind::Absent => PgVersionObs::Absent,
-            ObjKind::File => match self.read_nofollow(&pv_path, &pv, PG_VERSION_MAX_BYTES) {
-                Ok(b) => PgVersionObs::Content(super::parse_pg_version(&b)),
-                // Longer than any version: not a PostgreSQL PG_VERSION.
-                Err(c) if c == cause::TOO_LARGE => PgVersionObs::Content(None),
-                // A read that failed is not "uninitialised".
-                Err(c) => return Err(c),
-            },
-            _ => PgVersionObs::NotRegular,
-        };
-        let g_path = child("global");
-        let g = self.fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
-        obs.global_dir = g.kind == ObjKind::Dir;
-        if obs.global_dir {
-            let c = self
-                .fs
-                .inspect(&child("global/pg_control"))
-                .map_err(|e| cause_of(&e))?;
-            obs.pg_control_file = c.kind == ObjKind::File;
-            // `global` was not swapped (for a link) while pg_control was seen.
-            let g2 = self.fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
-            if !same_object(&g, &g2) {
-                return Err(cause::CHANGED);
-            }
-        }
-        Ok(())
+/// The entries of a data directory whose ownership is as expected (seen as
+/// `before`).
+fn pg_inside(
+    fs: &mut TargetFs,
+    dir: &str,
+    before: &Stat,
+    obs: &mut PgObservation,
+) -> std::result::Result<(), &'static str> {
+    let base = dir.trim_end_matches('/');
+    let child = |n: &str| format!("{}/{}", base, n);
+    obs.empty = !first_entry(fs, dir, before)?;
+    if obs.empty {
+        return Ok(());
     }
+    let pid = fs
+        .inspect(&child("postmaster.pid"))
+        .map_err(|e| cause_of(&e))?;
+    obs.postmaster_pid = pid.kind != ObjKind::Absent;
+    let pv_path = child("PG_VERSION");
+    let pv = fs.inspect(&pv_path).map_err(|e| cause_of(&e))?;
+    obs.pg_version = match pv.kind {
+        ObjKind::Absent => PgVersionObs::Absent,
+        ObjKind::File => match read_nofollow(fs, &pv_path, &pv, PG_VERSION_MAX_BYTES) {
+            Ok(b) => PgVersionObs::Content(super::parse_pg_version(&b)),
+            // Longer than any version: not a PostgreSQL PG_VERSION.
+            Err(c) if c == cause::TOO_LARGE => PgVersionObs::Content(None),
+            // A read that failed is not "uninitialised".
+            Err(c) => return Err(c),
+        },
+        _ => PgVersionObs::NotRegular,
+    };
+    let g_path = child("global");
+    let g = fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
+    obs.global_dir = g.kind == ObjKind::Dir;
+    if obs.global_dir {
+        let c = fs
+            .inspect(&child("global/pg_control"))
+            .map_err(|e| cause_of(&e))?;
+        obs.pg_control_file = c.kind == ObjKind::File;
+        // `global` was not swapped (for a link) while pg_control was seen.
+        let g2 = fs.inspect(&g_path).map_err(|e| cause_of(&e))?;
+        if !same_object(&g, &g2) {
+            return Err(cause::CHANGED);
+        }
+    }
+    Ok(())
 }

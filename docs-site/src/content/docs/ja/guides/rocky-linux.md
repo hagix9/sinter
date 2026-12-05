@@ -131,7 +131,8 @@ Sinter 自体は EL8 では動きません（Linux 版は glibc 2.34 が必要�
   （`localpkg_gpgcheck=0`）。v1.18.0 から、`PG_VERSION` が無いことだけを信じずに、
   `postgresql_data_dir` の probe がデータディレクトリを absent か empty と判定した
   ときだけ `initdb` を実行します（空でない、版が違う、所有者が違う、リンクのディレクトリは
-  skip し、観測できなければ失敗します）。この汎用の形は専用のリソースより弱いことに
+  skip し、観測できなければ失敗します）。probe は `refresh: on_use` で、`initdb` の
+  直前に取り直します（前のパッケージの導入で最初の値が古くなるため）。この汎用の形は専用のリソースより弱いことに
   注意してください（[レシピの形式](/ja/reference/recipe-format/)）。
 - **EPEL と CRB / PowerTools:** [`examples/recipes/epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml)。dnf は初回の
   利用時に、リポジトリの `gpgkey` のファイルから鍵を取り込みます。信頼の起点は

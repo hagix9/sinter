@@ -5818,7 +5818,7 @@ fn h1_cli_still_applies_a_templated_path() {
 // tunnel (design vars-facts-when-register-template §11.7, §16)
 // ---------------------------------------------------------------------------
 
-/// The reserved namespaces (`outputs`, `probes`, `resources`) are refused by
+/// The reserved namespaces (`outputs`, `resources`) are refused by
 /// the parser, so a recipe using them never becomes a tunnel model; through
 /// MCP the request is refused before any contact and nothing is stored.
 #[test]
@@ -5838,6 +5838,26 @@ fn e0_reserved_namespaces_are_refused_before_contact() {
         let e = env_with(true, "", &recipe);
         let m = request_err_in(&e, "app.yaml", None);
         assert!(m.contains("reserved_namespace"), "{when}: {m}");
+    }
+    // Since v1.18.0 F3 `probes.<name>.<field>` is a reference, not a reserved
+    // name: an undeclared probe is a load error, refused through the tunnel
+    // before any contact as well (audit F3PG1A L-3).
+    for when in ["probes.data.empty", "defined(probes.data.empty)"] {
+        let recipe = format!(
+            "version: 1\nvars:\n  v:\n    value: true\nresources:\n  - id: f\n    type: file\n    when: {when:?}\n    with:\n      path: /etc/app/a.conf\n      content: x\n"
+        );
+        match super::plan::load_for_host("a.yaml", &recipe, None, "web01") {
+            Err(er) => assert!(
+                er.message.contains("is not a declared probe"),
+                "{when}: {}",
+                er.message
+            ),
+            Ok(_) => panic!("{when}: an undeclared probe loaded"),
+        }
+        // request_err_in: refused, nothing stored, no host contacted.
+        let e = env_with(true, "", &recipe);
+        let m = request_err_in(&e, "app.yaml", None);
+        assert!(m.contains("is not a declared probe"), "{when}: {m}");
     }
 }
 

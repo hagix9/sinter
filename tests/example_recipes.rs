@@ -108,6 +108,9 @@ fn the_v151_recipes_use_the_features_they_document() {
     // PG_VERSION alone (design §15.1).
     assert!(pgdg.contains("type: postgresql_data_dir"));
     assert!(pgdg.contains("when: probes.pg.state == \"absent\" || probes.pg.state == \"empty\""));
+    // Audit F3PG1A M-2: the package before pg_initdb makes the snapshot
+    // stale, so the single recipe reads the directory again right before it.
+    assert!(pgdg.contains("    refresh: on_use\n"));
     assert!(
         !pgdg.contains("reporpms"),
         "no unverified repo RPM from a URL"

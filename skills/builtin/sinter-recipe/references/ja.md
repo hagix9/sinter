@@ -176,7 +176,8 @@ audit は実行しません（plan では `?`、audit では `NOT_AUDITABLE`）�
   コマンド・シェル・argv の型はありません。リンクはたどりません。**普通の `plan` /
   `apply` / `audit` だけで使えます**: `plan --approval-request`、`apply --approval`、
   トンネルは probe のあるレシピを拒否します（`refused_until_approved_plan_binding`）。
-  MCP のホストツールは target の `probe_paths` の中、`when` の中だけで、`read` /
+  MCP のホストツールは target の `probe_paths` の中（既定は空で何も許さない。
+  `package` / `service` の probe は常に拒否）、`when` の中だけで、`read` /
   `digest` なしで受け付け、probe の値を返しません。
 
 ## 厳格さ

@@ -145,7 +145,9 @@ sudo = true
 - `probe_paths = ["/srv/app/**", ...]` (*v1.18.0+*, optional): the absolute
   path globs a recipe's [probes](/en/reference/recipe-format/)
   may observe through `sinter_plan_host` and `sinter_audit_host` on this
-  target (at most 64). Empty or omitted (the default) allows no probe. Even
+  target (at most 64). Empty or omitted (the default) allows no probe of any
+  type. `package` and `service` probes have no path, so `probe_paths` cannot
+  bound them: they are refused over MCP even when it is set. Even
   inside it, paths the operate policy always refuses (`/etc/ssh/**`, `.ssh`,
   sudoers, account databases) are refused, `read` and `digest` are refused, a
   probe may be read only in a `when`, and no probe value is returned; the

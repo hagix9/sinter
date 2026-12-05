@@ -528,3 +528,244 @@ resources:
     assert_eq!(r.change, Change::None, "{:?}", r);
     assert!(!a.commands.iter().any(|c| c.program.ends_with("/psql")));
 }
+
+/// The part of the published single recipe that decides initdb: its `vars`
+/// and `probes` blocks and its `pg_pkg` and `pg_initdb` resources, verbatim.
+fn published_single_recipe_core() -> String {
+    let ex: std::path::PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "examples",
+        "recipes",
+        "postgresql-pgdg17.yaml",
+    ]
+    .iter()
+    .collect();
+    let text = std::fs::read_to_string(&ex).unwrap();
+    let block = |start: &str| -> String {
+        let i = text.find(start).unwrap_or_else(|| panic!("{start}"));
+        let rest = &text[i..];
+        let end = rest.find("\n\n").unwrap_or(rest.len());
+        rest[..end].to_string()
+    };
+    let probes = block("probes:\n");
+    assert!(probes.contains("    refresh: on_use"), "{probes}");
+    let pkg = block("  - id: pg_pkg\n").replace("    depends_on: [pgdg_repo]\n", "");
+    format!(
+        "version: 1\n{}\n{}\nresources:\n{}\n{}\n",
+        block("vars:\n"),
+        probes,
+        pkg,
+        block("  - id: pg_initdb\n")
+    )
+}
+
+/// A new host: the PostgreSQL account and the parents of the data directory
+/// exist, the package and the data directory do not.
+fn new_host() -> FakeTarget {
+    let mut t = base().with_executable("/usr/pgsql-17/bin/postgresql-17-setup");
+    t.fs.as_mut().unwrap().mkdir_node("/var/tmp", 0o1777, 0, 0);
+    // The scripted dnf table pads names to 15 columns; this name is longer,
+    // so the cache-only dry run is given in the real layout.
+    t.dnf_dry_run_output = Some(out(
+        1,
+        "Last metadata expiration check: 0:30:00 ago on Wed Sep 16 10:28:01 2026.\n\
+         Dependencies resolved.\n\
+         ================================================================================\n \
+         Package                  Architecture   Version             Repository     Size\n\
+         ================================================================================\n\
+         Installing:\n \
+         postgresql17-server      x86_64         17.2-1PGDG.rhel9    baseos         7 M\n\n\
+         Transaction Summary\n\
+         ================================================================================\n\
+         Install  1 Package\n\n\
+         Total download size: 7 M\n\
+         Installed size: 29 M\n",
+        "Operation aborted.\n",
+    ));
+    t
+}
+
+/// Audit F3PG1A M-2: on a new host the package changes before `pg_initdb`,
+/// which makes the snapshot of the probe stale. With `refresh: on_use` the
+/// published single recipe reads the directory again right before
+/// `pg_initdb`, so initdb runs on the first apply; a reading that fails then
+/// fails `pg_initdb` before it runs.
+#[test]
+fn the_published_single_recipe_runs_initdb_on_the_first_apply_of_a_new_host() {
+    let dir = trusted_root("pg1a-single");
+    let p = write_recipe(&dir, "r.yaml", &published_single_recipe_core());
+    let setup = |r: &RunReport| {
+        r.commands
+            .iter()
+            .filter(|c| c.program.ends_with("/postgresql-17-setup"))
+            .count()
+    };
+    let data_stats = |r: &RunReport| {
+        r.commands
+            .iter()
+            .filter(|c| c.program.ends_with("/stat") && c.args.iter().any(|a| a == DATA))
+            .count()
+    };
+    // plan: the package is not installed yet, so initdb is known after apply.
+    let r = run_recipe_fake(&p, Mode::Plan, true, new_host());
+    assert_eq!(state(&r), "absent");
+    let first_reading = data_stats(&r);
+    assert!(first_reading > 0);
+    assert_eq!(setup(&r), 0);
+
+    let a = run_recipe_fake(&p, Mode::Apply, true, new_host());
+    assert_eq!(
+        find(&a, "pg_pkg").change,
+        Change::Changed,
+        "{:?}",
+        find(&a, "pg_pkg")
+    );
+    let i = find(&a, "pg_initdb");
+    assert_eq!(i.execution, Execution::Succeeded, "{:?}", i);
+    assert_eq!(i.change, Change::Changed, "{:?}", i);
+    assert_eq!(setup(&a), 1);
+    assert_eq!(
+        a.facts.probes.records["pg"].generation, 1,
+        "read again once"
+    );
+
+    // Without refresh: on_use (the published form before the audit), the
+    // snapshot is stale after pg_pkg and pg_initdb fails unrun.
+    let stale = write_recipe(
+        &dir,
+        "stale.yaml",
+        &published_single_recipe_core().replace("    refresh: on_use\n", ""),
+    );
+    let a = run_recipe_fake(&stale, Mode::Apply, true, new_host());
+    let i = find(&a, "pg_initdb");
+    assert_eq!(i.execution, Execution::Failed, "{:?}", i);
+    assert!(
+        i.reason.as_deref().unwrap_or("").contains("probe_stale"),
+        "{:?}",
+        i
+    );
+    assert_eq!(setup(&a), 0);
+
+    // The reading right before pg_initdb fails: pg_initdb fails, unrun.
+    let mut t = new_host();
+    t.fs_events.push(sinter::executor::FsEvent {
+        program: "stat".into(),
+        arg: DATA.into(),
+        nth: first_reading,
+        seen: 0,
+        fired: false,
+        actions: vec![sinter::executor::FsEventAction::FailCommand {
+            code: 1,
+            stderr: format!("stat: cannot statx '{DATA}': Permission denied\n"),
+        }],
+    });
+    let a = run_recipe_fake(&p, Mode::Apply, true, t);
+    let i = find(&a, "pg_initdb");
+    assert_eq!(i.execution, Execution::Failed, "{:?}", i);
+    assert_eq!(i.change, Change::None, "{:?}", i);
+    assert!(
+        i.reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("probe_unavailable"),
+        "{:?}",
+        i
+    );
+    assert_eq!(setup(&a), 0);
+}
+
+/// The bundle is not affected: `04_initdb.yaml` is a recipe of its own, so
+/// its probe is taken when it starts, after the package step of the bundle,
+/// and nothing before it in the same run makes it stale.
+#[test]
+fn the_bundle_initdb_step_runs_on_a_new_host_without_refresh() {
+    let ex: std::path::PathBuf = [
+        env!("CARGO_MANIFEST_DIR"),
+        "examples",
+        "bundles",
+        "postgresql-pgdg17",
+        "04_initdb.yaml",
+    ]
+    .iter()
+    .collect();
+    let text = std::fs::read_to_string(&ex).unwrap();
+    assert!(!text.contains("refresh:"), "{text}");
+    let dir = trusted_root("pg1a-bundle");
+    let p = write_recipe(&dir, "r.yaml", &text);
+    // The host as 03_package.yaml leaves it: the package is installed, the
+    // data directory does not exist yet.
+    let t = new_host().with_package("postgresql17-server");
+    let a = run_recipe_fake(&p, Mode::Apply, true, t);
+    assert_eq!(state(&a), "absent");
+    let i = find(&a, "pg_initdb");
+    assert_eq!(i.execution, Execution::Succeeded, "{:?}", i);
+    assert_eq!(i.change, Change::Changed, "{:?}", i);
+    assert_eq!(a.facts.probes.records["pg"].generation, 0, "no re-read");
+}
+
+/// Audit F3PG1A L-1: inside an unprivileged account's tree (FS-3; the real
+/// PGDG layout has `/var/lib/pgsql` as postgres:postgres 0700), every
+/// observation of a probe after its `lstat` (`find`, `dd`, the `stat`s of the
+/// entries and the re-checks) runs as that account through `setpriv`, never as
+/// root.
+#[test]
+fn probe_observations_inside_an_account_tree_run_as_that_account() {
+    let mut t = FakeTarget::rocky9()
+        .as_root()
+        .with_fake_fs()
+        .with_group("postgres", 26)
+        .with_user("postgres", 26, 26, "/var/lib/pgsql", "/bin/bash");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        for d in ["/var", "/var/lib"] {
+            fs.mkdir_node(d, 0o755, 0, 0);
+        }
+        fs.mkdir_node("/var/lib/pgsql", 0o700, 26, 26);
+        fs.mkdir_node("/var/lib/pgsql/17", 0o700, 26, 26);
+        fs.mkdir_node(DATA, 0o700, 26, 26);
+        fs.put_file(&format!("{DATA}/PG_VERSION"), b"17\n", 0o600, 26, 26);
+        fs.mkdir_node(&format!("{DATA}/global"), 0o700, 26, 26);
+        fs.put_file(&format!("{DATA}/global/pg_control"), b"c", 0o600, 26, 26);
+        fs.put_file("/var/lib/pgsql/17/note", b"hello", 0o600, 26, 26);
+        fs.mkdir_node("/var/lib/pgsql/17/empty", 0o700, 26, 26);
+    }
+    let dir = trusted_root("pg1a-tree");
+    let p = write_recipe(
+        &dir,
+        "r.yaml",
+        &format!(
+            "version: 1
+probes:
+  pg: {{ type: postgresql_data_dir, path: {DATA}, major_version: 17 }}
+  n: {{ type: file, path: /var/lib/pgsql/17/note, read: {{ max_bytes: 64 }} }}
+  e: {{ type: directory, path: /var/lib/pgsql/17/empty }}
+resources: []
+"
+        ),
+    );
+    let r = run_recipe_fake(&p, Mode::Plan, false, t);
+    assert_eq!(state(&r), "initialized");
+    for n in ["n", "e"] {
+        assert!(
+            matches!(r.facts.probes.records[n].status, ProbeStatus::Ok(_)),
+            "{n}: {:?}",
+            r.facts.probes.records[n].status
+        );
+    }
+    let mut seen = 0;
+    for c in &r.commands {
+        let line = format!("{} {}", c.program, c.args.join(" "));
+        let observes_inside = ["/find", "/dd", "/readlink"]
+            .iter()
+            .any(|p| line.contains(p))
+            || (line.contains("/stat ") && line.contains("/var/lib/pgsql/17/"));
+        if observes_inside && line.contains("/var/lib/pgsql/17") {
+            seen += 1;
+            assert!(
+                line.contains("setpriv") && line.contains("--reuid") && line.contains("26"),
+                "ran as root inside the tree: {line}"
+            );
+        }
+    }
+    assert!(seen >= 6, "{seen}");
+}

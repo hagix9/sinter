@@ -90,7 +90,8 @@ All notable changes to Sinter are documented in this file.
   `free_space` (`stat -f`). There is no command, shell or argv type; each type is a fixed
   observation with the declared path or name as its only recipe value, links are never followed,
   and nothing is changed. Probes are taken once, with the facts, before any resource (30 s per
-  observation, 120 s in all). A probe that cannot be taken is `unavailable` with a cause
+  observation; no probe starts after 120 s of collecting, and no `refresh: on_use` re-read after
+  256 re-reads or 120 s of re-reading in a run; a probe already started finishes). A probe that cannot be taken is `unavailable` with a cause
   (`permission_denied`, `untrusted_parent`, `incomplete`, `too_large`, `not_utf8`,
   `changed_during_observation`, ...), never `absent`: the expression is Unknown
   (`probe_unavailable`). A resource that changes or may change something makes the probes it may
@@ -101,7 +102,8 @@ All notable changes to Sinter are documented in this file.
   request tool, approver and runner refuse a recipe with probes before any contact
   (`refused_until_approved_plan_binding`; probe values are not bound to an approval yet). MCP
   `plan_host` / `audit_host` accept probes only inside the new target-profile field
-  `probe_paths` (empty by default), only in `when`, without `read` / `digest`, and never return a
+  `probe_paths` (empty by default: no probe of any type; `package` / `service`, which have no
+  path, are always refused there), only in `when`, without `read` / `digest`, and never return a
   probe value; `sinter_plan` refuses them. Reductions against the design: `package` has no
   versions or architectures, `service` no `sub_state`, path probes give `uid` / `gid` and no
   names.
@@ -116,7 +118,9 @@ All notable changes to Sinter are documented in this file.
   changes while observed make the probe unavailable, so the condition is Unknown and never
   false. `examples/bundles/postgresql-pgdg17/04_initdb.yaml` and
   `examples/recipes/postgresql-pgdg17.yaml` now run `initdb` only when the state is `absent` or
-  `empty`, keeping the `creates` guard; the generic form is documented as weaker than a
+  `empty`, keeping the `creates` guard (the single recipe reads the probe again right before
+  `initdb` with `refresh: on_use`, since the package installed before it makes the first reading
+  stale); the generic form is documented as weaker than a
   dedicated resource (no re-check right before initdb, an error state is a skip). Compatibility:
   a recipe that uses these examples can no longer be used on an approval path (probes are
   refused there). The dedicated `postgresql_cluster` resource (PG1b) is not implemented.

@@ -1048,7 +1048,35 @@ fn f3_probes_outside_the_profile_are_refused_before_contact() {
             "no probe_paths",
             &plain,
             probe("    type: directory\n    path: /srv/data\n", "probes.p.empty"),
-            "outside the target's probe_paths",
+            "lists no probe_paths",
+        ),
+        // M-1 (audit F3PG1A): the empty default allows no probe of any type,
+        // including the types without a path.
+        (
+            "package, no probe_paths",
+            &plain,
+            probe("    type: package\n    name: openssh-server\n", "probes.p.installed"),
+            "lists no probe_paths",
+        ),
+        (
+            "service, no probe_paths",
+            &plain,
+            probe("    type: service\n    name: sshd\n", "probes.p.exists"),
+            "lists no probe_paths",
+        ),
+        // A pathless type is refused even when probe_paths is set: the path
+        // globs cannot bound it.
+        (
+            "package, probe_paths set",
+            &scoped,
+            probe("    type: package\n    name: openssh-server\n", "probes.p.installed"),
+            "type package has no path",
+        ),
+        (
+            "service, probe_paths set",
+            &scoped,
+            probe("    type: service\n    name: sshd\n", "probes.p.exists"),
+            "type service has no path",
         ),
         (
             "outside probe_paths",

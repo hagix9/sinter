@@ -282,3 +282,25 @@ fn pg_classification_follows_the_design_order() {
         assert_ne!(*s, "unobservable");
     }
 }
+
+/// Audit F3PG1A L-2: the `refresh: on_use` re-reads have a time budget as
+/// well as a count, both checked before each re-read.
+#[test]
+fn refresh_re_reads_stop_at_the_count_or_the_time_budget() {
+    use std::time::Duration;
+    let budget = Duration::from_secs(REFRESH_BUDGET_SECS);
+    assert_eq!(refresh_refusal(0, Duration::ZERO), None);
+    assert_eq!(
+        refresh_refusal(MAX_REFRESHES - 1, budget - Duration::from_millis(1)),
+        None
+    );
+    assert_eq!(
+        refresh_refusal(MAX_REFRESHES, Duration::ZERO),
+        Some(cause::BUDGET)
+    );
+    assert_eq!(refresh_refusal(0, budget), Some(cause::BUDGET));
+    assert_eq!(
+        refresh_refusal(1, budget + Duration::from_secs(30)),
+        Some(cause::BUDGET)
+    );
+}

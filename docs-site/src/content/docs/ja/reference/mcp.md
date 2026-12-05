@@ -146,7 +146,9 @@ sudo = true
 - `probe_paths = ["/srv/app/**", ...]`（*v1.18.0 から*、省略可）: レシピの
   [probe](/ja/reference/recipe-format/)が、この target で
   `sinter_plan_host` と `sinter_audit_host` を通して観測してよい絶対パスの glob
-  （最大 64 個）。空または省略（既定）では probe を許しません。範囲の中でも、operate の
+  （最大 64 個）。空または省略（既定）では、型を問わず probe を許しません。`package` と
+  `service` の probe はパスを持たず `probe_paths` で範囲を決められないので、
+  `probe_paths` があっても MCP では拒否します。範囲の中でも、operate の
   policy が常に拒否するパス（`/etc/ssh/**`、`.ssh`、sudoers、アカウントのデータベース）、
   `read` と `digest` は拒否し、probe は `when` の中でだけ読め、probe の値は返しません。
   `when` の結果（skip したリソース）は返るので、MCP のクライアントに有無を知られて

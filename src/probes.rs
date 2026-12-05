@@ -13,9 +13,12 @@
 //! * Limits: at most [`MAX_PROBES`] probes per recipe; a content read at most
 //!   [`MAX_READ_BYTES`] bytes (a longer file is unavailable, never truncated);
 //!   a digest read at most [`MAX_DIGEST_BYTES`]; each probe command at most
-//!   [`COMMAND_TIMEOUT_SECS`] seconds; the collection of a run at most
-//!   [`COLLECTION_BUDGET_SECS`] seconds; at most [`MAX_REFRESHES`] re-reads
-//!   (`refresh: on_use`) per run; probes are taken one after the other (no
+//!   [`COMMAND_TIMEOUT_SECS`] seconds; no probe of the phase G collection
+//!   starts after [`COLLECTION_BUDGET_SECS`] seconds, and no re-read
+//!   (`refresh: on_use`) starts after [`REFRESH_BUDGET_SECS`] seconds of
+//!   re-reading or after [`MAX_REFRESHES`] re-reads in a run (budgets checked
+//!   before each probe: a probe already started finishes its commands, each
+//!   within the command timeout); probes are taken one after the other (no
 //!   parallelism of their own).
 //! * Three outcomes are kept apart: a value (`ok`), a target that is not
 //!   there (`kind: absent`, `installed: false`, `exists: false`,
@@ -58,11 +61,17 @@ pub const MAX_DIGEST_BYTES: usize = crate::executor::MAX_CAPTURE - 1;
 pub const MOUNTINFO_MAX_BYTES: usize = 256 * 1024;
 /// Timeout of each probe command, seconds.
 pub const COMMAND_TIMEOUT_SECS: u64 = 30;
-/// Time budget of the probe collection of one run, seconds; the probes not
-/// taken by then are unavailable (`budget_exhausted`).
+/// Time budget of the phase G probe collection of one run, seconds, checked
+/// before each probe: a probe not started by then is unavailable
+/// (`budget_exhausted`); one already started finishes (its commands each
+/// within [`COMMAND_TIMEOUT_SECS`]).
 pub const COLLECTION_BUDGET_SECS: u64 = 120;
 /// Most re-reads of `refresh: on_use` probes in one run.
 pub const MAX_REFRESHES: usize = 256;
+/// Time budget of the `refresh: on_use` re-reads of one run, seconds (the
+/// time spent re-reading, summed), checked before each re-read like
+/// [`COLLECTION_BUDGET_SECS`].
+pub const REFRESH_BUDGET_SECS: u64 = 120;
 /// Longest probe name.
 pub const MAX_NAME_LEN: usize = 64;
 
@@ -617,6 +626,23 @@ pub struct ProbeSet {
     pub stale: BTreeMap<String, String>,
     /// Re-reads made in this run (bounded by [`MAX_REFRESHES`]).
     pub refreshes: usize,
+    /// Time spent re-reading in this run (bounded by
+    /// [`REFRESH_BUDGET_SECS`]).
+    pub refresh_spent: std::time::Duration,
+}
+
+/// Whether one more `refresh: on_use` re-read may start: `Some(cause)` once
+/// the run has made [`MAX_REFRESHES`] re-reads or spent
+/// [`REFRESH_BUDGET_SECS`] re-reading (the probe is then unavailable).
+pub(crate) fn refresh_refusal(
+    refreshes: usize,
+    spent: std::time::Duration,
+) -> Option<&'static str> {
+    if refreshes >= MAX_REFRESHES || spent >= std::time::Duration::from_secs(REFRESH_BUDGET_SECS) {
+        Some(cause::BUDGET)
+    } else {
+        None
+    }
 }
 
 impl ProbeSet {
@@ -840,8 +866,11 @@ pub fn approval_refusal(model: &crate::model::Model) -> Option<String> {
 /// The MCP boundary for probes (design §10.6, OD-F2 (a)). `probe_paths` is
 /// the target profile's list of path globs a probe may read (`None`: a tool
 /// without a real host, which accepts no probe). Refused: any probe on a tool
-/// without a profile, `read` and `digest`, a path outside `probe_paths` or one
-/// the policy always refuses (`/etc/ssh/**`, `.ssh`, sudoers, account
+/// without a profile, every probe on a target whose `probe_paths` is empty
+/// (the default allows nothing, whatever the type), `package` and `service`
+/// (they have no path, so `probe_paths` cannot bound them; refused even when
+/// `probe_paths` is set), `read` and `digest`, a path outside `probe_paths` or
+/// one the policy always refuses (`/etc/ssh/**`, `.ssh`, sudoers, account
 /// databases), and any probe reference outside a `when` (probe values never
 /// reach an MCP output; the `when` result does, which `probe_paths` bounds).
 pub fn mcp_refusals(model: &crate::model::Model, probe_paths: Option<&[String]>) -> Vec<String> {
@@ -856,7 +885,21 @@ pub fn mcp_refusals(model: &crate::model::Model, probe_paths: Option<&[String]>)
         );
         return out;
     };
+    if globs.is_empty() {
+        out.push(
+            "probes are not available on this target: its profile lists no probe_paths (the default allows no probe of any type)"
+                .to_string(),
+        );
+        return out;
+    }
     for s in &model.probes {
+        if !s.ptype.has_path() {
+            out.push(format!(
+                "probe {}: type {} has no path, so probe_paths cannot bound it; it is refused over MCP (plain CLI only)",
+                s.name,
+                s.ptype.name()
+            ));
+        }
         if s.read_max.is_some() {
             out.push(format!(
                 "probe {}: read is refused over MCP (content is CLI-only)",

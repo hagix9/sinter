@@ -629,3 +629,47 @@ resources:
     assert_eq!(by("ok")["status"], "drift", "{}", j);
     assert!(j["probe_records"].is_array(), "{}", j);
 }
+
+/// Audit F3PG1A L-1: `find` started on a link prints nothing (GNU findutils
+/// exits 0), so a directory replaced by a link around `find` would read as
+/// empty. The directory is looked at again after `find`: the field is then
+/// unavailable, never `empty: true`.
+#[test]
+fn a_directory_swapped_for_a_link_around_find_is_not_empty() {
+    let mut t = host();
+    // `find` answers as on a link: nothing, exit 0.
+    t.observation_overrides
+        .insert("find".into(), vec![out(0, "", "")].into());
+    // The swap, seen by the `lstat` after `find` (the first `lstat` of the
+    // path is the probe's own).
+    t.fs_events.push(sinter::executor::FsEvent {
+        program: "stat".into(),
+        arg: "/srv/full".into(),
+        nth: 1,
+        seen: 0,
+        fired: false,
+        actions: vec![
+            sinter::executor::FsEventAction::Remove {
+                path: "/srv/full/x".into(),
+            },
+            sinter::executor::FsEventAction::Remove {
+                path: "/srv/full".into(),
+            },
+            sinter::executor::FsEventAction::PutSymlink {
+                path: "/srv/full".into(),
+                target: "/srv/data".into(),
+                uid: 0,
+                gid: 0,
+            },
+        ],
+    });
+    let p = recipe(
+        "f3-swap",
+        "version: 1\nprobes:\n  d: { type: directory, path: /srv/full }\nresources: []\n",
+    );
+    let r = run_recipe_fake(&p, Mode::Plan, false, t);
+    assert_eq!(
+        field(&r, "d", "empty"),
+        FieldVal::Unavailable("changed_during_observation")
+    );
+}

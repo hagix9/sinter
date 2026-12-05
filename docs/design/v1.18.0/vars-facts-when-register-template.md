@@ -1054,10 +1054,16 @@ facts:
 
 ## 10. F3 個別の状態の取得（probes）
 
-状態（2026-12-06）: **F3 実装（branch `work/v1.18.0-f3pg1a`、ローカル commit のみ。独立監査は未実施）。**
+状態（2026-12-06）: **F3 実装（branch `work/v1.18.0-f3pg1a`、ローカル commit のみ）。独立監査 AUDIT-F3PG1A は
+CONDITIONAL GO で、M-1・L-2・L-3 を是正した（是正の再確認は未実施）。**
 承認の経路は Owner 指示 2026-12-06 #2 §4.3 の案 B: probe を宣言したレシピは、承認の経路のすべて
 （`plan --approval-request`、`apply --approval`、Tunnel の依頼・承認者・co-sign・runner、engine）で
 接続の前に `refused_until_approved_plan_binding` で拒否する（承認の形式は変えない）。MCP は OD-F2 (a)。
+MCP の範囲（監査 M-1 の是正）: `probe_paths` が空（既定）なら型を問わずすべての probe を拒否する。
+`package` / `service` はパスを持たず `probe_paths` で範囲を決められないので、`probe_paths` があっても MCP では
+拒否する（§10.6 は名前の範囲を定めていない。許すには名前の許可リストなどの Owner 判断が要る）。
+時間の上限（監査 L-2）: 120 秒は各 probe の開始前に確かめる上限で、`refresh: on_use` の取り直しにも
+1 回の実行で合計 120 秒の上限（回数 256 とあわせて、各取り直しの開始前に確かめる）を設けた。
 設計からの縮小: `package` は `installed` と `instances` だけ（versions / arch なし）、`service` は
 `sub_state` なし、path の probe は `uid` / `gid` だけ（owner / group の名前なし）。実装の記述は DESIGN §11
 （Probes）。
@@ -1984,7 +1990,8 @@ B を選ぶ場合の条件: 機能を `fuel` のほか最小にし、`multi_temp
 
 ## 15. PG1 PostgreSQL の initdb（専用の資源と汎用の when）
 
-状態（2026-12-06）: **PG1a 実装（branch `work/v1.18.0-f3pg1a`、F3 の次の commit。ローカルのみ、独立監査は未実施）。
+状態（2026-12-06）: **PG1a 実装（branch `work/v1.18.0-f3pg1a`、F3 の次の commit。ローカルのみ）。独立監査は
+CONDITIONAL GO で、M-2 を是正した（単一のレシピの probe に `refresh: on_use`。是正の再確認は未実施）。
 PG1b は未着手。** probe の型 `postgresql_data_dir` と §15.3 の分類、例 `04_initdb.yaml`（と単一のレシピ
 `examples/recipes/postgresql-pgdg17.yaml`）の差し替え。実装の注意: 式に list のリテラルが無いため、§15.5 の
 `state in ["absent", "empty"]` は `state == "absent" || state == "empty"` と書いた。§15.3 の優先順位は、
