@@ -82,7 +82,7 @@ entry = {name, type, sensitive, layer, file_sha256, value: typed_json(value)}
   （`check_approval_binding`）→ 確認の表示（環境、変数の数と鍵付き digest）→ 記録へ写す。
 - apply（接続前）: `risk_gate`（`main.rs:5636`）が記録を `load`（schema と拘束の形を検査）し、静的ゲートの後、
   `approval_vars` で作り直した拘束と記録の `vars` を比べる。違えば `approval_vars_mismatch`（exit 2）。この比較は
-  `use_for_run`（`main.rs:5723`、承認の消費）より前で、ssh も engine も動いていない（テストで接続 0 回と
+  `use_for_run`（`main.rs:5732`、承認の消費）より前で、ssh も engine も動いていない（テストで接続 0 回と
   未消費を確認）。
 - apply（接続後・変更前）: 再 plan の content にも同じ拘束を入れ（`main.rs:5030`）、承認の content digest と比べる。
 - MAC、署名、排他（`by-request`）、期限、1 回の使用（`used/`）、ledger の仕組みは変えていない。
