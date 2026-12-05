@@ -214,6 +214,19 @@ fn config_of<'a>(
 impl Engine {
     /// Observe a config resource (plan, apply and audit; never mutates).
     pub(crate) fn plugin_config_view(&mut self, res: &FrozenResource) -> Result<ConfigView> {
+        self.plugin_config_view_for(res, true)
+    }
+
+    /// [`Self::plugin_config_view`] with the Apache publication prechecks
+    /// (Listen port, proxy modules) on or off. Audit turns them off: they
+    /// decide whether an apply may publish, not whether the live state
+    /// matches, so a busy port must not turn a drift into an audit error
+    /// (P4-R1 real-host finding). Plan and apply keep them.
+    pub(crate) fn plugin_config_view_for(
+        &mut self,
+        res: &FrozenResource,
+        publication_prechecks: bool,
+    ) -> Result<ConfigView> {
         let set = self.model.plugins.clone().ok_or_else(|| {
             SinterError::schema(format!("{}: unknown resource type {}", res.id, res.type_))
         })?;
@@ -328,7 +341,7 @@ impl Engine {
                 format!("{}: {}", path, e.msg),
             )
         })?;
-        if spec.render == super::apache::RENDER_VHOST {
+        if publication_prechecks && spec.render == super::apache::RENDER_VHOST {
             self.apache_prechecks(res, profile, &values, &desired, &live)
                 .map_err(|m| SinterError::apply(format!("{}: {}", res.id, m)))?;
         }

@@ -723,7 +723,13 @@ impl Engine {
             for (id, _) in &plans {
                 self.restore_marks.insert(
                     id.clone(),
-                    resource_mark(code, files_restored, class, running),
+                    resource_mark(
+                        code,
+                        files_restored,
+                        class,
+                        running,
+                        probe_note.contains(" safe_start=attempted"),
+                    ),
                 );
             }
             if invoked.get() {
@@ -1356,13 +1362,18 @@ pub(crate) fn resource_mark(
     files_restored: bool,
     class: &str,
     running: Option<bool>,
+    start_attempted: bool,
 ) -> String {
     // AUDIT-P4 L-1: a stopped service is named in the reason whatever the
     // restore could do (the handler result says what a start needs).
-    let stopped = if running == Some(false) {
-        "; the service is not running (Sinter did not start it)"
-    } else {
-        ""
+    // P4-R1 real-host finding: after an OD-A1 start that did not succeed
+    // the text must not say that Sinter did not start it.
+    let stopped = match (running == Some(false), start_attempted) {
+        (true, false) => "; the service is not running (Sinter did not start it)",
+        (true, true) => {
+            "; the service is not running (one start was attempted and did not succeed; not retried)"
+        }
+        _ => "",
     };
     let base = if class == "started" {
         format!(
@@ -1752,11 +1763,19 @@ impl Engine {
             Ok(out) => match classify_mutation(op, &out) {
                 Mutated::Ok => {}
                 Mutated::Failed(m) | Mutated::Unknown(m) => {
+                    // P4-R1 real-host finding: the mutation text may already
+                    // say "(not retried)"; say it once.
+                    let tail = if m.contains("(not retried)") {
+                        ""
+                    } else {
+                        " (not retried)"
+                    };
                     return StartOutcome::StartFailed(format!(
-                        "one start ({}) was attempted and did not succeed: {} (not retried)",
+                        "one start ({}) was attempted and did not succeed: {}{}",
                         call.op_id(),
-                        m
-                    ))
+                        m,
+                        tail
+                    ));
                 }
             },
             Err(e) => {

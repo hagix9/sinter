@@ -2011,7 +2011,7 @@ fn audit_plugin(
         .as_deref()
         .is_some_and(|s| s.config_type(&res.type_).is_some())
     {
-        let v = match obs_or_error(res, sensitive, engine.plugin_config_view(res)) {
+        let v = match obs_or_error(res, sensitive, engine.plugin_config_view_for(res, false)) {
             Ok(v) => v,
             Err(r) => return *r,
         };

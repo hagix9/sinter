@@ -1915,6 +1915,41 @@ fn r1_od_a1_a_start_that_is_not_confirmed_is_never_retried() {
         .as_deref()
         .unwrap()
         .contains(" safe_start=attempted restore_class=needs_start"));
+    // P4-R1 real-host finding: the resource row must not say that Sinter
+    // did not start the service after it attempted the one start.
+    let d = docs(&r).reason.as_deref().unwrap();
+    assert!(
+        d.ends_with("; the service is not running (one start was attempted and did not succeed; not retried)"),
+        "{}",
+        d
+    );
+    assert!(!d.contains("Sinter did not start it"), "{}", d);
+}
+
+#[test]
+fn r1_od_a1_a_start_whose_operation_fails_says_not_retried_once() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // The start operation itself exits 1 (the real-host x2/Lima case).
+    let mut fake = wa10(
+        vec![el_running(), el_running(), el_failed(), el_failed()],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    fake.manager
+        .verb_override
+        .insert("start".into(), exited(1, ""));
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was attempted and did not succeed"),
+        "{}",
+        why
+    );
+    assert_eq!(why.matches("(not retried)").count(), 1, "{}", why);
 }
 
 #[test]
@@ -2102,6 +2137,17 @@ fn r1_listen_needs_a_free_port_the_selinux_policy_allows() {
     assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
     assert_eq!(reloads(&r), 0);
     assert!(validations(&r).is_empty());
+    // P4-R1 real-host finding: audit compares state only. A port that is
+    // busy (or not in http_port_t) is drift, never an audit error, and
+    // audit does not even ask ss.
+    for port in [80, 8081] {
+        let m = s.model(&site(&with(port))).unwrap();
+        let a = audit_docs(
+            &m,
+            host_with_show(el_running()).with_observations("ss", vec![exited(0, SS_80)]),
+        );
+        assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
+    }
 }
 
 #[test]
