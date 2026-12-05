@@ -191,7 +191,9 @@ reload が行われない場合 (後のリソースが失敗した、先の hand
 handler を飛ばす指定で実行を取り消した) は、nginx がまだ読み込んでいないので、
 Sinter はこの実行で公開したファイルを reload なしで戻します。結果は各リソースの
 注記に書き、実行は失敗になります。同じ実行で nginx の reload が別に行われていた
-ときは、戻さずにその旨を書きます。
+とき、または nginx を再起動・reload した可能性のある別の handler (`service` や
+`command` の handler、別の plugin の handler) が実行されていたときは、戻さずに
+その旨を書きます。
 
 戻せなかったファイルはディスクに残り、再起動や reboot の後に読み込まれます
 (または起動に失敗します)。次の `plan`、`apply`、`audit` は **reload pending** を報告します。
@@ -209,7 +211,7 @@ reload pending の確認には次の既知の限界があります。
 
 - nginx が動いていない (pidfile がない) とき、plan と apply は reload pending を
   報告しません (nginx は起動時にファイルを読みます)。apply はファイルを「変更なし、
-ただし確認していない」と報告し、audit は drift を報告します。
+  ただし確認していない」と報告し (終了コードは 0 のまま)、audit は drift を報告します。
 - クラッシュで worker がすべて再起動していると、古い設定が読み込み済みに見える
   ことがあります。
 - 手作業で戻した更新時刻 (`cp -p`、`touch -d`) は、未反映の reload を隠すことが

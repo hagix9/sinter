@@ -719,9 +719,12 @@ impl Engine {
     /// the same rules as every restore (re-check, never over a third-party
     /// change, distinct outcomes): the service never loaded them, so the
     /// previous files match it again. When a handler of the same plugin did
-    /// ask the service to reload in this run, a restore without a reload
-    /// could leave the service on files no longer on disk: nothing is
-    /// restored and the divergence is reported. The outcome is a note on
+    /// ask the service to reload in this run, or any other handler ran that
+    /// may have restarted or reloaded it (a service or command handler, a
+    /// mutate handler of another plugin or another op of this plugin;
+    /// RECHECK-P3 R-M1), a restore without a reload could leave the service
+    /// on files no longer on disk: nothing is restored and the divergence is
+    /// reported. The outcome is a note on
     /// every contributing resource. Returns (a failure floor for the run,
     /// an indeterminate outcome).
     pub(crate) fn restore_unrun_handlers(
@@ -755,10 +758,45 @@ impl Engine {
                 format!("handler {} did not run ({})", hid, cause)
             };
             floor = true;
+            // RECHECK-P3 R-M1: any other handler that ran in this run may
+            // have restarted or reloaded the service (a service or command
+            // handler, a mutate handler of another plugin or another op of
+            // this one), so the service may have loaded the files.
+            let touched: Vec<String> = ran
+                .iter()
+                .filter(|hr| hr.state != crate::result::HandlerOutcomeState::NotRun)
+                .filter(|hr| {
+                    let Some(&i) = self.model.handler_index.get(&hr.id) else {
+                        return true;
+                    };
+                    let other = &self.model.handlers[i];
+                    match other.kind {
+                        crate::ir::HandlerKind::CaTrust => false,
+                        crate::ir::HandlerKind::Plugin => match &other.plugin_op {
+                            Some((p, op)) => {
+                                p != &plugin
+                                    || self.model.plugins.as_ref().is_none_or(|set| {
+                                        super::config_run::probe_spec_for_handler(set, p, op)
+                                            .is_none()
+                                    })
+                            }
+                            None => true,
+                        },
+                        _ => true,
+                    }
+                })
+                .map(|hr| hr.id.clone())
+                .collect();
             let text = if self.reloaded_plugins.contains(&plugin) {
                 format!(
                     "{}; another handler of plugin {} asked the service to reload in this run, so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
                     why, plugin
+                )
+            } else if !touched.is_empty() {
+                format!(
+                    "{}; handler {} ran in this run and may have restarted or reloaded the service, so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
+                    why,
+                    touched.join(", ")
                 )
             } else {
                 let only: Vec<super::publish::RestorePlan> =

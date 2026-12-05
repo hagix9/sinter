@@ -396,12 +396,7 @@ impl Engine {
             // AUDIT-P3 L-4: a file changed after the view makes the pipeline
             // publish; its restore plan waits like any other.
             if let Some(plan) = plan {
-                for h in &res.notify {
-                    self.config_restores
-                        .entry(h.clone())
-                        .or_default()
-                        .push((res.id.clone(), plan.clone()));
-                }
+                self.stack_restore(res, plugin.id(), &spec.handler, plan);
             }
             r.change = Change::Changed;
             r.reason = Some(format!(
@@ -460,14 +455,38 @@ impl Engine {
         // OD-P4: the restore plan waits in controller memory for the handlers
         // this resource notifies; a failed or undecided reload restores it.
         if let Some(plan) = plan {
-            for h in &res.notify {
+            self.stack_restore(res, plugin.id(), &spec.handler, plan);
+        }
+        Ok(r)
+    }
+
+    /// Keep a restore plan only under the notified handlers that run the
+    /// type's own probe handler (plugin of the type, op = the config
+    /// handler). A plan stacked under any other handler (another plugin's,
+    /// a service or command handler) would never be taken by a probe and
+    /// would be restored without a reload after the service loaded the
+    /// files (RECHECK-P3 R-M1).
+    fn stack_restore(
+        &mut self,
+        res: &FrozenResource,
+        plugin_id: &str,
+        handler_op: &str,
+        plan: super::publish::RestorePlan,
+    ) {
+        for h in &res.notify {
+            let probe_handler = self
+                .model
+                .handler_index
+                .get(h)
+                .and_then(|&i| self.model.handlers[i].plugin_op.as_ref())
+                .is_some_and(|(p, op)| p == plugin_id && op == handler_op);
+            if probe_handler {
                 self.config_restores
                     .entry(h.clone())
                     .or_default()
                     .push((res.id.clone(), plan.clone()));
             }
         }
-        Ok(r)
     }
 }
 

@@ -375,10 +375,14 @@ For one plugin resource (which may own several files):
     or the handler stopped before its reload), the publications waiting for
     it are restored **without** a reload under the same rules (the service
     never loaded them); when a handler of the same plugin asked the service
-    to reload in this run, nothing is restored and the divergence is
-    reported. The outcome is a note on every contributing resource and makes
-    the run `apply_failed` (`indeterminate` for `restore_unknown`)
-    (AUDIT-P3 M-2).
+    to reload in this run, or any other handler ran that may have restarted
+    or reloaded it (a service or command handler, a mutate handler of
+    another plugin or another operation of this plugin), nothing is restored
+    and the divergence is reported. Restore plans wait only under the type's
+    own probe handler (plugin of the type, operation = the config handler),
+    never under another handler the resource notifies. The outcome is a note
+    on every contributing resource and makes the run `apply_failed`
+    (`indeterminate` for `restore_unknown`) (AUDIT-P3 M-2, RECHECK-P3 R-M1).
 
 Idempotency: step 2 makes a second apply a no-op; the handler is notified
 only when a file definitely changed (§18 unchanged).
@@ -1147,6 +1151,7 @@ only; an independent audit is still required.
 | §6.7 criterion 3 rounding (real-host finding) | "started after the reload" is decided with whole-second values rounded down: a new process id whose `etimes` is not larger than the time since the handler, that time read after the listing returned. The P2 strict "shorter than" reported real reloads in the same rounded second as `reload_not_effective` at every poll | `src/plugin/probe.rs` |
 | §6.7 criterion 4 scope (real-host finding) | When the new error-log bytes hold the master's `reconfiguring` notice (the whole message), only the `[emerg]`/`[alert]` lines after the last one count. nginx retries `bind()` 5 times 500 ms apart and keeps writing `[emerg]` lines after the first probe decided; the OD-P4 restore reload was reported `reload_not_effective` from those late lines although its new generation ran. Without the notice an `[emerg]`/`[alert]` line keeps the poll pending until the last poll, then decides `reload_not_effective` (it may be an earlier reconfiguration's late retry: AUDIT-P3 L-1); never success before; the criterion never decides success alone | `src/plugin/probe.rs` |
 | AUDIT-P3 remediation | M-1: second reload only after `restored`; M-2: restore without reload when the handler never reloads (none when the same plugin reloaded); M-3: no running master → `not_performed`; L-1: notice-less `[emerg]` pending until the last poll; L-3: redacted `Debug`; L-4: reload-pending publication keeps its restore plan; L-2 / L-5 recorded as limits (§6.9) | `src/plugin/run.rs`, `src/engine.rs`, `src/plugin/config_run.rs`, `src/plugin/probe.rs`, `src/plugin/publish.rs` |
+| RECHECK-P3 remediation | R-M1: restore plans only under the type's probe handler; no restore without a reload after any service, command, other-plugin or other-operation handler ran in the run (divergence reported). R-L1 (`changed` row of a reverted resource) recorded for P4 | `src/plugin/config_run.rs`, `src/plugin/run.rs` |
 
 Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
 (§6.9). Recorded, not implemented: install support for format-2 plugins

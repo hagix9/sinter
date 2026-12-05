@@ -1472,3 +1472,189 @@ fn l3_debug_output_never_shows_pre_image_bytes() {
     let t = format!("{:?}", f);
     assert!(!t.contains("s3cr3t") && !t.contains("c2VjcmV0"), "{}", t);
 }
+
+/// A firewalld 0.3.0 plugin registered beside nginx (its reload handler is
+/// a mutate handler of another plugin).
+fn with_firewalld(s: &Setup) {
+    let fcat = include_str!("../../plugins/first-party/catalogs/firewalld-0.3.0.catalog.toml");
+    let fplug = include_str!("../../plugins/first-party/plugins/firewalld-0.3.0.plugin.toml");
+    write_mode(
+        &s.root.join("catalogs/firewalld-0.3.0.catalog.toml"),
+        fcat,
+        0o644,
+    );
+    write_mode(
+        &s.root.join("plugins/firewalld-0.3.0.plugin.toml"),
+        fplug,
+        0o644,
+    );
+    let t = std::fs::read_to_string(s.root.join("trust.toml")).unwrap();
+    let t = format!(
+        "{}\n[[catalog]]\nid = \"firewalld\"\nversion = \"0.3.0\"\nsha256 = \"{}\"\nattested_observe = [\"query_interface_permanent\",\"query_interface_runtime\",\"query_port_permanent\",\"query_port_runtime\",\"query_protocol_permanent\",\"query_protocol_runtime\",\"query_service_permanent\",\"query_service_runtime\",\"query_source_permanent\",\"query_source_runtime\",\"query_zone_permanent\",\"service_defined\",\"state\",\"zone_defined\"]\nattested_validator = []\nallowed_mutate = [\"reload\"]\n\n[[plugin]]\nid = \"firewalld\"\nversion = \"0.3.0\"\nsha256 = \"{}\"\n",
+        t,
+        sha256_hex(fcat.as_bytes()),
+        sha256_hex(fplug.as_bytes())
+    );
+    write_mode(&s.root.join("trust.toml"), &t, 0o600);
+}
+
+fn fw_recipe(fw_first: bool) -> String {
+    let nginx = "  - { id: reload-nginx, type: plugin, plugin: nginx, op: reload }\n";
+    let fw = "  - { id: reload-fw, type: plugin, plugin: firewalld, op: reload }\n";
+    format!(
+        "version: 1\nplugins:\n  - {{ id: nginx, version: 0.1.0 }}\n  - {{ id: firewalld, version: 0.3.0 }}\nhandlers:\n{}{}resources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx, reload-fw]\n",
+        if fw_first { fw } else { nginx },
+        if fw_first { nginx } else { fw },
+        DOCS
+    )
+}
+
+#[test]
+fn r_m1_a_plan_under_another_plugins_handler_is_never_restored_after_an_effective_reload() {
+    // RECHECK-P3 R-M1 (a), the auditor's reproduction: docs notifies the
+    // nginx reload and a firewalld handler. The effective nginx reload
+    // loaded the new site; nothing may restore it afterwards.
+    let s = Setup::new();
+    with_firewalld(&s);
+    let m = s.model(&fw_recipe(false)).unwrap();
+    let fake = running(host(), true)
+        .with_observations("nginx", vec![exited(0, ""), exited(0, "")])
+        .with_observations(
+            "firewall-cmd",
+            vec![exited(0, ""), exited(0, ""), exited(0, "")],
+        );
+    let r = run(&m, Mode::Apply, fake);
+    let hn = r
+        .handlers_run
+        .iter()
+        .find(|h| h.id == "reload-nginx")
+        .expect("reload-nginx ran");
+    assert_eq!(
+        hn.state,
+        crate::result::HandlerOutcomeState::Succeeded,
+        "{:?}",
+        hn
+    );
+    let d = docs(&r);
+    assert!(
+        !d.notes.iter().any(|n| n.starts_with("OD-P4: ")),
+        "{:?}",
+        d.notes
+    );
+    assert_eq!(
+        r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+        rendered().as_bytes(),
+        "the loaded site stays published"
+    );
+}
+
+#[test]
+fn r_m1_a_another_plugins_handler_that_ran_first_blocks_a_restore_without_a_reload() {
+    // The firewalld handler runs first (declaration order) and stops the
+    // handler phase; reload-nginx never runs. A mutate handler of another
+    // plugin ran, so docs is not restored without a reload: divergence.
+    let s = Setup::new();
+    with_firewalld(&s);
+    let m = s.model(&fw_recipe(true)).unwrap();
+    let fake = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("nginx", vec![exited(0, ""), exited(0, "")])
+        .with_observations(
+            "firewall-cmd",
+            vec![exited(0, ""), exited(0, ""), exited(0, "")],
+        );
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(r.handlers_run.len(), 1, "{:?}", r.handlers_run);
+    assert_eq!(r.handlers_run[0].id, "reload-fw");
+    assert_ne!(
+        r.handlers_run[0].state,
+        crate::result::HandlerOutcomeState::Succeeded,
+        "the test needs the firewalld handler to stop the phase: {:?}",
+        r.handlers_run[0]
+    );
+    assert_eq!(r.handlers_pending, vec!["reload-nginx".to_string()]);
+    let d = docs(&r);
+    let note = d
+        .notes
+        .iter()
+        .find(|n| n.starts_with("OD-P4: "))
+        .expect("note");
+    assert!(
+        note.contains(
+            "handler reload-fw ran in this run and may have restarted or reloaded the service"
+        ),
+        "{}",
+        note
+    );
+    assert!(note.contains("nothing was restored"), "{}", note);
+    assert!(!note.contains("no reload is needed"), "{}", note);
+    assert_eq!(reloads(&r), 0);
+    assert_eq!(
+        r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+        rendered().as_bytes()
+    );
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+}
+
+fn service_then_failure(first: &str) -> String {
+    format!(
+        "{}handlers:\n{}  - id: bad\n    service: missing-unit\n    action: restart\n  - {{ id: reload-nginx, type: plugin, plugin: nginx, op: reload }}\nresources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [first, bad, reload-nginx]\n",
+        HEAD, first, DOCS
+    )
+}
+
+#[test]
+fn r_m1_b_a_service_or_command_handler_that_ran_blocks_a_restore_without_a_reload() {
+    // RECHECK-P3 R-M1 (b), the auditor's reproduction: a service handler
+    // restarts nginx (the new site is loaded), a later handler fails and
+    // reload-nginx stays pending. Restoring docs without a reload would
+    // leave nginx on a file no longer on disk: nothing is restored. The
+    // same holds for a command handler.
+    for (first, label) in [
+        (
+            "  - id: first\n    service: nginx.service\n    action: restart\n",
+            "service",
+        ),
+        (
+            "  - id: first\n    type: command\n    with:\n      program: /usr/sbin/nginx-reopen-helper\n",
+            "command",
+        ),
+    ] {
+        let s = Setup::new();
+        let m = s.model(&service_then_failure(first)).unwrap();
+        let fake = running(host(), true)
+            .with_executable("/usr/sbin/nginx-reopen-helper")
+            .with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+        let r = run(&m, Mode::Apply, fake);
+        let ids: Vec<_> = r.handlers_run.iter().map(|h| (h.id.as_str(), h.state)).collect();
+        assert_eq!(
+            ids[0],
+            ("first", crate::result::HandlerOutcomeState::Succeeded),
+            "{}: {:?}",
+            label,
+            r.handlers_run
+        );
+        assert_eq!(r.handlers_pending, vec!["reload-nginx".to_string()], "{}", label);
+        let d = docs(&r);
+        let note = d
+            .notes
+            .iter()
+            .find(|n| n.starts_with("OD-P4: "))
+            .unwrap_or_else(|| panic!("{}: note {:?}", label, d.notes));
+        assert!(
+            note.contains("handler first, bad ran in this run and may have restarted or reloaded the service"),
+            "{}: {}",
+            label,
+            note
+        );
+        assert!(note.contains("nothing was restored"), "{}: {}", label, note);
+        assert!(!note.contains("no reload is needed"), "{}: {}", label, note);
+        assert_eq!(
+            r.fake_fs.as_ref().unwrap().file_bytes(SITE).unwrap(),
+            rendered().as_bytes(),
+            "{}: the site nginx loaded stays on disk",
+            label
+        );
+        assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed, "{}", label);
+    }
+}
