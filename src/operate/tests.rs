@@ -1742,6 +1742,28 @@ fn put_cancel(appr: &Path, c: &(String, Vec<u8>, Vec<u8>)) {
     }
 }
 
+/// Block until the runner has acted on a signed cancellation of the run it is
+/// executing, i.e. until the `cancel_requested` ledger event exists. The
+/// runner raises its stop flag *before* it appends that event, so once the
+/// event is visible the flag is set: the caller then continues from a
+/// reached state instead of a guessed delay (the watcher polls every 100 ms,
+/// runs `ssh-keygen -Y verify` and fsyncs, which is slow under load).
+///
+/// Bounded; on timeout it just returns. It must not panic: this runs inside
+/// the runner's thread scope, where a panic would leave the watcher thread
+/// polling forever. The caller's assertions then fail explicitly (the run is
+/// not "cancelled before any change"), they are not weakened.
+fn wait_cancel_requested(ledger: &Path) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < end {
+        let t = std::fs::read_to_string(ledger).unwrap_or_default();
+        if t.contains("\"event\":\"cancel_requested\"") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn valid_cancel(digest: &str, key: &Path) -> (String, Vec<u8>, Vec<u8>) {
     cancel_files(digest, key, super::now(), super::now() + 600)
 }
@@ -1844,11 +1866,12 @@ fn lr2_reapproval_only_after_a_cancel_before_the_claim() {
     let d = e.sign(&id, &e.key).unwrap();
     let c = valid_cancel(&d, &e.key2);
     let appr = e.file("approvals");
+    let ledger = e.file("ledger/runner.jsonl");
     let r = e.hooked_runner(
         Mode::Plan,
         Box::new(move || {
             put_cancel(&appr, &c);
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            wait_cancel_requested(&ledger);
         }),
     );
     r.process_once().unwrap();
@@ -1872,11 +1895,12 @@ fn c1_cancel_during_preflight_cancels_before_any_change() {
     let d = e.sign(&id, &e.key).unwrap();
     let c = valid_cancel(&d, &e.key2);
     let appr = e.file("approvals");
+    let ledger = e.file("ledger/runner.jsonl");
     let r = e.hooked_runner(
         Mode::Plan,
         Box::new(move || {
             put_cancel(&appr, &c);
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            wait_cancel_requested(&ledger);
         }),
     );
     let out = r.process_once().unwrap();
@@ -1899,11 +1923,12 @@ fn c4_signed_cancel_during_apply_stops_through_the_signature_path() {
     let d = e.sign(&id, &e.key).unwrap();
     let c = valid_cancel(&d, &e.key2);
     let appr = e.file("approvals");
+    let ledger = e.file("ledger/runner.jsonl");
     let r = e.hooked_runner(
         Mode::Apply,
         Box::new(move || {
             put_cancel(&appr, &c);
-            std::thread::sleep(std::time::Duration::from_millis(600));
+            wait_cancel_requested(&ledger);
         }),
     );
     let out = r.process_once().unwrap();
