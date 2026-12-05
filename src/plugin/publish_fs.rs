@@ -210,6 +210,14 @@ impl PublishTarget for TargetFs {
     fn policy_label(&mut self, path: &str) -> Result<String, String> {
         self.policy_default_label(path)
     }
+
+    fn remove(&mut self, path: &str) -> Result<(), Fail> {
+        let permit = self.mutation_permit().map_err(fail)?;
+        // The caller re-checked the file's identity immediately before; the
+        // trusted-parent walk is repeated here (no symlinked parent).
+        self.check_trusted_parents_observed(path).map_err(fail)?;
+        self.remove_file(&permit, path).map_err(fail)
+    }
 }
 
 /// The controller clock of probe runs (monotonic).

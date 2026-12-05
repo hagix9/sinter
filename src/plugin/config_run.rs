@@ -36,7 +36,9 @@ use crate::value::Value;
 use std::sync::Arc;
 
 /// What a failed, ineffective or undecided reload leaves behind (F-C1).
-pub const DIVERGENCE: &str = "the published files (written in this run or, on a reload-pending apply, in an earlier one) stay on disk while the running service keeps its previous configuration; a restart or reboot would load the new files (or fail to start). Sinter does not restore them (Owner decision OD-P4 is open): fix the cause, then apply again, or restore the previous file and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports the file as not loaded (reload pending) until a reload takes effect";
+/// Used when the restore of OD-P4 did not bring the previous configuration
+/// back (impossible, failed or unknown).
+pub const DIVERGENCE: &str = "the published files (written in this run or, on a reload-pending apply, in an earlier one) stay on disk while the running service keeps its previous configuration; a restart or reboot would load the new files (or fail to start). Fix the cause, then apply again, or restore the previous file and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports the file as not loaded (reload pending) until a reload takes effect";
 
 /// Everything plan, apply and audit need about one config resource.
 pub(crate) struct ConfigView {
@@ -384,7 +386,7 @@ impl Engine {
                     res.id, spec.validator
                 ))
             })?;
-            let mut r = apply_view(&mut self.fs, res, &v, validator, true)?;
+            let (mut r, _) = apply_view_with_restore(&mut self.fs, res, &v, validator, true)?;
             r.change = Change::Changed;
             r.reason = Some(format!(
                 "reload pending: nothing was written; the live tree was validated again and the handler is notified ({})",
@@ -438,13 +440,25 @@ impl Engine {
                 res.id, spec.validator
             ))
         })?;
-        apply_view(&mut self.fs, res, &v, validator, false)
+        let (r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, false)?;
+        // OD-P4: the restore plan waits in controller memory for the handlers
+        // this resource notifies; a failed or undecided reload restores it.
+        if let Some(plan) = plan {
+            for h in &res.notify {
+                self.config_restores
+                    .entry(h.clone())
+                    .or_default()
+                    .push((res.id.clone(), plan.clone()));
+            }
+        }
+        Ok(r)
     }
 }
 
 /// Apply one observed config resource through the pipeline and map the
 /// outcome to a resource result (generic over the target, so the mapping is
 /// tested with a scripted target).
+#[cfg(test)]
 pub(crate) fn apply_view<T: PublishTarget>(
     t: &mut T,
     res: &FrozenResource,
@@ -452,6 +466,18 @@ pub(crate) fn apply_view<T: PublishTarget>(
     validator: &super::VerifiedOp,
     revalidate: bool,
 ) -> Result<ResourceResult> {
+    apply_view_with_restore(t, res, v, validator, revalidate).map(|(r, _)| r)
+}
+
+/// [`apply_view`] and, when files were published, the restore plan of
+/// OD-P4 (controller memory only).
+pub(crate) fn apply_view_with_restore<T: PublishTarget>(
+    t: &mut T,
+    res: &FrozenResource,
+    v: &ConfigView,
+    validator: &super::VerifiedOp,
+    revalidate: bool,
+) -> Result<(ResourceResult, Option<publish::RestorePlan>)> {
     let sensitive = v.sensitive;
     let d = &v.derived;
     let inputs = Inputs {
@@ -482,6 +508,7 @@ pub(crate) fn apply_view<T: PublishTarget>(
         revalidate,
     };
     let out = publish::run(t, &inputs);
+    let plan = publish::RestorePlan::of(&inputs, &out);
     let mut notes = vec![format!(
         "{} file={} validated={} published={}",
         v.provenance,
@@ -502,7 +529,7 @@ pub(crate) fn apply_view<T: PublishTarget>(
     }
     if !out.pre_images.is_empty() {
         notes.push(format!(
-            "pre-image of {} kept in controller memory for this run only (not restored automatically: OD-P4)",
+            "pre-image of {} kept in controller memory for this run only (restored if the reload fails or is not confirmed, OD-P4)",
             out.pre_images
                 .iter()
                 .map(|p| p.path.as_str())
@@ -539,7 +566,7 @@ pub(crate) fn apply_view<T: PublishTarget>(
             );
             r.reason = Some("unchanged when the pipeline observed it".into());
             r.notes = notes;
-            Ok(r)
+            Ok((r, plan.clone()))
         }
         publish::Status::Published => {
             let mut r = result(
@@ -550,7 +577,7 @@ pub(crate) fn apply_view<T: PublishTarget>(
                 Verification::Verified,
             );
             r.notes = notes;
-            Ok(r)
+            Ok((r, plan.clone()))
         }
         publish::Status::Failed => {
             let e = SinterError::apply(fail_msg(&out));
@@ -696,7 +723,11 @@ pub(crate) fn audit_summary(v: &ConfigView) -> (bool, Vec<(String, String, Strin
                 "0:0".to_string(),
             ));
         }
-        if v.reload_pending() {
+        // OD-C9 / WA-08: audit is compliant only when the running service
+        // is shown to run the file; not loaded, undecidable and not running
+        // are drift on `runtime` (a file that matches on disk proves nothing
+        // about the running configuration).
+        if v.reload_pending() || matches!(v.runtime, Some(LoadState::NotRunning)) {
             details.push((
                 "runtime".to_string(),
                 v.runtime.as_ref().map(|l| l.describe()).unwrap_or_default(),

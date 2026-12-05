@@ -57,7 +57,8 @@ fn describe_shows_an_embedded_plugin_without_a_plugin_root() {
         .map(|c| c["code"].as_str().unwrap())
         .collect();
     // `emitted` is what this Sinter can produce (DESIGN §38.18): since P3
-    // the publication pipeline and the effect probe codes are emitted.
+    // the publication pipeline, effect probe and restore (OD-P4) codes are
+    // emitted.
     assert_eq!(
         codes,
         [
@@ -72,7 +73,11 @@ fn describe_shows_an_embedded_plugin_without_a_plugin_root() {
             "publish_unknown",
             "reload_failed",
             "reload_not_effective",
-            "reload_unknown"
+            "reload_unknown",
+            "restored",
+            "restore_impossible",
+            "restore_failed",
+            "restore_unknown"
         ]
     );
 

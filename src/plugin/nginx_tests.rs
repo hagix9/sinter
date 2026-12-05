@@ -421,8 +421,7 @@ fn audit_reports_compliance_and_drift_of_the_file() {
         let rep = run_audit(Engine::new(m.clone(), opts(Mode::Plan, fake)).unwrap()).unwrap();
         rep.resources.into_iter().find(|r| r.id == "docs").unwrap()
     };
-    // Absent: drift. Running master not observable (no pidfile): the file
-    // check alone decides and says the runtime was not checked.
+    // Absent: drift. The file and mode are drift dimensions of their own.
     let a = audit(host());
     assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
     let mut fake = host();
@@ -432,7 +431,21 @@ fn audit_reports_compliance_and_drift_of_the_file() {
         .put_file(SITE, rendered().as_bytes(), 0o666, 0, 0);
     let a = audit(fake);
     assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
+    // The file matches but no master runs (no pidfile): the running
+    // configuration is not shown, so it is drift on runtime, never
+    // compliant (OD-C9, WA-08).
     let a = audit(host().with_fs_file(SITE, &rendered()));
+    assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
+    assert_eq!(a.details.len(), 1, "{:?}", a);
+    assert_eq!(a.details[0].dimension, "runtime");
+    assert!(
+        a.details[0].observed.contains("no running master"),
+        "{:?}",
+        a
+    );
+    // The file matches and the running generation started after it.
+    let (fake, _) = loaded_host(40, 0);
+    let a = audit(fake);
     assert_eq!(a.status, AuditResourceStatus::Compliant, "{:?}", a);
 }
 
@@ -657,8 +670,12 @@ fn load_check(age: u64, now: i64) -> (Vec<Output>, Output) {
 fn a_reload_that_does_not_take_effect_fails_and_the_next_runs_report_it() {
     let s = Setup::new();
     let m = s.model(&site(DOCS)).unwrap();
-    // Run 1: published, but the old workers keep serving (PoC T6).
-    let fake = running(host(), false).with_observations("nginx", vec![exited(0, "")]);
+    // Run 1: published, but the old workers keep serving (PoC T6). The
+    // restore (OD-P4) is refused because the previous configuration no
+    // longer validates (the second validator answer), so nothing is
+    // restored and the divergence stays (WA-08 scenario 6).
+    let fake =
+        running(host(), false).with_observations("nginx", vec![exited(0, ""), exited(1, "")]);
     let r1 = run(&m, Mode::Apply, fake);
     assert_eq!(docs(&r1).change, Change::Changed);
     let h = &r1.handlers_run[0];
@@ -670,7 +687,22 @@ fn a_reload_that_does_not_take_effect_fails_and_the_next_runs_report_it() {
     );
     let why = h.reason.as_deref().unwrap();
     assert!(why.contains("reload_not_effective: "), "{}", why);
+    assert!(why.contains("restore_impossible: "), "{}", why);
+    assert!(
+        why.contains("the previous configuration was not accepted"),
+        "{}",
+        why
+    );
+    assert!(why.contains("the original failure stands"), "{}", why);
     assert!(why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert_eq!(
+        r1.commands
+            .iter()
+            .filter(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload"))
+            .count(),
+        1,
+        "no second reload when nothing was restored"
+    );
     assert_eq!(r1.status, crate::engine::AggregateStatus::ApplyFailed);
     let fs1 = r1.fake_fs.clone().unwrap();
     assert_eq!(fs1.file_bytes(SITE).unwrap(), rendered().as_bytes());
@@ -765,6 +797,177 @@ fn a_reload_that_does_not_take_effect_fails_and_the_next_runs_report_it() {
         .commands
         .iter()
         .any(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload")));
+}
+
+/// An ineffective first reload (as `running(_, false)`), then the restore:
+/// the master check, and the second reload's probe sees a new generation
+/// (`effective`) or the old workers again. One ps queue for the whole run.
+fn after_restore(effective: bool) -> FakeTarget {
+    let master = || ps(&[(100, 1, 9000)]);
+    let mut q = vec![master(), ps(&[(101, 100, 500), (102, 100, 500)])];
+    // The first probe polls at 0..=130 s (deadline 10 s + drain 120 s).
+    for i in 0..131 {
+        q.push(master());
+        q.push(ps(&[(101, 100, 500 + i), (102, 100, 500 + i)]));
+    }
+    q.extend([master(), master(), ps(&[(101, 100, 700), (102, 100, 700)])]);
+    let polls = if effective { 3 } else { 132 };
+    for i in 0..polls {
+        q.push(master());
+        q.push(if effective {
+            ps(&[(401, 100, 0)])
+        } else {
+            ps(&[(101, 100, 700 + i), (102, 100, 700 + i)])
+        });
+    }
+    host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", q)
+}
+
+#[test]
+fn a_failed_reload_restores_the_previous_configuration_and_stays_failed() {
+    // WA-08 scenarios 3/4 and 5 (FakeTarget): a new site published, the
+    // reload not effective, the created file removed again (its previous
+    // state was "absent"), the previous configuration validated first, one
+    // more reload confirmed by the probe. The handler and the run stay
+    // failed.
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = after_restore(true).with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(
+        h.state,
+        crate::result::HandlerOutcomeState::Failed,
+        "{:?}",
+        h
+    );
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("reload_not_effective: "), "{}", why);
+    assert!(
+        why.starts_with("handler reload-nginx: reload_not_effective: "),
+        "{}",
+        why
+    );
+    assert!(
+        why.contains("; restored: resources docs: restored: "),
+        "{}",
+        why
+    );
+    assert!(
+        why.contains("reloaded on the previous configuration and the effect probe confirmed it"),
+        "{}",
+        why
+    );
+    assert!(why.contains("the original failure stands"), "{}", why);
+    assert!(!why.contains(super::config_run::DIVERGENCE), "{}", why);
+    let txt = format!("{:?}", h);
+    assert!(txt.contains("restore_reload_verdict=effective"), "{}", txt);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_eq!(
+        r.commands
+            .iter()
+            .filter(|c| c.program == "/usr/sbin/nginx")
+            .count(),
+        2,
+        "the previous configuration was validated before the restore"
+    );
+    assert_eq!(
+        r.commands
+            .iter()
+            .filter(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn two_sites_of_one_notification_restore_together_with_one_more_reload() {
+    // R3-M1 (FakeTarget): two sites notify the same handler; one replaces an
+    // existing file, the other is new. The reload is not effective, so both
+    // publications are restored as one set (one validation of the previous
+    // tree, one more reload), never one of them alone.
+    let s = Setup::new();
+    let body = format!(
+        "{}{}resources:\n  - id: docs\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n  - id: blog\n    type: nginx.site\n    with: {}\n    notify: [reload-nginx]\n",
+        HEAD,
+        HANDLER,
+        DOCS,
+        "{ name: blog, listen: [8082], root: /var/www/blog, index: [index.html] }"
+    );
+    let m = s.model(&body).unwrap();
+    let blog = "/etc/nginx/conf.d/sinter-blog.conf";
+    let old = format!(
+        "{}server {{\n    listen 8090;\n    root /var/www/blog;\n    index index.html;\n}}\n",
+        super::nginx::HEADER
+    );
+    let fake = after_restore(true)
+        .with_fs_file(blog, &old)
+        .with_observations("nginx", vec![exited(0, ""), exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(r.handlers_run.len(), 1, "{:?}", r.handlers_run);
+    let h = &r.handlers_run[0];
+    assert_eq!(
+        h.state,
+        crate::result::HandlerOutcomeState::Failed,
+        "{:?}",
+        h
+    );
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("; restored: resources docs, blog: restored: "),
+        "{}",
+        why
+    );
+    assert!(why.contains("the original failure stands"), "{}", why);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert!(fs.file_bytes(SITE).is_none());
+    assert_eq!(fs.file_bytes(blog).unwrap(), old.as_bytes());
+    assert_eq!(
+        r.commands
+            .iter()
+            .filter(|c| c.program == "/usr/sbin/nginx")
+            .count(),
+        3,
+        "two publications validated, the previous tree validated once"
+    );
+    assert_eq!(
+        r.commands
+            .iter()
+            .filter(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "reload"))
+            .count(),
+        2,
+        "one reload for the change, one for the restored set"
+    );
+}
+
+#[test]
+fn a_restore_the_service_does_not_confirm_is_restore_failed() {
+    // WA-08 scenario 6 (FakeTarget): files restored, but the second reload
+    // is not effective either.
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = after_restore(false).with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(
+        h.state,
+        crate::result::HandlerOutcomeState::Failed,
+        "{:?}",
+        h
+    );
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("; restore_failed: "), "{}", why);
+    assert!(
+        why.contains("did not come back on the previous configuration"),
+        "{}",
+        why
+    );
+    assert!(why.contains(super::config_run::DIVERGENCE), "{}", why);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
 }
 
 #[test]

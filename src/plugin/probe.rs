@@ -735,6 +735,21 @@ fn pidfile_master<T: ProbeTarget>(t: &mut T, path: &str) -> Result<Option<u32>, 
     }
 }
 
+/// The running master named by the pidfile, if any (read-only; the restore
+/// of OD-P4 checks it before asking the service to reload again).
+pub fn running_master<T: ProbeTarget>(t: &mut T, pidfile: &str) -> Result<Option<u32>, String> {
+    let m = match pidfile_master(t, pidfile) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(None),
+        Err(v) => return Err(v.reason().unwrap_or_default()),
+    };
+    match ps(t, ProbeCommand::ps_pid(m)) {
+        Ok(rows) if rows.len() == 1 && rows[0].pid == m => Ok(Some(m)),
+        Ok(_) => Ok(None),
+        Err(v) => Err(v.reason().unwrap_or_default()),
+    }
+}
+
 /// What the handler did: `Ok` when it exited with a listed success code;
 /// otherwise the verdict to report (`reload_failed` for a refused handler,
 /// `reload_unknown` for one whose completion is unknown).

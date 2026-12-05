@@ -316,6 +316,11 @@ pub struct Engine {
     /// Apply only: a cancellation the operate runner may raise (ADR 0005
     /// §4.5). `None` everywhere else.
     pub(crate) stop: Option<Arc<StopControl>>,
+    /// Apply only (v1.18.0 P3, OD-P4): per handler id, the restore plans of
+    /// the config resources that published in this run and notify it.
+    /// Controller memory only; a failed or undecided reload restores them.
+    pub(crate) config_restores:
+        BTreeMap<String, Vec<(String, crate::plugin::publish::RestorePlan)>>,
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -529,6 +534,7 @@ impl Engine {
             risk: Default::default(),
             carry: None,
             stop: None,
+            config_restores: BTreeMap::new(),
         })
     }
 

@@ -1833,13 +1833,13 @@ fn reason_codes_are_a_closed_distinct_set() {
     let names: std::collections::BTreeSet<&str> =
         ReasonCode::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(names.len(), ReasonCode::ALL.len());
-    assert_eq!(ReasonCode::ALL.len(), 16);
+    assert_eq!(ReasonCode::ALL.len(), 18);
     let emitted: Vec<&str> = ReasonCode::ALL
         .iter()
         .filter(|c| c.emitted())
         .map(|c| c.as_str())
         .collect();
-    // P3: everything but the OD-P4 restore codes and the P6 SQL codes.
+    // P3: everything but the P6 SQL codes (the restore codes since OD-P4).
     assert_eq!(
         emitted,
         [
@@ -1854,7 +1854,11 @@ fn reason_codes_are_a_closed_distinct_set() {
             "publish_unknown",
             "reload_failed",
             "reload_not_effective",
-            "reload_unknown"
+            "reload_unknown",
+            "restored",
+            "restore_impossible",
+            "restore_failed",
+            "restore_unknown"
         ]
     );
     assert_eq!(ReasonCode::OsUnsupported.msg("x"), "os_unsupported: x");

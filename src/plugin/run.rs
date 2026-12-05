@@ -592,63 +592,82 @@ impl Engine {
                 deadline_secs: spec.deadline_secs,
                 drain_secs: spec.drain_secs,
             };
-            let (verdict, notes) =
-                super::probe::run_worker_generation(&mut self.fs, &params, |fs| {
-                    match fs.plugin_mutate(&permit, &call) {
-                        Ok(out) => match classify_mutation(mop, &out) {
-                            Mutated::Ok => Ok(()),
-                            Mutated::Failed(m) => Err(super::probe::Verdict::Failed(format!(
-                                "the reload was refused: {}",
-                                m
-                            ))),
-                            Mutated::Unknown(m) => Err(super::probe::Verdict::Unknown(m)),
-                        },
-                        Err(e) => Err(super::probe::Verdict::Unknown(format!(
-                            "operation {} could not be completed: {} (not retried)",
-                            call.op_id(),
-                            e.message
+            let reload = |fs: &mut crate::targetfs::TargetFs| -> super::probe::HandlerResult {
+                match fs.plugin_mutate(&permit, &call) {
+                    Ok(out) => match classify_mutation(mop, &out) {
+                        Mutated::Ok => Ok(()),
+                        Mutated::Failed(m) => Err(super::probe::Verdict::Failed(format!(
+                            "the reload was refused: {}",
+                            m
                         ))),
-                    }
-                });
-            let probe_note = format!(
+                        Mutated::Unknown(m) => Err(super::probe::Verdict::Unknown(m)),
+                    },
+                    Err(e) => Err(super::probe::Verdict::Unknown(format!(
+                        "operation {} could not be completed: {} (not retried)",
+                        call.op_id(),
+                        e.message
+                    ))),
+                }
+            };
+            let (verdict, notes) =
+                super::probe::run_worker_generation(&mut self.fs, &params, |fs| reload(fs));
+            let verdict_id = |v: &super::probe::Verdict| match v {
+                super::probe::Verdict::Effective => "effective",
+                super::probe::Verdict::Pending => "pending",
+                super::probe::Verdict::Failed(_) => "reload_failed",
+                super::probe::Verdict::NotEffective(_) => "reload_not_effective",
+                super::probe::Verdict::Unknown(_) => "reload_unknown",
+            };
+            let mut probe_note = format!(
                 "probe={} verdict={}{}",
                 spec.probe.id(),
-                match &verdict {
-                    super::probe::Verdict::Effective => "effective",
-                    super::probe::Verdict::Pending => "pending",
-                    super::probe::Verdict::Failed(_) => "reload_failed",
-                    super::probe::Verdict::NotEffective(_) => "reload_not_effective",
-                    super::probe::Verdict::Unknown(_) => "reload_unknown",
-                },
+                verdict_id(&verdict),
                 if notes.is_empty() {
                     String::new()
                 } else {
                     format!(" notes={}", notes.join("; "))
                 }
             );
-            let mut r = match &verdict {
-                super::probe::Verdict::Effective => result(HandlerOutcomeState::Succeeded, None),
-                super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending => result(
-                    HandlerOutcomeState::Indeterminate,
-                    Some(format!(
-                        "handler {}: {}; {}",
-                        h.id,
-                        verdict
-                            .reason()
-                            .unwrap_or_else(|| "reload_unknown: undecided".into()),
-                        super::config_run::DIVERGENCE
-                    )),
-                ),
-                _ => result(
-                    HandlerOutcomeState::Failed,
-                    Some(format!(
-                        "handler {}: {}; {}",
-                        h.id,
-                        verdict.reason().unwrap_or_default(),
-                        super::config_run::DIVERGENCE
-                    )),
-                ),
+            let plans = self.config_restores.remove(&h.id).unwrap_or_default();
+            if verdict == super::probe::Verdict::Effective {
+                let mut r = result(HandlerOutcomeState::Succeeded, None);
+                r.provenance = Some(format!("{} {}", provenance, probe_note));
+                return Ok(r);
+            }
+            // OD-P4 (approved 2026-12-05): restore what this run published,
+            // then check the real service state again. The handler result
+            // stays failed (or indeterminate) whatever the restore does.
+            let original = verdict
+                .reason()
+                .unwrap_or_else(|| "reload_unknown: undecided".into());
+            let (code, restore_text) = self.restore_after_reload(
+                &plans,
+                &paths.pidfile,
+                &params,
+                &reload,
+                &mut probe_note,
+            );
+            let state = if code == super::reason::ReasonCode::RestoreUnknown
+                || matches!(
+                    verdict,
+                    super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending
+                ) {
+                HandlerOutcomeState::Indeterminate
+            } else {
+                HandlerOutcomeState::Failed
             };
+            let tail = if code == super::reason::ReasonCode::Restored {
+                String::new()
+            } else {
+                format!("; {}", super::config_run::DIVERGENCE)
+            };
+            let mut r = result(
+                state,
+                Some(format!(
+                    "handler {}: {}; {}{}",
+                    h.id, original, restore_text, tail
+                )),
+            );
             r.provenance = Some(format!("{} {}", provenance, probe_note));
             return Ok(r);
         }
@@ -671,6 +690,133 @@ impl Engine {
                 Some(format!("handler {}: {}", h.id, m)),
             ),
         })
+    }
+}
+
+impl Engine {
+    /// After a reload that failed, was not effective or could not be
+    /// decided (OD-P4): restore every plan, then, if anything was restored,
+    /// reload once more and probe. Returns the restore code and its text.
+    /// Never turns the original failure into success.
+    fn restore_after_reload(
+        &mut self,
+        plans: &[(String, super::publish::RestorePlan)],
+        pidfile: &str,
+        params: &super::probe::WorkerGenerationParams,
+        reload: &dyn Fn(&mut crate::targetfs::TargetFs) -> super::probe::HandlerResult,
+        probe_note: &mut String,
+    ) -> (super::reason::ReasonCode, String) {
+        use super::publish::RestoreOutcome;
+        use super::reason::ReasonCode;
+        if plans.is_empty() {
+            return (
+                ReasonCode::RestoreImpossible,
+                ReasonCode::RestoreImpossible.msg(
+                    "no file was published for this handler in this run (an earlier run published it, and its previous version is not recorded); nothing was restored",
+                ),
+            );
+        }
+        let rank = |c: ReasonCode| match c {
+            ReasonCode::Restored => 0,
+            ReasonCode::RestoreImpossible => 1,
+            ReasonCode::RestoreFailed => 2,
+            _ => 3,
+        };
+        // Every publication of this run that notified the handler is
+        // restored together (R3-M1), or none is.
+        let ids: Vec<&str> = plans.iter().map(|(id, _)| id.as_str()).collect();
+        let only: Vec<super::publish::RestorePlan> = plans.iter().map(|(_, p)| p.clone()).collect();
+        let merged = match super::publish::RestorePlan::merge(&only) {
+            Ok(m) => m,
+            Err(e) => {
+                return (
+                    ReasonCode::RestoreImpossible,
+                    format!(
+                        "{}; nothing was restored ({}); the original failure stands",
+                        ReasonCode::RestoreImpossible.msg(e),
+                        ids.join(", ")
+                    ),
+                )
+            }
+        };
+        let r = super::publish::restore(&mut self.fs, &merged);
+        let restored_any = !matches!(r, RestoreOutcome::Impossible(_));
+        let mut worst = r.code();
+        let mut text0 = format!("resources {}: {}", ids.join(", "), r.reason());
+        if let RestoreOutcome::Restored { notes, .. } = &r {
+            for n in notes {
+                text0.push_str(&format!(" ({})", n));
+            }
+        }
+        if !r.leftovers().is_empty() {
+            text0.push_str(&format!(
+                " (left on the target, the next apply refuses until it is removed: {})",
+                r.leftovers().join(", ")
+            ));
+        }
+        let parts = [text0];
+        let mut service = String::new();
+        if restored_any {
+            // Re-check the real service state on the previous configuration.
+            match super::probe::running_master(&mut self.fs, pidfile) {
+                Ok(None) => {
+                    service = "the service is not running after the restore; Sinter has no start operation for it, so it was not started (start it by hand)".into();
+                    if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                        worst = ReasonCode::RestoreFailed;
+                    }
+                }
+                Err(e) => {
+                    service = format!("the service state after the restore cannot be read: {}", e);
+                    worst = ReasonCode::RestoreUnknown;
+                }
+                Ok(Some(_)) => {
+                    let (v, notes) =
+                        super::probe::run_worker_generation(&mut self.fs, params, |fs| reload(fs));
+                    probe_note.push_str(&format!(
+                        " restore_reload_verdict={}{}",
+                        match &v {
+                            super::probe::Verdict::Effective => "effective",
+                            super::probe::Verdict::Pending => "pending",
+                            super::probe::Verdict::Failed(_) => "reload_failed",
+                            super::probe::Verdict::NotEffective(_) => "reload_not_effective",
+                            super::probe::Verdict::Unknown(_) => "reload_unknown",
+                        },
+                        if notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" notes={}", notes.join("; "))
+                        }
+                    ));
+                    match &v {
+                        super::probe::Verdict::Effective => {
+                            service = "the service was reloaded on the previous configuration and the effect probe confirmed it".into();
+                        }
+                        super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending => {
+                            service = format!(
+                                "the reload after the restore could not be confirmed ({})",
+                                v.reason().unwrap_or_default()
+                            );
+                            worst = ReasonCode::RestoreUnknown;
+                        }
+                        _ => {
+                            service = format!(
+                                "the service did not come back on the previous configuration ({})",
+                                v.reason().unwrap_or_default()
+                            );
+                            if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                                worst = ReasonCode::RestoreFailed;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut text = format!("{}: {}", worst.as_str(), parts.join("; "));
+        if !service.is_empty() {
+            text.push_str(&format!("; {}", service));
+        }
+        text.push_str("; the original failure stands");
+        (worst, text)
     }
 }
 
