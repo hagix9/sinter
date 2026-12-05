@@ -1048,6 +1048,7 @@ only; an independent audit is still required.
 | F-C1 / H-1 | failed/ineffective reload after publication = failure with the divergence text; read-only load check (file mtime vs oldest worker start, target clock) makes later plan/apply/audit report `reload pending`; apply re-validates without writing and reloads; undecidable = not loaded | `src/plugin/probe.rs` (`load_state`, `date -u +%s`), `src/plugin/config_run.rs`, `src/plugin/publish.rs` (`revalidate`) |
 | Registration (OD-P10) | nginx 0.1.0, profile `el10` = Rocky Linux 10 aarch64 only | `plugins/first-party/`, `src/plugin/mod.rs`, `src/plugin/v2.rs`, `src/plugin/bundle.rs` |
 | Reason codes | every code except `restored`, `restore_unknown` (OD-P4) and the SQL codes is emitted | `src/plugin/reason.rs` |
+| §6.7 criterion 3 rounding (real-host finding) | "started after the reload" is decided with whole-second values rounded down: a new process id whose `etimes` is not larger than the time since the handler, that time read after the listing returned. The P2 strict "shorter than" reported real reloads in the same rounded second as `reload_not_effective` at every poll | `src/plugin/probe.rs` |
 
 Owner decisions recorded, not implemented: OD-P4 (restore of the previous
 file after a failed reload; without it the divergence is reported and

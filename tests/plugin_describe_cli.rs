@@ -56,10 +56,39 @@ fn describe_shows_an_embedded_plugin_without_a_plugin_root() {
         .filter(|c| c["emitted"] == true)
         .map(|c| c["code"].as_str().unwrap())
         .collect();
+    // `emitted` is what this Sinter can produce (DESIGN §38.18): since P3
+    // the publication pipeline and the effect probe codes are emitted.
     assert_eq!(
         codes,
-        ["plugin_refused", "os_unsupported", "schema_refused"]
+        [
+            "plugin_refused",
+            "os_unsupported",
+            "schema_refused",
+            "path_refused",
+            "observe_failed",
+            "validation_failed",
+            "validation_unknown",
+            "publish_failed",
+            "publish_unknown",
+            "reload_failed",
+            "reload_not_effective",
+            "reload_unknown"
+        ]
     );
+
+    // The format-2 Nginx plugin (v1.18.0 P3) is described from the bundle too.
+    let o = sinter(&["plugin", "describe", "nginx@0.1.0", "--json"], d.path());
+    assert_eq!(o.status.code(), Some(0), "{:?}", o);
+    let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(j["plugin"]["format"], 2);
+    let types: Vec<&str> = j["plugin"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["nginx.install", "nginx.site"]);
+    assert!(!d.path().join(".config").exists());
 }
 
 #[test]
@@ -67,8 +96,8 @@ fn describe_refuses_unknown_plugins_types_and_languages() {
     let d = tempfile::tempdir().unwrap();
     for (args, needle) in [
         (
-            vec!["plugin", "describe", "nginx@0.1.0"],
-            "plugin_refused: nginx@0.1.0 is not a first-party plugin",
+            vec!["plugin", "describe", "nginx@0.2.0"],
+            "plugin_refused: nginx@0.2.0 is not a first-party plugin",
         ),
         (
             vec!["plugin", "describe", "firewalld@0.3.0", "firewalld.nope"],

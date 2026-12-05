@@ -461,7 +461,11 @@ pub struct After {
     /// The master's row; `None` when no such process.
     pub master: Option<ProcRow>,
     pub workers: Vec<ProcRow>,
-    /// Whole seconds since the handler was dispatched (controller clock).
+    /// Whole seconds since the handler was dispatched (controller clock),
+    /// read **after** the worker listing of this poll returned, so that a
+    /// worker started after the handler never has a larger elapsed time
+    /// (both are rounded down; P3 real-host finding, see
+    /// [`decide_worker_generation`]).
     pub since_handler_secs: u64,
     /// The new error-log bytes; `None` when the criterion was skipped.
     pub new_log: Option<Vec<u8>>,
@@ -563,18 +567,29 @@ pub fn decide_worker_generation(
         }
     }
     // Criterion 3: a worker started after the handler (a process id the
-    // first observation did not list **and** an elapsed time shorter than the
-    // time since the handler), and the old generation drained.
+    // first observation did not list **and** an elapsed time not longer than
+    // the time since the handler), and the old generation drained.
+    //
+    // Both times are whole seconds rounded down, and `since_handler_secs`
+    // is read after the listing returned: for a worker started after the
+    // handler, floor(listing - start) <= floor(clock - handler) <=
+    // floor(clock) - floor(handler), so its `etimes` is never larger. The
+    // P2 rule (strictly shorter) reported real nginx reloads as not
+    // effective whenever the reload fell in the same rounded second, which
+    // then repeats at every poll (P3 real-host measurement). A worker with
+    // a new process id that started before the handler can pass only if it
+    // was started in the instant between the first listing and the handler,
+    // and success still needs every old process id gone.
     let old_pids: Vec<u32> = before.workers.iter().map(|w| w.pid).collect();
     let new = after
         .workers
         .iter()
-        .filter(|w| !old_pids.contains(&w.pid) && w.etimes < after.since_handler_secs)
+        .filter(|w| !old_pids.contains(&w.pid) && w.etimes <= after.since_handler_secs)
         .count();
     let old_left = after
         .workers
         .iter()
-        .filter(|w| old_pids.contains(&w.pid) || w.etimes >= after.since_handler_secs)
+        .filter(|w| old_pids.contains(&w.pid) || w.etimes > after.since_handler_secs)
         .count();
     if new >= 1 && old_left == 0 {
         if let Some(why) = &after.log_uncertain {
@@ -787,8 +802,7 @@ pub fn run_worker_generation<T: ProbeTarget>(
     // Poll.
     let limit = params.deadline_secs + params.drain_secs;
     loop {
-        let since = t.clock_secs().saturating_sub(start);
-        let last = since >= limit;
+        let last = t.clock_secs().saturating_sub(start) >= limit;
         let pm = match pidfile_master(t, &pidfile) {
             Ok(p) => p,
             Err(v) => return (v, notes),
@@ -807,6 +821,8 @@ pub fn run_worker_generation<T: ProbeTarget>(
             },
             None => Vec::new(),
         };
+        // After the listing returned (see `After::since_handler_secs`).
+        let since = t.clock_secs().saturating_sub(start);
         let (new_log, log_skipped, log_uncertain) = match params.error_log.as_deref() {
             None => (
                 None,
@@ -925,8 +941,27 @@ mod tests {
         // counted either: the pid was listed before).
         let a = after(vec![row(101, 100, 1)], 3);
         assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
-        // Started in the same second as the handler: not proven to be after it.
+        // A new process id whose elapsed time is longer than the time since
+        // the handler started before it: not a new generation.
+        let a = after(vec![row(201, 100, 4)], 3);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
+    }
+
+    #[test]
+    fn a_worker_started_in_the_same_rounded_second_as_the_handler_is_new() {
+        // P3 real-host finding: both times are rounded down, so a worker
+        // started right after the handler can show the same whole seconds
+        // at every poll. Equal is new; one second more is not.
         let a = after(vec![row(201, 100, 0)], 0);
+        assert_eq!(d(&a, false), Verdict::Effective);
+        let a = after(vec![row(201, 100, 131), row(202, 100, 131)], 131);
+        assert_eq!(d(&a, true), Verdict::Effective);
+        let a = after(vec![row(201, 100, 132)], 131);
+        assert_eq!(d(&a, false), Verdict::Pending);
+        let v = d(&a, true);
+        assert_eq!(v.code(), Some(ReasonCode::ReloadNotEffective), "{v:?}");
+        // The old process ids must still all be gone.
+        let a = after(vec![row(201, 100, 3), row(102, 100, 503)], 3);
         assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
     }
 
@@ -1158,6 +1193,9 @@ mod tests {
         truncate_after_read: Option<usize>,
         tail_truncated: bool,
         ps_fail: bool,
+        /// Seconds the clock advances while a children listing runs (a slow
+        /// target): the rows are computed at the advanced clock.
+        ps_latency: u64,
         cmds: Vec<String>,
         waits: u64,
     }
@@ -1202,6 +1240,7 @@ mod tests {
             let rows: Vec<ProcRow> = if cmd.args()[2] == "-p" {
                 self.master_rows.into_iter().collect()
             } else {
+                self.clock += self.ps_latency;
                 (self.children)(self.clock)
             };
             if rows.is_empty() {
@@ -1249,9 +1288,30 @@ mod tests {
             truncate_after_read: None,
             tail_truncated: false,
             ps_fail: false,
+            ps_latency: 0,
             cmds: Vec::new(),
             waits: 0,
         }
+    }
+
+    #[test]
+    fn runner_reads_the_handler_clock_after_the_listing() {
+        // P3 real-host finding: the worker listing takes time. Each children
+        // listing advances the clock by one second and the rows are computed
+        // then. The first listing (clock 100 -> 101) shows old workers
+        // 501/502; the handler (clock 101) starts the new worker 600 at once.
+        // Its elapsed time is one second more than a clock read before the
+        // listing, and equal to one read after it.
+        let mut t = pt(Box::new(|c| {
+            if c <= 101 {
+                vec![row(501, 500, 9000), row(502, 500, 9000)]
+            } else {
+                vec![row(600, 500, c - 101)]
+            }
+        }));
+        t.ps_latency = 1;
+        let (v, notes) = run_worker_generation(&mut t, &params(), |_| Ok(()));
+        assert_eq!(v, Verdict::Effective, "{:?}", notes);
     }
 
     #[test]
