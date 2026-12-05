@@ -270,7 +270,6 @@ use crate::expressions::EvalVal;
 use crate::progress::{ItemRef, Stage, StageOutcome, StageTracker};
 use crate::resources::{ev_bool, ev_str, sha256_hex, PackageState};
 use crate::targetfs::{absent_stat, ObjKind, Observed};
-use crate::value::Value;
 
 /// Run a read-only Configuration Audit over the model held by `engine`.
 ///
@@ -981,46 +980,30 @@ fn audit_template(
             return r;
         }
     };
-    // Template-local vars are literal and NOT interpolated (DESIGN §26.4).
-    let mut tvals: BTreeMap<String, EvalVal> = BTreeMap::new();
-    if let Some(Value::Map(m)) = res.with.get("vars") {
-        for (k, v) in m {
-            tvals.insert(k.clone(), EvalVal::known(v.clone()));
+    // The one rendering of a template (both syntaxes, v1.18.0 T1): the
+    // same function plan, apply and the AB1 applied digest use.
+    let rendered = match engine.render_template_body(res, item, &template_text) {
+        Ok(crate::resources::TemplateOutcome::Text(s, _)) => s,
+        Ok(crate::resources::TemplateOutcome::Unknown) => {
+            // The template depends on a value that is Unknown. Audit
+            // never executes a `command` resource, so a register it
+            // references is unavailable by design — this is the same
+            // distinction used for `when` and for `with` values (§10
+            // register): the template is NOT_AUDITABLE, not erroneous.
+            // A genuine expression/render/type error takes the `Err`
+            // branch below and remains ERROR.
+            let mut r =
+                AuditResourceResult::base(res, AuditResourceStatus::NotAuditable, sensitive);
+            r.reason = Some(
+                "template depends on a register value that is unavailable \
+                 because audit does not execute commands"
+                    .to_string(),
+            );
+            return r;
         }
-    }
-    let scope = engine.scope(item, None, Some(&tvals));
-    let rendered = match crate::expressions::eval_interpolated(&template_text, &scope) {
-        Ok(v) => match v.val {
-            Some(Value::Str(s)) => s,
-            Some(other) => other.canonical_scalar_string().unwrap_or_default(),
-            None => {
-                // The template depends on a value that is Unknown. Audit
-                // never executes a `command` resource, so a register it
-                // references is unavailable by design — this is the same
-                // distinction used for `when` and for `with` values (§10
-                // register): the template is NOT_AUDITABLE, not erroneous.
-                // A genuine expression/render/type error takes the `Err`
-                // branch below and remains ERROR.
-                let mut r =
-                    AuditResourceResult::base(res, AuditResourceStatus::NotAuditable, sensitive);
-                r.reason = Some(
-                    "template depends on a register value that is unavailable \
-                     because audit does not execute commands"
-                        .to_string(),
-                );
-                return r;
-            }
-        },
-        Err(e) => {
+        Err(f) => {
             let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
-            r.reason = Some(if sensitive {
-                format!(
-                    "template rendering error (value redacted): {}",
-                    e.category()
-                )
-            } else {
-                format!("template rendering error: {}", e)
-            });
+            r.reason = Some(if sensitive { f.redacted } else { f.full });
             return r;
         }
     };

@@ -103,13 +103,24 @@ handlers: []                     # 任意
 
 ## テンプレート
 
-- `template` はコントローラ側の `source` ファイルを描画します。描画されるのは
-  `{{ expression }}` だけです。Jinja のタグ（`{% ... %}`、`{# ... #}`）は検証
-  エラーです。そのようなファイルをそのまま配置するには `file` の `source` を
-  使います。
-- `with.vars` の値は `template.<name>` になり、書いたとおりに渡されます。中の
-  `{{ ... }}` は評価されません（`validate` が警告）。テンプレート本文で
-  `vars.*` / `facts.*` を使ってください。
+- `template` はコントローラ側の `source` ファイルを描画します。既定の
+  `syntax: 1` で描画されるのは `{{ expression }}` だけです。Jinja のタグ
+  （`{% ... %}`、`{# ... #}`）は検証エラーです。そのようなファイルをそのまま
+  配置するには `file` の `source` を使います。
+- `syntax: 2`（v1.18.0+）では `{% if %}` / `{% elif %}` / `{% else %}`、
+  `loop.*` つきの `{% for x in list %}`（と `for k, v in items(map)`）、`{# #}`、
+  `{% raw %}`、`-` による空白の制御、フィルタ `default`、`join`、`length`、
+  `lower`、`upper`、`trim`、`indent`、`sort`、`items`、`keys`、`values`、
+  `quote`、`string` も使えます。条件は真偽値、`{{ }}` の出力はスカラーで
+  なければなりません。include/import/macro/set、ファイル・環境変数・
+  プログラムへのアクセスはありません。本文は 1 MiB まで、入れ子 16 段、
+  ループの反復 100,000 回、出力 4 MiB まで。添字はリテラルだけです
+  （`vars.m["a"]` は可、`vars.m[vars.k]` は不可）。代わりに `items(vars.m)` を
+  ループします。
+- `with.vars` の値は `template.<name>` になります。`syntax: 1` では書いたとおりに
+  渡され、中の `{{ ... }}` は評価されません（`validate` が警告）。テンプレート
+  本文で `vars.*` / `facts.*` を使ってください。`syntax: 2` では、ほかの
+  `with` の値と同じく評価されます。
 - `with.vars` が定義していない `{{ template.<name> }}` は `validate` で失敗します
   （v1.16.0+）。
 

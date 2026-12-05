@@ -88,8 +88,11 @@ Japanese: [references/ja.md](references/ja.md).
   indeterminate.
 - **`NeedDaemonReload` still `yes`**: something outside Sinter keeps changing
   the unit; the apply fails rather than loop.
-- **Template validation errors**: Jinja tags, undeclared `vars.*`, undefined
-  `template.*` (v1.16.0+).
+- **Template validation errors**: Jinja tags with `syntax: 1`, undeclared
+  `vars.*`, undefined `template.*` (v1.16.0+); with `syntax: 2` (v1.18.0+)
+  also the `template_*` codes (`template_syntax`, `template_unsupported`,
+  `template_type_error`, `template_loop_variable`, `template_too_large`,
+  `template_too_deep`, ...) with the line and column.
 
 ## Unknown states
 

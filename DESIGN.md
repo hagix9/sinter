@@ -1954,7 +1954,9 @@ same managed destination fields as file
 
 source: required
 
-vars: optional map of literal values exposed under template.<name>
+vars: optional map of literal values exposed under template.<name> (evaluated under syntax 2, §26.4.1)
+
+syntax: optional, 1 (default) or 2 (§26.4.1)
 
 Template-local values do not shadow global namespaces.
 
@@ -1966,6 +1968,22 @@ Only {{ expression }} interpolation is rendered; \{{ is a literal {{. A Jinja st
 No arbitrary function execution exists.
 
 Published output uses the file replacement contract.
+
+26.4.1 template syntax 2 (v1.18.0 T1)
+
+with.syntax selects the template syntax: absent or the literal integer 1 is the behaviour above; the literal integer 2 selects syntax 2; any other value is a load error (exit 2). The value is part of the evaluated with and therefore of the approved applied body (low3-approval-binding), so an approval cannot be replayed under the other syntax. Syntax 1 behaviour is unchanged, with one fail-closed correction in both syntaxes: an interpolation whose value is a list or a map is an error (a body that was a single such interpolation used to publish an empty file).
+
+Under syntax 2 the with.vars values are evaluated like other with values (design OD-T2); their keys must not start with __.
+
+Syntax 2 is implemented in Sinter (src/resources/template2.rs; no Jinja engine, design OD-T1 option A). Constructs: {{ expr }} with up to 8 filters (default, join, length, lower, upper, trim, indent, sort, items, keys, values, quote, string); {% if %} / {% elif %} / {% else %} / {% endif %}; {% for x in e %} and {% for k, v in e %} with an optional {% else %} and loop.index, loop.index0, loop.first, loop.last, loop.length; {# comments #}; {% raw %} ... {% endraw %}; the - trim marker on any tag. include, import, from, extends, block, macro, call, set, with, filter, autoescape, do, break and continue are refused with the line and column (template_unsupported; design OD-T3). There is no file, environment, program or network access and no extension function.
+
+Every expression is an E0 expression (§7.9) evaluated by the same evaluator, under the same per-expression and per-load budgets; template2 adds no canonicalisation of its own. A loop variable is rewritten to template.__<name> before E0 parsing; loop names are plain ASCII names, must not equal a namespace, keyword, function or outer loop name (no shadowing, design OD-T5), and the __ prefix is reserved. An if condition must be a boolean (no truthiness), a for source must be a list (k, v pairs from items() or two-element lists), and {{ }} output must be a scalar; anything else is template_type_error. Types the text shows are load errors; the rest fail at render time before anything is published.
+
+Limits (design OD-T4): body 1 MiB (template_too_large), block depth 16 (template_too_deep), 100,000 loop iterations per render (template_iteration_limit), a fuel of 1,000,000 units (one per template node, loop iteration and filter, plus the node count of every evaluated expression and a share of the size of filtered values; template_fuel_exhausted), 4 MiB output (template_output_limit), at most 8 filters and indent at most 64. These are deterministic. A 2-second wall-clock limit (template_timeout) is only a safety net and is not deterministic. Exceeding a limit is an error; output is never truncated.
+
+Load-time checks cover every branch and loop body: undeclared vars.*, undefined template.*, register references without a direct dependency, unguarded optional variables (a defined(vars.x) condition guards its own branch), and the facts read (bound into an approval like any fact reference; volatile facts are refused on approval paths).
+
+Unknown anywhere in a render makes the whole content Unknown (never empty and never success). A sensitive value read anywhere (condition, loop source, output) makes the whole content sensitive; for a sensitive template, errors carry only the code, line and column and category. The render function is visible only inside the resources module: plan, apply and audit reach it through one entry point (render_template_body), so there is one template execution path. The tunnel and MCP still refuse template resources (source is refused), and {{ }} is still not a literal for the operate policy.
 
 27. Package resource
 

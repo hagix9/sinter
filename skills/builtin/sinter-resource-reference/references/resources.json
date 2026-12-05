@@ -53,6 +53,7 @@
         { "name": "source", "required": true, "type": "string", "default": null, "description": "Controller-side template path, resolved relative to the recipe." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
         { "name": "vars", "required": false, "type": "map", "default": null, "description": "Template-local values exposed as template.<name>." },
+        { "name": "syntax", "required": false, "type": "integer", "default": 1, "description": "1 (default): only {{ expression }} interpolation; {% %} and {# #} tags are refused. 2 (since v1.18.0): also {% if %} / {% elif %} / {% else %}, {% for %} with loop.*, {# comments #}, {% raw %}, the - whitespace control and the filters default, join, length, lower, upper, trim, indent, sort, items, keys, values, quote and string; vars values are evaluated like other with values. No include, import, macro or set; the body is at most 1 MiB and nesting, loop iterations, evaluation and output (4 MiB) are bounded." },
         { "name": "owner", "required": false, "type": "string", "default": null, "description": "File owner name." },
         { "name": "group", "required": false, "type": "string", "default": null, "description": "File group name." },
         { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string." },

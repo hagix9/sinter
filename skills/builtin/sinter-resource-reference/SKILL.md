@@ -60,7 +60,7 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate` | all | yes (no `source`, no secret) |
 | `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+) | all | yes |
 | `link` | v1.0.0 | Symbolic link | `path`, `target`, `state` | all | yes |
-| `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
+| `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `syntax` (v1.18.0+), `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
 | `command` | v1.0.0 | Program with exact argv | `program`, `args`, `cwd`, `env`, `timeout_seconds`, `success_codes`, `creates` / `removes`, `changed_when`, `register` | all | yes (never executed) |
 | `package` | v1.0.0 | Install / remove (apt, dnf) | `name`, `state` (required), `env`, `creates_accounts` (v1.16.0+) | all | yes |
 | `service` | v1.0.0 | systemd run state and enablement | `name`, `state`, `enabled` | all | yes |

@@ -287,6 +287,13 @@ globs = ["src/approved_plan.rs"]
 areas = ["core", "tunnel"]
 
 [[path]]
+# the template syntax 2 engine (v1.18.0 T1): plan, apply and audit render every
+# syntax-2 template through it, and the rendered output is bound in every local
+# approval (rendered_sha256)
+globs = ["src/resources/template2.rs", "src/resources/template2_tests.rs"]
+areas = ["core", "tunnel"]
+
+[[path]]
 # progress output covers the package and service stages as well as the common engine
 globs = ["src/progress.rs"]
 areas = ["core", "pkg-dnf", "pkg-apt", "service"]

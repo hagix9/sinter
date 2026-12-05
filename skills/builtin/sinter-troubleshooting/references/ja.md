@@ -76,8 +76,11 @@
   タイムアウトした reload は不確定です。
 - **`NeedDaemonReload` が `yes` のまま**: Sinter 以外の何かがユニットを変え続けて
   います。apply はループせずに失敗します。
-- **テンプレートの検証エラー**: Jinja のタグ、未宣言の `vars.*`、未定義の
-  `template.*`（v1.16.0+）。
+- **テンプレートの検証エラー**: `syntax: 1` での Jinja のタグ、未宣言の
+  `vars.*`、未定義の `template.*`（v1.16.0+）。`syntax: 2`（v1.18.0+）では
+  `template_*` のコード（`template_syntax`、`template_unsupported`、
+  `template_type_error`、`template_loop_variable`、`template_too_large`、
+  `template_too_deep` など）と行・列も表示されます。
 
 ## 不明な状態
 

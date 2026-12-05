@@ -1972,6 +1972,25 @@ B を選ぶ場合の条件: 機能を `fuel` のほか最小にし、`multi_temp
 
 8〜11 人日（A の場合）。依存: E0。V1（`vars.environment`）、F1（OS 別の例）は例のため。
 
+### 14.12 実装の状況（v1.18.0 T1、branch work/v1.18.0-t1）
+
+OD-T1..T5 は推奨どおり採用（A の自前実装、include / macro なし、§14.5 の上限、
+syntax 2 での `with.vars` の評価、覆い隠しの無い裸のループ変数）。実装は
+`src/resources/template2.rs`、DESIGN §26.4.1。この節の記述との差:
+
+- §14.9 の「stg と prod の差分」の `vars.workers_by_env[vars.environment]` は、E0 の
+  添字がリテラルだけなので書けない。`for env, n in items(vars.workers_by_env)` と
+  `if env == vars.environment` で同じ出力を作る（テストはこの形）。動的な添字には
+  式の中核の変更が要り、T1 の範囲外（main session の判断）。
+- §14.2 の「閉じの無い `{%` は syntax 2 ではエラー」は `{#`、`{{` にも同じく適用。
+- 承認の形式は変えていない。`syntax` と評価後の `vars` は評価後の `with` として、
+  描画結果は `rendered_sha256` として、すでに applied_body（low3-approval-binding）に
+  入る。
+- syntax 1 の fail-closed の訂正: 埋め込み一つだけの本文がリスト / マップのとき、空の
+  ファイルではなくエラーにする（syntax 2 と同じ）。
+- 手数の測定（L-8）と ファズの記録は
+  `<PROJECT_ROOT>/audit-artifacts/v1.18.0-impl/t1/IMPLEMENTATION-REPORT.md`。
+
 ---
 
 ## 15. PG1 PostgreSQL の initdb（専用の資源と汎用の when）
