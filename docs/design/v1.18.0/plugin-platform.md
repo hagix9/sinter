@@ -1167,4 +1167,3 @@ only; an independent audit is still required.
 Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
 (§6.9). Recorded, not implemented: install support for format-2 plugins
 with `attested_validator` (P3 refuses and documents the manual steps).
-
