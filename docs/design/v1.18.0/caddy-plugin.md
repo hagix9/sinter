@@ -12,7 +12,12 @@ each finding to the change. Revision **R2 (2026-12-05)** after the targeted
 recheck `RECHECK-CADDY-P4B.md` (CONDITIONAL GO; BLOCKER 0, new HIGH 1 N-1,
 MEDIUM 1 N-2, LOW 5): the load marker is made sound (`--force` required in
 `ExecReload`, metadata-only changes excluded) and its boundary cases are
-defined; §19.4 maps the R2 findings. Base: `work/v1.18.0` at
+defined; §19.4 maps the R2 findings. Update **R3 (2026-12-05, minimal)**
+for the Owner decision of 2026-12-05: OD-P4 (common config restore in the
+P2 base) and OD-C9 (per-product "published but not loaded" detection) are
+both **approved** and mandatory for P3, P4 and P4b; Caddy reuses the common
+restore base built on `work/v1.18.0-p3` (§11.6, §16.2, §17, §19.5). Base:
+`work/v1.18.0` at
 `acd0e478c7358e2145ff891dd61a456064347d2f` (P1 + P2 + E0 integrated).
 
 Builds on `plugin-platform.md` (P2 common base: §6.3 pipeline, §6.4 staged
@@ -853,11 +858,17 @@ validate`).
 
 Resolution (both parts are **mandatory** for registering the Caddy plugin):
 
-1. **OD-P4 restore is a registration condition** (not a recommendation): on
-   `reload_failed` / `reload_not_effective` Core restores the pre-image bytes
-   and metadata via `fsstage.sh` (validated again with V-A), reloads and
-   probes again. The result stays `failed` with reason `restored`; an
-   unverifiable restore is `restore_unknown`. **Confirmable on EPEL
+1. **OD-P4 restore is a registration condition** (approved by the Owner
+   2026-12-05, R3): Caddy **reuses the common restore base of the P2 core**
+   (built on `work/v1.18.0-p3`) and defines no restore of its own. On
+   `reload_failed` / `reload_not_effective` the base restores the saved
+   pre-image bytes and metadata, re-checks the live files just before
+   restoring and refuses to overwrite changes made by others, reports
+   restore impossible / failed / unknown separately, and keeps the original
+   apply `failed`. Caddy adds only its product part: V-A again on the
+   restored tree, the forced reload, and the `caddy_load` probe that
+   confirms the restore (reason `restored`; an unconfirmable restore is
+   `restore_unknown`; the base's other outcomes are reported unchanged). **Confirmable on EPEL
    (R2, recheck N-1):** the restored pre-image usually adapts to the JSON
    that is still running, which without `--force` would be the
    `errSameConfig` no-op that writes no marker, i.e. a permanent
@@ -866,8 +877,8 @@ Resolution (both parts are **mandatory** for registering the Caddy plugin):
    files are written fresh by `fsstage.sh` (`cat > payload` then `mv -T`,
    `src/fsstage.sh:140,162`, so their `mtime` is the restore time), and the
    probe's step 7 sees the marker advance past them → `restored`, and the
-   next plan sees `loaded` (tests R-6, R-30). If the Owner rejects OD-P4, the
-   Caddy plugin is **not registered** (no "warning only" variant).
+   next plan sees `loaded` (tests R-6, R-30). There is no "warning only"
+   variant.
 2. **Read-only "published but not loaded" detection** (§11.8) for the cases
    restore cannot cover: `restore_unknown`, a run that stopped between
    publication and the handler (`handlers_pending`), a controller crash, and
@@ -948,7 +959,8 @@ a sensitive file. It stays the FUTURE detector of §11.7.
 | Residual (recorded) | an admin API change made after a failed reload advances the marker and hides the pending state; the content comparison (adapted live config vs `autosave.json`, §11.7 FUTURE, needs C-4) closes it; Sinter refuses no API usage it cannot see. File times can be set by root (`touch`, `cp -p`, `rsync -t`); a content change with a back-dated `mtime` made by others is not detected (Sinter's own publications always have a fresh `mtime`); this detection is evidence against Sinter's own failure modes, not against a hostile root. A failed autosave write (only logged by Caddy) yields a false `reload_not_effective` (fail closed) |
 
 The same idea is available to Nginx P3 without new files (worker start
-time vs. file times), proposed for OD-C9.
+time vs. file times); OD-C9 is approved (R3), so a per-product detection
+is mandatory for P3 and P4 as well.
 
 ## 12. OS / architecture support (Owner §6.8 prerequisite)
 
@@ -1039,6 +1051,17 @@ approved yet (Caddy package installs and VMs need a separate approval).
 | R-31 (R2, N-1) | `--force` precheck | EPEL 10 unit without drop-in; drop-in with `--force`; drop-in created earlier in the same run | refused before any change (`os_unsupported: ExecReload without --force`) / accepted / plan `deferred`, apply accepted after manager synchronization |
 
 
+**Common acceptance items (R3).** The web-server acceptance items
+WA-01…WA-10 (`SINTER_VERSION_DEVELOPMENT_PLAN.md` §2.6) and the 12 WA-08
+acceptance scenarios that accompany the Owner decision of 2026-12-05 are
+acceptance conditions of P4b, run against the common restore base and the
+Caddy detection; they are not duplicated here. Caddy realisation: WA-01
+§11.3/R-3; WA-02 §11.2/R-4, R-22; WA-03 R-11, R-23, R-24; WA-04 R-5; WA-05
+§11.5/R-7; WA-06 and WA-07 §11.6/R-6, R-17; WA-08 (all 12 scenarios) §11.8
+with R-6, R-17, R-18, R-30, R-31; WA-09 R-28; WA-10 is Apache-specific and
+not applicable (a failed Caddy `/load` keeps the old configuration running,
+R-6), recorded as N/A.
+
 Unit/fixture level (macOS + Linux `cargo test`): tokenizer fuzz and
 round-trip of unmanaged bytes, renderer golden files, schema negatives
 (every refused directive and every refused cell of the §5.1 matrix),
@@ -1060,19 +1083,19 @@ expansion boundary tests (origin records), F-1-style tunnel refusals.
 | Caddy-specific: probe kind `caddy_load` (systemctl/ss/curl/openssl shapes and parsers, failure wording, load marker) | 2.5–3 |
 | Caddy-specific: "published but not loaded" state in plan/apply/audit (§11.8), incl. R2: `ExecReload --force` precheck, deferred/inactive/not-applicable boundaries, V-A before a pending-only reload, handler precondition in C-3 | 2–2.5 |
 | Caddy-specific: fixtures, describe examples, Skill EN/JA, docs | 1.5–2 |
-| **Subtotal Caddy-specific** | **14–18** |
+| Caddy-specific (R3): binding to the common restore base (V-A on the restored tree, forced reload, probe, mapping of the base's restore outcomes) | 0.5–1 |
+| **Subtotal Caddy-specific** | **14.5–19** |
 | P2 reused unchanged: staging, tree, publish order, re-check, pre-image, label check, leftovers, validator channel, reason codes, expansion provenance | 0 |
 | P2/P3 changes needed (§16.1): C-1 `expand@2` parts `directory` + `file_merge line` | 1.5–2 |
 | C-2 scanner over mirrored files (nested imports) — also useful for Apache | 1–1.5 |
 | C-3 second probe kind in the framework (generalisation) | 0.5–1 |
 | `tls_status` audit facet (optional in P4b) | 1–1.5 |
-| **Total P4b without OD-P4** | **18–24** |
-| OD-P4 restore — now a **registration condition** for Caddy (P9 item, shared by all plugins; counted once in the plan) | 3–4 |
-| **Total P4b including OD-P4** (if OD-P4 is not done for another plugin first) | **21–28** |
-| Nginx / Apache impact | no change to their types; P2 changes C-2/C-3 need Nginx regression; Apache benefits from C-2; Nginx could reuse the §11.8 idea (OD-C9) |
+| **Total P4b** (R3) | **18.5–25** |
+| OD-P4 common restore base — approved 2026-12-05, built and counted in P3 (`work/v1.18.0-p3`); not a P4b cost | 0 |
+| Nginx / Apache impact | no change to their types; P2 changes C-2/C-3 need Nginx regression; Apache benefits from C-2; OD-C9 (approved) requires their own per-product detection, counted in P3/P4 |
 | Independent audit | design re-check of R1 (targeted) + implementation audit (1–2 rounds) |
 | Real-host acceptance | **4.5–7.5** (R1, review L-7; R2 adds R-30/R-31: EL10 x86_64 + aarch64 primary, EL9 COPR labels only after OD-C3, R-1…R-31, network isolation; Pebble only on Ubuntu, which is not a P4b label, so Pebble is deferred) |
-| v1.18.0 impact | +18–24 on 92–125.5 (about +14 % to +26 %), +21–28 (about +17 % to +30 %) when OD-P4 is counted here (R2) |
+| v1.18.0 impact | +18.5–25 on 92–125.5 (about +15 % to +27 %) (R3; OD-P4 is in P3) |
 
 Not counted: a typed apt repository resource (needed before any Ubuntu
 label; a general candidate, not Caddy work).
@@ -1107,14 +1130,15 @@ label; a general candidate, not Caddy work).
 | C-4 (optional) | validator stdout as structured data (JSON) | defence-in-depth comparison of `admin`/`storage` in adapted JSON; FUTURE content check of §11.7/§11.8 | not needed for P4b: A3 guarantees it structurally; §11.8 uses stat only |
 | C-5 (R1) | pipeline step 2 accepts a product predicate "published but not loaded" that turns an otherwise unchanged resource into a pending handler notification (plan/apply) and drift (audit) | H-1 (§11.6, §11.8) | none that keeps "recovery never converts failure into success" across runs |
 
-### 16.2 OD-P4 is a registration condition for Caddy (R1, review H-1)
+### 16.2 OD-P4 is a registration condition for Caddy (R1, review H-1; approved R3)
 
 V-A defers provisioning errors to the transactional reload, so a failed
 reload is an expected Caddy outcome. Without restore it leaves disk ≠
 runtime and the next run would report convergence (§11.6). Therefore the
 Caddy plugin is registered **only** with the OD-P4 restore **and** the
-§11.8 detection. If the Owner rejects OD-P4, Caddy is not registered (the
-earlier "warning only" variant is withdrawn).
+§11.8 detection (the earlier "warning only" variant is withdrawn). The
+Owner approved OD-P4 and OD-C9 on 2026-12-05 for P3, P4 and P4b; Caddy
+reuses the common restore base (§11.6).
 
 ### 16.3 Finding F-C1 (platform level, affects Nginx P3 too; reported, not fixed) — revised R1
 
@@ -1140,11 +1164,12 @@ unrelated later change.
 
 **Severity:** HIGH for Caddy (accepted from the review: it breaks the
 Owner rule that recovery never turns a failure into success); for the
-platform (Nginx P3) the same mechanism applies — the designer proposes to
-decide it in OD-C9 before P3's registration: either OD-P4 for every
-reload-handled plugin, or a per-product "published but not loaded"
-detection (Nginx: newest worker start time vs. file times), plus a
-threat-model row extending TP-21.
+platform (Nginx P3) the same mechanism applies. **Decided by the Owner on
+2026-12-05 (R3):** both OD-P4 (common restore in the P2 base) and OD-C9
+(per-product "published but not loaded" detection, e.g. Nginx: newest
+worker start time vs. file times) are mandatory for P3, P4 and P4b; plan
+and audit stay side-effect free. A threat-model row extending TP-21 is
+still to be written with the P3 work.
 
 ### 16.4 Observation O-C1 (packaging, not Sinter)
 
@@ -1158,8 +1183,10 @@ would trigger it; plan output must state it (OD-C4).
 **Recommendation: defer the Caddy implementation to v1.19.0 as its first
 priority plugin item; keep this design (R1) as the agreed basis.** Reasons:
 
-1. Registration now requires OD-P4 (restore) **and** the §11.8 detection
-   (review H-1); OD-P4 is still a P9 candidate.
+1. Registration requires OD-P4 (restore) **and** the §11.8 detection
+   (review H-1). Both are approved (R3); the common restore base is being
+   built in P3 and must pass its own independent audit before Caddy can
+   bind to it.
 2. Supported sources: EL10 via EPEL (2.10.2 + patches, re-read in §1.1);
    EL9 only via COPR (Owner trust decision, key pinned by bytes); Ubuntu is
    not supportable in P4b because Sinter's apt path never refreshes
@@ -1167,29 +1194,29 @@ priority plugin item; keep this design (R1) as the agreed basis.** Reasons:
 3. New risk classes (admin API, ACME, storage) and the closed auto-HTTPS
    matrix need their own acceptance work (§13: R-1…R-31, network isolation),
    and real-host work needs package-install approval that is not granted.
-4. v1.18.0 is already 92–125.5 person-days; P4b adds 18–24 (about +14 % to
-   +26 %), or 21–28 with OD-P4 (R2).
+4. v1.18.0 is already 92–125.5 person-days; P4b adds 18.5–25 (about +15 %
+   to +27 %; R3, OD-P4 counted in P3).
 
-Re-evaluation: at P4 (Apache) completion and when OD-P4 is decided —
-whichever comes first; at the latest at v1.19.0 planning. Nginx, Apache and
+Re-evaluation (R3): at P4 (Apache) completion or when the P3 common restore
+base has passed its independent audit — whichever comes first; at the latest at v1.19.0 planning. Nginx, Apache and
 the vars items are **not** deferred by this recommendation.
 
 Alternative if the Owner wants Caddy in v1.18.0: "P4b-min" = EL10 EPEL
 only (M1, no C-1), `tls.mode` `none`/`internal`/`files` only (no ACME),
-with OD-P4 approved and the §11.8 detection — about 12–16 person-days (R2) plus
-OD-P4 (3–4), audit and EL10 acceptance.
+with the common restore base and the §11.8 detection — about 12.5–17
+person-days (R3; OD-P4 itself is in P3), plus audit and EL10 acceptance.
 
 | Id | Decision requested | Recommendation |
 |---|---|---|
-| OD-C1 | Caddy in v1.18.0, P4b-min in v1.18.0, or v1.19.0 | v1.19.0 first priority (P4b-min only if OD-P4 is approved and P3/P4 are on schedule) |
-| OD-C2 | OD-P4 (restore) + §11.8 detection as **registration conditions** for Caddy (R1: condition, not recommendation; without OD-P4 Caddy is not registered) | confirm |
+| OD-C1 | Caddy in v1.18.0, P4b-min in v1.18.0, or v1.19.0 | v1.19.0 first priority (P4b-min only if the P3 restore base has passed audit and P3/P4 are on schedule) |
+| OD-C2 | OD-P4 (restore) + §11.8 detection as **registration conditions** for Caddy | **DECIDED 2026-12-05 (R3): approved**; Caddy reuses the common restore base |
 | OD-C3 | Package sources: EPEL 10 only, or also COPR `@caddy/caddy` (EL9/EL10) with the key bytes pinned (fingerprint S16 verified by the Owner through a second channel); Cloudsmith/Ubuntu deferred until a typed apt repository resource exists | EPEL 10 first; COPR only after the Owner verifies the key |
 | OD-C4 | Accept that installing Caddy from EPEL/COPR sets `httpd_can_network_connect` host-wide (shown in plan), or refuse the package part when the boolean is off | accept with a plan warning; never change the boolean from Sinter |
 | OD-C5 | `admin off` hosts: refuse (P4b) or allow an explicit restart handler | refuse in the first version |
 | OD-C6 | Validator V-A (`caddy adapt`) vs V-B (sandboxed `caddy validate`) | V-A |
 | OD-C7 | Public ACME (`letsencrypt`, `letsencrypt_staging`): explicit `ca` + class high + name list sufficient, or require an extra `allow_public_acme: true` | explicit `ca` + class high + name list; tests never use them |
 | OD-C8 | Pebble for ACME-path acceptance (Ubuntu universe package; EL via binary/container) | defer with the Ubuntu labels; EL acceptance uses `internal` + isolation |
-| OD-C9 | F-C1 for the platform (Nginx P3): OD-P4 for every reload-handled plugin, or per-product detection; threat-model row | decide before P3 registration |
+| OD-C9 | F-C1 for the platform (Nginx P3): OD-P4 for every reload-handled plugin, or per-product detection; threat-model row | **DECIDED 2026-12-05 (R3): both** OD-P4 and per-product detection, mandatory for P3, P4, P4b |
 | OD-C10 | Lifting P1 provisional constraint 2 for environment-specific values (§7.6) | decide with the outputs interface (already open) |
 | OD-C11 (R1) | Refusals that narrow supported hosts: `persist_config off`, `EnvironmentFiles`/`PassEnvironment` on the unit, `HOME`/`XDG_*` overrides, global `http_port`/`https_port`/`auto_https`/`local_certs`, non-80 plain HTTP | accept for P4b; each can be lifted after measurement |
 
@@ -1275,3 +1302,12 @@ NV-1…NV-6 stay open; NV-1 is made safe by the §5.1 refusals, NV-2/NV-3 by
 | N-L3 `ss` IPv4-mapped / bracketed loopback forms | recorded | fail closed (false "exposed"); parser detail with unit tests | P4b implementation design |
 | N-L4 `acme` single-label names | recorded | public CAs refuse them; Caddy backoff limits the load; add "≥ 2 labels" to §5.1 | next design revision |
 | N-L5 DESIGN apt citation L1901 → L1900 | recorded | citation only, content correct | next design revision |
+
+### 19.5 Owner decision 2026-12-05 → changes (R3, minimal update)
+
+| Decision | Change | Where |
+|---|---|---|
+| OD-P4 (common restore in the P2 base) approved, mandatory for P3/P4/P4b | Caddy reuses the common restore base (saved pre-image + metadata, re-check before restore, no overwrite of third-party changes, separate impossible/failed/unknown outcomes, original apply stays failed); Caddy keeps only V-A on the restored tree, the forced reload and the probe; "if the Owner rejects OD-P4" removed | header, §11.6, §16.2, §17 OD-C2 |
+| OD-C9 (per-product detection) approved, mandatory for P3/P4/P4b | F-C1 marked decided; Nginx/Apache detection counted in P3/P4 | §11.8 last paragraph, §14, §16.3, §17 OD-C9 |
+| Common acceptance | WA-01…WA-10 (plan §2.6) and the 12 WA-08 scenarios referenced as P4b acceptance conditions, mapped to R-tests; WA-10 N/A for Caddy | §13 |
+| Effort / recommendation | OD-P4 no longer a P4b cost (+0.5–1 binding); total 18.5–25 (about +15 % to +27 %); P4b-min 12.5–17; recommendation unchanged (v1.19.0), reason 1 and re-evaluation point updated | §14, §17 |
