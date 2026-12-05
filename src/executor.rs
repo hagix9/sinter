@@ -5322,6 +5322,14 @@ impl FakeExecutor {
             }
             return Self::exited(0, body, String::new());
         }
+        if verb == "show-environment" && args.len() == 1 {
+            let q = &mut self.target.manager.manager_env;
+            return match q.len() {
+                0 => Self::exited(0, String::new(), String::new()),
+                1 => q.front().cloned().expect("non-empty"),
+                _ => q.pop_front().expect("non-empty"),
+            };
+        }
         if verb == "show"
             && args.get(1).is_some_and(|a| {
                 a.strip_prefix("--property=") == Some(crate::plugin::probe::SHOW_PROPERTIES)

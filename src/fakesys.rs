@@ -79,6 +79,10 @@ pub struct FakeManager {
     /// Forced answer per mutating verb (`stop`, `reset-failed`, ...), served
     /// instead of the verb's normal effect.
     pub verb_override: BTreeMap<String, Output>,
+    /// v1.18.0 P4-R1 (AUDIT-P4R1 M-1): the `systemctl show-environment`
+    /// answer, in order (the last one stays). Empty: an empty manager
+    /// environment (exit 0, no output).
+    pub manager_env: std::collections::VecDeque<Output>,
     /// After a successful `stop`, this many `show` calls fail.
     pub show_fail_after_stop: usize,
     /// Explicit `daemon-reload` invocations served.
@@ -222,6 +226,7 @@ impl Default for FakeManager {
             implicit_reload_on_enable: true,
             unload_on_stop: BTreeSet::new(),
             verb_override: BTreeMap::new(),
+            manager_env: Default::default(),
             show_fail_after_stop: 0,
             reload_count: 0,
             implicit_reload_count: 0,

@@ -1007,7 +1007,7 @@ impl TargetFs {
             ));
         }
         self.batch.forget();
-        let req = self.argv_request(cmd.program(), cmd.args(), false);
+        let req = self.argv_request(cmd.program(), cmd.args(), cmd.is_sensitive());
         self.ex.run(&req)
     }
 

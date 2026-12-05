@@ -538,7 +538,7 @@ impl Engine {
                     res.id, v.validator
                 ))
             })?;
-            self.keep_service_before(&v);
+            self.keep_service_before(&v, plugin.id());
             let (mut r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, true)?;
             // AUDIT-P3 L-4: a file changed after the view makes the pipeline
             // publish; its restore plan waits like any other.
@@ -598,7 +598,7 @@ impl Engine {
                 res.id, v.validator
             ))
         })?;
-        self.keep_service_before(&v);
+        self.keep_service_before(&v, plugin.id());
         let (r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, false)?;
         // OD-P4: the restore plan waits in controller memory for the handlers
         // this resource notifies; a failed or undecided reload restores it.
@@ -609,12 +609,18 @@ impl Engine {
     }
 
     /// OD-A1 condition 1: the unit state at the first view of this run,
-    /// before anything was published (apply only; never replaced).
-    fn keep_service_before(&mut self, v: &ConfigView) {
+    /// before anything was published (apply only; never replaced). The
+    /// earlier resources of the run that acted and may have changed the
+    /// service are kept with it (AUDIT-P4R1 L-1).
+    fn keep_service_before(&mut self, v: &ConfigView, plugin: &str) {
         if let (Some(unit), Some(u)) = (&v.paths.unit, &v.unit_state) {
-            self.service_before
-                .entry(unit.clone())
-                .or_insert_with(|| u.clone());
+            if self.service_before.contains_key(unit) {
+                return;
+            }
+            self.service_before.insert(unit.clone(), u.clone());
+            if let Some(ids) = self.earlier_steps_not_known_safe(plugin) {
+                self.service_before_unsure.insert(unit.clone(), ids);
+            }
         }
     }
 

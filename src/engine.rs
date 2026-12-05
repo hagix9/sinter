@@ -340,6 +340,14 @@ pub struct Engine {
     /// only when every step after the publication is known to leave the
     /// service alone).
     pub(crate) dispatched: Vec<usize>,
+    /// Apply only (AUDIT-P4R1 L-1): the dispatched resources whose result
+    /// was anything but succeeded-and-unchanged (they may have acted on a
+    /// service before the first config view of this run).
+    pub(crate) acted: BTreeSet<usize>,
+    /// Apply only (AUDIT-P4R1 L-1): per service unit, the earlier steps of
+    /// this run that may have changed it before its state was kept in
+    /// `service_before`; safe-start condition 1 is then not known.
+    pub(crate) service_before_unsure: BTreeMap<String, String>,
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -561,6 +569,8 @@ impl Engine {
             reloaded_plugins: std::collections::BTreeSet::new(),
             restore_handled: std::collections::BTreeSet::new(),
             dispatched: Vec::new(),
+            acted: BTreeSet::new(),
+            service_before_unsure: BTreeMap::new(),
         })
     }
 
@@ -996,6 +1006,11 @@ impl Engine {
                     let entry = notified.entry(h.clone()).or_insert(false);
                     *entry = *entry || res.sensitive;
                 }
+            }
+            if self.opts.mode == Mode::Apply
+                && !(rr.execution == Execution::Succeeded && rr.change == Change::None)
+            {
+                self.acted.insert(*ridx);
             }
             results.insert(res.id.clone(), out_results.len());
             out_results.push(rr);

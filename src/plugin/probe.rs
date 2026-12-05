@@ -237,6 +237,20 @@ impl ProbeCommand {
             ],
         })
     }
+    /// `/usr/bin/systemctl show-environment` (v1.18.0 P4-R1, AUDIT-P4R1
+    /// M-1; read-only): the manager environment systemd passes to every
+    /// service and expands `$VAR` in its commands from.
+    pub fn systemctl_show_environment() -> ProbeCommand {
+        ProbeCommand {
+            program: SYSTEMCTL,
+            args: vec!["show-environment".into()],
+        }
+    }
+    /// Whether the answer may hold secrets (the manager environment's
+    /// values): the transport then treats it as sensitive.
+    pub fn is_sensitive(&self) -> bool {
+        self.program == SYSTEMCTL && self.args.len() == 1 && self.args[0] == "show-environment"
+    }
     /// `<ss> -H -l -t -n` (v1.18.0 P4-R1; read-only), `<ss>` one of the
     /// two fixed paths.
     pub fn ss_listening(program: &str) -> Option<ProbeCommand> {
@@ -290,6 +304,7 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
                 && crate::plugin::osprofile::unit_ok(unit)
         }
         (SS_SBIN | SS_BIN, [h, l, t, n]) => h == "-H" && l == "-l" && t == "-t" && n == "-n",
+        (SYSTEMCTL, [se]) => se == "show-environment",
         _ => false,
     }
 }

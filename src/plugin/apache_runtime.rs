@@ -350,6 +350,85 @@ pub fn read_unit<T: ProbeTarget>(t: &mut T, unit: &str) -> Result<UnitState, Str
     parse_show(&out.stdout)
 }
 
+/// The variable names a command line expands (`$NAME`, `${NAME}`).
+fn expanded_names(cmd: &str) -> Vec<String> {
+    let b = cmd.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'$' {
+            let (start, braced) = if b.get(i + 1) == Some(&b'{') {
+                (i + 2, true)
+            } else {
+                (i + 1, false)
+            };
+            let mut j = start;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
+            }
+            if j > start && (!braced || b.get(j) == Some(&b'}')) {
+                out.push(cmd[start..j].to_string());
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// AUDIT-P4R1 M-1 (OD-A4): the names of the manager environment
+/// (`systemctl show-environment`) that would change what the service reads.
+/// systemd expands `$VAR` in `ExecStart` / `ExecReload` from the unit's
+/// environment *and* the manager's (`systemctl set-environment`,
+/// `DefaultEnvironment=`, `systemd.setenv=`), and passes the manager's to
+/// the service, where `apache2ctl` reads `APACHE_*`. Refused when the
+/// manager sets a variable a command of the profile expands, or, for a
+/// profile whose command is the package's wrapper, any `APACHE_*`
+/// variable. Only names are parsed; values are never shown (they may hold
+/// secrets). An answer that is not one `NAME=...` per line refuses.
+pub fn check_manager_env(out: &[u8], svc: &ServiceSpec, unit: &str) -> Result<(), String> {
+    let text = std::str::from_utf8(out)
+        .map_err(|_| refuse("systemctl show-environment printed text Sinter cannot read"))?;
+    let mut watched = expanded_names(&svc.exec_start);
+    watched.extend(expanded_names(&svc.exec_reload));
+    for line in text.lines() {
+        let name = line
+            .split_once('=')
+            .map(|(n, _)| n)
+            .filter(|n| name_ok(n))
+            .ok_or_else(|| {
+                refuse("systemctl show-environment printed a line Sinter does not understand")
+            })?;
+        let hit = watched.iter().any(|w| w == name)
+            || (svc.wrapper.is_some() && name.starts_with("APACHE_"));
+        if hit {
+            return Err(refuse(format!(
+                "the systemd manager environment sets {} (systemctl set-environment, DefaultEnvironment= or systemd.setenv=); {} would read it, so the configuration the service reads may differ from the one Sinter validates (OD-A4); remove it with systemctl unset-environment {}",
+                name, unit, name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Read and check the manager environment (fixed argv, read-only).
+pub fn read_manager_env<T: ProbeTarget>(
+    t: &mut T,
+    svc: &ServiceSpec,
+    unit: &str,
+) -> Result<(), String> {
+    let out = t
+        .probe(&ProbeCommand::systemctl_show_environment())
+        .map_err(|e| ReasonCode::ObserveFailed.msg(format!("systemctl show-environment: {}", e)))?;
+    if out.completion != Completion::Exited(0) || out.stdout_truncated {
+        return Err(
+            ReasonCode::ObserveFailed.msg("systemctl show-environment did not answer completely")
+        );
+    }
+    check_manager_env(&out.stdout, svc, unit)
+}
+
 /// Read the listening TCP ports (`ss`, fixed argv, read-only).
 pub fn read_listening<T: ProbeTarget>(t: &mut T, program: &str) -> Result<Vec<u32>, String> {
     let cmd = ProbeCommand::ss_listening(program)
@@ -373,11 +452,30 @@ pub fn check_runtime<T: ProbeTarget + PublishTarget>(
     unit: &str,
     pidfile: &str,
 ) -> Result<Option<UnitState>, String> {
-    let Some(svc) = profile.service.as_ref() else {
+    if profile.service.is_none() {
         return Ok(None);
-    };
+    }
     let u = read_unit(t, unit)?;
-    check_unit(&u, svc, unit)?;
+    check_runtime_state(t, profile, unit, pidfile, &u)?;
+    Ok(Some(u))
+}
+
+/// [`check_runtime`] on unit facts already read: also run again just
+/// before an OD-A1 start (AUDIT-P4R1 M-2), so a drop-in, an environment
+/// file, a link or the manager environment that changed during the apply
+/// keeps the service stopped.
+pub fn check_runtime_state<T: ProbeTarget + PublishTarget>(
+    t: &mut T,
+    profile: &OsProfile,
+    unit: &str,
+    pidfile: &str,
+    u: &UnitState,
+) -> Result<(), String> {
+    let Some(svc) = profile.service.as_ref() else {
+        return Ok(());
+    };
+    check_unit(u, svc, unit)?;
+    read_manager_env(t, svc, unit)?;
     if let Some((path, fmt)) = &svc.env_file {
         let bytes = ProbeTarget::read_small(t, path)
             .map_err(|e| ReasonCode::ObserveFailed.msg(format!("{}: {}", path, e)))?;
@@ -436,7 +534,7 @@ pub fn check_runtime<T: ProbeTarget + PublishTarget>(
             )));
         }
     }
-    Ok(Some(u))
+    Ok(())
 }
 
 #[cfg(test)]

@@ -620,12 +620,14 @@ impl Engine {
                 .map(|u| SafeStartCtx {
                     unit: u.clone(),
                     before: self.service_before.get(u).cloned(),
+                    before_unsure: self.service_before_unsure.get(u).cloned(),
                     pre_reload: pre_reload.clone(),
                     log0,
                     error_log: paths.error_log.clone(),
                     start_op: start_op.cloned(),
                     start_id: eff_start.map(str::to_string),
                     sensitive: h.sensitive,
+                    profile: profile.clone(),
                 });
             let params = super::probe::WorkerGenerationParams {
                 profile_pidfile: paths.pidfile.clone(),
@@ -939,6 +941,38 @@ impl Engine {
 }
 
 impl Engine {
+    /// Whether the resource at model index `i` is on the allow-list of steps
+    /// known to leave the service of `plugin` alone (RECHECK2-P3 R2-M1):
+    /// a `directory`, a `file` without `validate`, a config resource of
+    /// `plugin`.
+    fn step_known_safe(&self, i: usize, plugin: &str) -> bool {
+        let res = &self.model.resources[i];
+        match res.type_.as_str() {
+            "directory" => true,
+            "file" => !res.with.contains_key("validate"),
+            t => self
+                .model
+                .plugins
+                .as_ref()
+                .and_then(|s| s.config_type(t))
+                .is_some_and(|(p, _)| p.id() == plugin),
+        }
+    }
+
+    /// AUDIT-P4R1 L-1: the resources dispatched in this run before the
+    /// current one (the last dispatched) that did something (not
+    /// succeeded-and-unchanged) and are not known to leave the service of
+    /// `plugin` alone; `None` when there are none.
+    pub(crate) fn earlier_steps_not_known_safe(&self, plugin: &str) -> Option<String> {
+        let (_, earlier) = self.dispatched.split_last()?;
+        let ids: Vec<&str> = earlier
+            .iter()
+            .filter(|&&i| self.acted.contains(&i) && !self.step_known_safe(i, plugin))
+            .map(|&i| self.model.resources[i].id.as_str())
+            .collect();
+        (!ids.is_empty()).then(|| ids.join(", "))
+    }
+
     /// RECHECK2-P3 R2-M1: the steps of this run, after the first dispatch of
     /// the resources `ids`, that are not on the allow-list of steps known to
     /// leave the service alone; `None` when there are none. Allowed: a
@@ -964,16 +998,8 @@ impl Engine {
             None => resources.push("(the publication could not be located)".into()),
             Some(first) => {
                 for &i in &self.dispatched[first + 1..] {
-                    let res = &self.model.resources[i];
-                    let safe = match res.type_.as_str() {
-                        "directory" => true,
-                        "file" => !res.with.contains_key("validate"),
-                        t => set
-                            .and_then(|s| s.config_type(t))
-                            .is_some_and(|(p, _)| p.id() == plugin),
-                    };
-                    if !safe {
-                        resources.push(res.id.clone());
+                    if !self.step_known_safe(i, plugin) {
+                        resources.push(self.model.resources[i].id.clone());
                     }
                 }
             }
@@ -1598,6 +1624,12 @@ pub(crate) struct SafeStartCtx {
     pub start_op: Option<super::VerifiedOp>,
     pub start_id: Option<String>,
     pub sensitive: bool,
+    /// AUDIT-P4R1 L-1: earlier resources of this run that acted before
+    /// `before` was kept (the state is then not the state before the apply).
+    pub before_unsure: Option<String>,
+    /// The OS profile: the OD-A4 checks run again before the start
+    /// (AUDIT-P4R1 M-2).
+    pub profile: super::osprofile::OsProfile,
 }
 
 /// The outcome of [`Engine::safe_start`].
@@ -1648,6 +1680,16 @@ impl Engine {
         let Some(before) = c.before.as_ref() else {
             return no("the unit state before this apply is not known".into());
         };
+        // AUDIT-P4R1 L-1: `before` is the state at the first config view of
+        // this run; a resource that acted earlier in the run (a package
+        // install that started the service, a command, a service resource)
+        // makes it not the state before the apply.
+        if let Some(ids) = &c.before_unsure {
+            return no(format!(
+                "whether {} was running before this apply is not known: resource {} acted earlier in this run, before the first configuration view",
+                c.unit, ids
+            ));
+        }
         if !before.running() {
             return no(format!(
                 "{} was not running before this apply ({})",
@@ -1731,9 +1773,25 @@ impl Engine {
         if let Err(m) = super::publish::validate_live(&mut self.fs, merged) {
             return no(m);
         }
-        // 5. Nothing else acted since: same failed unit, no master.
+        // 5. Nothing else acted since: same failed unit, no master, and
+        // the OD-A4 checks still hold (AUDIT-P4R1 M-2: a drop-in, an
+        // environment file, a link or the manager environment changed
+        // during the apply would make the start read something else).
         match read_unit(&mut self.fs, &c.unit) {
-            Ok(u) if u.active() == "failed" && u.invocation() == before.invocation() => {}
+            Ok(u) if u.active() == "failed" && u.invocation() == before.invocation() => {
+                if let Err(m) = super::apache_runtime::check_runtime_state(
+                    &mut self.fs,
+                    &c.profile,
+                    &c.unit,
+                    pidfile,
+                    &u,
+                ) {
+                    return no(format!(
+                        "the runtime check before the start does not hold: {}",
+                        m
+                    ));
+                }
+            }
             Ok(u) => {
                 return no(format!(
                     "{} changed after the restore ({})",
@@ -1848,6 +1906,9 @@ impl Engine {
             }
             self.fs.wait(super::probe::POLL_SECS);
         }
+        // AUDIT-P4R1 L-3: a log that cannot be read after the start is
+        // recorded (provenance and reason), never skipped silently.
+        let mut log_checked = false;
         if let (Some(log), Some(l1)) = (&c.error_log, &log1) {
             if let Some(cmd) = super::probe::ProbeCommand::tail_from(l1.size + 1, log) {
                 if let Ok(o) = self.fs.probe(&cmd) {
@@ -1858,13 +1919,23 @@ impl Engine {
                             call.op_id()
                         ));
                     }
+                    log_checked = o.completion == crate::executor::Completion::Exited(0)
+                        && !o.stdout_truncated;
                 }
             }
         }
         probe_note.push_str(" safe_start=confirmed");
+        if !log_checked {
+            probe_note.push_str(" safe_start_log_check=unreadable");
+        }
         StartOutcome::Started(format!(
-            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files",
-            call.op_id()
+            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files{}",
+            call.op_id(),
+            if log_checked {
+                ""
+            } else {
+                " (the error log could not be read after the start: no emerg/alert check was made)"
+            }
         ))
     }
 }

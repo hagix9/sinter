@@ -1665,7 +1665,8 @@ fn wa10(shows: Vec<Output>, ps_q: Vec<Output>, httpd: Vec<Output>) -> FakeTarget
         .with_fs_file(PIDFILE, "100\n")
         .with_observations("ps", ps_q)
         .with_observations("httpd", httpd)
-        .with_observations_at("tail", ERROR_LOG, vec![exited(0, EMERG)]);
+        // The error log after the reload, then after a start (no new line).
+        .with_observations_at("tail", ERROR_LOG, vec![exited(0, EMERG), exited(0, "")]);
     t.unit_shows.insert("httpd.service".into(), shows.into());
     t
 }
@@ -2204,13 +2205,16 @@ const UB_ENVVARS_2404: &str = "# envvars - default environment variables for apa
 
 const UB_SITE: &str = "/etc/apache2/sites-enabled/sinter-docs.conf";
 
+/// The Ubuntu unit's own properties (measured).
+const UB_UNIT: &[(&str, &str)] = &[
+    ("FragmentPath", "/usr/lib/systemd/system/apache2.service"),
+    ("ExecStart", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl start ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+    ("ExecReload", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl graceful ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+    ("Environment", "APACHE_STARTED_BY_SYSTEMD=true"),
+];
+
 fn ub_show(active: &str, sub: &str, main: u32, over: &[(&str, &str)]) -> Output {
-    let mut o: Vec<(&str, &str)> = vec![
-        ("FragmentPath", "/usr/lib/systemd/system/apache2.service"),
-        ("ExecStart", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl start ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
-        ("ExecReload", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl graceful ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
-        ("Environment", "APACHE_STARTED_BY_SYSTEMD=true"),
-    ];
+    let mut o: Vec<(&str, &str)> = UB_UNIT.to_vec();
     o.extend_from_slice(over);
     show_with(active, sub, main, "inv-u", "success", main, 0, 0, &o)
 }
@@ -2537,7 +2541,7 @@ fn r1_od_a1_ubuntu_starts_with_its_own_start_operation() {
         100,
         1,
         1,
-        &[("FragmentPath", "/usr/lib/systemd/system/apache2.service")],
+        UB_UNIT,
     );
     let again = ub_show("active", "running", 100, &[("InvocationID", "inv-v")]);
     let mut fake = ub_host()
@@ -2639,4 +2643,327 @@ fn r1_od_a2_profile_op_maps_and_names_are_verified_at_load() {
     let m = s.model(&site(DOCS)).unwrap();
     let e = run_err(&m, Mode::Apply, host_with_show(el_running()));
     assert!(e.message.contains("check_apache2"), "{}", e.message);
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT-P4R1 remediation: M-1 (manager environment), M-2 (OD-A4 again before
+// the start), L-2 (the four surviving mutants)
+// ---------------------------------------------------------------------------
+
+fn env_out(text: &str) -> Output {
+    exited(0, text)
+}
+
+#[test]
+fn m1_a_manager_environment_the_service_would_read_is_refused_without_showing_values() {
+    let s = Setup::new();
+    // A manager environment without the watched names passes.
+    let mut ok = host_with_show(el_running());
+    ok.manager.manager_env = vec![env_out(
+        "LANG=C.UTF-8\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\nAPACHE_X=1\n",
+    )]
+    .into();
+    let r = planned(&s, DOCS, ok);
+    // The read is a sensitive request: its record is a placeholder only
+    // (DESIGN §31.4), so the environment values never reach the log.
+    assert!(r
+        .commands
+        .iter()
+        .any(|c| c.sensitive && c.program == "[redacted]"));
+    assert!(!r
+        .commands
+        .iter()
+        .any(|c| c.args.iter().any(|a| a.contains("show-environment"))));
+    // EL: OPTIONS (ExecStart expands $OPTIONS) refuses, the value is not shown.
+    let mut el = host_with_show(el_running());
+    el.manager.manager_env = vec![env_out("LANG=C.UTF-8\nOPTIONS=-f /srv/secret.conf\n")].into();
+    let why = refused(&s, DOCS, el);
+    assert!(
+        why.starts_with("docs: path_refused: the systemd manager environment sets OPTIONS"),
+        "{}",
+        why
+    );
+    assert!(!why.contains("/srv/secret.conf"), "{}", why);
+    // A line Sinter cannot parse refuses; a failed read is observe_failed.
+    let mut bad = host_with_show(el_running());
+    bad.manager.manager_env = vec![env_out("not an assignment\n")].into();
+    let why = refused(&s, DOCS, bad);
+    assert!(
+        why.contains("printed a line Sinter does not understand"),
+        "{}",
+        why
+    );
+    let mut fail = host_with_show(el_running());
+    fail.manager.manager_env = vec![exited(1, "")].into();
+    let why = refused(&s, DOCS, fail);
+    assert!(
+        why.starts_with("docs: observe_failed: systemctl show-environment"),
+        "{}",
+        why
+    );
+    // Ubuntu: any APACHE_* (apache2ctl reads them) refuses.
+    for name in [
+        "APACHE_CONFDIR",
+        "APACHE_ENVVARS",
+        "APACHE_ARGUMENTS",
+        "APACHE_HTTPD",
+    ] {
+        let mut ub = ub_host();
+        ub.manager.manager_env = vec![env_out(&format!("LANG=C.UTF-8\n{}=/srv/x\n", name))].into();
+        let why = refused(&s, DOCS, ub);
+        assert!(
+            why.starts_with(&format!(
+                "docs: path_refused: the systemd manager environment sets {}",
+                name
+            )),
+            "{}",
+            why
+        );
+        assert!(!why.contains("/srv/x"), "{}", why);
+    }
+    // Audit runs the runtime checks too (drift is not reported over it).
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut el = host_with_show(el_running());
+    el.manager.manager_env = vec![env_out("OPTIONS=-DX\n")].into();
+    let a = audit_docs(&m, el);
+    assert_eq!(a.status, AuditResourceStatus::Error, "{:?}", a);
+}
+
+#[test]
+fn m2_a_runtime_change_during_the_apply_keeps_the_service_stopped() {
+    let s = Setup::new();
+    s.allow_start();
+    // (a) The manager environment gains OPTIONS after the view.
+    let mut fake = wa10(
+        vec![el_running(), el_running(), el_failed(), el_failed()],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    fake.manager.manager_env = vec![env_out(""), env_out("OPTIONS=-f /srv/x.conf\n")].into();
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the safe start was not attempted: the runtime check before the start does not hold: path_refused: the systemd manager environment sets OPTIONS"),
+        "{}",
+        why
+    );
+    // (b) A drop-in appears on the failed unit before the start.
+    let dropin = show_with(
+        "failed",
+        "failed",
+        0,
+        "inv-a",
+        "exit-code",
+        100,
+        1,
+        1,
+        &[(
+            "DropInPaths",
+            "/etc/systemd/system/httpd.service.d/late.conf",
+        )],
+    );
+    let fake = wa10(
+        vec![el_running(), el_running(), el_failed(), dropin],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the runtime check before the start does not hold: path_refused: httpd.service has systemd drop-ins (/etc/systemd/system/httpd.service.d/late.conf)"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn l2_condition_5_requires_the_same_invocation() {
+    let s = Setup::new();
+    s.allow_start();
+    // The unit failed again under another invocation (someone restarted it
+    // and it failed again): no start.
+    let other = el_show("failed", "failed", 0, "inv-z", "exit-code", 100, 1, 1);
+    let fake = wa10(
+        vec![el_running(), el_running(), el_failed(), other],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the safe start was not attempted: httpd.service changed after the restore"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn l2_a_start_whose_pidfile_does_not_name_the_main_process_is_not_confirmed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // After the start systemd's main process is 300, the pidfile says 100.
+    let restarted = el_show("active", "running", 300, "inv-b", "success", 300, 0, 0);
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            restarted,
+        ],
+        [wa10_ps(), vec![gone(), gone(), named(100, "httpd")]].concat(),
+        three_ok(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the service was not confirmed within 30 s (the pidfile does not name the new main process yet)"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+#[test]
+fn l2_a_start_followed_by_an_emerg_line_is_not_confirmed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    // The error log has an emerg line after the reload and again after the
+    // start.
+    fake.path_observation_overrides.insert(
+        ("tail".into(), ERROR_LOG.into()),
+        vec![exited(0, EMERG), exited(0, EMERG)].into(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the error log has an emerg or alert line after it; not retried"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+#[test]
+fn l2_a_sites_enabled_link_outside_sites_available_is_never_mirrored() {
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = ub_host()
+        .with_fs_dir("/etc/apache2/conf-available")
+        .with_fs_file("/etc/apache2/conf-available/evil.conf", "Listen 81\n")
+        .with_fs_file("/etc/apache2/sites-available/evil.conf", "# harmless\n")
+        .with_observations("apache2", vec![exited(0, "")]);
+    fake.fs.as_mut().unwrap().put_symlink(
+        "/etc/apache2/sites-enabled/evil.conf",
+        "../conf-available/evil.conf",
+        0,
+        0,
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let d = docs(&r);
+    assert_eq!(d.execution, Execution::Failed, "{:?}", d.reason);
+    let why = d.reason.as_deref().unwrap();
+    assert!(
+        why.contains("/etc/apache2/sites-enabled/evil.conf is a symbolic link that does not name one file of /etc/apache2/sites-available"),
+        "{}",
+        why
+    );
+    assert!(ub_validations(&r).is_empty(), "nothing was validated");
+    assert_eq!(reloads(&r), 0);
+}
+
+/// AUDIT-P4R1 L-1: "running before the apply" is the unit state at the
+/// first config view of the run. A resource that acted earlier in the run
+/// (here a command; a package install that started the service is the
+/// same) makes that state not the state before the apply: no start.
+#[test]
+fn l1_a_resource_that_acted_before_the_first_view_keeps_the_service_stopped() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s
+        .model(&format!(
+            "{}{}resources:\n  - id: prep\n    type: command\n    with:\n      program: /usr/bin/true\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n    depends_on: [prep]\n",
+            HEAD, HANDLER, DOCS
+        ))
+        .unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    fake.executables.insert("/usr/bin/true".into());
+    let r = run(&m, Mode::Apply, fake);
+    assert!(!r.handlers_run.is_empty(), "{:?}", r.resources);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert_eq!(starts(&r), 0, "no start: {:?}", h.reason);
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("the safe start was not attempted: whether httpd.service was running before this apply is not known: resource prep acted earlier in this run, before the first configuration view"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+/// AUDIT-P4R1 L-3: when the error log cannot be read after the start, the
+/// confirmed start says so (reason and provenance); it is never silent.
+#[test]
+fn l3_an_unreadable_log_after_the_start_is_recorded() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    fake.path_observation_overrides.insert(
+        ("tail".into(), ERROR_LOG.into()),
+        vec![exited(0, EMERG), exited(1, "")].into(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1);
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("(restore_class=started)"), "{}", why);
+    assert!(
+        why.contains(
+            "(the error log could not be read after the start: no emerg/alert check was made)"
+        ),
+        "{}",
+        why
+    );
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains(" safe_start=confirmed safe_start_log_check=unreadable"),
+        "{}",
+        prov
+    );
 }
