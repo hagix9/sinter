@@ -115,6 +115,17 @@ entry = {name, type, sensitive, layer, file_sha256, value: typed_json(value)}
 `named` の個別の digest は鍵付き（256 bit の鍵）なので、承認ファイルだけを読んだ者は低エントロピーの値も推測できない。
 sensitive な値には個別の digest を作らない。sensitive でない値は設計上秘密ではない（平文の変数ファイル・diff に出る）。
 
+**鍵なしで依頼・記録（`/2`）から分かること（独立監査 LOW-1、既知の LOW L3S1-L5）**。依頼ファイル（0600）や記録を
+controller の鍵なしで読んだ者に分かるのは次の 3 つだけである。
+
+- sensitive でない変数の名前の一覧（`named` の `name`。レシピに平文で書かれている名前。sensitive な変数の名前は含まない）。
+- sensitive な変数の数（`variables` から `named` の件数を引いた数）。
+- 同じ controller の 2 つの承認の間で、どの sensitive でない変数の値（型・由来を含む）が同じか違うか（変数ごとの
+  鍵付き digest の一致・不一致）。sensitive な変数は `sensitive_digest` 1 つにまとめるので、どれが違うかは分からない。
+
+値そのもの（低エントロピーの値を含む）は、controller の鍵（`approval.key`、256 bit）が無いと digest から導けない・
+推測できない。鍵は依頼や記録に含まれない。
+
 ### 2.6 利用者から見える変化（互換）
 
 - `environments` の無い project でも、承認の後に変数ファイル（コメントだけでも）、bundle の `vars`、レシピの既定値を
@@ -178,7 +189,8 @@ facts / probe の変化、スナップショットを渡さずに承認の経路
 
 | ID | 内容 | 再評価点 |
 |---|---|---|
-| L3S1-L1 | ローカル記録の schema 文字列 `sinter-approval/2` が v1.17.x の Tunnel の承認本文の schema 文字列と同じ（保管場所・認証が別で、相互に拒否。Owner 指示どおり `/2`） | AB1 で Tunnel を `/4` にする時、またはローカル側を別の系列名にするかを Owner が判断する時 |
+| L3S1-L1 | ローカル記録の schema 文字列 `sinter-approval/2` が v1.17.x の Tunnel の承認本文の schema 文字列と同じ（保管場所・認証が別で、相互に拒否。Owner 指示どおり `/2`。独立監査 LOW-2: 相互受理の経路は見つからない。v1.17.x の runner 側はコードの推論のみ） | AB1 で Tunnel を `/4` にする時、またはローカル側を別の系列名にするかを Owner が判断する時 |
 | L3S1-L2 | Tunnel・表示用の `resolved_vars_digest`（`/1`）は入れ子の型の札が無いまま（G-4 の残り。Tunnel は本文も拘束するので実害なし。OD-L3-3） | AB1 の Tunnel `/4` |
 | L3S1-L3 | 由来の拘束により、値を変えない編集（コメント）でも不一致（G-6、OD-L3-4 で採用） | v1.19.0 以降の利用者の負担の評価 |
 | L3S1-L4 | bundle の同じホストの複数 recipe を 1 つの承認で扱えない既知の制限は変わらない（DESIGN §43.7 Limits） | 変更なし |
+| L3S1-L5 | 依頼・記録（`/2`）は鍵なしでも sensitive でない変数名の一覧、sensitive な変数の数、承認の間での変数ごとの値の同一性（鍵付き digest の一致）を示す（§2.5。値は鍵なしでは導けない。独立監査 LOW-1） | AB1 の `/4` で名前の一覧を診断用に持ち続けるかを判断する時 |
