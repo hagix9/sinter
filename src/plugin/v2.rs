@@ -106,8 +106,8 @@ const MAX_ENUM_VALUES: usize = 32;
 pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
     (
         "apache",
-        "0.1.0",
-        "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
+        "0.2.0",
+        "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9",
     ),
     (
         "nginx",
@@ -120,11 +120,11 @@ pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
 /// The bytes are compiled in; a plugin root never supplies them.
 pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[
     (
-        "profiles/apache-0.1.0.profile.toml",
-        "faca4813b93dcf3998965edf9abcfd9a435d6da56749206298a89e2cdf421497",
+        "profiles/apache-0.2.0.profile.toml",
+        "42d45eb5034ddf630626d62075e29eddccb342cf288c4ab1a80c46594ffe4199",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/plugins/first-party/profiles/apache-0.1.0.profile.toml"
+            "/plugins/first-party/profiles/apache-0.2.0.profile.toml"
         )),
     ),
     (
@@ -293,6 +293,23 @@ pub struct ConfigDef {
     /// when the parent exits), refused by `worker_generation`.
     #[serde(default)]
     pub process: Option<String>,
+    /// v1.18.0 P4-R1 (OD-A1): a catalog `mutate` operation without slots
+    /// that is not a recipe handler: the one start a restore may make when
+    /// every safe-start condition holds. Optional; without it, or when the
+    /// trust file does not allow it, a stopped service stays `needs_start`.
+    #[serde(default)]
+    pub start: Option<String>,
+    /// v1.18.0 P4-R1: profile paths key of the directory whose files the
+    /// managed directory may link to (Ubuntu `sites-available`): an
+    /// unmanaged entry that is a link `../<that dir>/<one name>` is mirrored
+    /// into the staged tree as a copy of its regular target.
+    #[serde(default)]
+    pub link_source: Option<String>,
+    /// v1.18.0 P4-R1: profile `units` key of the service (the runtime check
+    /// and the safe start read it with `systemctl show`). Required when a
+    /// supported profile has a `service` table.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -720,6 +737,15 @@ fn scalar_kind(d: &FieldDefV2, kind: &str, ctx: &str) -> Result<Scalar> {
             }
             Scalar::Enum(d.values.clone())
         }
+        // v1.18.0 P4-R1: record kinds, list items only (see field_kind).
+        "redirect" => {
+            no_params(&[])?;
+            Scalar::Redirect
+        }
+        "proxy" => {
+            no_params(&[])?;
+            Scalar::Proxy
+        }
         "path_under" => {
             no_params(&["root"])?;
             match &d.root {
@@ -765,6 +791,11 @@ fn field_kind(d: &FieldDefV2, ctx: &str) -> Result<Kind> {
         k => {
             if d.of.is_some() || d.max_items.is_some() {
                 return Err(bad("of and max_items apply to kind list only"));
+            }
+            if matches!(k, "redirect" | "proxy") {
+                return Err(bad(
+                    "redirect and proxy are list item kinds (kind = \"list\", of = ...)",
+                ));
             }
             Ok(Kind::Scalar(scalar_kind(d, k, ctx)?))
         }
@@ -1407,8 +1438,15 @@ pub struct ConfigSpec {
     pub drain_secs: u64,
     /// Paths key of the `ServerRoot` (`apache.vhost` only).
     pub server_root: Option<String>,
-    /// The master's command name (`child_generation` only).
+    /// The master's command name (`child_generation` only); a profile's
+    /// `names.process` replaces it on that OS.
     pub process: Option<String>,
+    /// The logical start operation (OD-A1), if any.
+    pub start: Option<String>,
+    /// Paths key of the link source directory (Ubuntu `sites-available`).
+    pub link_source: Option<String>,
+    /// Units key of the service.
+    pub unit: Option<String>,
 }
 
 /// The paths of a config type on one target (from its selected profile).
@@ -1421,6 +1459,18 @@ pub struct ConfigPaths {
     pub pidfile: String,
     pub error_log: Option<String>,
     pub server_root: Option<String>,
+    /// v1.18.0 P4-R1: the link source directory, if the type names one.
+    pub link_source: Option<String>,
+    /// v1.18.0 P4-R1: the master's command name on this OS.
+    pub process: Option<String>,
+    /// v1.18.0 P4-R1: the profile's product variables (`Define` lines of the
+    /// staged main file; `${NAME}` in `PidFile`).
+    pub defines: std::collections::BTreeMap<String, String>,
+    /// v1.18.0 P4-R1: path aliases `(link, target)` the profile declares;
+    /// each is checked with `readlink` before a value using it is trusted.
+    pub aliases: Vec<(String, String)>,
+    /// v1.18.0 P4-R1: the service unit on this OS.
+    pub unit: Option<String>,
 }
 
 impl ConfigSpec {
@@ -1460,7 +1510,42 @@ impl ConfigSpec {
                 Some(k) => Some(get(k)?),
                 None => None,
             },
+            link_source: self
+                .link_source
+                .as_ref()
+                .and_then(|k| p.paths.get(k).cloned()),
+            process: p
+                .names
+                .get("process")
+                .cloned()
+                .or_else(|| self.process.clone()),
+            defines: p.defines.clone(),
+            aliases: p
+                .service
+                .as_ref()
+                .map(|s| s.aliases.clone())
+                .unwrap_or_default(),
+            unit: match &self.unit {
+                Some(k) => Some(p.units.get(k).cloned().ok_or_else(|| {
+                    ReasonCode::PathRefused
+                        .msg(format!("OS profile {} has no units entry {}", p.name, k))
+                })?),
+                None => None,
+            },
         })
+    }
+
+    /// The catalog operation ids this type uses on the OS of profile `p`:
+    /// (validator, handler, start).
+    pub fn ops_for<'a>(
+        &'a self,
+        p: &'a super::osprofile::OsProfile,
+    ) -> (&'a str, &'a str, Option<&'a str>) {
+        (
+            p.op(&self.validator),
+            p.op(&self.handler),
+            self.start.as_deref().map(|s| p.op(s)),
+        )
     }
 }
 
@@ -1640,6 +1725,13 @@ fn verify_config(
     if let Some(r) = &cd.server_root {
         keys.push(r);
     }
+    if cd
+        .link_source
+        .as_deref()
+        .is_some_and(|k| !lower_ident(k, 32))
+    {
+        return Err(bad("link_source is a paths key".to_string()));
+    }
     if cd.live_read.len() > 8 || cd.live_read.iter().any(|k| !lower_ident(k, 32)) {
         return Err(bad("live_read lists at most 8 paths keys".to_string()));
     }
@@ -1690,6 +1782,76 @@ fn verify_config(
                 p.name
             )));
         }
+        // v1.18.0 P4-R1: the link source is a sibling of the managed
+        // directory (the only link text mirrored is `../<its name>/<name>`).
+        // Optional per profile (only the Ubuntu layout links its sites).
+        if let Some(ls) = cd.link_source.as_ref().and_then(|k| p.paths.get(k)) {
+            let sib = ls.rsplit_once('/').map(|(d, _)| d) == dir.rsplit_once('/').map(|(d, _)| d);
+            if !sib || ls == dir {
+                return Err(bad(format!(
+                    "OS profile {}: link_source must be a sibling directory of the managed directory",
+                    p.name
+                )));
+            }
+        }
+        // v1.18.0 P4-R1: the operations this OS uses, with the class and
+        // role of the logical ones.
+        let (v, h, st) = (
+            p.op(&cd.validator),
+            p.op(&cd.handler),
+            cd.start.as_deref().map(|s| p.op(s)),
+        );
+        if !catalog
+            .op(v)
+            .is_some_and(|o| o.class() == super::verify::OpClass::Validator)
+        {
+            return Err(bad(format!(
+                "OS profile {}: validator {} is not a validator operation of the catalog",
+                p.name,
+                printable(v)
+            )));
+        }
+        if !catalog.op(h).is_some_and(|o| o.is_handler()) {
+            return Err(bad(format!(
+                "OS profile {}: handler {} is not a handler operation of the catalog",
+                p.name,
+                printable(h)
+            )));
+        }
+        if let Some(st) = st {
+            if !catalog.op(st).is_some_and(start_op_ok) {
+                return Err(bad(format!(
+                    "OS profile {}: start {} is not a mutate operation without slots that is not a handler",
+                    p.name,
+                    printable(st)
+                )));
+            }
+        }
+        match &cd.unit {
+            Some(k) if !p.units.contains_key(k) => {
+                return Err(bad(format!(
+                    "OS profile {} has no units entry {}",
+                    p.name, k
+                )))
+            }
+            None if p.service.is_some() => {
+                return Err(bad(format!(
+                    "OS profile {} describes the service, so the config needs unit = <units key>",
+                    p.name
+                )))
+            }
+            _ => {}
+        }
+        if probe == super::probe::ProbeKind::ChildGeneration {
+            if let Some(n) = p.names.get("process") {
+                if !super::probe::process_name_ok(n) {
+                    return Err(bad(format!(
+                        "OS profile {}: names.process is not a command name",
+                        p.name
+                    )));
+                }
+            }
+        }
     }
     Ok(ConfigSpec {
         render: cd.render.clone(),
@@ -1708,7 +1870,16 @@ fn verify_config(
         drain_secs: cd.drain_secs,
         server_root: cd.server_root.clone(),
         process: cd.process.clone(),
+        start: cd.start.clone(),
+        link_source: cd.link_source.clone(),
+        unit: cd.unit.clone(),
     })
+}
+
+/// A start operation (OD-A1): a mutate operation without slots that is not
+/// a recipe handler.
+fn start_op_ok(o: &super::VerifiedOp) -> bool {
+    o.class() == super::verify::OpClass::Mutate && !o.is_handler() && o.slots().next().is_none()
 }
 
 /// The `format` of a plugin file, read before anything else.

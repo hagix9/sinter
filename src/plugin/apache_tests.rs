@@ -22,10 +22,10 @@ use crate::model::{load_model_with_plugins, Model};
 use crate::result::{Change, Execution, HandlerOutcomeState, Verification};
 use std::os::unix::fs::PermissionsExt;
 
-const CATALOG: &str = include_str!("../../plugins/first-party/catalogs/apache-0.1.0.catalog.toml");
-const PLUGIN: &str = include_str!("../../plugins/first-party/plugins/apache-0.1.0.plugin.toml");
-const PROFILE: &str = include_str!("../../plugins/first-party/profiles/apache-0.1.0.profile.toml");
-const PROFILE_FILE: &str = "profiles/apache-0.1.0.profile.toml";
+const CATALOG: &str = include_str!("../../plugins/first-party/catalogs/apache-0.2.0.catalog.toml");
+const PLUGIN: &str = include_str!("../../plugins/first-party/plugins/apache-0.2.0.plugin.toml");
+const PROFILE: &str = include_str!("../../plugins/first-party/profiles/apache-0.2.0.profile.toml");
+const PROFILE_FILE: &str = "profiles/apache-0.2.0.profile.toml";
 
 const MAIN: &str = "/etc/httpd/conf/httpd.conf";
 const CONFD: &str = "/etc/httpd/conf.d";
@@ -76,7 +76,7 @@ impl Setup {
             std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         write_mode(
-            &root.join("catalogs/apache-0.1.0.catalog.toml"),
+            &root.join("catalogs/apache-0.2.0.catalog.toml"),
             CATALOG,
             0o644,
         );
@@ -85,7 +85,7 @@ impl Setup {
             &sha256_hex(profile.as_bytes()),
         );
         write_mode(
-            &root.join("plugins/apache-0.1.0.plugin.toml"),
+            &root.join("plugins/apache-0.2.0.plugin.toml"),
             &plugin,
             0o644,
         );
@@ -104,10 +104,10 @@ impl Setup {
 
     fn write_trust(&self) {
         let t = format!(
-            "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = {}\nallowed_mutate = {}\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n",
+            "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = {}\nallowed_mutate = {}\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\n",
             sha256_hex(CATALOG.as_bytes()),
-            if self.validator { "[\"check\"]" } else { "[]" },
-            if self.handler { "[\"reload\"]" } else { "[]" },
+            if self.validator { "[\"check\", \"check_apache2\"]" } else { "[]" },
+            if self.handler { "[\"reload\", \"reload_apache2\"]" } else { "[]" },
             sha256_hex(self.plugin.as_bytes())
         );
         write_mode(&self.root.join("trust.toml"), &t, 0o600);
@@ -121,7 +121,7 @@ impl Setup {
             v2: V2Registry {
                 plugins: vec![(
                     "apache".into(),
-                    "0.1.0".into(),
+                    "0.2.0".into(),
                     sha256_hex(self.plugin.as_bytes()),
                 )],
                 data: vec![(
@@ -140,7 +140,7 @@ impl Setup {
     }
 }
 
-const HEAD: &str = "version: 1\nplugins:\n  - { id: apache, version: 0.1.0 }\n";
+const HEAD: &str = "version: 1\nplugins:\n  - { id: apache, version: 0.2.0 }\n";
 const HANDLER: &str =
     "handlers:\n  - { id: reload-httpd, type: plugin, plugin: apache, op: reload }\n";
 
@@ -175,12 +175,84 @@ fn exited(code: i32, out: &str) -> Output {
     }
 }
 
+/// v1.18.0 P4-R1: a `systemctl show` answer of the plugin's property list
+/// for the EL unit as the profile expects it, with the given state.
+#[allow(clippy::too_many_arguments)]
+fn el_show(
+    active: &str,
+    sub: &str,
+    main: u32,
+    inv: &str,
+    result: &str,
+    exec_main: u32,
+    code: u32,
+    status: u32,
+) -> Output {
+    show_with(active, sub, main, inv, result, exec_main, code, status, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_with(
+    active: &str,
+    sub: &str,
+    main: u32,
+    inv: &str,
+    result: &str,
+    exec_main: u32,
+    code: u32,
+    status: u32,
+    over: &[(&str, &str)],
+) -> Output {
+    let mut m: std::collections::BTreeMap<&str, String> = [
+        ("LoadState", "loaded".to_string()),
+        ("ActiveState", active.to_string()),
+        ("SubState", sub.to_string()),
+        ("Result", result.to_string()),
+        ("InvocationID", inv.to_string()),
+        ("MainPID", main.to_string()),
+        ("ExecMainPID", exec_main.to_string()),
+        ("ExecMainCode", code.to_string()),
+        ("ExecMainStatus", status.to_string()),
+        ("NRestarts", "0".to_string()),
+        ("FragmentPath", "/usr/lib/systemd/system/httpd.service".to_string()),
+        ("DropInPaths", String::new()),
+        ("ExecStart", "{ path=/usr/sbin/httpd ; argv[]=/usr/sbin/httpd $OPTIONS -DFOREGROUND ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }".to_string()),
+        ("ExecReload", "{ path=/usr/sbin/httpd ; argv[]=/usr/sbin/httpd $OPTIONS -k graceful ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }".to_string()),
+        ("Environment", "LANG=C".to_string()),
+        ("EnvironmentFiles", String::new()),
+        ("RootDirectory", String::new()),
+        ("RootImage", String::new()),
+    ]
+    .into_iter()
+    .collect();
+    for (k, v) in over {
+        m.insert(k, v.to_string());
+    }
+    // systemd leaves EnvironmentFiles out when the unit has none (measured
+    // on the six targets in P4-R1); the answers here do the same.
+    if m.get("EnvironmentFiles").is_some_and(|v| v.is_empty()) {
+        m.remove("EnvironmentFiles");
+    }
+    exited(
+        0,
+        &m.iter()
+            .map(|(k, v)| format!("{}={}\n", k, v))
+            .collect::<String>(),
+    )
+}
+
+/// The unit running with master 100 (invocation `inv-a`).
+fn el_running() -> Output {
+    el_show("active", "running", 100, "inv-a", "success", 100, 0, 0)
+}
+
 /// Rocky Linux 10 aarch64 with the httpd package's files, the unit active.
 fn host() -> FakeTarget {
     let mut t = FakeTarget::rocky10()
         .as_root()
         .with_fake_fs()
         .with_fs_dir("/etc/httpd")
+        .with_fs_dir("/etc/sysconfig")
         .with_fs_dir("/etc/httpd/conf")
         .with_fs_dir("/etc/httpd/conf.modules.d")
         .with_fs_dir(CONFD)
@@ -195,7 +267,13 @@ fn host() -> FakeTarget {
             ERROR_LOG,
             "[Wed Oct 02 00:00:00.000000 2026] [mpm_event:notice] [pid 100:tid 100] AH00489: Apache/2.4.63 configured -- resuming normal operations\n",
         )
-        .with_service("httpd.service", ("loaded", "active", "enabled"));
+        .with_service("httpd.service", ("loaded", "active", "enabled"))
+        // v1.18.0 P4-R1: the runtime check (OD-A4) reads the unit; by
+        // default it is not running (no MainPID cross-check, no safe start).
+        .with_unit_show(
+            "httpd.service",
+            vec![el_show("inactive", "dead", 0, "", "success", 0, 0, 0)],
+        );
     t.arch = "aarch64".into();
     t
 }
@@ -300,7 +378,7 @@ fn the_shipped_plugin_loads_and_its_examples_check() {
 #[test]
 fn describe_and_list_show_the_embedded_apache_plugin() {
     let src = super::describe::Sources::release();
-    let r = super::describe::describe(&src, "apache", "0.1.0", None).unwrap();
+    let r = super::describe::describe(&src, "apache", "0.2.0", None).unwrap();
     assert_eq!(r.plugin.format, 2);
     let names: Vec<&str> = r.plugin.types.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["apache.install", "apache.vhost"]);
@@ -313,7 +391,17 @@ fn describe_and_list_show_the_embedded_apache_plugin() {
         .iter()
         .map(|o| format!("{}:{}", o.id, o.class))
         .collect();
-    assert_eq!(ops, ["check:validator", "reload:mutate"]);
+    assert_eq!(
+        ops,
+        [
+            "check:validator",
+            "check_apache2:validator",
+            "reload:mutate",
+            "reload_apache2:mutate",
+            "start:mutate",
+            "start_apache2:mutate"
+        ]
+    );
 }
 
 #[test]
@@ -421,11 +509,30 @@ fn the_config_keys_are_bound_to_their_renderer_and_probe() {
 fn an_unsupported_os_or_architecture_is_refused() {
     let s = Setup::new();
     let m = s.model(&site(DOCS)).unwrap();
-    let mut x86 = host();
-    x86.arch = "x86_64".into();
+    // P4-R1: only measured (os, version, arch) rows are profiles. An OS
+    // name on a measured row with another architecture or version, or an
+    // OS that was never measured, stays refused.
+    let mut rocky9_arm = FakeTarget::rocky9().as_root().with_fake_fs();
+    rocky9_arm.arch = "aarch64".into();
+    let mut alma10_arm = host();
+    alma10_arm.os_release = alma10_arm
+        .os_release
+        .replace("ID=\"rocky\"", "ID=\"almalinux\"");
     let mut ubuntu = FakeTarget::ubuntu2404().as_root().with_fake_fs();
     ubuntu.arch = "aarch64".into();
-    for fake in [FakeTarget::rocky9().as_root().with_fake_fs(), ubuntu, x86] {
+    let mut ubuntu2604 = FakeTarget::ubuntu2604().as_root().with_fake_fs();
+    ubuntu2604.arch = "aarch64".into();
+    let mut rocky8 = FakeTarget::rocky9().as_root().with_fake_fs();
+    rocky8.os_release = rocky8
+        .os_release
+        .replace("VERSION_ID=\"9.4\"", "VERSION_ID=\"8.10\"");
+    let mut debian = FakeTarget::ubuntu2404().as_root().with_fake_fs();
+    debian.os_release = "ID=debian\nVERSION_ID=\"13\"\n".into();
+    let mut centos = host();
+    centos.os_release = centos.os_release.replace("ID=\"rocky\"", "ID=\"centos\"");
+    for fake in [
+        rocky9_arm, alma10_arm, ubuntu, ubuntu2604, rocky8, debian, centos,
+    ] {
         let r = run(&m, Mode::Plan, fake);
         let d = docs(&r);
         assert_eq!(d.execution, Execution::Failed);
@@ -600,7 +707,7 @@ fn plan_shows_a_new_file_and_changes_nothing() {
         d.notes
     );
     assert!(
-        d.notes.iter().any(|n| n.contains("plugin=apache@0.1.0")),
+        d.notes.iter().any(|n| n.contains("plugin=apache@0.2.0")),
         "{:?}",
         d.notes
     );
@@ -1079,7 +1186,7 @@ fn a_later_failure_restores_without_a_reload_with_the_factual_wording() {
 #[test]
 fn the_guide_recipe_loads_and_plans_on_the_supported_host() {
     let s = Setup::new();
-    let recipe = "version: 1\nplugins:\n  - { id: apache, version: 0.1.0 }\nhandlers:\n  - { id: reload-httpd, type: plugin, plugin: apache, op: reload }\nresources:\n  - id: httpd\n    type: apache.install\n    with: {}\n  - id: docs\n    type: apache.vhost\n    with:\n      name: docs\n      port: [80]\n      server_name: [docs.example.org, www.docs.example.org]\n      document_root: /var/www/docs\n    notify: [reload-httpd]\n    depends_on: [httpd]\n";
+    let recipe = "version: 1\nplugins:\n  - { id: apache, version: 0.2.0 }\nhandlers:\n  - { id: reload-httpd, type: plugin, plugin: apache, op: reload }\nresources:\n  - id: httpd\n    type: apache.install\n    with: {}\n  - id: docs\n    type: apache.vhost\n    with:\n      name: docs\n      port: [80]\n      server_name: [docs.example.org, www.docs.example.org]\n      document_root: /var/www/docs\n    notify: [reload-httpd]\n    depends_on: [httpd]\n";
     let m = s.model(recipe).unwrap();
     let ids: Vec<&str> = m.resources.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["httpd/package", "httpd/service", "docs"]);
@@ -1171,7 +1278,7 @@ fn l1_an_impossible_restore_after_the_parent_exited_names_the_stopped_service() 
     assert!(why.contains("; restore_impossible: "), "{}", why);
     assert!(
         why.contains(
-            "the service was not reloaded again because nothing was restored (it is not running; "
+            "the service was not reloaded again because nothing was restored (it is not running and Sinter did not start it; "
         ),
         "{}",
         why
@@ -1191,7 +1298,7 @@ fn l1_an_impossible_restore_after_the_parent_exited_names_the_stopped_service() 
     let d = docs(&r).reason.as_deref().unwrap().to_string();
     assert!(d.starts_with("not reverted: "), "{}", d);
     assert!(
-        d.ends_with("; the service is not running (Sinter does not start it)"),
+        d.ends_with("; the service is not running (Sinter did not start it)"),
         "{}",
         d
     );
@@ -1226,16 +1333,19 @@ fn l1_l2_needs_start_and_running_states_are_named_consistently() {
         why
     );
     assert!(why.contains("or the start fails the same way"), "{}", why);
-    assert!(h
-        .provenance
-        .as_deref()
-        .unwrap()
-        .contains(" restore_class=needs_start service_after_restore=stopped"));
+    assert!(
+        h.provenance
+            .as_deref()
+            .unwrap()
+            .contains(" restore_class=needs_start service_after_restore=stopped"),
+        "{:?}",
+        h.provenance
+    );
     assert!(docs(&r)
         .reason
         .as_deref()
         .unwrap()
-        .ends_with("; the service is not running (Sinter does not start it)"));
+        .ends_with("; the service is not running (Sinter did not start it)"));
 
     // A restore confirmed by a second graceful restart: running.
     let mut q = vec![named(100, "httpd"), ps(&[(101, 100, 500)])];
@@ -1281,12 +1391,12 @@ fn mixed_ctx(tmp: &tempfile::TempDir) -> (PluginContext, PathBuf) {
         std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     write_mode(
-        &root.join("catalogs/apache-0.1.0.catalog.toml"),
+        &root.join("catalogs/apache-0.2.0.catalog.toml"),
         CATALOG,
         0o644,
     );
     write_mode(
-        &root.join("plugins/apache-0.1.0.plugin.toml"),
+        &root.join("plugins/apache-0.2.0.plugin.toml"),
         PLUGIN,
         0o644,
     );
@@ -1301,7 +1411,7 @@ fn mixed_ctx(tmp: &tempfile::TempDir) -> (PluginContext, PathBuf) {
         0o644,
     );
     let t = format!(
-        "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\"]\nallowed_mutate = [\"reload\"]\n\n[[catalog]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\"]\nallowed_mutate = [\"reload\"]\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n\n[[plugin]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n",
+        "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\", \"check_apache2\"]\nallowed_mutate = [\"reload\", \"reload_apache2\"]\n\n[[catalog]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\"]\nallowed_mutate = [\"reload\"]\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\n\n[[plugin]]\nid = \"nginx\"\nversion = \"0.1.0\"\nsha256 = \"{}\"\n",
         sha256_hex(CATALOG.as_bytes()),
         sha256_hex(NG_CATALOG.as_bytes()),
         sha256_hex(PLUGIN.as_bytes()),
@@ -1316,7 +1426,7 @@ fn mixed_ctx(tmp: &tempfile::TempDir) -> (PluginContext, PathBuf) {
             plugins: vec![
                 (
                     "apache".into(),
-                    "0.1.0".into(),
+                    "0.2.0".into(),
                     sha256_hex(PLUGIN.as_bytes()),
                 ),
                 (
@@ -1373,7 +1483,7 @@ fn l3_a_mixed_nginx_and_apache_run_keeps_the_no_reload_allow_list_per_plugin() {
     let tmp = tempfile::tempdir().unwrap();
     let (ctx, boundary) = mixed_ctx(&tmp);
     let recipe = format!(
-        "version: 1\nplugins:\n  - {{ id: nginx, version: 0.1.0 }}\n  - {{ id: apache, version: 0.1.0 }}\nhandlers:\n  - {{ id: reload-nginx, type: plugin, plugin: nginx, op: reload }}\n  - {{ id: reload-httpd, type: plugin, plugin: apache, op: reload }}\nresources:\n  - id: ndocs\n    type: nginx.site\n    with: {{ name: docs, listen: [8081], root: /var/www/docs, index: [index.html] }}\n    notify: [reload-nginx]\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n    depends_on: [ndocs]\n  - id: fails\n    type: file\n    depends_on: [docs]\n    with:\n      path: /var/lib/p4-missing-parent/x.txt\n      content: x\n",
+        "version: 1\nplugins:\n  - {{ id: nginx, version: 0.1.0 }}\n  - {{ id: apache, version: 0.2.0 }}\nhandlers:\n  - {{ id: reload-nginx, type: plugin, plugin: nginx, op: reload }}\n  - {{ id: reload-httpd, type: plugin, plugin: apache, op: reload }}\nresources:\n  - id: ndocs\n    type: nginx.site\n    with: {{ name: docs, listen: [8081], root: /var/www/docs, index: [index.html] }}\n    notify: [reload-nginx]\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n    depends_on: [ndocs]\n  - id: fails\n    type: file\n    depends_on: [docs]\n    with:\n      path: /var/lib/p4-missing-parent/x.txt\n      content: x\n",
         DOCS
     );
     let p = boundary.join("r.yml");
@@ -1448,7 +1558,7 @@ fn n1_a_parent_that_exits_on_the_second_reload_is_reported_stopped() {
         why
     );
     assert!(
-        why.contains("the service is not running after that reload; "),
+        why.contains("the service is not running after that reload and Sinter did not start it; "),
         "{}",
         why
     );
@@ -1467,7 +1577,7 @@ fn n1_a_parent_that_exits_on_the_second_reload_is_reported_stopped() {
     let d = docs(&r).reason.as_deref().unwrap().to_string();
     assert!(d.starts_with("reverted on disk: "), "{}", d);
     assert!(
-        d.ends_with("; the service is not running (Sinter does not start it)"),
+        d.ends_with("; the service is not running (Sinter did not start it)"),
         "{}",
         d
     );
@@ -1517,4 +1627,1412 @@ fn ri1_a_restore_without_a_reload_of_a_file_changed_by_someone_else_is_impossibl
         b"# edited\n",
         "the other change is never overwritten"
     );
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P4-R1 (OD-A1): the safe start after a restore.
+// ---------------------------------------------------------------------------
+
+impl Setup {
+    /// The trust file with the start operations allowed as well.
+    fn allow_start(&self) {
+        let t = format!(
+            "format = 1\n\n[[catalog]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\nattested_observe = []\nattested_validator = [\"check\", \"check_apache2\"]\nallowed_mutate = [\"reload\", \"reload_apache2\", \"start\", \"start_apache2\"]\n\n[[plugin]]\nid = \"apache\"\nversion = \"0.2.0\"\nsha256 = \"{}\"\n",
+            sha256_hex(CATALOG.as_bytes()),
+            sha256_hex(self.plugin.as_bytes())
+        );
+        write_mode(&self.root.join("trust.toml"), &t, 0o600);
+    }
+}
+
+/// The unit as the failed graceful restart leaves it (measured, WA-10):
+/// failed, exit-code, same invocation, ExecMainPID the old master.
+fn el_failed() -> Output {
+    el_show("failed", "failed", 0, "inv-a", "exit-code", 100, 1, 1)
+}
+
+/// The unit started again: a new invocation, master 100 (the pidfile).
+fn el_restarted() -> Output {
+    el_show("active", "running", 100, "inv-b", "success", 100, 0, 0)
+}
+
+const EMERG: &str = "[Wed Oct 02 00:00:01.000000 2026] [core:emerg] [pid 100:tid 100] (98)Address already in use: AH00072: make_sock: could not bind to address [::]:81\n";
+
+/// A WA-10 run (the graceful restart stops the service) on a host whose
+/// unit answers `shows` in order and whose `ps` answers `ps_q`.
+fn wa10(shows: Vec<Output>, ps_q: Vec<Output>, httpd: Vec<Output>) -> FakeTarget {
+    let mut t = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", ps_q)
+        .with_observations("httpd", httpd)
+        // The error log after the reload, then after a start (no new line).
+        .with_observations_at("tail", ERROR_LOG, vec![exited(0, EMERG), exited(0, "")]);
+    t.unit_shows.insert("httpd.service".into(), shows.into());
+    t
+}
+
+fn wa10_ps() -> Vec<Output> {
+    vec![
+        named(100, "httpd"),
+        ps(&[(101, 100, 500), (102, 100, 500)]),
+        gone(),
+        gone(),
+    ]
+}
+
+fn cmds(r: &RunReport) -> Vec<String> {
+    r.commands
+        .iter()
+        .map(|c| format!("{} {}", c.program, c.args.join(" ")))
+        .collect()
+}
+
+fn starts(r: &RunReport) -> usize {
+    r.commands
+        .iter()
+        .filter(|c| {
+            c.program.ends_with("systemctl") && c.args.first().is_some_and(|a| a == "start")
+        })
+        .count()
+}
+
+/// The `ps` answers of a WA-10 run whose safe start goes as far as the
+/// confirmation (restore check, condition 5, then the new master).
+fn wa10_ps_started() -> Vec<Output> {
+    [
+        wa10_ps(),
+        vec![
+            gone(),
+            gone(),
+            named(100, "httpd"),
+            named(100, "httpd"),
+            ps(&[(201, 100, 0)]),
+        ],
+    ]
+    .concat()
+}
+
+fn three_ok() -> Vec<Output> {
+    vec![exited(0, ""), exited(0, ""), exited(0, "")]
+}
+
+#[test]
+fn r1_od_a1_a_service_stopped_by_this_reload_is_started_once_and_the_apply_stays_failed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.starts_with("handler reload-httpd: reload_failed: "),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=started)"), "{}", why);
+    assert!(
+        why.contains(
+            "Sinter started it once with start and confirmed it running on the restored files"
+        ),
+        "{}",
+        why
+    );
+    assert!(why.ends_with("; the original failure stands"), "{}", why);
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains(" safe_start=attempted safe_start=confirmed restore_class=started service_after_restore=running"),
+        "{}",
+        prov
+    );
+    assert_eq!(starts(&r), 1, "exactly one start");
+    assert_eq!(reloads(&r), 1, "no second reload");
+    let d = docs(&r).reason.as_deref().unwrap();
+    assert!(
+        d.starts_with("reverted: the previous file was restored and the stopped service was started once and confirmed on it (OD-P4 restored, restore_class=started)"),
+        "{}",
+        d
+    );
+    // The live configuration was validated before the start.
+    assert_eq!(validations(&r).len(), 3);
+}
+
+/// Runs a WA-10 apply that must end needs_start without any start; returns
+/// the handler reason.
+fn not_started(s: &Setup, fake: FakeTarget) -> String {
+    let m = s.model(&site(DOCS)).unwrap();
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert_eq!(starts(&r), 0, "no start: {:?}", h.reason);
+    let why = h.reason.as_deref().unwrap().to_string();
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+    assert!(
+        h.provenance
+            .as_deref()
+            .unwrap()
+            .contains(" restore_class=needs_start service_after_restore=stopped"),
+        "{:?}",
+        h.provenance
+    );
+    assert!(docs(&r)
+        .reason
+        .as_deref()
+        .unwrap()
+        .ends_with("; the service is not running (Sinter did not start it)"));
+    why
+}
+
+#[test]
+fn r1_od_a1_without_the_start_operation_allowed_the_service_stays_needs_start() {
+    let s = Setup::new();
+    let why = not_started(
+        &s,
+        wa10(
+            vec![
+                el_running(),
+                el_running(),
+                el_failed(),
+                el_failed(),
+                el_restarted(),
+            ],
+            wa10_ps_started(),
+            three_ok(),
+        ),
+    );
+    assert!(
+        why.contains("the safe start was not attempted: the trust file does not allow operation start (allowed_mutate)"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn r1_od_a1_each_unmet_condition_keeps_needs_start_and_names_it() {
+    let reloading = el_show("reloading", "reload", 0, "inv-a", "success", 100, 0, 0);
+    let stopped = el_show("inactive", "dead", 0, "inv-a", "success", 100, 0, 0);
+    let other = el_show("active", "running", 300, "inv-c", "success", 300, 0, 0);
+    let restarted_fail = show_with(
+        "failed",
+        "failed",
+        0,
+        "inv-a",
+        "exit-code",
+        100,
+        1,
+        1,
+        &[("NRestarts", "1")],
+    );
+    let inactive = el_show("inactive", "dead", 0, "", "success", 0, 0, 0);
+    /// (label, unit answers, validator answers, emerg line logged, reason)
+    type Case<'a> = (&'a str, Vec<Output>, Option<Vec<Output>>, bool, &'a str);
+    let cases: Vec<Case> = vec![
+        // 1. Not running before the apply (an operator had stopped it).
+        ("not running before", vec![inactive.clone(), el_running(), el_failed()], None, true,
+         "httpd.service was not running before this apply (inactive/dead"),
+        // 2a. Restarted by someone else between the view and the reload.
+        ("changed before the reload", vec![el_running(), other.clone(), el_failed()], None, true,
+         "httpd.service changed between the start of this apply and the reload (someone else restarted or stopped it)"),
+        // 2b. Stopped by someone else (a clean stop, not the failure).
+        ("stopped by someone else", vec![el_running(), el_running(), stopped], None, true,
+         "is not in the state this reload's failure leaves (failed, exit-code, same invocation and main process); it may have been stopped or restarted by someone else (inactive/dead result=success"),
+        // 2b. Restarted by systemd (Restart=) in between.
+        ("restarted by systemd", vec![el_running(), el_running(), restarted_fail], None, true,
+         "is not in the state this reload's failure leaves"),
+        // 2b. Still in the transition after the bound.
+        ("transition", vec![el_running(), el_running(), reloading], None, true,
+         "httpd.service did not leave its transition within 120 s (reloading/reload"),
+        // 3. No emerg/alert line after the reload.
+        ("no emerg", vec![el_running(), el_running(), el_failed()], None, false,
+         "the safe start was not attempted: no emerg or alert line after the reload in the error log"),
+        // 4. The whole live configuration does not validate.
+        ("live invalid", vec![el_running(), el_running(), el_failed()],
+         Some(vec![exited(0, ""), exited(0, ""), exited(1, "")]), true,
+         "the safe start was not attempted: "),
+        // 5. Someone acted after the restore.
+        ("changed after the restore", vec![el_running(), el_running(), el_failed(), other], None, true,
+         "httpd.service changed after the restore (active/running"),
+    ];
+    for (label, shows, httpd, emerg, want) in cases {
+        let s = Setup::new();
+        s.allow_start();
+        let mut fake = host()
+            .with_fs_file(PIDFILE, "100\n")
+            .with_observations("ps", wa10_ps_started())
+            .with_observations("httpd", httpd.unwrap_or_else(three_ok));
+        if emerg {
+            fake = fake.with_observations_at("tail", ERROR_LOG, vec![exited(0, EMERG)]);
+        }
+        fake.unit_shows.insert("httpd.service".into(), shows.into());
+        let why = not_started(&s, fake);
+        assert!(why.contains(want), "{}: {}", label, why);
+        if label == "live invalid" {
+            assert!(
+                why.contains("refused") || why.contains("exit 1"),
+                "{}: {}",
+                label,
+                why
+            );
+        }
+    }
+}
+
+#[test]
+fn r1_od_a1_a_start_that_is_not_confirmed_is_never_retried() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // The unit stays failed after the start: one start, then needs_start.
+    let fake = wa10(
+        vec![el_running(), el_running(), el_failed(), el_failed()],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed);
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the service was not confirmed within 30 s (failed/failed"),
+        "{}",
+        why
+    );
+    assert!(why.contains("; not retried"), "{}", why);
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+    assert!(h
+        .provenance
+        .as_deref()
+        .unwrap()
+        .contains(" safe_start=attempted restore_class=needs_start"));
+    // P4-R1 real-host finding: the resource row must not say that Sinter
+    // did not start the service after it attempted the one start.
+    let d = docs(&r).reason.as_deref().unwrap();
+    assert!(
+        d.ends_with("; the service is not running (one start was attempted and did not succeed; not retried)"),
+        "{}",
+        d
+    );
+    assert!(!d.contains("Sinter did not start it"), "{}", d);
+}
+
+#[test]
+fn r1_od_a1_a_start_whose_operation_fails_says_not_retried_once() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // The start operation itself exits 1 (the real-host x2/Lima case).
+    let mut fake = wa10(
+        vec![el_running(), el_running(), el_failed(), el_failed()],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    fake.manager
+        .verb_override
+        .insert("start".into(), exited(1, ""));
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was attempted and did not succeed"),
+        "{}",
+        why
+    );
+    assert_eq!(why.matches("(not retried)").count(), 1, "{}", why);
+}
+
+#[test]
+fn r1_od_a1_plan_and_audit_never_start_or_read_more_than_the_unit() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = wa10(vec![el_running()], vec![named(100, "httpd")], vec![]);
+    let r = run(&m, Mode::Plan, fake);
+    assert_eq!(starts(&r), 0);
+    assert_eq!(reloads(&r), 0);
+    assert!(validations(&r).is_empty());
+    assert!(
+        r.commands.iter().all(|c| !c.program.ends_with("systemctl")
+            || c.args
+                .first()
+                .is_some_and(|a| a == "show" || a == "is-active" || a == "is-enabled")),
+        "{:#?}",
+        cmds(&r)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P4-R1 (OD-A4): what decides the configuration the service reads.
+// ---------------------------------------------------------------------------
+
+/// A plan on `fake`: Ok(report) with the docs resource succeeded, or the
+/// refusal (a refusal of the view stops the run before any change).
+fn plan_outcome(s: &Setup, with: &str, fake: FakeTarget) -> std::result::Result<RunReport, String> {
+    let m = s.model(&site(with)).unwrap();
+    match Engine::new(m, opts(Mode::Plan, fake)).unwrap().run() {
+        Ok(r) => {
+            let d = docs(&r);
+            if d.execution == Execution::Succeeded {
+                Ok(r)
+            } else {
+                Err(d.reason.clone().unwrap_or_default())
+            }
+        }
+        Err(e) => Err(e.message),
+    }
+}
+
+fn planned(s: &Setup, with: &str, fake: FakeTarget) -> RunReport {
+    match plan_outcome(s, with, fake) {
+        Ok(r) => r,
+        Err(e) => panic!("expected a plan, got: {}", e),
+    }
+}
+
+fn refused(s: &Setup, with: &str, fake: FakeTarget) -> String {
+    match plan_outcome(s, with, fake) {
+        Ok(r) => panic!("expected a refusal: {:?}", docs(&r).reason),
+        Err(e) => e,
+    }
+}
+
+fn host_with_show(show: Output) -> FakeTarget {
+    let mut t = host().with_fs_file(PIDFILE, "100\n");
+    t.unit_shows
+        .insert("httpd.service".into(), vec![show].into());
+    t
+}
+
+#[test]
+fn r1_od_a4_el_runtime_overrides_are_refused_before_anything_is_published() {
+    let s = Setup::new();
+    // The measured package state passes (running, pidfile = MainPID).
+    planned(&s, DOCS, host_with_show(el_running()));
+    let over = |k: &'static str, v: &'static str| {
+        show_with(
+            "active",
+            "running",
+            100,
+            "inv-a",
+            "success",
+            100,
+            0,
+            0,
+            &[(k, v)],
+        )
+    };
+    let cases: Vec<(&str, Output, &str)> = vec![
+        ("drop-in", over("DropInPaths", "/etc/systemd/system/httpd.service.d/override.conf"),
+         "httpd.service has systemd drop-ins (/etc/systemd/system/httpd.service.d/override.conf)"),
+        ("ExecStart -f", over("ExecStart", "{ path=/usr/sbin/httpd ; argv[]=/usr/sbin/httpd $OPTIONS -f /srv/other.conf -DFOREGROUND ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+         "ExecStart of httpd.service is not what the OS profile expects"),
+        ("ExecReload -d", over("ExecReload", "{ path=/usr/sbin/httpd ; argv[]=/usr/sbin/httpd -d /srv $OPTIONS -k graceful ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+         "ExecReload of httpd.service is not what the OS profile expects"),
+        ("Environment", over("Environment", "LANG=C OPTIONS=-DFOO"),
+         "Environment of httpd.service is not what the OS profile expects"),
+        ("EnvironmentFile", over("EnvironmentFiles", "/etc/sysconfig/httpd (ignore_errors=yes)"),
+         "EnvironmentFiles of httpd.service is not what the OS profile expects"),
+        ("unit file", over("FragmentPath", "/etc/systemd/system/httpd.service"),
+         "the unit file (FragmentPath) of httpd.service"),
+        ("pidfile", el_show("active", "running", 300, "inv-a", "success", 300, 0, 0),
+         "httpd.service is running but /run/httpd/httpd.pid does not name its main process"),
+    ];
+    for (label, show, want) in cases {
+        let why = refused(&s, DOCS, host_with_show(show));
+        assert!(
+            why.starts_with("docs: path_refused: "),
+            "{}: {}",
+            label,
+            why
+        );
+        assert!(why.contains(want), "{}: {}", label, why);
+    }
+    // /etc/sysconfig/httpd: absent (measured) or without OPTIONS passes;
+    // OPTIONS or a line Sinter cannot read statically refuses.
+    let with_sysconfig =
+        |body: &str| host_with_show(el_running()).with_fs_file("/etc/sysconfig/httpd", body);
+    planned(&s, DOCS, with_sysconfig("# defaults\nOPTIONS=\nLANG=C\n"));
+    for (body, want) in [
+        (
+            "OPTIONS=-DFOO\n",
+            "/etc/sysconfig/httpd sets OPTIONS (line 1)",
+        ),
+        ("OPTIONS=\"-f /srv/x.conf\"\n", "sets OPTIONS"),
+        (
+            "X=$(touch /tmp/x)\n",
+            "line 1 is not a plain NAME=VALUE assignment",
+        ),
+        (". /etc/other\n", "is not a plain NAME=VALUE assignment"),
+    ] {
+        let why = refused(&s, DOCS, with_sysconfig(body));
+        assert!(why.contains(want), "{:?}: {}", body, why);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P4-R1 (OD-A3): redirect, proxy, listen and enabled through the
+// pipeline; the Listen precheck (WA-10).
+// ---------------------------------------------------------------------------
+
+const SS_80: &str = "LISTEN 0      511          0.0.0.0:80        0.0.0.0:*\nLISTEN 0      511             [::]:80           [::]:*\n";
+
+#[test]
+fn r1_listen_needs_a_free_port_the_selinux_policy_allows() {
+    let s = Setup::new();
+    let with = |port: u32| {
+        format!(
+            "{{ name: docs, port: [{}], server_name: [docs.example.org], document_root: /var/www/docs, listen: true }}",
+            port
+        )
+    };
+    // 8443 is in http_port_t and free: planned (ss was asked, read-only).
+    let fake = host_with_show(el_running()).with_observations("ss", vec![exited(0, SS_80)]);
+    let r = planned(&s, &with(8443), fake);
+    assert!(r
+        .commands
+        .iter()
+        .any(|c| c.program == "/usr/sbin/ss" && c.args == ["-H", "-l", "-t", "-n"]));
+    // 8081 is not in http_port_t: refused without asking ss.
+    let why = refused(&s, &with(8081), host_with_show(el_running()));
+    assert!(why.contains("Listen 8081: the port is not one the SELinux policy lets httpd bind by default (http_port_t: 80, 81, 443, 488, 8008, 8009, 8443, 9000)"), "{}", why);
+    assert!(why.contains("Sinter does not change SELinux"), "{}", why);
+    // 80 is busy (the package's own Listen 80): refused before publication.
+    let fake = host_with_show(el_running()).with_observations("ss", vec![exited(0, SS_80)]);
+    let why = refused(&s, &with(80), fake);
+    assert!(
+        why.contains("Listen 80: the port is already listened on"),
+        "{}",
+        why
+    );
+    // ss that does not answer completely: observe_failed, never guessed.
+    let fake = host_with_show(el_running()).with_observations("ss", vec![exited(1, "")]);
+    let why = refused(&s, &with(8443), fake);
+    assert!(why.starts_with("docs: observe_failed: "), "{}", why);
+    // Apply with a busy port publishes nothing and reloads nothing.
+    let m = s.model(&site(&with(80))).unwrap();
+    let r = run(
+        &m,
+        Mode::Apply,
+        host_with_show(el_running()).with_observations("ss", vec![exited(0, SS_80)]),
+    );
+    // The view refuses before the validator, the publication or a reload.
+    let d = docs(&r);
+    assert_eq!(d.execution, Execution::Failed);
+    assert!(d
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("Listen 80: the port is already listened on"));
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_eq!(reloads(&r), 0);
+    assert!(validations(&r).is_empty());
+    // P4-R1 real-host finding: audit compares state only. A port that is
+    // busy (or not in http_port_t) is drift, never an audit error, and
+    // audit does not even ask ss.
+    for port in [80, 8081] {
+        let m = s.model(&site(&with(port))).unwrap();
+        let a = audit_docs(
+            &m,
+            host_with_show(el_running()).with_observations("ss", vec![exited(0, SS_80)]),
+        );
+        assert_eq!(a.status, AuditResourceStatus::Drift, "{:?}", a);
+    }
+}
+
+#[test]
+fn r1_redirect_proxy_and_enabled_false_go_through_validation_and_the_reload() {
+    let s = Setup::new();
+    let with = "{ name: docs, port: [80], server_name: [docs.example.org], document_root: /var/www/docs, redirect: [{ path: /old, to: \"https://docs.example.org/new\" }], proxy: [{ path: /api/, backend: \"http://127.0.0.1:8008/\" }] }";
+    let m = s.model(&site(with)).unwrap();
+    let mut q = vec![named(100, "httpd"), ps(&[(101, 100, 500)])];
+    for _ in 0..3 {
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(401, 100, 0)]));
+    }
+    let fake = host_with_show(el_running())
+        .with_observations("ps", q)
+        .with_observations("httpd", vec![exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(
+        docs(&r).execution,
+        Execution::Succeeded,
+        "{:?}",
+        docs(&r).reason
+    );
+    let body = String::from_utf8(
+        r.fake_fs
+            .as_ref()
+            .unwrap()
+            .file_bytes(SITE)
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains("    Redirect 301 /old https://docs.example.org/new\n    ProxyPass /api/ http://127.0.0.1:8008/\n    ProxyPassReverse /api/ http://127.0.0.1:8008/\n"), "{}", body);
+    assert_eq!(validations(&r).len(), 1);
+    assert_eq!(reloads(&r), 1);
+    // enabled: false renders the note only, validated and reloaded like any
+    // change (EL loads proxy by default; no module check on EL).
+    let off = "{ name: docs, port: [80], server_name: [docs.example.org], document_root: /var/www/docs, enabled: false }";
+    let r = planned(&s, off, host_with_show(el_running()));
+    assert_eq!(docs(&r).change, Change::Changed);
+    // Arbitrary directives have no field: an unknown key is refused at load.
+    let raw = "{ name: docs, port: [80], server_name: [docs.example.org], document_root: /var/www/docs, directives: [\"LoadModule x y\"] }";
+    assert!(s.model(&site(raw)).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P4-R1 (OD-A2): the shipped Ubuntu profiles (measured layout).
+// ---------------------------------------------------------------------------
+
+const UB_MAIN: &str = "DefaultRuntimeDir ${APACHE_RUN_DIR}\nPidFile ${APACHE_PID_FILE}\nTimeout 300\nUser ${APACHE_RUN_USER}\nGroup ${APACHE_RUN_GROUP}\nErrorLog ${APACHE_LOG_DIR}/error.log\nIncludeOptional mods-enabled/*.load\nIncludeOptional mods-enabled/*.conf\nInclude ports.conf\nIncludeOptional conf-enabled/*.conf\nIncludeOptional sites-enabled/*.conf\n";
+
+/// The envvars file of the Ubuntu 24.04 package (the measured values; the
+/// comment lines shortened).
+const UB_ENVVARS_2404: &str = "# envvars - default environment variables for apache2ctl\n\n# this won't be correct after changing uid\nunset HOME\n\n# for supporting multiple apache2 instances\nif [ \"${APACHE_CONFDIR##/etc/apache2-}\" != \"${APACHE_CONFDIR}\" ] ; then\n\tSUFFIX=\"-${APACHE_CONFDIR##/etc/apache2-}\"\nelse\n\tSUFFIX=\nfi\n\n# Since there is no sane way to get the parsed apache2 config in scripts, some\n# settings are defined via environment variables and then used in apache2ctl,\n# /etc/init.d/apache2, /etc/logrotate.d/apache2, etc.\nexport APACHE_RUN_USER=www-data\nexport APACHE_RUN_GROUP=www-data\n# temporary state file location. This might be changed to /run in Wheezy+1\nexport APACHE_PID_FILE=/var/run/apache2$SUFFIX/apache2.pid\nexport APACHE_RUN_DIR=/var/run/apache2$SUFFIX\nexport APACHE_LOCK_DIR=/var/lock/apache2$SUFFIX\n# Only /var/log/apache2 is handled by /etc/logrotate.d/apache2.\nexport APACHE_LOG_DIR=/var/log/apache2$SUFFIX\n\n## The locale used by some modules like mod_dav\nexport LANG=C\n## Uncomment the following line to use the system default locale instead:\n#. /etc/default/locale\n\nexport LANG\n\n## The command to get the status for 'apache2ctl status'.\n#export APACHE_LYNX='www-browser -dump'\n\n## If you would like to pass arguments to the web server, add them below\n## to the APACHE_ARGUMENTS environment.\n#export APACHE_ARGUMENTS=''\n";
+
+const UB_SITE: &str = "/etc/apache2/sites-enabled/sinter-docs.conf";
+
+/// The Ubuntu unit's own properties (measured).
+const UB_UNIT: &[(&str, &str)] = &[
+    ("FragmentPath", "/usr/lib/systemd/system/apache2.service"),
+    ("ExecStart", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl start ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+    ("ExecReload", "{ path=/usr/sbin/apachectl ; argv[]=/usr/sbin/apachectl graceful ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+    ("Environment", "APACHE_STARTED_BY_SYSTEMD=true"),
+];
+
+fn ub_show(active: &str, sub: &str, main: u32, over: &[(&str, &str)]) -> Output {
+    let mut o: Vec<(&str, &str)> = UB_UNIT.to_vec();
+    o.extend_from_slice(over);
+    show_with(active, sub, main, "inv-u", "success", main, 0, 0, &o)
+}
+
+/// Ubuntu 24.04 x86_64 with the apache2 package's layout as measured: the
+/// default site enabled through a link, apachectl a link to apache2ctl,
+/// /var/run a link to /run, the unit running with master 100.
+fn ub_host() -> FakeTarget {
+    let mut t = FakeTarget::ubuntu2404()
+        .as_root()
+        .with_fake_fs()
+        .with_fs_dir("/usr/sbin")
+        .with_fs_dir("/etc/apache2")
+        .with_fs_dir("/etc/apache2/sites-available")
+        .with_fs_dir("/etc/apache2/sites-enabled")
+        .with_fs_dir("/etc/apache2/mods-available")
+        .with_fs_dir("/etc/apache2/mods-enabled")
+        .with_fs_dir("/etc/apache2/conf-enabled")
+        .with_fs_file("/etc/apache2/apache2.conf", UB_MAIN)
+        .with_fs_file("/etc/apache2/ports.conf", "Listen 80\n")
+        .with_fs_file("/etc/apache2/envvars", UB_ENVVARS_2404)
+        .with_fs_file(
+            "/etc/apache2/sites-available/000-default.conf",
+            "<VirtualHost *:80>\n\tDocumentRoot /var/www/html\n</VirtualHost>\n",
+        )
+        .with_fs_file("/etc/apache2/mods-available/proxy.load", "LoadModule proxy_module /usr/lib/apache2/modules/mod_proxy.so\n")
+        .with_fs_file("/etc/apache2/mods-available/proxy_http.load", "LoadModule proxy_http_module /usr/lib/apache2/modules/mod_proxy_http.so\n")
+        .with_fs_dir("/var")
+        .with_fs_dir("/var/www")
+        .with_fs_dir("/var/log")
+        .with_fs_dir("/var/log/apache2")
+        .with_fs_file("/var/log/apache2/error.log", "[Wed Oct 02 00:00:00.000000 2026] [mpm_event:notice] [pid 100:tid 100] AH00489: Apache/2.4.58 (Ubuntu) configured -- resuming normal operations\n")
+        .with_fs_dir("/run")
+        .with_fs_dir("/run/apache2")
+        .with_fs_file("/run/apache2/apache2.pid", "100\n")
+        .with_service("apache2.service", ("loaded", "active", "enabled"));
+    let fs = t.fs.as_mut().unwrap();
+    fs.put_symlink(
+        "/etc/apache2/sites-enabled/000-default.conf",
+        "../sites-available/000-default.conf",
+        0,
+        0,
+    );
+    fs.put_symlink("/usr/sbin/apachectl", "apache2ctl", 0, 0);
+    fs.put_symlink("/var/run", "/run", 0, 0);
+    t.unit_shows.insert(
+        "apache2.service".into(),
+        vec![ub_show("active", "running", 100, &[])].into(),
+    );
+    t
+}
+
+fn ub_validations(r: &RunReport) -> Vec<&crate::executor::CommandRecord> {
+    r.commands
+        .iter()
+        .filter(|c| c.program == "/usr/sbin/apache2")
+        .collect()
+}
+
+#[test]
+fn r1_od_a2_ubuntu_publishes_a_regular_file_validates_with_the_envvars_defines_and_reloads_apache2()
+{
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    // Plan: no validator, no reload, the runtime checks read only.
+    let r = planned(&s, DOCS, ub_host());
+    assert_eq!(docs(&r).change, Change::Changed);
+    assert!(ub_validations(&r).is_empty());
+    assert_eq!(reloads(&r), 0);
+    // Apply.
+    let mut q = vec![named(100, "apache2"), ps(&[(101, 100, 500)])];
+    for _ in 0..3 {
+        q.push(named(100, "apache2"));
+        q.push(ps(&[(401, 100, 0)]));
+    }
+    let fake = ub_host()
+        .with_observations("ps", q)
+        .with_observations("apache2", vec![exited(0, "")]);
+    let r = run(&m, Mode::Apply, fake);
+    assert_eq!(
+        docs(&r).execution,
+        Execution::Succeeded,
+        "{:?}",
+        docs(&r).reason
+    );
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Succeeded, "{:?}", h.reason);
+    assert!(
+        h.provenance
+            .as_deref()
+            .unwrap()
+            .contains("effective_op=reload_apache2 "),
+        "{:?}",
+        h.provenance
+    );
+    // The variant of the OS: apache2 -t on the staged tree, systemctl
+    // reload of apache2.service; never httpd.
+    let v = ub_validations(&r);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].args[0], "-t");
+    assert!(
+        v[0].args[2].starts_with("/etc/apache2/.sinter-vtree."),
+        "{:?}",
+        v[0].args
+    );
+    assert!(validations(&r).is_empty());
+    assert!(
+        r.commands
+            .iter()
+            .any(|c| c.program.ends_with("systemctl")
+                && c.args == ["reload", "--", "apache2.service"])
+    );
+    let fs = r.fake_fs.as_ref().unwrap();
+    // A regular file in sites-enabled; the package's link stays a link.
+    assert_eq!(fs.file_bytes(UB_SITE).unwrap(), rendered().as_bytes());
+    // The staged tree: the main file with the profile's defines first (the
+    // envvars values, never sourced), the enabled default site mirrored as
+    // the regular bytes of its link target, and the candidate.
+    let puts = &fs.vtree_puts;
+    let rels: Vec<&str> = puts.iter().map(|(r, _)| r.as_str()).collect();
+    assert!(
+        rels.contains(&"sites-enabled/000-default.conf"),
+        "{:?}",
+        rels
+    );
+    assert!(
+        rels.contains(&"sites-enabled/sinter-docs.conf"),
+        "{:?}",
+        rels
+    );
+    // Relative includes outside the managed glob are read in place
+    // (ServerRoot is kept): only the managed directory is mirrored.
+    assert_eq!(rels.len(), 3, "{:?}", rels);
+    let main = puts
+        .iter()
+        .find(|(r, _)| r == "apache2.conf")
+        .map(|(_, b)| String::from_utf8(b.clone()).unwrap())
+        .unwrap();
+    assert!(
+        main.starts_with("Define APACHE_LOCK_DIR /var/lock/apache2\nDefine APACHE_LOG_DIR /var/log/apache2\nDefine APACHE_PID_FILE /var/run/apache2/apache2.pid\nDefine APACHE_RUN_DIR /var/run/apache2\nDefine APACHE_RUN_GROUP www-data\nDefine APACHE_RUN_USER www-data\n"),
+        "{}",
+        main
+    );
+    let mirrored = puts
+        .iter()
+        .find(|(r, _)| r == "sites-enabled/000-default.conf")
+        .unwrap();
+    assert_eq!(
+        mirrored.1,
+        b"<VirtualHost *:80>\n\tDocumentRoot /var/www/html\n</VirtualHost>\n"
+    );
+}
+
+#[test]
+fn r1_od_a4_ubuntu_wrapper_envvars_and_alias_are_checked_statically() {
+    let s = Setup::new();
+    planned(&s, DOCS, ub_host());
+    // envvars: APACHE_ARGUMENTS, sourcing, other values than the profile's.
+    for (add, want) in [
+        (
+            "export APACHE_ARGUMENTS='-f /srv/x.conf'\n",
+            "/etc/apache2/envvars line",
+        ),
+        (". /etc/default/locale\n", "/etc/apache2/envvars line"),
+        (
+            "export APACHE_RUN_DIR=$(mktemp -d)\n",
+            "/etc/apache2/envvars line",
+        ),
+    ] {
+        let fake = ub_host().with_fs_file(
+            "/etc/apache2/envvars",
+            &format!("{}{}", UB_ENVVARS_2404, add),
+        );
+        let why = refused(&s, DOCS, fake);
+        assert!(why.contains(want), "{:?}: {}", add, why);
+        assert!(why.contains("OD-A4"), "{:?}: {}", add, why);
+    }
+    let fake = ub_host().with_fs_file(
+        "/etc/apache2/envvars",
+        &UB_ENVVARS_2404.replace(
+            "export APACHE_RUN_USER=www-data",
+            "export APACHE_RUN_USER=root",
+        ),
+    );
+    assert!(refused(&s, DOCS, fake)
+        .contains("the APACHE_* variables of /etc/apache2/envvars are not the OS profile's"));
+    // The unit: ExecStart through another program, an override environment.
+    let fake = {
+        let mut t = ub_host();
+        t.unit_shows.insert(
+            "apache2.service".into(),
+            vec![ub_show(
+                "active",
+                "running",
+                100,
+                &[(
+                    "Environment",
+                    "APACHE_STARTED_BY_SYSTEMD=true APACHE_CONFDIR=/srv/apache2",
+                )],
+            )]
+            .into(),
+        );
+        t
+    };
+    assert!(refused(&s, DOCS, fake)
+        .contains("Environment of apache2.service is not what the OS profile expects"));
+    // apachectl is not the package's link (a replaced wrapper could read
+    // another configuration).
+    let mut fake = ub_host();
+    fake.fs
+        .as_mut()
+        .unwrap()
+        .nodes
+        .remove("/usr/sbin/apachectl");
+    let fake = fake.with_fs_file(
+        "/usr/sbin/apachectl",
+        "#!/bin/sh\nexec /usr/sbin/apache2 -f /srv/x.conf \"$@\"\n",
+    );
+    assert!(refused(&s, DOCS, fake)
+        .contains("/usr/sbin/apachectl is not the package's link to apache2ctl"));
+    // /var/run is not a link to /run: the pidfile alias does not hold.
+    let mut fake = ub_host();
+    fake.fs.as_mut().unwrap().nodes.remove("/var/run");
+    let fake = fake.with_fs_dir("/var/run");
+    assert!(refused(&s, DOCS, fake).contains("/var/run is not a link to /run"));
+    // The pidfile does not name MainPID.
+    let fake = ub_host().with_fs_file("/run/apache2/apache2.pid", "777\n");
+    assert!(refused(&s, DOCS, fake).contains(
+        "apache2.service is running but /run/apache2/apache2.pid does not name its main process"
+    ));
+}
+
+#[test]
+fn r1_od_a3_ubuntu_proxy_needs_the_modules_enabled_by_the_package_links() {
+    let s = Setup::new();
+    let with = "{ name: docs, port: [80], server_name: [docs.example.org], document_root: /var/www/docs, proxy: [{ path: /api/, backend: \"http://127.0.0.1:8008/\" }] }";
+    let why = refused(&s, with, ub_host());
+    assert!(why.contains("field proxy needs mod_proxy and mod_proxy_http enabled (/etc/apache2/mods-enabled/proxy.load is not the package's link)"), "{}", why);
+    assert!(why.contains("Sinter does not run it"), "{}", why);
+    let mut fake = ub_host();
+    fake.fs.as_mut().unwrap().put_symlink(
+        "/etc/apache2/mods-enabled/proxy.load",
+        "../mods-available/proxy.load",
+        0,
+        0,
+    );
+    let why = refused(&s, with, fake);
+    assert!(
+        why.contains("mods-enabled/proxy_http.load is not the package's link"),
+        "{}",
+        why
+    );
+    let mut fake = ub_host();
+    for m in ["proxy.load", "proxy_http.load"] {
+        fake.fs.as_mut().unwrap().put_symlink(
+            &format!("/etc/apache2/mods-enabled/{}", m),
+            &format!("../mods-available/{}", m),
+            0,
+            0,
+        );
+    }
+    planned(&s, with, fake);
+    // A regular file in place of the link is not the package's state.
+    let fake = ub_host()
+        .with_fs_file(
+            "/etc/apache2/mods-enabled/proxy.load",
+            "LoadModule proxy_module x\n",
+        )
+        .with_fs_file(
+            "/etc/apache2/mods-enabled/proxy_http.load",
+            "LoadModule proxy_http_module x\n",
+        );
+    assert!(refused(&s, with, fake).contains("is not the package's link"));
+    // Listen on Ubuntu: no SELinux list, the port must be free (ss at the
+    // profile's /usr/bin/ss).
+    let lw = "{ name: docs, port: [8081], server_name: [docs.example.org], document_root: /var/www/docs, listen: true }";
+    let r = planned(
+        &s,
+        lw,
+        ub_host().with_observations("ss", vec![exited(0, SS_80)]),
+    );
+    assert!(r.commands.iter().any(|c| c.program == "/usr/bin/ss"));
+    let why = refused(
+        &s,
+        lw,
+        ub_host().with_observations("ss", vec![exited(0, "LISTEN 0 511 *:8081 *:*\n")]),
+    );
+    assert!(
+        why.contains("Listen 8081: the port is already listened on"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn r1_od_a2_ubuntu_2604_uses_run_without_the_alias() {
+    let s = Setup::new();
+    let mut fake = ub_host();
+    fake.os_release = FakeTarget::ubuntu2604().os_release;
+    let fake = fake.with_fs_file(
+        "/etc/apache2/envvars",
+        &UB_ENVVARS_2404
+            .replace("/var/run", "/run")
+            .replace("/var/lock", "/run/lock"),
+    );
+    planned(&s, DOCS, fake);
+    // The 24.04 envvars on 26.04 are not the profile's values.
+    let mut fake = ub_host();
+    fake.os_release = FakeTarget::ubuntu2604().os_release;
+    assert!(refused(&s, DOCS, fake).contains("are not the OS profile's"));
+}
+
+#[test]
+fn r1_od_a1_ubuntu_starts_with_its_own_start_operation() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let failed = show_with(
+        "failed",
+        "failed",
+        0,
+        "inv-u",
+        "exit-code",
+        100,
+        1,
+        1,
+        UB_UNIT,
+    );
+    let again = ub_show("active", "running", 100, &[("InvocationID", "inv-v")]);
+    let mut fake = ub_host()
+        .with_observations(
+            "ps",
+            vec![
+                named(100, "apache2"),
+                ps(&[(101, 100, 500)]),
+                gone(),
+                gone(),
+                gone(),
+                gone(),
+                named(100, "apache2"),
+                named(100, "apache2"),
+                ps(&[(201, 100, 0)]),
+            ],
+        )
+        .with_observations("apache2", vec![exited(0, ""), exited(0, ""), exited(0, "")])
+        .with_observations_at("tail", "/var/log/apache2/error.log", vec![exited(0, EMERG)]);
+    let run_ok = ub_show("active", "running", 100, &[]);
+    fake.unit_shows.insert(
+        "apache2.service".into(),
+        vec![run_ok.clone(), run_ok, failed.clone(), failed, again].into(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed);
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("Sinter started it once with start_apache2"),
+        "{}",
+        why
+    );
+    let st: Vec<_> = r
+        .commands
+        .iter()
+        .filter(|c| {
+            c.program.ends_with("systemctl") && c.args.first().is_some_and(|a| a == "start")
+        })
+        .collect();
+    assert_eq!(st.len(), 1);
+    assert_eq!(st[0].args, ["start", "--", "apache2.service"]);
+}
+
+#[test]
+fn r1_od_a2_profile_op_maps_and_names_are_verified_at_load() {
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (
+            "check = \"check_apache2\"",
+            "check = \"reload_apache2\"",
+            "OS profile ubuntu2404: validator reload_apache2 is not a validator operation",
+        ),
+        (
+            "start = \"start_apache2\"",
+            "start = \"reload_apache2\"",
+            "OS profile ubuntu2404: start",
+        ),
+        (
+            "start = \"start_apache2\"",
+            "start = \"check_apache2\"",
+            "OS profile ubuntu2404: start",
+        ),
+        (
+            "reload = \"reload_apache2\"",
+            "reload = \"start_apache2\"",
+            "OS profile ubuntu2404: handler",
+        ),
+        (
+            "reload = \"reload_apache2\"",
+            "reload = \"nope\"",
+            "OS profile ubuntu2404",
+        ),
+        (
+            "names = { process = \"apache2\" }",
+            "names = { process = \"apache2;id\" }",
+            "process",
+        ),
+    ];
+    for (from, to, want) in cases {
+        let profile = PROFILE.replacen(from, to, 1);
+        assert_ne!(profile, PROFILE, "{}", from);
+        let s = Setup::full(|b| b, profile, true, true);
+        let e = match s.model(&site(DOCS)) {
+            Ok(_) => panic!("{} -> {}: loaded", from, to),
+            Err(e) => e.message,
+        };
+        assert!(e.contains(want), "{} -> {}: {}", from, to, e);
+    }
+    // C1 covers every profile's variant: a trust file that attests only the
+    // EL validator refuses the type (an Ubuntu target would need the other).
+    let s = Setup::new();
+    let t = std::fs::read_to_string(s.root.join("trust.toml"))
+        .unwrap()
+        .replace(
+            "attested_validator = [\"check\", \"check_apache2\"]",
+            "attested_validator = [\"check\"]",
+        );
+    write_mode(&s.root.join("trust.toml"), &t, 0o600);
+    let m = s.model(&site(DOCS)).unwrap();
+    let e = run_err(&m, Mode::Apply, host_with_show(el_running()));
+    assert!(e.message.contains("check_apache2"), "{}", e.message);
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT-P4R1 remediation: M-1 (manager environment), M-2 (OD-A4 again before
+// the start), L-2 (the four surviving mutants)
+// ---------------------------------------------------------------------------
+
+fn env_out(text: &str) -> Output {
+    exited(0, text)
+}
+
+#[test]
+fn m1_a_manager_environment_the_service_would_read_is_refused_without_showing_values() {
+    let s = Setup::new();
+    // A manager environment without the watched names passes.
+    let mut ok = host_with_show(el_running());
+    ok.manager.manager_env = vec![env_out(
+        "LANG=C.UTF-8\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\nAPACHE_X=1\n",
+    )]
+    .into();
+    let r = planned(&s, DOCS, ok);
+    // The read is a sensitive request: its record is a placeholder only
+    // (DESIGN §31.4), so the environment values never reach the log.
+    assert!(r
+        .commands
+        .iter()
+        .any(|c| c.sensitive && c.program == "[redacted]"));
+    assert!(!r
+        .commands
+        .iter()
+        .any(|c| c.args.iter().any(|a| a.contains("show-environment"))));
+    // EL: OPTIONS (ExecStart expands $OPTIONS) refuses, the value is not shown.
+    let mut el = host_with_show(el_running());
+    el.manager.manager_env = vec![env_out("LANG=C.UTF-8\nOPTIONS=-f /srv/secret.conf\n")].into();
+    let why = refused(&s, DOCS, el);
+    assert!(
+        why.starts_with("docs: path_refused: the systemd manager environment sets OPTIONS"),
+        "{}",
+        why
+    );
+    assert!(!why.contains("/srv/secret.conf"), "{}", why);
+    // A line Sinter cannot parse refuses; a failed read is observe_failed.
+    let mut bad = host_with_show(el_running());
+    bad.manager.manager_env = vec![env_out("not an assignment\n")].into();
+    let why = refused(&s, DOCS, bad);
+    assert!(
+        why.contains("printed a line Sinter does not understand"),
+        "{}",
+        why
+    );
+    let mut fail = host_with_show(el_running());
+    fail.manager.manager_env = vec![exited(1, "")].into();
+    let why = refused(&s, DOCS, fail);
+    assert!(
+        why.starts_with("docs: observe_failed: systemctl show-environment"),
+        "{}",
+        why
+    );
+    // Ubuntu: any APACHE_* (apache2ctl reads them) refuses.
+    for name in [
+        "APACHE_CONFDIR",
+        "APACHE_ENVVARS",
+        "APACHE_ARGUMENTS",
+        "APACHE_HTTPD",
+    ] {
+        let mut ub = ub_host();
+        ub.manager.manager_env = vec![env_out(&format!("LANG=C.UTF-8\n{}=/srv/x\n", name))].into();
+        let why = refused(&s, DOCS, ub);
+        assert!(
+            why.starts_with(&format!(
+                "docs: path_refused: the systemd manager environment sets {}",
+                name
+            )),
+            "{}",
+            why
+        );
+        assert!(!why.contains("/srv/x"), "{}", why);
+    }
+    // Audit runs the runtime checks too (drift is not reported over it).
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut el = host_with_show(el_running());
+    el.manager.manager_env = vec![env_out("OPTIONS=-DX\n")].into();
+    let a = audit_docs(&m, el);
+    assert_eq!(a.status, AuditResourceStatus::Error, "{:?}", a);
+}
+
+#[test]
+fn m2_a_runtime_change_during_the_apply_keeps_the_service_stopped() {
+    let s = Setup::new();
+    s.allow_start();
+    // (a) The manager environment gains OPTIONS after the view.
+    let mut fake = wa10(
+        vec![el_running(), el_running(), el_failed(), el_failed()],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    fake.manager.manager_env = vec![env_out(""), env_out("OPTIONS=-f /srv/x.conf\n")].into();
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the safe start was not attempted: the runtime check before the start does not hold: path_refused: the systemd manager environment sets OPTIONS"),
+        "{}",
+        why
+    );
+    // (b) A drop-in appears on the failed unit before the start.
+    let dropin = show_with(
+        "failed",
+        "failed",
+        0,
+        "inv-a",
+        "exit-code",
+        100,
+        1,
+        1,
+        &[(
+            "DropInPaths",
+            "/etc/systemd/system/httpd.service.d/late.conf",
+        )],
+    );
+    let fake = wa10(
+        vec![el_running(), el_running(), el_failed(), dropin],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the runtime check before the start does not hold: path_refused: httpd.service has systemd drop-ins (/etc/systemd/system/httpd.service.d/late.conf)"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn l2_condition_5_requires_the_same_invocation() {
+    let s = Setup::new();
+    s.allow_start();
+    // The unit failed again under another invocation (someone restarted it
+    // and it failed again): no start.
+    let other = el_show("failed", "failed", 0, "inv-z", "exit-code", 100, 1, 1);
+    let fake = wa10(
+        vec![el_running(), el_running(), el_failed(), other],
+        [wa10_ps(), vec![gone(), gone()]].concat(),
+        three_ok(),
+    );
+    let why = not_started(&s, fake);
+    assert!(
+        why.contains("the safe start was not attempted: httpd.service changed after the restore"),
+        "{}",
+        why
+    );
+}
+
+#[test]
+fn l2_a_start_whose_pidfile_does_not_name_the_main_process_is_not_confirmed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // After the start systemd's main process is 300, the pidfile says 100.
+    let restarted = el_show("active", "running", 300, "inv-b", "success", 300, 0, 0);
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            restarted,
+        ],
+        [wa10_ps(), vec![gone(), gone(), named(100, "httpd")]].concat(),
+        three_ok(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the service was not confirmed within 30 s (the pidfile does not name the new main process yet)"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+#[test]
+fn l2_a_start_followed_by_an_emerg_line_is_not_confirmed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    // The error log has an emerg line after the reload and again after the
+    // start.
+    fake.path_observation_overrides.insert(
+        ("tail".into(), ERROR_LOG.into()),
+        vec![exited(0, EMERG), exited(0, EMERG)].into(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the error log has an emerg or alert line after it; not retried"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+#[test]
+fn l2_a_sites_enabled_link_outside_sites_available_is_never_mirrored() {
+    let s = Setup::new();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = ub_host()
+        .with_fs_dir("/etc/apache2/conf-available")
+        .with_fs_file("/etc/apache2/conf-available/evil.conf", "Listen 81\n")
+        .with_fs_file("/etc/apache2/sites-available/evil.conf", "# harmless\n")
+        .with_observations("apache2", vec![exited(0, "")]);
+    fake.fs.as_mut().unwrap().put_symlink(
+        "/etc/apache2/sites-enabled/evil.conf",
+        "../conf-available/evil.conf",
+        0,
+        0,
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let d = docs(&r);
+    assert_eq!(d.execution, Execution::Failed, "{:?}", d.reason);
+    let why = d.reason.as_deref().unwrap();
+    assert!(
+        why.contains("/etc/apache2/sites-enabled/evil.conf is a symbolic link that does not name one file of /etc/apache2/sites-available"),
+        "{}",
+        why
+    );
+    assert!(ub_validations(&r).is_empty(), "nothing was validated");
+    assert_eq!(reloads(&r), 0);
+}
+
+/// AUDIT-P4R1 L-4: the Ubuntu profiles name the measured VERSION_ID only;
+/// an interim release in the same major (24.10, 26.10) is os_unsupported,
+/// and so is a VERSION_ID with an extra component.
+#[test]
+fn l4_ubuntu_interim_releases_are_not_supported() {
+    let s = Setup::new();
+    planned(&s, DOCS, ub_host());
+    for (from, to) in [("24.04", "24.10"), ("24.04", "24.04.1"), ("26.04", "26.10")] {
+        let mut fake = ub_host();
+        if from == "26.04" {
+            fake.os_release = FakeTarget::ubuntu2604().os_release;
+        }
+        assert!(fake
+            .os_release
+            .contains(&format!("VERSION_ID=\"{}\"", from)));
+        fake.os_release = fake.os_release.replace(
+            &format!("VERSION_ID=\"{}\"", from),
+            &format!("VERSION_ID=\"{}\"", to),
+        );
+        let why = refused(&s, DOCS, fake);
+        assert!(why.contains("os_unsupported: "), "{}: {}", to, why);
+        assert!(
+            why.contains("ubuntu2404 (debian ubuntu 24.04, x86_64)")
+                && why.contains("ubuntu2604 (debian ubuntu 26.04, x86_64)"),
+            "{}",
+            why
+        );
+    }
+}
+
+/// AUDIT-P4R1 L-1: "running before the apply" is the unit state at the
+/// first config view of the run. A resource that acted earlier in the run
+/// (here a command; a package install that started the service is the
+/// same) makes that state not the state before the apply: no start.
+#[test]
+fn l1_a_resource_that_acted_before_the_first_view_keeps_the_service_stopped() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s
+        .model(&format!(
+            "{}{}resources:\n  - id: prep\n    type: command\n    with:\n      program: /usr/bin/true\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n    depends_on: [prep]\n",
+            HEAD, HANDLER, DOCS
+        ))
+        .unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    fake.executables.insert("/usr/bin/true".into());
+    let r = run(&m, Mode::Apply, fake);
+    assert!(!r.handlers_run.is_empty(), "{:?}", r.resources);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert_eq!(starts(&r), 0, "no start: {:?}", h.reason);
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("the safe start was not attempted: whether httpd.service was running before this apply is not known: resource prep acted earlier in this run, before the first configuration view"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+}
+
+/// AUDIT-P4R1 L-3: when the error log cannot be read after the start, the
+/// confirmed start says so (reason and provenance); it is never silent.
+#[test]
+fn l3_an_unreadable_log_after_the_start_is_recorded() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let mut fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    fake.path_observation_overrides.insert(
+        ("tail".into(), ERROR_LOG.into()),
+        vec![exited(0, EMERG), exited(1, "")].into(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(starts(&r), 1);
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("(restore_class=started)"), "{}", why);
+    assert!(
+        why.contains(
+            "(the error log could not be read after the start: no emerg/alert check was made)"
+        ),
+        "{}",
+        why
+    );
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains(" safe_start=confirmed safe_start_log_check=unreadable"),
+        "{}",
+        prov
+    );
+}
+
+/// RECHECK-P4R1 N-2: a manager environment answer that was cut off is
+/// never read as complete, even when every line that arrived looks valid
+/// (the cut may have dropped a watched name): `observe_failed`, on EL and
+/// Ubuntu alike.
+#[test]
+fn n2_a_truncated_manager_environment_is_observe_failed() {
+    let s = Setup::new();
+    let truncated = |text: &str| {
+        let mut o = env_out(text);
+        o.stdout_truncated = true;
+        o
+    };
+    for (what, text) in [
+        // Every line complete and harmless, but the answer was cut after it.
+        ("complete lines", "LANG=C.UTF-8\nPATH=/usr/sbin:/usr/bin\n"),
+        // The last line has no newline and an unclosed $'...' value.
+        ("cut inside a value", "LANG=C.UTF-8\nPATH=$'/usr/sbin:/us"),
+    ] {
+        for ubuntu in [false, true] {
+            let mut fake = if ubuntu {
+                ub_host()
+            } else {
+                host_with_show(el_running())
+            };
+            fake.manager.manager_env = vec![truncated(text)].into();
+            let why = refused(&s, DOCS, fake);
+            assert!(
+                why.starts_with(
+                    "docs: observe_failed: systemctl show-environment did not answer completely"
+                ),
+                "{} (ubuntu {}): {}",
+                what,
+                ubuntu,
+                why
+            );
+        }
+    }
 }

@@ -94,7 +94,7 @@ fn describe_shows_an_embedded_plugin_without_a_plugin_root() {
         .collect();
     assert_eq!(types, ["nginx.install", "nginx.site"]);
     // And the format-2 Apache plugin (v1.18.0 P4).
-    let o = sinter(&["plugin", "describe", "apache@0.1.0", "--json"], d.path());
+    let o = sinter(&["plugin", "describe", "apache@0.2.0", "--json"], d.path());
     assert_eq!(o.status.code(), Some(0), "{:?}", o);
     let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(j["plugin"]["format"], 2);

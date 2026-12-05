@@ -3107,6 +3107,10 @@ pub struct FakeTarget {
     /// served by the modeled filesystem and never consumes the queue.
     pub path_observation_overrides:
         std::collections::BTreeMap<(String, String), std::collections::VecDeque<Output>>,
+    /// v1.18.0 P4-R1: scripted `systemctl show --property=<the plugin's
+    /// fixed list> -- <unit>` answers per unit; each read takes the front,
+    /// the last one stays (a steady state).
+    pub unit_shows: std::collections::BTreeMap<String, std::collections::VecDeque<Output>>,
     /// Scripted systemd manager state (disk / loaded / NeedDaemonReload /
     /// reload behavior). Inert unless a test drives it.
     pub manager: crate::fakesys::FakeManager,
@@ -3391,6 +3395,7 @@ impl FakeTarget {
             snapshot_rm_fails: false,
             observation_overrides: Default::default(),
             path_observation_overrides: Default::default(),
+            unit_shows: Default::default(),
             manager: Default::default(),
             accounts: Default::default(),
             fs: None,
@@ -3469,6 +3474,7 @@ impl FakeTarget {
             snapshot_rm_fails: false,
             observation_overrides: Default::default(),
             path_observation_overrides: Default::default(),
+            unit_shows: Default::default(),
             manager: Default::default(),
             accounts: Default::default(),
             fs: None,
@@ -3533,6 +3539,7 @@ impl FakeTarget {
             snapshot_rm_fails: false,
             observation_overrides: Default::default(),
             path_observation_overrides: Default::default(),
+            unit_shows: Default::default(),
             manager: Default::default(),
             accounts: Default::default(),
             fs: None,
@@ -3600,6 +3607,7 @@ impl FakeTarget {
             snapshot_rm_fails: false,
             observation_overrides: Default::default(),
             path_observation_overrides: Default::default(),
+            unit_shows: Default::default(),
             manager: Default::default(),
             accounts: Default::default(),
             fs: None,
@@ -3661,6 +3669,7 @@ impl FakeTarget {
             snapshot_rm_fails: false,
             observation_overrides: Default::default(),
             path_observation_overrides: Default::default(),
+            unit_shows: Default::default(),
             manager: Default::default(),
             accounts: Default::default(),
             fs: None,
@@ -3908,6 +3917,12 @@ impl FakeTarget {
     /// in order, to the next invocation of that program, so a test can drive
     /// a truncated, malformed, or contradictory capture through the real
     /// observation contract instead of a mock of it (IA-01).
+    /// v1.18.0 P4-R1: script the plugin's `systemctl show` of one unit.
+    pub fn with_unit_show(mut self, unit: &str, results: Vec<Output>) -> Self {
+        self.unit_shows.insert(unit.to_string(), results.into());
+        self
+    }
+
     pub fn with_observations(mut self, program: &str, results: Vec<Output>) -> Self {
         self.observation_overrides
             .insert(program.to_string(), results.into());
@@ -5363,6 +5378,26 @@ impl FakeExecutor {
                 }
             }
             return Self::exited(0, body, String::new());
+        }
+        if verb == "show-environment" && args.len() == 1 {
+            let q = &mut self.target.manager.manager_env;
+            return match q.len() {
+                0 => Self::exited(0, String::new(), String::new()),
+                1 => q.front().cloned().expect("non-empty"),
+                _ => q.pop_front().expect("non-empty"),
+            };
+        }
+        if verb == "show"
+            && args.get(1).is_some_and(|a| {
+                a.strip_prefix("--property=") == Some(crate::plugin::probe::SHOW_PROPERTIES)
+            })
+        {
+            let unit = args.last().cloned().unwrap_or_default();
+            return match self.target.unit_shows.get_mut(&unit) {
+                Some(q) if q.len() > 1 => q.pop_front().expect("non-empty"),
+                Some(q) if q.len() == 1 => q.front().cloned().expect("non-empty"),
+                _ => Self::exited(1, String::new(), "fake target: unmodeled show".into()),
+            };
         }
         if verb == "show" && args.iter().any(|a| a == "--property=UnitPath") {
             return match self.target.manager.unit_path_output.clone() {

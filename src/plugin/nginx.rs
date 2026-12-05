@@ -39,6 +39,10 @@ pub enum Shape {
     IdentList,
     PathUnder,
     Bool,
+    /// v1.18.0 P4-R1: a list of `redirect` records.
+    RedirectList,
+    /// v1.18.0 P4-R1: a list of `proxy` records.
+    ProxyList,
 }
 
 impl Shape {
@@ -61,6 +65,20 @@ impl Shape {
             ) => true,
             (Shape::PathUnder, Kind::Scalar(Scalar::PathUnder { .. })) => true,
             (Shape::Bool, Kind::Scalar(Scalar::Bool)) => true,
+            (
+                Shape::RedirectList,
+                Kind::List {
+                    of: Scalar::Redirect,
+                    max_items,
+                },
+            ) => *max_items <= 16,
+            (
+                Shape::ProxyList,
+                Kind::List {
+                    of: Scalar::Proxy,
+                    max_items,
+                },
+            ) => *max_items <= 16,
             _ => false,
         }
     }
@@ -71,6 +89,8 @@ impl Shape {
             Shape::IdentList => "list of ident",
             Shape::PathUnder => "path_under",
             Shape::Bool => "bool",
+            Shape::RedirectList => "list of redirect (at most 16)",
+            Shape::ProxyList => "list of proxy (at most 16)",
         }
     }
 }

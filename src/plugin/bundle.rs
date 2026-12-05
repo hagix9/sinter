@@ -40,13 +40,13 @@ macro_rules! first_party_file {
 pub const FIRST_PARTY_BUNDLE: &[EmbeddedPlugin] = &[
     EmbeddedPlugin {
         id: "apache",
-        version: "0.1.0",
-        plugin_sha256: "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
-        plugin: first_party_file!("plugins/apache-0.1.0.plugin.toml"),
+        version: "0.2.0",
+        plugin_sha256: "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9",
+        plugin: first_party_file!("plugins/apache-0.2.0.plugin.toml"),
         catalog_id: "apache",
-        catalog_version: "0.1.0",
-        catalog_sha256: "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31",
-        catalog: first_party_file!("catalogs/apache-0.1.0.catalog.toml"),
+        catalog_version: "0.2.0",
+        catalog_sha256: "c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96",
+        catalog: first_party_file!("catalogs/apache-0.2.0.catalog.toml"),
     },
     EmbeddedPlugin {
         id: "firewalld",

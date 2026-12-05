@@ -43,6 +43,12 @@ pub struct ProfileDef {
     pub os_id: Vec<String>,
     /// Inclusive range of `facts.os.version_major`: `[min, max]`.
     pub version_major: Vec<u32>,
+    /// v1.18.0 P4-R1 (AUDIT-P4R1 L-4): when given, the exact os-release
+    /// `VERSION_ID` values the profile was measured on (`["24.04"]`); any
+    /// other version in the major range (an interim `24.10`) does not
+    /// match. Absent: the major range alone decides.
+    #[serde(default)]
+    pub version_id: Vec<String>,
     /// Supported architectures (`facts.arch`); at least one.
     pub arch: Vec<String>,
     #[serde(default)]
@@ -51,6 +57,78 @@ pub struct ProfileDef {
     pub units: BTreeMap<String, String>,
     #[serde(default)]
     pub packages: BTreeMap<String, String>,
+    /// v1.18.0 P4-R1: the catalog operation a type's logical operation uses
+    /// on this OS (`check = "check_apache2"`). Verified against the type's
+    /// catalog by the type (same class and role).
+    #[serde(default)]
+    pub ops: BTreeMap<String, String>,
+    /// v1.18.0 P4-R1: short names (`process = "apache2"`): the master's
+    /// command name of a `child_generation` probe.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
+    /// v1.18.0 P4-R1: product variables (`APACHE_RUN_DIR = "/run/apache2"`):
+    /// `Define` lines of the staged main file and the values the statically
+    /// parsed environment file must hold. Never a shell value.
+    #[serde(default)]
+    pub defines: BTreeMap<String, String>,
+    /// v1.18.0 P4-R1: the unit as systemd must load it (runtime check,
+    /// OD-A4) and the facts the safe start needs (OD-A1).
+    #[serde(default)]
+    pub service: Option<ServiceDef>,
+    /// v1.18.0 P4-R1: TCP ports the product may bind under the SELinux
+    /// policy's default port type (`http_port_t`). Empty: not checked (a
+    /// profile without SELinux).
+    #[serde(default)]
+    pub selinux_ports: Vec<u32>,
+}
+
+/// `[profile.<name>.service]` (v1.18.0 P4-R1).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceDef {
+    /// `FragmentPath` of the unit.
+    pub fragment: String,
+    /// The `argv[]` of the single `ExecStart` / `ExecReload` command, exactly
+    /// as `systemctl show` prints it.
+    pub exec_start: String,
+    pub exec_reload: String,
+    /// The unit's `Environment` assignments, in order.
+    #[serde(default)]
+    pub environment: Vec<String>,
+    /// An environment file read statically (never sourced) and its grammar.
+    #[serde(default)]
+    pub env_file: Option<String>,
+    #[serde(default)]
+    pub env_format: Option<String>,
+    /// A wrapper link and the exact text it must read
+    /// (`["/usr/sbin/apachectl", "apache2ctl"]`).
+    #[serde(default)]
+    pub wrapper: Vec<String>,
+    /// Path aliases a product value may use for a profile path, each a link
+    /// whose text is checked at run time (`["/var/run", "/run"]`).
+    #[serde(default)]
+    pub aliases: Vec<Vec<String>>,
+}
+
+/// The grammar of a statically parsed environment file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvFormat {
+    /// `NAME=VALUE` lines (`/etc/sysconfig/<unit>`).
+    Sysconfig,
+    /// The Debian-family apache2 `envvars` (a fixed subset of its lines).
+    Envvars,
+}
+
+/// A verified `[profile.<name>.service]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceSpec {
+    pub fragment: String,
+    pub exec_start: String,
+    pub exec_reload: String,
+    pub environment: Vec<String>,
+    pub env_file: Option<(String, EnvFormat)>,
+    pub wrapper: Option<(String, String)>,
+    pub aliases: Vec<(String, String)>,
 }
 
 /// One verified profile.
@@ -62,10 +140,110 @@ pub struct OsProfile {
     pub os_ids: Vec<String>,
     pub major_min: u32,
     pub major_max: u32,
+    /// Exact `VERSION_ID` values (sorted, distinct); empty = any version in
+    /// the major range.
+    pub version_ids: Vec<String>,
     pub arch: Vec<String>,
     pub paths: BTreeMap<String, String>,
     pub units: BTreeMap<String, String>,
     pub packages: BTreeMap<String, String>,
+    pub ops: BTreeMap<String, String>,
+    pub names: BTreeMap<String, String>,
+    pub defines: BTreeMap<String, String>,
+    pub service: Option<ServiceSpec>,
+    pub selinux_ports: Vec<u32>,
+}
+
+/// A define name: `[A-Z][A-Z0-9_]*`, at most 32 bytes.
+pub fn define_name_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && b[0].is_ascii_uppercase()
+        && b.iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// A define value: `[A-Za-z0-9._/:-]`, 1..=128 bytes (a path, a user or a
+/// locale; never a quote, space, `$` or `#`).
+pub fn define_value_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b':' | b'-'))
+}
+
+/// A `systemctl show` argv or assignment the profile expects: printable
+/// ASCII, no `{`, `}`, `;` (the separators of the property syntax), 1..=256.
+fn show_text_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes()
+            .all(|c| (0x20..0x7f).contains(&c) && !matches!(c, b'{' | b'}' | b';'))
+        && !s.starts_with(' ')
+        && !s.ends_with(' ')
+}
+
+fn verify_service(d: ServiceDef, ctx: &str, shown: &str) -> Result<ServiceSpec> {
+    let e = |m: &str| bad(shown, format!("{}: service: {}", ctx, m));
+    if !path_syntax_ok(&d.fragment) {
+        return Err(e("fragment is a normal absolute path"));
+    }
+    if !show_text_ok(&d.exec_start) || !show_text_ok(&d.exec_reload) {
+        return Err(e("exec_start and exec_reload are argv texts"));
+    }
+    if d.environment.len() > MAX_TABLE_ENTRIES
+        || !d
+            .environment
+            .iter()
+            .all(|a| show_text_ok(a) && !a.contains(' ') && a.contains('='))
+    {
+        return Err(e("environment is a list of NAME=VALUE without spaces"));
+    }
+    let env_file = match (d.env_file, d.env_format.as_deref()) {
+        (None, None) => None,
+        (Some(f), Some(fmt)) if path_syntax_ok(&f) => Some((
+            f,
+            match fmt {
+                "sysconfig" => EnvFormat::Sysconfig,
+                "envvars" => EnvFormat::Envvars,
+                _ => return Err(e("env_format is sysconfig or envvars")),
+            },
+        )),
+        _ => return Err(e("env_file (a path) and env_format go together")),
+    };
+    let wrapper = match d.wrapper.as_slice() {
+        [] => None,
+        [l, t]
+            if path_syntax_ok(l)
+                && super::fields::path_syntax_ok(&format!("/{}", t))
+                && !t.contains('/') =>
+        {
+            Some((l.clone(), t.clone()))
+        }
+        _ => return Err(e("wrapper is [link path, link text (one name)]")),
+    };
+    let mut aliases = Vec::new();
+    for a in &d.aliases {
+        match a.as_slice() {
+            [from, to] if path_syntax_ok(from) && path_syntax_ok(to) && from != to => {
+                aliases.push((from.clone(), to.clone()))
+            }
+            _ => return Err(e("aliases are [link path, target path] pairs")),
+        }
+    }
+    if aliases.len() > 4 {
+        return Err(e("at most 4 aliases"));
+    }
+    Ok(ServiceSpec {
+        fragment: d.fragment,
+        exec_start: d.exec_start,
+        exec_reload: d.exec_reload,
+        environment: d.environment,
+        env_file,
+        wrapper,
+        aliases,
+    })
 }
 
 /// A verified profiles file.
@@ -201,6 +379,25 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
                 ))
             }
         };
+        let mut version_ids = d.version_id.clone();
+        version_ids.sort();
+        version_ids.dedup();
+        if version_ids.len() != d.version_id.len()
+            || version_ids.len() > MAX_TABLE_ENTRIES
+            || !version_ids.iter().all(|v| {
+                v.len() <= 16
+                    && crate::facts::version_major(v)
+                        .is_some_and(|m| m >= i64::from(min) && m <= i64::from(max))
+            })
+        {
+            return Err(bad(
+                shown,
+                format!(
+                    "{}: version_id is a list of distinct VERSION_ID values inside version_major",
+                    ctx
+                ),
+            ));
+        }
         let mut arch = d.arch.clone();
         arch.sort();
         arch.dedup();
@@ -230,6 +427,49 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
                 }
             }
         }
+        for (table, entries) in [("ops", &d.ops), ("names", &d.names)] {
+            if entries.len() > MAX_TABLE_ENTRIES {
+                return Err(bad(shown, format!("{}: too many {}", ctx, table)));
+            }
+            for (k, v) in entries {
+                if !lower_ident(k, 32) || !lower_ident(v, 32) {
+                    return Err(bad(
+                        shown,
+                        format!("{}: invalid {} entry {}", ctx, table, k),
+                    ));
+                }
+            }
+        }
+        if d.defines.len() > MAX_TABLE_ENTRIES
+            || !d
+                .defines
+                .iter()
+                .all(|(k, v)| define_name_ok(k) && define_value_ok(v))
+        {
+            return Err(bad(
+                shown,
+                format!(
+                    "{}: defines are NAME = value ([A-Z][A-Z0-9_]*, [A-Za-z0-9._/:-])",
+                    ctx
+                ),
+            ));
+        }
+        let mut ports = d.selinux_ports.clone();
+        ports.sort_unstable();
+        ports.dedup();
+        if ports.len() != d.selinux_ports.len()
+            || ports.len() > 64
+            || !ports.iter().all(|p| (1..=65535).contains(p))
+        {
+            return Err(bad(
+                shown,
+                format!("{}: selinux_ports are distinct ports 1..=65535", ctx),
+            ));
+        }
+        let service = match d.service {
+            Some(sd) => Some(verify_service(sd, &ctx, shown)?),
+            None => None,
+        };
         profiles.insert(
             name.clone(),
             OsProfile {
@@ -238,10 +478,16 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
                 os_ids,
                 major_min: min,
                 major_max: max,
+                version_ids,
                 arch,
                 paths: d.paths,
                 units: d.units,
                 packages: d.packages,
+                ops: d.ops,
+                names: d.names,
+                defines: d.defines,
+                service,
+                selinux_ports: ports,
             },
         );
     }
@@ -271,6 +517,11 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
 }
 
 impl OsProfile {
+    /// The catalog operation this OS uses for a type's logical operation.
+    pub fn op<'a>(&'a self, logical: &'a str) -> &'a str {
+        self.ops.get(logical).map(String::as_str).unwrap_or(logical)
+    }
+
     /// Whether this profile matches the facts. A target without an
     /// os-release `ID`, or with one the profile does not list, never matches.
     pub fn matches(&self, f: HostFacts<'_>) -> bool {
@@ -282,6 +533,7 @@ impl OsProfile {
             && f.family == self.family
             && major >= i64::from(self.major_min)
             && major <= i64::from(self.major_max)
+            && (self.version_ids.is_empty() || self.version_ids.iter().any(|v| v == f.version))
             && self.arch.iter().any(|a| a == f.arch)
     }
 }
@@ -327,13 +579,17 @@ impl OsSupport {
     pub fn describe_supported(&self) -> String {
         self.supported()
             .map(|p| {
+                let versions = if p.version_ids.is_empty() {
+                    format!("{}..{}", p.major_min, p.major_max)
+                } else {
+                    p.version_ids.join("/")
+                };
                 format!(
-                    "{} ({} {} {}..{}, {})",
+                    "{} ({} {} {}, {})",
                     p.name,
                     p.family,
                     p.os_ids.join("/"),
-                    p.major_min,
-                    p.major_max,
+                    versions,
                     p.arch.join("/")
                 )
             })

@@ -1,0 +1,79 @@
+# OS profiles of the Apache plugin 0.2.0 (v1.18.0 P4-R1, apache-p4r1.md §2,
+# §3). Only combinations measured on a real host with the distribution's
+# package are listed (OD-P10), plus RHEL in the EL profiles under the
+# existing acceptance exception (same packages as Rocky Linux and AlmaLinux;
+# NOT VERIFIED without a run). Debian is not supported. server_root is the
+# compiled-in ServerRoot (-V: HTTPD_ROOT). `service` is the unit as systemd
+# must load it (runtime check, OD-A4); `selinux_ports` is the policy's
+# default http_port_t (the Listen precheck); `defines` are the variables
+# apache2ctl exports from envvars (Define lines of the staged main file and
+# the values the static envvars check requires).
+# The Ubuntu profiles name the measured VERSION_ID (24.04, 26.04): an
+# interim release such as 24.10 or 26.10 is os_unsupported (AUDIT-P4R1 L-4).
+format = 2
+kind = "os_profiles"
+id = "apache"
+
+[profile.el9]
+family = "redhat"
+os_id = ["almalinux", "rhel", "rocky"]
+version_major = [9, 9]
+arch = ["x86_64"]
+paths = { conf_root = "/etc/httpd", main_conf = "/etc/httpd/conf/httpd.conf", confd = "/etc/httpd/conf.d", server_root = "/etc/httpd", pidfile = "/run/httpd/httpd.pid", error_log = "/var/log/httpd/error_log", web_root = "/var/www", ss = "/usr/sbin/ss" }
+units = { httpd = "httpd.service" }
+packages = { httpd = "httpd" }
+names = { process = "httpd" }
+selinux_ports = [80, 81, 443, 488, 8008, 8009, 8443, 9000]
+service = { fragment = "/usr/lib/systemd/system/httpd.service", exec_start = "/usr/sbin/httpd $OPTIONS -DFOREGROUND", exec_reload = "/usr/sbin/httpd $OPTIONS -k graceful", environment = ["LANG=C"], env_file = "/etc/sysconfig/httpd", env_format = "sysconfig" }
+
+[profile.el10]
+family = "redhat"
+os_id = ["almalinux", "rhel", "rocky"]
+version_major = [10, 10]
+arch = ["x86_64"]
+paths = { conf_root = "/etc/httpd", main_conf = "/etc/httpd/conf/httpd.conf", confd = "/etc/httpd/conf.d", server_root = "/etc/httpd", pidfile = "/run/httpd/httpd.pid", error_log = "/var/log/httpd/error_log", web_root = "/var/www", ss = "/usr/sbin/ss" }
+units = { httpd = "httpd.service" }
+packages = { httpd = "httpd" }
+names = { process = "httpd" }
+selinux_ports = [80, 81, 443, 488, 8008, 8009, 8443, 9000]
+service = { fragment = "/usr/lib/systemd/system/httpd.service", exec_start = "/usr/sbin/httpd $OPTIONS -DFOREGROUND", exec_reload = "/usr/sbin/httpd $OPTIONS -k graceful", environment = ["LANG=C"], env_file = "/etc/sysconfig/httpd", env_format = "sysconfig" }
+
+[profile.el10a]
+family = "redhat"
+os_id = ["rocky"]
+version_major = [10, 10]
+arch = ["aarch64"]
+paths = { conf_root = "/etc/httpd", main_conf = "/etc/httpd/conf/httpd.conf", confd = "/etc/httpd/conf.d", server_root = "/etc/httpd", pidfile = "/run/httpd/httpd.pid", error_log = "/var/log/httpd/error_log", web_root = "/var/www", ss = "/usr/sbin/ss" }
+units = { httpd = "httpd.service" }
+packages = { httpd = "httpd" }
+names = { process = "httpd" }
+selinux_ports = [80, 81, 443, 488, 8008, 8009, 8443, 9000]
+service = { fragment = "/usr/lib/systemd/system/httpd.service", exec_start = "/usr/sbin/httpd $OPTIONS -DFOREGROUND", exec_reload = "/usr/sbin/httpd $OPTIONS -k graceful", environment = ["LANG=C"], env_file = "/etc/sysconfig/httpd", env_format = "sysconfig" }
+
+[profile.ubuntu2404]
+family = "debian"
+os_id = ["ubuntu"]
+version_major = [24, 24]
+version_id = ["24.04"]
+arch = ["x86_64"]
+paths = { conf_root = "/etc/apache2", main_conf = "/etc/apache2/apache2.conf", confd = "/etc/apache2/sites-enabled", sites_available = "/etc/apache2/sites-available", mods_enabled = "/etc/apache2/mods-enabled", server_root = "/etc/apache2", pidfile = "/run/apache2/apache2.pid", error_log = "/var/log/apache2/error.log", web_root = "/var/www", ss = "/usr/bin/ss" }
+units = { httpd = "apache2.service" }
+packages = { httpd = "apache2" }
+ops = { check = "check_apache2", reload = "reload_apache2", start = "start_apache2" }
+names = { process = "apache2" }
+defines = { APACHE_RUN_USER = "www-data", APACHE_RUN_GROUP = "www-data", APACHE_PID_FILE = "/var/run/apache2/apache2.pid", APACHE_RUN_DIR = "/var/run/apache2", APACHE_LOCK_DIR = "/var/lock/apache2", APACHE_LOG_DIR = "/var/log/apache2" }
+service = { fragment = "/usr/lib/systemd/system/apache2.service", exec_start = "/usr/sbin/apachectl start", exec_reload = "/usr/sbin/apachectl graceful", environment = ["APACHE_STARTED_BY_SYSTEMD=true"], env_file = "/etc/apache2/envvars", env_format = "envvars", wrapper = ["/usr/sbin/apachectl", "apache2ctl"], aliases = [["/var/run", "/run"]] }
+
+[profile.ubuntu2604]
+family = "debian"
+os_id = ["ubuntu"]
+version_major = [26, 26]
+version_id = ["26.04"]
+arch = ["x86_64"]
+paths = { conf_root = "/etc/apache2", main_conf = "/etc/apache2/apache2.conf", confd = "/etc/apache2/sites-enabled", sites_available = "/etc/apache2/sites-available", mods_enabled = "/etc/apache2/mods-enabled", server_root = "/etc/apache2", pidfile = "/run/apache2/apache2.pid", error_log = "/var/log/apache2/error.log", web_root = "/var/www", ss = "/usr/bin/ss" }
+units = { httpd = "apache2.service" }
+packages = { httpd = "apache2" }
+ops = { check = "check_apache2", reload = "reload_apache2", start = "start_apache2" }
+names = { process = "apache2" }
+defines = { APACHE_RUN_USER = "www-data", APACHE_RUN_GROUP = "www-data", APACHE_PID_FILE = "/run/apache2/apache2.pid", APACHE_RUN_DIR = "/run/apache2", APACHE_LOCK_DIR = "/run/lock/apache2", APACHE_LOG_DIR = "/var/log/apache2" }
+service = { fragment = "/usr/lib/systemd/system/apache2.service", exec_start = "/usr/sbin/apachectl start", exec_reload = "/usr/sbin/apachectl graceful", environment = ["APACHE_STARTED_BY_SYSTEMD=true"], env_file = "/etc/apache2/envvars", env_format = "envvars", wrapper = ["/usr/sbin/apachectl", "apache2ctl"] }

@@ -367,11 +367,23 @@ pub struct Engine {
     /// restore did with its publication; becomes the resource reason after
     /// the handler phase.
     pub(crate) restore_marks: BTreeMap<String, String>,
+    /// Apply only (v1.18.0 P4-R1, OD-A1): per service unit, its state at the
+    /// first view of a config resource of this run, before anything was
+    /// published (safe-start condition 1). Controller memory only.
+    pub(crate) service_before: BTreeMap<String, crate::plugin::apache_runtime::UnitState>,
     /// Apply only: the model index of every resource dispatched in this run,
     /// in order (RECHECK2-P3 R2-M1: a restore without a reload is allowed
     /// only when every step after the publication is known to leave the
     /// service alone).
     pub(crate) dispatched: Vec<usize>,
+    /// Apply only (AUDIT-P4R1 L-1): the dispatched resources whose result
+    /// was anything but succeeded-and-unchanged (they may have acted on a
+    /// service before the first config view of this run).
+    pub(crate) acted: BTreeSet<usize>,
+    /// Apply only (AUDIT-P4R1 L-1): per service unit, the earlier steps of
+    /// this run that may have changed it before its state was kept in
+    /// `service_before`; safe-start condition 1 is then not known.
+    pub(crate) service_before_unsure: BTreeMap<String, String>,
 }
 
 /// How a run got its facts and controller files (v1.18.0 SR1, design §11.8).
@@ -747,9 +759,12 @@ impl Engine {
             stop: None,
             config_restores: BTreeMap::new(),
             restore_marks: BTreeMap::new(),
+            service_before: BTreeMap::new(),
             reloaded_plugins: std::collections::BTreeSet::new(),
             restore_handled: std::collections::BTreeSet::new(),
             dispatched: Vec::new(),
+            acted: BTreeSet::new(),
+            service_before_unsure: BTreeMap::new(),
         })
     }
 
@@ -1336,6 +1351,11 @@ impl Engine {
                 for name in crate::facts::invalidated_by(&res.type_) {
                     self.facts.mark_stale(*name, &res.id);
                 }
+            }
+            if self.opts.mode == Mode::Apply
+                && !(rr.execution == Execution::Succeeded && rr.change == Change::None)
+            {
+                self.acted.insert(*ridx);
             }
             results.insert(res.id.clone(), out_results.len());
             out_results.push(rr);

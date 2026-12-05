@@ -150,6 +150,14 @@ pub const PS: &str = "/usr/bin/ps";
 pub const TAIL: &str = "/usr/bin/tail";
 pub const MATCHPATHCON: &str = "/usr/sbin/matchpathcon";
 pub const DATE: &str = "/usr/bin/date";
+/// v1.18.0 P4-R1: `systemctl show` of fixed properties (OD-A1, OD-A4).
+pub const SYSTEMCTL: &str = "/usr/bin/systemctl";
+/// v1.18.0 P4-R1: `ss -H -l -t -n` (the listening TCP sockets; the `Listen`
+/// precheck). EL ships it in `/usr/sbin`, Ubuntu in `/usr/bin`.
+pub const SS_SBIN: &str = "/usr/sbin/ss";
+pub const SS_BIN: &str = "/usr/bin/ss";
+/// The properties `systemctl show` is asked for (one fixed list).
+pub const SHOW_PROPERTIES: &str = "LoadState,ActiveState,SubState,Result,InvocationID,MainPID,ExecMainPID,ExecMainCode,ExecMainStatus,NRestarts,FragmentPath,DropInPaths,ExecStart,ExecReload,Environment,EnvironmentFiles,RootDirectory,RootImage";
 const PS_FORMAT: &str = "pid=,ppid=,etimes=";
 const PS_FORMAT_COMM: &str = "pid=,ppid=,etimes=,comm=";
 
@@ -216,6 +224,46 @@ impl ProbeCommand {
             args: vec!["-u".into(), "+%s".into()],
         }
     }
+    /// `/usr/bin/systemctl show --property=<SHOW_PROPERTIES> -- <unit>`
+    /// (v1.18.0 P4-R1; read-only).
+    pub fn systemctl_show(unit: &str) -> Option<ProbeCommand> {
+        crate::plugin::osprofile::unit_ok(unit).then(|| ProbeCommand {
+            program: SYSTEMCTL,
+            args: vec![
+                "show".into(),
+                format!("--property={}", SHOW_PROPERTIES),
+                "--".into(),
+                unit.to_string(),
+            ],
+        })
+    }
+    /// `/usr/bin/systemctl show-environment` (v1.18.0 P4-R1, AUDIT-P4R1
+    /// M-1; read-only): the manager environment systemd passes to every
+    /// service and expands `$VAR` in its commands from.
+    pub fn systemctl_show_environment() -> ProbeCommand {
+        ProbeCommand {
+            program: SYSTEMCTL,
+            args: vec!["show-environment".into()],
+        }
+    }
+    /// Whether the answer may hold secrets (the manager environment's
+    /// values): the transport then treats it as sensitive.
+    pub fn is_sensitive(&self) -> bool {
+        self.program == SYSTEMCTL && self.args.len() == 1 && self.args[0] == "show-environment"
+    }
+    /// `<ss> -H -l -t -n` (v1.18.0 P4-R1; read-only), `<ss>` one of the
+    /// two fixed paths.
+    pub fn ss_listening(program: &str) -> Option<ProbeCommand> {
+        let program = match program {
+            SS_SBIN => SS_SBIN,
+            SS_BIN => SS_BIN,
+            _ => return None,
+        };
+        Some(ProbeCommand {
+            program,
+            args: vec!["-H".into(), "-l".into(), "-t".into(), "-n".into()],
+        })
+    }
     pub fn program(&self) -> &str {
         self.program
     }
@@ -249,6 +297,14 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
             n == "-n" && dd == "--" && super::fields::path_syntax_ok(path)
         }
         (DATE, [u, f]) => u == "-u" && f == "+%s",
+        (SYSTEMCTL, [show, prop, dd, unit]) => {
+            show == "show"
+                && prop.strip_prefix("--property=") == Some(SHOW_PROPERTIES)
+                && dd == "--"
+                && crate::plugin::osprofile::unit_ok(unit)
+        }
+        (SS_SBIN | SS_BIN, [h, l, t, n]) => h == "-H" && l == "-l" && t == "-t" && n == "-n",
+        (SYSTEMCTL, [se]) => se == "show-environment",
         _ => false,
     }
 }

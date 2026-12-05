@@ -373,8 +373,8 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
         [
             (
                 "apache",
-                "0.1.0",
-                "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31"
+                "0.2.0",
+                "c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96"
             ),
             ("firewalld", "0.1.0", ATTESTED_CATALOG_SHA256),
             (
@@ -407,7 +407,7 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
     assert_eq!(
         files,
         [
-            "apache-0.1.0.catalog.toml",
+            "apache-0.2.0.catalog.toml",
             "firewalld-0.1.0.catalog.toml",
             "firewalld-0.2.0.catalog.toml",
             "firewalld-0.3.0.catalog.toml",
