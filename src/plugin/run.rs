@@ -731,6 +731,7 @@ impl Engine {
                         class,
                         running,
                         probe_note.contains(" safe_start=attempted"),
+                        probe_note.contains(" safe_start_log_check=unreadable"),
                     ),
                 );
             }
@@ -753,6 +754,10 @@ impl Engine {
             // what the first reload left (no second reload happened).
             let tail = if code == super::reason::ReasonCode::Restored || started {
                 String::new()
+            } else if probe_note.contains(" safe_start_files=not_confirmed") {
+                // v1.18.0 R0 (OD-6): a restored file changed (or could not
+                // be read again) after the restore verified it.
+                format!("; {}", RESTORED_THEN_CHANGED)
             } else if files_restored {
                 format!("; {}", RESTORED_NOT_CONFIRMED)
             } else {
@@ -1062,6 +1067,10 @@ pub(crate) const NOT_RESTORED_MARK: &str =
 /// files restored): the files no longer diverge, the running state does.
 pub(crate) const RESTORED_NOT_CONFIRMED: &str = "the files hold their previous state again (verified), but the running service is not confirmed on it; check the service by hand (a restart would load the previous files). A later plan, apply or audit reports the change again and checks the running state";
 
+/// v1.18.0 R0 (OD-6): the closing text when a restored file was not
+/// confirmed in its restored state at the safe start (before or after it).
+pub(crate) const RESTORED_THEN_CHANGED: &str = "the restore verified the previous files, but at the safe start a restored file did not hold that state any more (someone else changed it, or it could not be read again), so which configuration the service runs is not known; check the files and the service by hand. A later plan, apply or audit reports the state again";
+
 impl Engine {
     /// After a reload that failed, was not effective or could not be
     /// decided (OD-P4): restore every plan, then, if anything was restored,
@@ -1204,6 +1213,28 @@ impl Engine {
                             started = true;
                             running = Some(true);
                             service = text;
+                        }
+                        // v1.18.0 R0 (OD-6): started and running, but not
+                        // confirmed on the restored files: restore_failed
+                        // (class failed, the handler stays failed), never
+                        // started/restored, never a second start.
+                        StartOutcome::Unconfirmed(why) => {
+                            running = match super::probe::running_master_named(
+                                &mut self.fs,
+                                pidfile,
+                                params.process.as_deref(),
+                            ) {
+                                Ok(Some(_)) => Some(true),
+                                Ok(None) => Some(false),
+                                Err(_) => None,
+                            };
+                            service = format!(
+                                "the service is not confirmed on the restored files after the start (restore_class=failed): {}; not retried",
+                                why
+                            );
+                            if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                                worst = ReasonCode::RestoreFailed;
+                            }
                         }
                         StartOutcome::NotStarted(why) | StartOutcome::StartFailed(why) => {
                             needs_start = true;
@@ -1389,6 +1420,7 @@ pub(crate) fn resource_mark(
     class: &str,
     running: Option<bool>,
     start_attempted: bool,
+    log_unchecked: bool,
 ) -> String {
     // AUDIT-P4 L-1: a stopped service is named in the reason whatever the
     // restore could do (the handler result says what a start needs).
@@ -1403,8 +1435,15 @@ pub(crate) fn resource_mark(
     };
     let base = if class == "started" {
         format!(
-            "reverted: the previous file was restored and the stopped service was started once and confirmed on it (OD-P4 {}, restore_class=started); this change is not in effect",
-            code.as_str()
+            "reverted: the previous file was restored and the stopped service was started once and confirmed on it (OD-P4 {}, restore_class=started){}; this change is not in effect",
+            code.as_str(),
+            // v1.18.0 R0 (OD-6, AUDIT-P4R1 L-3): the resource row says it
+            // too, not only the handler result and the provenance.
+            if log_unchecked {
+                " (the error log could not be read after the start: no emerg/alert check was made)"
+            } else {
+                ""
+            }
         )
     } else {
         resource_mark_base(code, files_restored, class)
@@ -1640,6 +1679,47 @@ pub(crate) enum StartOutcome {
     NotStarted(String),
     /// The one start was attempted and did not bring a confirmed service.
     StartFailed(String),
+    /// v1.18.0 R0 (OD-6): the one start was made and the service is
+    /// confirmed running under a new invocation, but that it runs the
+    /// restored files is not confirmed (the text says why). Never a restore
+    /// success.
+    Unconfirmed(String),
+}
+
+/// v1.18.0 R0 (OD-6): the first restored file that exists but whose
+/// modification time the load check cannot use (missing or not
+/// understood). A file whose time cannot be read is never confirmed loaded,
+/// so the safe start is not attempted.
+pub(crate) fn unusable_mtime<'a>(
+    files: &'a [super::publish::RestoreFile],
+    states: &[super::publish::FileState],
+) -> Option<&'a str> {
+    if files.len() != states.len() {
+        return files.first().map(|f| f.path.as_str()).or(Some(""));
+    }
+    files
+        .iter()
+        .zip(states)
+        .find(|(_, st)| st.exists && super::probe::timestamp_epoch(&st.mtime).is_none())
+        .map(|(f, _)| f.path.as_str())
+}
+
+/// v1.18.0 R0 (OD-6): the text of a restored file that does not hold its
+/// restored state.
+fn restored_check_text(e: &super::publish::RestoredCheck) -> String {
+    use super::publish::RestoredCheck;
+    match e {
+        RestoredCheck::Unreadable(p, m) => format!("{} cannot be observed ({})", p, m),
+        RestoredCheck::StillExists(p) => format!(
+            "{} exists again, but the restore removed it (someone else created it)",
+            p
+        ),
+        RestoredCheck::Differs(p) => format!(
+            "{} is missing or does not have the restored bytes, owner, group or mode (someone else changed it)",
+            p
+        ),
+        RestoredCheck::Label(m) => m.clone(),
+    }
 }
 
 /// How long the unit may stay in a transition after the failed reload
@@ -1806,6 +1886,30 @@ impl Engine {
             Ok(Some(m)) => return no(format!("a master ({}) is running", m)),
             Err(e) => return no(format!("the master cannot be read: {}", e)),
         }
+        // 5b. v1.18.0 R0 (OD-6): every restored file holds its restored
+        // state now (a removed file is absent; a replaced file has its
+        // previous bytes, owner, group, mode and label; observed through
+        // the held-descriptor reader, so a symbolic link or a non-regular
+        // file is refused, never followed), and every existing one has a
+        // modification time the load check can use. This observation is
+        // compared with the one after the start.
+        let before_start = match super::publish::check_restored(&mut self.fs, merged) {
+            Ok((states, _)) => states,
+            Err(e) => {
+                probe_note.push_str(" safe_start_files=not_confirmed");
+                return no(format!(
+                    "the restored files do not hold their restored state before the start: {}",
+                    restored_check_text(&e)
+                ));
+            }
+        };
+        if let Some(path) = unusable_mtime(&merged.files, &before_start) {
+            probe_note.push_str(" safe_start_files=not_confirmed");
+            return no(format!(
+                "the modification time of {} cannot be read, so a start could not be confirmed on it",
+                path
+            ));
+        }
         // 6. Exactly one start.
         let permit = match self.fs.mutation_permit() {
             Ok(p) => p,
@@ -1844,18 +1948,30 @@ impl Engine {
                 ))
             }
         }
-        // 7. Confirm: running under a new invocation, the pidfile names the
-        // main process, the restored files loaded, no new emerg/alert.
-        let mtimes: Vec<String> = merged
-            .paths()
+        // 7. Confirm, three things kept apart (v1.18.0 R0, OD-6):
+        //  - the service: running under a new invocation, and the pidfile
+        //    names its main process (a process of the service's name);
+        //  - the load: the configuration generation of that process started
+        //    at or after every restored file's modification time (the
+        //    times observed before the start, none skipped);
+        //  - the files: after the start, every restored file still holds
+        //    its restored state and is the same object, unchanged, as
+        //    before the start (identity, times and bytes). A fresh start
+        //    reads the configuration when it starts, so the configuration
+        //    it read is the restored one.
+        // Never confirmed on an empty set by skipping what cannot be read.
+        let mtimes: Vec<(&str, &str)> = merged
+            .files
             .iter()
-            .filter_map(|p| super::publish::PublishTarget::observe(&mut self.fs, p).ok())
-            .filter(|s| s.exists)
-            .map(|s| s.mtime)
+            .zip(&before_start)
+            .filter(|(_, st)| st.exists)
+            .map(|(f, st)| (f.path.as_str(), st.mtime.as_str()))
             .collect();
         let t1 = self.fs.clock_secs();
         let mut last = String::new();
         loop {
+            // The service was confirmed in this poll (only the load was not).
+            let mut service_seen = false;
             let ok = match read_unit(&mut self.fs, &c.unit) {
                 Ok(u) if u.running() && u.invocation() != before.invocation() => {
                     let master = super::probe::running_master_named(
@@ -1866,22 +1982,25 @@ impl Engine {
                     if master != Ok(Some(u.main_pid())) {
                         last = "the pidfile does not name the new main process yet".into();
                         false
-                    } else if let Some(bad) = mtimes.iter().find_map(|m| {
-                        match super::probe::load_state_for(
-                            &mut self.fs,
-                            pidfile,
-                            m,
-                            params.kind,
-                            params.process.as_deref(),
-                        ) {
-                            super::probe::LoadState::Loaded => None,
-                            other => Some(other.describe()),
-                        }
-                    }) {
-                        last = bad;
-                        false
                     } else {
-                        true
+                        service_seen = true;
+                        if let Some(bad) = mtimes.iter().find_map(|(path, m)| {
+                            match super::probe::load_state_for(
+                                &mut self.fs,
+                                pidfile,
+                                m,
+                                params.kind,
+                                params.process.as_deref(),
+                            ) {
+                                super::probe::LoadState::Loaded => None,
+                                other => Some(format!("{}: {}", path, other.describe())),
+                            }
+                        }) {
+                            last = bad;
+                            false
+                        } else {
+                            true
+                        }
                     }
                 }
                 Ok(u) => {
@@ -1897,6 +2016,17 @@ impl Engine {
                 break;
             }
             if self.fs.clock_secs().saturating_sub(t1) >= START_CONFIRM_SECS {
+                if service_seen {
+                    probe_note
+                        .push_str(" safe_start_service=confirmed safe_start_load=not_confirmed");
+                    return StartOutcome::Unconfirmed(format!(
+                            "one start ({}) was made and the service is running under a new invocation, but that it loaded the restored files was not confirmed within {} s ({})",
+                            call.op_id(),
+                            START_CONFIRM_SECS,
+                            last
+                        ));
+                }
+                probe_note.push_str(" safe_start_service=not_confirmed");
                 return StartOutcome::StartFailed(format!(
                     "one start ({}) was made, but the service was not confirmed within {} s ({}); not retried",
                     call.op_id(),
@@ -1905,6 +2035,32 @@ impl Engine {
                 ));
             }
             self.fs.wait(super::probe::POLL_SECS);
+        }
+        // The files after the start: the restored state, and unchanged
+        // since the observation before the start.
+        let files_after = match super::publish::check_restored(&mut self.fs, merged) {
+            Ok((after, _)) => merged
+                .files
+                .iter()
+                .zip(after.iter().zip(&before_start))
+                .find(|(_, (a, b))| !a.unchanged_since(b))
+                .map(|(f, _)| {
+                    format!(
+                        "{} changed during the start (someone else wrote, replaced or removed it)",
+                        f.path
+                    )
+                }),
+            Err(e) => Some(restored_check_text(&e)),
+        };
+        if let Some(why) = files_after {
+            probe_note.push_str(
+                " safe_start_service=confirmed safe_start_files=not_confirmed safe_start_load=not_confirmed",
+            );
+            return StartOutcome::Unconfirmed(format!(
+                    "one start ({}) was made and the service is running under a new invocation, but the restored files are not confirmed unchanged across the start, so which configuration it read is not known: {}",
+                    call.op_id(),
+                    why
+                ));
         }
         // AUDIT-P4R1 L-3: a log that cannot be read after the start is
         // recorded (provenance and reason), never skipped silently.
@@ -1924,12 +2080,14 @@ impl Engine {
                 }
             }
         }
-        probe_note.push_str(" safe_start=confirmed");
+        probe_note.push_str(
+            " safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed",
+        );
         if !log_checked {
             probe_note.push_str(" safe_start_log_check=unreadable");
         }
         StartOutcome::Started(format!(
-            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files{}",
+            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files (the files: restored and unchanged across the start; the service: a new invocation whose pidfile names its main process; the load: its configuration generation started after the files were restored){}",
             call.op_id(),
             if log_checked {
                 ""

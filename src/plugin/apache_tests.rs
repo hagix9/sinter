@@ -1752,7 +1752,7 @@ fn r1_od_a1_a_service_stopped_by_this_reload_is_started_once_and_the_apply_stays
     assert!(why.ends_with("; the original failure stands"), "{}", why);
     let prov = h.provenance.as_deref().unwrap();
     assert!(
-        prov.contains(" safe_start=attempted safe_start=confirmed restore_class=started service_after_restore=running"),
+        prov.contains(" safe_start=attempted safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed restore_class=started service_after_restore=running"),
         "{}",
         prov
     );
@@ -1911,11 +1911,9 @@ fn r1_od_a1_a_start_that_is_not_confirmed_is_never_retried() {
     );
     assert!(why.contains("; not retried"), "{}", why);
     assert!(why.contains("(restore_class=needs_start)"), "{}", why);
-    assert!(h
-        .provenance
-        .as_deref()
-        .unwrap()
-        .contains(" safe_start=attempted restore_class=needs_start"));
+    assert!(h.provenance.as_deref().unwrap().contains(
+        " safe_start=attempted safe_start_service=not_confirmed restore_class=needs_start"
+    ));
     // P4-R1 real-host finding: the resource row must not say that Sinter
     // did not start the service after it attempted the one start.
     let d = docs(&r).reason.as_deref().unwrap();
@@ -2822,6 +2820,43 @@ fn l2_a_start_whose_pidfile_does_not_name_the_main_process_is_not_confirmed() {
         why
     );
     assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+    // v1.18.0 R0 (OD-6): the service confirmation is the one that failed.
+    assert!(h.provenance.as_deref().unwrap().contains(
+        " safe_start=attempted safe_start_service=not_confirmed restore_class=needs_start"
+    ));
+}
+
+/// v1.18.0 R0 (OD-6): a unit that runs after the start under the invocation
+/// it had before (no new invocation can be confirmed) is not a confirmed
+/// start; one start, never retried.
+#[test]
+fn r0_od6_a_running_unit_without_a_new_invocation_is_not_confirmed() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_running(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    let r = run(&m, Mode::Apply, fake);
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed);
+    assert_eq!(starts(&r), 1, "one start, no retry");
+    let why = h.reason.as_deref().unwrap();
+    assert!(
+        why.contains("one start (start) was made, but the service was not confirmed within 30 s (active/running"),
+        "{}",
+        why
+    );
+    assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+    assert!(!why.contains("restore_class=started"), "{}", why);
 }
 
 #[test]
@@ -2995,6 +3030,13 @@ fn l3_an_unreadable_log_after_the_start_is_recorded() {
         prov.contains(" safe_start=confirmed safe_start_log_check=unreadable"),
         "{}",
         prov
+    );
+    // v1.18.0 R0 (OD-6): the resource row says it as well.
+    let d = docs(&r).reason.as_deref().unwrap();
+    assert!(
+        d.starts_with("reverted: the previous file was restored and the stopped service was started once and confirmed on it (OD-P4 restored, restore_class=started) (the error log could not be read after the start: no emerg/alert check was made); this change is not in effect"),
+        "{}",
+        d
     );
 }
 
@@ -3246,4 +3288,492 @@ fn ab1_the_od_a1_safe_start_stays_the_recovery_of_an_approved_reload() {
     assert_eq!(starts(&r), 1);
     assert_eq!(reloads(&r), 1);
     assert!(crate::approved_plan::mismatch_summary(&r).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 R0 (OD-6, Owner instruction 2026-12-06 #2 §3.1/§3.2): the safe
+// start confirms the restored files (before and after the start), the
+// service and the load separately; nothing it cannot observe is skipped.
+// Two sites notify the handler: `docs` is created by the apply (the restore
+// removes it), `blog` replaces an existing file (the restore writes its
+// previous bytes back), so the load check has a file to check.
+// ---------------------------------------------------------------------------
+
+const BLOG: &str = "/etc/httpd/conf.d/sinter-blog.conf";
+const OLD_BLOG: &str = "# the blog site as it was before this apply\n";
+
+fn two_sites() -> String {
+    format!(
+        "{}{}resources:\n  - id: docs\n    type: apache.vhost\n    with: {}\n    notify: [reload-httpd]\n  - id: blog\n    type: apache.vhost\n    with: {{ name: blog, port: [80], server_name: [blog.example.org], document_root: /var/www/blog }}\n    notify: [reload-httpd]\n",
+        HEAD, HANDLER, DOCS
+    )
+}
+
+/// The `ps` answers of a two-site WA-10 run whose safe start polls `polls`
+/// times (each poll: the master, then the load check's master and
+/// children), then the read after the outcome.
+fn r0_ps(polls: usize) -> Vec<Output> {
+    let mut q = [wa10_ps(), vec![gone(), gone()]].concat();
+    for _ in 0..polls {
+        q.push(named(100, "httpd"));
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(201, 100, 0)]));
+    }
+    q.push(named(100, "httpd"));
+    q
+}
+
+/// A two-site WA-10 host: the unit is restarted by the one start, the
+/// target clock is far after every file time, and (`pidfile_rewritten`)
+/// the start rewrites the pidfile as httpd does when it starts a
+/// configuration generation.
+fn r0_host(polls: usize, pidfile_rewritten: bool) -> FakeTarget {
+    let mut t = host()
+        .with_fs_file(BLOG, OLD_BLOG)
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", r0_ps(polls))
+        .with_observations("httpd", vec![exited(0, ""); 8])
+        .with_observations(
+            "date",
+            vec![exited(0, &format!("{}\n", fake_epoch(50_000))); 200],
+        )
+        .with_observations_at("tail", ERROR_LOG, vec![exited(0, EMERG), exited(0, "")]);
+    t.unit_shows.insert(
+        "httpd.service".into(),
+        vec![
+            el_running(),
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ]
+        .into(),
+    );
+    if pidfile_rewritten {
+        t = t.with_fs_event(
+            "systemctl",
+            "start",
+            0,
+            vec![crate::executor::FsEventAction::PutFile {
+                path: PIDFILE.into(),
+                data: b"100\n".to_vec(),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+            }],
+        );
+    }
+    t
+}
+
+fn r0_run(fake: FakeTarget) -> RunReport {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&two_sites()).unwrap();
+    run(&m, Mode::Apply, fake)
+}
+
+fn is_stat_of(c: &crate::executor::CommandRecord, path: &str) -> bool {
+    c.program.ends_with("/stat") && c.args.iter().any(|a| a == path)
+}
+
+/// How many `stat` commands naming `path` a run made before the first one
+/// after command `anchor` (the `nth` of an event that fires right before
+/// that command).
+fn stats_before_first_after(r: &RunReport, path: &str, anchor: usize) -> usize {
+    r.commands[..=anchor]
+        .iter()
+        .filter(|c| is_stat_of(c, path))
+        .count()
+}
+
+/// The index of the one start.
+fn start_index(r: &RunReport) -> usize {
+    r.commands
+        .iter()
+        .position(|c| {
+            c.program.ends_with("systemctl") && c.args.first().is_some_and(|a| a == "start")
+        })
+        .expect("a start")
+}
+
+/// The index of the last validation before the start (the live validation
+/// of condition 4); the observation of the restored files before the start
+/// comes after it.
+fn live_validation_index(r: &RunReport) -> usize {
+    let s = start_index(r);
+    r.commands[..s]
+        .iter()
+        .rposition(|c| c.program == "/usr/sbin/httpd")
+        .expect("a live validation")
+}
+
+/// An event right before the first `stat` of `path` after command `anchor`
+/// of the baseline run.
+fn at_stat_after(
+    fake: FakeTarget,
+    base: &RunReport,
+    path: &str,
+    anchor: usize,
+    actions: Vec<crate::executor::FsEventAction>,
+) -> FakeTarget {
+    let nth = stats_before_first_after(base, path, anchor);
+    fake.with_fs_event("stat", path, nth, actions)
+}
+
+fn io_error() -> crate::executor::FsEventAction {
+    crate::executor::FsEventAction::FailCommand {
+        code: 1,
+        stderr: "stat: cannot statx: Input/output error\n".into(),
+    }
+}
+
+/// The handler result of an apply whose one start was made but not
+/// confirmed on the restored files (OD-6): never `started`, never a second
+/// start, the apply failed. Returns (handler reason, provenance, resource
+/// reason of `blog`).
+fn r0_unconfirmed(r: &RunReport) -> (String, String, String) {
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+    assert_eq!(starts(r), 1, "exactly one start: {:?}", h.reason);
+    let why = h.reason.as_deref().unwrap().to_string();
+    assert!(
+        why.starts_with("handler reload-httpd: reload_failed: "),
+        "{}",
+        why
+    );
+    assert!(why.contains("restore_failed: "), "{}", why);
+    assert!(
+        why.contains("the service is not confirmed on the restored files after the start (restore_class=failed)"),
+        "{}",
+        why
+    );
+    assert!(!why.contains("restore_class=started"), "{}", why);
+    assert!(why.contains("; not retried"), "{}", why);
+    assert!(why.ends_with("check the service by hand (a restart would load the previous files). A later plan, apply or audit reports the change again and checks the running state")
+        || why.ends_with("check the files and the service by hand. A later plan, apply or audit reports the state again"), "{}", why);
+    let prov = h.provenance.as_deref().unwrap().to_string();
+    assert!(prov.contains(" safe_start=attempted"), "{}", prov);
+    assert!(!prov.contains(" safe_start=confirmed"), "{}", prov);
+    assert!(
+        prov.contains(" restore_class=failed service_after_restore=running"),
+        "{}",
+        prov
+    );
+    let blog = r.resources.iter().find(|x| x.id == "blog").unwrap();
+    let d = blog.reason.as_deref().unwrap().to_string();
+    assert!(
+        d.starts_with("reverted on disk: the previous file was restored, but the service is not confirmed on it (OD-P4 restore_failed, restore_class=failed)"),
+        "{}",
+        d
+    );
+    (why, prov, d)
+}
+
+#[test]
+fn r0_od6_a_replaced_file_is_confirmed_restored_running_and_loaded_after_the_one_start() {
+    let r = r0_run(r0_host(1, true));
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
+    assert_eq!(starts(&r), 1);
+    assert_eq!(reloads(&r), 1, "no second reload");
+    let why = h.reason.as_deref().unwrap();
+    assert!(why.contains("(restore_class=started)"), "{}", why);
+    assert!(
+        why.contains("(the files: restored and unchanged across the start; the service: a new invocation whose pidfile names its main process; the load: its configuration generation started after the files were restored)"),
+        "{}",
+        why
+    );
+    assert!(why.ends_with("; the original failure stands"), "{}", why);
+    let prov = h.provenance.as_deref().unwrap();
+    assert!(
+        prov.contains(" safe_start=attempted safe_start_files=confirmed safe_start_service=confirmed safe_start_load=confirmed safe_start=confirmed restore_class=started service_after_restore=running"),
+        "{}",
+        prov
+    );
+    // The previous bytes are back, the created file is gone.
+    let fs = r.fake_fs.as_ref().unwrap();
+    assert_eq!(fs.file_bytes(BLOG).unwrap(), OLD_BLOG.as_bytes());
+    assert!(fs.file_bytes(SITE).is_none());
+    // The load check ran on the replaced file: the master's children were
+    // listed after the start.
+    let s = start_index(&r);
+    assert!(
+        r.commands[s..]
+            .iter()
+            .any(|c| c.program.ends_with("/ps") && c.args.iter().any(|a| a == "--ppid")),
+        "{:#?}",
+        cmds(&r)
+    );
+}
+
+#[test]
+fn r0_od6_running_but_not_loaded_is_not_a_restore_success() {
+    // The pidfile is not rewritten by the start: the generation is not
+    // proven newer than the restored file (NotLoaded). The service runs,
+    // the load is not confirmed: restore_failed, never started.
+    let r = r0_run(r0_host(40, false));
+    let (why, prov, _) = r0_unconfirmed(&r);
+    assert!(
+        why.contains("was made and the service is running under a new invocation, but that it loaded the restored files was not confirmed within 30 s (/etc/httpd/conf.d/sinter-blog.conf: not loaded: "),
+        "{}",
+        why
+    );
+    assert!(
+        prov.contains(" safe_start_service=confirmed safe_start_load=not_confirmed"),
+        "{}",
+        prov
+    );
+}
+
+#[test]
+fn r0_od6_an_observation_error_after_the_start_is_never_skipped() {
+    let base = r0_run(r0_host(1, true));
+    let s = start_index(&base);
+    // One of the two files (partial), then both (all).
+    for paths in [vec![BLOG], vec![SITE, BLOG]] {
+        let mut fake = r0_host(1, true);
+        for p in &paths {
+            fake = at_stat_after(fake, &base, p, s, vec![io_error()]);
+        }
+        let r = r0_run(fake);
+        let (why, prov, _) = r0_unconfirmed(&r);
+        assert!(
+            why.contains("but the restored files are not confirmed unchanged across the start, so which configuration it read is not known: "),
+            "{:?}: {}",
+            paths,
+            why
+        );
+        assert!(
+            why.contains(&format!("{} cannot be observed (", paths[0])),
+            "{}",
+            why
+        );
+        assert!(
+            prov.contains(" safe_start_service=confirmed safe_start_files=not_confirmed safe_start_load=not_confirmed"),
+            "{}",
+            prov
+        );
+    }
+}
+
+#[test]
+fn r0_od6_an_observation_error_before_the_start_means_no_start() {
+    let base = r0_run(r0_host(1, true));
+    let v = live_validation_index(&base);
+    for paths in [vec![BLOG], vec![SITE, BLOG]] {
+        let mut fake = r0_host(1, true);
+        for p in &paths {
+            fake = at_stat_after(fake, &base, p, v, vec![io_error()]);
+        }
+        let r = r0_run(fake);
+        let h = &r.handlers_run[0];
+        assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+        assert_eq!(starts(&r), 0, "no start: {:?}", h.reason);
+        let why = h.reason.as_deref().unwrap();
+        assert!(
+            why.contains(&format!("the safe start was not attempted: the restored files do not hold their restored state before the start: {} cannot be observed (", paths[0])),
+            "{:?}: {}",
+            paths,
+            why
+        );
+        assert!(why.contains("(restore_class=needs_start)"), "{}", why);
+        assert!(why.ends_with("check the files and the service by hand. A later plan, apply or audit reports the state again"), "{}", why);
+        assert!(h
+            .provenance
+            .as_deref()
+            .unwrap()
+            .contains(" safe_start_files=not_confirmed restore_class=needs_start"));
+    }
+}
+
+#[test]
+fn r0_od6_files_changed_during_the_start_are_not_confirmed() {
+    use crate::executor::FsEventAction as A;
+    // Each is done by someone else right before the one start.
+    let cases: Vec<(&str, Vec<A>, &str)> = vec![
+        (
+            "a file that must exist is missing",
+            vec![A::Remove { path: BLOG.into() }],
+            "/etc/httpd/conf.d/sinter-blog.conf is missing or does not have the restored bytes, owner, group or mode (someone else changed it)",
+        ),
+        (
+            "a file that must be absent is back",
+            vec![A::PutFile { path: SITE.into(), data: b"Listen 81\n".to_vec(), mode: 0o644, uid: 0, gid: 0 }],
+            "/etc/httpd/conf.d/sinter-docs.conf exists again, but the restore removed it (someone else created it)",
+        ),
+        (
+            "other bytes",
+            vec![A::WriteInPlace { path: BLOG.into(), data: b"Listen 81\n".to_vec() }],
+            "/etc/httpd/conf.d/sinter-blog.conf is missing or does not have the restored bytes",
+        ),
+        (
+            "the same bytes written again (another object)",
+            vec![A::PutFile { path: BLOG.into(), data: OLD_BLOG.as_bytes().to_vec(), mode: 0o644, uid: 0, gid: 0 }],
+            "/etc/httpd/conf.d/sinter-blog.conf changed during the start (someone else wrote, replaced or removed it)",
+        ),
+        (
+            "a symbolic link in its place",
+            vec![A::Remove { path: BLOG.into() }, A::PutSymlink { path: BLOG.into(), target: "/etc/passwd".into(), uid: 0, gid: 0 }],
+            "/etc/httpd/conf.d/sinter-blog.conf cannot be observed (",
+        ),
+    ];
+    for (label, actions, want) in cases {
+        let fake = r0_host(1, true).with_fs_event("systemctl", "start", 0, actions);
+        let r = r0_run(fake);
+        let (why, _, _) = r0_unconfirmed(&r);
+        assert!(why.contains(want), "{}: {}", label, why);
+        assert!(
+            why.ends_with("check the files and the service by hand. A later plan, apply or audit reports the state again"),
+            "{}: {}",
+            label,
+            why
+        );
+    }
+}
+
+#[test]
+fn r0_od6_an_unmanaged_change_before_the_start_means_no_start_and_is_kept() {
+    use crate::executor::FsEventAction as A;
+    let base = r0_run(r0_host(1, true));
+    let v = live_validation_index(&base);
+    let cases: Vec<(&str, Vec<A>, &str)> = vec![
+        (
+            "edited",
+            vec![A::WriteInPlace { path: BLOG.into(), data: b"# edited by someone else\n".to_vec() }],
+            "/etc/httpd/conf.d/sinter-blog.conf is missing or does not have the restored bytes, owner, group or mode (someone else changed it)",
+        ),
+        (
+            "a symbolic link",
+            vec![A::Remove { path: BLOG.into() }, A::PutSymlink { path: BLOG.into(), target: "/etc/passwd".into(), uid: 0, gid: 0 }],
+            "/etc/httpd/conf.d/sinter-blog.conf cannot be observed (",
+        ),
+    ];
+    for (label, actions, want) in cases {
+        let fake = at_stat_after(r0_host(1, true), &base, BLOG, v, actions);
+        let r = r0_run(fake);
+        assert_eq!(starts(&r), 0, "{}", label);
+        let why = r.handlers_run[0].reason.as_deref().unwrap();
+        assert!(why.contains(want), "{}: {}", label, why);
+        // What someone else wrote is never overwritten or followed.
+        let fs = r.fake_fs.as_ref().unwrap();
+        if label == "edited" {
+            assert_eq!(fs.file_bytes(BLOG).unwrap(), b"# edited by someone else\n");
+        } else {
+            assert!(fs.file_bytes(BLOG).is_none(), "still a link");
+        }
+    }
+}
+
+#[test]
+fn r0_od6_an_unreadable_pidfile_time_is_never_loaded() {
+    // The load check reads the pidfile's modification time (one stat after
+    // the clock read) in every poll after the start; that read fails every
+    // time, everything else answers: the service runs, the load is not
+    // confirmed.
+    // The polls of a run whose pidfile time is readable but older than the
+    // restored file (not loaded) give the position of every pidfile time
+    // read: the first stat of the pidfile after each clock read.
+    let base = r0_run(r0_host(40, false));
+    let s = start_index(&base);
+    let reads: Vec<usize> = (s..base.commands.len())
+        .filter(|&i| base.commands[i].program.ends_with("/date"))
+        .map(|i| stats_before_first_after(&base, PIDFILE, i))
+        .collect();
+    assert!(reads.len() > 20, "{}", reads.len());
+    // The start rewrites the pidfile (its time would prove the load), but
+    // every read of that time fails.
+    let mut fake = r0_host(40, true);
+    for n in reads {
+        fake = fake.with_fs_event("stat", PIDFILE, n, vec![io_error()]);
+    }
+    let r = r0_run(fake);
+    let (why, prov, _) = r0_unconfirmed(&r);
+    assert!(
+        why.contains("but that it loaded the restored files was not confirmed within 30 s (/etc/httpd/conf.d/sinter-blog.conf: unknown: the pidfile's time: "),
+        "{}",
+        why
+    );
+    assert!(
+        prov.contains(" safe_start_service=confirmed safe_start_load=not_confirmed"),
+        "{}",
+        prov
+    );
+}
+
+#[test]
+fn r0_od6_a_modification_time_that_cannot_be_used_is_never_confirmed() {
+    use super::publish::{FileState, PreImage, RestoreFile};
+    let file = |path: &str, pre: bool| RestoreFile {
+        path: path.into(),
+        published: FileState::absent(),
+        pre: pre.then(|| PreImage {
+            path: path.into(),
+            bytes: Vec::new(),
+            mode: 0o644,
+            uid: 0,
+            gid: 0,
+            xattrs: Vec::new(),
+            label: None,
+        }),
+        tree_rel: None,
+    };
+    let st = |mtime: &str| {
+        let mut s = FileState::absent();
+        s.exists = true;
+        s.mtime = mtime.into();
+        s
+    };
+    let files = vec![file(SITE, false), file(BLOG, true)];
+    let good = "2026-10-02 00:00:05.000000000 +0000";
+    assert_eq!(
+        super::run::unusable_mtime(&files, &[FileState::absent(), st(good)]),
+        None
+    );
+    for bad in ["", "yesterday", "2026-10-02 00:00:05"] {
+        assert_eq!(
+            super::run::unusable_mtime(&files, &[FileState::absent(), st(bad)]),
+            Some(BLOG),
+            "{:?}",
+            bad
+        );
+    }
+    // A missing observation is never read as "nothing to check".
+    assert!(super::run::unusable_mtime(&files, &[st(good)]).is_some());
+}
+
+#[test]
+fn r0_od6_a_later_plan_or_audit_after_an_unconfirmed_start_reports_no_success() {
+    use crate::executor::FsEventAction as A;
+    let fake = r0_host(1, true).with_fs_event(
+        "systemctl",
+        "start",
+        0,
+        vec![A::WriteInPlace {
+            path: BLOG.into(),
+            data: b"# edited by someone else\n".to_vec(),
+        }],
+    );
+    let r = r0_run(fake);
+    r0_unconfirmed(&r);
+    // The next plan and audit see the state on disk: never compliant,
+    // never "no change".
+    let s = Setup::new();
+    let m = s.model(&two_sites()).unwrap();
+    let mut next = host()
+        .with_fs_file(PIDFILE, "100\n")
+        .with_observations("ps", vec![named(100, "httpd"), ps(&[(201, 100, 0)])]);
+    next.fs = r.fake_fs.clone();
+    let p = run(&m, Mode::Plan, next.clone());
+    for id in ["docs", "blog"] {
+        let x = p.resources.iter().find(|x| x.id == id).unwrap();
+        assert_eq!(x.change, Change::Changed, "{}: {:?}", id, x.reason);
+    }
+    let a = run_audit(Engine::new(m.clone(), opts(Mode::Plan, next)).unwrap()).unwrap();
+    for x in &a.resources {
+        assert_ne!(x.status, AuditResourceStatus::Compliant, "{:?}", x);
+    }
 }

@@ -42,6 +42,20 @@ Debian、aarch64 の AlmaLinux や Ubuntu、Ubuntu 24.10、Rocky Linux 8) では
 前に `os_unsupported` でリソースを拒否します。Sinter はほかのリポジトリから Apache を
 インストールしません。
 
+OS とアーキテクチャの組み合わせは次のとおりです (プロファイルは os-release の `ID`、
+メジャーバージョン、プロファイルが指定する場合はちょうどの `VERSION_ID`、アーキテクチャで
+一致を判定します。一致が 0 件または 2 件以上なら `os_unsupported` です)。
+
+| OS | x86_64 | aarch64 |
+|----|--------|---------|
+| Rocky Linux 9 (9.x) | 対応 (`el9`) | 非対応 |
+| AlmaLinux 9 (9.x) | 対応 (`el9`) | 非対応 |
+| Rocky Linux 10 (10.x) | 対応 (`el10`) | 対応 (`el10a`。`apache.install` は未確認。[検証](#検証) を参照) |
+| AlmaLinux 10 (10.x) | 対応 (`el10`) | 非対応 |
+| RHEL 9 / 10 | `el9` / `el10` に一致。**未確認** | 非対応 |
+| Ubuntu 24.04 / 26.04 | 対応 (`ubuntu2404` / `ubuntu2604`。復旧後の 1 回だけの起動は行いません。[後述](#復旧後の-1-回だけの起動) を参照) | 非対応 |
+| Ubuntu 24.10 / 26.10、Debian、Rocky Linux 8、その他 | 非対応 | 非対応 |
+
 Sinter のほかの対象ホストと同じく、`attr` パッケージ (`/usr/bin/getfattr`。
 [プラットフォーム](/ja/compatibility/platforms/) を参照) が必要です。Ubuntu の cloud image
 にはこれがなく、ないと Sinter が観測するファイルはすべて拒否されます。Sinter はパッケージ
@@ -145,8 +159,27 @@ Sinter は `Include`、`LoadModule`、`ServerRoot`、`PidFile` を書かず、`L
 `mod_proxy_http` が既定で読み込まれます。Ubuntu の `proxy` には先にそれらの有効化
 (`a2enmod proxy proxy_http`、`mods-enabled` のパッケージのリンク) が必要で、有効になる
 まで Sinter はリソースを拒否します。`a2enmod` は実行しません。EL で SELinux が enforcing
-の場合、httpd が接続を許されない backend のポートは 503 になります (boolean
-`httpd_can_network_connect` は既定で off)。Sinter は SELinux を変更しません。
+の場合、ポリシーが許さない backend のポートには httpd が接続できず、proxy は 503 を返し
+ます (boolean `httpd_can_network_connect` は既定で off)。これを許すかどうかは運用者の
+判断です。この boolean はホスト全体の設定で、backend だけでなく任意のポートへの接続を
+httpd に許します。Sinter は SELinux の boolean もポートのラベルも変更しません。Sinter が
+適用した `proxy` は、ファイルを検証、公開、reload したことだけを意味し、backend が proxy
+経由で応答することは意味しません。許すと決めた場合は Sinter の外で行い (たとえば
+ディストリビューションの SELinux の文書を読んだうえで
+`setsebool -P httpd_can_network_connect 1`)、proxy 経由の backend の応答はご自身で確認して
+ください。
+
+### Sinter が管理しないサイト
+
+Sinter が検証し管理するのは、自分の `sinter-<name>.conf` だけです。管理していない
+ファイル (パッケージの既定のサイトや、ご自身で書いたサイト) が、同じポートで同じ
+`ServerName` や `ServerAlias` の virtual host を定義しているかどうかは確認しません。
+`httpd -t` はこの重なりを受け付けるので、plan、apply、audit も報告しません。その場合
+Apache は、そのポートへの要求に、ファイルを読む順 (include されたファイルは名前の順) で
+最初に一致した virtual host で応答し、どのホスト名にも一致しない要求には、そのポートの
+最初の virtual host で応答します。それがパッケージの既定のサイトのこともあります
+(Ubuntu では `000-default` が `sinter-<name>.conf` より先です)。管理外のファイルが同じ
+ポートで同じホスト名を使っていないことを確認してください。
 
 ### ポート (`listen`)
 
@@ -293,7 +326,7 @@ Sinter はそのとき、前の設定を復旧します。
 | `restored` | `started` | 前の設定がディスクに戻り、この reload が止めたサービスを 1 回だけ起動して (後述)、それで動いていることを確認しました。変更は反映されておらず、実行は失敗のままです。 |
 | `restore_failed` | `needs_start` | 前の設定はディスクに戻りましたが、サービスが動いていません。Sinter が起動しなかった (どの条件を満たさなかったかを reason に示します) か、1 回の起動で確認できるサービスにならなかったかです。**サービスは停止したまま**です。start は管理外のファイルを含む実際の設定全体を読むので、先に原因を直してください (たとえば bind できない `Listen` を消すか直す)。直さないと start も同じ理由で失敗します。その後、手で起動してください (`systemctl start httpd` または `apache2`)。動いているとは報告しません。 |
 | `restore_impossible` | `impossible` | 何も戻していません。ほかの人がファイルを変えた、前の設定が検証を通らない、またはファイルを公開したのが前の実行である、のいずれかです。 |
-| `restore_failed` | `failed` | 復旧を試みましたが失敗したか (失敗の前に戻したファイルを一覧にします)、復旧後の reload が効きませんでした。 |
+| `restore_failed` | `failed` | 復旧を試みましたが失敗したか (失敗の前に戻したファイルを一覧にします)、復旧後の reload が効かなかったか、1 回の起動で動いたサービスが戻したファイルで動いていることを確認できませんでした (後述)。 |
 | `restore_unknown` | `unknown` | 復旧またはその後の reload を確認できませんでした (終了コード 6)。 |
 
 handler の provenance には、分類にかかわらず、復旧の後に Sinter が読んだサービスの状態も
@@ -328,15 +361,43 @@ Ubuntu では条件 3 を満たせません。エラーログは `syslog` グル
 パス信頼の規則を緩めないので、Ubuntu で失敗した reload が止めたサービスは、常に手で
 起動する必要があります。
 
-Sinter はそれから start 操作をちょうど 1 回実行し、最大 30 秒、新しい invocation で動く
-ユニット、その main process を指す pidfile、戻したファイルの読み込み、新しい `emerg` や
-`alert` の行がないこと、を待ちます。再試行はしません。失敗した、または確認できなかった
-起動は `needs_start` で、reason に `one start ... (not retried)` を含みます。handler と
-実行はどの場合も失敗のままです。起動で戻るのは前の設定で、変更ではないからです。provenance
-には `safe_start=attempted` と `safe_start=confirmed`、reload 後のユニットの状態
-(`unit_after_reload=`) を示します。起動の後にエラーログを読めなかったときは、reason に
-`emerg`/`alert` の確認をしていないことを示し、provenance に
-`safe_start_log_check=unreadable` を加えます。
+起動の前に、Sinter は戻したファイルをもう一度読みます。この実行が作ったファイルは存在
+してはならず、置き換えたファイルは前のバイト、所有者、モード、SELinux ラベルとちょうど
+同じでなければなりません (最後のシンボリックリンクはたどりません。リンク、通常のファイル
+でないもの、読めないファイルは拒否し、飛ばしません)。さらに、使える更新時刻を持っている
+必要があります。満たさなければサービスを起動しません (`needs_start`。provenance は
+`safe_start_files=not_confirmed`)。
+
+Sinter はそれから start 操作をちょうど 1 回実行し、最大 30 秒、次の 3 つを別々に確認
+します。
+
+- サービス (`safe_start_service=`): ユニットが新しい invocation で動き、pidfile がその
+  main process を指している。
+- 読み込み (`safe_start_load=`): そのプロセスの設定の世代が、戻したすべてのファイルの
+  更新時刻以降に始まっている (後述の reload pending の確認と同じく、pidfile の最後の
+  書き込みと最も古い子プロセスで判定します。読めないファイルを除外することはありません)。
+- ファイル (`safe_start_files=`): 起動の後も、戻したすべてのファイルが戻した状態のまま
+  で、起動の前と同じファイルが変わらずにある (識別子、時刻、バイト)。httpd は起動時に
+  設定を読むので、新しいプロセスが読んだ設定は戻した設定です。
+
+あわせて、エラーログに新しい `emerg` や `alert` の行がないことも確認します。これがすべて
+成り立つときだけ、分類は `started` です (provenance は `safe_start=confirmed`)。これらの
+確認は、サービスが何を配信しているかの probe ではありません。再試行はしません。失敗した
+起動や、サービスを確認できなかった起動は `needs_start` で、reason に
+`one start ... (not retried)` を含みます。サービスは動いているが読み込みかファイルを確認
+できなかった起動は、分類 `failed` の `restore_failed` です
+(`the service is not confirmed on the restored files after the start`)。サービスは動いて
+いますが、どの設定で動いているかは分からないので、手で確認してください (再起動すると
+ディスク上のファイルを読みます)。handler と実行はどの場合も失敗のままです。起動で戻るのは
+前の設定で、変更ではないからです。provenance には `safe_start=attempted` と、reload 後の
+ユニットの状態 (`unit_after_reload=`) も示します。起動の後にエラーログを読めなかった
+ときは、handler の reason とリソースの reason に `emerg`/`alert` の確認をしていないことを
+示し、provenance に `safe_start_log_check=unreadable` を加えます。
+
+実際の設定全体が検証を通っても、1 回の起動は失敗することがあります。reload と同じく
+`-t` はポートを bind しないので、bind できないポート (ほかのプロセスが使っている、または
+EL で SELinux が許さない) の管理外の `Listen` があると、起動も同じ理由で失敗します
+(`needs_start`、再試行なし)。手で起動する前に、それを直してください。
 
 リソースの `reason` の先頭にも、JSON とテキスト出力の両方で同じことを示します。サービスが
 動いていないときは、reason の末尾が `the service is not running (Sinter did not start it)`
@@ -348,7 +409,7 @@ Sinter はそれから start 操作をちょうど 1 回実行し、最大 30 �
 | 接頭辞 | 意味 |
 |--------|------|
 | `reverted: ` | ファイルが戻り、動作中の httpd がそれで動いていることを確認しました。 |
-| `reverted on disk: ` | ファイルは戻りましたが、httpd がそれで動いていることは確認していません (停止している、または復旧後の reload が失敗した)。 |
+| `reverted on disk: ` | ファイルは戻りましたが、httpd がそれで動いていることは確認していません (停止している、復旧後の reload が失敗した、または 1 回の起動をそのファイルで確認できなかった)。 |
 | `reverted without a reload: ` | reload は実行されませんでした。ファイルは戻り、httpd は新しいファイルを読み込んでいません。 |
 | `not reverted: ` | ファイルはこの実行が公開したままです。 |
 

@@ -190,7 +190,13 @@ All notable changes to Sinter are documented in this file.
   apply, with no earlier resource of the run that may have touched the service, stopped by this reload as the unit's failure signature shows, an `emerg`/`alert` line,
   the whole live configuration validated, no other operation seen). Then Sinter starts it exactly
   once, confirms it within 30 seconds (`restore_class=started`) and never retries; the handler and
-  the run stay failed. On Ubuntu the safe start is never attempted (measured: the error log below
+  the run stay failed. Since R0 (OD-6) the confirmation checks the restored files against the
+  restore plan before the start (no start otherwise) and again after it (the same unchanged files),
+  never skips a file it cannot observe, never treats an unreadable modification time as loaded, and
+  names the files, service and load confirmations apart in the provenance
+  (`safe_start_files=`, `safe_start_service=`, `safe_start_load=`); a started service not confirmed
+  on the restored files is `restore_failed` with `restore_class=failed`, never `started`. A log that
+  cannot be read after the start is noted on the resource row too. On Ubuntu the safe start is never attempted (measured: the error log below
   the `syslog`-writable `/var/log` is not read as trusted, so the `emerg` condition cannot be
   seen) and the class stays `needs_start`. Audit skips the port and module checks (a busy port is drift, not an audit
   error).

@@ -102,7 +102,7 @@ probe channel (no shell, no file sourcing). It records `ActiveState`,
 | 3 restored safely | `publish::restore` returned `Restored` for every plan of this handler (conflict check, validation of the whole previous tree, write-back verified) |
 | 4 whole configuration valid | a fresh validation of the live tree (unmanaged files included, the same staged-tree validator) immediately before the start |
 | 5 no competing operation | the unit is re-read immediately before the start: unchanged from the decision (same `InvocationID`, still `failed`); no running master named `process` (pidfile and `ps`); and every OD-A4 runtime check (§6, the systemd manager environment included) holds again on that read (AUDIT-P4R1 M-2: a drop-in, an environment file, the wrapper link or the manager environment changed during the apply would make the start read something the validator did not) — otherwise no start, `needs_start` with the check that failed |
-| 6 confirmed after the start | exactly one `systemctl start -- <unit>` (catalog operation `start` / `start_apache2`, enabled in the trust file; not a recipe handler). Then a bounded poll (≤ deadline): `active`/`running`, a new `InvocationID`, `MainPID` = pidfile pid named `process`, the load check `Loaded` for every restored file, no new `emerg`/`alert` |
+| 6 confirmed after the start | exactly one `systemctl start -- <unit>` (catalog operation `start` / `start_apache2`, enabled in the trust file; not a recipe handler). Then a bounded poll (≤ deadline): `active`/`running`, a new `InvocationID`, `MainPID` = pidfile pid named `process`, the load check `Loaded` for every restored file, no new `emerg`/`alert`. v1.18.0 R0 (OD-6, §12): the restored files are checked against the restore plan before the start (no start otherwise) and again after it (unchanged since the check before), the three confirmations (files, service, load) are kept apart, and a running service that is not confirmed on the restored files is `restore_failed` / class `failed` |
 | 7 apply stays failed | the handler stays Failed; the class is `restore_class=started` (`restored` code) with the text "the previous configuration was restored and the service was started once"; exit code 5 as before |
 
 Forbidden and absent by construction: a start without all of the above, a
@@ -242,3 +242,31 @@ runs are kept as first-failure evidence):
 | L-4 Ubuntu interim releases | fixed: `version_id` 24.04 / 26.04 only (§3) |
 | L-2 surviving mutants | tests added for the four mutants (condition-5 `InvocationID`, pidfile = `MainPID` after the start, `emerg` after the start, the `sites-enabled` link form) |
 | Other LOW/INFO | recorded with the reason and the re-evaluation point in the implementation report |
+
+## 12. R0: OD-6 remediation (Owner instruction 2026-12-06 #2 §3.1)
+
+The safe start's confirmation of the restored configuration (condition 6)
+used to observe the restored files with `filter_map(... .ok())`: a file
+that could not be observed was dropped, and when every observation failed
+(or when the plan had only files the publication created, so nothing
+existed after the restore) the load check ran on an empty set and passed.
+It also did not compare the content again after the restore.
+
+| Owner requirement | Implementation (`src/plugin/run.rs` `safe_start`, `src/plugin/publish.rs` `check_restored`) |
+|---|---|
+| no silent dropping of observation errors | `check_restored` observes every file of the merged plan; any error is a refusal (before the start: no start, `needs_start`; after it: not confirmed) |
+| a file that must exist is missing / a file that must be absent remains | `RestoredCheck::Differs` / `StillExists`, before and after the start |
+| content equals the expected pre-image | the bytes (the whole pre-image, so also its SHA-256), owner, group and mode of each replaced file, the SELinux label through the same `check_label` as the restore's step 5 (one function now serves both) |
+| type, symlink, unmanaged change | the held-descriptor observer (trusted parents, no final link, regular files only, preservable attributes); a third-party change before the start means no start and is never overwritten; one during the start (identity, times or bytes differ from the observation before the start) is "not confirmed" |
+| mtime unavailable | a restored file whose modification time cannot be used means no start (`unusable_mtime`); a pidfile time that cannot be read keeps the load `Unknown`, never `Loaded` |
+| new invocation, MainPID, pidfile, process | unchanged (service confirmation) |
+| positive load confirmation | the existing criteria are kept (generation start ≥ every restored mtime: pidfile write and oldest child) and supplemented by the bracket: the files are the same unchanged objects before and after the start, and a fresh start reads its configuration at start. No content probe of what the service serves exists for a start; none is added |
+| unconfirmed is not success | service never confirmed → `StartFailed` → `needs_start` (as before); service confirmed but load or files not → new internal `StartOutcome::Unconfirmed` → `restore_failed`, class `failed`, handler `Failed`, run `apply_failed` (exit 5), resource `reverted on disk: …`; never `started` |
+| original apply stays failed, one start | unchanged; no path retries the start |
+| distinguish the three confirmations | provenance `safe_start_files=`, `safe_start_service=`, `safe_start_load=` (`confirmed` / `not_confirmed`); `safe_start=confirmed` only when all three are confirmed |
+| log-unreadable note on the resource row | `resource_mark` adds the same note as the handler reason when `safe_start_log_check=unreadable` |
+
+Compatibility: no new JSON key, reason code, restore class or exit code;
+the restore enum (`RestoreOutcome`) is unchanged. New provenance words and
+reason texts only. Ubuntu `needs_start` is unchanged (condition 3), and no
+path-trust rule was relaxed.

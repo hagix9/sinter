@@ -43,6 +43,20 @@ On any other OS, version or architecture (for example Debian, AlmaLinux or
 Ubuntu on aarch64, Ubuntu 24.10, or Rocky Linux 8), both types refuse the resource with `os_unsupported`
 before anything runs. Sinter never installs Apache from another repository.
 
+By OS and architecture (a profile matches the os-release `ID`, the major
+version, the exact `VERSION_ID` where the profile names one, and the
+architecture; no match, or more than one, is `os_unsupported`):
+
+| OS | x86_64 | aarch64 |
+|----|--------|---------|
+| Rocky Linux 9 (9.x) | supported (`el9`) | not supported |
+| AlmaLinux 9 (9.x) | supported (`el9`) | not supported |
+| Rocky Linux 10 (10.x) | supported (`el10`) | supported (`el10a`; `apache.install` not verified, see [Verification](#verification)) |
+| AlmaLinux 10 (10.x) | supported (`el10`) | not supported |
+| RHEL 9 / 10 | matched by `el9` / `el10`, **not verified** | not supported |
+| Ubuntu 24.04 / 26.04 | supported (`ubuntu2404` / `ubuntu2604`; the one start after a restore is never made, see [below](#the-one-start-after-a-restore)) | not supported |
+| Ubuntu 24.10 / 26.10, Debian, Rocky Linux 8, any other | not supported | not supported |
+
 Like every Sinter target, the host needs the `attr` package
 (`/usr/bin/getfattr`, see [Platforms](/en/compatibility/platforms/)); the
 Ubuntu cloud images do not have it, and without it every file Sinter observes
@@ -149,9 +163,31 @@ writes `Listen` only through `listen`. Modules stay the package's: on EL
 `mod_proxy` and `mod_proxy_http` are loaded by default; on Ubuntu `proxy`
 needs them enabled first (`a2enmod proxy proxy_http`, the package's links in
 `mods-enabled`), and Sinter refuses the resource until they are; it never
-runs `a2enmod`. On EL with SELinux enforcing, a backend port httpd may not
-connect to answers 503 (the boolean `httpd_can_network_connect` is off by
-default); Sinter does not change SELinux.
+runs `a2enmod`. On EL with SELinux enforcing, httpd may not connect to a
+backend port the policy does not allow it, and the proxy answers 503 (the
+boolean `httpd_can_network_connect` is off by default). Whether to allow it
+is your decision as the operator: the boolean is a host-wide setting that
+lets httpd connect to any port, not only to your backend. Sinter never
+changes SELinux booleans or port labels, and a `proxy` that Sinter applied
+means only that the file was validated, published and reloaded, not that the
+backend answers through it. If you decide to allow it, do it outside Sinter
+(for example `setsebool -P httpd_can_network_connect 1`, after reading your
+distribution's SELinux documentation), then check the backend through the
+proxy yourself.
+
+### Sites Sinter does not manage
+
+Sinter validates and manages only its own `sinter-<name>.conf` files. It does
+not check whether a file it does not manage (the package's default site, or a
+site you wrote) defines a virtual host for the same port and the same
+`ServerName` or `ServerAlias`. `httpd -t` accepts such an overlap, so plan,
+apply and audit do not report it. Apache then answers a request on that port
+from the first matching virtual host in the order it reads the files (the
+included files in name order), and a request whose host name matches no
+virtual host from the first virtual host of that port, which may be the
+package's default site (on Ubuntu `000-default` comes before
+`sinter-<name>.conf`). Make sure that no unmanaged file names the same host
+on the same port.
 
 ### Ports (`listen`)
 
@@ -322,7 +358,7 @@ the restore could do:
 | `restored` | `started` | The previous configuration is back on disk, the service this reload stopped was started once (see below) and confirmed running it. The change is not in effect and the run still fails. |
 | `restore_failed` | `needs_start` | The previous configuration is back on disk, but the service is not running, and Sinter did not start it (the reason says which condition did not hold) or its one start did not bring a confirmed service. **The service stays stopped.** A start reads the whole live configuration, unmanaged files included, so fix the cause first (for example remove or correct the `Listen` that cannot be bound), or the start fails the same way; then start it by hand (`systemctl start httpd` or `apache2`). It is never reported as running. |
 | `restore_impossible` | `impossible` | Nothing was restored: a file was changed by someone else, the previous configuration no longer validates, or the file was published by an earlier run. |
-| `restore_failed` | `failed` | The restore was attempted but failed (the result lists the files restored before the failure), or the reload after it did not take effect. |
+| `restore_failed` | `failed` | The restore was attempted but failed (the result lists the files restored before the failure), the reload after it did not take effect, or the one start brought a running service that is not confirmed on the restored files (see below). |
 | `restore_unknown` | `unknown` | The restore or the reload after it could not be confirmed (exit 6). |
 
 The handler's provenance also says what Sinter read of the service after
@@ -366,17 +402,50 @@ known limit of this version: Sinter does not relax its path-trust rule to
 read the log, so on Ubuntu a service stopped by a failed reload is always
 left for you to start by hand.
 
-Sinter then runs the start operation exactly once and waits up to 30
-seconds for a running unit with a new invocation, a pidfile that names its
-main process, the restored files loaded, and no new `emerg` or `alert`
-line. It never retries: a start that fails or is not confirmed is
-`needs_start` with `one start ... (not retried)` in the reason. The handler
-and the run stay failed in every case: the start puts back the previous
-configuration, not the change. The provenance shows
-`safe_start=attempted` and `safe_start=confirmed`, and the unit state after
-the reload (`unit_after_reload=`). When the error log could not be read
-after the start, the reason says that no `emerg`/`alert` check was made and
-the provenance adds `safe_start_log_check=unreadable`.
+Before the start, Sinter reads the restored files once more: each file this
+run created must be absent, and each replaced file must have exactly its
+previous bytes, owner, mode and SELinux label (read without following a
+symbolic link; a link, a file that is not a regular file or a file that
+cannot be read is refused, never skipped), with a modification time it can
+use. If not, it does not start the service (`needs_start`, provenance
+`safe_start_files=not_confirmed`).
+
+Sinter then runs the start operation exactly once and, for up to 30
+seconds, confirms three things separately:
+
+- the service (`safe_start_service=`): the unit runs under a new invocation
+  and the pidfile names its main process;
+- the load (`safe_start_load=`): the configuration generation of that process
+  started at or after the modification time of every restored file (the
+  pidfile's last write and the oldest child, as in the reload-pending check
+  below; no file is left out because it could not be read);
+- the files (`safe_start_files=`): after the start, every restored file still
+  has its restored state and is the same file, unchanged, as before the start
+  (identity, times and bytes). httpd reads its configuration when it starts,
+  so the configuration the new process read is the restored one.
+
+It also checks that the error log has no new `emerg` or `alert` line. Only
+when all of this holds is the class `started` (provenance
+`safe_start=confirmed`). These checks do not probe what the service serves.
+Sinter never retries: a start that fails, or whose service is not confirmed,
+is `needs_start` with `one start ... (not retried)` in the reason; a start
+whose service runs but whose load or files are not confirmed is
+`restore_failed` with class `failed` (`the service is not confirmed on the
+restored files after the start`): the service runs, but which configuration
+it runs is not known, so check it by hand (a restart loads what is on disk).
+The handler and the run stay failed in every case: the start puts back the
+previous configuration, not the change. The provenance also shows
+`safe_start=attempted` and the unit state after the reload
+(`unit_after_reload=`). When the error log could not be read after the
+start, the handler reason and the resource reason say that no
+`emerg`/`alert` check was made, and the provenance adds
+`safe_start_log_check=unreadable`.
+
+The one start can fail although the live configuration validated: like the
+reload, `-t` does not bind ports, so an unmanaged `Listen` on a port that
+cannot be bound (taken by another process, or on EL not allowed by SELinux)
+makes the start fail the same way (`needs_start`, not retried). Fix that
+before you start the service by hand.
 
 The resources say the same at the start of their `reason`, in the JSON and
 text output alike. When the service is not running, the reason ends with
@@ -389,7 +458,7 @@ provenance strings are new text:
 | Prefix | Meaning |
 |--------|---------|
 | `reverted: ` | The file is back and the running httpd was confirmed on it. |
-| `reverted on disk: ` | The file is back, but httpd was not confirmed on it (it is stopped, or the reload after the restore failed). |
+| `reverted on disk: ` | The file is back, but httpd was not confirmed on it (it is stopped, the reload after the restore failed, or the one start was not confirmed on it). |
 | `reverted without a reload: ` | The reload never ran; the file is back and httpd never loaded the new one. |
 | `not reverted: ` | The file stays as this run published it. |
 

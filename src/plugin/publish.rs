@@ -118,6 +118,14 @@ impl FileState {
         }
     }
 
+    /// v1.18.0 R0 (OD-6): whether two observations show the same object
+    /// unchanged in between: (exists, dev, ino, size, mtime, ctime) equal
+    /// and the same bytes. Any write (also one that restores the same
+    /// bytes) changes ctime.
+    pub fn unchanged_since(&self, earlier: &FileState) -> bool {
+        self.identity() == earlier.identity() && self.bytes == earlier.bytes
+    }
+
     /// (exists, dev, ino, size, mtime, ctime): what step 6 compares.
     fn identity(&self) -> (bool, u64, u64, u64, &str, &str) {
         (
@@ -1464,25 +1472,77 @@ pub fn restore<T: PublishTarget>(t: &mut T, plan: &RestorePlan) -> RestoreOutcom
         }
     }
     // 5. Verify.
+    let notes = match check_restored(t, plan) {
+        Ok((_, notes)) => notes,
+        Err(RestoredCheck::Unreadable(p, m)) => {
+            return RestoreOutcome::Unknown(
+                format!("{}: verification after the restore: {}", p, m),
+                leftovers,
+            )
+        }
+        Err(RestoredCheck::StillExists(p)) => {
+            return RestoreOutcome::Failed(
+                format!("{} still exists after its removal", p),
+                leftovers,
+            )
+        }
+        Err(RestoredCheck::Differs(p)) => {
+            return RestoreOutcome::Failed(
+                format!(
+                    "{}: the restored file does not have the previous bytes and metadata",
+                    p
+                ),
+                leftovers,
+            )
+        }
+        Err(RestoredCheck::Label(m)) => return RestoreOutcome::Failed(m, leftovers),
+    };
+    RestoreOutcome::Restored {
+        files: done,
+        notes,
+        leftovers,
+    }
+}
+
+/// Why a file of a restore plan does not hold its restored state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoredCheck {
+    /// The file could not be observed (path, reason): a symbolic link, a
+    /// non-regular file, an attribute that cannot be preserved, an untrusted
+    /// parent, a file that changed while it was read, or a failed read.
+    Unreadable(String, String),
+    /// A file the publication created (the restore removed it) exists.
+    StillExists(String),
+    /// A replaced file is missing or its bytes, owner, group or mode are not
+    /// the previous ones.
+    Differs(String),
+    /// The SELinux label is not the previous one (the message says why).
+    Label(String),
+}
+
+/// The restore contract of every file of `plan` (step 5 of [`restore`];
+/// v1.18.0 R0 OD-6: also re-checked by the safe start immediately before
+/// and after its one start). Read only, through the held-descriptor
+/// observer (trusted parents, no final symbolic link). Every file must have
+/// its restored state: a file the publication created is absent; a
+/// replaced file exists with exactly the previous bytes, owner, group,
+/// mode and SELinux label. An observation error is never skipped. On
+/// success, the observed state of every file in plan order and the label
+/// notes (NOT VERIFIED, never claimed).
+#[allow(clippy::type_complexity)]
+pub fn check_restored<T: PublishTarget>(
+    t: &mut T,
+    plan: &RestorePlan,
+) -> Result<(Vec<FileState>, Vec<String>), RestoredCheck> {
     let mode = t.selinux();
     let mut notes = Vec::new();
+    let mut states = Vec::new();
     for f in &plan.files {
-        let got = match t.observe(&f.path) {
-            Ok(g) => g,
-            Err(e) => {
-                return RestoreOutcome::Unknown(
-                    format!("{}: verification after the restore: {}", f.path, e.msg),
-                    leftovers,
-                )
-            }
-        };
+        let got = t
+            .observe(&f.path)
+            .map_err(|e| RestoredCheck::Unreadable(f.path.clone(), e.msg))?;
         match &f.pre {
-            None if got.exists => {
-                return RestoreOutcome::Failed(
-                    format!("{} still exists after its removal", f.path),
-                    leftovers,
-                )
-            }
+            None if got.exists => return Err(RestoredCheck::StillExists(f.path.clone())),
             None => {}
             Some(p) => {
                 if !got.exists
@@ -1491,27 +1551,18 @@ pub fn restore<T: PublishTarget>(t: &mut T, plan: &RestorePlan) -> RestoreOutcom
                     || got.gid != p.gid
                     || (got.mode & 0o7777) != p.mode
                 {
-                    return RestoreOutcome::Failed(
-                        format!(
-                            "{}: the restored file does not have the previous bytes and metadata",
-                            f.path
-                        ),
-                        leftovers,
-                    );
+                    return Err(RestoredCheck::Differs(f.path.clone()));
                 }
                 match check_label(&f.path, mode, Some(p), got.label.as_deref(), None) {
                     LabelCheck::Ok => {}
                     LabelCheck::NotVerified(n) => notes.push(n),
-                    LabelCheck::Mismatch(m) => return RestoreOutcome::Failed(m, leftovers),
+                    LabelCheck::Mismatch(m) => return Err(RestoredCheck::Label(m)),
                 }
             }
         }
+        states.push(got);
     }
-    RestoreOutcome::Restored {
-        files: done,
-        notes,
-        leftovers,
-    }
+    Ok((states, notes))
 }
 
 enum Validation {
