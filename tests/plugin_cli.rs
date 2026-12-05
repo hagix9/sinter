@@ -417,9 +417,21 @@ fn plugin_list_and_verify_accept_the_installed_first_party_files() {
     }
     assert_eq!(l.status.code(), Some(0), "{}", text(&l));
     let lj = json_of(&l);
-    assert_eq!(lj["plugins"][0]["status"], "installed");
-    assert_eq!(lj["plugins"][0]["mutate_allowed"], 2);
-    assert_eq!(lj["plugins"][1]["status"], "available");
+    // The list is ordered by id and version; find the entries by name so a
+    // newly registered first-party plugin does not shift the indexes.
+    let entry = |id: &str, version: &str| {
+        lj["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id && p["version"] == version)
+            .unwrap_or_else(|| panic!("{id}@{version} missing: {lj}"))
+            .clone()
+    };
+    assert_eq!(entry("firewalld", "0.1.0")["status"], "installed");
+    assert_eq!(entry("firewalld", "0.1.0")["mutate_allowed"], 2);
+    assert_eq!(entry("firewalld", "0.2.0")["status"], "available");
+    assert_eq!(entry("apache", "0.1.0")["status"], "available");
     assert_eq!(v.status.code(), Some(0), "{}", text(&v));
     let vj = json_of(&v);
     assert_eq!(vj["ok"], true);
