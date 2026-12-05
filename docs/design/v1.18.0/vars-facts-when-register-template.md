@@ -1460,6 +1460,11 @@ change digest の中で拘束し、承認者はそれを含む依頼に署名し
 - **MCP の `fact_records`（AUDIT-F1F4 L-3。記録のみ）**: MCP の plan の `fact_records` は参照された
   `boot.id` と `kernel.version` の値を示しうる。値を MCP で伏せるか、Owner が受け入れるかは Owner の
   判断事項として残す（この工程では変えない）。
+  - **状態（2026-12-06、R0）**: Owner 判断 OD-2 案 A を実装した。実ホストの MCP 出力
+    （`sinter_plan_host`、Tunnel の `sinter_get_run`）で `boot.id` の `value` を出さず、`status` と
+    `"value_withheld": true` を残す（`mcp::withhold_fact_values`）。CLI、内部の Facts、SR1、
+    `inputs_digest`、承認の記録は変えない。digest で代替しない。`kernel.version` と
+    `uptime_seconds` は現状維持。参照されない facts の整理は F2 で行う。
 
 ### 11.11 SR1 の実装で決めたこと（2026-12-05、未リリース。LOW-3 段階 2 工程 2）
 

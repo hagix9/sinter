@@ -303,7 +303,22 @@ pub fn call(
                 return Err(invalid("a run id is 32 lowercase hex digits"));
             }
             let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
-            let (state, result) = runs::read_public(&runs_dir, &ctx.store.acc, id).map_err(core)?;
+            let (state, mut result) =
+                runs::read_public(&runs_dir, &ctx.store.acc, id).map_err(core)?;
+            // v1.18.0 R0 (OD-2 plan A): the runner writes the public result
+            // with withheld fact values already; a result stored by an
+            // earlier build is masked here as well.
+            if let Some(hosts) = result
+                .as_mut()
+                .and_then(|r| r.get_mut("hosts"))
+                .and_then(J::as_array_mut)
+            {
+                for h in hosts {
+                    if let Some(fr) = h.get_mut("report").and_then(|r| r.get_mut("fact_records")) {
+                        *fr = crate::mcp::withhold_fact_values(fr.take());
+                    }
+                }
+            }
             Ok(json!({"run": state, "result": result}))
         }
         "sinter_list_runs" => {

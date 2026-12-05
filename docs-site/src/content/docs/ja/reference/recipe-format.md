@@ -369,7 +369,10 @@ content: "listen = {{ vars.port }}"
   読むことはありません。結果がその fact に依存する限り式は unknown のままです
   （`x || true` は true のまま）。`hostname` 資源が名前を変えた後は、その実行の
   残りで `facts.hostname` は unknown（`fact_stale`）です。JSON 出力は取得した fact を
-  `fact_records` に並べます。ローカルの承認（`plan --approval-request`、
+  `fact_records` に並べます。実ホストの MCP の出力（`sinter_plan_host` と Tunnel の
+  `sinter_get_run`）は `boot.id` の値を示しません。その記録は状態を残し、
+  `"value_withheld": true` を示します（CLI の出力は値を示します。ホストの証明のためだけに
+  読んだ `boot.id` は一覧に出しません）。ローカルの承認（`plan --approval-request`、
   `apply --approval`）はこれらの facts を受け付けます。その apply は、承認と照合した
   再計画の facts と controller ファイル（テンプレート本文、`file` の `source`）を使い、
   対象が再起動した場合やホスト名が異なる場合は変更の前に止まります

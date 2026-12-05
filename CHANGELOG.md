@@ -304,6 +304,14 @@ All notable changes to Sinter are documented in this file.
   at load; controller-file buffers are never grown and all controller-file bytes alive together
   are limited to 256 MiB. A `--var` equal to the recipe default still needs a new approval; the
   message now says so.
+- **Real-host MCP outputs withhold the value of `boot.id` (v1.18.0 R0, Owner decision OD-2 plan
+  A).** In `sinter_plan_host` and the tunnel run result read by `sinter_get_run` (also a result
+  stored before this change), the `fact_records` entry of a referenced `boot.id` keeps its name,
+  source, generation and status and says `"value_withheld": true` instead of the value; no digest
+  replaces it. The CLI documents, the offline `sinter_plan`, the facts the run evaluates with,
+  SR1's host proof, the inputs and approval digests and the full (Owner-only) tunnel result are
+  unchanged; `kernel.version` and `uptime_seconds` are shown as before. A `boot.id` read only to
+  prove the host is never listed (regression tests added).
 - **Resources no approval can let run are refused before anything is approved (v1.18.0 AB1,
   AUDIT-AB1-STAGE2 AB1-M1; compatibility change).** A resource the plan runs whose result is
   unknown, whose plan failed or whose applied content cannot be determined is refused as

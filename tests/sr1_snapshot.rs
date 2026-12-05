@@ -684,3 +684,48 @@ fn ab1_m2_the_bytes_of_a_secret_are_bound_by_the_applied_digest() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// v1.18.0 R0 (Owner decision OD-2, regression of AB1 / SR1 audit LOW-1):
+/// the `boot.id` an approval path reads only to prove the host is held by
+/// the re-plan and the apply (SR1 compares it) but never listed: not in
+/// `fact_records` and not in the CLI documents of either run.
+#[test]
+fn an_unreferenced_boot_id_of_an_approval_path_is_never_output() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("r.yaml");
+    std::fs::write(
+        &r,
+        "version: 1\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/app/x, content: x }\n",
+    )
+    .unwrap();
+    let model = load_model(&r).unwrap();
+    let (rep, snap) = replan(&model, target());
+    assert!(
+        rep.facts
+            .records
+            .contains_key(&sinter::facts::FactName::BootId),
+        "the re-plan reads boot.id for SR1"
+    );
+    let a = apply(model, target(), snap).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(a
+        .facts
+        .records
+        .contains_key(&sinter::facts::FactName::BootId));
+    for (label, report, mode) in [("re-plan", &rep, "plan"), ("apply", &a, "apply")] {
+        let recs = report.facts.records_json();
+        assert!(
+            !recs
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["name"] == "boot.id"),
+            "{label}: {recs}"
+        );
+        let doc = sinter::output::run_report_json(report, mode).to_string();
+        assert!(!doc.contains("\"boot.id\""), "{label}: {doc}");
+        assert!(
+            !doc.contains(sinter::executor::FAKE_BOOT_ID),
+            "{label}: {doc}"
+        );
+    }
+}

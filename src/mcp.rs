@@ -747,11 +747,48 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
             "os_version": report.facts.os_version,
             "arch": report.facts.arch,
         },
-        "fact_records": report.facts.records_json(),
+        "fact_records": if redact_content {
+            withhold_fact_values(report.facts.records_json())
+        } else {
+            report.facts.records_json()
+        },
         "resources": resources,
         "handlers_pending": report.handlers_pending,
         "manager_reloads": crate::output::manager_reloads_json(report),
     })
+}
+
+/// The facts whose value a real-host MCP output never shows (v1.18.0 R0,
+/// Owner decision OD-2 plan A, 2026-12-06): `boot.id`, a per-boot unique
+/// identifier. `kernel.version` and `uptime_seconds` are shown as before.
+const WITHHELD_FACTS: [crate::facts::FactName; 1] = [crate::facts::FactName::BootId];
+
+/// v1.18.0 R0 (OD-2 plan A): the `fact_records` of a real-host MCP output
+/// (`sinter_plan_host`, the Tunnel run result `sinter_get_run` reads): the
+/// value of every withheld fact is removed and `"value_withheld": true`
+/// is set; its name, source, generation, status (and the cause of an
+/// unavailable fact) stay. No digest or other derived value replaces it.
+/// Only this output changes: the facts the run holds, the CLI documents,
+/// SR1's host identity and the approval digests are computed from the
+/// collected records, never from this array. Idempotent (a run result
+/// stored by an earlier build is masked again when it is read).
+pub(crate) fn withhold_fact_values(mut records: Value) -> Value {
+    if let Value::Array(entries) = &mut records {
+        for e in entries.iter_mut() {
+            let withheld = e
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| WITHHELD_FACTS.iter().any(|f| f.path() == n));
+            if let (true, Value::Object(m)) = (withheld, e) {
+                if m.remove("value").is_some()
+                    || m.get("status").and_then(Value::as_str) == Some("ok")
+                {
+                    m.insert("value_withheld".into(), Value::Bool(true));
+                }
+            }
+        }
+    }
+    records
 }
 
 // ---------------------------------------------------------------------------

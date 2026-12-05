@@ -948,3 +948,180 @@ fn refused_types_are_refused_on_both_protocol_eras() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 R0 (Owner decision OD-2 plan A, 2026-12-06): a real-host MCP output
+// never shows the value of `boot.id`; its status and an explicit marker stay.
+// The CLI documents and the facts the run holds are unchanged.
+// ---------------------------------------------------------------------------
+
+/// A manifest that references `boot.id`, `kernel.version` and
+/// `uptime_seconds` (only in `when`, so no diff carries a value).
+const BOOT_REF: &str = "version: 1
+resources:
+  - id: f
+    type: file
+    when: facts.boot.id != \"\" && facts.kernel.version != \"\" && facts.uptime_seconds >= 0
+    with: { path: /etc/app.conf, content: \"new\\n\" }
+";
+
+fn record<'a>(b: &'a Value, name: &str) -> Option<&'a Value> {
+    b["fact_records"]
+        .as_array()
+        .expect("fact_records")
+        .iter()
+        .find(|r| r["name"] == name)
+}
+
+fn plan_host_body(manifest: &str, t: FakeTarget) -> (Value, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    reset(Some(t));
+    let r = call(
+        &reg,
+        "sinter_plan_host",
+        json!({"manifest": manifest, "target": "web01"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    let raw = r["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (body(&r), raw)
+}
+
+#[test]
+fn r0_plan_host_withholds_a_referenced_boot_id_and_keeps_the_other_facts() {
+    let (b, raw) = plan_host_body(BOOT_REF, fake());
+    let rec = record(&b, "boot.id").expect("a boot.id record: the recipe references it");
+    assert_eq!(rec["status"], "ok", "{rec}");
+    assert_eq!(rec["value_withheld"], true, "{rec}");
+    assert!(rec.get("value").is_none(), "{rec}");
+    assert_eq!(rec["source"], "/proc/sys/kernel/random/boot_id", "{rec}");
+    // No derived value either: the boot id appears nowhere in the output.
+    assert!(!raw.contains(crate::executor::FAKE_BOOT_ID), "{raw}");
+    // kernel.version and uptime_seconds are shown as before (OD-2).
+    for name in ["kernel.version", "uptime_seconds"] {
+        let r = record(&b, name).expect(name);
+        assert!(r.get("value_withheld").is_none(), "{r}");
+        if r["status"] == "ok" {
+            assert!(r.get("value").is_some(), "{r}");
+        }
+    }
+}
+
+#[test]
+fn r0_plan_host_lists_no_unreferenced_boot_id() {
+    let (b, raw) = plan_host_body(CHANGING, fake());
+    assert!(record(&b, "boot.id").is_none(), "{b}");
+    assert!(!raw.contains(crate::executor::FAKE_BOOT_ID));
+}
+
+#[test]
+fn r0_plan_host_keeps_the_cause_of_an_unavailable_boot_id() {
+    let (b, _) = plan_host_body(BOOT_REF, fake().without_boot_id());
+    let rec = record(&b, "boot.id").expect("a boot.id record");
+    assert_eq!(rec["status"], "unavailable", "{rec}");
+    assert!(rec["cause"].is_string(), "{rec}");
+    assert!(
+        rec.get("value").is_none() && rec.get("value_withheld").is_none(),
+        "{rec}"
+    );
+}
+
+#[test]
+fn r0_the_cli_document_and_the_offline_plan_keep_the_boot_id_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("r.yaml");
+    std::fs::write(&p, BOOT_REF).unwrap();
+    let model = crate::model::load_model(&p).unwrap();
+    let report = Engine::new(
+        model,
+        RunOptions {
+            mode: Mode::Plan,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    // The facts the run holds keep the value (SR1, inputs digests).
+    assert!(matches!(
+        report
+            .facts
+            .records
+            .get(&crate::facts::FactName::BootId)
+            .map(|r| &r.status),
+        Some(crate::facts::FactStatus::Ok(_))
+    ));
+    let boot = |v: &Value| {
+        v["fact_records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "boot.id")
+            .cloned()
+            .unwrap()
+    };
+    // CLI plan/apply JSON: unchanged.
+    let cli = crate::output::run_report_json(&report, "plan");
+    assert_eq!(boot(&cli)["value"], crate::executor::FAKE_BOOT_ID);
+    assert!(boot(&cli).get("value_withheld").is_none());
+    // The offline MCP plan (synthetic facts) is unchanged; the host form
+    // withholds the value.
+    assert_eq!(
+        boot(&plan_report_json(&report, false))["value"],
+        crate::executor::FAKE_BOOT_ID
+    );
+    let host = plan_report_json(&report, true);
+    assert!(boot(&host).get("value").is_none());
+    assert_eq!(boot(&host)["value_withheld"], true);
+    // Idempotent: masking a masked array again changes nothing.
+    assert_eq!(
+        withhold_fact_values(host["fact_records"].clone()),
+        host["fact_records"]
+    );
+}
+
+#[test]
+fn r0_a_boot_id_collected_only_for_the_run_is_never_listed() {
+    use crate::facts::{FactName, FactRecord, FactStatus};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("r.yaml");
+    std::fs::write(&p, BOOT_REF).unwrap();
+    let model = crate::model::load_model(&p).unwrap();
+    let mut report = Engine::new(
+        model,
+        RunOptions {
+            mode: Mode::Plan,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    // As an approval re-plan of a recipe that does not reference it
+    // collects it (SR1): recorded, but unlisted.
+    let rec: FactRecord = report.facts.records[&FactName::BootId].clone();
+    assert!(matches!(rec.status, FactStatus::Ok(_)));
+    report.facts.unlisted.insert(FactName::BootId);
+    for v in [
+        plan_report_json(&report, true),
+        plan_report_json(&report, false),
+        crate::output::run_report_json(&report, "apply"),
+    ] {
+        let t = v.to_string();
+        assert!(!t.contains("\"boot.id\""), "{t}");
+        assert!(!t.contains(crate::executor::FAKE_BOOT_ID), "{t}");
+    }
+    // The record itself stays for SR1.
+    assert_eq!(report.facts.records[&FactName::BootId], rec);
+}

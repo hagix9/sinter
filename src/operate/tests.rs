@@ -6453,3 +6453,152 @@ fn ab1_m2_tunnel_resolved_vars_digest_binds_schema_and_absent() {
         "an Absent optional variable given a value"
     );
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 R0 (Owner decision OD-2 plan A): the public run result that
+// `sinter_get_run` reads never shows the value of `boot.id`; the full
+// (Owner-only) result, the approval binding and SR1 are unchanged.
+// ---------------------------------------------------------------------------
+
+/// A recipe whose condition reads `boot.id` (no diff carries the value).
+const BOOT_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.boot.id != \"\"\n    with:\n      path: /etc/app/app.conf\n      content: \"greeting=r0-boot\\n\"\n";
+
+fn boot_records(result: &J) -> Vec<J> {
+    result["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|h| {
+            h["report"]["fact_records"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|r| r["name"] == "boot.id")
+        .collect()
+}
+
+#[test]
+fn r0_get_run_withholds_a_referenced_boot_id_and_the_full_result_keeps_it() {
+    let e = env_with(true, "", BOOT_RECIPE);
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    // The approval bound the facts the resource reads; the runner's check
+    // of them passed: the masking changes no digest.
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
+    let st = e.mcp();
+    let run = e.call(&st, "sinter_get_run", json!({"run_id": &d[..32]}));
+    let raw = run["_raw"].as_str().unwrap();
+    assert!(!raw.contains(crate::executor::FAKE_BOOT_ID), "{raw}");
+    let recs = boot_records(&run["result"]);
+    assert_eq!(recs.len(), 1, "{raw}");
+    assert_eq!(recs[0]["status"], "ok");
+    assert_eq!(recs[0]["value_withheld"], true);
+    assert!(recs[0].get("value").is_none());
+    // The stored public file itself has no value either.
+    let t =
+        std::fs::read_to_string(e.file(&format!("runs/{}/public/result.json", &d[..32]))).unwrap();
+    assert!(!t.contains(crate::executor::FAKE_BOOT_ID));
+    // The full result (Owner only, never read through MCP) keeps it.
+    let full =
+        std::fs::read_to_string(e.file(&format!("runs/{}/full/result.json", &d[..32]))).unwrap();
+    assert!(full.contains(crate::executor::FAKE_BOOT_ID));
+}
+
+#[test]
+fn r0_get_run_masks_a_result_stored_with_the_value() {
+    let e = env_with(true, "", BOOT_RECIPE);
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    assert_eq!(
+        outcome_state(&e.runner().process_once().unwrap(), &d),
+        "succeeded"
+    );
+    // A result as an earlier build stored it: the value in the record.
+    let p = e.file(&format!("runs/{}/public/result.json", &d[..32]));
+    let mut v: J = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    for h in v["hosts"].as_array_mut().unwrap() {
+        for r in h["report"]["fact_records"].as_array_mut().unwrap() {
+            if r["name"] == "boot.id" {
+                r.as_object_mut().unwrap().remove("value_withheld");
+                r["value"] = json!(crate::executor::FAKE_BOOT_ID);
+            }
+        }
+    }
+    std::fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+    let st = e.mcp();
+    let run = e.call(&st, "sinter_get_run", json!({"run_id": &d[..32]}));
+    let raw = run["_raw"].as_str().unwrap();
+    assert!(!raw.contains(crate::executor::FAKE_BOOT_ID), "{raw}");
+    let recs = boot_records(&run["result"]);
+    assert_eq!(recs[0]["value_withheld"], true, "{raw}");
+}
+
+#[test]
+fn r0_the_boot_id_the_runner_reads_only_for_sr1_is_never_listed() {
+    // RECIPE does not reference boot.id: the preflight re-plan reads it to
+    // prove the host (SR1) and the apply checks it, but no result lists it.
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    assert_eq!(
+        outcome_state(&e.runner().process_once().unwrap(), &d),
+        "succeeded"
+    );
+    let st = e.mcp();
+    let run = e.call(&st, "sinter_get_run", json!({"run_id": &d[..32]}));
+    let raw = run["_raw"].as_str().unwrap();
+    assert!(boot_records(&run["result"]).is_empty(), "{raw}");
+    assert!(!raw.contains("\"boot.id\""), "{raw}");
+    assert!(!raw.contains(crate::executor::FAKE_BOOT_ID), "{raw}");
+    let full =
+        std::fs::read_to_string(e.file(&format!("runs/{}/full/result.json", &d[..32]))).unwrap();
+    assert!(!full.contains(crate::executor::FAKE_BOOT_ID), "{full}");
+}
+
+#[test]
+fn r0_a_referenced_boot_id_still_binds_the_host_and_the_boot() {
+    use crate::executor::{Completion, Output};
+    use crate::facts::FactQuery;
+    let reboot = Output {
+        completion: Completion::Exited(0),
+        stdout: b"11111111-2222-4333-8444-555555555555\n".to_vec(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    for (name, want) in [
+        ("boot", "snapshot_host_changed: the target rebooted"),
+        (
+            "hostname",
+            "snapshot_host_changed: the target's hostname differs",
+        ),
+    ] {
+        let e = env_with(true, "", BOOT_RECIPE);
+        let id = e.request();
+        let d = e.sign(&id, &e.key).unwrap();
+        let fake = e.write_fake.clone();
+        let reboot = reboot.clone();
+        let r = e.hooked_runner(
+            Mode::Apply,
+            Box::new(move || {
+                let mut f = fake.lock().unwrap();
+                *f = match name {
+                    "boot" => f.clone().with_fact_answers([(FactQuery::BootId, reboot)]),
+                    _ => {
+                        let mut t = f.clone();
+                        t.hostname = "elsewhere.test".to_string();
+                        t
+                    }
+                };
+            }),
+        );
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "failed", "{name}: {:?}", out);
+        let t = e.result(&d).expect("a result").to_string();
+        assert!(t.contains(want), "{name}: {t}");
+        assert!(t.contains("nothing was changed"), "{name}: {t}");
+        assert!(!t.contains("11111111-2222"), "{name}: {t}");
+    }
+}

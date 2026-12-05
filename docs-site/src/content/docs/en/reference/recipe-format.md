@@ -381,7 +381,11 @@ Used in `when`, `changed_when`, and interpolation:
   is still true). After a
   `hostname` resource changes the name, `facts.hostname` is unknown
   (`fact_stale`) for the rest of the run. The JSON output lists each collected
-  fact in `fact_records`. A local approval (`plan --approval-request`,
+  fact in `fact_records`. The MCP outputs of a real host (`sinter_plan_host`
+  and the tunnel's `sinter_get_run`) never show the value of `boot.id`: its
+  record keeps the status and says `"value_withheld": true` (the CLI output
+  shows the value; a `boot.id` read only to prove the host is never listed).
+  A local approval (`plan --approval-request`,
   `apply --approval`) accepts these facts: its apply uses the facts and the
   controller files (template bodies, `file` `source`) of the re-plan that was
   compared with the approval and stops before any change when the target
