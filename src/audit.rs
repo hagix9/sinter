@@ -197,6 +197,9 @@ pub struct AuditReport {
     /// Full log of the raw commands dispatched (instrumentation), used by
     /// tests to prove every dispatched command is an observation.
     pub commands: Vec<CommandRecord>,
+    /// The target's facts with their records (F4 §11.2). `None` only for
+    /// reports built by hand.
+    pub facts: Option<Box<crate::facts::Facts>>,
 }
 
 impl AuditReport {
@@ -355,6 +358,7 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         resources: results,
         summary,
         commands,
+        facts: Some(Box::new(engine.facts.clone())),
     })
 }
 
@@ -367,14 +371,30 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
 
     // `when` control flow (§7). Reuse the existing expression semantics via
     // Engine::eval_condition; do not build a second evaluator.
-    match engine.eval_condition(res, item.as_ref()) {
-        Ok(Some(false)) => {
+    match engine.eval_condition_reason(res, item.as_ref()) {
+        Ok((Some(false), _)) => {
             let mut r =
                 AuditResourceResult::base(res, AuditResourceStatus::NotApplicable, sensitive);
             r.reason = Some("condition evaluated to false".to_string());
             return r;
         }
-        Ok(None) => {
+        // F1 (design §11.4): a fact the target did not give is a failed
+        // observation, an error of this resource (never drift, never "not
+        // applicable"), with the fact and the cause code.
+        Ok((None, Some(info)))
+            if matches!(
+                info.reason,
+                crate::expressions::UnknownReason::FactUnavailable { .. }
+            ) =>
+        {
+            let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
+            r.reason = Some(format!(
+                "when condition is unknown{}",
+                crate::engine::unknown_reason_text(Some(&info))
+            ));
+            return r;
+        }
+        Ok((None, _)) => {
             // Unknown in audit almost always means a required register value is
             // unavailable because its producing command was not executed.
             let mut r =
@@ -383,7 +403,7 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
                 Some("when condition is unknown without executing a command register".to_string());
             return r;
         }
-        Ok(Some(true)) => {}
+        Ok((Some(true), _)) => {}
         Err(e) => {
             let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
             r.reason = Some(redact_reason(sensitive, &e.message));

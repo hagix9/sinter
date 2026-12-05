@@ -353,6 +353,36 @@ fn plan_is_pure_and_deterministic() {
     }
 }
 
+/// v1.18.0 F1 + F4: a fact F1 adds is handled like the existing facts. The
+/// scripted targets model none of its tools, so the fact is unavailable:
+/// the plan is Unknown for that resource, the answer names the cause and no
+/// raw output, and two calls give the same answer (no time in it).
+#[test]
+fn plan_with_a_new_fact_is_unknown_and_deterministic() {
+    let mut m = Mcp::start();
+    init(&mut m);
+    let manifest = "version: 1\nresources:\n  - id: p\n    type: package\n    when: facts.cpu.count > 1\n    with: { name: nginx, state: present }\n";
+    let args = json!({"manifest": manifest, "target": "rocky9"});
+    let (e1, v1) = Mcp::payload(&m.tool(1, "sinter_plan", args.clone()));
+    let (e2, v2) = Mcp::payload(&m.tool(2, "sinter_plan", args));
+    assert!(!e1 && !e2, "{v1}");
+    assert_eq!(v1, v2, "plan must be deterministic");
+    assert_eq!(v1["facts"]["os_family"], "redhat");
+    assert_eq!(v1["resources"][0]["unknown"], true, "{v1}");
+    let recs = v1["fact_records"].as_array().expect("fact_records");
+    let cpu = recs
+        .iter()
+        .find(|r| r["name"] == "cpu.count")
+        .expect("cpu.count record");
+    assert_eq!(cpu["status"], "unavailable", "{cpu}");
+    assert_eq!(cpu["cause"], "not_installed", "{cpu}");
+    assert!(cpu.get("value").is_none() && cpu.get("collected_at").is_none());
+    let host = recs.iter().find(|r| r["name"] == "hostname").unwrap();
+    assert_eq!(host["status"], "ok");
+    // Only the referenced query's facts are recorded beyond the required.
+    assert!(!recs.iter().any(|r| r["name"] == "boot.id"), "{v1}");
+}
+
 // ---------------------------------------------------------------------------
 // adversarial
 // ---------------------------------------------------------------------------

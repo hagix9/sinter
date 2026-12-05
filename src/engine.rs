@@ -78,6 +78,12 @@ pub struct RunReport {
     pub handlers_run: Vec<HandlerResult>,
     pub handlers_pending: Vec<String>,
     pub facts: Facts,
+    /// The facts as collected when the run connected, before any
+    /// invalidation (F4, design §11.8: the snapshot SR1 hands on).
+    pub fact_snapshot: crate::facts::FactSnapshot,
+    /// What each evaluated resource read of the facts (F4 §11.5), by
+    /// resource id. A resource that was never evaluated has no entry.
+    pub resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
     pub status: AggregateStatus,
     /// Full audit log of raw command invocations (instrumentation).
     pub commands: Vec<crate::executor::CommandRecord>,
@@ -289,6 +295,11 @@ pub struct Engine {
     pub(crate) model: Model,
     pub(crate) fs: TargetFs,
     pub(crate) facts: Facts,
+    /// The facts as collected when this run connected (F4; SR1 hands it to
+    /// the apply run of an approval path).
+    pub(crate) fact_snapshot: crate::facts::FactSnapshot,
+    /// What each evaluated resource read of the facts (F4 §11.5), by id.
+    pub(crate) resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
     pub(crate) vars: BTreeMap<String, EvalVal>,
     /// The model's Absent optional variables (v1.18.0 V2).
     pub(crate) absent_vars: BTreeSet<String>,
@@ -443,7 +454,9 @@ impl Engine {
         ex = connect_and_prepare(ex, opts.sudo)?;
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
-        let (facts, target_uid, target_gid, home) = gather_target_info(&mut ex, opts.sudo)?;
+        let collect_start = std::time::Instant::now();
+        let (mut facts, target_uid, target_gid, home) =
+            gather_target_info(&mut ex, opts.sudo, collect_start)?;
         // v1.18.0 P3: resolve the expand@2 OS-profile references of
         // resources expanded from a plugin for this target, before anything
         // reads them.
@@ -534,10 +547,19 @@ impl Engine {
         fs.set_writable_parents(&model.writable_parents);
         // DESIGN §69: read-only runs batch their observations over SSH.
         fs.enable_observation_batching(opts.mode == Mode::Plan && observation_batching_allowed());
+        // F1: the facts beyond the required ones that the recipe references,
+        // read-only, one batch when the run batches; a failure makes that
+        // fact unavailable only. A recipe that references none runs no
+        // query (the command counts of earlier versions are unchanged).
+        let queries = crate::facts::queries_for(&model);
+        gather_extended_facts(&mut fs, &mut facts, &queries, collect_start);
+        let fact_snapshot = facts.snapshot();
         Ok(Engine {
             model,
             fs,
             facts,
+            fact_snapshot,
+            resource_inputs: BTreeMap::new(),
             absent_vars,
             vars,
             registers: BTreeMap::new(),
@@ -848,7 +870,12 @@ impl Engine {
             // a false condition short-circuits an Unknown dependency: the
             // outcome is resolved by the condition.
             let item = res.loop_item.as_ref().map(|v| EvalVal::known(v.clone()));
-            let when_result = match self.eval_condition(&res, item.as_ref()) {
+            // F4 §11.5: what this resource reads of the facts, as it is
+            // evaluated (after the invalidations of the resources before it).
+            let inputs = self.facts.inputs(&res.fact_refs.all());
+            self.resource_inputs.insert(res.id.clone(), inputs);
+            let (when_result, when_unknown) = match self.eval_condition_reason(&res, item.as_ref())
+            {
                 Ok(w) => w,
                 Err(e) => {
                     if self.opts.mode == Mode::Plan {
@@ -870,18 +897,21 @@ impl Engine {
                     continue;
                 }
                 None => {
+                    // The recorded reason (fact_unavailable, fact_stale, ...)
+                    // names a fact and a code, never a value.
+                    let why = unknown_reason_text(when_unknown.as_ref());
                     if self.opts.mode == Mode::Apply {
                         let mut r = failed_result_from_error(
                             &res,
                             &SinterError::apply(format!(
-                                "{}: when evaluated to Unknown in apply; refusing to mutate",
-                                res.id
+                                "{}: when evaluated to Unknown in apply{}; refusing to mutate",
+                                res.id, why
                             )),
                         );
                         r.execution = Execution::Failed;
                         r.reason = Some(format!(
-                            "{}: when evaluated to Unknown in apply; refusing to mutate",
-                            res.id
+                            "{}: when evaluated to Unknown in apply{}; refusing to mutate",
+                            res.id, why
                         ));
                         stopped = true;
                         stop_sensitive = res.sensitive || res.derived_sensitive;
@@ -891,7 +921,7 @@ impl Engine {
                         continue;
                     }
                     let mut r = unknown_result(&res);
-                    r.reason = Some("condition is Unknown in plan".into());
+                    r.reason = Some(format!("condition is Unknown in plan{}", why));
                     results.insert(res.id.clone(), out_results.len());
                     out_results.push(r);
                     continue;
@@ -990,6 +1020,14 @@ impl Engine {
                 for h in &res.notify {
                     let entry = notified.entry(h.clone()).or_insert(false);
                     *entry = *entry || res.sensitive;
+                }
+            }
+            // F4 §11.3: a change (made, or planned) of a resource that the
+            // invalidation table names makes those facts stale for the rest
+            // of the run.
+            if matches!(rr.change, Change::Changed | Change::Possible) {
+                for name in crate::facts::invalidated_by(&res.type_) {
+                    self.facts.mark_stale(*name, &res.id);
                 }
             }
             results.insert(res.id.clone(), out_results.len());
@@ -1200,6 +1238,8 @@ impl Engine {
             handlers_run,
             handlers_pending,
             facts: self.facts,
+            fact_snapshot: self.fact_snapshot,
+            resource_inputs: self.resource_inputs,
             status,
             commands,
             backup,
@@ -1278,9 +1318,19 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<Option<bool>> {
+        self.eval_condition_reason(res, item).map(|(v, _)| v)
+    }
+
+    /// [`Self::eval_condition`] and, for Unknown, the recorded reason (for
+    /// example `fact_unavailable`, F1). The reason never changes the result.
+    pub(crate) fn eval_condition_reason(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+    ) -> Result<(Option<bool>, Option<crate::expressions::UnknownInfo>)> {
         let scope = self.scope(item, None, None);
         match &res.when {
-            None => Ok(Some(true)),
+            None => Ok((Some(true), None)),
             Some(w) => {
                 // Sensitive conditions keep expression contents out of
                 // diagnostics: parser/eval errors reduce to safe categories.
@@ -1298,8 +1348,8 @@ impl Engine {
                 })?;
                 match eval_boolean(&expr, &scope) {
                     Ok(v) => match v.val {
-                        None => Ok(None),
-                        Some(Value::Bool(b)) => Ok(Some(b)),
+                        None => Ok((None, v.reason)),
+                        Some(Value::Bool(b)) => Ok((Some(b), None)),
                         Some(_) => Err(SinterError::plan(format!(
                             "{}: when did not produce a boolean",
                             res.id
@@ -1770,15 +1820,52 @@ fn connect_and_prepare(mut ex: Executor, _sudo: bool) -> Result<Executor> {
     Ok(ex)
 }
 
-fn gather_target_info(ex: &mut Executor, sudo: bool) -> Result<(Facts, u32, u32, String)> {
+/// ` (<code>: facts.<name>)` for an Unknown whose reason names a fact (F1,
+/// F4); empty otherwise, so messages without such a reason are unchanged.
+pub(crate) fn unknown_reason_text(info: Option<&crate::expressions::UnknownInfo>) -> String {
+    use crate::expressions::UnknownReason as R;
+    match info.map(|i| &i.reason) {
+        Some(r @ R::FactUnavailable { fact, cause }) => {
+            format!(" ({}: facts.{}, {})", r.code(), fact, cause)
+        }
+        Some(r @ R::FactStale { fact, by }) => {
+            format!(" ({}: facts.{} after {} changed)", r.code(), fact, by)
+        }
+        _ => String::new(),
+    }
+}
+
+fn gather_target_info(
+    ex: &mut Executor,
+    sudo: bool,
+    start: std::time::Instant,
+) -> Result<(Facts, u32, u32, String)> {
     let hostname = run_text(ex, "/bin/hostname", &[])?;
     let os_release = run_text(ex, "/bin/cat", &["/etc/os-release"])?;
     let arch_raw = run_text(ex, "/usr/bin/uname", &["-m"])?;
-    let arch = crate::facts::normalize_arch(&arch_raw);
-    let facts = Facts::from_observed(hostname.trim().to_string(), &os_release, arch)?;
+    let at = crate::facts::CollectedAt::since(start);
+    let facts = Facts::from_required(&hostname, &os_release, &arch_raw, at)?;
     let (uid, gid, home) = ex.target_identity()?;
     let _ = sudo;
     Ok((facts, uid, gid, home))
+}
+
+/// The facts F1 adds (design §8.2): each query in `qs` once, batched when
+/// the run batches its observations. Never an error: a query that cannot be
+/// run or answers anything unexpected makes its facts unavailable (design
+/// §8.2, §11.4), and the run goes on.
+fn gather_extended_facts(
+    fs: &mut TargetFs,
+    facts: &mut Facts,
+    qs: &[crate::facts::FactQuery],
+    start: std::time::Instant,
+) {
+    fs.prefetch_facts(qs);
+    for &q in qs {
+        let answer = fs.fact_observe(q);
+        let at = crate::facts::CollectedAt::since(start);
+        facts.record_query(q, answer.as_ref(), at);
+    }
 }
 
 fn run_text(ex: &mut Executor, program: &str, args: &[&str]) -> Result<String> {

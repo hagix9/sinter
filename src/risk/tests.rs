@@ -1418,7 +1418,8 @@ fn content(host: &str, ids: &[(&str, &str, &str)]) -> serde_json::Value {
         "host": host,
         "vars": no_vars(host),
         "sinter_version": "test",
-        "resources": ids.iter().map(|(id, class, d)| json!({"id": id, "class": class, "change_digest": d, "type": "firewalld.port", "change": "changed"})).collect::<Vec<_>>(),
+        "inputs_schema": crate::facts::INPUTS_SCHEMA,
+        "resources": ids.iter().map(|(id, class, d)| json!({"id": id, "class": class, "change_digest": d, "type": "firewalld.port", "change": "changed", "fact_refs": [], "inputs_digest": null})).collect::<Vec<_>>(),
     })
 }
 
@@ -2021,4 +2022,146 @@ fn old_missing_and_malformed_variable_bindings_are_refused() {
     assert_eq!(state(&id_nob), None);
     // The valid record still works.
     assert!(s.use_for_run(&[gid], &hosts).is_ok());
+}
+
+/// v1.18.0 F1 + F4: a request and a record bind the facts each resource
+/// reads (`inputs_schema`, per resource `fact_refs` and `inputs_digest`).
+/// With a valid MAC (as an older Sinter, or a hand edit with the key, would
+/// write them): a request without the inputs schema, with a fact an
+/// approval path does not accept yet, or with a malformed digest is not
+/// approved; a record without the inputs schema or with a malformed digest
+/// is not loaded. Never read as "no facts".
+#[test]
+fn requests_and_records_without_the_inputs_binding_are_refused() {
+    let (d, s) = store();
+    let key = s.key().unwrap();
+    // write_request refuses to write such a request at all.
+    let mut bare = content("web01", &[("p", "R", "x")]);
+    bare.as_object_mut().unwrap().remove("inputs_schema");
+    let e = s
+        .write_request(&d.path().join("w0"), "web01", bare.clone(), json!({}))
+        .unwrap_err();
+    assert!(
+        e.message.contains("no request was written"),
+        "{}",
+        e.message
+    );
+    let write_raw = |name: &str, content: serde_json::Value| {
+        let dir = d.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = json!({
+            "schema": approval::REQUEST_SCHEMA,
+            "content": content,
+            "content_digest": approval::sha256_hex(approval::canonical(&content).as_bytes()),
+            "summary": {},
+            "created_at": approval::now_secs(),
+            "nonce": "00".repeat(16),
+        });
+        req["mac"] = json!(approval::keyed(&key, &req));
+        let p = dir.join("web01.request.json");
+        std::fs::write(&p, serde_json::to_string(&req).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    };
+    let mut new_fact = content("web01", &[("p", "R", "x")]);
+    new_fact["resources"][0]["fact_refs"] = json!(["os.family", "boot.id"]);
+    let mut bad_digest = content("web01", &[("p", "R", "x")]);
+    bad_digest["resources"][0]["inputs_digest"] = json!("AB".repeat(32));
+    let mut no_refs = content("web01", &[("p", "R", "x")]);
+    no_refs["resources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("fact_refs");
+    let mut other_schema = content("web01", &[("p", "R", "x")]);
+    other_schema["inputs_schema"] = json!("sinter-resource-inputs/2");
+    for (name, c, want) in [
+        (
+            "old",
+            bare,
+            "written before the facts each resource reads were bound",
+        ),
+        (
+            "other",
+            other_schema,
+            "written before the facts each resource reads were bound",
+        ),
+        (
+            "newfact",
+            new_fact,
+            "refused_until_snapshot_reuse: a resource references facts.boot.id",
+        ),
+        (
+            "digest",
+            bad_digest,
+            "malformed (a resource's inputs_digest)",
+        ),
+        ("norefs", no_refs, "malformed (a resource has no fact_refs)"),
+    ] {
+        let p = write_raw(name, c);
+        let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+        assert!(e.message.contains(want), "{}: {}", name, e.message);
+    }
+    assert!(s.list().unwrap().is_empty(), "nothing approved");
+    // A good request: its record binds the schema and each digest.
+    let mut c = content("web01", &[("p", "R", "x")]);
+    c["resources"][0]["inputs_digest"] = json!("ab".repeat(32));
+    c["resources"][0]["fact_refs"] = json!(["hostname"]);
+    let p = s
+        .write_request(&d.path().join("g"), "web01", c, json!({}))
+        .unwrap();
+    let good = s.approve(&p, 600, "t", |_| Ok(true)).unwrap();
+    assert_eq!(good["inputs_schema"], crate::facts::INPUTS_SCHEMA);
+    assert_eq!(good["changes"][0]["inputs_digest"], "ab".repeat(32));
+    let gid = good["approval_id"].as_str().unwrap().to_string();
+    assert!(s.load(&gid).is_ok());
+    // Records with a valid MAC but no inputs schema / a malformed digest.
+    let write_record = |id: &str, rec: serde_json::Value| {
+        let mut rec = rec;
+        rec["approval_id"] = json!(id);
+        rec["mac"] = json!(approval::keyed(&key, &rec));
+        let p = s.root().join("approvals").join(format!("{id}.json"));
+        std::fs::write(&p, serde_json::to_string(&rec).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let mut base = good.clone();
+    base.as_object_mut().unwrap().remove("mac");
+    let id_old = "4".repeat(32);
+    let mut old = base.clone();
+    old.as_object_mut().unwrap().remove("inputs_schema");
+    old["request_digest"] = json!("4".repeat(64));
+    write_record(&id_old, old);
+    let id_bad = "5".repeat(32);
+    let mut bad = base.clone();
+    bad["changes"][0]["inputs_digest"] = json!(7);
+    bad["request_digest"] = json!("5".repeat(64));
+    write_record(&id_bad, bad);
+    for id in [&id_old, &id_bad] {
+        let e = s.load(id).unwrap_err();
+        assert!(
+            e.message
+                .contains("was made before the facts each resource reads were bound"),
+            "{}",
+            e.message
+        );
+    }
+    // Listed: the record made before F4 as unsupported, never as usable.
+    let listed = s.list().unwrap();
+    assert!(listed
+        .iter()
+        .any(|(r, st)| r["approval_id"] == id_old.as_str() && *st == "unsupported (older format)"));
+    assert!(!listed
+        .iter()
+        .any(|(r, _)| r["approval_id"] == id_bad.as_str()));
+    // An edited digest without the key: the MAC fails.
+    let gp = s.root().join("approvals").join(format!("{gid}.json"));
+    let mut edited: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gp).unwrap()).unwrap();
+    edited["changes"][0]["inputs_digest"] = json!("cd".repeat(32));
+    std::fs::write(&gp, serde_json::to_string(&edited).unwrap()).unwrap();
+    assert!(s
+        .load(&gid)
+        .unwrap_err()
+        .message
+        .contains("fails its integrity check"));
 }

@@ -92,6 +92,10 @@ pub struct FrozenResource {
     /// Set by Core only, for a built-in resource expanded from a format-2
     /// plugin resource (plugin-platform §6.1.1). No recipe key maps to it.
     pub plugin_origin: Option<crate::plugin::expand::PluginOrigin>,
+    /// The facts this resource references, by where (F4; computed when the
+    /// model is frozen). Bound per resource by a local approval
+    /// (`inputs_digest`) and checked on approval paths (design §11.7).
+    pub fact_refs: crate::facts::FactRefs,
 }
 
 #[derive(Debug, Clone)]
@@ -2804,6 +2808,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     .and_then(|v| v.as_str())
                     .map(String::from),
                 plugin_origin: r.plugin_origin.clone(),
+                fact_refs: Default::default(),
             };
 
             let resource_ctx = r.id.clone();
@@ -4040,8 +4045,22 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             if fr.secret.is_some() {
                 derived = true;
             }
+            // F4: the facts the resource references, by where.
+            let mut fact_refs = crate::facts::FactRefs::default();
+            if let Some(w) = &fr.when {
+                crate::facts::FactRefs::add_expr(&mut fact_refs.when, w);
+            }
+            for (k, v) in &fr.with {
+                match (k.as_str(), v) {
+                    ("changed_when", Value::Str(cw)) => {
+                        crate::facts::FactRefs::add_expr(&mut fact_refs.bound, cw)
+                    }
+                    _ => crate::facts::FactRefs::add_value(&mut fact_refs.bound, v),
+                }
+            }
             if let Some(src) = &fr.controller_source {
                 if let Ok(body) = std::fs::read_to_string(src) {
+                    crate::facts::FactRefs::add_text(&mut fact_refs.bound, &body);
                     for tok in extract_interpolation_exprs(&body) {
                         if let Ok(expr) = parse_expr(&tok) {
                             if expr_references_sensitive_var(&expr, &sensitive_var_names) {
@@ -4051,6 +4070,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     }
                 }
             }
+            fr.fact_refs = fact_refs;
             fr.derived_sensitive = derived;
             Ok(fr)
         })();

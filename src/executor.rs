@@ -3141,6 +3141,10 @@ pub struct FakeTarget {
     pub nm: Option<std::sync::Arc<std::sync::Mutex<crate::fakesys::FakeNm>>>,
     /// Scripted Red Hat family tools (`dnf module`), see [`crate::fake_el`].
     pub el: crate::fake_el::FakeElHandle,
+    /// Answers to the read-only fact queries of F1
+    /// ([`crate::facts::FactQuery`]), by query. A query without an entry is
+    /// answered `127` (not modeled), which makes its facts unavailable.
+    pub facts: BTreeMap<crate::facts::FactQuery, Output>,
 }
 
 /// One change of the scripted filesystem, applied by [`FsEvent`].
@@ -3298,6 +3302,16 @@ pub struct DnfRepo {
 }
 
 impl FakeTarget {
+    /// Answer the F1 fact queries with `answers` (test support; a query left
+    /// out stays unmodeled and its facts unavailable).
+    pub fn with_fact_answers(
+        mut self,
+        answers: impl IntoIterator<Item = (crate::facts::FactQuery, Output)>,
+    ) -> Self {
+        self.facts.extend(answers);
+        self
+    }
+
     /// A Rocky Linux 9 x86_64 target: dnf backend, rpm query, systemd.
     pub fn rocky9() -> Self {
         FakeTarget {
@@ -3368,6 +3382,7 @@ impl FakeTarget {
             firewalld: None,
             nm: None,
             el: Default::default(),
+            facts: BTreeMap::new(),
         }
     }
 
@@ -3445,6 +3460,7 @@ impl FakeTarget {
             firewalld: None,
             nm: None,
             el: Default::default(),
+            facts: BTreeMap::new(),
         }
     }
 
@@ -3508,6 +3524,7 @@ impl FakeTarget {
             firewalld: None,
             nm: None,
             el: Default::default(),
+            facts: BTreeMap::new(),
         }
     }
 
@@ -3574,6 +3591,7 @@ impl FakeTarget {
             firewalld: None,
             nm: None,
             el: Default::default(),
+            facts: BTreeMap::new(),
         }
     }
 
@@ -3634,6 +3652,7 @@ impl FakeTarget {
             firewalld: None,
             nm: None,
             el: Default::default(),
+            facts: BTreeMap::new(),
         }
     }
 
@@ -4137,6 +4156,18 @@ impl FakeExecutor {
             let out = self.exec_fake(&inner);
             self.identity_override = saved;
             return out;
+        }
+        // F1 fact queries are answered from `facts` only (never by the
+        // modeled programs, `find` included).
+        if let Some(q) = crate::facts::FactQuery::from_argv(&req.program, &req.args) {
+            return match self.target.facts.get(&q) {
+                Some(o) => o.clone(),
+                None => Self::exited(
+                    127,
+                    String::new(),
+                    format!("fake target: unmodeled program {}", req.program),
+                ),
+            };
         }
         let prog = req
             .program

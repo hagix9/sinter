@@ -1956,6 +1956,31 @@ impl TargetFs {
         self.run_argv(program, &args)
     }
 
+    /// One read-only fact query of F1 ([`crate::facts::FactQuery`]): only
+    /// its fixed argv, no recipe value, no mutation permit. A batched answer
+    /// (see [`Self::prefetch_facts`]) is served when there is one.
+    pub(crate) fn fact_observe(&mut self, q: crate::facts::FactQuery) -> Result<Output> {
+        let (program, args) = q.argv();
+        self.run_argv(program, &args)
+    }
+
+    /// Batch every fact query of `qs` (DESIGN §69) when this run batches its
+    /// observations; otherwise nothing. Each answer is used once, by
+    /// [`Self::fact_observe`] of the same query.
+    pub(crate) fn prefetch_facts(&mut self, qs: &[crate::facts::FactQuery]) {
+        if !self.batch.enabled {
+            return;
+        }
+        let reqs: Vec<ExecRequest> = qs
+            .iter()
+            .map(|q| {
+                let (program, args) = q.argv();
+                self.argv_request(program, &args, false)
+            })
+            .collect();
+        self.prefetch(reqs);
+    }
+
     /// Where a unit's definition comes from (`systemd_timer`, DESIGN §42.3):
     /// its fragment path and drop-in paths. Read-only, exact argv, the unit
     /// name after `--`; no mutation permit is needed.

@@ -162,6 +162,10 @@ fn observation(c: &CommandRecord) -> bool {
     let prog = c.program.rsplit('/').next().unwrap_or(&c.program);
     let first = c.args.first().map(|s| s.as_str()).unwrap_or("");
     let a: Vec<&str> = c.args.iter().map(|s| s.as_str()).collect();
+    // The fixed fact queries of F1 (exact argv, pinned in facts.rs).
+    if crate::facts::FactQuery::from_argv(&c.program, &c.args).is_some() {
+        return true;
+    }
     match prog {
         "test" | "cat" | "stat" | "uname" | "hostname" | "id" | "readlink" | "sha256sum"
         | "getfattr" | "getfacl" | "dpkg-query" => true,

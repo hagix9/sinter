@@ -61,11 +61,33 @@ fn assert_observation_only(report: &AuditReport) {
         let args: Vec<&str> = c.args.iter().map(|a| a.as_str()).collect();
         let ok = match c.program.as_str() {
             // Capability/fact probes.
-            "/usr/bin/test" => matches!(args.as_slice(), ["-r", "/etc/os-release"] | ["-x", _]),
+            "/usr/bin/test" => matches!(
+                args.as_slice(),
+                ["-r", "/etc/os-release"] | ["-x", _] | ["-d", "/sys/firmware/efi"]
+            ),
             "/bin/hostname" | "/usr/bin/hostname" => args.is_empty(),
             "/usr/bin/id" => matches!(args.as_slice(), ["-u"] | ["-g"]),
             "/bin/cat" => matches!(args.as_slice(), ["/etc/os-release"] | ["--", _]),
             "/usr/bin/uname" => matches!(args.as_slice(), ["-m"]),
+            // F1 fact queries: fixed files read with a byte limit, no
+            // recipe value anywhere.
+            "/usr/bin/head" => matches!(
+                args.as_slice(),
+                [
+                    "-c",
+                    "65537",
+                    "--",
+                    "/proc/sys/kernel/osrelease"
+                        | "/proc/sys/kernel/version"
+                        | "/proc/meminfo"
+                        | "/proc/uptime"
+                        | "/proc/sys/kernel/random/boot_id"
+                ]
+            ),
+            "/usr/bin/nproc" => matches!(args.as_slice(), ["--all"]),
+            "/usr/bin/systemd-detect-virt" => {
+                matches!(args.as_slice(), ["--vm"] | ["--container"])
+            }
             // Fixed-argv filesystem inspection. Only the final argument is a
             // recipe-controlled path.
             "/usr/bin/stat" => {
@@ -312,6 +334,77 @@ resources:
     );
     assert_eq!(afind(&r, "absent_drift").status, AuditResourceStatus::Drift);
     assert_observation_only(&r);
+}
+
+/// v1.18.0 F1: an audit of a recipe that references every fact F1 adds runs
+/// each fact query once, in its fixed argv, and nothing else new: the
+/// structural proof above holds (answered and unanswered queries alike).
+#[test]
+fn audit_with_every_new_fact_stays_observation_only() {
+    use sinter::executor::{Completion, Output};
+    use sinter::facts::FactQuery;
+    let dir = trusted_root("audit-f1");
+    let recipe = write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1\nresources:\n  - id: p\n    type: package\n    when: facts.cpu.count > 0 && facts.memory.total_bytes > 0 && facts.swap.total_bytes >= 0 && facts.swap.free_bytes >= 0 && facts.kernel.release != \"\" && facts.kernel.version != \"\" && facts.virtualization.type != \"\" && facts.virtualization.container != \"\" && facts.boot.firmware != \"\" && facts.uptime_seconds >= 0 && facts.boot.id != \"\" && facts.os.id != \"\" && length(facts.os.id_like) >= 0\n    with:\n      name: nano\n      state: present\n",
+    );
+    let ok = |s: &str, code: i32| Output {
+        completion: Completion::Exited(code),
+        stdout: s.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    for answered in [false, true] {
+        let mut fake = FakeTarget::rocky9();
+        fake.packages.insert("nano".to_string());
+        if answered {
+            fake = fake.with_fact_answers([
+                (FactQuery::KernelOsRelease, ok("5.14.0\n", 0)),
+                (FactQuery::KernelVersion, ok("#1 SMP\n", 0)),
+                (
+                    FactQuery::MemInfo,
+                    ok("MemTotal: 1 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n", 0),
+                ),
+                (FactQuery::Uptime, ok("1.00 2.00\n", 0)),
+                (
+                    FactQuery::BootId,
+                    ok("0b8f3c1e-0000-4000-8000-000000000001\n", 0),
+                ),
+                (FactQuery::CpuCount, ok("1\n", 0)),
+                (FactQuery::VirtVm, ok("kvm\n", 0)),
+                (FactQuery::VirtContainer, ok("none\n", 1)),
+                (FactQuery::Firmware, ok("", 1)),
+            ]);
+        }
+        let r = audit_fake(&recipe, fake);
+        assert_observation_only(&r);
+        for q in FactQuery::ALL {
+            let (p, a) = q.argv();
+            let n = r
+                .commands
+                .iter()
+                .filter(|c| c.program == p && c.args == a)
+                .count();
+            assert_eq!(n, 1, "{:?}", q);
+        }
+        let p = afind(&r, "p");
+        if answered {
+            assert_eq!(p.status, AuditResourceStatus::Compliant);
+        } else {
+            // A fact the target did not give: an error, never drift or
+            // not-applicable, naming the fact and the cause.
+            assert_eq!(p.status, AuditResourceStatus::Error);
+            let why = p.reason.as_deref().unwrap_or_default();
+            assert!(
+                why.starts_with("when condition is unknown (fact_unavailable: facts.")
+                    && why.ends_with(", not_installed)"),
+                "{}",
+                why
+            );
+        }
+    }
 }
 
 #[test]
@@ -2296,6 +2389,7 @@ fn record(program: &str, args: &[&str]) -> AuditReport {
             sensitive: false,
             timeout_secs: 0,
         }],
+        facts: None,
     }
 }
 

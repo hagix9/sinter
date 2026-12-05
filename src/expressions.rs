@@ -18,6 +18,10 @@ pub enum UnknownReason {
     ProbeUnavailable { probe: String, cause: String },
     /// A probe invalidated by an earlier change (F4).
     ProbeStale { probe: String },
+    /// A fact invalidated by an earlier change of the resource `by` in this
+    /// run (F4 §11.3; for example `facts.hostname` after a `hostname`
+    /// resource changed it).
+    FactStale { fact: String, by: String },
     /// A provider output not yet known (`<node>.<output>`).
     OutputUnknown { node: String },
 }
@@ -31,6 +35,7 @@ impl UnknownReason {
             UnknownReason::FactUnavailable { .. } => "fact_unavailable",
             UnknownReason::ProbeUnavailable { .. } => "probe_unavailable",
             UnknownReason::ProbeStale { .. } => "probe_stale",
+            UnknownReason::FactStale { .. } => "fact_stale",
             UnknownReason::OutputUnknown { .. } => "output_unknown",
         }
     }
@@ -331,6 +336,17 @@ impl Expr {
             | Expr::Float(_)
             | Expr::Bool(_)
             | Expr::Null => Vec::new(),
+        }
+    }
+
+    /// Every `facts.<path>` this expression references (F4: the facts a
+    /// resource reads). The tree is at most [`MAX_EXPR_DEPTH`] deep.
+    pub fn fact_refs(&self, out: &mut BTreeSet<String>) {
+        if let Expr::Fact(p) = self {
+            out.insert(p.join("."));
+        }
+        for c in self.children() {
+            c.fact_refs(out);
         }
     }
 

@@ -1262,6 +1262,10 @@ fn is_high_path(p: &str) -> bool {
 /// `target` (empty: allowed). Static: runs before any contact.
 pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
     let mut out = Vec::new();
+    // Design §11.7 (F1 + F4): the facts an approval path does not accept
+    // yet, and volatile facts in bound values. The request tool, the
+    // approver and the runner all come here.
+    out.extend(crate::facts::approval_path_refusals(model));
     if model.plugins.is_some() {
         out.push(
             "Resource Plugins are refused through the tunnel in v1.17.0 (ADR 0005 §11 M-8)".into(),

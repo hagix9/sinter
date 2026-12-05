@@ -5640,6 +5640,22 @@ fn approval_vars(
     })
 }
 
+/// Design §11.7 on a local approval path: refuse (exit 2) a model that
+/// references a fact an approval path does not accept yet, or a volatile
+/// fact in a bound value. Nothing has been contacted.
+fn approval_path_check(host: &str, model: &Model, untouched: &str) -> Result<(), SinterError> {
+    let refused = sinter::facts::approval_path_refusals(model);
+    if refused.is_empty() {
+        return Ok(());
+    }
+    Err(SinterError::schema(format!(
+        "host {}: this recipe cannot be used with an approval yet: {}; {} and no host was contacted",
+        host,
+        refused.join("; "),
+        untouched
+    )))
+}
+
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
 /// static gate for every execution, and, for apply, the approvals: each
 /// checked (with the variables they bind), then all spent. Audit is not
@@ -5668,6 +5684,13 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
     }
     if a.risk_run.get().is_some() {
         return Ok(());
+    }
+    // Design §11.7 (F1 + F4): a plan that writes an approval request may not
+    // use what an approval path does not accept yet. Before any contact.
+    if phase == Phase::Plan && a.approval_request.is_some() {
+        for (host, model) in execs {
+            approval_path_check(host, model, "no approval request was written")?;
+        }
     }
     let mut records: std::collections::BTreeMap<String, serde_json::Value> = Default::default();
     let store = if phase == Phase::Apply && !a.approvals.is_empty() {
@@ -5706,6 +5729,13 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
             message: format!("host {}: {}", host, e.message),
             ..e
         })?;
+    }
+    // Design §11.7: the same refusal for every host that runs with an
+    // approval, before an approval is spent and before any contact.
+    for (host, model) in execs {
+        if records.contains_key(host) {
+            approval_path_check(host, model, "no approval was used")?;
+        }
     }
     // The approved variables are this run's (DESIGN §43.4): checked before an
     // approval is spent and before any host is contacted.
@@ -5864,6 +5894,7 @@ mod tests {
                 resources,
                 summary,
                 commands: vec![],
+                facts: None,
             });
             assert_eq!(outcome.policy_exit_code(false), default);
             assert_eq!(outcome.policy_exit_code(true), strict);
@@ -7136,7 +7167,7 @@ resources:
         let st = sinter::risk::approval::Store::default_location().unwrap();
         let key = st.key().unwrap();
         let approve_with = |vars: serde_json::Value| {
-            let content = serde_json::json!({"host": "localhost", "resources": [], "vars": vars});
+            let content = serde_json::json!({"host": "localhost", "inputs_schema": sinter::facts::INPUTS_SCHEMA, "resources": [], "vars": vars});
             let reqdir = state
                 .path()
                 .join(format!("req-{}", sinter::backup::new_run_id()));
@@ -10353,5 +10384,94 @@ resources:
         let code = run_phase_with(Phase::Apply, &a, OutputFormat::Json, &w.opts);
         FAKE_TARGETS.with(|f| f.borrow_mut().clear());
         assert_eq!(code.unwrap(), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 F1 + F4 (design §11.7) on the local approval path: a fact F1
+    // adds is refused by `plan --approval-request` and `apply --approval`
+    // before any contact; the request and the record bind the per-resource
+    // `inputs_digest` (inputs schema). `sinter approve` and the store's
+    // refusals of older or unbound requests and records: src/risk/tests.rs.
+    // -----------------------------------------------------------------------
+
+    const F1_LEGACY: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.os.family == \"debian\"\n    with: { path: /etc/perf/f1.conf, content: \"{{ facts.hostname }}\\n\" }\n";
+    const F1_NEW: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.cpu.count > 0\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    const F1_VOLATILE: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/perf/f1.conf, content: \"{{ facts.uptime_seconds }}\\n\" }\n";
+
+    #[test]
+    fn f1f4_local_approval_binds_inputs_and_refuses_new_facts_before_contact() {
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", F1_LEGACY);
+        let (id, request) = fx.plan_and_approve(&[&r]);
+        let req: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&request).unwrap()).unwrap();
+        let c = &req["content"];
+        assert_eq!(c["inputs_schema"], sinter::facts::INPUTS_SCHEMA);
+        assert_eq!(
+            c["resources"][0]["fact_refs"],
+            serde_json::json!(["hostname", "os.family"])
+        );
+        let d = c["resources"][0]["inputs_digest"].as_str().unwrap();
+        assert_eq!(d.len(), 64);
+        assert!(d
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        let rec = fx.store().load(&id).unwrap();
+        assert_eq!(rec["inputs_schema"], sinter::facts::INPUTS_SCHEMA);
+        assert!(fx.store_text().contains(d), "the record keeps the digest");
+
+        // plan --approval-request: refused, nothing written, no contact.
+        for (body, want) in [
+            (F1_NEW, "refused_until_snapshot_reuse: f: facts.cpu.count"),
+            (
+                F1_VOLATILE,
+                "refused_volatile_fact: f: facts.uptime_seconds",
+            ),
+        ] {
+            let n = fx.write("n.yaml", body);
+            let reqdir = fx.state.path().join("req-f1");
+            let reqdir_s = reqdir.display().to_string();
+            let run = fx.run(Phase::Plan, &[&n, "--approval-request", &reqdir_s], 1);
+            let e = run.result.expect_err(want);
+            assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+            assert!(e.message.contains(want), "{}", e.message);
+            assert!(
+                e.message
+                    .contains("no approval request was written and no host was contacted"),
+                "{}",
+                e.message
+            );
+            assert_eq!(run.untouched_targets, 1, "contacted");
+            assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
+            // Plain plan and apply (not approval paths) are not refused.
+            let run = fx.run(Phase::Plan, &[&n], 1);
+            assert!(
+                run.result.is_ok(),
+                "{:?}",
+                run.result.err().map(|e| e.message)
+            );
+        }
+
+        // apply --approval of a recipe changed to read a new fact: refused
+        // before the approval is used and before any contact.
+        fx.write("r.yaml", F1_NEW);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        let e = run.result.expect_err("apply with a new fact");
+        assert!(
+            e.message
+                .contains("refused_until_snapshot_reuse: f: facts.cpu.count"),
+            "{}",
+            e.message
+        );
+        assert!(e
+            .message
+            .contains("no approval was used and no host was contacted"));
+        assert_eq!(run.untouched_targets, 2, "contacted");
+        assert_eq!(fx.state_of(&id), "unused");
+        // Restored: the approval applies (and is spent).
+        fx.write("r.yaml", F1_LEGACY);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
     }
 }

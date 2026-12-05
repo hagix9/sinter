@@ -110,7 +110,7 @@ pub fn audit_report_json(report: &AuditReport) -> serde_json::Value {
         })
         .collect();
     let s = &report.summary;
-    json!({
+    let mut doc = json!({
         "mode": "audit",
         "status": report.aggregate_label(),
         "summary": {
@@ -122,7 +122,12 @@ pub fn audit_report_json(report: &AuditReport) -> serde_json::Value {
             "errors": s.errors,
         },
         "resources": resources,
-    })
+    });
+    // F4 §11.2: the facts' records (absent only from hand-built reports).
+    if let Some(f) = &report.facts {
+        doc["fact_records"] = f.records_json();
+    }
+    doc
 }
 
 /// A plan note that says the change needs root privilege the run does not
@@ -511,6 +516,7 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
             "os_version": report.facts.os_version,
             "arch": report.facts.arch,
         },
+        "fact_records": report.facts.records_json(),
         "resources": resources,
         "handlers": handlers,
         "handlers_pending": report.handlers_pending,

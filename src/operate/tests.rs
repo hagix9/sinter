@@ -6010,3 +6010,129 @@ fn cli_still_plans_and_applies_what_the_tunnel_refuses_or_classes_high() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 F1 + F4 (design §11.7): until SR1 makes the apply run reuse the
+// re-plan's facts, a fact F1 adds is refused at every tunnel point (the
+// request tool, the approver, the co-sign step and the runner) before any
+// contact (`refused_until_snapshot_reuse`); a volatile fact bound in a value
+// is refused for good (`refused_volatile_fact`). The facts of v0.1 stay.
+// ---------------------------------------------------------------------------
+
+/// `when` reads a fact F1 adds.
+const F1_WHEN_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.memory.total_bytes > 0\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+/// A volatile fact bound in the content.
+const F1_VOLATILE_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"up={{ facts.uptime_seconds }}\\n\"\n";
+/// Only the facts of v0.1.
+const F1_LEGACY_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.os.family == \"redhat\" && facts.os.version_major >= 9\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ facts.hostname }}\\n\"\n";
+
+fn f1f4_cases() -> [(&'static str, &'static str); 2] {
+    [
+        (
+            F1_WHEN_RECIPE,
+            "refused_until_snapshot_reuse: app-conf: facts.memory.total_bytes",
+        ),
+        (
+            F1_VOLATILE_RECIPE,
+            "refused_volatile_fact: app-conf: facts.uptime_seconds",
+        ),
+    ]
+}
+
+#[test]
+fn f1f4_request_tool_refuses_new_facts_before_contact() {
+    for (recipe, want) in f1f4_cases() {
+        let e = env_with(true, "", recipe);
+        let (st, contacts) = e.mcp_counting();
+        let v = e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": "app.yaml", "targets": ["web01"]}),
+        );
+        assert_eq!(v["_is_error"], true, "{}", v);
+        let m = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(m.contains(want), "{}", m);
+        assert_eq!(e.requests_stored(), 0, "no request stored");
+        assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+    }
+    // Control: the facts of v0.1 are accepted.
+    let e = env_with(true, "", F1_LEGACY_RECIPE);
+    let (st, _) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    assert_eq!(e.requests_stored(), 1);
+}
+
+#[test]
+fn f1f4_approver_cosign_and_runner_refuse_new_facts_before_contact() {
+    for (recipe, want) in f1f4_cases() {
+        let e = env_with(true, "", recipe);
+        // A request stored without the request tool's check.
+        let req = e.forge_request("app.yaml", None, None);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted {}", recipe),
+            Err(er) => er.message,
+        };
+        assert!(m.contains(want), "prepare: {}", m);
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+        // A validly signed approval of it: co-sign and the runner refuse.
+        let d = e.signed_snapshot(&req);
+        let m = approve::cosign(&ctx, &d, &e.key2, |_, _| Ok(true))
+            .err()
+            .map(|er| er.message)
+            .unwrap_or_default();
+        assert!(m.contains(want), "cosign: {}", m);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+        assert!(!*replanned.lock().unwrap(), "no re-plan (no contact)");
+        assert_eq!(e.applies(), 0, "nothing applied");
+        let why = reason_of(&e, &d);
+        assert!(why.contains(want), "{}", why);
+    }
+}
+
+/// The same recipe gives the same refusal (code, resource, fact) at each
+/// point; the facts are listed per resource in a fixed order.
+#[test]
+fn f1f4_refusals_name_each_resource_and_fact_once() {
+    let recipe = "version: 1\nresources:\n  - id: a\n    type: file\n    when: facts.cpu.count > 1 && facts.cpu.count < 64\n    with:\n      path: /etc/app/a\n      content: \"{{ facts.swap.free_bytes }} {{ facts.os.id }}\\n\"\n  - id: b\n    type: file\n    when: facts.uptime_seconds > 60\n    with:\n      path: /etc/app/b\n      content: x\n";
+    let model = super::plan::load_for_host("app.yaml", recipe, None, "web01").unwrap();
+    let got = crate::facts::approval_path_refusals(&model);
+    let codes: Vec<String> = got
+        .iter()
+        .map(|m| {
+            m.split(" changes")
+                .next()
+                .unwrap()
+                .split(" is ")
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            "refused_until_snapshot_reuse: a: facts.cpu.count".to_string(),
+            "refused_until_snapshot_reuse: a: facts.os.id".to_string(),
+            "refused_volatile_fact: a: facts.swap.free_bytes".to_string(),
+            // A volatile fact in `when` only is not bound to a value: it is
+            // refused until SR1 like any new fact, not for good.
+            "refused_until_snapshot_reuse: b: facts.uptime_seconds".to_string(),
+        ],
+        "{:?}",
+        got
+    );
+}

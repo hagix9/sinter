@@ -97,8 +97,7 @@ impl Fx {
     /// A request for `host` with `vars` as its binding, approved.
     fn approve(&self, host: &str, vars: serde_json::Value) -> String {
         let st = self.store();
-        let content =
-            json!({"host": host, "sinter_version": "test", "resources": [], "vars": vars});
+        let content = json!({"host": host, "sinter_version": "test", "inputs_schema": "sinter-resource-inputs/1", "resources": [], "vars": vars});
         let dir = self.path(&format!("req-{}", self.ssh_calls() + rand_suffix()));
         let p = st.write_request(&dir, host, content, json!({})).unwrap();
         let rec = st.approve(&p, 600, "test", |_| Ok(true)).unwrap();

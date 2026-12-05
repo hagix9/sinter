@@ -109,20 +109,25 @@ fn unsupported<'a>(d: &'a Discovery, key: &str) -> &'a Unsupported {
 fn read_only(log: &[crate::executor::CommandRecord]) {
     for c in log {
         let prog = c.program.rsplit('/').next().unwrap_or("");
-        let ok = match prog {
-            "test" | "cat" | "uname" | "hostname" | "id" | "stat" | "readlink" | "getfattr" => true,
-            "getent" => {
-                c.args.first().map(|s| s.as_str()) != Some("shadow")
-                    && !c.args.iter().any(|a| a == "shadow" || a == "gshadow")
-            }
-            "dd" => {
-                c.args.iter().any(|a| a == "iflag=nofollow,nonblock")
-                    && !c.args.iter().any(|a| a.starts_with("of="))
-            }
-            "apt-mark" => c.args == ["showmanual"],
-            "systemctl" => c.args.first().map(|s| s.as_str()) == Some("list-unit-files"),
-            _ => false,
-        };
+        // The fixed fact queries of F1 (exact argv, pinned in facts.rs).
+        let fact = crate::facts::FactQuery::from_argv(&c.program, &c.args).is_some();
+        let ok = fact
+            || match prog {
+                "test" | "cat" | "uname" | "hostname" | "id" | "stat" | "readlink" | "getfattr" => {
+                    true
+                }
+                "getent" => {
+                    c.args.first().map(|s| s.as_str()) != Some("shadow")
+                        && !c.args.iter().any(|a| a == "shadow" || a == "gshadow")
+                }
+                "dd" => {
+                    c.args.iter().any(|a| a == "iflag=nofollow,nonblock")
+                        && !c.args.iter().any(|a| a.starts_with("of="))
+                }
+                "apt-mark" => c.args == ["showmanual"],
+                "systemctl" => c.args.first().map(|s| s.as_str()) == Some("list-unit-files"),
+                _ => false,
+            };
         assert!(
             ok,
             "not a read-only discover command: {} {:?}",

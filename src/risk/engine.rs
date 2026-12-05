@@ -1251,7 +1251,23 @@ pub fn content_object(
         .iter()
         .map(|r| {
             let risk = log.records.iter().rev().find(|x| x.id == r.id);
+            // F4 §11.5: the facts this resource references (names only) and
+            // the keyed digest of what it read of them when it was
+            // evaluated (`null`: never evaluated).
+            let fact_refs: Vec<String> = model
+                .resources
+                .iter()
+                .find(|m| m.id == r.id)
+                .map(|m| m.fact_refs.all().into_iter().collect())
+                .unwrap_or_default();
+            let inputs_digest = report
+                .resource_inputs
+                .get(&r.id)
+                .map(|i| J::String(i.keyed_digest(key)))
+                .unwrap_or(J::Null);
             json!({
+                "fact_refs": fact_refs,
+                "inputs_digest": inputs_digest,
                 "id": r.id,
                 "type": r.type_,
                 "change": r.change.label(),
@@ -1274,6 +1290,7 @@ pub fn content_object(
             "host_key_sha256": log.host_key_sha256,
         },
         "model_digest": model_digest,
+        "inputs_schema": crate::facts::INPUTS_SCHEMA,
         "resources": resources,
     })
 }

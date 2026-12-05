@@ -38,6 +38,53 @@ pub const RECORD_SCHEMA: &str = "sinter-approval/2";
 /// accepted (OD-L3-8): refused with their own message, no compatibility path.
 pub const OLD_REQUEST_SCHEMA: &str = "sinter-approval-request/1";
 pub const OLD_RECORD_SCHEMA: &str = "sinter-approval/1";
+/// Whether a request content binds what each resource read of the facts
+/// (F4 §11.5): `inputs_schema` is [`crate::facts::INPUTS_SCHEMA`], and every
+/// resource entry has `fact_refs` (fact paths an approval path accepts,
+/// design §11.7) and `inputs_digest` (64 lowercase hex digits, or `null`
+/// for a resource that was never evaluated). `Err` says what is wrong,
+/// without any value.
+pub fn check_inputs_binding(content: &J) -> std::result::Result<(), String> {
+    if content["inputs_schema"] != crate::facts::INPUTS_SCHEMA {
+        return Err(format!(
+            "missing (written before the facts each resource reads were bound, {})",
+            crate::facts::INPUTS_SCHEMA
+        ));
+    }
+    let Some(resources) = content["resources"].as_array() else {
+        return Err("malformed (no resource list)".into());
+    };
+    for r in resources {
+        let Some(refs) = r["fact_refs"].as_array() else {
+            return Err("malformed (a resource has no fact_refs)".into());
+        };
+        for p in refs {
+            let Some(p) = p.as_str() else {
+                return Err("malformed (a fact reference is not a string)".into());
+            };
+            if crate::facts::path_refused(p) {
+                return Err(format!(
+                    "refused (refused_until_snapshot_reuse: a resource references facts.{}, which an approval path does not accept yet)",
+                    crate::diff::sanitize_line(p)
+                ));
+            }
+        }
+        if !valid_inputs_digest(&r["inputs_digest"]) {
+            return Err("malformed (a resource's inputs_digest)".into());
+        }
+    }
+    Ok(())
+}
+
+/// `null` or 64 lowercase hex digits.
+fn valid_inputs_digest(v: &J) -> bool {
+    match v {
+        J::Null => true,
+        J::String(s) => s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        _ => false,
+    }
+}
+
 /// Default and maximum validity of an approval.
 pub const DEFAULT_EXPIRY_SECS: u64 = 30 * 60;
 pub const MAX_EXPIRY_SECS: u64 = 24 * 60 * 60;
@@ -334,6 +381,11 @@ impl Store {
                 "internal error: the approval request's variables binding is {why}; no request was written"
             )));
         }
+        if let Err(why) = check_inputs_binding(&content) {
+            return Err(err(format!(
+                "the approval request's binding of the facts is {why}; no request was written"
+            )));
+        }
         self.private_dir(dir)?;
         let key = self.key()?;
         let nonce = hex(&random_bytes::<16>()?);
@@ -417,6 +469,11 @@ impl Store {
                 "the request's binding of the variables (content.vars) is {why}; it cannot be approved; make a new plan with --approval-request"
             )));
         }
+        if let Err(why) = check_inputs_binding(content) {
+            return Err(err(format!(
+                "the request's binding of the facts (content.inputs_schema, fact_refs, inputs_digest) is {why}; it cannot be approved; make a new plan with --approval-request"
+            )));
+        }
         let request_digest = sha256_hex(canonical(&req).as_bytes());
         if !confirm(&req)? {
             return Err(err("not approved"));
@@ -444,7 +501,10 @@ impl Store {
             "nonce": req["nonce"],
             "host": host,
             "resources": resources,
-            "changes": content["resources"].as_array().map(|a| a.iter().filter(|r| r["class"] == "R" || r["class"] == "C").map(|r| json!({"id": r["id"], "change_digest": r["change_digest"]})).collect::<Vec<_>>()).unwrap_or_default(),
+            "changes": content["resources"].as_array().map(|a| a.iter().filter(|r| r["class"] == "R" || r["class"] == "C").map(|r| json!({"id": r["id"], "change_digest": r["change_digest"], "inputs_digest": r["inputs_digest"]})).collect::<Vec<_>>()).unwrap_or_default(),
+            // F4 §11.5: every resource's inputs_digest is in the content
+            // (bound by content_digest); the schema says which form it has.
+            "inputs_schema": content["inputs_schema"],
             "approved_at": now,
             "expires_at": now + expires,
             "approver": approver,
@@ -493,6 +553,16 @@ impl Store {
         if let Err(why) = crate::varsresolve::check_approval_binding(&rec["vars"]) {
             return Err(err(format!(
                 "approval {id}: its binding of the variables is {why}; it cannot be used; make a new plan with --approval-request and approve it"
+            )));
+        }
+        if rec["inputs_schema"] != crate::facts::INPUTS_SCHEMA
+            || !rec["changes"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(|c| valid_inputs_digest(&c["inputs_digest"])))
+        {
+            return Err(err(format!(
+                "approval {id} was made before the facts each resource reads were bound ({}) and cannot be used; make a new plan with --approval-request and approve it",
+                crate::facts::INPUTS_SCHEMA
             )));
         }
         rec["mac"] = J::String(mac);
@@ -548,8 +618,9 @@ impl Store {
         Ok(by_host)
     }
 
-    /// Whether record `id` is of [`OLD_RECORD_SCHEMA`] (for listing only; such
-    /// a record is never loaded or used).
+    /// Whether record `id` is of [`OLD_RECORD_SCHEMA`], or of
+    /// [`RECORD_SCHEMA`] without the facts binding (made before v1.18.0 F4)
+    /// (for listing only; such a record is never loaded or used).
     fn is_old_record(&self, id: &str) -> bool {
         let Ok(p) = self.record_path(id) else {
             return false;
@@ -557,7 +628,12 @@ impl Store {
         read_small(&p, 1024 * 1024)
             .ok()
             .and_then(|t| serde_json::from_str::<J>(&t).ok())
-            .is_some_and(|r| r["schema"] == OLD_RECORD_SCHEMA)
+            .is_some_and(|r| {
+                r["schema"] == OLD_RECORD_SCHEMA
+                    || (r["schema"] == RECORD_SCHEMA
+                        && r.get("inputs_schema").is_none()
+                        && r.get("vars").is_some())
+            })
     }
 
     /// Records with their state (`unused`, `used`, `expired`, or
