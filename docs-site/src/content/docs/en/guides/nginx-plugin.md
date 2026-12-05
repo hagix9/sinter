@@ -227,12 +227,33 @@ distribution's nginx 1.26.3 and SELinux enforcing:
 - a second apply and audit with no change;
 - an invalid unmanaged file in `conf.d`: `validation_failed`, the live file
   unchanged;
-- a port already in use: `reload_not_effective` from the `[emerg]` line, the
-  old configuration still served, then reload pending in plan, drift in
-  audit, a failed re-validating apply while the port was busy, and a
-  successful one after it was freed;
+- a port already in use: `reload_not_effective` from the `[emerg]` line;
+  the replaced file restored (`restored`, previous bytes, owner, mode and
+  label verified), one more reload confirmed by the probe, the previous
+  configuration still served; the run stays failed, plan shows the change
+  again, audit reports drift, and a second apply while the port was busy
+  failed and restored again;
+- two sites notifying the same reload, one of them on the busy port: both
+  restored together (the replaced file put back, the new file removed) and
+  one more reload;
+- a file edited by someone else after the reload: `restore_impossible`, the
+  edit kept, the run failed; a file edited before Sinter's own check after
+  publication: `publish_failed` with `restore_impossible`;
+- nginx stopped before a change: the file restored, the result
+  `restore_unknown` (exit 6; see the limits);
+- a published file newer than the running workers (as after an interrupted
+  run): reload pending in plan, drift in audit, then a re-validating apply
+  that reloaded and was confirmed, and audit compliant;
+- plan and audit leaving the file, the workers and the reload count
+  unchanged;
+- after the port was freed, the change applied and confirmed;
 - a managed file with a second hard link refused;
 - no SELinux denial during the run.
+
+With nginx stopped, `nginx -t` (the validator) creates an empty
+`/run/nginx.pid`; Sinter cannot read a process id from it and reports the
+service state as unknown (`reload_unknown`, `restore_unknown`) rather than
+"not running". Start nginx by hand, then apply again.
 
 Not verified:
 

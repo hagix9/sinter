@@ -596,7 +596,9 @@ running state are reported separately. Covered states, none healthy:
 A past success record is never used. Limits (DESIGN §38.19): all workers
 respawned after crashes look loaded; a modification time set back by hand
 can hide a pending reload; publication and reload less than about 2 s apart
-cannot be separated.
+cannot be separated. With nginx stopped, the validator (`nginx -t`) creates an
+empty pidfile, so the stopped service reads as `unknown` (`reload_unknown`,
+`restore_unknown`), never as running (P3 real-host finding P3-RF-3).
 
 **Reuse.** Samba, MariaDB and Squid configuration types can use the same
 plan, merge and restore with their own validator and probe. Database

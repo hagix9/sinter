@@ -219,11 +219,31 @@ nginx 1.26.3 と SELinux enforcing の環境で、次のことを測定しまし
 - 変更のない 2 回目の apply と audit
 - `conf.d` に置いた Sinter 管理外の誤ったファイル: `validation_failed` になり、
   実際のファイルは変わらない
-- 使用中のポート: `[emerg]` の行から `reload_not_effective` になり、古い設定の
-  まま配信が続く。その後、plan は reload pending、audit は drift を報告し、
-  ポートが使用中の間の再検証 apply は失敗、ポートを空けた後の apply は成功
+- 使用中のポート: `[emerg]` の行から `reload_not_effective` になる。置き換えた
+  ファイルを復旧し (`restored`。前のバイト列、所有者、モード、ラベルを確認)、
+  もう 1 回の reload を probe で確認し、前の設定のまま配信が続く。実行は失敗の
+  まま。plan は変更を再び表示し、audit は drift を報告する。ポートが使用中の
+  ままの 2 回目の apply も失敗し、再び復旧した
+- 同じ reload を通知する 2 つの site のうち 1 つが使用中のポート: 両方を一緒に
+  復旧し (置き換えたファイルを戻し、新しいファイルを削除)、reload は 1 回だけ
+  追加
+- reload の後に他者が編集したファイル: `restore_impossible`。編集は残し、実行は
+  失敗。公開の後の Sinter 自身の確認より前に編集された場合は、`publish_failed`
+  と `restore_impossible`
+- 変更の前に nginx を停止: ファイルは復旧し、結果は `restore_unknown`
+  (終了コード 6。下の注意を参照)
+- 稼働中の worker より新しい公開済みファイル (中断した実行の後と同じ状態):
+  plan は reload pending、audit は drift、その後の再検証 apply は reload して
+  確認され、audit は一致
+- plan と audit で、ファイル、worker、reload の回数が変わらないこと
+- ポートを空けた後、変更を適用して確認
 - ハードリンクが 2 つある管理対象ファイルの拒否
 - 実行中に SELinux の拒否がないこと
+
+nginx が停止しているとき、`nginx -t` (validator) は空の `/run/nginx.pid` を
+作ります。Sinter はそこからプロセス ID を読めないので、サービスの状態を
+「停止」ではなく不明 (`reload_unknown`、`restore_unknown`) と報告します。
+nginx を手作業で起動してから、もう一度 apply してください。
 
 未確認:
 
