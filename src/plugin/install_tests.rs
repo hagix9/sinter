@@ -1337,3 +1337,27 @@ fn a_lock_file_link_is_still_refused_and_never_followed() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+fn p3_install_refuses_a_format2_plugin_before_reading_the_root() {
+    // nginx 0.1.0 is format 2: its validator needs `attested_validator`,
+    // which install never writes. Refused before anything is read or
+    // written; the root stays absent.
+    let f = fx();
+    let r = InstallRequest {
+        target: Some(PluginRef {
+            id: "nginx".into(),
+            version: "0.1.0".into(),
+        }),
+        allow_mutate: vec!["reload".into()],
+        allow_mutate_for: Vec::new(),
+    };
+    let e = f.plan(&r).unwrap_err().message;
+    assert!(
+        e.contains("install supports plugin file format 1 only"),
+        "{}",
+        e
+    );
+    assert!(e.contains("sinter plugin verify nginx@0.1.0"), "{}", e);
+    assert!(!f.root.exists());
+}

@@ -480,6 +480,17 @@ pub(crate) fn plan_install_with(
         .clone()
         .ok_or_else(|| refuse("install needs ID@VERSION"))?;
     let e = embedded_for(&target, bundle, registry)?;
+    // v1.18.0 P3: install writes format-1 trust entries only (observe and
+    // mutate operations). A format-2 plugin with a validator needs the
+    // Owner's explicit `attested_validator`, which install never writes; it
+    // is refused before anything is read or written (the guide shows the
+    // manual steps, `sinter plugin verify` checks the result).
+    if super::v2::header_format(e.plugin, "embedded plugin")? != 1 {
+        return Err(refuse(format!(
+            "install supports plugin file format 1 only; {}@{} is format 2 (its validator must be attested by the Owner in trust.toml). Copy the embedded files and write the trust entries by hand as the plugin's guide describes, then run `sinter plugin verify {}@{}`",
+            target.id, target.version, target.id, target.version
+        )));
+    }
     let catalog: CatalogFile = verify::parse(e.catalog, "embedded catalog")?;
     let plugin: PluginFile = verify::parse(e.plugin, "embedded plugin")?;
     let class: BTreeMap<&str, &str> = catalog

@@ -112,6 +112,7 @@ pub struct ProbeCommand {
 pub const PS: &str = "/usr/bin/ps";
 pub const TAIL: &str = "/usr/bin/tail";
 pub const MATCHPATHCON: &str = "/usr/sbin/matchpathcon";
+pub const DATE: &str = "/usr/bin/date";
 const PS_FORMAT: &str = "pid=,ppid=,etimes=";
 
 impl ProbeCommand {
@@ -156,6 +157,14 @@ impl ProbeCommand {
             args: vec!["-n".into(), "--".into(), path.to_string()],
         })
     }
+    /// `/usr/bin/date -u +%s`: the target clock in seconds since the epoch
+    /// (the load check compares target times only, never the controller's).
+    pub fn date_epoch() -> ProbeCommand {
+        ProbeCommand {
+            program: DATE,
+            args: vec!["-u".into(), "+%s".into()],
+        }
+    }
     pub fn program(&self) -> &str {
         self.program
     }
@@ -185,6 +194,7 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
         (MATCHPATHCON, [n, dd, path]) => {
             n == "-n" && dd == "--" && super::fields::path_syntax_ok(path)
         }
+        (DATE, [u, f]) => u == "-u" && f == "+%s",
         _ => false,
     }
 }
@@ -256,6 +266,166 @@ pub fn parse_pidfile(bytes: &[u8]) -> Result<u32, String> {
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|p| *p > 1)
         .ok_or_else(|| "the pidfile does not hold one process id".to_string())
+}
+
+/// Parse a `date -u +%s` answer strictly: exit 0, one line of decimal
+/// digits.
+pub fn parse_epoch(out: &Output) -> Result<i64, String> {
+    if out.stdout_truncated || !matches!(out.completion, Completion::Exited(0)) {
+        return Err("the target clock could not be read".to_string());
+    }
+    let t = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    if t.is_empty() || t.len() > 12 || !t.iter().all(u8::is_ascii_digit) {
+        return Err("the target clock answer is not a number of seconds".to_string());
+    }
+    std::str::from_utf8(t)
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| "the target clock answer is not a number of seconds".to_string())
+}
+
+/// Seconds since the epoch (rounded down) of a coreutils `%y` timestamp
+/// (`YYYY-MM-DD HH:MM:SS[.frac] [+-]HHMM`, the form the observation
+/// contract accepts). `None` for anything else.
+pub fn timestamp_epoch(s: &str) -> Option<i64> {
+    let (date, rest) = s.split_once(' ')?;
+    let (time, zone) = rest.split_once(' ')?;
+    let num = |x: &str, n: usize| -> Option<i64> {
+        (x.len() == n && x.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| x.parse().ok())
+            .flatten()
+    };
+    let d: Vec<&str> = date.split('-').collect();
+    let [y, mo, da] = d.as_slice() else {
+        return None;
+    };
+    let (y, mo, da) = (num(y, 4)?, num(mo, 2)?, num(da, 2)?);
+    let whole = time.split_once('.').map_or(time, |(w, f)| {
+        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+            ""
+        } else {
+            w
+        }
+    });
+    let t: Vec<&str> = whole.split(':').collect();
+    let [h, mi, se] = t.as_slice() else {
+        return None;
+    };
+    let (h, mi, se) = (num(h, 2)?, num(mi, 2)?, num(se, 2)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let (sign, z) = match zone.as_bytes().first()? {
+        b'+' => (1, &zone[1..]),
+        b'-' => (-1, &zone[1..]),
+        _ => return None,
+    };
+    let z = num(z, 4)?;
+    let offset = sign * ((z / 100) * 3600 + (z % 100) * 60);
+    // Days from civil (proleptic Gregorian), 1970-01-01 = 0.
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + da - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + se - offset)
+}
+
+/// Whether the running service has loaded a published file (DESIGN §38.18,
+/// the cross-run gap after a failed reload, Caddy review H-1 / F-C1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadState {
+    /// Every current child of the master started at or after the file's
+    /// modification second (the file is not refuted as loaded; a window of
+    /// about two seconds around the publication cannot be resolved).
+    Loaded,
+    /// The oldest current child of the master started before the file was
+    /// last modified: the running service still runs a configuration read
+    /// before the publication (an earlier reload failed, was not effective
+    /// or never ran).
+    NotLoaded {
+        generation_start: i64,
+        file_mtime: i64,
+    },
+    /// No pidfile: no running master (the configuration is read at start).
+    NotRunning,
+    /// Anything not decidable; never treated as loaded.
+    Unknown(String),
+}
+
+impl LoadState {
+    pub fn describe(&self) -> String {
+        match self {
+            LoadState::Loaded => "loaded (the running worker generation started after the file was published)".to_string(),
+            LoadState::NotLoaded { generation_start, file_mtime } => format!(
+                "not loaded: the running worker generation started {} s before the file was last modified; an earlier reload failed, was not effective or did not run",
+                file_mtime - generation_start
+            ),
+            LoadState::NotRunning => "not checked: no running master (the pidfile is absent); the service reads the file when it starts".to_string(),
+            LoadState::Unknown(why) => format!("unknown: {}", why),
+        }
+    }
+}
+
+/// Read-only check (plan, apply and audit) whether the running master's
+/// current worker generation started after `mtime` (the `%y` modification
+/// time of the published file). Target times only: `date -u +%s` minus the
+/// largest `etimes` of the master's children is the start of the oldest
+/// child. A worker restarted by a crash keeps the other children's ages, so
+/// a single respawn does not look like a reload (only all children
+/// respawning would); a file modification time set back by hand (`cp -p`,
+/// `touch -d`) can hide a pending reload. Both are documented limits.
+pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> LoadState {
+    let Some(file_mtime) = timestamp_epoch(mtime) else {
+        return LoadState::Unknown("the file's modification time is not understood".into());
+    };
+    let master = match pidfile_master(t, pidfile) {
+        Ok(Some(m)) => m,
+        Ok(None) => return LoadState::NotRunning,
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    };
+    match ps(t, ProbeCommand::ps_pid(master)) {
+        Ok(rows) if rows.len() == 1 && rows[0].pid == master => {}
+        Ok(_) => {
+            return LoadState::Unknown(format!(
+                "the pidfile names {}, which is not a running process",
+                master
+            ))
+        }
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    }
+    let children = match ps(t, ProbeCommand::ps_children(master)) {
+        Ok(c) if !c.is_empty() => c,
+        Ok(_) => return LoadState::Unknown("the master has no worker process".into()),
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    };
+    if children.iter().any(|c| c.ppid != master) {
+        return LoadState::Unknown("the worker listing names another parent".into());
+    }
+    let now = match t
+        .probe(&ProbeCommand::date_epoch())
+        .and_then(|o| parse_epoch(&o))
+    {
+        Ok(n) => n,
+        Err(e) => return LoadState::Unknown(e),
+    };
+    let oldest = children.iter().map(|c| c.etimes).max().unwrap_or(0);
+    let Ok(oldest) = i64::try_from(oldest) else {
+        return LoadState::Unknown("a worker age is out of range".into());
+    };
+    let generation_start = now - oldest;
+    // Both values are whole seconds rounded down: the start is certainly
+    // before the modification only when it is a whole second earlier.
+    if generation_start < file_mtime {
+        LoadState::NotLoaded {
+            generation_start,
+            file_mtime,
+        }
+    } else {
+        LoadState::Loaded
+    }
 }
 
 /// Whether new error-log bytes contain an `[emerg]` or `[alert]` line.
@@ -1418,5 +1588,130 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("skipped: the error log could not be read safely before")));
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 P3: the read-only load check (H-1 / F-C1)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn timestamps_and_the_target_clock_are_parsed_strictly() {
+        assert_eq!(
+            timestamp_epoch("1970-01-01 00:00:00.000000000 +0000"),
+            Some(0)
+        );
+        assert_eq!(timestamp_epoch("1970-01-01 09:00:00 +0900"), Some(0));
+        assert_eq!(timestamp_epoch("1969-12-31 19:00:00.999 -0500"), Some(0));
+        // 2026-12-05T00:00:00Z = 1795*86400 days... checked against a known value.
+        assert_eq!(
+            timestamp_epoch("2026-12-05 09:00:00.123456789 +0900"),
+            Some(1_796_428_800)
+        );
+        assert_eq!(
+            timestamp_epoch("2000-02-29 00:00:00 +0000"),
+            Some(951_782_400)
+        );
+        for bad in [
+            "",
+            "2026-12-05",
+            "2026-12-05 09:00:00",
+            "2026-13-05 09:00:00 +0000",
+            "2026-12-05 24:00:00 +0000",
+            "2026-12-05 09:00:00 0900",
+            "2026-12-05 09:00:00. +0000",
+            "26-12-05 09:00:00 +0000",
+            "2026-12-05 09:00 +0000",
+        ] {
+            assert_eq!(timestamp_epoch(bad), None, "{}", bad);
+        }
+        assert_eq!(parse_epoch(&exited(0, "1796428800\n")), Ok(1_796_428_800));
+        for (code, out) in [
+            (0, ""),
+            (0, "-1\n"),
+            (0, "12 3\n"),
+            (1, "5\n"),
+            (0, "1e9\n"),
+        ] {
+            assert!(parse_epoch(&exited(code, out)).is_err(), "{:?}", out);
+        }
+        let d = ProbeCommand::date_epoch();
+        assert!(is_probe_shape(d.program(), d.args()));
+        assert!(!is_probe_shape(DATE, &["+%s".to_string()]));
+        assert!(!is_probe_shape(DATE, &["-u".to_string(), "-s".to_string()]));
+    }
+
+    struct LoadT {
+        pidfile: Option<Vec<u8>>,
+        answers: std::collections::VecDeque<Output>,
+    }
+    impl ProbeTarget for LoadT {
+        fn read_small(&mut self, _p: &str) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.pidfile.clone())
+        }
+        fn log_stat(&mut self, _p: &str) -> Option<LogStat> {
+            None
+        }
+        fn probe(&mut self, _c: &ProbeCommand) -> Result<Output, String> {
+            self.answers
+                .pop_front()
+                .ok_or_else(|| "no answer".to_string())
+        }
+        fn clock_secs(&mut self) -> u64 {
+            0
+        }
+        fn wait(&mut self, _s: u64) {}
+    }
+
+    fn load(pidfile: Option<&str>, answers: Vec<Output>) -> LoadState {
+        let mut t = LoadT {
+            pidfile: pidfile.map(|p| p.as_bytes().to_vec()),
+            answers: answers.into(),
+        };
+        // mtime = 1000 (epoch seconds).
+        load_state(&mut t, "/run/nginx.pid", "1970-01-01 00:16:40.500 +0000")
+    }
+
+    #[test]
+    fn the_load_check_decides_only_what_the_target_clock_proves() {
+        let m = || exited(0, "100 1 9000\n");
+        let w = |age: u64| exited(0, &format!("101 100 {}\n102 100 5\n", age));
+        let now = |t: i64| exited(0, &format!("{}\n", t));
+        // Oldest worker started at 1100 - 101 = 999 < 1000: not loaded.
+        assert_eq!(
+            load(Some("100\n"), vec![m(), w(101), now(1100)]),
+            LoadState::NotLoaded {
+                generation_start: 999,
+                file_mtime: 1000
+            }
+        );
+        // Started at 1000 (same second): not refuted, loaded.
+        assert_eq!(
+            load(Some("100\n"), vec![m(), w(100), now(1100)]),
+            LoadState::Loaded
+        );
+        // No pidfile: no running master.
+        assert_eq!(load(None, vec![]), LoadState::NotRunning);
+        // Everything undecidable is Unknown, never Loaded.
+        for (pf, answers) in [
+            (Some("x\n"), vec![]),
+            (Some("100\n"), vec![exited(1, "")]),
+            (Some("100\n"), vec![exited(0, "200 1 5\n")]),
+            (Some("100\n"), vec![m(), exited(1, "")]),
+            (Some("100\n"), vec![m(), exited(0, "101 7 5\n")]),
+            (Some("100\n"), vec![m(), w(5), exited(1, "")]),
+            (Some("100\n"), vec![m(), w(5), exited(0, "soon\n")]),
+            (Some("100\n"), vec![m(), exited(0, "garbage\n")]),
+        ] {
+            let st = load(pf, answers.clone());
+            assert!(matches!(st, LoadState::Unknown(_)), "{:?} {:?}", pf, st);
+        }
+        let mut t = LoadT {
+            pidfile: Some(b"100\n".to_vec()),
+            answers: vec![m(), w(5), now(10)].into(),
+        };
+        assert!(matches!(
+            load_state(&mut t, "/run/nginx.pid", "not a time"),
+            LoadState::Unknown(_)
+        ));
     }
 }

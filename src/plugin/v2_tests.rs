@@ -597,9 +597,23 @@ fn a_trusted_format2_plugin_that_is_not_first_party_is_refused() {
     let e = msg(s.load(&[("demo", "0.1.0")]));
     assert!(e.starts_with("plugin_refused: "), "{}", e);
     assert!(e.contains("not a first-party format-2 plugin"), "{}", e);
-    // The release registry lists no format-2 plugin and no data in P1.
-    assert!(super::v2::FIRST_PARTY_PLUGINS_V2.is_empty());
-    assert!(super::v2::FIRST_PARTY_DATA.is_empty());
+    // The release registry lists exactly the measured format-2 plugin
+    // (nginx 0.1.0, v1.18.0 P3) and its profile data.
+    assert_eq!(
+        super::v2::FIRST_PARTY_PLUGINS_V2
+            .iter()
+            .map(|(i, v, _)| format!("{}@{}", i, v))
+            .collect::<Vec<_>>(),
+        ["nginx@0.1.0"]
+    );
+    assert_eq!(super::v2::FIRST_PARTY_DATA.len(), 1);
+    for (f, sha, bytes) in super::v2::FIRST_PARTY_DATA {
+        assert_eq!(sha256_hex(bytes), *sha, "{}", f);
+    }
+    for (i, v, sha) in super::v2::FIRST_PARTY_PLUGINS_V2 {
+        let e = super::bundle::embedded(super::bundle::FIRST_PARTY_BUNDLE, i, v).unwrap();
+        assert_eq!(e.plugin_sha256, *sha);
+    }
 }
 
 #[test]
@@ -1825,9 +1839,23 @@ fn reason_codes_are_a_closed_distinct_set() {
         .filter(|c| c.emitted())
         .map(|c| c.as_str())
         .collect();
+    // P3: everything but the OD-P4 restore codes and the P6 SQL codes.
     assert_eq!(
         emitted,
-        ["plugin_refused", "os_unsupported", "schema_refused"]
+        [
+            "plugin_refused",
+            "os_unsupported",
+            "schema_refused",
+            "path_refused",
+            "observe_failed",
+            "validation_failed",
+            "validation_unknown",
+            "publish_failed",
+            "publish_unknown",
+            "reload_failed",
+            "reload_not_effective",
+            "reload_unknown"
+        ]
     );
     assert_eq!(ReasonCode::OsUnsupported.msg("x"), "os_unsupported: x");
 }
@@ -1921,7 +1949,8 @@ fn describe_shows_every_embedded_format1_plugin() {
     let src = super::describe::Sources::release();
     for e in super::bundle::FIRST_PARTY_BUNDLE {
         let r = super::describe::describe(&src, e.id, e.version, None).unwrap();
-        assert_eq!(r.plugin.format, 1);
+        let want = if e.id == "nginx" { 2 } else { 1 };
+        assert_eq!(r.plugin.format, want, "{}@{}", e.id, e.version);
         assert!(!r.plugin.types.is_empty());
         assert!(r
             .plugin

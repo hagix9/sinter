@@ -209,8 +209,14 @@ pub struct Candidate {
     pub tree_rel: Option<String>,
 }
 
+/// Core's rewrite of the main file for a staged tree: `(live bytes, tree
+/// path)` → staged main bytes. A closure since v1.18.0 P3, so the config
+/// runner can bind the dialect and the managed directory it derived (audit
+/// P2 L-2: derivation and rewrite in one place).
+pub type Rewrite = std::sync::Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
+
 /// How the staged tree is built (§6.4).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TreePlan {
     /// The product's configuration root (the tree is made directly in it).
     pub root: String,
@@ -221,7 +227,7 @@ pub struct TreePlan {
     pub main_path: String,
     /// Core's rewrite of the main file for this tree: `(live bytes, tree
     /// path)` → staged main bytes (the dialect code of `include.rs`).
-    pub rewrite: fn(&[u8], &str) -> Result<Vec<u8>, String>,
+    pub rewrite: Rewrite,
     /// Literal files the relative includes need: `(tree relpath, live path)`.
     pub mirrors: Vec<(String, String)>,
     /// The managed include directory, its place in the tree and the glob its
@@ -231,15 +237,29 @@ pub struct TreePlan {
     pub managed_glob: String,
 }
 
+impl std::fmt::Debug for TreePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreePlan")
+            .field("root", &self.root)
+            .field("main_rel", &self.main_rel)
+            .field("main_path", &self.main_path)
+            .field("mirrors", &self.mirrors)
+            .field("managed_dir", &self.managed_dir)
+            .field("managed_rel", &self.managed_rel)
+            .field("managed_glob", &self.managed_glob)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the pipeline needs besides the candidates.
 ///
-/// Precondition (audit P2 L-2, recorded for P3): `run` does not scan the main
-/// configuration itself. The caller derives `live_includes` and
-/// `candidate_includes` with [`super::include::scan`] from the bytes it
-/// observed, and the tree plan's `mirrors` and `managed_glob` with
-/// `managed_include`, `check_include_roots` and `relative_mirrors`, refusing
-/// on any error. P2 has no such caller; the P3 wiring must do this inside
-/// one function and test it end to end.
+/// Precondition (audit P2 L-2): `run` does not scan the main configuration
+/// itself. Its only caller, the config runner (`config_run.rs`,
+/// `derive_config`), derives `live_includes` and `candidate_includes` with
+/// [`super::include::scan`] from the bytes it observed, and the tree plan's
+/// `mirrors`, `managed_glob` and `rewrite` with `managed_include`,
+/// `check_include_roots` and `relative_mirrors`, refusing on any error, in
+/// one function (v1.18.0 P3).
 pub struct Inputs<'a> {
     pub candidates: Vec<Candidate>,
     pub tree: Option<TreePlan>,
@@ -251,6 +271,10 @@ pub struct Inputs<'a> {
     pub live_includes: Vec<Include>,
     pub candidate_includes: Vec<Include>,
     pub sensitive: bool,
+    /// Validate the staged tree even when no candidate changed (v1.18.0 P3,
+    /// a published file the running service has not loaded): the outcome
+    /// stays `Unchanged` with `validated` set, or fails without publishing.
+    pub revalidate: bool,
 }
 
 /// The result change of a pipeline run.
@@ -639,6 +663,30 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
         })
         .collect();
     if !changed.iter().any(|x| *x) {
+        let mut out = out;
+        if inp.revalidate {
+            if let (Some(tp), Some(op)) = (&inp.tree, inp.validator) {
+                match build_and_validate(t, tp, op, inp) {
+                    Validation::Valid(left) => {
+                        out.validated = true;
+                        out.leftovers.extend(left);
+                    }
+                    Validation::Failed(m, left) => {
+                        out.leftovers.extend(left);
+                        return out.fail(ReasonCode::ValidationFailed, Change::None, m);
+                    }
+                    Validation::NotBuilt(m, left) => {
+                        out.leftovers.extend(left);
+                        return out.fail(ReasonCode::PublishFailed, Change::None, m);
+                    }
+                    Validation::Unknown(m, tree_path) => {
+                        out.leftovers
+                            .push(format!("{} (validation tree)", tree_path));
+                        return out.fail(ReasonCode::ValidationUnknown, Change::None, m);
+                    }
+                }
+            }
+        }
         return out;
     }
     let mut out = out;

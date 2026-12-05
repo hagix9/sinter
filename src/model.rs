@@ -3838,6 +3838,11 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         }
     }
     check_expanded_collisions(&frozen)?;
+    crate::plugin::config_run::check_config_notify(
+        state.plugins.as_deref(),
+        &frozen,
+        &state.handlers,
+    )?;
     // DESIGN §44.3: a reload discards runtime-only changes. A plugin
     // resource whose type has no permanent facet and that can notify a
     // plugin handler loses its change when that handler reloads.

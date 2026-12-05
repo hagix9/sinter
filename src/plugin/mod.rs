@@ -19,6 +19,7 @@
 //! (DESIGN §38.15). Neither grants trust nor changes what the loader accepts.
 
 pub mod bundle;
+pub(crate) mod config_run;
 pub mod describe;
 pub mod exec;
 pub mod expand;
@@ -28,6 +29,9 @@ pub mod include;
 #[cfg(unix)]
 pub mod install;
 pub mod manage;
+pub mod nginx;
+#[cfg(all(test, unix))]
+mod nginx_tests;
 pub mod osprofile;
 pub mod probe;
 pub(crate) mod protect;
@@ -124,6 +128,14 @@ pub const FIRST_PARTY_CATALOGS: &[FirstPartyCatalog] = &[
         version: "0.3.0",
         sha256: "1ef3c8a18d99ef7f1bf8899f18d243095a03ab52868a43d45aa8e1d1d874989d",
     },
+    // nginx 0.1.0 (v1.18.0 P3): the validator `check` (nginx -t on a staged
+    // tree) and the reload handler `reload`; exit codes measured on Rocky
+    // Linux 10 aarch64 with the distribution's nginx, SELinux enforcing.
+    FirstPartyCatalog {
+        id: "nginx",
+        version: "0.1.0",
+        sha256: "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b",
+    },
 ];
 
 /// A plugin a recipe enables (`plugins: [{ id, version }]`, DESIGN §38.7).
@@ -184,6 +196,12 @@ impl PluginSet {
         self.plugins
             .iter()
             .find_map(|p| p.expansion_type(name).map(|t| (p, t)))
+    }
+    /// The plugin and format-2 config type that provide `name` (v1.18.0 P3).
+    pub fn config_type(&self, name: &str) -> Option<(&VerifiedPlugin, &v2::TypeInfoV2)> {
+        self.plugins
+            .iter()
+            .find_map(|p| p.type_info(name).filter(|t| t.is_config()).map(|t| (p, t)))
     }
     /// The plugin with this id and version.
     pub fn plugin(&self, id: &str, version: &str) -> Option<&VerifiedPlugin> {
@@ -415,6 +433,12 @@ pub(crate) fn check_declaration(
             ctx, type_
         )));
     };
+    if let Some((_, t)) = set.config_type(type_) {
+        // A format-2 config type (v1.18.0 P3): literal values only, checked
+        // here and again when the resource runs.
+        t.check_values(with, ctx)?;
+        return Ok(());
+    }
     if let Some((_, t)) = set.expansion_type(type_) {
         // A format-2 expansion type (plugin-platform §6.1.1): the values are
         // literals, checked here and again when the type is expanded.

@@ -540,6 +540,71 @@ impl FakeFs {
         exited(0, format!("OK {}\n", content.len()), String::new())
     }
 
+    /// The model of the fixed tree script (`crate::fsvtree`, v1.18.0 P3):
+    /// `make` creates a private tree directly in the root, `put` writes one
+    /// file in it (creating its directories), `discard` removes it. Answers
+    /// and exit codes as the script's.
+    fn fsvtree(&mut self, op: &str, a: &[&str], stdin: Option<&[u8]>, me: u32) -> Output {
+        match (op, a) {
+            ("make", [root, _root_id]) => {
+                if !matches!(
+                    self.nodes.get(*root),
+                    Some(FakeNode {
+                        kind: FakeKind::Dir,
+                        ..
+                    })
+                ) {
+                    return Self::reject("cannot enter the configuration root");
+                }
+                self.staging_counter += 1;
+                let name = format!(".sinter-vtree.fk{:06}", self.staging_counter);
+                let path = format!("{}/{}", root, name);
+                let group = if me == 0 {
+                    3_100_000_000u32 + self.staging_counter as u32
+                } else {
+                    0
+                };
+                self.mkdir_node(&path, 0o700, me, group);
+                let ino = self.nodes[&path].ino;
+                let g = if me == 0 {
+                    group.to_string()
+                } else {
+                    "-".to_string()
+                };
+                exited(0, format!("{} {} 2049:{}\n", name, g, ino), String::new())
+            }
+            ("put", [root, _rid, name, _g, _tid, rel, mode]) => {
+                let tree = format!("{}/{}", root, name);
+                if !self.nodes.contains_key(&tree) {
+                    return Self::reject("the tree is not the one made");
+                }
+                let full = format!("{}/{}", tree, rel);
+                if self.nodes.contains_key(&full) {
+                    return Self::reject("the entry exists");
+                }
+                let mut dir = tree.clone();
+                let comps: Vec<&str> = rel.split('/').collect();
+                for c in &comps[..comps.len() - 1] {
+                    dir = format!("{}/{}", dir, c);
+                    if !self.nodes.contains_key(&dir) {
+                        self.mkdir_node(&dir, 0o700, me, 0);
+                    }
+                }
+                let m = u32::from_str_radix(mode, 8).unwrap_or(0o600);
+                self.put_file(&full, stdin.unwrap_or(&[]), m, me, 0);
+                exited(0, String::new(), String::new())
+            }
+            ("discard", [root, _rid, name, _g, _tid]) => {
+                let tree = format!("{}/{}", root, name);
+                let prefix = format!("{}/", tree);
+                self.nodes
+                    .retain(|k, _| k != &tree && !k.starts_with(&prefix));
+                exited(0, "CLEANUP:clean\n".to_string(), String::new())
+            }
+            _ => exited(2, String::new(), "usage\n".to_string()),
+        }
+    }
+
     /// The model of the fixed staging script (`crate::fsstage`): the same
     /// steps, the same answers, the same exit codes.
     fn fsstage(
@@ -901,6 +966,11 @@ impl FakeFs {
         }
     }
 
+    /// The modification tick of a node (its `stat_time` argument).
+    pub fn mtime_tick(&self, path: &str) -> Option<u64> {
+        self.nodes.get(path).map(|n| n.mtime)
+    }
+
     pub fn file_bytes(&self, path: &str) -> Option<Vec<u8>> {
         match self.nodes.get(path) {
             Some(FakeNode {
@@ -1203,6 +1273,38 @@ impl FakeFs {
                 } else {
                     Self::fail(&format!("getfacl: {}: No such file or directory", p))
                 }
+            }
+            // v1.18.0 P3: the directory listing of `TargetFs::dir_entries`.
+            ("find", ["-P", p, "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\\0"]) => {
+                match self.nodes.get(*p) {
+                    Some(FakeNode {
+                        kind: FakeKind::Dir,
+                        ..
+                    }) => {
+                        let prefix = format!("{}/", p.trim_end_matches('/'));
+                        let mut out = Vec::new();
+                        for k in self.nodes.keys() {
+                            if let Some(rest) = k.strip_prefix(&prefix) {
+                                if !rest.is_empty() && !rest.contains('/') {
+                                    out.extend_from_slice(rest.as_bytes());
+                                    out.push(0);
+                                }
+                            }
+                        }
+                        Output {
+                            completion: Completion::Exited(0),
+                            stdout: out,
+                            stderr: Vec::new(),
+                            stdout_truncated: false,
+                            stderr_truncated: false,
+                        }
+                    }
+                    _ => Self::fail(&format!("find: '{}': No such file or directory", p)),
+                }
+            }
+            ("sh", ["-c", script, "sh", op, rest @ ..]) if *script == crate::fsvtree::SCRIPT => {
+                let out = self.fsvtree(op, rest, stdin, uid);
+                return Some((out, touched));
             }
             ("sh", ["-c", script, "sh", op, rest @ ..]) if *script == crate::fsstage::SCRIPT => {
                 let out = self.fsstage(op, rest, stdin, uid, gid, &mut touched);

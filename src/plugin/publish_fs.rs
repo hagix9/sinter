@@ -254,7 +254,9 @@ impl super::probe::ProbeTarget for TargetFs {
     }
 
     fn clock_secs(&mut self) -> u64 {
-        controller_secs()
+        // A scripted target never sleeps: its clock is the waits it recorded,
+        // so the probe sees time pass exactly as the runner waited.
+        self.fake_clock_secs().unwrap_or_else(controller_secs)
     }
 
     fn wait(&mut self, secs: u64) {

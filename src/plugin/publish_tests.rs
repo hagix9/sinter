@@ -503,7 +503,7 @@ fn tree_plan() -> TreePlan {
         root: ROOT.into(),
         main_rel: "nginx.conf".into(),
         main_path: format!("{}/nginx.conf", ROOT),
-        rewrite,
+        rewrite: std::sync::Arc::new(rewrite),
         mirrors: vec![("mime.types".into(), format!("{}/mime.types", ROOT))],
         managed_dir: CONFD.into(),
         managed_rel: "conf.d".into(),
@@ -520,6 +520,7 @@ fn inputs<'a>(cat: &'a VerifiedCatalog, cands: Vec<Candidate>) -> Inputs<'a> {
         live_includes: vec![],
         candidate_includes: vec![],
         sensitive: false,
+        revalidate: false,
     }
 }
 
@@ -1282,4 +1283,187 @@ fn selinux_label_of_decodes_getfattr_values() {
     assert_eq!(selinux_label_of("0s!!!"), None);
     let sp = format!("0s{}", crate::targetfs::b64_encode(b"a b"));
     assert_eq!(selinux_label_of(&sp), None);
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P3: the config runner's outcome mapping (`config_run::apply_view`)
+// ---------------------------------------------------------------------------
+
+fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
+    use super::v2::{ConfigPaths, ConfigSpec};
+    let spec = ConfigSpec {
+        render: "nginx.server".into(),
+        file_suffix: ".conf".into(),
+        dir: "confd".into(),
+        conf_root: "conf_root".into(),
+        main: "main_conf".into(),
+        live_read: vec![],
+        mode: 0o644,
+        validator: "check".into(),
+        handler: "reload".into(),
+        probe: super::probe::ProbeKind::WorkerGeneration,
+        pidfile: "pidfile".into(),
+        error_log: None,
+        deadline_secs: 10,
+        drain_secs: 0,
+    };
+    let paths = ConfigPaths {
+        dir: CONFD.into(),
+        conf_root: ROOT.into(),
+        main: format!("{}/nginx.conf", ROOT),
+        live_read: vec![],
+        pidfile: "/run/nginx.pid".into(),
+        error_log: None,
+    };
+    let derived =
+        super::config_run::derive_config(&spec, &paths, MAIN, "sinter-site.conf", desired).unwrap();
+    super::config_run::ConfigView {
+        provenance: "plugin=nginx@0.1.0".into(),
+        path: format!("{}/sinter-site.conf", CONFD),
+        desired: desired.to_vec(),
+        live,
+        mode: 0o644,
+        changed: true,
+        sensitive: false,
+        derived,
+        spec,
+        paths,
+        validator: "check".into(),
+        runtime: None,
+    }
+}
+
+fn p3_res() -> crate::model::FrozenResource {
+    crate::model::FrozenResource {
+        id: "site".into(),
+        type_: "nginx.site".into(),
+        with: Default::default(),
+        when: None,
+        depends_on: vec![],
+        notify: vec![],
+        sensitive: false,
+        derived_sensitive: false,
+        origin: "r.yml".into(),
+        loop_index: None,
+        loop_item: None,
+        path: None,
+        program: None,
+        creates: None,
+        removes: None,
+        package_name: None,
+        service_name: None,
+        account_name: None,
+        controller_source: None,
+        secret: None,
+        register: None,
+        plugin_origin: None,
+    }
+}
+
+#[test]
+fn p3_apply_view_maps_every_pipeline_outcome_without_turning_a_failure_into_success() {
+    use crate::result::{Change as RC, Execution, Verification};
+    let cat = vcat(&["check"]);
+    let op = cat.op("check").unwrap();
+    let live = || file(b"server { listen 80; }\n", 11, Some(LBL));
+    let res = p3_res();
+
+    // Published: changed, verified.
+    let mut t = Fake::new();
+    let r = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap();
+    assert_eq!((r.execution, r.change), (Execution::Succeeded, RC::Changed));
+    assert_eq!(r.verification, Verification::Verified);
+    assert!(r.notes[0].contains("validated=yes"), "{:?}", r.notes);
+
+    // Validation failure: an error with no change; the live file is intact.
+    let mut t = Fake::new();
+    t.validate_answer = Ok(Completion::Exited(1));
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("validation_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::None);
+    assert_eq!(t.live_writes, 0);
+
+    // Verification after publication fails: an error that says changed.
+    let mut t = Fake::new();
+    t.corrupt_publish = true;
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("publish_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Changed);
+
+    // Label mismatch on the replaced file: publish_failed, changed.
+    let mut t = Fake::new();
+    t.replaced_label = Some("system_u:object_r:etc_t:s0".into());
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("publish_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Changed);
+
+    // Indeterminate publication: indeterminate, possibly changed.
+    let mut t = Fake::new();
+    t.publish_answer.insert(
+        format!("{}/sinter-site.conf", CONFD),
+        Published::Unknown("signal 9".into()),
+    );
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, crate::error::ErrorKind::Indeterminate);
+    assert!(e.message.contains("publish_unknown: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Possible);
+
+    // Reload pending (`revalidate`): the unchanged live tree is validated
+    // again, nothing is written; a refusal is an error.
+    let same = b"server { listen 80; }\n";
+    let mut t = Fake::new();
+    let r = super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, true).unwrap();
+    assert_eq!(r.change, RC::None);
+    assert!(
+        r.notes[0].contains("validated=yes published=none"),
+        "{:?}",
+        r.notes
+    );
+    assert_eq!(t.live_writes, 0);
+    assert_eq!(t.validate_argv.len(), 1);
+    let mut t = Fake::new();
+    t.validate_answer = Ok(Completion::Exited(1));
+    let e =
+        super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, true).unwrap_err();
+    assert!(e.message.contains("validation_failed: "), "{}", e.message);
+    assert_eq!(t.live_writes, 0);
+    // Without `revalidate` an unchanged file runs no validator.
+    let mut t = Fake::new();
+    super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, false).unwrap();
+    assert!(t.validate_argv.is_empty());
 }

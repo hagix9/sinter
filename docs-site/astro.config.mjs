@@ -102,6 +102,7 @@ export default defineConfig({
             { slug: 'guides/chatgpt-tunnel' },
             { slug: 'guides/multi-tunnel' },
             { slug: 'guides/chatgpt-plugin' },
+            { slug: 'guides/nginx-plugin' },
             { slug: 'guides/mcp-clients' },
             { slug: 'guides/skills' },
             { slug: 'guides/tunnel-apply' },

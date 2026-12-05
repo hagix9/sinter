@@ -665,6 +665,15 @@ impl Executor {
         }
     }
 
+    /// The seconds a scripted target has recorded as waited (its clock):
+    /// `None` for a real target, whose waits really sleep.
+    pub fn fake_clock_secs(&self) -> Option<u64> {
+        match self {
+            Executor::Fake(f) => Some(f.target.manager.net.waited),
+            _ => None,
+        }
+    }
+
     /// The scripted filesystem as it is now (test support): `None` for a real
     /// target or a scripted target without a modeled filesystem.
     pub fn fake_fs(&self) -> Option<crate::fakesys::FakeFs> {

@@ -149,7 +149,7 @@ impl Sources<'static> {
             bundle: super::bundle::FIRST_PARTY_BUNDLE,
             catalogs: super::FIRST_PARTY_CATALOGS,
             v2: V2Registry::release(),
-            // No format-2 plugin is embedded in v1.18.0 P1.
+            // Format-2 plugins of the release are in the bundle (above).
             v2_files: Vec::new(),
             v2_catalogs: super::bundle::FIRST_PARTY_BUNDLE
                 .iter()
@@ -219,7 +219,12 @@ pub fn describe(
         .iter()
         .find(|e| e.id == id && e.version == version)
     {
-        describe_v1(e, src.catalogs)?
+        // The bundle carries format-2 plugins too (nginx 0.1.0, v1.18.0 P3).
+        if v2::header_format(e.plugin, "embedded plugin")? == v2::FORMAT_V2 {
+            describe_v2(src, id, version, e.plugin)?
+        } else {
+            describe_v1(e, src.catalogs)?
+        }
     } else if let Some((_, _, bytes)) = src
         .v2_files
         .iter()

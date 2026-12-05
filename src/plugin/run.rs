@@ -210,6 +210,15 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<ResourceResult> {
+        // v1.18.0 P3: a format-2 config type runs the publication pipeline.
+        if self
+            .model
+            .plugins
+            .as_deref()
+            .is_some_and(|s| s.config_type(&res.type_).is_some())
+        {
+            return self.run_plugin_config(res);
+        }
         // C1: the run-level gate refused this already; checked again here,
         // before anything about this resource is observed or changed.
         if let Some(set) = self.model.plugins.clone() {
@@ -541,6 +550,108 @@ impl Engine {
         }
         let permit = self.fs.mutation_permit()?;
         let call = MutateCall::new(mop, &BTreeMap::new(), h.sensitive)?;
+        // v1.18.0 P3 (OD-P5): the handler operation of a config type runs
+        // inside its effect probe and succeeds only when the probe shows the
+        // new configuration took effect.
+        if let Some((info, spec)) =
+            super::config_run::probe_spec_for_handler(&set, &plugin_id, &op_id)
+        {
+            let profile = match info.os.as_ref().map(|o| {
+                o.select(super::osprofile::HostFacts::of(&self.facts))
+            }) {
+                Some(Ok(p)) => p.clone(),
+                Some(Err(m)) => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!("handler {}: {} (the handler was not run)", h.id, m)),
+                    ))
+                }
+                None => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!(
+                            "handler {}: os_unsupported: the type has no OS profiles (the handler was not run)",
+                            h.id
+                        )),
+                    ))
+                }
+            };
+            let paths = match spec.paths(&profile) {
+                Ok(p) => p,
+                Err(m) => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!("handler {}: {} (the handler was not run)", h.id, m)),
+                    ))
+                }
+            };
+            let params = super::probe::WorkerGenerationParams {
+                profile_pidfile: paths.pidfile.clone(),
+                rendered_pidfile: None,
+                error_log: paths.error_log.clone(),
+                deadline_secs: spec.deadline_secs,
+                drain_secs: spec.drain_secs,
+            };
+            let (verdict, notes) =
+                super::probe::run_worker_generation(&mut self.fs, &params, |fs| {
+                    match fs.plugin_mutate(&permit, &call) {
+                        Ok(out) => match classify_mutation(mop, &out) {
+                            Mutated::Ok => Ok(()),
+                            Mutated::Failed(m) => Err(super::probe::Verdict::Failed(format!(
+                                "the reload was refused: {}",
+                                m
+                            ))),
+                            Mutated::Unknown(m) => Err(super::probe::Verdict::Unknown(m)),
+                        },
+                        Err(e) => Err(super::probe::Verdict::Unknown(format!(
+                            "operation {} could not be completed: {} (not retried)",
+                            call.op_id(),
+                            e.message
+                        ))),
+                    }
+                });
+            let probe_note = format!(
+                "probe={} verdict={}{}",
+                spec.probe.id(),
+                match &verdict {
+                    super::probe::Verdict::Effective => "effective",
+                    super::probe::Verdict::Pending => "pending",
+                    super::probe::Verdict::Failed(_) => "reload_failed",
+                    super::probe::Verdict::NotEffective(_) => "reload_not_effective",
+                    super::probe::Verdict::Unknown(_) => "reload_unknown",
+                },
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" notes={}", notes.join("; "))
+                }
+            );
+            let mut r = match &verdict {
+                super::probe::Verdict::Effective => result(HandlerOutcomeState::Succeeded, None),
+                super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending => result(
+                    HandlerOutcomeState::Indeterminate,
+                    Some(format!(
+                        "handler {}: {}; {}",
+                        h.id,
+                        verdict
+                            .reason()
+                            .unwrap_or_else(|| "reload_unknown: undecided".into()),
+                        super::config_run::DIVERGENCE
+                    )),
+                ),
+                _ => result(
+                    HandlerOutcomeState::Failed,
+                    Some(format!(
+                        "handler {}: {}; {}",
+                        h.id,
+                        verdict.reason().unwrap_or_default(),
+                        super::config_run::DIVERGENCE
+                    )),
+                ),
+            };
+            r.provenance = Some(format!("{} {}", provenance, probe_note));
+            return Ok(r);
+        }
         let outcome = match self.fs.plugin_mutate(&permit, &call) {
             Ok(out) => classify_mutation(mop, &out),
             Err(e) => Mutated::Unknown(format!(
@@ -624,6 +735,11 @@ pub(crate) fn wanted_ensure_ops(
 /// with `{{ }}`, or a missing one, counts as every value of the field. A type
 /// no enabled plugin provides needs nothing here (it is refused elsewhere).
 pub(crate) fn unallowed_mutations(set: &PluginSet, res: &FrozenResource) -> Vec<String> {
+    // v1.18.0 P3: a config type needs its validator attested and its
+    // handler allowed.
+    if let Some(missing) = super::config_run::unattested_config_ops(set, res) {
+        return missing;
+    }
     let mut out = std::collections::BTreeSet::new();
     let Ok((_, catalog, rtype)) = resolve(set, res) else {
         return Vec::new();

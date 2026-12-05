@@ -6,7 +6,9 @@ C-1…C-4 and the LOW items answered in §14). P0 (F-1) implemented and
 audited; P1 implemented and independently audited (CONDITIONAL GO, findings
 remediated in R1, §15.3), not released (§15). P2 implemented on
 `work/v1.18.0-p2` (2026-12-04, self-reviewed, not independently audited,
-not released; §15.4). Phases P3 and later are not implemented.** Base: main
+not released; §15.4). P3 (Nginx) implemented on `work/v1.18.0-p3`
+(2026-12-05, self-reviewed, not independently audited, not released; §15.5).
+Phases P4 and later are not implemented.** Base: main
 `729164f` (v1.17.0 + post-release fix). Decision record: ADR 0008. Threat
 model: `plugin-threat-model.md`. Builds on
 `docs/design/v1.17.0/resource-plugin-foundation.md` (Owner decision A-03,
@@ -1030,3 +1032,25 @@ next step):
 | L-2 `run` trusts its include inputs | documented precondition; the P3 wiring derives and checks them in one place and tests it end to end |
 | L-3 tree left after success only noted | listed in leftovers (also an empty staging directory left after publication) |
 | L-4…L-8 | recorded for P3 (see the P2 implementation report) |
+
+### 15.5 P3 (2026-12-05, branch `work/v1.18.0-p3`, not released)
+
+Implemented as in §7.2 and the P3 row of §11 (DESIGN §38.19). Self-review
+only; an independent audit is still required.
+
+| Item | P3 | Where |
+|---|---|---|
+| D-1 `expand@2` | `{os.packages.*}`/`{os.units.*}` part values, substituted after facts in `Engine::connect`; collisions over every profile entry | `src/plugin/v2.rs`, `src/plugin/expand.rs`, `src/engine.rs`, `src/model.rs` |
+| D-2 per-host `path_under` | load: under some supported profile's root; run: under the selected profile's root (`path_refused`) | `src/plugin/fields.rs`, `src/plugin/v2.rs` |
+| D-3 recipe → pipeline wiring | `[type.config]` (`publish@1`), renderer `nginx.server` (`render.nginx@1`), plan/apply/audit of config types, include facts derived in one place (L-2), handler → `worker_generation` | `src/plugin/config_run.rs`, `src/plugin/nginx.rs`, `src/plugin/run.rs`, `src/audit.rs` |
+| D-5 / P1 L-5 | `list` shows format 2 and type names; `describe` reads embedded format-2 files; example-validation test covers the registered plugin; `install` refuses format 2 | `src/plugin/manage.rs`, `src/plugin/describe.rs`, `src/plugin/install.rs` |
+| Hard links (coordinator note) | a managed file with nlink > 1 is refused in the view and in pipeline step 1 (the shared-directory reader already refuses it) | `src/plugin/config_run.rs`, `src/plugin/publish.rs` |
+| F-C1 / H-1 | failed/ineffective reload after publication = failure with the divergence text; read-only load check (file mtime vs oldest worker start, target clock) makes later plan/apply/audit report `reload pending`; apply re-validates without writing and reloads; undecidable = not loaded | `src/plugin/probe.rs` (`load_state`, `date -u +%s`), `src/plugin/config_run.rs`, `src/plugin/publish.rs` (`revalidate`) |
+| Registration (OD-P10) | nginx 0.1.0, profile `el10` = Rocky Linux 10 aarch64 only | `plugins/first-party/`, `src/plugin/mod.rs`, `src/plugin/v2.rs`, `src/plugin/bundle.rs` |
+| Reason codes | every code except `restored`, `restore_unknown` (OD-P4) and the SQL codes is emitted | `src/plugin/reason.rs` |
+
+Owner decisions recorded, not implemented: OD-P4 (restore of the previous
+file after a failed reload; without it the divergence is reported and
+detected, not undone); install support for format-2 plugins with
+`attested_validator` (P3 refuses and documents the manual steps).
+

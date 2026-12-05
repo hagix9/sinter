@@ -1,0 +1,207 @@
+---
+title: Nginx プラグイン
+description: 公式 Nginx プラグイン (format 2)。nginx をインストールし、conf.d の Sinter 管理の server ファイルを管理します。ファイルは複製した設定上の nginx -t で検証し、原子的に公開し、変更したときだけ reload します。reload は効果 probe で確認します。
+---
+
+*v1.18.0 の新機能です (未リリース)。*
+
+公式の `nginx` プラグイン 0.1.0 は、次の 2 つのリソースタイプを追加します。
+
+| タイプ | 管理するもの |
+|--------|--------------|
+| `nginx.install` | ディストリビューションの `nginx` パッケージ (インストール) と `nginx.service` (起動、既定で自動起動を有効化)。 |
+| `nginx.site` | `server {}` ブロックを 1 つ持つ Sinter 管理のファイル `/etc/nginx/conf.d/sinter-<name>.conf` を 1 つ。 |
+
+ほかの Resource Plugin と同じく、プラグインはデータです。Nginx の構文は
+Sinter 自身が書きます。プラグインが実行できるプログラムは、catalog に記載された
+次の 2 つだけです。検証用の `nginx -t` (validator) と、reload handler の
+`systemctl reload nginx.service` です。
+
+## 対応システム
+
+実機で測定した組み合わせだけに対応します。
+
+| OS | アーキテクチャ | nginx | SELinux |
+|----|----------------|-------|---------|
+| Rocky Linux 10 | aarch64 | ディストリビューションのパッケージ (1.26) | enforcing |
+
+それ以外の OS、バージョン、アーキテクチャでは、どちらのタイプも何も実行する前に
+`os_unsupported` でリソースを拒否します。Rocky Linux 9、RHEL、AlmaLinux、Ubuntu、
+x86_64 もまだ測定していないため拒否します。Sinter がほかのリポジトリから nginx を
+インストールすることはありません。
+
+## プラグインルートの準備
+
+`sinter plugin install` は format 1 のプラグインだけを書き込み、`nginx@0.1.0` は
+拒否します。Nginx プラグインには validator があり、validator を `trust.toml` で
+attest できるのは利用者本人だけなので、手作業で準備します。
+
+1. [`plugins/first-party/`](https://github.com/hagix9/sinter/tree/main/plugins/first-party)
+   から次の 2 ファイルを、1 バイトも変えずにプラグインルートへコピーします
+   (モード 0600、所有者は本人)。
+   `catalogs/nginx-0.1.0.catalog.toml` と `plugins/nginx-0.1.0.plugin.toml` です。
+   OS プロファイルは Sinter に組み込まれており、プラグインルートには置きません。
+2. `trust.toml` にエントリを追加します。
+
+   ```toml
+   [[catalog]]
+   id = "nginx"
+   version = "0.1.0"
+   sha256 = "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
+   attested_observe = []
+   attested_validator = ["check"]
+   allowed_mutate = ["reload"]
+
+   [[plugin]]
+   id = "nginx"
+   version = "0.1.0"
+   sha256 = "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee"
+   ```
+
+3. `sinter plugin verify nginx@0.1.0` で結果を確認します。
+
+`attested_validator` に `check` を書くと、apply が対象ホストで
+`/usr/sbin/nginx -t -q -c <複製した設定>` を root で実行することを受け入れたことに
+なります。複製した設定は、Sinter が `/etc/nginx` に作り、終わったら削除する検証用の
+ツリーです。この attest がないとき、または `allowed_mutate` に `reload` がないとき、
+`plan` と `apply` はホストに接続する前に終了コード 2 で実行を拒否します。ファイルが
+pin と違うときも拒否します。`audit` にはどちらの許可も要りません。
+
+## レシピ
+
+```yaml
+version: 1
+plugins:
+  - { id: nginx, version: 0.1.0 }
+handlers:
+  - { id: reload-nginx, type: plugin, plugin: nginx, op: reload }
+resources:
+  - id: nginx
+    type: nginx.install
+    with: {}
+  - id: docs
+    type: nginx.site
+    with:
+      name: docs
+      listen: [80]
+      server_name: [docs.example.org]
+      root: /var/www/docs
+      index: [index.html]
+    notify: [reload-nginx]
+    depends_on: [nginx]
+```
+
+`nginx.site` のリソースは、`reload` 操作の `plugin` handler を notify しなければ
+なりません。notify がないとレシピは拒否されます。変更したファイルが読み込まれない
+ままになるためです。
+
+| フィールド | 意味 |
+|------------|------|
+| `name` | ファイル名は `sinter-<name>.conf` です (英小文字、数字、`-`)。 |
+| `listen` | TCP ポート 1〜4 個。 |
+| `server_name` | 省略可のホスト名。通常の DNS 名だけで、ワイルドカードと正規表現は使えません。 |
+| `root` | ドキュメントルート。`/var/www` の下でなければなりません。 |
+| `index` | 省略可のインデックスファイル名。 |
+| `ipv6` | `[::]:<port>` でも待ち受けます (既定 `false`)。 |
+| `autoindex` | ディレクトリ一覧 (既定 `false`。ファイル名が見えます)。 |
+
+値はすべてリテラルでなければなりません。`with` の中でも、プラグイン自身のファイルの
+中でも、`{{ }}` は拒否します。Sinter は各値を 1 つのトークンとして書きます。
+ディレクティブを終える値、ブロックを開く値、引用符を含む値、Nginx の変数を展開する
+値は拒否します。
+
+## plan、apply、audit の動作
+
+- **plan** は、ファイル、`nginx.conf`、それが include するファイルを読みます。
+  変更を差分で示し、検証も reload もしません。
+- **apply** は、ファイルが違うときに次のことを行います。
+  1. 設定の複製と新しいファイルで検証用のツリーを作り、`nginx -t` を実行します。
+  2. その間に実際のファイルが変わっていないことを確認します。
+  3. ファイルを原子的に公開します (モード 0644、root:root、ポリシーがそのパスに
+     与える SELinux ラベル)。その後、読み戻して確認します。
+  4. handler の段階で nginx を 1 回だけ reload し、効果 probe で確認します
+     (後述)。
+
+  ファイルがすでに望むバイト列とメタデータを持つときは、検証も書き込みも reload も
+  しません。
+- **audit** は、ファイルを望むバイト列、モード、所有者と比べ、実行中の nginx が
+  それを読み込んだかを確認します。検証も reload もしません。
+- `sinter mcp` (と Tunnel Apply の経路) は、`plugins` を宣言するレシピをすべて
+  拒否します。
+
+## Sinter が変更しないファイル
+
+Sinter が書くのは `/etc/nginx/conf.d` の `sinter-<name>.conf` だけです。
+`nginx.conf`、`conf.d` のほかのファイル、`/etc/nginx` のそれ以外のものは変更しません。
+これらは検証用ツリーを作るためと include を確認するために読みます。次のとき、
+リソースは拒否されます (`path_refused`)。
+
+- `nginx.conf` の `http {}` の中に `include /etc/nginx/conf.d/*.conf;` がない。
+  ディストリビューションのファイルにはあります。
+- include が `/etc/nginx` とモジュールディレクトリの外を指している。
+- 管理対象のファイルがシンボリックリンク、通常ファイル以外、またはハードリンクが
+  2 つ以上ある。そのようなファイルを置き換えると、ほかの名前には古い内容が残ります。
+
+## reload と効果 probe
+
+`systemctl reload` は、nginx が古い設定のままでも 0 で終わることがあります。
+そのため Sinter は、probe が対象ホストで次のすべてを確認できたときだけ、reload を
+成功とします。
+
+- master プロセス (`/run/nginx.pid` から) が変わっていない。
+- reload の後に新しい世代の worker プロセスが起動した。
+- 古い worker が、10 秒と 120 秒の drain 猶予のうちに終わった。
+- reload の後に `/var/log/nginx/error.log` へ `[emerg]` または `[alert]` の行が
+  書かれていない。
+
+probe は読み取り専用のコマンド (`ps`、`tail`、`date`) だけを使います。古い worker が
+応答し続けていれば、handler は `reload_not_effective` で失敗します。nginx が停止または
+再起動していれば `reload_failed` で失敗します。probe が判断できないときは不確定
+(`reload_unknown`) です。成功として報告することはありません。
+
+## reload が失敗したとき
+
+`nginx -t` が検出する設定の誤りは、実際のファイルには届きません。apply は
+`validation_failed` で失敗し、何も変えません。それでも公開の後で reload が失敗する
+ことはあります (ポートが使用中、nginx が停止しているなど)。Sinter は前のファイルを
+元に戻しません。この場合は次のようになります。
+
+- handler の結果にその旨が書かれます。新しいファイルはディスクに残り、実行中の
+  nginx は前の設定のままで、再起動や reboot の後は新しいファイルを読み込みます
+  (または起動に失敗します)。実行は失敗で終わります。
+- 次の `plan`、`apply`、`audit` は **reload pending** を報告します。Sinter は、
+  ファイルの更新時刻と、実行中で最も古い worker の起動時刻を、どちらも対象ホストの
+  時計で比べます。worker の方が古ければ、実行中の nginx はファイルを読み込んで
+  いません。plan は変更あり、audit は `runtime` の drift を報告します。apply は
+  何も書かずに実際の設定をもう一度検証し、reload と probe をやり直します。reload が
+  効くまで、失敗は失敗のままです。
+
+復旧するには、原因を取り除いて (ポートを空ける、nginx を起動する) apply をもう一度
+実行するか、前のファイルを戻して手作業で nginx を reload します。
+
+reload pending の確認には次の既知の限界があります。
+
+- nginx が動いていない (pidfile がない) ときは確認しません。nginx は起動時に
+  ファイルを読みます。
+- クラッシュで worker がすべて再起動していると、古い設定が読み込み済みに見える
+  ことがあります。
+- 手作業で戻した更新時刻 (`cp -p`、`touch -d`) は、未反映の reload を隠すことが
+  あります。
+- 公開と reload の間隔がおよそ 2 秒未満のときは区別できません。
+
+## 検証
+
+Rocky Linux 10 aarch64 (ネイティブ仮想化) で、ディストリビューションの nginx と
+SELinux enforcing の環境で、次のことを測定しました。
+
+- 複製したツリーの検証
+- ポリシーのラベルでの原子的な公開
+- 実際の待ち受けと配信内容で確認した reload
+- 効かなかった reload
+- 次の実行での reload pending の報告
+
+未確認:
+
+- それ以外のすべての OS、バージョン、アーキテクチャ (`os_unsupported` で拒否)。
+- x86_64 と Ubuntu。
+- 設定済みのリポジトリからパッケージをインストールできないホストでの `nginx.install`。

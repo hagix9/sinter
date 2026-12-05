@@ -3,10 +3,11 @@
 //! A code is the first token of a message or result reason
 //! (`<code>: …`), so that no JSON key changes. Every code maps to an
 //! existing exit code (DESIGN §33). v1.18.0 P1 emits `plugin_refused`,
-//! `schema_refused` and `os_unsupported`; the other codes are reserved for
-//! the phases that produce them (P2 publication pipeline, P6 SQL channel) and
-//! are listed here so that `sinter plugin describe` and the Skills can show
-//! one closed table.
+//! `schema_refused` and `os_unsupported`; P3 (the first config type) adds the
+//! publication-pipeline and effect-probe codes. `restored` and
+//! `restore_unknown` stay reserved (Owner decision OD-P4), the SQL codes for
+//! P6. All are listed so that `sinter plugin describe` and the Skills can
+//! show one closed table.
 
 /// The closed set of reason codes (plugin-platform §2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,11 +90,17 @@ impl ReasonCode {
         }
     }
 
-    /// Whether this Sinter can produce the code (P1: three codes).
+    /// Whether this Sinter can produce the code. v1.18.0 P3 (the first
+    /// config type, nginx 0.1.0) emits the publication-pipeline and
+    /// effect-probe codes; `restored`/`restore_unknown` need the Owner
+    /// decision OD-P4 and the SQL codes P6.
     pub fn emitted(self) -> bool {
-        matches!(
+        !matches!(
             self,
-            ReasonCode::PluginRefused | ReasonCode::OsUnsupported | ReasonCode::SchemaRefused
+            ReasonCode::Restored
+                | ReasonCode::RestoreUnknown
+                | ReasonCode::SqlRefused
+                | ReasonCode::SqlFailed
         )
     }
 

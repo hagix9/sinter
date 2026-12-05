@@ -69,6 +69,25 @@ All notable changes to Sinter are documented in this file.
   completely (rotated, truncated, more than 64 KiB new) never lets a reload count as effective;
   the staged tree no longer mirrors dot files the product's glob skips; a tree or staging
   directory left after success is listed as a leftover.
+- **Nginx plugin 0.1.0 (v1.18.0 P3).** The first first-party plugin in file format 2 and the
+  first config type (`[type.config]`, `publish@1`, core renderer `render.nginx@1`).
+  `nginx.install` installs the distribution's `nginx` package and runs `nginx.service`; package
+  and unit names come from the OS profile (`expand@2`, `{os.packages.*}`, `{os.units.*}`).
+  `nginx.site` manages one Sinter-owned `server {}` file, `conf.d/sinter-<name>.conf`, through
+  the P2 pipeline: `nginx -t` on a staged tree, atomic publication with the policy SELinux label,
+  and a reload only when the file changed. The reload counts as successful only when the
+  `worker_generation` probe sees the new configuration take effect. A site must notify a `plugin`
+  handler of `reload`. `nginx.conf` and unmanaged files are never changed. A managed file with
+  several hard links is refused. `path_under` roots are checked against the selected profile.
+  After a reload that failed or did not take effect, the new file stays on disk and nothing is
+  restored (Owner decision OD-P4 is open). The failure says so. Later `plan`, `apply` and `audit`
+  runs report the file as `reload pending` (audit: drift on `runtime`) by comparing its
+  modification time with the running worker generation on the target clock. `apply` then
+  re-validates the configuration without writing and reloads again. Supported only on Rocky
+  Linux 10 aarch64, where it was measured; every other target is `os_unsupported`.
+  `sinter plugin install` refuses format-2 plugins (the validator must be attested by hand),
+  `sinter plugin list` and `describe` show them, and the pipeline and probe reason codes are now
+  reported as emitted. The tunnel and MCP keep refusing every plugin operation.
 
 ### Security
 
