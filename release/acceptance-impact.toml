@@ -42,6 +42,8 @@ full_scope = [
   "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
+  # controller-file reads of every template and file `source` (v1.18.0 SR1)
+  "src/ctlfile.rs",
   # the installer (an `installer` area is not decided yet; release-hardening.md §6.1)
   "install.sh",
   # release/local-gate by role (v1.18.0, release-hardening.md §6.1, audit M-10). Explicit paths, never a
@@ -270,6 +272,12 @@ areas = ["core"]
 # canonical form, the bound variable schemas): a change also selects the
 # approval acceptance group
 globs = ["src/varsresolve.rs", "src/canonical.rs", "src/varschema.rs"]
+areas = ["core", "tunnel"]
+
+[[path]]
+# the snapshot an approval path hands from its re-plan to its apply (local
+# approvals and the operate runner, v1.18.0 SR1)
+globs = ["src/approval_snapshot.rs"]
 areas = ["core", "tunnel"]
 
 [[path]]
