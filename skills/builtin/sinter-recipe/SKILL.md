@@ -98,8 +98,10 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   `facts.swap.free_bytes`, `facts.virtualization.type`,
   `facts.virtualization.container`, `facts.boot.firmware`,
   `facts.uptime_seconds`, `facts.boot.id`. One the target does not give is
-  unknown (`fact_unavailable`), never false: plan shows unknown, apply fails
-  that resource before changing it. Approvals refuse them for now
+  unknown (`fact_unavailable`), never false (an expression stays unknown while
+  its result depends on it): plan shows unknown, apply fails that resource
+  before changing it, audit reports an error for it (in `when`, `with` or a
+  template body). Approvals refuse them for now
   (`refused_until_snapshot_reuse`); keep them out of recipes applied through
   the tunnel or `--approval`.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.

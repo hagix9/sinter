@@ -72,7 +72,10 @@ All notable changes to Sinter are documented in this file.
   other observations of a plan. A fact the target does not give (a missing tool, an unexpected
   answer) is `unavailable` with a cause code: the expression is Unknown (`fact_unavailable`), plan
   shows the resource as unknown, apply fails that resource before its change, audit reports an
-  error, and the connection goes on; it is never read as false or as a default. The five
+  error for the resource whether the fact is read in `when`, in a `with` value or in a template
+  body, and the connection goes on; it is never read as false or as a default (an expression
+  stays Unknown while its result depends on the fact). `boot.firmware` does not follow a symbolic
+  link at `/sys/firmware/efi` (a link is unavailable). The five
   required facts are unchanged (a failure is still exit 3). The plan, apply and audit JSON and the
   MCP plan carry `fact_records` (source, generation, status and the value or cause of each
   collected fact). A `hostname` resource that changes the name makes `facts.hostname` stale for

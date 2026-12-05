@@ -364,8 +364,10 @@ content: "listen = {{ vars.port }}"
   `facts.boot.firmware`（`uefi` か `bios`）、`facts.uptime_seconds`、`facts.boot.id`。
   資源が参照したときだけ、固定の読み取り専用のコマンドで読みます。対象が返さない
   fact は **unavailable** です。式は unknown（`fact_unavailable`）になり、plan は資源を
-  unknown と示し、apply は変更の前にその資源を失敗させ、audit はエラーを報告します。
-  false として読むことはありません。`hostname` 資源が名前を変えた後は、その実行の
+  unknown と示し、apply は変更の前にその資源を失敗させ、audit はその資源のエラーを
+  報告します（`when`、`with` の値、テンプレート本文のどこで読んでも同じ）。false として
+  読むことはありません。結果がその fact に依存する限り式は unknown のままです
+  （`x || true` は true のまま）。`hostname` 資源が名前を変えた後は、その実行の
   残りで `facts.hostname` は unknown（`fact_stale`）です。JSON 出力は取得した fact を
   `fact_records` に並べます。承認（トンネルと `--approval`）は、当面これらの facts を
   使うレシピを拒否します（`refused_until_snapshot_reuse`。値の中の `uptime_seconds`

@@ -375,7 +375,10 @@ Used in `when`, `changed_when`, and interpolation:
   read-only commands only when a resource references them. A fact the target
   does not give is **unavailable**: the expression is unknown
   (`fact_unavailable`), plan shows the resource as unknown, apply fails it
-  before its change, audit reports an error; it is never read as false. After a
+  before its change, audit reports an error for the resource (in `when`, in a
+  `with` value or in a template body). It is never read as false: an
+  expression stays unknown while its result depends on the fact (`x || true`
+  is still true). After a
   `hostname` resource changes the name, `facts.hostname` is unknown
   (`fact_stale`) for the rest of the run. The JSON output lists each collected
   fact in `fact_records`. Approvals (tunnel and `--approval`) refuse a recipe

@@ -89,8 +89,10 @@ handlers: []                     # 任意
   `facts.memory.total_bytes`、`facts.swap.total_bytes`、`facts.swap.free_bytes`、
   `facts.virtualization.type`、`facts.virtualization.container`、
   `facts.boot.firmware`、`facts.uptime_seconds`、`facts.boot.id`。対象が返さない
-  ものは unknown（`fact_unavailable`）で、false にはなりません。plan は unknown を
-  示し、apply は変更の前にその資源を失敗させます。承認は当面これらを拒否します
+  ものは unknown（`fact_unavailable`）で、false にはなりません（結果がそれに依存する
+  限り式は unknown のまま）。plan は unknown を示し、apply は変更の前にその資源を
+  失敗させ、audit はその資源をエラーにします（`when`、`with`、テンプレート本文の
+  いずれでも）。承認は当面これらを拒否します
   （`refused_until_snapshot_reuse`）。トンネルや `--approval` で適用するレシピには
   使わないでください。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は

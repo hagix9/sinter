@@ -1382,7 +1382,7 @@ R2 の対応（再レビューの案 (a) を採る）:
 - 工数 3〜4 人日（AB1 は別の工程）。依存: F1 と同時に枠を作る（取得元と時刻の記録は F1 の
   中で使う。§17.1 の依存は「F1 と同時」で、循環ではない）、E0。
 
-### 11.10 F1 + F4 の実装で決めたこと（2026-12-05、未リリース。独立監査の前）
+### 11.10 F1 + F4 の実装で決めたこと（2026-12-05、未リリース。独立監査 AUDIT-F1F4 の是正を反映）
 
 - **SR1 のスナップショットの構造（S2-5）**: `facts::FactSnapshot`。接続時の取得（generation 0）の
   `Facts` の複製で、実行中の無効化（`stale`）を含まない。各 fact の §11.2 の記録（`FactRecord`:
@@ -1394,8 +1394,9 @@ R2 の対応（再レビューの案 (a) を採る）:
 - **取得は参照された facts だけ**: 実行が問い合わせるのは、資源が参照した facts（`FactRefs`: `when`、
   `with` の値と補間、`changed_when`、template の本文）のクエリだけ（`facts::queries_for`）。参照の
   無いレシピは追加のコマンドを 1 つも実行しない（既存のコマンド数の固定試験がそのまま通る）。
-  **SR1 への引き継ぎ**: 承認の経路の再 plan では、参照の有無にかかわらず `FactQuery::BootId` を
-  取る必要がある（§11.8 の同じホストの確認のため）。
+  **SR1 への引き継ぎ（AUDIT-F1F4 D-2）**: 承認の経路の再 plan では、参照の有無にかかわらず
+  `FactQuery::BootId` を常に取得し、取れなければ（`host_identity()` が `None`）fail-closed で
+  止める（§11.8 の同じホストの確認のため。取れないことを同じホストとみなさない）。
 - **inputs_digest の本体**: `sinter-resource-inputs/1`。参照した各 fact の名前と状態（`ok` の値は
   `src/canonical.rs` の typed 形式、`unavailable` は原因、`stale` は資源 id）と、空の `probes`。
   時刻と取得元は入れない（同じ状態は別の実行でも同じ digest）。変数は段階 1 の `vars` の拘束が
@@ -1418,7 +1419,23 @@ R2 の対応（再レビューの案 (a) を採る）:
   （batching の有無、audit の policy の各モード、MCP の 2 つの世代）を守るため。§11.2 からの
   逸脱で、Owner の判断事項として報告する。
 - **新しい理由コード**: `fact_stale`（設計は probes の `probe_stale` だけを名付けていた）。
-  audit では `fact_unavailable` の `when` を Error とする（drift や not applicable にしない）。
+  audit では unavailable / stale な fact を `when`、`with` の値、template の本文のどこで参照しても
+  資源を Error とし、理由（`fact_unavailable` / `fact_stale`、fact の名前と原因）を運ぶ（compliant、
+  drift、not_auditable、not applicable にしない。対象のファイルが無い場合も同じ）。`with` と本文は
+  凍結時の `FactRefs.bound` で観測の前に判定する（AUDIT-F1F4 M-1）。register の Unknown は従来どおり
+  not_auditable。三値論理: 結果が unavailable な fact に依存する限り式は Unknown のまま
+  （`x || true`、`x && false` のように依存しない式は通常どおり決まる。AUDIT-F1F4 L-1）。
+- **firmware の判定（AUDIT-F1F4 L-2）**: `/usr/bin/stat -c %F|%a|%u|%g|%s|%d|%i|%y|%z --
+  /sys/firmware/efi`（lstat。symlink を辿らない。§8.2）。既存の観測の許可リストにある stat の形と
+  `targetfs::interpret_stat` の不在の契約（終了 1 と "No such file or directory" だけ）を再利用する。
+  directory は `uefi`、不在は `bios`、symlink とそれ以外の種類・答えは Unavailable。
+- **SR1 / AB1 への引き継ぎ（AUDIT-F1F4 L-4）**: `FactRefs` は凍結時に template の本文から計算し、
+  本文は描画時に読み直す。本文が凍結と描画の間に変わると参照の集合と描画がずれうるので、SR1 / AB1
+  の S2-4 で本文の固定（凍結時の内容の再利用か digest の照合）を扱う。また `os.id` / `os.id_like` は
+  `/etc/os-release` の 1 回の読み取りで必ず値を持つため、参照の検出の外でも記録に値が出る例外である。
+- **MCP の `fact_records`（AUDIT-F1F4 L-3。記録のみ）**: MCP の plan の `fact_records` は参照された
+  `boot.id` と `kernel.version` の値を示しうる。値を MCP で伏せるか、Owner が受け入れるかは Owner の
+  判断事項として残す（この工程では変えない）。
 
 ---
 
