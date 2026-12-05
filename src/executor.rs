@@ -3301,6 +3301,10 @@ pub struct DnfRepo {
     pub mirrorlist_cached: bool,
 }
 
+/// The boot id every scripted target answers unless a test scripts the
+/// query ([`FakeTarget::with_fact_answers`]).
+pub const FAKE_BOOT_ID: &str = "00000000-0000-4000-8000-00000000b007";
+
 impl FakeTarget {
     /// Answer the F1 fact queries with `answers` (test support; a query left
     /// out stays unmodeled and its facts unavailable).
@@ -3310,6 +3314,22 @@ impl FakeTarget {
     ) -> Self {
         self.facts.extend(answers);
         self
+    }
+
+    /// A target without the `boot.id` source (test support): the query
+    /// answers as a missing tool does, so `facts.boot.id` is unavailable and
+    /// an approval re-plan on it fails closed.
+    pub fn without_boot_id(self) -> Self {
+        self.with_fact_answers([(
+            crate::facts::FactQuery::BootId,
+            Output {
+                completion: Completion::Exited(127),
+                stdout: Vec::new(),
+                stderr: b"fake target: unmodeled program".to_vec(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        )])
     }
 
     /// A Rocky Linux 9 x86_64 target: dnf backend, rpm query, systemd.
@@ -4162,6 +4182,12 @@ impl FakeExecutor {
         if let Some(q) = crate::facts::FactQuery::from_argv(&req.program, &req.args) {
             return match self.target.facts.get(&q) {
                 Some(o) => o.clone(),
+                // Every Linux host has a boot id (v1.18.0 SR1: an approval
+                // path needs it); a test that wants another one, or none,
+                // answers the query itself.
+                None if q == crate::facts::FactQuery::BootId => {
+                    Self::exited(0, format!("{}\n", FAKE_BOOT_ID), String::new())
+                }
                 None => Self::exited(
                     127,
                     String::new(),

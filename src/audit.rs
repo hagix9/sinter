@@ -955,14 +955,28 @@ fn audit_template(
             return r;
         }
     };
-    let template_text = match std::fs::read_to_string(&source) {
+    // The body as read once for the load (SR1), never read again here.
+    let spelled = res
+        .controller_file
+        .as_ref()
+        .map(|c| c.spelled().to_string())
+        .unwrap_or_default();
+    let read = engine
+        .controller_file_of(res, &spelled, sensitive)
+        .map_err(|e| e.message)
+        .and_then(|f| {
+            crate::model::controller_text(&f)
+                .map(str::to_string)
+                .map(zeroize::Zeroizing::new)
+        });
+    let template_text = match read {
         Ok(t) => t,
-        Err(e) => {
+        Err(why) => {
             let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
             r.reason = Some(if sensitive {
                 "cannot read template (redacted)".to_string()
             } else {
-                format!("cannot read template {}: {}", source.display(), e)
+                format!("cannot read template {}: {}", source.display(), why)
             });
             return r;
         }

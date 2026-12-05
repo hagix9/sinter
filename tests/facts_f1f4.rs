@@ -620,7 +620,9 @@ fn detect_virt_and_firmware_accept_only_their_documented_forms() {
 #[test]
 fn missing_tools_make_new_facts_unavailable_without_stopping_the_connection() {
     for label in LABELS {
-        let r = plan(&all_facts_recipe(label), base_fake(label));
+        // Every scripted target answers boot.id by default (approval
+        // paths need it); this one has no source for it either.
+        let r = plan(&all_facts_recipe(label), base_fake(label).without_boot_id());
         assert_eq!(r.status, AggregateStatus::Success, "{}", label);
         for n in FactName::ALL.into_iter().filter(|n| n.query().is_some()) {
             assert_eq!(

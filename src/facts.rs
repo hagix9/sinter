@@ -672,61 +672,95 @@ pub fn queries_for(model: &crate::model::Model) -> Vec<FactQuery> {
         .collect()
 }
 
-/// Why a recipe cannot be used on an approval path yet (design §11.7), one
+/// Which approval path a refusal is for (v1.18.0 SR1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalPath {
+    /// `plan --approval-request`, `sinter approve`, `apply --approval`:
+    /// the request and the record bind each resource's `inputs_digest`, and
+    /// the apply reuses the re-plan's snapshot (SR1), so every fact is
+    /// usable except the volatile ones.
+    Local,
+    /// The tunnel request tool, the approver and the runner: the tunnel
+    /// approval does not bind `inputs_digest` before AB1 (its `/4` format),
+    /// so the facts F1 adds stay refused there.
+    Tunnel,
+}
+
+/// Why a recipe cannot be used on an approval path (design §11.7), one
 /// message per (resource, fact), each starting with its reason code:
 ///
 /// * `refused_volatile_fact`: a value that changes all the time
-///   ([`FactName::volatile`]) bound in `with`, a template body or
-///   `changed_when` — refused for good (the approval could never match).
-/// * `refused_until_snapshot_reuse`: any fact F1 adds (and any name that is
-///   not a fact), anywhere — until SR1 makes the apply run reuse the
-///   re-plan's snapshot (§11.8). The six facts of v0.1 stay usable.
+///   ([`FactName::volatile`]) — refused for good: in `with`, a template body
+///   or `changed_when` on every approval path; on the local path also in
+///   `when`, because the request binds the value read
+///   (`inputs_digest`), so an approval could never match its re-plan.
+/// * `refused_until_snapshot_reuse` (tunnel only): any fact F1 adds (and
+///   any name that is not a fact), anywhere — until AB1 binds the facts each
+///   resource reads in the tunnel approval. The six facts of v0.1 stay
+///   usable.
+/// * `refused_unknown_fact` (local only): a name that is not a fact.
 ///
-/// The approval paths are the tunnel request, the approver, the runner and
-/// the local approval (`plan --approval-request`, `sinter approve`,
-/// `apply --approval`). The CLI apply without an approval, plan, audit and
-/// the MCP are not approval paths and refuse nothing here.
-pub fn approval_path_refusals(model: &crate::model::Model) -> Vec<String> {
+/// The CLI apply without an approval, plan, audit and the MCP are not
+/// approval paths and refuse nothing here.
+pub fn approval_path_refusals(model: &crate::model::Model, path: ApprovalPath) -> Vec<String> {
     let mut out = Vec::new();
     for r in &model.resources {
-        out.extend(resource_refusals(&r.id, &r.fact_refs));
+        out.extend(resource_refusals(&r.id, &r.fact_refs, path));
     }
     out
 }
 
 /// [`approval_path_refusals`] for one resource.
-pub fn resource_refusals(id: &str, refs: &FactRefs) -> Vec<String> {
+pub fn resource_refusals(id: &str, refs: &FactRefs, path: ApprovalPath) -> Vec<String> {
     let mut out = Vec::new();
     for p in refs.all() {
         let name = FactName::from_path(&p);
         if name.is_some_and(|n| n.legacy()) {
             continue;
         }
-        if name.is_some_and(|n| n.volatile()) && refs.bound.contains(&p) {
+        let volatile = name.is_some_and(|n| n.volatile());
+        if volatile && refs.bound.contains(&p) {
             out.push(format!(
                 "refused_volatile_fact: {}: facts.{} changes all the time and cannot be bound to an approval in with, a template body or changed_when",
                 id, p
             ));
             continue;
         }
-        out.push(match name {
-            Some(_) => format!(
-                "refused_until_snapshot_reuse: {}: facts.{} is collected again by the apply run; it cannot be used on an approval path until the apply run reuses the re-plan's facts (SR1)",
+        match (path, name) {
+            (ApprovalPath::Local, Some(_)) if volatile => out.push(format!(
+                "refused_volatile_fact: {}: facts.{} changes all the time; an approval binds the value each resource reads, so it could never match",
                 id, p
-            ),
-            None => format!(
+            )),
+            (ApprovalPath::Local, Some(_)) => {}
+            (ApprovalPath::Local, None) => out.push(format!(
+                "refused_unknown_fact: {}: facts.{} is not a fact",
+                id,
+                crate::diff::sanitize_line(&p)
+            )),
+            (ApprovalPath::Tunnel, Some(_)) => out.push(format!(
+                "refused_until_snapshot_reuse: {}: facts.{} is not bound by a tunnel approval; it cannot be used through the tunnel until the approval binds the facts each resource reads (AB1)",
+                id, p
+            )),
+            (ApprovalPath::Tunnel, None) => out.push(format!(
                 "refused_until_snapshot_reuse: {}: facts.{} is not a fact an approval path accepts",
-                id, crate::diff::sanitize_line(&p)
-            ),
-        });
+                id,
+                crate::diff::sanitize_line(&p)
+            )),
+        }
     }
     out
 }
 
 /// [`approval_path_refusals`] over fact paths alone (a local approval
-/// request lists them per resource; `sinter approve` checks the list).
-pub fn path_refused(p: &str) -> bool {
-    !FactName::from_path(p).is_some_and(|n| n.legacy())
+/// request lists them per resource; `sinter approve` checks the list): on
+/// the local path a volatile fact or a name that is not a fact.
+pub fn path_refused(p: &str, path: ApprovalPath) -> bool {
+    match (path, FactName::from_path(p)) {
+        (_, None) => true,
+        (_, Some(n)) if n.legacy() => false,
+        (ApprovalPath::Local, Some(n)) => n.volatile(),
+        (ApprovalPath::Tunnel, Some(_)) => true,
+    }
 }
 
 /// The major version of an os-release `VERSION_ID`: the integer before the
@@ -1451,27 +1485,61 @@ mod tests {
 
     #[test]
     fn refusals_follow_the_three_rules() {
+        let t = ApprovalPath::Tunnel;
         // Legacy facts anywhere: nothing.
-        assert!(resource_refusals("r", &refs(&["os.family"], &["hostname", "arch"])).is_empty());
-        // A new fact in `when` or bound: until SR1.
-        let m = resource_refusals("r", &refs(&["cpu.count"], &["os.id"]));
+        assert!(resource_refusals("r", &refs(&["os.family"], &["hostname", "arch"]), t).is_empty());
+        // Tunnel: a new fact in `when` or bound, until AB1.
+        let m = resource_refusals("r", &refs(&["cpu.count"], &["os.id"]), t);
         assert_eq!(m.len(), 2);
         assert!(m
             .iter()
             .all(|x| x.starts_with("refused_until_snapshot_reuse: r: facts.")));
-        // A volatile fact bound: for good; in `when` only: until SR1.
-        let m = resource_refusals("r", &refs(&[], &["uptime_seconds"]));
+        // A volatile fact bound: for good; in `when` only: tunnel until AB1.
+        let m = resource_refusals("r", &refs(&[], &["uptime_seconds"]), t);
         assert!(m[0].starts_with("refused_volatile_fact: r: facts.uptime_seconds"));
-        let m = resource_refusals("r", &refs(&["swap.free_bytes"], &[]));
+        let m = resource_refusals("r", &refs(&["swap.free_bytes"], &[]), t);
         assert!(m[0].starts_with("refused_until_snapshot_reuse: r: facts.swap.free_bytes"));
         // A name that is not a fact (never collected): refused, sanitised.
-        let m = resource_refusals("r", &refs(&["nope\u{1b}[31m"], &[]));
+        let m = resource_refusals("r", &refs(&["nope\u{1b}[31m"], &[]), t);
         assert!(m[0].starts_with("refused_until_snapshot_reuse: r: facts.nope"));
         assert!(!m[0].contains('\u{1b}'));
         for p in FactName::ALL {
-            assert_eq!(path_refused(p.path()), !p.legacy(), "{}", p.path());
+            assert_eq!(path_refused(p.path(), t), !p.legacy(), "{}", p.path());
         }
-        assert!(path_refused("nope"));
+        assert!(path_refused("nope", t));
+    }
+
+    #[test]
+    fn sr1_lifts_the_snapshot_refusal_on_the_local_path_only() {
+        let l = ApprovalPath::Local;
+        // Every non-volatile fact, in `when` or bound: usable (SR1).
+        let m = resource_refusals(
+            "r",
+            &refs(&["cpu.count", "boot.id"], &["os.id", "kernel.release"]),
+            l,
+        );
+        assert!(m.is_empty(), "{m:?}");
+        // Volatile: refused everywhere on the local path (the request binds
+        // the value read, so `when` could never match either).
+        for (w, b) in [
+            (&["uptime_seconds"][..], &[][..]),
+            (&[][..], &["swap.free_bytes"][..]),
+        ] {
+            let m = resource_refusals("r", &refs(w, b), l);
+            assert_eq!(m.len(), 1, "{m:?}");
+            assert!(
+                m[0].starts_with("refused_volatile_fact: r: facts."),
+                "{m:?}"
+            );
+        }
+        // Not a fact: refused, sanitised.
+        let m = resource_refusals("r", &refs(&["nope\u{1b}[31m"], &[]), l);
+        assert!(m[0].starts_with("refused_unknown_fact: r: facts.nope"));
+        assert!(!m[0].contains('\u{1b}'));
+        for p in FactName::ALL {
+            assert_eq!(path_refused(p.path(), l), p.volatile(), "{}", p.path());
+        }
+        assert!(path_refused("nope", l));
     }
 
     #[test]

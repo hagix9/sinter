@@ -95,7 +95,7 @@ fn run(
         fault: None,
         fake_target: Some(t),
     };
-    let e = Engine::new(model, opts).unwrap().with_risk(c);
+    let e = Engine::for_tests_with_risk(model, opts, c).unwrap();
     let log = e.risk_log();
     let r = e.run();
     let l = log.lock().unwrap().clone();
@@ -920,9 +920,7 @@ fn explicit_rollback_failure_waits_for_the_timeout() {
         fault: None,
         fake_target: Some(t),
     };
-    let e = Engine::new(rc.model(&body).unwrap(), opts)
-        .unwrap()
-        .with_risk(c);
+    let e = Engine::for_tests_with_risk(rc.model(&body).unwrap(), opts, c).unwrap();
     let r = e.run();
     let (ex, _, why) = outcome(&r, "m");
     assert_eq!(ex, Execution::Failed, "{why}");
@@ -979,9 +977,7 @@ fn dead_original_connection_waits_timeout_plus_15_and_verifies() {
             fault: None,
             fake_target: Some(t),
         };
-        let e = Engine::new(rc.model(&body).unwrap(), opts)
-            .unwrap()
-            .with_risk(c);
+        let e = Engine::for_tests_with_risk(rc.model(&body).unwrap(), opts, c).unwrap();
         let r = e.run();
         let (ex, _, why) = outcome(&r, "m");
         assert_eq!(ex, want, "{timeout} {reconnect:?}: {why}");

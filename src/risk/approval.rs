@@ -62,9 +62,9 @@ pub fn check_inputs_binding(content: &J) -> std::result::Result<(), String> {
             let Some(p) = p.as_str() else {
                 return Err("malformed (a fact reference is not a string)".into());
             };
-            if crate::facts::path_refused(p) {
+            if crate::facts::path_refused(p, crate::facts::ApprovalPath::Local) {
                 return Err(format!(
-                    "refused (refused_until_snapshot_reuse: a resource references facts.{}, which an approval path does not accept yet)",
+                    "refused (refused_volatile_fact / refused_unknown_fact: a resource references facts.{}, which an approval cannot bind)",
                     crate::diff::sanitize_line(p)
                 ));
             }

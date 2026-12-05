@@ -2991,7 +2991,8 @@ fn audit_interpolated_invalid_state_is_error_for_every_path_resource() {
 // AUDIT-F1F4 M-1: a fact the target did not give, read from `with` or from a
 // template body, is an audit Error with its reason (as for `when`), never
 // not_auditable / no_drift / drift. The target answers no new fact here, so
-// facts.boot.id / facts.kernel.release are unavailable.
+// facts.kernel.release is unavailable, and boot.id (which every scripted
+// target answers by default since SR1) is removed where a test reads it.
 // ---------------------------------------------------------------------------
 
 fn assert_unknown_fact_error(r: &AuditReport, id: &str, fact: &str) {
@@ -3017,7 +3018,9 @@ fn f1f4_audit_unavailable_fact_in_with_is_error_when_file_present() {
         "r.yaml",
         "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/m1-present\n      content: \"{{ facts.boot.id }}\\n\"\n",
     );
-    let fake = FakeTarget::rocky9().with_fs_file("/etc/m1-present", "old\n");
+    let fake = FakeTarget::rocky9()
+        .without_boot_id()
+        .with_fs_file("/etc/m1-present", "old\n");
     let r = audit_fake(&recipe, fake);
     assert_unknown_fact_error(&r, "f", "boot.id");
 }

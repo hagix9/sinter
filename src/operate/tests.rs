@@ -6109,7 +6109,7 @@ fn f1f4_approver_cosign_and_runner_refuse_new_facts_before_contact() {
 fn f1f4_refusals_name_each_resource_and_fact_once() {
     let recipe = "version: 1\nresources:\n  - id: a\n    type: file\n    when: facts.cpu.count > 1 && facts.cpu.count < 64\n    with:\n      path: /etc/app/a\n      content: \"{{ facts.swap.free_bytes }} {{ facts.os.id }}\\n\"\n  - id: b\n    type: file\n    when: facts.uptime_seconds > 60\n    with:\n      path: /etc/app/b\n      content: x\n";
     let model = super::plan::load_for_host("app.yaml", recipe, None, "web01").unwrap();
-    let got = crate::facts::approval_path_refusals(&model);
+    let got = crate::facts::approval_path_refusals(&model, crate::facts::ApprovalPath::Tunnel);
     let codes: Vec<String> = got
         .iter()
         .map(|m| {
@@ -6135,4 +6135,76 @@ fn f1f4_refusals_name_each_resource_and_fact_once() {
         "{:?}",
         got
     );
+}
+
+/// v1.18.0 SR1 (design §11.8, S2-5, S2-6): the runner's apply reuses the
+/// preflight re-plan's snapshot. A target that rebooted (another boot.id) or
+/// whose hostname differs between the re-plan and the apply fails before any
+/// change, the run is `failed` (not `succeeded`) and no resource ran; a
+/// re-plan that cannot read boot.id is a `mismatch` before any apply.
+#[test]
+fn sr1_runner_apply_stops_on_another_boot_or_hostname_before_any_change() {
+    use crate::executor::{Completion, Output};
+    use crate::facts::FactQuery;
+    let boot = |id: &str| Output {
+        completion: Completion::Exited(0),
+        stdout: format!("{}\n", id).into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    let reboot = boot("11111111-2222-4333-8444-555555555555");
+    for (name, want) in [
+        ("boot", "snapshot_host_changed: the target rebooted"),
+        (
+            "hostname",
+            "snapshot_host_changed: the target's hostname differs",
+        ),
+        ("unreadable", "snapshot_host_unproven"),
+    ] {
+        let e = env();
+        let id = e.request();
+        let d = e.sign(&id, &e.key).unwrap();
+        let fake = e.write_fake.clone();
+        let reboot = reboot.clone();
+        let r = e.hooked_runner(
+            Mode::Apply,
+            Box::new(move || {
+                let mut f = fake.lock().unwrap();
+                *f = match name {
+                    "boot" => f.clone().with_fact_answers([(FactQuery::BootId, reboot)]),
+                    "hostname" => {
+                        let mut t = f.clone();
+                        t.hostname = "elsewhere.test".to_string();
+                        t
+                    }
+                    _ => f.clone().without_boot_id(),
+                };
+            }),
+        );
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "failed", "{name}: {:?}", out);
+        let res = e.result(&d).expect("a result");
+        let t = res.to_string();
+        assert!(t.contains(want), "{name}: {t}");
+        assert!(t.contains("nothing was changed"), "{name}: {t}");
+        assert!(!t.contains(MARKER), "{name}: content leaked");
+        // The apply engine refused before it ran: no resource result.
+        assert!(!t.contains("\"resources\""), "{name}: {t}");
+        assert_eq!(e.applies(), 1, "{name}");
+        // The approval is spent: another pass does not run it again.
+        assert!(r.process_once().unwrap().is_empty(), "{name}");
+    }
+    // The preflight re-plan itself cannot read boot.id: mismatch, no apply.
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    {
+        let mut f = e.write_fake.lock().unwrap();
+        *f = f.clone().without_boot_id();
+    }
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "mismatch", "{:?}", out);
+    assert_eq!(e.applies(), 0);
+    assert!(e.state(&d).to_string().contains("snapshot_host_unproven"));
 }

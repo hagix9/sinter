@@ -808,6 +808,10 @@ impl Runner {
             Err(e) => return self.finish(w, digest, "refused", &e.message),
         };
         // 6. all-or-nothing preflight: re-plan every host, compare full records.
+        // SR1 (design §11.8): each re-plan keeps its snapshot (facts, boot.id,
+        // controller files) for that host's apply.
+        let mut snapshots: Vec<Option<crate::approval_snapshot::ApprovalSnapshot>> =
+            Vec::with_capacity(models.len());
         for (h, model) in req.hosts.iter().zip(&models) {
             if stop.requested.load(Ordering::SeqCst) {
                 return self.finish(w, digest, "cancelled", CANCELLED_EARLY);
@@ -820,14 +824,24 @@ impl Runner {
                 .to_string();
             let opts = self.connector.options(&live.exec, &h.host, Mode::Plan)?;
             // The approval re-observation stays per resource (DESIGN §69).
-            let engine = Engine::new(model.clone(), opts)?
-                .with_observation_batching(false)
-                .with_risk(crate::risk::engine::RiskContext {
-                    host: h.host.clone(),
-                    expect_host_key: Some(host_key),
-                    ..Default::default()
-                });
-            let report = match engine.run() {
+            let engine = match Engine::new_approval_replan(model.clone(), opts) {
+                Ok(e) => e,
+                Err(e) => {
+                    let why = format!(
+                        "host {}: the read-only re-plan failed: {}",
+                        h.host,
+                        redact(&e.message, &live.exec, &h.host)
+                    );
+                    return self.finish(w, digest, "mismatch", &why);
+                }
+            }
+            .with_observation_batching(false)
+            .with_risk(crate::risk::engine::RiskContext {
+                host: h.host.clone(),
+                expect_host_key: Some(host_key),
+                ..Default::default()
+            });
+            let mut report = match engine.run() {
                 Ok(r) => r,
                 Err(e) => {
                     let why = format!(
@@ -873,6 +887,7 @@ impl Runner {
                              "reason": "the host changed since the plan was approved; nothing was changed on any host; re-plan and request again"}))?;
                 return Ok("mismatch".into());
             }
+            snapshots.push(report.approval_snapshot.take());
         }
         if stop.requested.load(Ordering::SeqCst) {
             return self.finish(w, digest, "cancelled", CANCELLED_EARLY);
@@ -883,7 +898,7 @@ impl Runner {
             "applying",
             json!({"run_id": w.run_id, "approval_digest": digest}),
         )?;
-        let result = self.apply_hosts(w, digest, req, &models, &live, stop);
+        let result = self.apply_hosts(w, digest, req, &models, snapshots, &live, stop);
         let (state, public, full) = result?;
         // 8. results and ledger.
         let principal_note = verified
@@ -904,13 +919,14 @@ impl Runner {
         Ok(event)
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn apply_hosts(
         &self,
         writer: &Arc<RunWriter>,
         digest: &str,
         req: &Request,
         models: &[crate::model::Model],
+        mut snapshots: Vec<Option<crate::approval_snapshot::ApprovalSnapshot>>,
         live: &Live,
         stop: &Arc<StopControl>,
     ) -> Result<(String, Vec<J>, Vec<J>)> {
@@ -946,7 +962,44 @@ impl Runner {
             });
             let host_key = live.exec.target(&h.host)?.host_key_sha256.clone();
             let opts = self.connector.options(&live.exec, &h.host, Mode::Apply)?;
-            let engine = Engine::new_with_progress(model.clone(), opts, sink.clone())?
+            // SR1: the apply reuses this host's re-plan snapshot (same facts,
+            // same host and boot); there is no apply without one.
+            let snapshot = snapshots.get_mut(i).and_then(Option::take).ok_or_else(|| {
+                err(format!(
+                    "host {}: {}: the re-plan left no snapshot for the apply; nothing was changed",
+                    h.host,
+                    crate::approval_snapshot::REQUIRED
+                ))
+            })?;
+            let engine =
+                match Engine::new_approved_apply(model.clone(), opts, sink.clone(), snapshot) {
+                    Ok(e) => e,
+                    // Another host or boot than the re-plan's, or a boot id the
+                    // apply cannot read: this host fails before any change and
+                    // the hosts after it are not started (as a failed apply).
+                    Err(e)
+                        if [
+                            crate::approval_snapshot::HOST_CHANGED,
+                            crate::approval_snapshot::HOST_UNPROVEN,
+                            crate::approval_snapshot::MISMATCH,
+                        ]
+                        .iter()
+                        .any(|c| e.message.starts_with(c)) =>
+                    {
+                        let m = redact(&e.message, &live.exec, &h.host);
+                        host_states[i]["state"] = json!("failed");
+                        writer.set(json!({"hosts": host_states}))?;
+                        public.push(
+                            json!({"host": h.host, "state": "failed", "report": {"error": m}}),
+                        );
+                        full.push(
+                        json!({"host": h.host, "state": "failed", "report": {"error": e.message}}),
+                    );
+                        overall = Some("failed");
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
                 .with_stop(stop.clone())
                 .with_backup_run_id(runs::run_id_of(digest))
                 .with_risk(crate::risk::engine::RiskContext {

@@ -3,11 +3,12 @@
 //! to be published verbatim, so a template ported from Jinja/Ansible produced
 //! a broken file without any error. It is now refused at validation (and
 //! again at render), with the resource, the source file and the position.
+//! Since v1.18.0 SR1 the body is read once, at load, and never again.
 #![cfg(unix)]
 
 mod common;
 
-use common::{mutation_command_count, trusted_root, write_recipe};
+use common::{trusted_root, write_recipe};
 use sinter::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
 use sinter::error::ErrorKind;
 use sinter::executor::FakeTarget;
@@ -140,19 +141,24 @@ fn supported_syntax_and_lookalike_text_render_unchanged() {
     }
 }
 
+/// Before v1.18.0 SR1 the body was read again at render, so a template
+/// changed after validation was refused there (this test asserted that).
+/// Since SR1 (S2-4) the body is read once, when the recipe is loaded, and
+/// never again: what the file becomes afterwards does not reach the run,
+/// which renders the body that was validated.
 #[test]
-fn a_template_changed_after_validation_is_refused_at_render_without_mutation() {
+fn a_template_changed_after_validation_is_never_read_again() {
     let r = recipe_with_template("tmpl-render", "listen {{ template.port }}\n", false);
     let model = load_model(&r).unwrap();
     let source = Path::new(&r).parent().unwrap().join("app.conf.tmpl");
     std::fs::write(&source, "listen 1\n{% include \"x\" %}\n").unwrap();
     let report = run(model, Mode::Apply);
     let x = &report.resources[0];
-    assert_eq!(x.execution, Execution::Failed);
-    let reason = x.reason.clone().unwrap();
-    assert!(
-        reason.contains("template rendering error: line 2, column 1"),
-        "{reason}"
-    );
-    assert_eq!(mutation_command_count(&report), 0);
+    assert_eq!(x.execution, Execution::Succeeded, "{:?}", x.reason);
+    let written = report
+        .fake_fs
+        .as_ref()
+        .and_then(|f| f.file_bytes("/etc/app/app.conf"))
+        .expect("the file was written");
+    assert_eq!(written, b"listen 8080\n");
 }

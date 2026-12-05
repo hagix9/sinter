@@ -297,7 +297,7 @@ fn engine(model: Model, mode: Mode, t: FakeTarget, ctx: RiskContext) -> Engine {
         fault: None,
         fake_target: Some(t),
     };
-    Engine::new(model, opts).unwrap().with_risk(ctx)
+    Engine::for_tests_with_risk(model, opts, ctx).unwrap()
 }
 
 fn ctx() -> RiskContext {
@@ -2065,7 +2065,9 @@ fn requests_and_records_without_the_inputs_binding_are_refused() {
         p
     };
     let mut new_fact = content("web01", &[("p", "R", "x")]);
-    new_fact["resources"][0]["fact_refs"] = json!(["os.family", "boot.id"]);
+    // SR1: the local path accepts every non-volatile fact; a volatile one
+    // (and a name that is not a fact) is still refused.
+    new_fact["resources"][0]["fact_refs"] = json!(["os.family", "boot.id", "uptime_seconds"]);
     let mut bad_digest = content("web01", &[("p", "R", "x")]);
     bad_digest["resources"][0]["inputs_digest"] = json!("AB".repeat(32));
     let mut no_refs = content("web01", &[("p", "R", "x")]);
@@ -2089,7 +2091,7 @@ fn requests_and_records_without_the_inputs_binding_are_refused() {
         (
             "newfact",
             new_fact,
-            "refused_until_snapshot_reuse: a resource references facts.boot.id",
+            "refused_volatile_fact / refused_unknown_fact: a resource references facts.uptime_seconds",
         ),
         (
             "digest",

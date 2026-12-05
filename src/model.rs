@@ -85,6 +85,13 @@ pub struct FrozenResource {
     /// Static `name` of a `user` or `group` resource.
     pub account_name: Option<String>,
     pub controller_source: Option<PathBuf>,
+    /// The controller file this resource reads (v1.18.0 SR1): the body of a
+    /// `template` (read when the model is frozen) or the `source` of a
+    /// `file` (read when a run first needs it). Read at most once per load,
+    /// bounded, the last component not followed, a change while reading
+    /// refused ([`crate::ctlfile`]); every run of this model and of its
+    /// clones uses the same bytes, never a second read.
+    pub controller_file: Option<std::sync::Arc<crate::ctlfile::ControllerSource>>,
     /// The encrypted secret named by `content: { secret: <path> }`, resolved
     /// against the recipe that names it. Such a resource is always sensitive.
     pub secret: Option<crate::secret_source::SecretRef>,
@@ -229,6 +236,46 @@ impl Model {
         }
     }
 
+    /// Read now every controller file of this model that no run read yet
+    /// (v1.18.0 SR1): a local approval path does this before any contact,
+    /// so that the re-plan and the apply of the run use the same bytes and a
+    /// file an approval path cannot use is refused before anything happens
+    /// ([`Model::controller_file_refusals`]). Each file is still read at
+    /// most once per load.
+    pub fn prefetch_controller_files(&self) {
+        for r in &self.resources {
+            if let Some(cf) = &r.controller_file {
+                let _ = cf.load();
+            }
+        }
+    }
+
+    /// Why an approval path cannot use the controller files of this model
+    /// (design S2-4, S2-11): one message per resource whose file could not
+    /// be read completely (missing, not a regular file, over a limit,
+    /// changed while read) or is a symbolic link. Reads what was not read
+    /// yet. Never names the path or shows a byte of the file.
+    pub fn controller_file_refusals(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.resources {
+            if let Some(cf) = &r.controller_file {
+                if let Some(why) = cf.load().approval_refusal() {
+                    out.push(format!(
+                        "refused_controller_file: {}: the {} file {}",
+                        r.id,
+                        if r.type_ == "template" {
+                            "template"
+                        } else {
+                            "source"
+                        },
+                        why
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     pub fn resource_index(&self) -> BTreeMap<String, usize> {
         let mut m = BTreeMap::new();
         for (i, r) in self.resources.iter().enumerate() {
@@ -324,6 +371,7 @@ fn prepare_in_budget(
         plugins: None,
         expanded: BTreeMap::new(),
         loop_expanded_bytes: 0,
+        controller_files: crate::ctlfile::Registry::default(),
     };
     state.load(entry)?;
     Ok(Prepared {
@@ -900,6 +948,10 @@ struct LoadState {
     /// Size of every loop instance expanded so far ([`loop_instance_bytes`]),
     /// bounded by [`MAX_LOOP_EXPANSION_BYTES`] (RECHECK R-3).
     loop_expanded_bytes: usize,
+    /// The controller files (template bodies, `file` sources) of this load
+    /// (v1.18.0 SR1): shared by every model frozen from it, each file read
+    /// at most once ([`crate::ctlfile`]).
+    controller_files: crate::ctlfile::Registry,
 }
 
 /// Most total size of the resources one load may expand from loops: each
@@ -2801,6 +2853,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 service_name: None,
                 account_name: None,
                 controller_source: None,
+                controller_file: None,
                 secret: None,
                 register: r
                     .with
@@ -2854,6 +2907,25 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         &mut stage,
                         &tol,
                     )?;
+                    // SR1: the controller file a `source` names, read when a
+                    // run first needs it (or before any contact on an
+                    // approval path), then never again for this load.
+                    if matches!(r.with.get("source"), Some(Value::Str(_))) {
+                        let spelled = staged_field(&mut stage, &tol, "source", || {
+                            static_string(
+                                &r.with,
+                                "source",
+                                &scope,
+                                &resource_ctx,
+                                true,
+                                field_sensitive("source"),
+                            )
+                        })?;
+                        if let Some(spelled) = spelled {
+                            fr.controller_file =
+                                Some(state.controller_files.source(&r.origin, &spelled));
+                        }
+                    }
                     // `content: { secret: <path> }`: resolve and confine the
                     // reference (a static literal). Nothing is decrypted while
                     // loading.
@@ -2956,7 +3028,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                                 &r.with["source"],
                                 &sensitive_var_names,
                             );
-                        resolve_source(&r.origin, &source).map_err(|e| {
+                        let path = resolve_source(&r.origin, &source).map_err(|e| {
                             if source_sensitive {
                                 SinterError::schema(format!(
                                     "{}: source validation failed (value redacted)",
@@ -2965,9 +3037,17 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             } else {
                                 e
                             }
-                        })
+                        })?;
+                        Ok((path, source))
                     })?;
-                    fr.controller_source = controller_source;
+                    // SR1: the one read of the body for this load (the
+                    // checks below, the facts it references and every run
+                    // use these bytes).
+                    if let Some((_, spelled)) = &controller_source {
+                        fr.controller_file =
+                            Some(state.controller_files.source(&r.origin, spelled));
+                    }
+                    fr.controller_source = controller_source.map(|(p, _)| p);
                     validate_file_common(
                         &r.with,
                         &scope,
@@ -3909,25 +3989,30 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             // same direct-dependency validation as `with`/`when` interpolations.
             // Its messages name the template file, whose path is the `source`.
             stage = Stage::Field("source");
+            // SR1: the body as read once for this load (bounded, the last
+            // component not followed, a change while reading refused).
+            let template_file = match (&fr.controller_source, &fr.controller_file) {
+                (Some(_), Some(cf)) if fr.type_ == "template" => Some(cf.load()),
+                _ => None,
+            };
             if fr.type_ == "template" {
-                if let Some(src) = &fr.controller_source {
-                    let body = std::fs::read_to_string(src).map_err(|e| {
+                if let (Some(src), Some(file)) = (&fr.controller_source, &template_file) {
+                    let body = controller_text(file).map_err(|why| {
                         if template_sensitive {
                             SinterError::schema(format!(
                                 "{}: cannot read template (value redacted): {}",
-                                resource_ctx,
-                                e.kind()
+                                resource_ctx, why
                             ))
                         } else {
                             SinterError::schema(format!(
                                 "{}: cannot read template {}: {}",
                                 resource_ctx,
                                 src.display(),
-                                e
+                                why
                             ))
                         }
                     })?;
-                    if let Some(tag) = crate::expressions::unsupported_template_tag(&body) {
+                    if let Some(tag) = crate::expressions::unsupported_template_tag(body) {
                         return Err(SinterError::schema(if template_sensitive {
                             format!("{}: template: {}", resource_ctx, tag.describe())
                         } else {
@@ -3940,7 +4025,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         }));
                     }
                     let mut body_regs: BTreeSet<String> = BTreeSet::new();
-                    for tok in extract_interpolation_exprs(&body) {
+                    for tok in extract_interpolation_exprs(body) {
                         let expr = parse_expr(&tok).map_err(|e| {
                             // DESIGN §31: body-derived fragments (including numeric
                             // literals) are sensitive when the resource is sensitive
@@ -4058,10 +4143,10 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     _ => crate::facts::FactRefs::add_value(&mut fact_refs.bound, v),
                 }
             }
-            if let Some(src) = &fr.controller_source {
-                if let Ok(body) = std::fs::read_to_string(src) {
-                    crate::facts::FactRefs::add_text(&mut fact_refs.bound, &body);
-                    for tok in extract_interpolation_exprs(&body) {
+            if let Some(file) = &template_file {
+                if let Ok(body) = controller_text(file) {
+                    crate::facts::FactRefs::add_text(&mut fact_refs.bound, body);
+                    for tok in extract_interpolation_exprs(body) {
                         if let Ok(expr) = parse_expr(&tok) {
                             if expr_references_sensitive_var(&expr, &sensitive_var_names) {
                                 derived = true;
@@ -4296,6 +4381,15 @@ fn detect_dependency_cycle(resources: &[(&str, &[String])]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The text of a controller file read once for this load (SR1): its bytes
+/// as UTF-8, or a value-free reason (no path, no byte).
+pub(crate) fn controller_text(
+    file: &crate::ctlfile::ControllerFile,
+) -> std::result::Result<&str, String> {
+    let b = file.bytes().map_err(|r| r.reason())?;
+    std::str::from_utf8(b).map_err(|_| "not valid UTF-8".to_string())
 }
 
 fn resolve_source(origin: &str, source: &str) -> Result<PathBuf> {

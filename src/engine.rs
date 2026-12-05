@@ -84,6 +84,9 @@ pub struct RunReport {
     /// What each evaluated resource read of the facts (F4 §11.5), by
     /// resource id. A resource that was never evaluated has no entry.
     pub resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
+    /// The re-plan of an approval path only ([`Engine::new_approval_replan`]):
+    /// what its apply must reuse (SR1). `None` for every other run.
+    pub approval_snapshot: Option<crate::approval_snapshot::ApprovalSnapshot>,
     pub status: AggregateStatus,
     /// Full audit log of raw command invocations (instrumentation).
     pub commands: Vec<crate::executor::CommandRecord>,
@@ -300,6 +303,8 @@ pub struct Engine {
     pub(crate) fact_snapshot: crate::facts::FactSnapshot,
     /// What each evaluated resource read of the facts (F4 §11.5), by id.
     pub(crate) resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
+    /// How this run got its facts and controller files (SR1).
+    pub(crate) snapshot_use: SnapshotUse,
     pub(crate) vars: BTreeMap<String, EvalVal>,
     /// The model's Absent optional variables (v1.18.0 V2).
     pub(crate) absent_vars: BTreeSet<String>,
@@ -347,6 +352,26 @@ pub struct Engine {
     /// only when every step after the publication is known to leave the
     /// service alone).
     pub(crate) dispatched: Vec<usize>,
+}
+
+/// How a run got its facts and controller files (v1.18.0 SR1, design §11.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotUse {
+    /// Collected when it connected (every run that is not an approval path).
+    Collected,
+    /// The re-plan of an approval path: collected, `boot.id` always, and the
+    /// report carries the snapshot for the apply.
+    ApprovalReplan,
+    /// The apply of an approval path: the re-plan's snapshot, nothing
+    /// collected again and no controller file read again.
+    Reused,
+}
+
+/// What `connect` does for the facts (SR1).
+enum Collect {
+    Fresh,
+    ForApproval,
+    Reuse(Box<crate::approval_snapshot::ApprovalSnapshot>),
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -419,6 +444,51 @@ impl Engine {
         Self::new_with_progress(model, opts, Arc::new(NoopSink))
     }
 
+    /// The read-only re-plan of an approval path (v1.18.0 SR1, design
+    /// §11.8): every controller file of the model is read before contact (a
+    /// file an approval path cannot use refuses, `refused_controller_file`),
+    /// `boot.id` is read whatever the recipe references and must be known
+    /// (`snapshot_host_unproven` otherwise), and the report carries the
+    /// [`crate::approval_snapshot::ApprovalSnapshot`] its apply must reuse.
+    pub fn new_approval_replan(model: Model, opts: RunOptions) -> Result<Self> {
+        if opts.mode != Mode::Plan {
+            return Err(SinterError::schema(
+                "the re-plan of an approval path is a read-only plan",
+            ));
+        }
+        model.prefetch_controller_files();
+        let refused = model.controller_file_refusals();
+        if !refused.is_empty() {
+            return Err(SinterError::schema(format!(
+                "{}; nothing was changed and no host was contacted",
+                refused.join("; ")
+            )));
+        }
+        Self::connect_reporting(model, opts, Arc::new(NoopSink), Collect::ForApproval)
+    }
+
+    /// The apply of an approval path (v1.18.0 SR1, design §11.8): it takes
+    /// the re-plan's snapshot by value, reads only `hostname` and `boot.id`
+    /// after it connects (either differing stops before any change,
+    /// `snapshot_host_changed`), uses the snapshot's facts instead of
+    /// collecting them, and runs only with the very controller files the
+    /// re-plan read (`snapshot_mismatch`). An apply with an approval context
+    /// built any other way refuses to run (`snapshot_required`).
+    pub fn new_approved_apply(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        snapshot: crate::approval_snapshot::ApprovalSnapshot,
+    ) -> Result<Self> {
+        if opts.mode != Mode::Apply {
+            return Err(SinterError::schema(
+                "a reused approval snapshot is for the apply of an approval path",
+            ));
+        }
+        snapshot.check_model(&model)?;
+        Self::connect_reporting(model, opts, progress, Collect::Reuse(Box::new(snapshot)))
+    }
+
     /// `new`, reporting the `connect` stage and keeping `progress` for
     /// `run` / `run_audit`. Connecting happens here, so the sink must arrive
     /// at construction: a failed connection emits `StageStarted(connect)` and
@@ -429,11 +499,20 @@ impl Engine {
         opts: RunOptions,
         progress: Arc<dyn ProgressSink>,
     ) -> Result<Self> {
+        Self::connect_reporting(model, opts, progress, Collect::Fresh)
+    }
+
+    fn connect_reporting(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        collect: Collect,
+    ) -> Result<Self> {
         progress.emit(&ProgressEvent::StageStarted {
             stage: Stage::Connect,
             total: None,
         });
-        let built = Self::connect(model, opts, progress.clone());
+        let built = Self::connect(model, opts, progress.clone(), collect);
         let outcome = match &built {
             Ok(_) => StageOutcome::Completed,
             Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => {
@@ -449,14 +528,33 @@ impl Engine {
         built
     }
 
-    fn connect(model: Model, opts: RunOptions, progress: Arc<dyn ProgressSink>) -> Result<Self> {
+    fn connect(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        collect: Collect,
+    ) -> Result<Self> {
         let mut ex = build_executor(&opts)?;
         ex = connect_and_prepare(ex, opts.sudo)?;
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
         let collect_start = std::time::Instant::now();
-        let (mut facts, target_uid, target_gid, home) =
-            gather_target_info(&mut ex, opts.sudo, collect_start)?;
+        let (snapshot_use, reused) = match collect {
+            Collect::Fresh => (SnapshotUse::Collected, None),
+            Collect::ForApproval => (SnapshotUse::ApprovalReplan, None),
+            Collect::Reuse(s) => (SnapshotUse::Reused, Some(s)),
+        };
+        // SR1: the apply of an approval path reads only `hostname` and
+        // `boot.id` and uses the re-plan's facts; every other run collects.
+        let (mut facts, target_uid, target_gid, home) = match &reused {
+            None => gather_target_info(&mut ex, opts.sudo, collect_start)?,
+            Some(snap) => {
+                let (boot, hostname) = read_host_identity(&mut ex)?;
+                snap.check_host(boot.as_deref(), &hostname)?;
+                let (uid, gid, home) = ex.target_identity()?;
+                (snap.facts().facts().clone(), uid, gid, home)
+            }
+        };
         // v1.18.0 P3: resolve the expand@2 OS-profile references of
         // resources expanded from a plugin for this target, before anything
         // reads them.
@@ -551,8 +649,30 @@ impl Engine {
         // read-only, one batch when the run batches; a failure makes that
         // fact unavailable only. A recipe that references none runs no
         // query (the command counts of earlier versions are unchanged).
-        let queries = crate::facts::queries_for(&model);
-        gather_extended_facts(&mut fs, &mut facts, &queries, collect_start);
+        match snapshot_use {
+            SnapshotUse::Reused => {}
+            SnapshotUse::Collected | SnapshotUse::ApprovalReplan => {
+                let mut queries = crate::facts::queries_for(&model);
+                // SR1 (AUDIT-F1F4 D-2): an approval re-plan always reads
+                // `boot.id`, so that its apply can show it runs on the host
+                // and boot the re-plan saw; unknown, it cannot be used.
+                if snapshot_use == SnapshotUse::ApprovalReplan
+                    && !queries.contains(&crate::facts::FactQuery::BootId)
+                {
+                    queries.push(crate::facts::FactQuery::BootId);
+                    queries.sort();
+                }
+                gather_extended_facts(&mut fs, &mut facts, &queries, collect_start);
+                if snapshot_use == SnapshotUse::ApprovalReplan
+                    && facts.snapshot().host_identity().0.is_none()
+                {
+                    return Err(SinterError::apply(format!(
+                        "{}: the target's boot.id could not be read, so an apply cannot be shown to run on the host and boot this re-plan saw; an approval cannot be used on it; nothing was changed",
+                        crate::approval_snapshot::HOST_UNPROVEN
+                    )));
+                }
+            }
+        }
         let fact_snapshot = facts.snapshot();
         Ok(Engine {
             model,
@@ -560,6 +680,7 @@ impl Engine {
             facts,
             fact_snapshot,
             resource_inputs: BTreeMap::new(),
+            snapshot_use,
             absent_vars,
             vars,
             registers: BTreeMap::new(),
@@ -579,6 +700,49 @@ impl Engine {
             restore_handled: std::collections::BTreeSet::new(),
             dispatched: Vec::new(),
         })
+    }
+
+    /// Test support (SR1): an engine with risk context `ctx`, built the
+    /// way an approval path builds it when `ctx` makes it one (an apply with
+    /// an approval or a pinned host key): a read-only approval re-plan on
+    /// the same scripted target first, then the apply with its snapshot.
+    /// Every other engine is [`Engine::new`] with `ctx`.
+    #[cfg(test)]
+    pub(crate) fn for_tests_with_risk(
+        model: Model,
+        opts: RunOptions,
+        ctx: crate::risk::engine::RiskContext,
+    ) -> Result<Self> {
+        let approval_path = ctx.approval.is_some() || ctx.expect_host_key.is_some();
+        if opts.mode != Mode::Apply || !approval_path {
+            return Ok(Engine::new(model, opts)?.with_risk(ctx));
+        }
+        let mut plan = opts.clone();
+        plan.mode = Mode::Plan;
+        // The re-plan reads the same scripted state, through copies, so that
+        // what a test observes of its scripted services is the apply's.
+        if let Some(t) = plan.fake_target.as_mut() {
+            if let Some(fw) = &t.firewalld {
+                let copy = fw.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                t.firewalld = Some(Arc::new(std::sync::Mutex::new(copy)));
+            }
+            if let Some(nm) = &t.nm {
+                let copy = nm.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                t.nm = Some(Arc::new(std::sync::Mutex::new(copy)));
+            }
+        }
+        let replan = Engine::new_approval_replan(model.clone(), plan)?
+            .with_observation_batching(false)
+            .with_risk(crate::risk::engine::RiskContext {
+                approval: None,
+                ..ctx.clone()
+            });
+        let mut rep = replan.run()?;
+        let snap = rep
+            .approval_snapshot
+            .take()
+            .expect("an approval re-plan leaves a snapshot");
+        Ok(Engine::new_approved_apply(model, opts, Arc::new(NoopSink), snap)?.with_risk(ctx))
     }
 
     /// Let the operate runner cancel this apply between resources.
@@ -720,6 +884,22 @@ impl Engine {
     }
 
     fn run_in_budget(mut self) -> Result<RunReport> {
+        // SR1 (design §11.8): the apply of an approval path (a local
+        // approval or the operate runner) runs only with the snapshot of its
+        // re-plan. Built any other way, it refuses before anything else.
+        if self.opts.mode == Mode::Apply
+            && self.snapshot_use != SnapshotUse::Reused
+            && self
+                .risk
+                .ctx
+                .as_ref()
+                .is_some_and(|c| c.approval.is_some() || c.expect_host_key.is_some())
+        {
+            return Err(SinterError::apply(format!(
+                "{}: the apply of an approval path must reuse the snapshot of its re-plan (design §11.8); nothing was changed",
+                crate::approval_snapshot::REQUIRED
+            )));
+        }
         // plan and apply: a plugin resource that could need a mutate operation
         // the trust file does not allow is refused before any backup,
         // observation or change (C1, DESIGN §38.4). The CLI checks every
@@ -1233,7 +1413,17 @@ impl Engine {
         let fake_fs = self.fs.fake_fs();
         let fake_pg = self.fs.fake_pg();
         let manager_reloads = std::mem::take(&mut self.manager.reloads);
+        let approval_snapshot = match self.snapshot_use {
+            SnapshotUse::ApprovalReplan => {
+                Some(crate::approval_snapshot::ApprovalSnapshot::from_replan(
+                    self.fact_snapshot.clone(),
+                    &self.model,
+                )?)
+            }
+            _ => None,
+        };
         Ok(RunReport {
+            approval_snapshot,
             resources: out_results,
             handlers_run,
             handlers_pending,
@@ -1866,6 +2056,36 @@ fn gather_extended_facts(
         let at = crate::facts::CollectedAt::since(start);
         facts.record_query(q, answer.as_ref(), at);
     }
+}
+
+/// What the apply of an approval path reads of the target before it uses
+/// the re-plan's snapshot (SR1, design §11.8): `boot.id` (the F1 query; any
+/// answer that is not a well-formed boot id is `None`) and the hostname
+/// (the required fact, same command and bound as the collection).
+fn read_host_identity(ex: &mut Executor) -> Result<(Option<String>, String)> {
+    let hostname = run_text(ex, "/bin/hostname", &[])?;
+    if hostname.len() > crate::facts::MAX_FACT_READ {
+        return Err(SinterError::connect(format!(
+            "target hostname is longer than {} bytes; facts cannot be collected",
+            crate::facts::MAX_FACT_READ
+        )));
+    }
+    let q = crate::facts::FactQuery::BootId;
+    let (program, args) = q.argv();
+    let mut req = ExecRequest::new(program);
+    req.args = args;
+    let boot = match ex.run(&req) {
+        Ok(out) => crate::facts::interpret(q, &out)
+            .into_iter()
+            .find_map(|(n, st)| match (n, st) {
+                (crate::facts::FactName::BootId, crate::facts::FactStatus::Ok(Value::Str(s))) => {
+                    Some(s)
+                }
+                _ => None,
+            }),
+        Err(_) => None,
+    };
+    Ok((boot, hostname.trim().to_string()))
 }
 
 fn run_text(ex: &mut Executor, program: &str, args: &[&str]) -> Result<String> {

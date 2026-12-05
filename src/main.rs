@@ -5010,6 +5010,7 @@ fn execute(
     };
     // Apply with an approval: a read-only plan of this host first; a
     // different content digest stops before any mutation (DESIGN §43.4).
+    let mut replan_snapshot: Option<sinter::approval_snapshot::ApprovalSnapshot> = None;
     if phase == Phase::Apply {
         if let (Some(rec), Some(st)) = (&approval, &store) {
             let opts = RunOptions {
@@ -5021,12 +5022,29 @@ fn execute(
                 fake_target: test_fake_target(),
             };
             // The approval re-observation stays per resource (DESIGN §69).
-            let engine = Engine::new(model.clone(), opts)?
+            // SR1: the re-plan always reads boot.id and keeps its facts and
+            // controller files for the apply below (design §11.8).
+            let engine = match Engine::new_approval_replan(model.clone(), opts) {
+                Ok(e) => e,
+                Err(e) => {
+                    // The approval was taken for this run: record why it
+                    // could not be applied (nothing was changed).
+                    if e.message.contains(sinter::approval_snapshot::HOST_UNPROVEN) {
+                        st.ledger(
+                            "mismatch",
+                            serde_json::json!({"approval_id": rec["approval_id"], "host": host}),
+                        )?;
+                    }
+                    return Err(e);
+                }
+            };
+            let engine = engine
                 .with_observation_batching(false)
                 .with_secrets(sinter::secret_source::process_secrets())
                 .with_risk(risk_ctx(None));
             let log = engine.risk_log();
-            let report = engine.run()?;
+            let mut report = engine.run()?;
+            replan_snapshot = report.approval_snapshot.take();
             let key = st.key()?;
             let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut content =
@@ -5074,8 +5092,38 @@ fn execute(
     } else {
         None
     };
-    let mut engine = Engine::new_with_progress(model, opts, progress)?
-        .with_secrets(sinter::secret_source::process_secrets());
+    #[cfg(test)]
+    tests::BETWEEN_REPLAN_AND_APPLY.with(|h| {
+        if let Some(f) = h.borrow_mut().take() {
+            f()
+        }
+    });
+    // SR1 (design §11.8): the apply of an approval runs only with the
+    // re-plan's snapshot (same facts, same controller files, same host and
+    // boot); nothing is collected or read again.
+    let built = match (phase, &approval, replan_snapshot) {
+        (Phase::Apply, Some(_), Some(snap)) => {
+            Engine::new_approved_apply(model, opts, progress, snap)
+        }
+        (Phase::Apply, Some(_), None) => Err(SinterError::apply(format!(
+            "host {}: {}: the re-plan left no snapshot for the apply; nothing was changed",
+            host,
+            sinter::approval_snapshot::REQUIRED
+        ))),
+        _ => Engine::new_with_progress(model, opts, progress),
+    };
+    if let (Err(e), Some(rec), Some(st)) = (&built, &approval, &store) {
+        if e.message.contains(sinter::approval_snapshot::HOST_CHANGED)
+            || e.message.contains(sinter::approval_snapshot::HOST_UNPROVEN)
+            || e.message.contains(sinter::approval_snapshot::MISMATCH)
+        {
+            st.ledger(
+                "mismatch",
+                serde_json::json!({"approval_id": rec["approval_id"], "host": host}),
+            )?;
+        }
+    }
+    let mut engine = built?.with_secrets(sinter::secret_source::process_secrets());
     if let Some(id) = backup_run_id {
         engine = engine.with_backup_run_id(id.to_string());
     }
@@ -5641,10 +5689,16 @@ fn approval_vars(
 }
 
 /// Design §11.7 on a local approval path: refuse (exit 2) a model that
-/// references a fact an approval path does not accept yet, or a volatile
-/// fact in a bound value. Nothing has been contacted.
+/// references a volatile fact or a name that is not a fact, and (SR1, S2-4
+/// and S2-11) a controller file an approval path cannot use: every template
+/// body and `file` source of the model is read here, once, before any
+/// contact (missing, not a regular file, over a limit, changed while read,
+/// or a symbolic link refuses). The re-plan and the apply of this run then
+/// use these very bytes. Nothing has been contacted.
 fn approval_path_check(host: &str, model: &Model, untouched: &str) -> Result<(), SinterError> {
-    let refused = sinter::facts::approval_path_refusals(model);
+    let mut refused =
+        sinter::facts::approval_path_refusals(model, sinter::facts::ApprovalPath::Local);
+    refused.extend(model.controller_file_refusals());
     if refused.is_empty() {
         return Ok(());
     }
@@ -5943,6 +5997,10 @@ mod tests {
     }
 
     thread_local! {
+        /// Test hook (SR1): run between the re-plan and the apply engine of
+        /// an approval path, once.
+        pub(super) static BETWEEN_REPLAN_AND_APPLY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            std::cell::RefCell::new(None);
         /// Scripted targets for [`execute`], one per execution, in order
         /// (compiled in tests only).
         pub(super) static FAKE_TARGETS: std::cell::RefCell<std::collections::VecDeque<sinter::executor::FakeTarget>> =
@@ -7306,6 +7364,14 @@ resources:
         /// One run with `targets` scripted targets; the project file is
         /// applied as the CLI does when `--config` is given.
         fn run(&self, phase: Phase, argv: &[&str], targets: usize) -> VarsRun {
+            self.run_on(phase, argv, (0..targets).map(|_| base()).collect())
+        }
+
+        /// [`ApprovalFx::run`] with the scripted targets given (one per
+        /// execution: an `apply --approval` takes its re-plan's, then its
+        /// apply's).
+        fn run_on(&self, phase: Phase, argv: &[&str], scripted: Vec<FakeTarget>) -> VarsRun {
+            let targets = scripted.len();
             let mut a = target_args(phase, argv);
             if argv.contains(&"--config") {
                 match apply_project(Some(phase), &a.recipe, None, &a.exec) {
@@ -7325,7 +7391,7 @@ resources:
             }
             let format = parse_format(&a.format).unwrap();
             let w = wiring(ProgressMode::Disabled);
-            FAKE_TARGETS.with(|f| *f.borrow_mut() = (0..targets).map(|_| base()).collect());
+            FAKE_TARGETS.with(|f| *f.borrow_mut() = scripted.into());
             EXECUTED_MODELS.with(|m| m.borrow_mut().clear());
             RESOLVING.with(|r| r.borrow_mut().clear());
             let result = run_phase_with(phase, &a, format, &w.opts);
@@ -10395,8 +10461,10 @@ resources:
     // -----------------------------------------------------------------------
 
     const F1_LEGACY: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.os.family == \"debian\"\n    with: { path: /etc/perf/f1.conf, content: \"{{ facts.hostname }}\\n\" }\n";
-    const F1_NEW: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.cpu.count > 0\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    const F1_NEW: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.boot.id != \"\"\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
     const F1_VOLATILE: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/perf/f1.conf, content: \"{{ facts.uptime_seconds }}\\n\" }\n";
+    const F1_VOLATILE_WHEN: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.uptime_seconds > 0\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    const F1_UNKNOWN: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    when: facts.nope == 1\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
 
     #[test]
     fn f1f4_local_approval_binds_inputs_and_refuses_new_facts_before_contact() {
@@ -10421,12 +10489,20 @@ resources:
         assert!(fx.store_text().contains(d), "the record keeps the digest");
 
         // plan --approval-request: refused, nothing written, no contact.
+        // SR1: the facts F1 adds are accepted on the local path (the request
+        // binds what each resource read and the apply reuses the re-plan's
+        // snapshot); volatile facts (anywhere) and names that are not facts
+        // stay refused.
         for (body, want) in [
-            (F1_NEW, "refused_until_snapshot_reuse: f: facts.cpu.count"),
             (
                 F1_VOLATILE,
                 "refused_volatile_fact: f: facts.uptime_seconds",
             ),
+            (
+                F1_VOLATILE_WHEN,
+                "refused_volatile_fact: f: facts.uptime_seconds",
+            ),
+            (F1_UNKNOWN, "refused_unknown_fact: f: facts.nope"),
         ] {
             let n = fx.write("n.yaml", body);
             let reqdir = fx.state.path().join("req-f1");
@@ -10443,23 +10519,24 @@ resources:
             );
             assert_eq!(run.untouched_targets, 1, "contacted");
             assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
-            // Plain plan and apply (not approval paths) are not refused.
-            let run = fx.run(Phase::Plan, &[&n], 1);
-            assert!(
-                run.result.is_ok(),
-                "{:?}",
-                run.result.err().map(|e| e.message)
-            );
         }
+        // Plain plan (not an approval path) is not refused.
+        let n = fx.write("n.yaml", F1_VOLATILE);
+        let run = fx.run(Phase::Plan, &[&n], 1);
+        assert!(
+            run.result.is_ok(),
+            "{:?}",
+            run.result.err().map(|e| e.message)
+        );
 
-        // apply --approval of a recipe changed to read a new fact: refused
-        // before the approval is used and before any contact.
-        fx.write("r.yaml", F1_NEW);
+        // apply --approval of a recipe changed to read a volatile fact:
+        // refused before the approval is used and before any contact.
+        fx.write("r.yaml", F1_VOLATILE_WHEN);
         let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
-        let e = run.result.expect_err("apply with a new fact");
+        let e = run.result.expect_err("apply with a volatile fact");
         assert!(
             e.message
-                .contains("refused_until_snapshot_reuse: f: facts.cpu.count"),
+                .contains("refused_volatile_fact: f: facts.uptime_seconds"),
             "{}",
             e.message
         );
@@ -10473,5 +10550,213 @@ resources:
         let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
         assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
         assert_eq!(fx.state_of(&id), "used");
+
+        // SR1: a recipe reading a fact F1 adds is approved and applied.
+        let r2 = fx.write("r2.yaml", F1_NEW);
+        let (id2, _) = fx.plan_and_approve(&[&r2]);
+        let run = fx.run(Phase::Apply, &[&r2, "--approval", &id2], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id2), "used");
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 SR1 (design §11.8, low3 §3.2 S2-4, S2-5, S2-6, S2-11) on the
+    // local approval path: the apply uses the re-plan's snapshot, stops on
+    // another boot or hostname, and controller files an approval path cannot
+    // use are refused before the approval is used and before any contact.
+    // Engine-level detail: tests/sr1_snapshot.rs.
+    // -----------------------------------------------------------------------
+
+    const SR1_RECIPE: &str = "version: 1\nresources:\n  - id: t\n    type: template\n    with:\n      path: /etc/perf/t.conf\n      source: t.tmpl\n      vars:\n        port: 8080\n  - id: b\n    type: file\n    with: { path: /etc/perf/b.bin, source: b.bin }\n";
+
+    fn sr1_fx() -> (ApprovalFx, String) {
+        let fx = ApprovalFx::new();
+        fx.write("t.tmpl", "port={{ template.port }}\n");
+        fx.write("b.bin", "blob\n");
+        let r = fx.write("r.yaml", SR1_RECIPE);
+        (fx, r)
+    }
+
+    fn ledger_events(fx: &ApprovalFx, id: &str) -> Vec<String> {
+        fx.store()
+            .ledger_lines()
+            .unwrap()
+            .into_iter()
+            .filter(|l| l["approval_id"] == id)
+            .map(|l| l["event"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn sr1_cli_the_apply_never_reads_the_controller_files_again() {
+        let (fx, r) = sr1_fx();
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        // After the re-plan compared the plan with the approval, and before
+        // the apply: the template becomes invalid, the source a dangling
+        // symbolic link. Read again, either would fail the apply.
+        let dir = fx.dir.path().to_path_buf();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran.clone();
+        BETWEEN_REPLAN_AND_APPLY.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(dir.join("t.tmpl"), "{% include \"x\" %}\n").unwrap();
+                std::fs::remove_file(dir.join("b.bin")).unwrap();
+                std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("b.bin")).unwrap();
+                flag.set(true);
+            }))
+        });
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        BETWEEN_REPLAN_AND_APPLY.with(|h| h.borrow_mut().take());
+        assert!(ran.get(), "the hook ran");
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(run.untouched_targets, 0);
+        assert_eq!(fx.state_of(&id), "used");
+        assert_eq!(
+            ledger_events(&fx, &id).last().map(String::as_str),
+            Some("applied")
+        );
+    }
+
+    #[test]
+    fn sr1_cli_another_boot_or_hostname_stops_the_apply() {
+        use sinter::executor::{Completion, Output};
+        use sinter::facts::FactQuery;
+        let other_boot = || {
+            base().with_fact_answers([(
+                FactQuery::BootId,
+                Output {
+                    completion: Completion::Exited(0),
+                    stdout: b"11111111-2222-4333-8444-555555555555\n".to_vec(),
+                    stderr: Vec::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                },
+            )])
+        };
+        let other_host = || {
+            let mut t = base();
+            t.hostname = "elsewhere.test".to_string();
+            t
+        };
+        for (name, apply_target, want) in [
+            (
+                "boot",
+                other_boot(),
+                "snapshot_host_changed: the target rebooted",
+            ),
+            (
+                "hostname",
+                other_host(),
+                "snapshot_host_changed: the target's hostname differs",
+            ),
+            (
+                "unreadable",
+                base().without_boot_id(),
+                "snapshot_host_unproven",
+            ),
+        ] {
+            let (fx, r) = sr1_fx();
+            let (id, _) = fx.plan_and_approve(&[&r]);
+            let run = fx.run_on(
+                Phase::Apply,
+                &[&r, "--approval", &id],
+                vec![base(), apply_target],
+            );
+            let e = run.result.expect_err(name);
+            assert!(e.message.contains(want), "{}: {}", name, e.message);
+            assert!(
+                e.message.contains("nothing was changed"),
+                "{}: {}",
+                name,
+                e.message
+            );
+            assert_eq!(e.mutation, sinter::error::MutationState::None, "{name}");
+            assert_eq!(fx.state_of(&id), "used", "{name}");
+            assert_eq!(
+                ledger_events(&fx, &id).last().map(String::as_str),
+                Some("mismatch"),
+                "{name}"
+            );
+            // The approval is spent: a second apply is refused before any
+            // contact.
+            let again = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            assert!(again.result.is_err(), "{name}: reused");
+            assert_eq!(again.untouched_targets, 2, "{name}");
+        }
+        // The re-plan itself cannot read boot.id: refused before the plan is
+        // compared, recorded, nothing applied.
+        let (fx, r) = sr1_fx();
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let run = fx.run_on(
+            Phase::Apply,
+            &[&r, "--approval", &id],
+            vec![base().without_boot_id(), base()],
+        );
+        let e = run.result.expect_err("unproven re-plan");
+        assert!(
+            e.message.starts_with("snapshot_host_unproven"),
+            "{}",
+            e.message
+        );
+        assert_eq!(
+            run.untouched_targets, 1,
+            "the apply's target was not contacted"
+        );
+        assert_eq!(fx.state_of(&id), "used");
+        assert_eq!(
+            ledger_events(&fx, &id).last().map(String::as_str),
+            Some("mismatch")
+        );
+    }
+
+    #[test]
+    fn sr1_cli_controller_files_an_approval_cannot_use_are_refused_before_contact() {
+        // A symbolic link or a file over the limit: refused by
+        // `plan --approval-request` and by `apply --approval` before the
+        // approval is used and before any contact; never truncated, no path.
+        let (fx, r) = sr1_fx();
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let real = fx.write("real.bin", "blob\n");
+        let big = vec![b'q'; sinter::ctlfile::MAX_FILE_BYTES + 1];
+        for (name, make, want) in [
+            (
+                "symlink",
+                Box::new(|p: &std::path::Path| {
+                    std::fs::remove_file(p).unwrap();
+                    std::os::unix::fs::symlink(&real, p).unwrap();
+                }) as Box<dyn Fn(&std::path::Path)>,
+                "refused_controller_file: b: the source file it is a symbolic link",
+            ),
+            (
+                "over the limit",
+                Box::new(|p: &std::path::Path| std::fs::write(p, &big).unwrap()),
+                "refused_controller_file: b: the source file larger than the 16777216 byte limit",
+            ),
+        ] {
+            let b = fx.dir.path().join("b.bin");
+            make(&b);
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            let e = run.result.expect_err(name);
+            assert!(e.message.contains(want), "{}: {}", name, e.message);
+            assert!(
+                !e.message.contains(&fx.dir.path().display().to_string()),
+                "{}",
+                e.message
+            );
+            assert_eq!(run.untouched_targets, 2, "{name}: contacted");
+            assert_eq!(fx.state_of(&id), "unused", "{name}");
+            let reqdir = fx.state.path().join("req-sr1");
+            let reqdir_s = reqdir.display().to_string();
+            let run = fx.run(Phase::Plan, &[&r, "--approval-request", &reqdir_s], 1);
+            let e = run.result.expect_err(name);
+            assert!(e.message.contains(want), "{}: {}", name, e.message);
+            assert_eq!(run.untouched_targets, 1, "{name}: contacted");
+            assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
+            std::fs::remove_file(&b).unwrap();
+            std::fs::write(&b, "blob\n").unwrap();
+        }
+        // Restored: the approval applies.
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
     }
 }

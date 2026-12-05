@@ -193,7 +193,7 @@ fn run(
         fault: None,
         fake_target: Some(t),
     };
-    let e = Engine::new(model, opts).unwrap().with_risk(c);
+    let e = Engine::for_tests_with_risk(model, opts, c).unwrap();
     let log = e.risk_log();
     let r = e.run();
     let l = log.lock().unwrap().clone();

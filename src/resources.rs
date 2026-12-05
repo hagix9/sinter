@@ -677,6 +677,49 @@ impl Engine {
         Ok(secret)
     }
 
+    /// The controller file `res` reads (a template body or a `file`
+    /// `source`), as read once for the load (SR1). `spelled` is the source
+    /// text this run evaluated: it must be the text the model was frozen
+    /// with. The apply of an approval path never reads: a file its re-plan
+    /// did not read is refused (`snapshot_mismatch`).
+    pub(crate) fn controller_file_of(
+        &self,
+        res: &FrozenResource,
+        spelled: &str,
+        sensitive: bool,
+    ) -> Result<std::sync::Arc<crate::ctlfile::ControllerFile>> {
+        let src = res.controller_file.as_ref().ok_or_else(|| {
+            SinterError::apply(format!(
+                "{}: the controller file of this resource was not recorded when the recipe was loaded; nothing was read",
+                res.id
+            ))
+        })?;
+        if src.spelled() != spelled {
+            return Err(if sensitive {
+                redact_msg(
+                    &res.id,
+                    "source",
+                    "it evaluated to another file than when the recipe was loaded",
+                )
+            } else {
+                SinterError::apply(format!(
+                    "{}: source evaluated to another file than when the recipe was loaded; nothing was read",
+                    res.id
+                ))
+            });
+        }
+        if self.snapshot_use == crate::engine::SnapshotUse::Reused {
+            return src.loaded().ok_or_else(|| {
+                SinterError::apply(format!(
+                    "{}: {}: the re-plan's snapshot holds no controller file for this resource; nothing was read",
+                    crate::approval_snapshot::MISMATCH,
+                    res.id
+                ))
+            });
+        }
+        Ok(src.load())
+    }
+
     pub(crate) fn resolve_content(
         &mut self,
         res: &FrozenResource,
@@ -699,33 +742,31 @@ impl Engine {
                 sensitive: sens,
             }),
             (None, Some((s, sens))) => {
+                // The bytes come from the controller file this source names,
+                // read once for the load (SR1, `crate::ctlfile`), never here.
+                // They are as sensitive as the resource or the source text:
+                // a sensitive variable that chooses the file makes its
+                // content sensitive (S2-10; before SR1 the diff of such a
+                // file was shown).
                 let sensitive = sens || res.sensitive || res.derived_sensitive;
-                let resolved = if std::path::Path::new(&s).is_absolute() {
-                    std::path::PathBuf::from(&s)
-                } else {
-                    crate::model::resolve_source_pub(&res.origin, &s).map_err(|e| {
-                        if sensitive {
-                            redact_msg(&res.id, "cannot resolve source", "not found or unreadable")
-                        } else {
-                            e
-                        }
-                    })?
-                };
-                let bytes = std::fs::read(&resolved).map_err(|e| {
-                    if sensitive {
-                        redact_msg(&res.id, "cannot read source", &format!("{}", e.kind()))
+                let file = self.controller_file_of(res, &s, sensitive)?;
+                let bytes = file.bytes().map_err(|why| {
+                    let src = res.controller_file.as_ref();
+                    if sensitive || src.is_none() {
+                        redact_msg(&res.id, "cannot read source", &why.reason())
                     } else {
                         SinterError::apply(format!(
                             "{}: cannot read source {}: {}",
                             res.id,
-                            resolved.display(),
-                            e
+                            src.map(|c| c.path().display().to_string())
+                                .unwrap_or_default(),
+                            why.reason()
                         ))
                     }
                 })?;
                 Ok(ContentSpec {
-                    bytes: Some(Zeroizing::new(bytes)),
-                    sensitive: false,
+                    bytes: Some(Zeroizing::new(bytes.to_vec())),
+                    sensitive,
                 })
             }
             (None, None) => Ok(ContentSpec {
@@ -2909,15 +2950,23 @@ impl Engine {
             .clone()
             .ok_or_else(|| SinterError::schema(format!("{}: template missing source", res.id)))?;
         let template_sensitive = res.sensitive || res.derived_sensitive;
-        let template_text = std::fs::read_to_string(&source).map_err(|e| {
+        // The body as read once for the load (SR1): the bytes the load
+        // checked and took the referenced facts from; never read again.
+        let spelled = res
+            .controller_file
+            .as_ref()
+            .map(|c| c.spelled().to_string())
+            .unwrap_or_default();
+        let file = self.controller_file_of(res, &spelled, template_sensitive)?;
+        let template_text = crate::model::controller_text(&file).map_err(|why| {
             if template_sensitive {
-                redact_msg(&res.id, "cannot read template", &format!("{}", e.kind()))
+                redact_msg(&res.id, "cannot read template", &why)
             } else {
                 SinterError::apply(format!(
                     "{}: cannot read template {}: {}",
                     res.id,
                     source.display(),
-                    e
+                    why
                 ))
             }
         })?;
@@ -2932,7 +2981,7 @@ impl Engine {
             }
         }
         // Checked again at render: validation read the same file earlier.
-        if let Some(tag) = crate::expressions::unsupported_template_tag(&template_text) {
+        if let Some(tag) = crate::expressions::unsupported_template_tag(template_text) {
             return Err(SinterError::apply(format!(
                 "{}: template rendering error: {}",
                 res.id,
@@ -2941,7 +2990,7 @@ impl Engine {
         }
         let rendered = {
             let scope = self.scope(item, None, Some(&tvals));
-            match crate::expressions::eval_interpolated(&template_text, &scope) {
+            match crate::expressions::eval_interpolated(template_text, &scope) {
                 Ok(v) => match v.val {
                     Some(Value::Str(s)) => (s, v.sensitive),
                     Some(other) => (
