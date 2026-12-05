@@ -170,14 +170,27 @@ fn first_party_root(d: &Path) -> std::path::PathBuf {
 /// by group or other, unless sticky (DESIGN §38.5). Where the temporary
 /// directory does not meet this, the production loader refuses any root
 /// below it, and the positive case cannot be shown there.
+///
+/// With `SINTER_TEST_REQUIRE_TRUSTED_TMPDIR=1` an untrusted temporary
+/// directory fails the test instead of letting it return early (v1.18.0 R0,
+/// INFO-6): `release/test-trusted-tmpdir.sh` sets it together with a
+/// trusted TMPDIR, so a run that would skip the positive cases cannot pass.
 fn ancestors_trusted(p: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let me = unsafe { libc::geteuid() };
     let p = std::fs::canonicalize(p).unwrap();
-    p.ancestors().skip(1).all(|a| {
+    let trusted = p.ancestors().skip(1).all(|a| {
         let m = std::fs::metadata(a).unwrap();
         (m.uid() == 0 || m.uid() == me) && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
-    })
+    });
+    if !trusted && std::env::var_os("SINTER_TEST_REQUIRE_TRUSTED_TMPDIR").is_some_and(|v| v == "1")
+    {
+        panic!(
+            "SINTER_TEST_REQUIRE_TRUSTED_TMPDIR=1 but the temporary directory ancestors of {} are not trusted",
+            p.display()
+        );
+    }
+    trusted
 }
 
 #[test]
