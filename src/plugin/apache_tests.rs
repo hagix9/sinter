@@ -228,6 +228,11 @@ fn show_with(
     for (k, v) in over {
         m.insert(k, v.to_string());
     }
+    // systemd leaves EnvironmentFiles out when the unit has none (measured
+    // on the six targets in P4-R1); the answers here do the same.
+    if m.get("EnvironmentFiles").is_some_and(|v| v.is_empty()) {
+        m.remove("EnvironmentFiles");
+    }
     exited(
         0,
         &m.iter()

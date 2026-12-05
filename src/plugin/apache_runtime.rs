@@ -67,8 +67,25 @@ impl UnitState {
     }
 }
 
+/// The asked properties `systemctl show` leaves out when they are empty
+/// (measured on the six targets: `EnvironmentFiles` is not printed when the
+/// unit has none). A missing one reads as empty: for each of them the empty
+/// value is either what the profile expects (no environment file, drop-in or
+/// root directory) or a mismatch that refuses (ExecStart, ExecReload,
+/// Environment). The state properties are always printed and must be there.
+const SHOW_MAY_OMIT_EMPTY: &[&str] = &[
+    "EnvironmentFiles",
+    "DropInPaths",
+    "RootDirectory",
+    "RootImage",
+    "Environment",
+    "ExecStart",
+    "ExecReload",
+];
+
 /// Parse `systemctl show` output: one `Key=Value` line per asked property,
-/// each exactly once. Anything else refuses.
+/// each at most once; only the properties of [`SHOW_MAY_OMIT_EMPTY`] may be
+/// missing (read as empty). Anything else refuses.
 pub fn parse_show(out: &[u8]) -> Result<UnitState, String> {
     let text = std::str::from_utf8(out).map_err(|_| refuse("systemctl show printed non-UTF-8"))?;
     let mut props = BTreeMap::new();
@@ -90,7 +107,11 @@ pub fn parse_show(out: &[u8]) -> Result<UnitState, String> {
     }
     for p in super::probe::SHOW_PROPERTIES.split(',') {
         if !props.contains_key(p) {
-            return Err(refuse(format!("systemctl show did not print {}", p)));
+            if SHOW_MAY_OMIT_EMPTY.contains(&p) {
+                props.insert(p.to_string(), String::new());
+            } else {
+                return Err(refuse(format!("systemctl show did not print {}", p)));
+            }
         }
     }
     Ok(UnitState { props })
@@ -488,6 +509,46 @@ mod tests {
         twice.extend_from_slice(b"MainPID=1\n");
         assert!(parse_show(&twice).is_err());
         assert!(parse_show(b"LoadState=loaded\n").is_err());
+        // P4-R1 real-host first failure: systemd leaves EnvironmentFiles out
+        // when the unit has none (measured); it reads as empty. A missing
+        // state property still refuses.
+        let no_envfiles: Vec<u8> = String::from_utf8(show(&[]))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("EnvironmentFiles="))
+            .map(|l| format!("{}\n", l))
+            .collect::<String>()
+            .into_bytes();
+        let u = parse_show(&no_envfiles).unwrap();
+        assert_eq!(u.get("EnvironmentFiles"), "");
+        check_unit(&u, &svc(), "httpd.service").unwrap();
+        for state in [
+            "InvocationID",
+            "MainPID",
+            "ActiveState",
+            "ExecMainPID",
+            "Result",
+            "NRestarts",
+        ] {
+            let cut: Vec<u8> = String::from_utf8(show(&[]))
+                .unwrap()
+                .lines()
+                .filter(|l| !l.starts_with(&format!("{}=", state)))
+                .map(|l| format!("{}\n", l))
+                .collect::<String>()
+                .into_bytes();
+            assert!(parse_show(&cut).unwrap_err().contains(state), "{state}");
+        }
+        // Without ExecStart the unit does not match the profile.
+        let no_exec: Vec<u8> = String::from_utf8(show(&[]))
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with("ExecStart="))
+            .map(|l| format!("{}\n", l))
+            .collect::<String>()
+            .into_bytes();
+        let u = parse_show(&no_exec).unwrap();
+        assert!(check_unit(&u, &svc(), "httpd.service").is_err());
     }
 
     #[test]
