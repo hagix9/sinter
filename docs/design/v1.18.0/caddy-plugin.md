@@ -8,7 +8,11 @@ ACME CA were made for this document. Revision **R1 (2026-12-05)** after the
 independent design review `REVIEW-CADDY-P4B.md` (CONDITIONAL GO; BLOCKER 0,
 HIGH 2, MEDIUM 6, LOW 9): every HIGH and MEDIUM finding is resolved in the
 text, each LOW is recorded with a reason and a re-evaluation point; §19 maps
-each finding to the change. Base: `work/v1.18.0` at
+each finding to the change. Revision **R2 (2026-12-05)** after the targeted
+recheck `RECHECK-CADDY-P4B.md` (CONDITIONAL GO; BLOCKER 0, new HIGH 1 N-1,
+MEDIUM 1 N-2, LOW 5): the load marker is made sound (`--force` required in
+`ExecReload`, metadata-only changes excluded) and its boundary cases are
+defined; §19.4 maps the R2 findings. Base: `work/v1.18.0` at
 `acd0e478c7358e2145ff891dd61a456064347d2f` (P1 + P2 + E0 integrated).
 
 Builds on `plugin-platform.md` (P2 common base: §6.3 pipeline, §6.4 staged
@@ -500,7 +504,7 @@ to production (V1 §5.5: no default environment).
 | A4 | The admin endpoint must not be exposed — judged on the **real listeners** (R1, review M-1) | precheck before apply, Core-fixed read of the listening sockets of the unit's `MainPID` (`ss -H -l -n -p -t -x`, path per OS profile): any TCP listener of `MainPID` on the admin port bound to a non-loopback address (not `127.0.0.0/8`, not `::1`; `*`, `0.0.0.0` and `::` count as exposed) → refused (`schema_refused: admin endpoint exposed`). The admin port is taken from the main file's `admin` option, else `CADDY_ADMIN` (A9), else 2019. In addition the configured value itself is checked: `admin` with a non-loopback or wildcard TCP address, or a `remote` block, → refused. TCP loopback (the package default) → allowed with a warning (any local account can reconfigure Caddy). Unix socket: allowed only when the socket's owner is root or `caddy`, its group is root or `caddy`, and it is not writable by others (stat through the held-descriptor walk; Caddy's `path\|mode` permission suffix is evaluated); otherwise refused |
 | A5 | The admin listener of the running daemon must be the one the config names | same `ss` read: a listener for the configured address (TCP host:port or unix path) must exist and belong to `MainPID`; none, or one owned by another process → refused before any change (otherwise `reload` could reach a different process or fail) |
 | A6 | `admin off` | refused in P4b (`os_unsupported: admin endpoint disabled, reload impossible`); a restart-based handler is an Owner decision (OD-C5) because a failed start leaves the service down |
-| A7 | API mode and unit shape | `caddy-api.service` enabled or active, or `caddy.service` whose `ExecStart` contains `--resume` or differs from the profile's allowed shapes, or whose `ExecReload` differs from the profile's shapes, or whose `User=` is not `caddy` → refused (the Caddyfile is not the source of truth there, or a root-run Caddy could change the host trust store) |
+| A7 | API mode and unit shape | `caddy-api.service` enabled or active, or `caddy.service` whose `ExecStart` contains `--resume` or differs from the profile's allowed shapes, or whose `ExecReload` differs from the profile's shapes, or whose effective `ExecReload` lacks `--force` (R2, recheck N-1: the EPEL 10 unit lacks it; the recipe adds a drop-in, §11.8 R2), or whose `User=` is not `caddy` → refused (the Caddyfile is not the source of truth there, or a root-run Caddy could change the host trust store) |
 | A9 | Unit environment (R1, review M-1) | `systemctl show caddy.service -p Environment -p EnvironmentFiles -p PassEnvironment` (captured as **sensitive**; values never logged): `EnvironmentFiles` or `PassEnvironment` non-empty → refused in P4b (their contents are not visible in `Environment` and could set `CADDY_ADMIN`, `HOME`, `XDG_*`); in `Environment`, only `CADDY_ADMIN` is parsed (rule A4), and any `HOME`, `XDG_DATA_HOME` or `XDG_CONFIG_HOME` assignment → refused (they move storage and `autosave.json`, which §9.5 and §11.8 read at the profile's paths); `User=` must be `caddy` (A7) |
 | A8 | Nothing through MCP / Tunnel Apply | existing refusals unchanged (`plugins:` refused by `sinter mcp`; operate policy refuses non-built-in types and origin records; plugin types not in Skills' MCP tool list); no new MCP tool; generated Skill states "CLI only" |
 
@@ -596,8 +600,14 @@ says "Caddy may contact the OCSP responder named in the certificate"
 
 Sinter never retries a handler (runner never re-executes, TP-23/24); the
 handler runs only when a file definitely changed (idempotent re-runs do not
-reload); no `--force` is added by Sinter (the upstream unit has it, EPEL
-does not); acceptance never uses a public CA. Caddy's own backoff and the
+reload); `--force` is **required** in the unit's `ExecReload` (R2, recheck
+N-1, §11.8; the upstream unit has it, EPEL 10 needs a recipe drop-in) and
+Sinter never adds it by itself. A forced reload re-provisions even when the
+adapted JSON is unchanged; with Sinter this happens only for unchanged-JSON
+content changes (comment-only edits, an OD-P4 restore). Re-provisioning
+takes managed certificates from storage, so names with a valid stored
+certificate cause no new order [I from S3 certmagic cache/storage; NOT
+VERIFIED on a host, §18]; acceptance never uses a public CA. Caddy's own backoff and the
 10-per-10 s account limit stay in force [S6]. A config change aborts
 in-flight ACME tasks [S6], so repeated applies during a pending issuance
 restart attempts: the plan warns when an `acme` site's file changes while
@@ -805,11 +815,25 @@ argv, §6.7 style):
    certificate file → mismatch `reload_not_effective`. For `acme`/`internal`
    the TLS check is informational (`tls: pending|present`), never success
    by itself, and skipped when on-demand TLS is configured (§9.2).
-7. **Load marker** (R1, review L-1, supplementary): the `mtime` of the
-   daemon's `autosave.json` (stat only, §11.8) must have advanced past the
-   handler start; not advanced → `reload_not_effective`; unreadable →
-   `reload_unknown`. Positive evidence that Caddy completed a load after the
-   handler, not proof of which configuration it loaded.
+7. **Load marker** (R1, review L-1; revised R2, recheck N-1): Core stats
+   the daemon's `autosave.json` (held-descriptor walk, stat only, §11.8)
+   in step 1 **and** after the handler, both on the target, so no
+   controller/target clock comparison is made. Effective requires: the
+   tuple (`mtime` with nanoseconds, `size`, inode) changed between the two
+   stats **and** the new `mtime` ≥ the newest `mtime` of the files
+   compared in §11.8. Sound because the unit's `ExecReload` must contain
+   `--force` (A7, R2): a forced reload skips the "config is unchanged"
+   short-cut and always goes through the load that writes `autosave.json`
+   [S v2.10.2 `cmd/commandfuncs.go:335-338` sets `Cache-Control:
+   must-revalidate`; `admin.go:1025` maps it to `forceReload`;
+   `caddy.go:221-223` skips `errSameConfig` only when forced;
+   `caddy.go:362-375` writes autosave after a successful run]. Not advanced
+   → `reload_not_effective`; marker missing/unreadable/symlink while the
+   service is active → `reload_unknown`. Caddy only logs a failed autosave
+   write and keeps the new config, so that case is reported as
+   `reload_not_effective` (fail closed, recorded in §11.8). This is
+   positive evidence that Caddy completed a load after the handler, not
+   proof of which configuration it loaded.
 
 ### 11.6 Recovery, and recovery never turning failure into success (revised R1, review H-1)
 
@@ -833,7 +857,16 @@ Resolution (both parts are **mandatory** for registering the Caddy plugin):
    `reload_failed` / `reload_not_effective` Core restores the pre-image bytes
    and metadata via `fsstage.sh` (validated again with V-A), reloads and
    probes again. The result stays `failed` with reason `restored`; an
-   unverifiable restore is `restore_unknown`. If the Owner rejects OD-P4, the
+   unverifiable restore is `restore_unknown`. **Confirmable on EPEL
+   (R2, recheck N-1):** the restored pre-image usually adapts to the JSON
+   that is still running, which without `--force` would be the
+   `errSameConfig` no-op that writes no marker, i.e. a permanent
+   `restore_unknown`. Because A7 requires `--force` in `ExecReload`, the
+   restore reload re-provisions and rewrites `autosave.json`; the restored
+   files are written fresh by `fsstage.sh` (`cat > payload` then `mv -T`,
+   `src/fsstage.sh:140,162`, so their `mtime` is the restore time), and the
+   probe's step 7 sees the marker advance past them → `restored`, and the
+   next plan sees `loaded` (tests R-6, R-30). If the Owner rejects OD-P4, the
    Caddy plugin is **not registered** (no "warning only" variant).
 2. **Read-only "published but not loaded" detection** (§11.8) for the cases
    restore cannot cover: `restore_unknown`, a run that stopped between
@@ -859,22 +892,60 @@ the same responses.
 
 ### 11.8 "Published but not loaded" detection (R1, review H-1)
 
-Basis [S, v2.11.9 and v2.10.2]: the daemon writes `autosave.json` (0600)
-after **every successful load** — the initial `caddy run --config` (it
-calls `caddy.Load`), every successful `/load` (reload) and every successful
-admin API change — and never after a failed one; `persist_config off`
-disables it.
+Basis [S, v2.11.9 and v2.10.2; corrected R2, recheck N-1]: the daemon
+writes `autosave.json` (0600) after every successful load that **runs** a
+configuration — the initial `caddy run --config` (it calls `caddy.Load`), a
+`/load` (reload) whose JSON differs from the running one, any forced load,
+and every successful admin API change — and never after a failed one
+(`caddy.go:362-375`). An **unforced load of an unchanged JSON is a no-op
+that writes nothing** (`caddy.go:221-223` returns `errSameConfig`, which
+`Load` and the CLI treat as success, `caddy.go:138`). `persist_config off`
+disables the file. Therefore the marker is only sound when every reload is
+forced (R2 decision below).
+
+**R2 decision (recheck N-1, option (a) + the metadata part of (c)):**
+
+1. The effective `ExecReload` must contain `--force` (A7 precheck on
+   `systemctl show caddy.service -p ExecReload`, strict argv parse). The
+   upstream `dist` unit already has it (`dist/caddy.service:27`); the EPEL 10
+   unit does not (`pkg/epel10/caddy.service:22`), so the recipe adds a
+   drop-in with an ordinary `file` resource, e.g.
+   `/etc/systemd/system/caddy.service.d/50-reload-force.conf` with
+   `ExecReload=` followed by `ExecReload=/usr/bin/caddy reload --config
+   /etc/caddy/Caddyfile --force`; Sinter's manager synchronization
+   (DESIGN §28) runs the daemon-reload. The plugin does not write unit files
+   (smaller write scope; a plugin-rendered drop-in is FUTURE).
+2. The comparison uses the files' **`mtime` only**, not `ctime`.
+   Metadata-only changes (owner, mode, SELinux label by Sinter, `chmod`,
+   `restorecon`) change `ctime` but not the adapted JSON and need no reload;
+   they no longer produce a permanent `published_not_loaded`. Every content
+   publication by Sinter writes a new file (`src/fsstage.sh:140`, `cat >
+   payload`, then `mv -T` which keeps that `mtime`), so a content change
+   always has an `mtime` later than any earlier load.
+3. Content changes whose adapted JSON is unchanged (comment-only edits of a
+   site file or, in M2, of the main file; whitespace from a new renderer
+   version) still cause one reload, which is forced and therefore writes the
+   marker → converged after one apply.
+
+Why not option (b) (compare `autosave.json` content with the adapted JSON)
+in P4b: plan and audit must not execute Caddy (R-28), so they cannot adapt;
+(b) would still need a time-based rule there, and it needs C-4 and reading
+a sensitive file. It stays the FUTURE detector of §11.7.
 
 | Item | Rule |
 |---|---|
 | Marker | `<caddy home>/.config/caddy/autosave.json` at the profile path (`/var/lib/caddy/...`; A9 guarantees that `HOME`/`XDG_CONFIG_HOME` are not overridden). **stat only** (held-descriptor walk, symlink refusal at every component): the content is never read, so no secret is touched |
-| Files compared | every Sinter-owned site file and, in M2, the main file (Sinter appended a line) |
-| State | `loaded` when the marker's `mtime` ≥ the newest `max(mtime, ctime)` of those files; `published_not_loaded` otherwise |
+| Files compared | every Sinter-owned site file that exists on the target and, in M2, the main file (Sinter appended a line) |
+| State | `loaded` when the marker's `mtime` ≥ the newest `mtime` of those files (R2: `ctime` not used); `published_not_loaded` otherwise |
 | plan | `published_not_loaded` → the resource is shown as changed ("published but not loaded; apply will reload"), handler listed |
-| apply | `published_not_loaded` → the handler is notified even though the bytes are equal; the probe runs as usual; idempotency is kept (a loaded host reloads nothing) |
+| apply | `published_not_loaded` → V-A first (row below), then the handler is notified even though the bytes are equal; the probe runs as usual; idempotency is kept (a loaded host reloads nothing) |
 | audit | `published_not_loaded` → drift (`reload_pending`), never compliant |
-| Undecidable | `persist_config off` in the main file → refused at load in P4b (§9.2); marker missing, unreadable, or a symlink → plan/apply `reload_unknown` before any change, audit indeterminate; never "loaded" |
-| Residual (recorded) | an admin API change made after a failed reload advances the marker and hides the pending state; the content comparison (adapted live config vs `autosave.json`, §11.7 FUTURE, needs C-4) closes it; Sinter refuses no API usage it cannot see. File times can be set by root (`touch`); this detection is evidence against Sinter's own failure modes, not against a hostile root |
+| Boundary (R2, N-2): no Sinter-owned file on the target | first creation, or all sites `absent`: the state is `not_applicable`, the marker is not consulted; the normal change path applies (create → handler when the service is active) |
+| Boundary (R2, N-2): earlier resource in the same run | an earlier resource in the plan may start, restart or reload `caddy.service`, install/upgrade the package, or change managed systemd input of the unit (e.g. the `--force` drop-in): plan reports the load state and the A7 `ExecReload` precheck as `deferred` (DESIGN L2071: unknown/deferred, not unchanged, not failed, not `reload_unknown`); apply evaluates both at this resource's turn, after those resources and the manager synchronization ran. A service started earlier in the run has written the marker during its initial load, so files that predate the start are `loaded` |
+| Boundary (R2, N-2): service not active | `ActiveState` ≠ `active` (observed in probe step 1 / plan read): the marker is not consulted (state `service_inactive`); changed files are validated by V-A and published as usual, the reload handler is **not executed** (`systemctl reload` on an inactive unit fails) and is reported `skipped: service_inactive`, the resource result is `changed` with the warning "takes effect at the next start" (EPEL's `ExecStartPre` validates again then); starting the service is the job of a `service` resource. audit: no `reload_pending` (the service state is the service resource's dimension), with a note. Needs a handler precondition in the C-3 generalisation |
+| Boundary (R2, N-2): reload caused only by `published_not_loaded` | before notifying the handler, Core runs V-A on a staged mirror of the **live** files (same pipeline as a change, §11.2): failure → `validation_failed` with "configuration on disk (published earlier or edited by others) does not validate", no handler, no restore (nothing was published in this run), the state stays pending and is reported again; success → handler and probe; a reload failure here is `reload_failed` with "pending configuration published earlier" and, as nothing of this run is to restore, no OD-P4 restore |
+| Undecidable | `persist_config off` in the main file → refused at load in P4b (§9.2); service active and Sinter files present, but marker missing, unreadable, or a symlink → plan/apply `reload_unknown` before any change, audit indeterminate; never "loaded" (an active daemon with persistence on always has a marker after its initial load) |
+| Residual (recorded) | an admin API change made after a failed reload advances the marker and hides the pending state; the content comparison (adapted live config vs `autosave.json`, §11.7 FUTURE, needs C-4) closes it; Sinter refuses no API usage it cannot see. File times can be set by root (`touch`, `cp -p`, `rsync -t`); a content change with a back-dated `mtime` made by others is not detected (Sinter's own publications always have a fresh `mtime`); this detection is evidence against Sinter's own failure modes, not against a hostile root. A failed autosave write (only logged by Caddy) yields a false `reload_not_effective` (fail closed) |
 
 The same idea is available to Nginx P3 without new files (worker start
 time vs. file times), proposed for OD-C9.
@@ -939,8 +1010,8 @@ approved yet (Caddy package installs and VMs need a separate approval).
 | R-2 | config | static site, reverse proxy, multiple domains, `internal`, `files` (examples §7) | rendered bytes equal golden files; validator exit 0; published; probe effective |
 | R-3 | validation failure | candidate with a syntax error / duplicate site / snippet clash | `validation_failed`, live bytes, inode and served responses unchanged |
 | R-4 | unmanaged protection | unmanaged files in `Caddyfile.d`, nested relative import, import leaving the mirror, `{$VAR}` | mirrored and validated / refused as specified; unmanaged bytes unchanged |
-| R-5 | idempotency | second apply on a host in state `loaded` (§11.8) | no file written, no handler, no probe |
-| R-6 | reload failure | candidate that adapts but fails provisioning (missing key file; port with a label the daemon may not bind) | `systemctl reload` non-zero, old config serving, `reload_failed` with the divergence note; with OD-P4: restored, re-probed, result still failed |
+| R-5 | idempotency | second apply on a host in state `loaded` (§11.8); also after a metadata-only change (R2: `chmod`/`restorecon`/owner change of a Sinter-owned file) | no file written, no handler, no probe; the metadata-only change does not cause `published_not_loaded` |
+| R-6 | reload failure | candidate that adapts but fails provisioning (missing key file; port with a label the daemon may not bind) | `systemctl reload` non-zero, old config serving, `reload_failed` with the divergence note; with OD-P4 on the EPEL 10 unit plus the `--force` drop-in (R2): restored, the restore reload advances the marker (step 7), reason `restored` (not `restore_unknown`), result still failed; the next plan shows `loaded` and nothing to do |
 | R-7 | effect probe | listener/HTTP/TLS criteria, tool missing, `MainPID` change | decisions as §11.5; undecided never success |
 | R-8 | no unintended ACME egress | all scenarios with nftables counters for uid `caddy` and hypervisor isolation | counters 0 except the explicit Pebble scenario (loopback only); no `tls.obtain` against a non-local directory in the journal |
 | R-9 | secret non-exposure | key file via age, `adapt` output with secrets from an unmanaged file, unit environment with a fake token | no secret byte in plan, records, run JSON, logs, provenance, errors (grep for synthetic marker values) |
@@ -952,7 +1023,7 @@ approved yet (Caddy package installs and VMs need a separate approval).
 | R-15 | leftovers | killed validator leaves a tree | later apply refused (`path_refused: leftover`); Caddy reload by someone else does not read it |
 | R-16 | binary | module list differs from the profile's per-version standard module list (data per measured version, including distribution-patched builds; R1, review L-9), version outside range | refused |
 | R-17 (R1, H-1) | cross-run masking | R-6 without OD-P4 restore possible (fault-injected restore failure → `restore_unknown`), then the same recipe: plan, apply, audit; also a run killed between publish and handler | plan shows "published but not loaded"; apply runs the handler (and fails again while the cause persists); audit reports `reload_pending`, never compliant |
-| R-18 (R1, H-1) | load marker | `persist_config off`; marker missing; marker a symlink; marker older/newer than the files | refused / `reload_unknown` / `reload_unknown` / state as §11.8 |
+| R-18 (R1, H-1; R2, N-2) | load marker and boundaries | `persist_config off`; service active + Sinter files + marker missing; marker a symlink; marker older/newer than the files (by `mtime`); first apply on a host where Caddy never ran (no marker, no Sinter file, service inactive); recipe with `package caddy` + `--force` drop-in + `service caddy started` before the site (plan and apply); service stopped with a pending file; bytes equal + `published_not_loaded` + an unmanaged file that fails V-A | refused / `reload_unknown` / `reload_unknown` / state as §11.8 / `not_applicable`, files published, handler `skipped: service_inactive` / plan `deferred` (no `reload_unknown`), apply succeeds and the probe passes / no reload, `changed` with warning, audit no `reload_pending` / `validation_failed`, no handler, no restore |
 | R-19 (R1, H-1) | package update | after a successful apply, a package reinstall/upgrade from the local source triggering the package's restart | service active with the same responses (R-12 rule) |
 | R-20 (R1, H-2) | auto-HTTPS matrix | `tls: none` with port 8080; `https` with `none`; wildcard + `acme`; IP + `acme`; empty host + `acme`/`internal`; local name + `acme`; `files` whose SAN misses one address; global `http_port`/`https_port`/`auto_https`/`local_certs` | each refused at load (exit 2), nothing contacted |
 | R-21 (R1, M-1) | admin exposure (real listener) | `CADDY_ADMIN=0.0.0.0:2019` via `EnvironmentFile=` drop-in; `Environment=CADDY_ADMIN=…`; `HOME`/`XDG_*` override; `PassEnvironment`; admin listening on `*:2019` while the file says `localhost:2019`; unix socket writable by others / owned by another user | refused / rule A4 / refused / refused / refused / refused |
@@ -964,13 +1035,18 @@ approved yet (Caddy package installs and VMs need a separate approval).
 | R-27 (R1, M-5) | unsupported labels | EPEL 9 2.6.4 and Ubuntu universe 2.6.2 installed | refused by the version precheck before any change |
 | R-28 (R1, M-5) | no Caddy execution in plan/audit/validate-at-load | command records of plan, audit and `sinter validate` | no `caddy` program in any record (only reads); the validator `caddy adapt` appears only in apply under the permit |
 | R-29 (R1, M-6) | web-root symlink lint | symlink below `/srv/www/<site>` to the key file | warning in plan/apply; lint "not checked" above the entry cap |
+| R-30 (R2, N-1) | unchanged-JSON reloads on EPEL 10 | with the `--force` drop-in: comment-only change of a site file; M2 comment-only edit of the main file; OD-P4 restore after an induced `reload_failed` (also R-6) | one forced reload each, marker advances, probe effective / `restored`; the next plan/apply/audit shows `loaded`, no handler, no drift (converges) |
+| R-31 (R2, N-1) | `--force` precheck | EPEL 10 unit without drop-in; drop-in with `--force`; drop-in created earlier in the same run | refused before any change (`os_unsupported: ExecReload without --force`) / accepted / plan `deferred`, apply accepted after manager synchronization |
 
 
 Unit/fixture level (macOS + Linux `cargo test`): tokenizer fuzz and
 round-trip of unmanaged bytes, renderer golden files, schema negatives
 (every refused directive and every refused cell of the §5.1 matrix),
 placement/dot-rule tests, import-semantics cases of R-22, probe decision
-tables (incl. failure wording and the load marker), §11.8 state table,
+tables (incl. failure wording and the before/after load-marker tuple of
+step 7), §11.8 state table incl. the R2 boundary rows and `mtime`-only
+comparison, `ExecReload` argv parser (`--force` present/absent, drop-in
+reset),
 fake-target tests for symlink, `nlink > 1`, traversal and TOCTOU (R-23),
 expansion boundary tests (origin records), F-1-style tunnel refusals.
 
@@ -982,21 +1058,21 @@ expansion boundary tests (origin records), F-1-style tunnel refusals.
 | Caddy-specific: Caddyfile tokenizer dialect incl. the snippet/order semantics of §11.2 (a)–(f), fuzz | 2–2.5 |
 | Caddy-specific: OS profiles (EL10 EPEL, COPR), prechecks (unit shape, API mode, real admin listeners A4/A5, unit environment A9, modules per version, version range, global options, SAN check, `nlink`, web-root symlink lint) | 3–4 |
 | Caddy-specific: probe kind `caddy_load` (systemctl/ss/curl/openssl shapes and parsers, failure wording, load marker) | 2.5–3 |
-| Caddy-specific: "published but not loaded" state in plan/apply/audit (§11.8) | 1–1.5 |
+| Caddy-specific: "published but not loaded" state in plan/apply/audit (§11.8), incl. R2: `ExecReload --force` precheck, deferred/inactive/not-applicable boundaries, V-A before a pending-only reload, handler precondition in C-3 | 2–2.5 |
 | Caddy-specific: fixtures, describe examples, Skill EN/JA, docs | 1.5–2 |
-| **Subtotal Caddy-specific** | **13–17** |
+| **Subtotal Caddy-specific** | **14–18** |
 | P2 reused unchanged: staging, tree, publish order, re-check, pre-image, label check, leftovers, validator channel, reason codes, expansion provenance | 0 |
 | P2/P3 changes needed (§16.1): C-1 `expand@2` parts `directory` + `file_merge line` | 1.5–2 |
 | C-2 scanner over mirrored files (nested imports) — also useful for Apache | 1–1.5 |
 | C-3 second probe kind in the framework (generalisation) | 0.5–1 |
 | `tls_status` audit facet (optional in P4b) | 1–1.5 |
-| **Total P4b without OD-P4** | **17–23** |
+| **Total P4b without OD-P4** | **18–24** |
 | OD-P4 restore — now a **registration condition** for Caddy (P9 item, shared by all plugins; counted once in the plan) | 3–4 |
-| **Total P4b including OD-P4** (if OD-P4 is not done for another plugin first) | **20–27** |
+| **Total P4b including OD-P4** (if OD-P4 is not done for another plugin first) | **21–28** |
 | Nginx / Apache impact | no change to their types; P2 changes C-2/C-3 need Nginx regression; Apache benefits from C-2; Nginx could reuse the §11.8 idea (OD-C9) |
 | Independent audit | design re-check of R1 (targeted) + implementation audit (1–2 rounds) |
-| Real-host acceptance | **4–7** (R1, review L-7: EL10 x86_64 + aarch64 primary, EL9 COPR labels only after OD-C3, R-1…R-29, network isolation; Pebble only on Ubuntu, which is not a P4b label, so Pebble is deferred) |
-| v1.18.0 impact | +17–23 on 92–125.5 (about +14 % to +25 %), +20–27 (about +16 % to +29 %) when OD-P4 is counted here |
+| Real-host acceptance | **4.5–7.5** (R1, review L-7; R2 adds R-30/R-31: EL10 x86_64 + aarch64 primary, EL9 COPR labels only after OD-C3, R-1…R-31, network isolation; Pebble only on Ubuntu, which is not a P4b label, so Pebble is deferred) |
+| v1.18.0 impact | +18–24 on 92–125.5 (about +14 % to +26 %), +21–28 (about +17 % to +30 %) when OD-P4 is counted here (R2) |
 
 Not counted: a typed apt repository resource (needed before any Ubuntu
 label; a general candidate, not Caddy work).
@@ -1089,10 +1165,10 @@ priority plugin item; keep this design (R1) as the agreed basis.** Reasons:
    not supportable in P4b because Sinter's apt path never refreshes
    repository metadata and the universe package is too old (review M-4).
 3. New risk classes (admin API, ACME, storage) and the closed auto-HTTPS
-   matrix need their own acceptance work (§13: R-1…R-29, network isolation),
+   matrix need their own acceptance work (§13: R-1…R-31, network isolation),
    and real-host work needs package-install approval that is not granted.
-4. v1.18.0 is already 92–125.5 person-days; P4b adds 17–23 (about +14 % to
-   +25 %), or 20–27 with OD-P4.
+4. v1.18.0 is already 92–125.5 person-days; P4b adds 18–24 (about +14 % to
+   +26 %), or 21–28 with OD-P4 (R2).
 
 Re-evaluation: at P4 (Apache) completion and when OD-P4 is decided —
 whichever comes first; at the latest at v1.19.0 planning. Nginx, Apache and
@@ -1100,7 +1176,7 @@ the vars items are **not** deferred by this recommendation.
 
 Alternative if the Owner wants Caddy in v1.18.0: "P4b-min" = EL10 EPEL
 only (M1, no C-1), `tls.mode` `none`/`internal`/`files` only (no ACME),
-with OD-P4 approved and the §11.8 detection — about 11–15 person-days plus
+with OD-P4 approved and the §11.8 detection — about 12–16 person-days (R2) plus
 OD-P4 (3–4), audit and EL10 acceptance.
 
 | Id | Decision requested | Recommendation |
@@ -1139,8 +1215,12 @@ OD-P4 (3–4), audit and EL10 acceptance.
 - (R1) `httpcaddyfile` adapter: explicit `http://` on a non-80 port, whether
   `tls cert key` puts names into `skip_certificates`, implicit on-demand for
   host-less `tls internal` sites (review NV-1; P4b refuses these cells).
-- (R1) `rename` updating the published file's `ctime` on the target
-  filesystems (the §11.8 comparison uses `max(mtime, ctime)`).
+- (R1, superseded R2) `rename` updating `ctime`: no longer relevant, the
+  §11.8 comparison uses `mtime` only; that `mv -T` keeps the payload's
+  `mtime` on the target filesystems is to be measured (R-30).
+- (R2) That a forced reload of an unchanged JSON on EPEL 10 2.10.2 rewrites
+  `autosave.json` (from source only) and starts no new ACME order for names
+  with a valid stored certificate (R-30, `internal` mode in acceptance).
 - (R1) `/srv/www` default SELinux type on EL (expected
   `httpd_sys_content_t`).
 - (R1) Published package versions on 2026-12-05 were read from the indexes
@@ -1165,13 +1245,13 @@ OD-P4 (3–4), audit and EL10 acceptance.
 
 | Finding | Handling in R1 | Reason | Re-evaluation |
 |---|---|---|---|
-| L-1 probe has no positive load evidence; wording | **fixed**: load-marker criterion (step 7) and failure wording per type, timeout = `reload_unknown` | cheap, and reuses the §11.8 marker | P4b implementation design |
+| L-1 probe has no positive load evidence; wording | **fixed**: load-marker criterion (step 7) and failure wording per type, timeout = `reload_unknown`; R2 (recheck N-1): step 7 made sound by the `--force` requirement and before/after stats on the target | cheap, and reuses the §11.8 marker | P4b implementation design |
 | L-2 site file owner/mode | **fixed**: `0644 root:root` and a readability precheck for the `caddy` user | prevents "validates as root, reload fails as caddy" | P4b implementation design |
 | L-3 `tls_status` reads under a caddy-writable tree | **fixed** in text: held descriptors, symlink refusal at every component, 64 KiB cap | defined now so the facet cannot be implemented without it | when `tls_status` is implemented |
 | L-4 trust-store install wording | **fixed**: "attempts; normally fails under `User=caddy`"; `User=caddy` required by A7 | wording + an existing precheck | P4b implementation design |
 | L-5 staging also public | **fixed**: `letsencrypt_staging` class high with name list; example §7.3 uses `internal` | tests must not copy a public-CA example | next design revision |
 | L-6 boolean change by package vs Sinter | **fixed** in R-11 | clarity of the expected result | acceptance plan freeze |
-| L-7 real-host estimate optimistic | **fixed**: 4–7 person-days, effort table re-done | R1 added tests and refusals | before the Owner's OD-C1 decision |
+| L-7 real-host estimate optimistic | **fixed**: 4–7 person-days, effort table re-done | R1 added tests and refusals (R2: 4.5–7.5 with R-30/R-31) | before the Owner's OD-C1 decision |
 | L-8 import line on last `absent` | **decided**: the line and directory stay; removal is the operator's decision | removing an edit to an unmanaged file is riskier than an empty glob (warning only) | P4b implementation design |
 | L-9 `www-data` group; module list data | **fixed**: §2.5 note; R-16 uses a per-version module list in profile data (measurement item) | packaging fact; basis for the binary check | P4b implementation design (measure per version) |
 
@@ -1180,3 +1260,18 @@ OD-P4 (3–4), audit and EL10 acceptance.
 NV-1…NV-6 stay open; NV-1 is made safe by the §5.1 refusals, NV-2/NV-3 by
 §12 (registration after measurement, Owner key verification), NV-4/NV-5 by
 §18, NV-6 is listed as a measurement before V-A is adopted (§18).
+
+### 19.4 Recheck findings → changes (R2, `RECHECK-CADDY-P4B.md`, sha256 `fbf53cc7…`)
+
+| Finding | Resolution | Where |
+|---|---|---|
+| N-1 (HIGH) unchanged-JSON reload writes no marker; EPEL `ExecReload` without `--force` | Option (a) + metadata part of (c): `--force` required in the effective `ExecReload` (A7 precheck; EPEL via a recipe `file` drop-in, DESIGN §28 daemon-reload); comparison by `mtime` only, so metadata-only changes need no reload; unchanged-JSON content changes and the OD-P4 restore cause one forced reload that writes the marker (source: `cmd/commandfuncs.go:335-338`, `admin.go:1025`, `caddy.go:221-223,362-375`; `fsstage.sh:140,162` fresh `mtime`). Option (b) rejected for P4b because plan/audit cannot adapt (R-28). §11.8 basis corrected; restore confirmable on EPEL (§11.6); step 7 compares before/after stats on the target (also fixes the L-1 part). §9.6 ACME impact of `--force` re-evaluated. Tests R-5, R-6, R-30, R-31 | §8.1 A7, §9.6, §11.5 step 7, §11.6, §11.8, §13, §18 |
+| N-2 (MEDIUM) boundary cases | §11.8 rows: no Sinter file → `not_applicable`; earlier resource in the run → plan `deferred` (DESIGN L2071), apply decides at the resource's turn; service inactive → no reload, `skipped: service_inactive`, `changed` with warning; pending-only reload → V-A on the live files first, failure `validation_failed`, no restore. Test R-18 extended | §11.8, §13 R-18 |
+
+| LOW | Handling in R2 | Reason | Re-evaluation |
+|---|---|---|---|
+| N-L1 §5 example without `https://`, uses `letsencrypt_staging` | recorded, not fixed | R2 edits were limited to the sections named by the coordinator (§11.5–§11.8, §13, §14, §19); example only, the normative §5.1 matrix is right | next design revision (before implementation starts) |
+| N-L2 SAN check timing and openssl reading by path | recorded | belongs to the `files` prechecks; decision proposed: controller `source` → at load, else before staging, bytes via stdin from the held descriptor | P4b implementation design |
+| N-L3 `ss` IPv4-mapped / bracketed loopback forms | recorded | fail closed (false "exposed"); parser detail with unit tests | P4b implementation design |
+| N-L4 `acme` single-label names | recorded | public CAs refuse them; Caddy backoff limits the load; add "≥ 2 labels" to §5.1 | next design revision |
+| N-L5 DESIGN apt citation L1901 → L1900 | recorded | citation only, content correct | next design revision |
