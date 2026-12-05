@@ -439,6 +439,23 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
                 .to_string(),
         });
     }
+    // v1.18.0 F3 (design §10.6, OD-F2 (a)): a probe's `read` (content) and
+    // `digest` (sha256) are CLI-only; over MCP and the Tunnel they are
+    // refused before anything is loaded or contacted. Where probes may look
+    // (`probe_paths`) is checked on the model ([`check_mcp_probe_scope`]).
+    for p in &doc.probes {
+        if p.read_max.is_some() || p.digest {
+            return Err(ToolError {
+                category: "invalid_manifest",
+                kind: Some("schema"),
+                message: format!(
+                    "probe {}: read and digest are not available over MCP or the Tunnel \
+                     (content and sha256 are CLI-only)",
+                    p.name
+                ),
+            });
+        }
+    }
     for r in &doc.resources {
         if let Some(why) = mcp_refused_type(&r.type_) {
             return Err(ToolError {
@@ -508,6 +525,27 @@ fn check_mcp_model_authority(model: &crate::model::Model) -> Result<(), ToolErro
         }
     }
     Ok(())
+}
+
+/// v1.18.0 F3 (design §10.6, OD-F2 (a)): where a recipe's probes may look
+/// over MCP. `None` (the canned `plan` tool) refuses every probe; for
+/// `plan_host` / `audit_host` it is the target profile's `probe_paths`
+/// (empty by default: no probe). Paths the policy always refuses are refused,
+/// and a probe value may be read only in a `when` (values never reach an MCP
+/// output). Before any contact.
+fn check_mcp_probe_scope(
+    model: &crate::model::Model,
+    probe_paths: Option<&[String]>,
+) -> Result<(), ToolError> {
+    let why = crate::probes::mcp_refusals(model, probe_paths);
+    if why.is_empty() {
+        return Ok(());
+    }
+    Err(ToolError {
+        category: "invalid_manifest",
+        kind: Some("schema"),
+        message: why.join("; "),
+    })
 }
 
 /// The same boundary for recipes requested through the operate profile
@@ -676,6 +714,7 @@ fn tool_plan(args: &Value) -> Result<Value, ToolError> {
     check_staged_manifest(&path, &stage)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
     check_mcp_model_authority(&model)?;
+    check_mcp_probe_scope(&model, None)?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo,
@@ -815,6 +854,7 @@ fn tool_plan_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolError
     let (name, profile) = resolve_target(args, reg)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
     check_mcp_model_authority(&model)?;
+    check_mcp_probe_scope(&model, Some(&profile.probe_paths))?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -850,6 +890,7 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
     let (name, profile) = resolve_target(args, reg)?;
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
     check_mcp_model_authority(&model)?;
+    check_mcp_probe_scope(&model, Some(&profile.probe_paths))?;
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -1762,6 +1803,7 @@ mod tests {
                 ..Default::default()
             },
             sudo: false,
+            probe_paths: Vec::new(),
         }
     }
 
@@ -1921,6 +1963,7 @@ mod tests {
                 records: Default::default(),
                 stale: Default::default(),
                 unlisted: Default::default(),
+                probes: Default::default(),
             },
             fact_snapshot: crate::facts::Facts::empty_for_tests().snapshot(),
             approval_snapshot: None,
@@ -1981,6 +2024,7 @@ mod tests {
                 records: Default::default(),
                 stale: Default::default(),
                 unlisted: Default::default(),
+                probes: Default::default(),
             },
             fact_snapshot: crate::facts::Facts::empty_for_tests().snapshot(),
             approval_snapshot: None,

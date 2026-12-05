@@ -33,10 +33,11 @@ handlers: []                     # optional
 ```
 
 Allowed top-level fields: `version`, `vars`, `include`, `resources`,
-`handlers`, `targets`, `backup`, `env`, `plugins` (v1.9.0+) and
-`allow_writable_parents` (v1.16.0+). Anything else is a schema error (exit 2).
-`targets`, `env`, `plugins` and `allow_writable_parents` are allowed only in
-the recipe that is run, not in an included file.
+`handlers`, `targets`, `backup`, `env`, `plugins` (v1.9.0+),
+`allow_writable_parents` (v1.16.0+) and `probes` (v1.18.0+). Anything else is
+a schema error (exit 2). `targets`, `env`, `plugins`, `allow_writable_parents`
+and `probes` are allowed only in the recipe that is run, not in an included
+file.
 
 ## Variables
 
@@ -105,6 +106,10 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   facts) except `facts.uptime_seconds` and `facts.swap.free_bytes`, which an
   approval cannot bind (`refused_volatile_fact`); since v1.18.0 AB1 the tunnel
   follows the same rule.
+- Probes (v1.18.0+): `probes.<name>.<field>` of a probe declared under
+  `probes:` (see below). Unavailable is unknown (`probe_unavailable`), never
+  `absent`; after a change that may affect it a probe is `probe_stale`
+  ("known after apply") unless it says `refresh: on_use`.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
   `&&` / `||` short-circuit. No functions, no bare identifiers.
 - `when` and `changed_when` must be strings that yield a boolean; there is no
@@ -167,6 +172,23 @@ unless a guard, a false `when` or an earlier failure stops it.
   warns for each; MCP refuses it. Metadata-only changes, `validate` commands,
   directories, links and backups stay refused there. Use it only when the
   recipe owner accepts what the CLI reference describes.
+- `probes:` (v1.18.0+): closed, read-only observations, at most 64:
+  `path` / `file` / `directory` / `symlink` (`path`; fields `kind`, `uid`,
+  `gid`, `mode`, `size`, `mtime`, `empty`, `target`; `read: { max_bytes }`
+  gives `content`, `digest: true` gives `sha256`, both sensitive and readable
+  only in `when`), `package` / `service` (`name`), `mount` / `free_space`
+  (`path`), `postgresql_data_dir` (`path`, `major_version`, `owner`/`group`:
+  `state` = `absent` / `empty` / `initialized` / `version_mismatch` /
+  `not_empty_unrecognized` / `bad_ownership` / `symlink` / `running`, plus
+  `initialized`, `pg_version`; guard initdb with
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` and keep
+  `creates:`). A probe never runs a command; there is no command, shell or argv
+  type. Links are never followed. **Plain `plan` / `apply` / `audit` only**:
+  `plan --approval-request`, `apply --approval` and the tunnel refuse a
+  recipe with probes (`refused_until_approved_plan_binding`); MCP host tools
+  accept them only inside the target's `probe_paths` (empty by default: none;
+  `package` / `service` probes are always refused there), only in `when`,
+  without `read` / `digest`, and never return a probe value.
 
 ## Strictness
 

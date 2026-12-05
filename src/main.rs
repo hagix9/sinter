@@ -10632,6 +10632,71 @@ resources:
     }
 
     // -----------------------------------------------------------------------
+    // v1.18.0 F3 (Owner instruction 2026-12-06 #2 §4.3 option B): a recipe
+    // that declares probes is refused by `plan --approval-request` and by
+    // `apply --approval` before any contact (`refused_until_approved_plan_
+    // binding`); plain plan and apply use probes.
+    // -----------------------------------------------------------------------
+
+    const F3_PROBE_WHEN: &str = "version: 1\nprobes:\n  d:\n    type: directory\n    path: /etc/perf\nresources:\n  - id: f\n    type: file\n    when: probes.d.kind == \"directory\"\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    const F3_PROBE_UNUSED: &str = "version: 1\nprobes:\n  d:\n    type: directory\n    path: /etc/perf\nresources:\n  - id: f\n    type: file\n    when: facts.os.family == \"debian\"\n    with: { path: /etc/perf/f1.conf, content: \"{{ facts.hostname }}\\n\" }\n";
+
+    #[test]
+    fn f3_local_approval_paths_refuse_probes_before_contact() {
+        let fx = ApprovalFx::new();
+        for body in [F3_PROBE_WHEN, F3_PROBE_UNUSED] {
+            let n = fx.write("n.yaml", body);
+            let reqdir = fx.state.path().join("req-f3");
+            let reqdir_s = reqdir.display().to_string();
+            let run = fx.run(Phase::Plan, &[&n, "--approval-request", &reqdir_s], 1);
+            let e = run.result.expect_err("approval request with probes");
+            assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+            assert!(
+                e.message.contains(
+                    "refused_until_approved_plan_binding: probes: this recipe declares probes (d)"
+                ),
+                "{}",
+                e.message
+            );
+            assert!(e
+                .message
+                .contains("no approval request was written and no host was contacted"));
+            assert_eq!(run.untouched_targets, 1, "contacted");
+            assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
+            // Plain plan is not an approval path: probes are used.
+            let run = fx.run(Phase::Plan, &[&n], 1);
+            assert!(
+                run.result.is_ok(),
+                "{:?}",
+                run.result.err().map(|e| e.message)
+            );
+        }
+        // An approval made for the recipe without probes; the recipe then
+        // declares a probe: apply --approval refuses before using it.
+        let r = fx.write("r.yaml", F1_LEGACY);
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        fx.write("r.yaml", F3_PROBE_UNUSED);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        let e = run.result.expect_err("apply --approval with probes");
+        assert!(
+            e.message
+                .contains("refused_until_approved_plan_binding: probes"),
+            "{}",
+            e.message
+        );
+        assert!(e
+            .message
+            .contains("no approval was used and no host was contacted"));
+        assert_eq!(run.untouched_targets, 2, "contacted");
+        assert_eq!(fx.state_of(&id), "unused");
+        // Restored: the approval still applies (consumption unchanged).
+        fx.write("r.yaml", F1_LEGACY);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+    }
+
+    // -----------------------------------------------------------------------
     // v1.18.0 SR1 (design §11.8, low3 §3.2 S2-4, S2-5, S2-6, S2-11) on the
     // local approval path: the apply uses the re-plan's snapshot, stops on
     // another boot or hostname, and controller files an approval path cannot

@@ -196,6 +196,20 @@ fn observation(c: &CommandRecord) -> bool {
             }
         }
         "busctl" => nm_read_call(c),
+        // v1.18.0 F3 probes (exact forms of `TargetFs::f3_observe`): the
+        // first entry of a directory, a bounded read of mountinfo and a
+        // no-follow bounded read (never an `of=`, never over MCP).
+        "find" => matches!(
+            a.as_slice(),
+            [_, "-mindepth", "1", "-maxdepth", "1", "-print", "-quit"]
+        ),
+        "head" => {
+            matches!(a.as_slice(), ["-c", n, "--", "/proc/self/mountinfo"] if n.parse::<u64>().is_ok())
+        }
+        "dd" => {
+            matches!(a.as_slice(), [i, "iflag=nofollow,nonblock", b, "count=1", "status=none"]
+                if i.starts_with("if=") && b.starts_with("bs="))
+        }
         _ => false,
     }
 }
@@ -1124,4 +1138,201 @@ fn r0_a_boot_id_collected_only_for_the_run_is_never_listed() {
     }
     // The record itself stays for SR1.
     assert_eq!(report.facts.records[&FactName::BootId], rec);
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 F3 probes over MCP (design §10.6, OD-F2 (a))
+// ---------------------------------------------------------------------------
+
+/// `web01` with `probe_paths = ["/srv/**"]`.
+fn registry_with_probe_paths(dir: &Path) -> TargetRegistry {
+    let p = dir.join("targets.toml");
+    std::fs::write(
+        &p,
+        "[targets.web01]\nhost = \"192.0.2.10\"\nuser = \"admin\"\nknown_hosts = \"/nonexistent/known_hosts\"\nsudo = true\nprobe_paths = [\"/srv/**\"]\n",
+    )
+    .unwrap();
+    TargetRegistry::load(&p).unwrap()
+}
+
+/// A probed host: `/srv/data` (empty) and a link whose target is a canary.
+fn probe_fake() -> FakeTarget {
+    let mut t = fake();
+    let fs = t.fs.as_mut().unwrap();
+    fs.mkdir_node("/srv", 0o755, 0, 0);
+    fs.mkdir_node("/srv/data", 0o750, 0, 0);
+    fs.put_symlink("/srv/link", "/srv/CANARY-LINK-TARGET", 0, 0);
+    t
+}
+
+const PROBED: &str = "version: 1
+probes:
+  d:
+    type: directory
+    path: /srv/data
+  l:
+    type: symlink
+    path: /srv/link
+resources:
+  - id: f
+    type: file
+    when: probes.d.empty && probes.l.kind == \"symlink\"
+    with: { path: /etc/app.conf, content: \"new\\n\" }
+";
+
+#[test]
+fn f3_probes_inside_probe_paths_run_read_only_and_never_reach_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry_with_probe_paths(dir.path());
+    for tool in ["sinter_plan_host", "sinter_audit_host"] {
+        reset(Some(probe_fake()));
+        let r = call(&reg, tool, json!({"manifest": PROBED, "target": "web01"}));
+        assert!(!is_error(&r), "{tool}: {r}");
+        assert_eq!(engines(), [(Mode::Plan, false)], "{tool}");
+        let cs = commands();
+        assert_observation_only(&cs);
+        // The probes ran: the first entry of /srv/data and the link target.
+        assert!(
+            cs.iter().any(|c| c.program.ends_with("/find")
+                && c.args.first().map(String::as_str) == Some("/srv/data")),
+            "{tool}: no probe observation"
+        );
+        let text = r.to_string();
+        assert!(!text.contains("CANARY-LINK-TARGET"), "{tool}: {text}");
+        assert!(!text.contains("probe_records"), "{tool}: {text}");
+        let b = body(&r);
+        let f = &b["resources"][0];
+        // The condition was true (the probes were read): the file is planned
+        // or drifted, not skipped.
+        assert_ne!(f["status"], "not_applicable", "{tool}: {b}");
+        assert_ne!(f["change"], "none", "{tool}: {b}");
+    }
+}
+
+#[test]
+fn f3_probes_outside_the_profile_are_refused_before_contact() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = registry(dir.path());
+    let dir2 = tempfile::tempdir().unwrap();
+    let scoped = registry_with_probe_paths(dir2.path());
+    let probe = |decl: &str, when: &str| {
+        format!(
+            "version: 1\nprobes:\n  p:\n{decl}resources:\n  - id: f\n    type: file\n    when: {when}\n    with: {{ path: /etc/app.conf, content: \"new\\n\" }}\n"
+        )
+    };
+    let cases: Vec<(&str, &TargetRegistry, String, &str)> = vec![
+        (
+            "no probe_paths",
+            &plain,
+            probe("    type: directory\n    path: /srv/data\n", "probes.p.empty"),
+            "lists no probe_paths",
+        ),
+        // M-1 (audit F3PG1A): the empty default allows no probe of any type,
+        // including the types without a path.
+        (
+            "package, no probe_paths",
+            &plain,
+            probe("    type: package\n    name: openssh-server\n", "probes.p.installed"),
+            "lists no probe_paths",
+        ),
+        (
+            "service, no probe_paths",
+            &plain,
+            probe("    type: service\n    name: sshd\n", "probes.p.exists"),
+            "lists no probe_paths",
+        ),
+        // A pathless type is refused even when probe_paths is set: the path
+        // globs cannot bound it.
+        (
+            "package, probe_paths set",
+            &scoped,
+            probe("    type: package\n    name: openssh-server\n", "probes.p.installed"),
+            "type package has no path",
+        ),
+        (
+            "service, probe_paths set",
+            &scoped,
+            probe("    type: service\n    name: sshd\n", "probes.p.exists"),
+            "type service has no path",
+        ),
+        (
+            "outside probe_paths",
+            &scoped,
+            probe("    type: directory\n    path: /var/lib/x\n", "probes.p.empty"),
+            "outside the target's probe_paths",
+        ),
+        (
+            "always refused path",
+            &scoped,
+            probe("    type: file\n    path: /etc/ssh/sshd_config\n", "probes.p.kind == \"file\""),
+            "always refused",
+        ),
+        (
+            "read",
+            &scoped,
+            probe("    type: file\n    path: /srv/a\n    read: { max_bytes: 16 }\n", "probes.p.content == \"x\""),
+            "read and digest are not available",
+        ),
+        (
+            "digest",
+            &scoped,
+            probe("    type: file\n    path: /srv/a\n    digest: true\n", "probes.p.sha256 == \"x\""),
+            "read and digest are not available",
+        ),
+        (
+            "bound outside when",
+            &scoped,
+            "version: 1\nprobes:\n  p:\n    type: directory\n    path: /srv/data\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/app.conf, content: \"{{ probes.p.mode }}\\n\" }\n".to_string(),
+            "used outside a when",
+        ),
+    ];
+    for tool in ["sinter_plan_host", "sinter_audit_host"] {
+        for (what, reg, m, want) in &cases {
+            reset(Some(probe_fake()));
+            let r = call(reg, tool, json!({"manifest": m, "target": "web01"}));
+            assert!(is_error(&r), "{tool} accepted {what}: {r}");
+            let msg = body(&r)["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            assert!(msg.contains(want), "{tool} {what}: {msg}");
+            assert!(fake_left(), "{tool} connected for {what}");
+            assert!(
+                engines().is_empty() && commands().is_empty(),
+                "{tool} {what}"
+            );
+        }
+    }
+    // The canned plan tool has no target profile: every probe is refused.
+    let r = call(
+        &plain,
+        "sinter_plan",
+        json!({"manifest": PROBED, "target": "rocky9"}),
+    );
+    assert!(is_error(&r), "{r}");
+    let msg = body(&r)["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        msg.contains("probes are not available on this MCP tool"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn f3_probe_paths_in_the_targets_file_must_be_absolute() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["\"srv/**\"", "\"/srv/../etc/**\"", "\"/srv/\\u0001\""] {
+        let p = dir.path().join("targets.toml");
+        std::fs::write(
+            &p,
+            format!("[targets.web01]\nhost = \"192.0.2.10\"\nuser = \"admin\"\nknown_hosts = \"/nonexistent/known_hosts\"\nprobe_paths = [{bad}]\n"),
+        )
+        .unwrap();
+        let Err(e) = TargetRegistry::load(&p) else {
+            panic!("{bad} loaded")
+        };
+        assert!(e.message.contains("probe_paths"), "{bad}: {}", e.message);
+    }
 }

@@ -1365,6 +1365,7 @@ pub fn empty_model() -> crate::model::Model {
         writable_parents: Vec::new(),
         var_schemas: Default::default(),
         var_files: Vec::new(),
+        probes: Vec::new(),
     }
 }
 

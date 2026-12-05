@@ -633,7 +633,7 @@ const HIGH_TYPES: &[&str] = &[
 ];
 
 /// Paths refused always (ADR 0003 §5.3), also as `link` targets (§11 M-7).
-fn path_denied(p: &str) -> bool {
+pub(crate) fn path_denied(p: &str) -> bool {
     p.starts_with("/etc/sudoers")
         || glob_match("/etc/ssh/**", p)
         || p == "/etc/ssh"

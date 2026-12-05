@@ -215,6 +215,89 @@ vars:
   `sinter approve` makes `apply --approval` stop before contact
   (`approval_vars_mismatch`).
 
+## probes (*v1.18.0+*)
+
+Closed, read-only observations of the target, declared by name and read in
+expressions as `probes.<name>.<field>`. A probe never runs a command, a shell
+or an argv from the recipe: each type is one fixed observation.
+
+```yaml
+version: 1
+probes:
+  data: { type: directory, path: /srv/app/data }
+  token: { type: file, path: /etc/app/token, read: { max_bytes: 128 } }
+  nginx: { type: package, name: nginx }
+resources:
+  - id: seed
+    type: command
+    when: probes.data.kind == "absent" || probes.data.empty
+    with: { program: /usr/local/bin/app-seed }
+```
+
+| type | keys | fields |
+|------|------|--------|
+| `path`, `file`, `directory`, `symlink` | `path`, `read`, `digest`, `refresh` | `kind` (`absent`, `file`, `directory`, `symlink`, `other`), `uid`, `gid`, `mode`, `size`, `mtime`, `empty` (directories), `target` (links); `content` with `read: { max_bytes: N }` (1..65536), `sha256` with `digest: true` |
+| `package` | `name`, `refresh` | `installed`, `instances` |
+| `service` | `name`, `refresh` | `exists`, `load_state`, `active_state`, `enabled` |
+| `mount` | `path`, `refresh` | `is_mountpoint`, `source`, `fstype`, `options` (from `/proc/self/mountinfo`) |
+| `free_space` | `path`, `refresh` | `avail_bytes`, `size_bytes`, `fstype` (`stat -f`) |
+| `postgresql_data_dir` | `path`, `major_version` (required), `owner`, `group` (both `postgres` by default), `refresh` | `state`, `initialized`, `pg_version`, `uid`, `gid`, `mode` |
+
+- Paths are observed without following a symbolic link (a link is reported as
+  `kind: symlink`), after the same parent check as file resources; a path
+  under a missing directory is `absent`. `content` and `sha256` are read only
+  from a regular file, between two `lstat`s that must agree.
+- A probe that cannot be taken is **unavailable**, never `absent`: permission
+  denied, an untrusted parent, a timeout, too large, not UTF-8, changed while
+  read. As with facts, the expression is unknown (`probe_unavailable`): plan
+  shows the resource as unknown, apply fails it before its change, audit
+  reports an error for it.
+- `postgresql_data_dir` classifies a PostgreSQL data directory, in this
+  order: `symlink` (the directory itself is a link), `not_empty_unrecognized`
+  (not a directory), `absent`, `bad_ownership` (owner or group not the
+  expected one, or a mode other than `0700` / `0750`; the contents are then
+  not looked at), `running` (`postmaster.pid` is there), `empty`,
+  `version_mismatch` (`PG_VERSION` is another version), `initialized`
+  (`PG_VERSION` is `major_version`, `global/pg_control` is a regular file) and
+  otherwise `not_empty_unrecognized`. `initialized` is true for an
+  initialised directory, also while it is `running`. When any part cannot be
+  observed the probe is unavailable, so a condition such as
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` is unknown, never
+  false: an initdb guarded by it is never skipped silently, it fails. Nothing
+  re-checks the directory right before the guarded resource runs, and a state
+  that should be an error (`version_mismatch`, `bad_ownership`) only skips
+  it; keep `creates:` as a second guard. When resources before it change the
+  host (installing the server package, for example), give the probe
+  `refresh: on_use`: otherwise the snapshot is stale and the guarded resource
+  fails on a new host; with it apply reads the directory again right before
+  that resource (still a separate observation, not one step with it). A directory at the top of a mount
+  point is `not_empty_unrecognized` because of `lost+found`: put the data
+  directory below the mount point.
+- Probes are taken once with the facts, before any resource (the snapshot
+  plan and apply share). A resource that changes or may change something
+  makes the probes it may affect **stale** (`probe_stale`, "known after
+  apply"): a `file`, `directory`, `link` or `template` those on, above or
+  below its path; any other type every probe. `refresh: on_use` reads the
+  probe again in apply right before each resource that reads it.
+- `content` and `sha256` are sensitive: only a `when` may read them (a `with`
+  value, a template body or `changed_when` is refused when the recipe loads)
+  and they are never printed. The JSON output lists each probe in
+  `probe_records` (source, identity, generation, status, the other fields).
+- Limits: 64 probes, 64 KiB per `content`, 30 s per observation; no probe
+  starts after 120 s of collecting, and no `refresh: on_use` re-read starts
+  after 256 re-reads or 120 s of re-reading in a run (a probe already started
+  finishes, so a probe of many observations can go past 120 s; a probe not
+  started is unavailable, `budget_exhausted`). One after the other. Only the top-level recipe may declare
+  probes.
+- **Plain CLI only.** A recipe that declares probes cannot be used on an
+  approval path in v1.18.0: `plan --approval-request`, `apply --approval`
+  and the tunnel's request tool, approver and runner refuse it before any
+  contact (`refused_until_approved_plan_binding`), because probe values are
+  not bound to an approval yet. MCP `plan_host` and `audit_host` accept
+  probes only inside the target profile's `probe_paths` (empty by default)
+  and only in a `when`, refuse `read` and `digest`, and never return a probe
+  value; the canned `sinter_plan` refuses probes.
+
 ## plugins
 
 *Available from v1.9.0.* Enables [Resource Plugins](/en/reference/resource-plugins/) by

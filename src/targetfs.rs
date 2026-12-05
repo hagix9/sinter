@@ -502,6 +502,27 @@ pub struct TargetFs {
     approval_gate: Option<crate::approved_plan::Gate>,
     /// A mutation permit the gate refused for the running resource.
     gate_tripped: std::sync::atomic::AtomicBool,
+    /// v1.18.0 F3: while probes are taken, the shorter timeout of each
+    /// command ([`crate::probes::COMMAND_TIMEOUT_SECS`]); `None` otherwise.
+    observation_timeout: Option<u64>,
+}
+
+/// v1.18.0 F3: the fixed observations a probe makes beyond the ones every
+/// resource already makes (closed set; a recipe value is only ever the path
+/// operand, never a program, an option or shell text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeQuery<'a> {
+    /// `find <dir> -mindepth 1 -maxdepth 1 -print -quit`: one entry of a
+    /// directory, if there is any (`find` never follows a link without `-L`
+    /// or `-H`; the directory itself was seen by `lstat` first).
+    FirstEntry(&'a str),
+    /// `dd if=<path> iflag=nofollow,nonblock bs=<n> count=1 status=none`: at
+    /// most `n` bytes of a regular file, never through a link.
+    ReadNoFollow(&'a str, usize),
+    /// `head -c <n> -- /proc/self/mountinfo`.
+    MountInfo(usize),
+    /// `stat -f -c %a|%S|%b|%T -- <path>`.
+    StatFs(&'a str),
 }
 
 /// What the resource being handled may do in a directory that other accounts
@@ -693,6 +714,57 @@ impl TargetFs {
             batch: ObsBatch::default(),
             approval_gate: None,
             gate_tripped: std::sync::atomic::AtomicBool::new(false),
+            observation_timeout: None,
+        }
+    }
+
+    /// v1.18.0 F3: the timeout of every command while probes are taken
+    /// (`None` restores the default of each request).
+    pub(crate) fn set_observation_timeout(&mut self, secs: Option<u64>) {
+        self.observation_timeout = secs;
+    }
+
+    /// v1.18.0 F3: one fixed probe observation ([`ProbeQuery`]); the caller
+    /// interprets the answer. Read-only: no permit, no mutation.
+    pub(crate) fn f3_observe(&mut self, q: ProbeQuery<'_>) -> Result<Output> {
+        let s = |a: &str| a.to_string();
+        match q {
+            ProbeQuery::FirstEntry(dir) => self.run_argv(
+                FIND,
+                &[
+                    s(dir),
+                    s("-mindepth"),
+                    s("1"),
+                    s("-maxdepth"),
+                    s("1"),
+                    s("-print"),
+                    s("-quit"),
+                ],
+            ),
+            ProbeQuery::ReadNoFollow(path, n) => self.run_argv(
+                "/usr/bin/dd",
+                &[
+                    format!("if={}", path),
+                    s("iflag=nofollow,nonblock"),
+                    format!("bs={}", n),
+                    s("count=1"),
+                    s("status=none"),
+                ],
+            ),
+            ProbeQuery::MountInfo(n) => self.run_argv(
+                "/usr/bin/head",
+                &[s("-c"), n.to_string(), s("--"), s("/proc/self/mountinfo")],
+            ),
+            ProbeQuery::StatFs(path) => self.run_argv(
+                "/usr/bin/stat",
+                &[
+                    s("-f"),
+                    s("-c"),
+                    s(crate::probes::STATFS_FORMAT),
+                    s("--"),
+                    s(path),
+                ],
+            ),
         }
     }
 
@@ -1697,6 +1769,9 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.sensitive = sensitive;
+        if let Some(t) = self.observation_timeout {
+            req.timeout_secs = req.timeout_secs.min(t);
+        }
         self.apply_identity(&mut req);
         req
     }

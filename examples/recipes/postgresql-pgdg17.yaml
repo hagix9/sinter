@@ -20,6 +20,21 @@ vars:
   datadir: { value: /var/lib/pgsql/17/data }
   port: { value: 5432 }
 
+# The data directory's state (v1.18.0), observed without following links.
+# initdb runs only when it is absent or empty; see
+# examples/bundles/postgresql-pgdg17/04_initdb.yaml for what this generic form
+# does and does not guard. A recipe with probes is for plain plan and apply.
+# refresh: on_use reads the directory again in apply right before pg_initdb:
+# the package (and the EL8/EL9 module step) before it change the host, which
+# makes the value taken at the start stale, and a stale probe would make
+# pg_initdb fail on a new host. plan still shows it as known after apply.
+probes:
+  pg:
+    type: postgresql_data_dir
+    path: "{{ vars.datadir }}"
+    major_version: 17
+    refresh: on_use
+
 resources:
   - id: pgdg_key
     type: file
@@ -74,6 +89,7 @@ resources:
   - id: pg_initdb
     type: command
     depends_on: [pg_pkg]
+    when: probes.pg.state == "absent" || probes.pg.state == "empty"
     with:
       program: /usr/pgsql-17/bin/postgresql-17-setup
       args: ["initdb"]

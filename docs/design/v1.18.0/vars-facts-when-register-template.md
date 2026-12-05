@@ -1054,6 +1054,20 @@ facts:
 
 ## 10. F3 個別の状態の取得（probes）
 
+状態（2026-12-06）: **F3 実装（branch `work/v1.18.0-f3pg1a`、ローカル commit のみ）。独立監査 AUDIT-F3PG1A は
+CONDITIONAL GO で、M-1・L-2・L-3 を是正した（是正の再確認は未実施）。**
+承認の経路は Owner 指示 2026-12-06 #2 §4.3 の案 B: probe を宣言したレシピは、承認の経路のすべて
+（`plan --approval-request`、`apply --approval`、Tunnel の依頼・承認者・co-sign・runner、engine）で
+接続の前に `refused_until_approved_plan_binding` で拒否する（承認の形式は変えない）。MCP は OD-F2 (a)。
+MCP の範囲（監査 M-1 の是正）: `probe_paths` が空（既定）なら型を問わずすべての probe を拒否する。
+`package` / `service` はパスを持たず `probe_paths` で範囲を決められないので、`probe_paths` があっても MCP では
+拒否する（§10.6 は名前の範囲を定めていない。許すには名前の許可リストなどの Owner 判断が要る）。
+時間の上限（監査 L-2）: 120 秒は各 probe の開始前に確かめる上限で、`refresh: on_use` の取り直しにも
+1 回の実行で合計 120 秒の上限（回数 256 とあわせて、各取り直しの開始前に確かめる）を設けた。
+設計からの縮小: `package` は `installed` と `instances` だけ（versions / arch なし）、`service` は
+`sub_state` なし、path の probe は `uid` / `gid` だけ（owner / group の名前なし）。実装の記述は DESIGN §11
+（Probes）。
+
 ### 10.1 既存 / 不足
 
 既存: command の `creates` / `removes`（パスの有無だけ）。資源の内部の観測関数
@@ -1981,6 +1995,15 @@ B を選ぶ場合の条件: 機能を `fuel` のほか最小にし、`multi_temp
 
 ## 15. PG1 PostgreSQL の initdb（専用の資源と汎用の when）
 
+状態（2026-12-06）: **PG1a 実装（branch `work/v1.18.0-f3pg1a`、F3 の次の commit。ローカルのみ）。独立監査は
+CONDITIONAL GO で、M-2 を是正した（単一のレシピの probe に `refresh: on_use`。是正の再確認は未実施）。
+PG1b は未着手。** probe の型 `postgresql_data_dir` と §15.3 の分類、例 `04_initdb.yaml`（と単一のレシピ
+`examples/recipes/postgresql-pgdg17.yaml`）の差し替え。実装の注意: 式に list のリテラルが無いため、§15.5 の
+`state in ["absent", "empty"]` は `state == "absent" || state == "empty"` と書いた。§15.3 の優先順位は、
+`absent` を `bad_ownership` の前に置いて調べる（無いディレクトリには所有者も `postmaster.pid` も無いので
+結果は同じ）。所有者・mode が期待と違うディレクトリの中身は観測しない。実装の記述は DESIGN §11
+（PostgreSQL data directory）。
+
 ### 15.1 方針
 
 利用者が when を書かなくても安全になる**専用の資源** `postgresql_cluster` を優先し、
@@ -2289,6 +2312,8 @@ P0（2〜3）と P1（6〜8）を含む。残りの P2〜P8 は **37〜51 人日
 | B-min: 受入の窓が取れない場合 | B から PG1b を除く（PG1a は残す） | B の後の版 + PG1b（4〜5.5）。計 20〜27.5 | 80〜109 | PG1b の前提条件（initdb の実機の挙動、§15.4）を v1.18.0 の受入の窓で確かめられないと分かった場合だけ。その場合も PG1a（分類の probe と例の差し替え）で「PG_VERSION だけで判断する」例は v1.18.0 で無くなる |
 | C: 式の基盤を先に、plugin を後に | Z0、E0、V1、V2、F1、F4、SR1、F3、PG1a、W1、R1、AB1、T1、PG1b、文書 + P2 | v1.18.x: P3〜P8（P6 を含む）、V3、F2。計 36〜51 | 64〜85.5 | Owner の優先が変数・facts・when・template であれば合理的。plugin の計画（ADR 0008）の順序を変えるので Owner 判断 |
 
+- 状態（2026-12-06）: F3 と PG1a は同じ branch（`work/v1.18.0-f3pg1a`）で、F3、PG1a の順に別の commit として
+  実装した（「F3 だけを入れて PG1a を入れない構成」は取っていない）。PG1b は未着手。
 - 案 B でも、v1.18.0 の作業は残りの plugin の作業（P6 を除く 29〜40 人日）の約 2.9 倍（84 / 29 ≈ 2.90、114.5 / 40 ≈ 2.86）に
   なる。期間とリスクの判断材料として、Owner への提示で強調する（独立レビュー §5）。
 - 「理由なく将来の版へ移さない」に従い、後に回す項目にはそれぞれ理由を付けた。後に回す項目も

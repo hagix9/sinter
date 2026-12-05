@@ -56,7 +56,16 @@ struct ProfileToml {
     identity_files: Vec<PathBuf>,
     #[serde(default)]
     sudo: bool,
+    /// v1.18.0 F3 (design §10.6, OD-F2 (a)): the absolute path globs a
+    /// recipe's probes may observe through MCP `plan_host` / `audit_host` on
+    /// this target. Empty (the default) allows no probe of any type;
+    /// `package` / `service` probes (no path) are refused over MCP anyway.
+    #[serde(default)]
+    probe_paths: Vec<String>,
 }
+
+/// At most this many `probe_paths` globs per target.
+const MAX_PROBE_PATHS: usize = 64;
 
 fn default_port() -> u16 {
     22
@@ -73,6 +82,8 @@ struct TargetsFile {
 pub struct TargetProfile {
     pub spec: SshSpec,
     pub sudo: bool,
+    /// v1.18.0 F3: the paths probes may observe over MCP (empty: none).
+    pub probe_paths: Vec<String>,
 }
 
 /// Immutable startup-loaded registry keyed by opaque profile name.
@@ -111,6 +122,24 @@ impl TargetRegistry {
                     path.display()
                 )));
             }
+            if p.probe_paths.len() > MAX_PROBE_PATHS {
+                return Err(SinterError::schema(format!(
+                    "target \"{name}\" in {}: at most {MAX_PROBE_PATHS} probe_paths",
+                    path.display()
+                )));
+            }
+            for g in &p.probe_paths {
+                if !g.starts_with('/')
+                    || g.split('/').any(|c| c == "..")
+                    || g.chars().any(|c| c.is_control())
+                {
+                    return Err(SinterError::schema(format!(
+                        "target \"{name}\" in {}: probe_paths glob {:?} must be absolute (no .., no control characters)",
+                        path.display(),
+                        g
+                    )));
+                }
+            }
             targets.insert(
                 name,
                 TargetProfile {
@@ -123,6 +152,7 @@ impl TargetRegistry {
                         ..Default::default()
                     },
                     sudo: p.sudo,
+                    probe_paths: p.probe_paths,
                 },
             );
         }

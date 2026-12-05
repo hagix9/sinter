@@ -126,6 +126,11 @@ pub fn audit_report_json(report: &AuditReport) -> serde_json::Value {
     // F4 §11.2: the facts' records (absent only from hand-built reports).
     if let Some(f) = &report.facts {
         doc["fact_records"] = f.records_json();
+        // v1.18.0 F3 (design §10.4): present only when the recipe declares
+        // probes; no sensitive value (content, sha256) is ever written.
+        if !f.probes.is_empty() {
+            doc["probe_records"] = f.probes.records_json();
+        }
     }
     doc
 }
@@ -522,6 +527,11 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
         "handlers_pending": report.handlers_pending,
         "manager_reloads": manager_reloads_json(report),
     });
+    // v1.18.0 F3 (design §10.4): only when the recipe declares probes, so
+    // other documents are unchanged; never a sensitive value.
+    if !report.facts.probes.is_empty() {
+        doc["probe_records"] = report.facts.probes.records_json();
+    }
     // Present only when the recipe declares backups, so documents for
     // recipes without a backup section are unchanged.
     if let Some(b) = &report.backup {

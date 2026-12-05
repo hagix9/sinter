@@ -148,6 +148,8 @@ pub const TOP_LEVEL_FIELDS: &[&str] = &[
     // Directories other accounts can write to that this recipe may publish
     // whole files in (DESIGN §63).
     "allow_writable_parents",
+    // Declarative read-only probes (v1.18.0 F3), from the entry recipe only.
+    "probes",
 ];
 /// The most directories `allow_writable_parents` may list.
 pub const WRITABLE_PARENTS_MAX: usize = 32;

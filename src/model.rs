@@ -185,6 +185,9 @@ pub struct Model {
     /// cannot be swapped even where no variable of this recipe takes a value
     /// from it. Never changes what a run does.
     pub var_files: Vec<crate::varsfile::FileRef>,
+    /// The probes the entry recipe declares (v1.18.0 F3), resolved. Empty
+    /// without `probes:`.
+    pub probes: Vec<crate::probes::ProbeSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -233,6 +236,7 @@ impl Model {
             plugins: None,
             writable_parents: Vec::new(),
             var_files: Vec::new(),
+            probes: Vec::new(),
         }
     }
 
@@ -366,6 +370,7 @@ fn prepare_in_budget(
         targets: None,
         recipe_env: None,
         writable_parents: Vec::new(),
+        probe_decls: Vec::new(),
         refs,
         plugin_ctx: plugin_ctx.clone(),
         plugins: None,
@@ -935,6 +940,8 @@ struct LoadState {
     recipe_env: Option<Value>,
     /// `allow_writable_parents` of the entry recipe (DESIGN §63).
     writable_parents: Vec<String>,
+    /// `probes` of the entry recipe (v1.18.0 F3), resolved when frozen.
+    probe_decls: Vec<crate::probes::ProbeDecl>,
     /// How strictly secret references are checked (strict unless listing).
     refs: crate::secret_source::ReferenceCheck,
     /// Where plugins may come from for this load (DESIGN §38.7).
@@ -1048,6 +1055,7 @@ impl LoadState {
             self.targets = doc.targets.clone();
             self.recipe_env = doc.env.clone();
             self.writable_parents = doc.writable_parents.clone();
+            self.probe_decls = doc.probes.clone();
             // Only a recipe that enables plugins reads the plugin root.
             if !doc.plugins.is_empty() {
                 self.plugins = Some(std::sync::Arc::new(self.plugin_ctx.load(&doc.plugins)?));
@@ -1071,6 +1079,13 @@ impl LoadState {
             return Err(SinterError::schema(format!(
                 "{}: allow_writable_parents may only be declared in the top-level recipe, not in \
                  an included file",
+                canon.display()
+            )));
+        } else if !doc.probes.is_empty() {
+            // What a run observes is declared by the recipe that is run,
+            // never by a fragment (v1.18.0 F3).
+            return Err(SinterError::schema(format!(
+                "{}: probes may only be declared in the top-level recipe, not in an included file",
                 canon.display()
             )));
         } else if doc.env.is_some() {
@@ -2292,6 +2307,7 @@ fn collect_var_refs(e: &Expr, sensitive_vars: &BTreeSet<String>) -> bool {
         Expr::Not(a) | Expr::IsNull(a, _) | Expr::Path(a, _) => collect_var_refs(a, sensitive_vars),
         Expr::Var(name) => sensitive_vars.contains(name),
         Expr::Fact(_)
+        | Expr::Probe(..)
         | Expr::Register(_, _)
         | Expr::Item
         | Expr::ResultField(_)
@@ -2332,6 +2348,9 @@ fn collect_dynamic_refs(
         }
         Expr::Fact(path) => {
             dynamic_names.insert(format!("facts.{}", path.join(".")));
+        }
+        Expr::Probe(name, field) => {
+            dynamic_names.insert(format!("probes.{}.{}", name, field));
         }
         Expr::ResultField(name) => {
             dynamic_names.insert(format!("result.{}", name));
@@ -2664,6 +2683,52 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             .collect()
     } else {
         BTreeMap::new()
+    };
+
+    // v1.18.0 F3: the probes' paths and names are static strings
+    // (variables allowed, facts and registers refused, like every static
+    // identifier). A structure-only check, which does not judge what a
+    // variable holds, keeps a probe whose string it cannot resolve without
+    // that string (its name, type and fields are still checked).
+    let probe_specs: Vec<crate::probes::ProbeSpec> = {
+        let scope = Scope {
+            vars: Some(&static_vars),
+            absent_vars: Some(&absent_vars),
+            facts: None,
+            registers: None,
+            item: None,
+            result: None,
+            template: None,
+        };
+        let mut out = Vec::new();
+        for d in &state.probe_decls {
+            let mut res = |d: &crate::probes::ProbeDecl, key: &str, raw: &Value| {
+                let mut m = BTreeMap::new();
+                m.insert(key.to_string(), raw.clone());
+                static_string(
+                    &m,
+                    key,
+                    &scope,
+                    &format!("{}: probe {}", d.origin, d.name),
+                    true,
+                    false,
+                )
+            };
+            match crate::probes::resolve(std::slice::from_ref(d), &mut res) {
+                Ok(mut v) => out.append(&mut v),
+                Err(_) if overrides.structure_only => {
+                    let mut lenient = |_: &crate::probes::ProbeDecl, key: &str, _: &Value| {
+                        Ok(if key == "path" { "/" } else { "unresolved" }.to_string())
+                    };
+                    out.append(&mut crate::probes::resolve(
+                        std::slice::from_ref(d),
+                        &mut lenient,
+                    )?);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        out
     };
 
     // Register producer map + validation of loop+register.
@@ -4155,6 +4220,31 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     }
                 }
             }
+            // v1.18.0 F3: the probes the resource reads, by where; each must
+            // be declared and have the field, and a sensitive field
+            // (`content`, `sha256`) may be read only in the `when`.
+            if let Some(w) = &fr.when {
+                crate::probes::add_expr(&mut fact_refs.probes_when, w);
+            }
+            for (k, v) in &fr.with {
+                match (k.as_str(), v) {
+                    ("changed_when", Value::Str(cw)) => {
+                        crate::probes::add_expr(&mut fact_refs.probes_bound, cw)
+                    }
+                    _ => crate::probes::add_value(&mut fact_refs.probes_bound, v),
+                }
+            }
+            if let Some(file) = &template_file {
+                if let Ok(body) = controller_text(file) {
+                    crate::probes::add_text(&mut fact_refs.probes_bound, body);
+                }
+            }
+            crate::probes::check_refs(
+                &probe_specs,
+                &fr.id,
+                &fact_refs.probes_when,
+                &fact_refs.probes_bound,
+            )?;
             fr.fact_refs = fact_refs;
             fr.derived_sensitive = derived;
             Ok(fr)
@@ -4294,6 +4384,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         plugins: state.plugins,
         writable_parents: state.writable_parents,
         var_files: Vec::new(),
+        probes: probe_specs,
     })
 }
 
@@ -5027,6 +5118,7 @@ fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<
         },
         Expr::Var(_)
         | Expr::Fact(_)
+        | Expr::Probe(..)
         | Expr::Register(_, _)
         | Expr::Item
         | Expr::TemplateVar(_)

@@ -210,6 +210,82 @@ vars:
   拘束します。`sinter approve` の後に値を与えたりスキーマを変えたりすると、`apply --approval`
   は接続の前に止まります（`approval_vars_mismatch`）。
 
+## probes（*v1.18.0 から*）
+
+対象を読むだけの、閉じた観測です。名前を付けて宣言し、式で
+`probes.<名前>.<フィールド>` として読みます。probe はコマンド、シェル、レシピの
+argv を実行しません。型ごとに決まった 1 つの観測だけをします。
+
+```yaml
+version: 1
+probes:
+  data: { type: directory, path: /srv/app/data }
+  token: { type: file, path: /etc/app/token, read: { max_bytes: 128 } }
+  nginx: { type: package, name: nginx }
+resources:
+  - id: seed
+    type: command
+    when: probes.data.kind == "absent" || probes.data.empty
+    with: { program: /usr/local/bin/app-seed }
+```
+
+| 型 | キー | フィールド |
+|----|------|-----------|
+| `path`、`file`、`directory`、`symlink` | `path`、`read`、`digest`、`refresh` | `kind`（`absent`、`file`、`directory`、`symlink`、`other`）、`uid`、`gid`、`mode`、`size`、`mtime`、`empty`（ディレクトリ）、`target`（リンク）。`read: { max_bytes: N }`（1〜65536）で `content`、`digest: true` で `sha256` |
+| `package` | `name`、`refresh` | `installed`、`instances` |
+| `service` | `name`、`refresh` | `exists`、`load_state`、`active_state`、`enabled` |
+| `mount` | `path`、`refresh` | `is_mountpoint`、`source`、`fstype`、`options`（`/proc/self/mountinfo` から） |
+| `free_space` | `path`、`refresh` | `avail_bytes`、`size_bytes`、`fstype`（`stat -f`） |
+| `postgresql_data_dir` | `path`、`major_version`（必須）、`owner`、`group`（どちらも既定は `postgres`）、`refresh` | `state`、`initialized`、`pg_version`、`uid`、`gid`、`mode` |
+
+- パスはシンボリックリンクをたどらずに観測します（リンクは `kind: symlink`）。
+  ファイルのリソースと同じ親ディレクトリの検査をし、無いディレクトリの下のパスは
+  `absent` です。`content` と `sha256` は通常のファイルだけから、一致しなければならない
+  2 回の `lstat` の間で読みます。
+- 取れない probe は **unavailable** で、`absent` にはしません（権限が無い、信頼できない
+  親、タイムアウト、大きすぎる、UTF-8 でない、読む間に変わった）。facts と同じく式は
+  不明（`probe_unavailable`）になり、plan はそのリソースを不明と示し、apply は変更の前に
+  そのリソースを失敗にし、audit はそのリソースのエラーにします。
+- `postgresql_data_dir` は PostgreSQL のデータディレクトリを次の順で分類します:
+  `symlink`（ディレクトリ自身がリンク）、`not_empty_unrecognized`（ディレクトリでない）、
+  `absent`、`bad_ownership`（所有者かグループが期待と違う、または mode が `0700` /
+  `0750` 以外。このときは中身を見ない）、`running`（`postmaster.pid` がある）、`empty`、
+  `version_mismatch`（`PG_VERSION` が別の版）、`initialized`（`PG_VERSION` が
+  `major_version`、`global/pg_control` が通常のファイル）、それ以外は
+  `not_empty_unrecognized`。`initialized` は初期化済みのディレクトリで true で、
+  `running` のときも true です。どこかを観測できないと probe は unavailable になるので、
+  `probes.pg.state == "absent" || probes.pg.state == "empty"` のような条件は false では
+  なく不明になります。それで守った initdb は黙って skip されず、失敗します。守ったリソースの
+  直前にディレクトリを確かめ直すものはなく、エラーにすべき状態（`version_mismatch`、
+  `bad_ownership`）は skip にしかならないので、`creates:` を 2 つ目の guard として
+  残してください。前のリソースがホストを変える（サーバーのパッケージを導入するなど）ときは、
+  probe に `refresh: on_use` を付けてください。付けないとスナップショットが古くなり、新しい
+  ホストでは守ったリソースが失敗します。付けると apply はそのリソースの直前にディレクトリを
+  読み直します（それでも別の観測で、リソースと一体ではありません）。マウントポイントの最上位のディレクトリは `lost+found` のため
+  `not_empty_unrecognized` になります。データディレクトリはマウントポイントの下に置いて
+  ください。
+- probe は facts といっしょに、どのリソースよりも前に 1 回取ります（plan と apply が
+  共有するスナップショット）。何かを変えた、または変えたかもしれないリソースは、影響し
+  うる probe を **stale**（`probe_stale`、「apply の後に分かる」）にします。`file`、
+  `directory`、`link`、`template` はそのパスと同じ・上・下のパスの probe を、ほかの型は
+  すべての probe を stale にします。`refresh: on_use` は、apply でその probe を読む
+  リソースの直前に取り直します。
+- `content` と `sha256` は sensitive です。読めるのは `when` だけで（`with` の値、
+  テンプレートの本文、`changed_when` はレシピの読み込みで拒否）、出力しません。
+  JSON の出力は `probe_records` に各 probe（取得元、身元、世代、状態、ほかのフィールド）
+  を示します。
+- 上限: probe 64 個、`content` 64 KiB、観測 1 回 30 秒。取り始めてから 120 秒を過ぎると
+  次の probe を始めず、`refresh: on_use` の取り直しも 1 回の実行で 256 回か合計 120 秒を
+  超えると始めません（始めた probe は最後まで取るので、観測の多い probe は 120 秒を超える
+  ことがあります。始めなかった probe は `budget_exhausted` で unavailable）。1 つずつ順に
+  取ります。probe を宣言できるのはトップレベルのレシピだけです。
+- **普通の CLI だけで使えます。** v1.18.0 では、probe を宣言したレシピは承認の経路で
+  使えません。`plan --approval-request`、`apply --approval`、Tunnel の依頼ツール・
+  承認者・runner は、接続の前に拒否します（`refused_until_approved_plan_binding`）。
+  probe の値はまだ承認に結び付けられないためです。MCP の `plan_host` と `audit_host` は、
+  target の profile の `probe_paths`（既定は空）の中の probe を `when` の中でだけ受け付け、
+  `read` と `digest` を拒否し、probe の値を返しません。`sinter_plan` は probe を拒否します。
+
 ## plugins
 
 *v1.9.0 から利用できます。* [Resource Plugins](/ja/reference/resource-plugins/) を `id` と

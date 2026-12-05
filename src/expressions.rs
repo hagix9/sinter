@@ -228,6 +228,8 @@ pub enum Expr {
     Path(Box<Expr>, Vec<Accessor>),
     Var(String),
     Fact(Vec<String>),
+    /// `probes.<name>.<field>` (v1.18.0 F3).
+    Probe(String, String),
     Register(String, String),
     Item,
     ResultField(String),
@@ -327,6 +329,7 @@ impl Expr {
             Expr::Cmp(a, _, b) | Expr::In(a, b, _) => vec![a, b],
             Expr::Var(_)
             | Expr::Fact(_)
+            | Expr::Probe(..)
             | Expr::Register(_, _)
             | Expr::Item
             | Expr::ResultField(_)
@@ -350,12 +353,24 @@ impl Expr {
         }
     }
 
+    /// Every `probes.<name>.<field>` this expression references, as
+    /// `<name>.<field>` (v1.18.0 F3).
+    pub fn probe_refs(&self, out: &mut BTreeSet<String>) {
+        if let Expr::Probe(n, f) = self {
+            out.insert(format!("{}.{}", n, f));
+        }
+        for c in self.children() {
+            c.probe_refs(out);
+        }
+    }
+
     fn is_reference(&self) -> bool {
         matches!(
             self,
             Expr::Path(..)
                 | Expr::Var(_)
                 | Expr::Fact(_)
+                | Expr::Probe(..)
                 | Expr::Register(..)
                 | Expr::Item
                 | Expr::ResultField(_)
@@ -928,7 +943,20 @@ impl P {
                 (Expr::TemplateVar(parts[1].to_string()), keys(&parts[2..]))
             }
             "template" => return err(format!("invalid template reference: {}", name)),
-            "outputs" | "probes" | "resources" => {
+            // v1.18.0 F3: `probes.<name>.<field>`, then accessors (for
+            // example `probes.m.options[0]`). Whether the probe is declared
+            // and has the field is checked when the model is loaded.
+            "probes" if parts.len() >= 3 => (
+                Expr::Probe(parts[1].to_string(), parts[2].to_string()),
+                keys(&parts[3..]),
+            ),
+            "probes" => {
+                return err(format!(
+                    "invalid probe reference: {} (use probes.<name>.<field>)",
+                    name
+                ))
+            }
+            "outputs" | "resources" => {
                 return err(format!(
                     "reserved_namespace: {}.* is reserved and not available in this version",
                     parts[0]
@@ -1581,6 +1609,17 @@ impl<'a> Ctx<'_, 'a> {
                         ),
                     };
                 IV::from_ev(facts.lookup(path)?)
+            }
+            Expr::Probe(name, field) => {
+                let facts =
+                    match self.scope.facts {
+                        Some(f) => f,
+                        None => return err(
+                            "probes may not be used to form static identifiers or in this context"
+                                .to_string(),
+                        ),
+                    };
+                IV::from_ev(facts.probes.lookup(name, field)?)
             }
             Expr::Register(name, field) => {
                 let regs = match self.scope.registers {
@@ -2376,6 +2415,7 @@ pub fn collect_register_refs(
         }
         Expr::Item => {}
         Expr::Fact(_)
+        | Expr::Probe(..)
         | Expr::Str(_)
         | Expr::Int(_)
         | Expr::Float(_)
@@ -3346,16 +3386,24 @@ mod tests {
 
     #[test]
     fn reserved_and_bare_names_are_refused() {
-        for src in [
-            "outputs.app.web.addr",
-            "probes.data_dir.empty",
-            "resources.web.status",
-        ] {
+        for src in ["outputs.app.web.addr", "resources.web.status"] {
             let e = parse_expr(src).unwrap_err();
             assert!(e.0.starts_with("reserved_namespace"), "{src}: {}", e.0);
             assert_eq!(e.category(), "reserved namespace");
             assert!(parse_expr(&format!("defined({src})")).is_err());
             assert!(parse_expr(&format!("{src} ?? 1")).is_err());
+        }
+        // v1.18.0 F3: `probes.<name>.<field>` is a reference now (the model
+        // checks the name and field against the declarations); a bare
+        // `probes` or `probes.<name>` is still not a value.
+        let mut refs = BTreeSet::new();
+        parse_expr("probes.data_dir.empty")
+            .unwrap()
+            .probe_refs(&mut refs);
+        assert_eq!(refs.into_iter().collect::<Vec<_>>(), vec!["data_dir.empty"]);
+        for src in ["probes", "probes.data_dir"] {
+            let e = parse_expr(src).unwrap_err();
+            assert!(e.0.contains("probe reference"), "{src}: {}", e.0);
         }
         for src in ["in", "not", "is", "foo", "foo[0]", "length", "vars"] {
             assert!(parse_expr(src).is_err(), "{src}");

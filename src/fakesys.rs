@@ -410,6 +410,12 @@ pub struct FakeFs {
     /// bytes, in order), so a test can read the staged validation tree
     /// after it was discarded.
     pub vtree_puts: Vec<(String, Vec<u8>)>,
+    /// v1.18.0 F3: the text `head -c N -- /proc/self/mountinfo` reads
+    /// (`None`: the file is missing).
+    pub mountinfo: Option<String>,
+    /// v1.18.0 F3: the `stat -f -c %a|%S|%b|%T -- <path>` answer per path (a
+    /// path that exists but is not listed answers `1000|4096|2000|xfs`).
+    pub statfs: BTreeMap<String, String>,
 }
 
 impl Default for FakeFs {
@@ -427,6 +433,8 @@ impl Default for FakeFs {
             no_hard_links: false,
             setpriv_missing: false,
             vtree_puts: Vec::new(),
+            mountinfo: None,
+            statfs: BTreeMap::new(),
         };
         for d in [
             "/",
@@ -1249,6 +1257,37 @@ impl FakeFs {
                     ok()
                 } else {
                     exited(1, String::new(), stderr)
+                }
+            }
+            // v1.18.0 F3 probes: mountinfo and the file system of a path.
+            ("head", ["-c", n, "--", "/proc/self/mountinfo"]) => match &self.mountinfo {
+                Some(t) => {
+                    let n: usize = n.parse().unwrap_or(0);
+                    let b = t.as_bytes();
+                    Output {
+                        completion: Completion::Exited(0),
+                        stdout: b[..b.len().min(n)].to_vec(),
+                        stderr: Vec::new(),
+                        stdout_truncated: false,
+                        stderr_truncated: false,
+                    }
+                }
+                None => Self::fail("head: cannot open '/proc/self/mountinfo' for reading: No such file or directory"),
+            },
+            ("stat", ["-f", "-c", fmt, "--", p]) if *fmt == crate::probes::STATFS_FORMAT => {
+                if self.nodes.contains_key(*p) {
+                    let line = self
+                        .statfs
+                        .get(*p)
+                        .cloned()
+                        .unwrap_or_else(|| "1000|4096|2000|xfs".to_string());
+                    exited(0, format!("{}\n", line), String::new())
+                } else {
+                    exited(
+                        1,
+                        String::new(),
+                        format!("stat: cannot read file system information for '{}': No such file or directory\n", p),
+                    )
                 }
             }
             ("find", [p, "-mindepth", "1", "-maxdepth", "1", "-print", "-quit"]) => {
