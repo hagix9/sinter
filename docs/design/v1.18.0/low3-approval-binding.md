@@ -65,6 +65,11 @@ OD-L3-3 のとおり変えていない（G-4 の残りは Tunnel の本文の拘
 entry = {name, type, sensitive, layer, file_sha256, value: typed_json(value)}
 ```
 
+v1.18.0 V2（設計 §6.8 I-1、I-4、branch `work/v1.18.0-v2` で統合）: 型付き変数の entry には `schema`
+（`varschema::Schema::binding_json`）が加わり、値の無い optional 変数（Absent）は
+`{name, absent: true, type, sensitive: false, schema}` の entry として集合・`named`・`variables` に入る（省略しない）。
+型の無い変数の entry は上のとおりで変わらない。
+
 - 変数の集合は `Model::vars`（宣言されたすべての変数。使われない変数も含む）。値の出どころは、レシピの既定値、
   bundle の `vars`、環境ファイル（common と env）、project の `vars_files`、`recipe_vars`、`--vars-file`、`--var`、
   組み込みの `environment`。どれも `VarDef.value` と `VarDef.source`（layer、file_sha256）に入る。

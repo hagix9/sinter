@@ -826,8 +826,9 @@ vars:
 
 ### 6.8 V2 実装（Phase A、2026-12-05）の設計判断と LOW-3 との統合点
 
-状態: **Phase A 実装（branch `work/v1.18.0-v2`、ローカル commit のみ）。** 正規化・承認 digest に依存しない部分を
-実装した。LOW-3 段階 1 の監査済みの正規化（型付き canonical form）と鍵付き digest が入った後に Phase B で統合する。
+状態: **Phase A + Phase B 実装（branch `work/v1.18.0-v2`、ローカル commit のみ）。** Phase A で正規化・承認 digest に
+依存しない部分を実装し、Phase B で LOW-3 段階 1（独立監査 GO、`work/v1.18.0-low3` 2ee5b73）を merge して、その
+`src/canonical.rs` の API に統合点 I-1〜I-5 をつないだ（`src/canonical.rs` は無変更、二つ目の正規化なし）。
 独立監査は未実施。DESIGN §4.4.1 に規則を書いた。
 
 §6 が決めていない点は fail-closed の側を選び、次の判断として **Owner レビューの対象**とする。
@@ -841,29 +842,38 @@ vars:
 | V2-D5 | 最上位の `optional: true` は `type` が必要、`required` `value` `sensitive` と排他 | 既定値があれば Absent にならない。sensitive は層から値を受けられない（DESIGN §19.6）ので常に Absent になる |
 | V2-D6 | `type` があり `value` が無い宣言は `required` か `optional` が必要（どちらも無ければ exit 2） | 値の無い通常の変数を作らない |
 | V2-D7 | 上限（深さ 8、リスト 1024、マップ 1024、文字列 64 KiB）は `type` のある変数だけに適用。`type` の無い変数は今のまま | §6.5「`type` を書かない既存のレシピは今と同じ」 |
-| V2-D8 | 1 変数の正規化した大きさ 256 KiB は **Phase B**（LOW-3 の canonical form で測る）。Phase A では未適用 | 二つ目の正規化を作らない（Owner 指示 §6） |
+| V2-D8 | 1 変数の正規化した大きさ 256 KiB（262144 byte）は、LOW-3 の `canonical::canonical_value` の長さで測る（Phase B）。型付き変数の値だけ、他の上限をすべて通った後に検査。超えれば `schema_limit`、切り詰めない。レシピ既定値の読み込み時と最終値の freeze で同じ `varschema::validate` を通る | 二つ目の正規化を作らない（Owner 指示 §6） |
 | V2-D9 | `format` の定義: `name` = inventory の名前の規則、`fqdn` = 253 文字以下・末尾の点なし・2 ラベル以上・各 1〜63 の英数字とハイフン（先頭・末尾はハイフン不可）・最後のラベルは数字だけ不可、`ipv4` / `ipv6` / `ip` = 標準の表記（省略形可、zone 不可）、`cidr` = アドレス/接頭長、**ホスト部が 0 のものだけ**、`abs_path` = DESIGN §4.10 の管理パスの規則、`port` = 文字列の 1〜65535（符号・先頭の 0 なし）、`duration` = `d` `h` `m` `s` の部分を各 1 回・この順（例 `1h30m`） | §6.2 は名前だけ。最も狭い解釈を選んだ（特に `cidr` のホスト部と `fqdn` の 1 ラベル拒否） |
 | V2-D10 | メッセージは区分・変数名・パス・期待する型や制約の種類だけ。パスのキーは `fields` の名前（スキーマ由来）だけを出し、`values` のキーは `[<key>]`、未知のキーは名前を出さない。sensitive は区分と変数名だけ | 値から取ったキーも値の一部として扱う（§4.7） |
 | V2-D11 | 最初の違反だけを報告する。変数は名前順、値は深さ優先・リストの添字順・マップのキーのバイト順 | 決定性 |
 | V2-D12 | `absent_unguarded` の静的判定: 参照が `defined(...)` の中、`??` の最後以外のオペランド（参照そのもの）、`&&` で前に `defined(<同じ変数>)`、`||` で前に `!defined(<同じ変数>)` がある場合だけ守られている。それ以外は、その実行で値が与えられていても読み込み時に exit 2。対象は `when`、`changed_when`、補間、template 本文 | 判定を実行ごとの値に依らせない。短絡評価で読まれない形だけを許す |
 | V2-D13 | Absent の参照の連鎖は Absent のまま（`vars.opt.k ?? d` は `d`）。E0 の評価器の `path` を直した（以前は根が Absent だとエラー） | §4.2 の「Absent は参照の連鎖の残りでも Absent のまま」 |
-| V2-D14 | Absent の optional 変数は model の `vars`・由来・`vars explain`・resolved-vars digest に出さない（Phase A）。値を与えれば現れるので、有無は今の digest でも区別される。明示的な表現は Phase B で LOW-3 の canonical form に合わせる | 統合点 I-1 |
+| V2-D14 | Absent の optional 変数は model の `vars`・由来・`vars explain`・表示 / Tunnel 用の resolved-vars digest（`/1`、OD-L3-3 で不変）に出さない。値を与えれば `/1` に項目が増えるので有無は区別される。**ローカル承認の拘束（`sinter-approval-vars/2`）には明示的な項目として入れる**（Phase B、I-1） | 統合点 I-1 |
 | V2-D15 | 途中の層は型の一致だけ（今と同じ）、スキーマ全体は層の合成後の最終値に対して凍結（freeze）の中で検査する。CLI・Tunnel の依頼・承認者・runner は同じ freeze を通る | §6.3 |
-| V2-D16 | スキーマ自体はローカル承認の digest に別に入れない（値は変数の拘束で、スキーマはレシピ本文で決まる）。Tunnel は `recipe_set` の SHA-256 で拘束（§6.5） | 統合点 I-4。Owner / LOW-3 の判断事項 |
+| V2-D16 | （Phase B で改訂）型付き変数のスキーマを**ローカル承認の拘束に値と一緒に入れる**（fail-closed の側。同じ値でもスキーマが違えば別の承認）。型の無い変数の項目は LOW-3 段階 1 と同一（`schema` キーなし）。Tunnel は形式を変えず `recipe_set` の SHA-256 で拘束（OD-L3-3、§6.5） | 統合点 I-4 |
 
-LOW-3 段階 1 との統合点（Phase B で配線する。Phase A では偽の正規化を作っていない）:
+LOW-3 段階 1 との統合点（Phase B で解決。すべて `src/canonical.rs` の API を使い、偽の正規化・独自の符号化はない）:
 
-- **I-1 Absent の拘束**: LOW-3 は「変数が存在しない場合も拘束を省略しない」。optional で Absent の変数を、
-  LOW-3 の canonical form で `{name, absent}` のように明示的に表すかを LOW-3 の API に合わせて決め、digest に入れる。
-- **I-2 型付きの既定値と `--var` の同値**: V2 は値の表現を変えない（暗黙の変換なし）。Phase B で、スキーマで検査した
-  既定値と、同じ値の `--var` が、LOW-3 の canonical form で同じ値の符号化になること（層は OD-L3-4 で別に拘束）を
-  テストで確かめる。
-- **I-3 256 KiB の上限**: `src/varschema.rs` の `CANONICAL_SIZE_INTEGRATION`。LOW-3 の canonical 符号化の長さで測り、
-  超えれば `schema_limit`。
-- **I-4 スキーマの拘束**: ローカル承認の digest にスキーマ（または recipe の digest）を入れるかを LOW-3 と決める
-  （V2-D16）。
-- **I-5 入れ子の型**: `[1.5]` と `["1.5"]` は V2 の検査では区別されるが、V1 の digest では衝突する（LOW-3 調査 G-4）。
-  LOW-3 の型付き正規化で閉じる。
+- **I-1 Absent の拘束（解決）**: `varsresolve::approval_binding` は `Model::absent_vars` の各変数を
+  `{name, absent: true, type, sensitive: false, schema}` の項目として集合に入れる（`value`・`layer`・`file_sha256` を
+  持たないので、どの値の項目とも異なる。null は変数の値にならない）。`variables` の数と `named`（名前と鍵付き digest）
+  にも入る。省略した拘束とは digest が異なる（テスト）。Absent のまま承認し、後で `--var` などで値を与えると
+  接続前に `approval_vars_mismatch: … variables differ: sub`、承認は未使用のまま。
+- **I-2 型付きの既定値と `--var` の同値（解決、テスト）**: レシピ既定値と、実際の `--var` の解析
+  （`parse_cli_vars`）で与えた同じ値（int、float、string `"8080"`、list、map）は、`canonical_value` が同一、スキーマも
+  同一。由来（layer）を揃えると拘束全体が同一になる。layer は OD-L3-4 で別に拘束するので、既定値を同じ値の `--var` で
+  置き換えると不一致（変数名を表示）になる。これは LOW-3 の既定の動作で、V2 は変えていない。
+- **I-3 256 KiB の上限（解決）**: `varschema::MAX_CANONICAL_BYTES`（V2-D8）。`validate` の最後に
+  `canonical::canonical_value` の長さで測る。境界（ちょうど 262144 byte は可、+1 は `schema_limit`）をテスト。
+- **I-4 スキーマの拘束（解決）**: 型付き変数の項目に `schema`（`Schema::binding_json`: 全キーを常に持つ構造の記述。
+  値は符号化しない。canonical 化は `keyed_digest` の writer が行う）を入れる（V2-D16）。Absent の変数のスキーマも入る。
+  `Model::var_schemas` が freeze で型付き変数のスキーマを持つ。Tunnel の形式（request `/2`、approval `/3`、
+  `resolved_vars_digest` `/1`、MCP）は不変（OD-L3-3）。拘束の schema 文字列は `sinter-approval-vars/2` のまま
+  （型の無い変数だけのレシピの拘束は LOW-3 段階 1 と同一。型付き・optional の変数は LOW-3 単独の版では読み込めない
+  ので、既存の承認と食い違う組み合わせはない）。
+- **I-5 入れ子の型（ローカル承認では解決、Tunnel は範囲外）**: ローカル承認の拘束は LOW-3 の `typed_json` を使うので
+  `[1.5]` と `["1.5"]`（マップの中でも）は別の承認になる（LOW-3 のテストと V2 の model レベルのテスト）。Tunnel・表示用の
+  `resolved_vars_digest`（`/1`）の衝突は残る（L3S1-L2。Tunnel は本文も拘束するので実害なし。AB1 の Tunnel `/4` で再評価）。
 
 AUDIT-V1 の LOW（V2 の開始条件、将来機能台帳 §29）: L-4 は DESIGN §19.6 に「鍵なしの digest は値の保護ではない」を
 足した。L-5 は `--var` の値をすべての recipe の合成済みファイルで共有する（`Arc`）ようにした。環境ファイルの合成の

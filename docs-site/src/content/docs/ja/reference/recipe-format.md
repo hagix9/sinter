@@ -204,6 +204,11 @@ vars:
   検査します: `schema_type_mismatch`、`schema_enum`、`schema_range`、`schema_format`、
   `schema_unknown_field`、`schema_missing_field`、`schema_limit`、`required_missing`。
   メッセージに値は出ません。
+- 型付きの値には上限があります: 入れ子 8 段、リストの要素・マップのキー 1024、文字列 64 KiB、
+  値全体 256 KiB（`schema_limit`）。
+- ローカル承認は、型付きの変数のスキーマを値と一緒に拘束し、absent の変数は absent として
+  拘束します。`sinter approve` の後に値を与えたりスキーマを変えたりすると、`apply --approval`
+  は接続の前に止まります（`approval_vars_mismatch`）。
 
 ## plugins
 

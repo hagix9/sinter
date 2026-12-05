@@ -59,9 +59,11 @@ All notable changes to Sinter are documented in this file.
   `schema_limit` (typed values: depth 8, 1024 list elements or `max_items`, 1024 map keys, 64 KiB
   strings); messages show the variable, a schema path and the kind of constraint, never a value (a
   sensitive variable: the class only). Declarations without `type` behave as before. A reference
-  rooted at an Absent value now stays Absent along its keys (`vars.opt.k ?? d`). The 256 KiB bound on a
-  variable's canonical size and the approval binding of Absent variables come with the shared
-  canonical form of LOW-3 stage 1 (not yet in force).
+  rooted at an Absent value now stays Absent along its keys (`vars.opt.k ?? d`). A typed value is also
+  bounded at 256 KiB of the shared typed canonical form (`schema_limit`). A local approval binds each
+  typed variable's schema with its value and binds an Absent optional variable explicitly (never
+  omitted), so giving it a value, or changing a schema, after approval is `approval_vars_mismatch`
+  before any contact. The tunnel formats are unchanged.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented

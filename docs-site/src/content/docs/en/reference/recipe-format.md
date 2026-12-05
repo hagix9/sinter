@@ -208,6 +208,12 @@ vars:
   checked before any host is contacted: `schema_type_mismatch`, `schema_enum`,
   `schema_range`, `schema_format`, `schema_unknown_field`, `schema_missing_field`,
   `schema_limit`, `required_missing`. Messages never show the value.
+- A typed value is bounded: 8 levels of nesting, 1024 list elements or map keys,
+  64 KiB per string and 256 KiB for the whole value (`schema_limit`).
+- A local approval binds each typed variable's schema with its value, and binds an
+  absent variable as absent: giving it a value, or changing its schema, after
+  `sinter approve` makes `apply --approval` stop before contact
+  (`approval_vars_mismatch`).
 
 ## plugins
 
