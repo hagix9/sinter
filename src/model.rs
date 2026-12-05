@@ -448,7 +448,10 @@ impl Prepared {
             ));
         }
         let layer = format!("bundle {bundle_label}");
+        // A typed `required` / `optional` declaration without `value` has no
+        // recipe default to override (provenance only; AUDIT-V2 LOW-1).
         let mut overridden = match &v.source {
+            None if v.value.is_none() => Vec::new(),
             None => vec![crate::varsresolve::LAYER_DEFAULT.to_string()],
             Some(s) => {
                 let mut o = s.overridden.clone();
@@ -572,8 +575,12 @@ impl Prepared {
                     value.type_name()
                 )));
             }
+            // A typed `required` / `optional` declaration without `value` has
+            // no recipe default to override (provenance only; AUDIT-V2 LOW-1).
+            let had_default = v.value.is_some();
             v.value = Some(value.clone());
             let below = match &v.source {
+                None if !had_default => Vec::new(),
                 None => vec![crate::varsresolve::LAYER_DEFAULT.to_string()],
                 Some(s) => {
                     let mut o = s.overridden.clone();
@@ -6661,6 +6668,63 @@ mod v2_schema_tests {
         pr.clone().freeze_default().unwrap();
         let e = err_of(pr.freeze_with(&ov(&[("big", s("x"))])));
         assert!(e.contains("must be list, not string"), "{e}");
+    }
+
+    #[test]
+    fn a_value_for_a_declaration_without_default_overrides_nothing() {
+        // AUDIT-V2 LOW-1: a typed `required` / `optional` declaration has no
+        // recipe default, so the layer that gives it a value overrides
+        // nothing (provenance and `vars explain` only; the approval binding
+        // has no `overridden`).
+        let overridden = |m: &Model, name: &str| -> serde_json::Value {
+            crate::varsresolve::provenance(m)
+                .into_iter()
+                .find(|e| e["name"] == name)
+                .unwrap()["overridden"]
+                .clone()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(d.path(), TYPED)).unwrap();
+        let m = pr
+            .clone()
+            .freeze_with(&ov(&[
+                ("db", s("db.example.com")),
+                ("sub", s("web")),
+                ("port", Value::Int(8081)),
+            ]))
+            .unwrap();
+        assert_eq!(overridden(&m, "db"), serde_json::json!([]));
+        assert_eq!(overridden(&m, "sub"), serde_json::json!([]));
+        // A declaration with a default still records it.
+        assert_eq!(
+            overridden(&m, "port"),
+            serde_json::json!(["recipe default"])
+        );
+        // The bundle layer (here for the optional `sub`; a `required`
+        // variable needs a variables file whatever the bundle gives, DESIGN
+        // §40.5): nothing below it; a later layer overrides the bundle only.
+        let mut b = pr.clone();
+        b.set_bundle_default("sub", &s("web"), "b").unwrap();
+        let mb = b.freeze_with(&ov(&[("db", s("db.example.com"))])).unwrap();
+        assert_eq!(overridden(&mb, "sub"), serde_json::json!([]));
+        let mb2 = b
+            .freeze_with(&ov(&[("db", s("db.example.com")), ("sub", s("api"))]))
+            .unwrap();
+        assert_eq!(overridden(&mb2, "sub"), serde_json::json!(["bundle b"]));
+        // `overridden` is not part of the local approval binding: the old
+        // chain (with "recipe default") binds exactly as the corrected one.
+        let mut old_chain = m.clone();
+        for name in ["db", "sub"] {
+            old_chain
+                .vars
+                .get_mut(name)
+                .unwrap()
+                .source
+                .as_mut()
+                .unwrap()
+                .overridden = vec![crate::varsresolve::LAYER_DEFAULT.to_string()];
+        }
+        assert_eq!(bind(&old_chain), bind(&m));
     }
 
     // ---- Phase B: the local approval binding (design §6.8 I-1..I-5) ----
