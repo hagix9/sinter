@@ -335,6 +335,9 @@ except `--vars-file`, `--limit`, `--plugin-root` and the `--inventory` and `--ho
 | `--inventory <PATH>` (alias `--hosts`) | — | Hosts and groups; each recipe runs only on the hosts its `targets` select. See [Multiple hosts](#multiple-hosts). Mutually exclusive with `--host`. |
 | `--limit <ITEMS>` | — | With `--inventory`: run only on these hosts (a comma-separated list of host names, group names, `host:<name>`, `group:<name>` and patterns). See [Limiting a run](#limiting-a-run). |
 | `--vars-file <PATH>` | — | Variables file (YAML or TOML) with values for the whole run, per inventory group and per host, for variables the recipes declare. See [Host and group variables](#host-and-group-variables). |
+| `--env <NAME>` | — | *v1.18.0+.* The environment of a project file with `environments` (required there). See [Environments](#environments-and-command-line-variables). |
+| `--var NAME=VALUE` | — | *v1.18.0+.* One variable's value (a YAML literal of exactly the declared type); repeatable, at most 64. Not for secrets. |
+| `--expect-vars-digest <HEX>` | — | *v1.18.0+.* Stop before contact unless the run's resolved-variables digest is this one. |
 | `-p`, `--port <PORT>` | inventory, ssh_config `Port`, else `22` | SSH port. |
 | `-u`, `--user <USER>` | inventory, ssh_config `User`, else `$USER` | SSH user. |
 | `--known-hosts <PATH>` | inventory, ssh_config `UserKnownHostsFile`, else `~/.ssh/known_hosts` | Host-key database (strict). |
@@ -987,6 +990,78 @@ output is empty.
 - A file with only `version: 1` changes no value or result; only the way
   some static recipe errors are reported differs (a `recipe <recipe> @ <host>:`
   prefix, the final `variables: ...` line and, in a bundle, their order).
+
+### Environments and command-line variables
+
+*From v1.18.0.* A project file may declare environments; each one is a
+variables file and is bound to its inventory:
+
+```yaml
+version: 1
+recipe_paths: [./recipes]
+environments:
+  dir: ./environments          # default
+  names: [dev, prod]
+  common: common               # optional: environments/common.yaml for every environment
+  bind:
+    dev:  { inventory: ./inventories/dev.yaml }
+    prod: { inventory: ./inventories/prod.yaml }
+```
+
+```sh
+sinter plan  site --env prod
+sinter apply site @web --env prod --var app_port=8081
+sinter vars explain site --env prod [--format json]
+```
+
+- With `environments`, plan, apply, audit, validate and `vars explain` need
+  `--env` (`environment_required`, exit 2). There is no default environment
+  and nothing falls back to one; only that environment's file and the common
+  file are read. An unknown name is `environment_unknown`; `--env` without
+  `environments` (or with `--no-config`) is `environment_not_configured`.
+- Every name needs `bind.<name>.inventory` (`environment_unbound`). The
+  environment selects that inventory: another `--inventory` is
+  `environment_inventory_mismatch`, `--host` is `environment_host_refused`.
+  `environments` and a top-level `inventory` exclude each other.
+- Precedence, lowest first: the recipe default, a bundle's `vars`, the
+  environment's common file, the environment's file, `vars_files` (or the
+  recipe's `recipe_vars`), `--vars-file`, `--var`. Inside the files the
+  layers of [Host and group variables](#host-and-group-variables) apply.
+  Values are replaced whole.
+- A later file may not override a value an environment file gives, in any
+  layer: exit 2 `environment_value_shadowed` (no value is shown). Write a
+  per-host value in the environment file's own `hosts`. `--var` may override
+  it.
+- `--var NAME=VALUE`: one YAML literal of exactly the declared type
+  (`--var port=8080` is an integer, `--var 'name="8080"'` a string; null and
+  empty values are refused). Undeclared names (whatever `strict_vars` says),
+  sensitive variables and a name given twice are exit 2; at most 64 options
+  of at most 64 KiB. No diagnostic shows the value. Command lines end up in
+  shell history: never pass secrets.
+- A bundle may hold `vars:` with defaults for variables its recipes declare
+  (an undeclared name, another type or a sensitive variable is exit 2).
+- `vars.environment` holds the `--env` name. The name `environment` is
+  reserved: a recipe declaring it is `reserved_variable_name`, a file or
+  `--var` giving it is `environment_reserved`. Without `--env` it is absent:
+  `defined(vars.environment)` is false, `vars.environment ?? "none"` gives
+  the default, and an unguarded use is an error (`absent_unguarded`): in a
+  field that is fixed before contact (such as `path`) the run stops before
+  any host is contacted; in a field evaluated while the run executes (such
+  as `content`) it stops when that resource is evaluated, after the host was
+  contacted.
+- `sinter vars explain` runs the checks plan runs before it contacts a host
+  and shows, per recipe and host, each variable's value (`<redacted>` when
+  sensitive), type, layer, file with SHA-256 and the layers it overrides.
+  Nothing is contacted.
+- With `--env`, `--var` or `--expect-vars-digest`, plan, apply, audit and
+  validate print `vars: environment <e>, <n> variable(s), digest
+  sha256:<hex>` and add `variables` to the JSON (layers and files, no
+  values). `apply --expect-vars-digest <hex>` stops before contact with
+  `vars_digest_mismatch` when the resolution differs. A local approval made
+  with these options binds the environment and every resolved value:
+  `apply --approval` with other values, another environment, or without
+  them, is exit 2 `approval_vars_mismatch` before contact, and the approval
+  stays unused.
 
 ## Project file
 

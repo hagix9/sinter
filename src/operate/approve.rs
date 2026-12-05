@@ -91,6 +91,16 @@ pub fn bootstrap_policy(store_path: &Path) -> Result<Policy> {
 /// owned by root (or this user) and not writable by others; no symbolic
 /// link is followed.
 pub fn read_published(policy: &Policy, name: &str) -> Result<Vec<u8>> {
+    read_published_opt(policy, name)?.ok_or_else(|| {
+        err(format!(
+            "{} is not a published recipe or variables file",
+            name
+        ))
+    })
+}
+
+/// [`read_published`], with `None` when no recipe root has the file.
+pub fn read_published_opt(policy: &Policy, name: &str) -> Result<Option<Vec<u8>>> {
     if !request::file_name_ok(name) {
         return Err(err("invalid published file name"));
     }
@@ -121,15 +131,140 @@ pub fn read_published(policy: &Policy, name: &str) -> Result<Vec<u8>> {
                         root, name
                     )));
                 }
-                return Ok(bytes);
+                return Ok(Some(bytes));
             }
             Some(_) => return Err(err(format!("{}/{}: not a regular file", root, name))),
         }
     }
-    Err(err(format!(
-        "{} is not a published recipe or variables file",
-        name
-    )))
+    Ok(None)
+}
+
+/// The environment stems of a request for `environment` (v1.18.0 V1): the
+/// policy's `environment_common`, then the environment. Derived from the
+/// policy alone, never from the request.
+pub fn environment_stems<'a>(policy: &'a Policy, environment: &'a str) -> Vec<&'a str> {
+    policy
+        .operate
+        .environment_common
+        .as_deref()
+        .into_iter()
+        .chain(std::iter::once(environment))
+        .collect()
+}
+
+/// The published file of an environment stem: exactly one of
+/// `environment-<stem>.yaml`, `.yml`, `.toml` in the recipe roots.
+pub fn published_environment_file(policy: &Policy, stem: &str) -> Result<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    for ext in ["yaml", "yml", "toml"] {
+        let name = format!("environment-{}.{}", stem, ext);
+        if let Some(bytes) = read_published_opt(policy, &name)? {
+            found.push((name, bytes));
+        }
+    }
+    match found.len() {
+        1 => Ok(found.pop().expect("one")),
+        0 => Err(err(format!(
+            "environment_file_missing: no published environment file environment-{}.yaml, .yml or .toml",
+            stem
+        ))),
+        _ => Err(err(format!(
+            "environment_file_ambiguous: more than one published environment file for {}",
+            stem
+        ))),
+    }
+}
+
+/// The environment rules of a request (v1.18.0 V1, DESIGN §43.4), before any
+/// model is built or any host is contacted: every target's policy names the
+/// request's environment (a target with an environment takes only requests
+/// for it, one without takes none that names an environment), and the
+/// environment files are exactly the policy's stems in the policy's order.
+/// With `check_published`, each file must equal the one published file of
+/// its stem (approver); the runner checks the structure only.
+pub fn check_environment(req: &Request, policy: &Policy, check_published: bool) -> Result<()> {
+    for t in &req.targets {
+        let tp = policy.target(t)?;
+        match (tp.environment.as_deref(), req.environment.as_deref()) {
+            (Some(want), None) => {
+                return Err(err(format!(
+                    "request refused: environment_required_by_target: target {} takes only requests for environment {}",
+                    t, want
+                )))
+            }
+            (Some(want), Some(got)) if want != got => {
+                return Err(err(format!(
+                    "request refused: environment_mismatch: target {} takes only requests for environment {}, not {}",
+                    t, want, got
+                )))
+            }
+            (None, Some(got)) => {
+                return Err(err(format!(
+                    "request refused: environment_not_configured: target {} names no environment in the policy, so a request for environment {} cannot use it",
+                    t, got
+                )))
+            }
+            _ => {}
+        }
+    }
+    let Some(env) = req.environment.as_deref() else {
+        if !req.environment_files.is_empty() {
+            return Err(err(
+                "request refused: environment files without an environment",
+            ));
+        }
+        return Ok(());
+    };
+    let stems = environment_stems(policy, env);
+    if stems.len() != req.environment_files.len()
+        || stems
+            .iter()
+            .zip(&req.environment_files)
+            .any(|(s, f)| super::environment_stem(&f.name) != Some(*s))
+    {
+        return Err(err(format!(
+            "request refused: environment_files_mismatch: the environment files of environment {} are not the ones the policy derives ({}), in that order",
+            env,
+            stems
+                .iter()
+                .map(|s| format!("environment-{}", s))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    if check_published {
+        for (stem, f) in stems.iter().zip(&req.environment_files) {
+            let (name, bytes) = published_environment_file(policy, stem)?;
+            if name != f.name || bytes != f.text.as_bytes() {
+                return Err(err(format!(
+                    "request refused: the environment file {} differs from the published file {}",
+                    f.name, name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The variables input of a request, for [`super::plan::load_for_hosts`].
+pub fn tunnel_vars_parts(req: &Request) -> Vec<(&str, &str)> {
+    req.environment_files
+        .iter()
+        .map(|f| (f.name.as_str(), f.text.as_str()))
+        .collect()
+}
+
+/// The `vars_digest` of an approval body (v1.18.0 V1): the digest of the
+/// list of variables files, environment files first, each by name and
+/// SHA-256.
+pub fn vars_list_digest(req: &Request) -> String {
+    super::digest(&J::Array(
+        req.environment_files
+            .iter()
+            .chain(req.vars.iter())
+            .map(|f| json!({"name": f.name, "sha256": f.sha256}))
+            .collect(),
+    ))
 }
 
 /// §11 H-3: rebuild every host's model from the verified texts and check
@@ -160,16 +295,23 @@ pub fn verify_request_locally(
     for h in &req.hosts {
         policy.target(&h.host)?;
     }
-    // Every host's model, and the variables file's static gate (Z-1), from
+    check_environment(req, policy, check_published)?;
+    // Every host's model, and the variables files' static gate (Z-1), from
     // the request and the policy alone: the same result as the request tool.
     let policy_targets: std::collections::BTreeSet<String> =
         policy.targets.keys().cloned().collect();
+    let env_parts = tunnel_vars_parts(req);
     let loaded = super::plan::load_for_hosts(
         &req.recipe.name,
         &req.recipe.text,
-        req.vars
-            .as_ref()
-            .map(|v| (v.name.as_str(), v.text.as_str())),
+        &super::plan::TunnelVars {
+            environment: req.environment.as_deref(),
+            environment_files: &env_parts,
+            vars: req
+                .vars
+                .as_ref()
+                .map(|v| (v.name.as_str(), v.text.as_str())),
+        },
         &policy_targets,
         &req.targets,
     )?;
@@ -186,6 +328,18 @@ pub fn verify_request_locally(
         if super::plan::model_digest(&model) != h.model_digest {
             return Err(err(format!(
                 "request refused: host {}: the model digest differs from the recipe and variables",
+                h.host
+            )));
+        }
+        if super::plan::resolved_vars_digest(
+            req.environment.as_deref(),
+            &req.recipe.name,
+            &h.host,
+            &model,
+        ) != h.resolved_vars_digest
+        {
+            return Err(err(format!(
+                "request refused: host {}: the resolved-variables digest differs from the recipe, environment and variables",
                 h.host
             )));
         }
@@ -266,6 +420,7 @@ pub fn body(
             json!({
                 "host": h.host,
                 "model_digest": h.model_digest,
+                "resolved_vars_digest": h.resolved_vars_digest,
                 // Bound too (audit L-4): the approver cannot recompute the
                 // handlers a plan would run, so the runner's re-plan must
                 // reproduce exactly the list that was shown.
@@ -289,7 +444,8 @@ pub fn body(
         "sinter_version": env!("CARGO_PKG_VERSION"),
         "operation": "apply",
         "recipe_set": [{"name": req.recipe.name, "normalized_sha256": req.recipe.sha256}],
-        "vars_digest": req.vars.as_ref().map(|v| v.sha256.clone()).unwrap_or_default(),
+        "environment": req.environment,
+        "vars_digest": vars_list_digest(req),
         "model_digest": model_digest,
         "targets": targets,
         "executor": {
@@ -314,10 +470,12 @@ pub fn body_matches_request(b: &J, req: &Request) -> Result<()> {
         "sinter_version": req.sinter_version,
         "operation": req.operation,
         "recipe_set": [{"name": req.recipe.name, "normalized_sha256": req.recipe.sha256}],
-        "vars_digest": req.vars.as_ref().map(|v| v.sha256.clone()).unwrap_or_default(),
+        "environment": req.environment,
+        "vars_digest": vars_list_digest(req),
         "high_risk": req.high(),
         "plan": req.hosts.iter().map(|h| json!({
             "host": h.host, "model_digest": h.model_digest,
+            "resolved_vars_digest": h.resolved_vars_digest,
             "handlers_pending": h.handlers_pending,
             "resources": h.resources.iter().map(|r| json!({
                 "id": r.id, "type": r.type_, "class": r.class, "change_digest": r.change_digest,
@@ -352,6 +510,7 @@ fn body_shape(b: &J) -> Result<J> {
         "sinter_version",
         "operation",
         "recipe_set",
+        "environment",
         "vars_digest",
         "model_digest",
         "targets",
@@ -424,6 +583,17 @@ pub fn render_with(req: &Request, body: &J, digest: &str, profile: Option<&str>)
         &format!("{} sha256={}", req.recipe.name, req.recipe.sha256),
     );
     r.block(&format!("recipe {}", req.recipe.name), &req.recipe.text);
+    match &req.environment {
+        Some(e) => r.line("environment: ", e),
+        None => r.line("environment: ", "(none)"),
+    }
+    for f in &req.environment_files {
+        r.line(
+            "environment file: ",
+            &format!("{} sha256={}", f.name, f.sha256),
+        );
+        r.block(&format!("environment file {}", f.name), &f.text);
+    }
     if let Some(v) = &req.vars {
         r.line("variables: ", &format!("{} sha256={}", v.name, v.sha256));
         r.block(&format!("variables {}", v.name), &v.text);
@@ -457,6 +627,10 @@ pub fn render_with(req: &Request, body: &J, digest: &str, profile: Option<&str>)
         r.line(
             "",
             &format!("=== plan of host {} (model {}) ===", h.host, h.model_digest),
+        );
+        r.line(
+            "  resolved variables: ",
+            &format!("sha256={}", h.resolved_vars_digest),
         );
         for rec in &h.resources {
             r.line(

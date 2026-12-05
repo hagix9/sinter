@@ -68,7 +68,8 @@ below. Use clearly marked placeholders (`<path-to-secret.age>`).
   and diagnostics. It does **not** encrypt the recipe: a value written there
   is plaintext in the repository.
 - Variables files (`--vars-file`) are plain text and cannot set sensitive
-  variables.
+  variables. Neither can `--var` (v1.18.0+); command-line values end up in
+  shell history and process lists, so never pass secrets with it.
 - Redaction can have defects: the text `plan` diff of `systemd_timer`
   (released in v1.15.0) showed a value derived from a sensitive variable;
   this was fixed in v1.16.0. If plan output of such a recipe was saved

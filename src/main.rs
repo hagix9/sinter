@@ -108,6 +108,8 @@ enum Command {
     /// `remove` takes them out again. None of them reads a recipe, contacts a
     /// host or enables a plugin (a recipe does, with `plugins:`).
     Plugin(PluginArgs),
+    /// Show where each variable of a run comes from (DESIGN §19.6). Read-only.
+    Vars(VarsArgs),
     /// Approve an approval request on this terminal (DESIGN §43.4).
     ///
     /// Shows every resource of the request and asks for the first 16 hex
@@ -438,6 +440,25 @@ struct PluginVerifyArgs {
     /// Print one JSON document on stdout (messages stay on stderr).
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args, Debug)]
+struct VarsArgs {
+    #[command(subcommand)]
+    command: VarsCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum VarsCommand {
+    /// Show, for every execution (recipe, host), each variable's final value,
+    /// type, layer, file with its SHA-256 and the layers it overrides.
+    ///
+    /// Runs the static gate plan runs before it contacts a host, with the same
+    /// options (--env, --var, --vars-file, --inventory, a selector, ...);
+    /// nothing is contacted and ssh is not run. A sensitive value is shown as
+    /// <redacted>. The digest is the one plan and apply print and
+    /// --expect-vars-digest takes.
+    Explain(ValidateArgs),
 }
 
 #[derive(Args, Debug)]
@@ -885,6 +906,25 @@ struct ExecOpts {
     /// A variable no recipe of this run declares is an error, not a warning.
     #[arg(long)]
     strict_vars: bool,
+    /// The environment to use, one of the project file's `environments`
+    /// names. Required when the project file has `environments` (there is no
+    /// default environment); refused otherwise. It selects the environment's
+    /// files (below `vars_files`, `recipe_vars` and --vars-file, which may
+    /// not override their values) and its bound inventory (--host and any
+    /// other --inventory are refused).
+    #[arg(long = "env", value_name = "NAME")]
+    env: Option<String>,
+    /// Give a declared variable a value (may be repeated, at most 64): one
+    /// YAML literal, typed exactly as written (8080 is an integer,
+    /// '"8080"' a string). Above every file. Not for sensitive variables;
+    /// the value appears in shell history and process lists, never in
+    /// Sinter's output.
+    #[arg(long = "var", value_name = "NAME=VALUE")]
+    var: Vec<String>,
+    /// Stop before contacting any host unless the run's resolved-variables
+    /// digest (shown by plan and `sinter vars explain`) is this one.
+    #[arg(long, value_name = "SHA256")]
+    expect_vars_digest: Option<String>,
     /// Project file to use [default: sinter.yaml, .yml or .toml in the
     /// current directory; parents are never searched].
     #[arg(long, value_name = "PATH", conflicts_with = "no_config")]
@@ -941,6 +981,13 @@ struct Resolved {
     recipe_vars_used: OnceLock<Vec<(String, Vec<PathBuf>)>>,
     /// Warnings of the variables gate, for JSON output.
     vars_warnings: OnceLock<Vec<String>>,
+    /// `--env` (v1.18.0 V1), once checked against the project file.
+    environment: Option<String>,
+    /// The files of that environment, lowest precedence first.
+    environment_files: Vec<PathBuf>,
+    /// The resolved variables of the run (provenance and digests), set by the
+    /// variables gate.
+    vars_summary: OnceLock<VarsSummary>,
     /// The checked exclusions, set once before anything is resolved.
     skips: OnceLock<SkipPlan>,
 }
@@ -962,7 +1009,51 @@ impl ExecOpts {
     /// Whether the run goes through the variables gate: a variables file, or
     /// the project file's `recipe_vars`.
     fn has_vars(&self) -> bool {
-        !self.vars_file.is_empty() || self.resolved.recipe_vars.is_some()
+        !self.vars_file.is_empty() || self.resolved.recipe_vars.is_some() || self.uses_v1_vars()
+    }
+
+    /// Whether the run uses what v1.18.0 V1 added: an environment, `--var`
+    /// or `--expect-vars-digest`. Only such runs show the resolved variables
+    /// in their output (other output is unchanged).
+    fn uses_v1_vars(&self) -> bool {
+        self.resolved.environment.is_some()
+            || !self.var.is_empty()
+            || self.expect_vars_digest.is_some()
+    }
+}
+
+/// The resolved variables of a run (v1.18.0 V1): the environment, the run's
+/// digest and, per execution, its digest and provenance (no values).
+#[derive(Debug, Clone)]
+struct VarsSummary {
+    environment: Option<String>,
+    digest: String,
+    variables: usize,
+    executions: Vec<(String, String, String, Vec<serde_json::Value>)>,
+}
+
+impl VarsSummary {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "environment": self.environment,
+            "resolved_vars_digest": self.digest,
+            "variable_count": self.variables,
+            "resolved": self.executions.iter().map(|(recipe, host, digest, vars)| serde_json::json!({
+                "recipe": recipe,
+                "host": host,
+                "resolved_vars_digest": digest,
+                "vars": vars,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "vars: environment {}, {} variable(s), digest sha256:{}",
+            self.environment.as_deref().unwrap_or("(none)"),
+            self.variables,
+            self.digest
+        )
     }
 }
 
@@ -998,6 +1089,13 @@ fn apply_project(
     let mut selector = selector.map(str::to_string);
     let project = load_project(exec.config.as_deref(), exec.no_config)?;
     let Some(project) = project else {
+        if exec.env.is_some() {
+            return Err(SinterError::schema(if exec.no_config {
+                "environment_not_configured: --env needs the project file's environments, and --no-config ignores the project file".to_string()
+            } else {
+                "environment_not_configured: --env needs a project file with environments, and there is none".to_string()
+            }));
+        }
         if !exec.no_config {
             note_unused_parent_project();
         }
@@ -1013,10 +1111,77 @@ fn apply_project(
     exec.resolved.strict_vars = project.strict_vars;
     exec.resolved.backup_dir = project.backup_directory.clone();
     let cli_inventory = exec.inventory.is_some();
+    // v1.18.0 V1 (DESIGN §19.6): with `environments`, `--env` is required and
+    // names one of them (no default, no fallback); it brings the
+    // environment's files and its bound inventory.
+    let project_inventory: Option<PathBuf> = match &project.environments {
+        None => {
+            if exec.env.is_some() {
+                return Err(SinterError::schema(format!(
+                    "environment_not_configured: --env needs environments in project file {}, which has none",
+                    project.path.display()
+                )));
+            }
+            project.inventory.clone()
+        }
+        Some(envs) => {
+            let Some(env) = exec.env.clone() else {
+                return Err(SinterError::schema(format!(
+                    "environment_required: project file {} defines environments ({}); name one with --env (there is no default environment)",
+                    project.path.display(),
+                    envs.names.join(", ")
+                )));
+            };
+            if !envs.names.contains(&env) {
+                return Err(SinterError::schema(format!(
+                    "environment_unknown: --env {} is not one of the environments of project file {} ({})",
+                    if sinter::project::valid_environment_name(&env) {
+                        sanitize_line(&env)
+                    } else {
+                        "(an invalid name, not shown)".to_string()
+                    },
+                    project.path.display(),
+                    envs.names.join(", ")
+                )));
+            }
+            if exec.host.is_some() {
+                return Err(SinterError::schema(format!(
+                    "environment_host_refused: --host cannot be used with --env {env}: environment {env} runs on the hosts of its bound inventory only"
+                )));
+            }
+            let bound = envs.bind.get(&env).cloned().ok_or_else(|| {
+                SinterError::schema(format!(
+                    "environment_unbound: environment {env} has no inventory"
+                ))
+            })?;
+            check_named_file(&bound)?;
+            if let Some(cli) = &exec.inventory {
+                let same = match (std::fs::canonicalize(cli), std::fs::canonicalize(&bound)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                if !same {
+                    return Err(SinterError::schema(format!(
+                        "environment_inventory_mismatch: --inventory {} is not the inventory environment {env} is bound to ({})",
+                        sanitize_line(&cli.display().to_string()),
+                        bound.display()
+                    )));
+                }
+                // The bound inventory is read under the rules of a file the
+                // project file names, whoever else named it; naming it on the
+                // command line still names the hosts (DESIGN §40.4).
+                exec.inventory = Some(bound.clone());
+                exec.resolved.inventory_from_project = true;
+            }
+            exec.resolved.environment_files = envs.files_of(&env)?;
+            exec.resolved.environment = Some(env);
+            Some(bound)
+        }
+    };
     // `--host` means that host: the project's hosts do not come into it.
     if exec.host.is_none() {
         if !cli_inventory {
-            if let Some(path) = &project.inventory {
+            if let Some(path) = &project_inventory {
                 check_named_file(path)?;
                 exec.inventory = Some(path.clone());
                 exec.resolved.inventory_from_project = true;
@@ -1025,8 +1190,7 @@ fn apply_project(
         if selector.is_none() && exec.limit.is_none() && !cli_inventory {
             // An apply that names no host must not reach machines because of a file
             // nobody on this command line mentioned (DESIGN §40.4).
-            let reaches = project.default_target.as_deref().or(project
-                .inventory
+            let reaches = project.default_target.as_deref().or(project_inventory
                 .as_ref()
                 .map(|_| "the targets of the recipes"));
             if let (Some(what), Some(Phase::Apply), false) =
@@ -1106,15 +1270,28 @@ fn print_resolved(recipe: &Path, selector: Option<&str>, exec: &ExecOpts, format
             sanitize_line(&recipe.display().to_string()),
             sanitize_line(&recipe_how(&exec.resolved))
         ));
+        if let Some(env) = &exec.resolved.environment {
+            lines.push(format!("environment: {} (--env)", sanitize_line(env)));
+            for f in &exec.resolved.environment_files {
+                lines.push(format!(
+                    "vars: {} (environment {})",
+                    sanitize_line(&f.display().to_string()),
+                    sanitize_line(env)
+                ));
+            }
+        }
         // With a selector the inventory is shown when it is loaded.
         match (selector, &exec.inventory) {
             (None, Some(inv)) => lines.push(format!(
                 "inventory: {} ({})",
                 sanitize_line(&inv.display().to_string()),
-                if exec.resolved.inventory_from_project {
-                    "project file"
-                } else {
-                    "--inventory"
+                match (
+                    &exec.resolved.environment,
+                    exec.resolved.inventory_from_project
+                ) {
+                    (Some(_), _) => "bound to the environment".to_string(),
+                    (None, true) => "project file".to_string(),
+                    (None, false) => "--inventory".to_string(),
                 }
             )),
             (None, None) => lines.push(format!("target: {}", sanitize_line(one_target_name(exec)))),
@@ -1185,6 +1362,16 @@ fn resolved_json(recipe: &Path, exec: &ExecOpts) -> Option<serde_json::Value> {
         "backup_directory": exec.backup_store(),
     }))
     .map(|mut v| {
+        // Only with an environment, so other documents are unchanged.
+        if let Some(env) = &r.environment {
+            v["environment"] = serde_json::json!({
+                "name": env,
+                "files": r.environment_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            });
+            if v["inventory"].is_object() {
+                v["inventory"]["source"] = serde_json::json!("environment");
+            }
+        }
         // Only with `recipe_vars`, so other documents are unchanged.
         if r.recipe_vars.is_some() {
             v["recipe_vars"] = match r.recipe_vars_used.get() {
@@ -1229,6 +1416,22 @@ fn add_run_extras(doc: &mut serde_json::Value, recipe: &Path, exec: &ExecOpts) {
     }
     if let Some(w) = exec.resolved.vars_warnings.get().filter(|w| !w.is_empty()) {
         doc["vars_warnings"] = serde_json::json!(w);
+    }
+    // v1.18.0 V1: only for runs with an environment, --var or
+    // --expect-vars-digest, so other documents are unchanged. Names, types,
+    // layers, files and digests; never a value.
+    if exec.uses_v1_vars() {
+        if let Some(sum) = exec.resolved.vars_summary.get() {
+            let v = sum.json();
+            match doc.get_mut("variables").and_then(|x| x.as_object_mut()) {
+                Some(obj) => {
+                    for (k, val) in v.as_object().into_iter().flatten() {
+                        obj.insert(k.clone(), val.clone());
+                    }
+                }
+                None => doc["variables"] = v,
+            }
+        }
     }
 }
 
@@ -1471,6 +1674,24 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Audit(mut a) => {
             a.target.audit_strict = a.audit_policy == "strict";
             run_phase(Phase::Audit, &a.target)
+        }
+        Command::Vars(VarsArgs {
+            command: VarsCommand::Explain(a),
+        }) => {
+            let (recipe, selector, exec) = apply_project(
+                None,
+                &a.recipe,
+                selector_of(&a.selector).as_deref(),
+                &a.exec,
+            )?;
+            let a = ValidateArgs {
+                recipe,
+                selector: selector.into_iter().collect(),
+                exec,
+                format: a.format,
+                verbose: a.verbose,
+            };
+            vars_explain(&a)
         }
         Command::Secrets(a) => secrets_command(a),
         Command::Skills(a) => skills_command(a),
@@ -2431,6 +2652,103 @@ fn validate(a: &ValidateArgs) -> Result<u8, SinterError> {
     )
 }
 
+/// `sinter vars explain` (DESIGN §19.6): the static gate of plan, then every
+/// execution's variables with their provenance. Nothing is contacted.
+fn vars_explain(a: &ValidateArgs) -> Result<u8, SinterError> {
+    use sinter::varsresolve::{provenance, value_json};
+    let format = parse_format(&a.format)?;
+    let selector = selector_of(&a.selector);
+    let selector = selector.as_deref();
+    exclusive_target_options(&a.exec, selector)?;
+    let limit = limit_option(&a.exec, selector)?;
+    let gate = vars_gate(&a.recipe, &a.exec, &a.exec.vars_file, &limit, format)?;
+    let summary = a
+        .exec
+        .resolved
+        .vars_summary
+        .get()
+        .ok_or_else(|| model_mismatch("the variables were not resolved"))?;
+    if summary.executions.len() != gate.frozen.len() {
+        return Err(model_mismatch(
+            "the resolved variables do not match the executions",
+        ));
+    }
+    let mut executions = Vec::with_capacity(gate.frozen.len());
+    for (f, (label, host, digest, _)) in gate.frozen.iter().zip(&summary.executions) {
+        if &f.host != host {
+            return Err(model_mismatch(
+                "the resolved variables do not match the executions",
+            ));
+        }
+        let mut vars = provenance(&f.model);
+        for (entry, v) in vars.iter_mut().zip(f.model.vars.values()) {
+            entry["value"] = if v.sensitive {
+                serde_json::json!("<redacted>")
+            } else {
+                value_json(&v.value)
+            };
+        }
+        executions.push((label.clone(), host.clone(), digest.clone(), vars));
+    }
+    match format {
+        OutputFormat::Json => {
+            let doc = serde_json::json!({
+                "command": "vars explain",
+                "status": "ok",
+                "environment": summary.environment,
+                "resolved_vars_digest": summary.digest,
+                "executions": executions.iter().map(|(r, h, d, v)| serde_json::json!({
+                    "recipe": r, "host": h, "resolved_vars_digest": d, "vars": v,
+                })).collect::<Vec<_>>(),
+            });
+            println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+        }
+        OutputFormat::Text => {
+            if !a.exec.uses_v1_vars() {
+                println!("{}", sanitize_line(&summary.line()));
+            }
+            for (r, h, d, vars) in &executions {
+                println!(
+                    "recipe {} on {} (digest sha256:{})",
+                    sanitize_line(r),
+                    sanitize_line(h),
+                    d
+                );
+                if vars.is_empty() {
+                    println!("  (no variables)");
+                }
+                for v in vars {
+                    let value = match &v["value"] {
+                        serde_json::Value::String(s) if v["sensitive"] == true => s.clone(),
+                        other => other.to_string(),
+                    };
+                    let file = match (v["file"].as_str(), v["file_sha256"].as_str()) {
+                        (Some(f), Some(d)) => format!(" {} sha256:{}", f, d),
+                        (Some(f), None) => format!(" {}", f),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "  {} = {} ({}; {}{})",
+                        sanitize_line(v["name"].as_str().unwrap_or("?")),
+                        sanitize_line(&value),
+                        v["type"].as_str().unwrap_or("?"),
+                        sanitize_line(v["layer"].as_str().unwrap_or("?")),
+                        sanitize_line(&file),
+                    );
+                    if let Some(over) = v["overridden"].as_array().filter(|o| !o.is_empty()) {
+                        let list: Vec<String> = over
+                            .iter()
+                            .map(|o| sanitize_line(o.as_str().unwrap_or("?")))
+                            .collect();
+                        println!("      overrides: {}", list.join(", "));
+                    }
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// A recipe's warnings to show, and how many more are left out.
 fn shown_warnings(vars: Option<&VarsReport>, i: usize, u: &RecipeUnit) -> (Vec<String>, usize) {
     match vars {
@@ -2650,12 +2968,39 @@ fn print_validate(
         }
     }
     if format == OutputFormat::Text {
-        if let Some(v) = vars.filter(|v| v.files.is_empty()) {
+        // The environment's files are checked by the same gate (v1.18.0 V1;
+        // AUDIT-V1 L-1): they are named here, and "no variables file
+        // applies" is said only when none did.
+        let r = &a.exec.resolved;
+        if let (Some(v), Some(env)) = (vars, r.environment.as_deref()) {
+            let files: Vec<String> = r
+                .environment_files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
             println!(
-                "{}: no variables file applies to the recipes of this run (recipe_vars): {} execution(s)",
+                "{}: environment {}: file{} {} checked: {} execution(s)",
                 style::status("ok", color),
+                sanitize_line(env),
+                if files.len() == 1 { "" } else { "s" },
+                sanitize_line(&files.join(", ")),
                 v.executions
             );
+        }
+        if let Some(v) = vars.filter(|v| v.files.is_empty()) {
+            if r.recipe_vars.is_some() {
+                println!(
+                    "{}: no variables file applies to the recipes of this run (recipe_vars): {} execution(s)",
+                    style::status("ok", color),
+                    v.executions
+                );
+            } else if r.environment.is_none() {
+                println!(
+                    "{}: no variables file applies to the recipes of this run: {} execution(s)",
+                    style::status("ok", color),
+                    v.executions
+                );
+            }
         } else if let Some(v) = vars {
             println!(
                 "{}: variables file{} {} checked: {} execution(s)",
@@ -2993,6 +3338,7 @@ fn run_one_target(
             session.end(run_outcome_of(&executed));
             let outcome = executed?;
             let extras = resolved_json(&a.recipe, &a.exec).is_some()
+                || a.exec.uses_v1_vars()
                 || a.exec.skips().is_some()
                 || a.exec
                     .resolved
@@ -3356,16 +3702,59 @@ fn vars_gate(
 ) -> Result<VarsGate, SinterError> {
     use sinter::varsfile::{
         freeze_executions_per_recipe, freeze_executions_with, load_vars_file, merge_vars_files,
-        Mode as VarsMode, Problems, Scope, UnknownVars,
+        Mode as VarsMode, Problems, Scope, UnknownVars, VarsFile,
     };
-    let prepared = prepare_source_with_plugins(recipe, &plugin_ctx(exec))?;
+    let environment = exec.resolved.environment.as_deref();
+    // `--var` first: its syntax needs nothing else (v1.18.0 V1).
+    let cli_vars =
+        sinter::varsresolve::parse_cli_vars(&exec.var).map_err(|p| static_failure(Problems(p)))?;
+    if let Some(want) = &exec.expect_vars_digest {
+        if !(want.len() == 64 && want.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(SinterError::schema(
+                "--expect-vars-digest takes the 64 hex digits of a resolved-variables digest",
+            ));
+        }
+    }
+    let mut prepared = prepare_source_with_plugins(recipe, &plugin_ctx(exec))?;
     let inventory = match &exec.inventory {
         _ if limit.is_selector() => Some(selector_inventory(recipe, exec, format)?),
         Some(p) => Some(load_exec_inventory(p, exec)?),
         None => None,
     };
+    // The environment's files (v1.18.0 V1), lowest precedence first, marked
+    // as environment files for the rule that no later file overrides them.
+    let mut env_files: Vec<VarsFile> = Vec::new();
+    {
+        let mut unreadable = Vec::new();
+        for path in &exec.resolved.environment_files {
+            match load_vars_file(path) {
+                Ok(mut f) => {
+                    f.mark_environment();
+                    env_files.push(f);
+                }
+                Err(Problems(p)) => unreadable.extend(p),
+            }
+        }
+        if !unreadable.is_empty() {
+            return Err(static_failure(Problems(unreadable)));
+        }
+    }
     let per_recipe = match &exec.resolved.recipe_vars {
-        Some(rv) => Some(recipe_vars_files(rv, &prepared.units, exec, format)?),
+        Some(rv) => Some(
+            recipe_vars_files(rv, &prepared.units, exec, format)?
+                .into_iter()
+                .map(|own| {
+                    if env_files.is_empty() {
+                        return own;
+                    }
+                    let mut all = env_files.clone();
+                    all.push(own);
+                    let mut m = merge_vars_files(all).unwrap_or_else(VarsFile::empty);
+                    m.environment_names_checked = true;
+                    m
+                })
+                .collect::<Vec<_>>(),
+        ),
         None => None,
     };
     let vars = match &per_recipe {
@@ -3373,7 +3762,7 @@ fn vars_gate(
         None => {
             // Every file is read and checked, so all their problems are
             // reported at once.
-            let mut files = Vec::with_capacity(vars_paths.len());
+            let mut files = env_files.clone();
             let mut unreadable = Vec::new();
             for path in vars_paths {
                 match load_vars_file(path) {
@@ -3384,12 +3773,64 @@ fn vars_gate(
             if !unreadable.is_empty() {
                 return Err(static_failure(Problems(unreadable)));
             }
-            Some(
-                merge_vars_files(files)
-                    .ok_or_else(|| model_mismatch("a variables gate without a variables file"))?,
-            )
+            // No file at all: only `--var` (or `--expect-vars-digest`).
+            Some(merge_vars_files(files).unwrap_or_else(VarsFile::empty))
         }
     };
+    // The checks that do not depend on a host (v1.18.0 V1): `--var` against
+    // every recipe of the run, the reserved name of the environment, and with
+    // `recipe_vars` the names of the environment files against every recipe.
+    let mut problems: Vec<String> =
+        sinter::varsresolve::cli_var_problems(&prepared.units, &cli_vars);
+    // No file sets the reserved `environment`, with or without --env (OD-V9).
+    let mut all_files: Vec<&VarsFile> = env_files.iter().collect();
+    all_files.extend(vars.iter());
+    all_files.extend(per_recipe.iter().flatten());
+    for f in all_files {
+        problems.extend(sinter::varsfile::reserved_problems(f));
+    }
+    if let Some(env) = environment {
+        for u in prepared.units.iter_mut() {
+            if let Err(e) = u.item.inject_environment(env) {
+                problems.push(format!("environment_reserved: recipe {}: {e}", u.label));
+            }
+        }
+    }
+    let mut env_warnings = Vec::new();
+    if let (Some(_), false) = (&per_recipe, env_files.is_empty()) {
+        let env_only = merge_vars_files(env_files.clone()).unwrap_or_else(VarsFile::empty);
+        let unknown = if exec.strict_vars || exec.resolved.strict_vars {
+            UnknownVars::Error
+        } else {
+            UnknownVars::Warn
+        };
+        let elsewhere = match (unknown, exec.resolved.project.as_deref()) {
+            (UnknownVars::Warn, Some(project)) => sinter::project::declared_elsewhere(project),
+            _ => Default::default(),
+        };
+        problems.extend(sinter::varsfile::environment_name_problems(
+            &prepared.units,
+            &env_only,
+            unknown,
+            &elsewhere,
+            &mut env_warnings,
+        ));
+    }
+    if !problems.is_empty() {
+        // Set-based, and at most MAX_REPORTED listed (AUDIT-V1 M-1).
+        return Err(static_failure(Problems(sinter::varsfile::unique_capped(
+            problems,
+        ))));
+    }
+    let cli_map: std::collections::BTreeMap<String, sinter::value::Value> = cli_vars
+        .iter()
+        .map(|c| (c.name.clone(), c.value.clone()))
+        .collect();
+    let mut vars = vars;
+    let mut per_recipe = per_recipe;
+    for f in vars.iter_mut().chain(per_recipe.iter_mut().flatten()) {
+        f.command_line = cli_map.clone();
+    }
     let (limited, pairs): (Option<Limited>, Vec<(usize, String)>) = match &inventory {
         Some(inv) => {
             let resolutions = limit_resolutions(inv, &prepared, limit)?;
@@ -3429,7 +3870,7 @@ fn vars_gate(
     } else {
         UnknownVars::Warn
     };
-    let mut warnings = Vec::new();
+    let mut warnings = env_warnings;
     let elsewhere = match (&unknown, exec.resolved.project.as_deref()) {
         // With `recipe_vars` each file belongs to its recipe: no name in it is
         // another recipe's.
@@ -3474,6 +3915,57 @@ fn vars_gate(
     let mut frozen = bind_models(pairs, models)?;
     #[cfg(test)]
     tests::tamper_frozen(&mut frozen);
+    // v1.18.0 V1: the resolved variables of every execution and the run's
+    // digest, from the very models that run; `--expect-vars-digest` is
+    // checked here, before `ssh -G` or any contact.
+    {
+        use sinter::varsresolve::{provenance, resolved_vars_digest, run_digest, SensitiveValues};
+        let mut executions = Vec::with_capacity(frozen.len());
+        let mut names = std::collections::BTreeSet::new();
+        for f in &frozen {
+            let label = prepared
+                .units
+                .get(f.unit)
+                .map(|u| u.label.clone())
+                .ok_or_else(|| model_mismatch("a model belongs to no recipe of this run"))?;
+            let digest = resolved_vars_digest(
+                environment,
+                &label,
+                &f.host,
+                &f.model,
+                SensitiveValues::Omitted,
+            );
+            names.extend(f.model.vars.keys().cloned());
+            executions.push((label, f.host.clone(), digest, provenance(&f.model)));
+        }
+        let list: Vec<(String, String, String)> = executions
+            .iter()
+            .map(|(r, h, d, _)| (r.clone(), h.clone(), d.clone()))
+            .collect();
+        let summary = VarsSummary {
+            environment: environment.map(str::to_string),
+            digest: run_digest(environment, &list),
+            variables: names.len(),
+            executions,
+        };
+        if exec.uses_v1_vars() {
+            let line = sanitize_line(&summary.line());
+            match format {
+                OutputFormat::Text => println!("{line}"),
+                OutputFormat::Json => eprintln!("{line}"),
+            }
+        }
+        if let Some(want) = &exec.expect_vars_digest {
+            if !want.eq_ignore_ascii_case(&summary.digest) {
+                return Err(SinterError::schema(format!(
+                    "vars_digest_mismatch: the resolved variables of this run (sha256:{}) are not the expected ones (sha256:{}); no host was contacted",
+                    summary.digest,
+                    want.to_ascii_lowercase()
+                )));
+            }
+        }
+        let _ = exec.resolved.vars_summary.set(summary);
+    }
     // Display and reporting read only static parts of a recipe's model
     // (targets, backups, secret references): its first execution's serves.
     let mut first: Vec<Option<Model>> = vec![None; prepared.units.len()];
@@ -4533,8 +5025,11 @@ fn execute(
             let report = engine.run()?;
             let key = st.key()?;
             let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let content =
+            let mut content =
                 sinter::risk::engine::content_object(st, &key, host, &model, &report, &log);
+            if let Some(v) = approval_vars(a, st, &key, host, &model) {
+                content["vars"] = v;
+            }
             let digest = sinter::risk::approval::sha256_hex(
                 sinter::risk::approval::canonical(&content).as_bytes(),
             );
@@ -4621,7 +5116,10 @@ fn execute(
     {
         let key = st.key()?;
         let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let content = sinter::risk::engine::content_object(st, &key, host, model, report, &log);
+        let mut content = sinter::risk::engine::content_object(st, &key, host, model, report, &log);
+        if let Some(v) = approval_vars(a, st, &key, host, model) {
+            content["vars"] = v;
+        }
         let summary: Vec<serde_json::Value> = log
             .records
             .iter()
@@ -4882,6 +5380,20 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             "sinter: {}",
             sanitize_line(content["sinter_version"].as_str().unwrap_or("?"))
         );
+        if content["vars"].is_object() {
+            println!(
+                "environment: {}",
+                sanitize_line(content["vars"]["environment"].as_str().unwrap_or("(none)"))
+            );
+            println!(
+                "variables: keyed digest {}",
+                sanitize_line(
+                    content["vars"]["resolved_vars_digest"]
+                        .as_str()
+                        .unwrap_or("?")
+                )
+            );
+        }
         if let Some(rs) = content["resources"].as_array() {
             for r in rs {
                 println!(
@@ -5097,9 +5609,39 @@ fn approvals_command(a: ApprovalsArgs) -> Result<u8, SinterError> {
     }
 }
 
+/// What an approval binds of the variables (DESIGN §43.4, §5): the
+/// environment and the keyed digest of every resolved value of the host,
+/// so an approval made for one environment or one set of values never
+/// applies another. `None` when the run uses no environment, `--var` or
+/// `--expect-vars-digest`, so other approvals are unchanged.
+fn approval_vars(
+    a: &TargetArgs,
+    st: &sinter::risk::approval::Store,
+    key: &[u8],
+    host: &str,
+    model: &Model,
+) -> Option<serde_json::Value> {
+    if !a.exec.uses_v1_vars() {
+        return None;
+    }
+    let env = a.exec.resolved.environment.as_deref();
+    let obj = sinter::varsresolve::digest_object(
+        env,
+        "-",
+        host,
+        model,
+        sinter::varsresolve::SensitiveValues::Keyed(key),
+    );
+    Some(serde_json::json!({
+        "environment": env,
+        "resolved_vars_digest": st.keyed(key, &obj),
+    }))
+}
+
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
 /// static gate for every execution, and, for apply, the approvals: each
-/// checked, then all spent. Audit is not gated (it never mutates).
+/// checked (with the variables they bind), then all spent. Audit is not
+/// gated (it never mutates).
 fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<(), SinterError> {
     if phase == Phase::Audit {
         if a.approval_request.is_some() || !a.approvals.is_empty() {
@@ -5162,6 +5704,24 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
             message: format!("host {}: {}", host, e.message),
             ..e
         })?;
+    }
+    // The approved variables are this run's (DESIGN §43.4): checked before an
+    // approval is spent and before any host is contacted.
+    if let Some(st) = &store {
+        let key = st.key()?;
+        for (host, model) in execs {
+            // A host without an approval needs none (§43.2 decided that).
+            let Some(rec) = records.get(host) else {
+                continue;
+            };
+            let want = approval_vars(a, st, &key, host, model).unwrap_or(serde_json::Value::Null);
+            if want != rec["vars"] {
+                return Err(SinterError::schema(format!(
+                    "approval_vars_mismatch: host {}: the approval was made for other variables or another environment than this run resolves; no host was contacted and no approval was used",
+                    host
+                )));
+            }
+        }
     }
     let used = match store {
         Some(st) => {
@@ -6500,6 +7060,7 @@ mod tests {
         }
         // An approval id that does not exist is refused before anything
         // runs; no fake target is consumed (nothing was contacted).
+        let _xdg = XDG_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = fixture();
         std::env::set_var("XDG_STATE_HOME", state.path());
         let a = target_args(
@@ -6520,6 +7081,115 @@ mod tests {
             FAKE_TARGETS.with(|f| f.borrow().len()),
             1,
             "nothing was contacted"
+        );
+        FAKE_TARGETS.with(|f| f.borrow_mut().clear());
+        std::env::remove_var("XDG_STATE_HOME");
+    }
+
+    /// Serializes the tests that point `XDG_STATE_HOME` (the approval
+    /// store) at their own directory.
+    static XDG_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// v1.18.0 V1 (DESIGN §43.4): an approval binds the environment and the
+    /// resolved variables; `apply --approval` with other values (also ones
+    /// no diff shows) or without the binding is refused before contact and
+    /// before the approval is spent.
+    #[test]
+    fn approval_binds_the_resolved_variables_before_contact() {
+        let _xdg = XDG_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = fixture();
+        let model_of = |v: &str| {
+            let r = write(
+                &dir,
+                &format!("r-{v}.yaml"),
+                &format!(
+                    "version: 1
+vars:
+  unused: {{ value: {v} }}
+resources:
+  - id: f
+    type: file
+    with: {{ path: /etc/x, content: y }}
+"
+                ),
+            );
+            load_source(std::path::Path::new(&r)).unwrap().units()[0]
+                .model
+                .clone()
+        };
+        let (ma, mb) = (model_of("a"), model_of("b"));
+        let state = fixture();
+        std::env::set_var("XDG_STATE_HOME", state.path());
+        let st = sinter::risk::approval::Store::default_location().unwrap();
+        let key = st.key().unwrap();
+        let approve_with = |vars: Option<serde_json::Value>| {
+            let mut content = serde_json::json!({"host": "localhost", "resources": []});
+            if let Some(v) = vars {
+                content["vars"] = v;
+            }
+            let reqdir = state
+                .path()
+                .join(format!("req-{}", sinter::backup::new_run_id()));
+            let p = st
+                .write_request(&reqdir, "localhost", content, serde_json::json!({}))
+                .unwrap();
+            let rec = st.approve(&p, 600, "test", |_| Ok(true)).unwrap();
+            rec["approval_id"].as_str().unwrap().to_string()
+        };
+        let with_var = |id: &str| {
+            target_args(
+                Phase::Apply,
+                &["r-a.yaml", "--approval", id, "--var", "unused=\"a\""],
+            )
+        };
+        let probe = with_var("0123456789abcdef0123456789abcdef");
+        let bound = approval_vars(&probe, &st, &key, "localhost", &ma).unwrap();
+        assert_eq!(bound["environment"], serde_json::Value::Null);
+        // Approved for `a`; the run resolves `b` (no diff shows it).
+        let id = approve_with(Some(bound.clone()));
+        FAKE_TARGETS.with(|f| f.borrow_mut().clear());
+        FAKE_TARGETS.with(|f| f.borrow_mut().push_back(base()));
+        let e = risk_gate(
+            Phase::Apply,
+            &with_var(&id),
+            &[("localhost".to_string(), mb.clone())],
+        )
+        .unwrap_err();
+        assert!(
+            e.message.contains("approval_vars_mismatch"),
+            "{}",
+            e.message
+        );
+        assert!(!e.message.contains("\"a\"") && !e.message.contains("\"b\""));
+        assert_eq!(FAKE_TARGETS.with(|f| f.borrow().len()), 1, "no contact");
+        // Not spent: the matching run still uses it.
+        risk_gate(
+            Phase::Apply,
+            &with_var(&id),
+            &[("localhost".to_string(), ma.clone())],
+        )
+        .unwrap();
+        // An approval made without the binding, used by a run with `--var`.
+        let id = approve_with(None);
+        let e = risk_gate(
+            Phase::Apply,
+            &with_var(&id),
+            &[("localhost".to_string(), ma.clone())],
+        )
+        .unwrap_err();
+        assert!(
+            e.message.contains("approval_vars_mismatch"),
+            "{}",
+            e.message
+        );
+        // An approval with the binding, used by a run without V1 options.
+        let id = approve_with(Some(bound));
+        let plain = target_args(Phase::Apply, &["r-a.yaml", "--approval", &id]);
+        let e = risk_gate(Phase::Apply, &plain, &[("localhost".to_string(), ma)]).unwrap_err();
+        assert!(
+            e.message.contains("approval_vars_mismatch"),
+            "{}",
+            e.message
         );
         FAKE_TARGETS.with(|f| f.borrow_mut().clear());
         std::env::remove_var("XDG_STATE_HOME");

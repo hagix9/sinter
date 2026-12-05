@@ -154,6 +154,23 @@ and undeclared names without a message. `hosts:` entries of policy targets
 not in the request are ignored. When someone relies on group variables for a
 tunnel apply, suggest moving the values to `vars:` or `hosts.<target>`.
 
+Environments through the tunnel (v1.18.0+): the operate policy decides a
+target's environment (`[targets.<t>] environment = "prod"`, optional
+`[operate] environment_common`). A request for such a target must pass the
+same `environment` (else `environment_required_by_target` or
+`environment_mismatch`); a target without one refuses any environment. The
+environment files (`environment-<name>.yaml` in a recipe root) are taken from
+the policy, never chosen by the requester, and are shown and bound in the
+approval with each host's resolved-variables digest. On the controller,
+an approval made from a plan run with `--env`, `--var` or
+`--expect-vars-digest` binds the resolved variables: `apply --approval` with
+another environment, other files or `--var` values, or without those options,
+is refused (`approval_vars_mismatch`) before contact. An approval made without
+any of those options binds no variables digest: only the plan content (the
+resources' fields, diff and class) is checked again at apply, so a
+variables-file value that changes no planned resource is not caught. Use `--env`, `--var` or `--expect-vars-digest` when the values
+themselves must be approved.
+
 ## Reading apply results
 
 Apply prints `== Sinter APPLY ==` with the same statuses as plan, now meaning

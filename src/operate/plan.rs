@@ -181,7 +181,12 @@ pub fn change_digest(rec: &J) -> String {
 }
 
 /// The plan of one host: model digest and every record with its digest.
-pub fn host_plan(host: &str, model: &Model, report: &crate::engine::RunReport) -> Result<J> {
+pub fn host_plan(
+    host: &str,
+    model: &Model,
+    report: &crate::engine::RunReport,
+    resolved_vars_digest: &str,
+) -> Result<J> {
     let by_id: BTreeMap<&str, &ResourceResult> = report
         .resources
         .iter()
@@ -202,6 +207,7 @@ pub fn host_plan(host: &str, model: &Model, report: &crate::engine::RunReport) -
     Ok(json!({
         "host": host,
         "model_digest": model_digest(model),
+        "resolved_vars_digest": resolved_vars_digest,
         "resources": resources,
         "handlers_pending": report.handlers_pending,
     }))
@@ -280,7 +286,10 @@ pub fn load_for_host(
     let mut models = load_for_hosts(
         recipe_name,
         recipe_text,
-        vars,
+        &TunnelVars {
+            vars,
+            ..Default::default()
+        },
         &only,
         std::slice::from_ref(&host.to_string()),
     )?;
@@ -297,7 +306,7 @@ pub fn load_for_host(
 ///
 /// A variables file passes the tunnel's static gate first, for all hosts at
 /// once and before any model is frozen (finding Z-1, v1.18.0 Z0; DESIGN
-/// §24.4): a `groups` layer, a `hosts` key that is not one of
+/// §24.6): a `groups` layer, a `hosts` key that is not one of
 /// `policy_targets`, a name the recipe does not declare (in `vars` or the
 /// entry of a requested host), a type mismatch or a sensitive override
 /// refuses the whole request with `vars_refused`, so nothing is ignored
@@ -307,7 +316,7 @@ pub fn load_for_host(
 pub fn load_for_hosts(
     recipe_name: &str,
     recipe_text: &str,
-    vars: Option<(&str, &str)>,
+    input: &TunnelVars,
     policy_targets: &std::collections::BTreeSet<String>,
     hosts: &[String],
 ) -> Result<Vec<Model>> {
@@ -316,10 +325,60 @@ pub fn load_for_hosts(
     let doc = crate::document::parse_document(&rp)
         .map_err(|e| err(redact_stage(&e.message, stage.path())))?;
     crate::mcp::check_operate_manifest(&doc).map_err(err)?;
-    let prepared =
+    let mut prepared =
         crate::model::prepare(&rp).map_err(|e| err(redact_stage(&e.message, stage.path())))?;
+    // v1.18.0 V1: the environment's built-in variable and its files, lowest
+    // precedence first, under the same static gate as a variables file.
+    let mut files = Vec::new();
+    if let Some(env) = input.environment {
+        prepared.inject_environment(env).map_err(|m| {
+            err(format!(
+                "vars_refused: environment {}: {}",
+                env,
+                redact_stage(&m, stage.path())
+            ))
+        })?;
+        if input.environment_files.is_empty() {
+            return Err(err(
+                "vars_refused: an environment needs its environment file",
+            ));
+        }
+        for (name, text) in input.environment_files {
+            if super::environment_stem(name).is_none() {
+                return Err(err("vars_refused: invalid environment file name"));
+            }
+            let p = stage.write(name, text)?;
+            let mut vf = crate::varsfile::load_vars_file(&p).map_err(|pr| {
+                err(format!(
+                    "vars_refused: vars_parse: environment file {} cannot be read: {}",
+                    name,
+                    redact_stage(&pr.0.join("; "), stage.path())
+                ))
+            })?;
+            vf.mark_environment();
+            files.push(vf);
+        }
+    } else if !input.environment_files.is_empty() {
+        return Err(err(
+            "vars_refused: environment files without an environment",
+        ));
+    }
+    let vars = input.vars;
+    if let Some((vname, vtext)) = vars {
+        let vp = stage.write(&format!("vars.{}", ext(vname)?), vtext)?;
+        // Z0 LOW-2: a file that does not parse is refused with the reason
+        // code of every other variables refusal.
+        files.push(crate::varsfile::load_vars_file(&vp).map_err(|p| {
+            err(format!(
+                "vars_refused: vars_parse: variables file {} cannot be read: {}",
+                vname,
+                redact_stage(&p.0.join("; "), stage.path())
+            ))
+        })?);
+    }
+    let merged = crate::varsfile::merge_vars_files(files);
     let mut models = Vec::with_capacity(hosts.len());
-    match vars {
+    match merged {
         None => {
             for _ in hosts {
                 models.push(
@@ -330,25 +389,23 @@ pub fn load_for_hosts(
                 );
             }
         }
-        Some((vname, vtext)) => {
-            let vp = stage.write(&format!("vars.{}", ext(vname)?), vtext)?;
-            let vf = crate::varsfile::load_vars_file(&vp).map_err(|p| {
-                err(format!(
-                    "variables file: {}",
-                    redact_stage(&p.0.join("; "), stage.path())
-                ))
-            })?;
-            let problems = crate::varsfile::tunnel_problems(
+        Some(vf) => {
+            let mut problems = crate::varsfile::tunnel_problems(
                 &prepared,
                 recipe_name,
                 &vf,
                 policy_targets,
                 hosts,
             );
+            problems.extend(crate::varsfile::reserved_problems(&vf));
             if !problems.is_empty() {
+                let mut names: Vec<&str> =
+                    input.environment_files.iter().map(|(n, _)| *n).collect();
+                names.extend(vars.map(|(n, _)| n));
                 return Err(err(format!(
-                    "vars_refused: variables file {} cannot be used through the tunnel: {}",
-                    vname,
+                    "vars_refused: variables {} {} cannot be used through the tunnel: {}",
+                    if names.len() == 1 { "file" } else { "files" },
+                    names.join(", "),
                     redact_stage(&problems.join("; "), stage.path())
                 )));
             }
@@ -367,6 +424,35 @@ pub fn load_for_hosts(
         }
     }
     Ok(models)
+}
+
+/// The variables input of a tunnel request (v1.18.0 V1): the environment,
+/// its files (name, text) in the order the policy derives, and the
+/// variables file.
+#[derive(Default, Clone, Copy)]
+pub struct TunnelVars<'a> {
+    pub environment: Option<&'a str>,
+    pub environment_files: &'a [(&'a str, &'a str)],
+    pub vars: Option<(&'a str, &'a str)>,
+}
+
+/// The resolved-variables digest of one host of a tunnel request (unkeyed,
+/// DESIGN §19.6): a sensitive value is left out (a sensitive variable can
+/// only hold its recipe default, and sensitive resources are refused
+/// through the tunnel).
+pub fn resolved_vars_digest(
+    environment: Option<&str>,
+    recipe_name: &str,
+    host: &str,
+    model: &Model,
+) -> String {
+    crate::varsresolve::resolved_vars_digest(
+        environment,
+        recipe_name,
+        host,
+        model,
+        crate::varsresolve::SensitiveValues::Omitted,
+    )
 }
 
 fn redact_stage(msg: &str, dir: &Path) -> String {

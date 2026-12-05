@@ -12,7 +12,7 @@
 //! and `nm_connection`), the built-in types MCP does not offer, resources
 //! whose plan is unknown. Since v1.17.1 also every resource that declares
 //! `validate` (P0, finding F-1: its program runs on the target, so it is
-//! command-equivalent; DESIGN §24.4) and every resource whose frozen `env`
+//! command-equivalent; DESIGN §24.6) and every resource whose frozen `env`
 //! is not empty (P0-R1, audit A-1: free environment variables reach a
 //! program run with the write identity, such as the package manager; the
 //! recipe-wide `env:` is merged into it), both ADR 0003 §5.3. Since
@@ -98,6 +98,11 @@ pub struct Operate {
     pub request_rate_per_hour: usize,
     #[serde(default = "default_hosts")]
     pub max_hosts: usize,
+    /// v1.18.0 V1: the stem of the environment file every environment builds
+    /// on (`environment-<stem>.yaml|yml|toml` in a recipe root), like a
+    /// project file's `environments.common`. Absent: none.
+    #[serde(default)]
+    pub environment_common: Option<String>,
 }
 
 fn default_runview() -> String {
@@ -184,6 +189,12 @@ pub struct TargetPolicy {
     pub principals: Vec<String>,
     #[serde(default)]
     pub two_person: bool,
+    /// v1.18.0 V1 (DESIGN §43.4): the only environment a request for this
+    /// target may name; its file `environment-<name>.yaml|yml|toml` in a
+    /// recipe root. A target with an environment takes only requests for it,
+    /// and a target without one takes no request that names an environment.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 fn default_max_resources() -> usize {
@@ -254,9 +265,30 @@ impl Policy {
                 "policy: require_sk without \"all\" accepts non-sk approver keys; that needs the explicit Owner opt-in accept_non_sk_keys = true",
             ));
         }
+        if let Some(c) = &o.environment_common {
+            if !crate::project::valid_environment_name(c) {
+                return Err(err(
+                    "policy: [operate] environment_common must be 1 to 64 characters of A-Z a-z 0-9 _ - starting with a letter or digit",
+                ));
+            }
+        }
         for (name, t) in &policy.targets {
             if !crate::targets::TargetRegistry::name_is_wellformed(name) {
                 return Err(err(format!("policy: invalid target name {:?}", name)));
+            }
+            if let Some(e) = &t.environment {
+                if !crate::project::valid_environment_name(e) {
+                    return Err(err(format!(
+                        "policy: target {}: environment must be 1 to 64 characters of A-Z a-z 0-9 _ - starting with a letter or digit",
+                        name
+                    )));
+                }
+                if o.environment_common.as_deref() == Some(e.as_str()) {
+                    return Err(err(format!(
+                        "policy: target {}: environment {} is [operate] environment_common, the base of every environment",
+                        name, e
+                    )));
+                }
             }
             if t.read_ssh_user.is_empty() || t.write_ssh_user.is_empty() {
                 return Err(err(format!(
@@ -547,7 +579,7 @@ const BUILTIN: &[&str] = &[
 ];
 
 /// The `with` key of a `file`/`template` pre-publication check (DESIGN
-/// §24.4). Its program and arguments are free, so it is command-equivalent
+/// §24.6). Its program and arguments are free, so it is command-equivalent
 /// and refused through the tunnel (finding F-1). The test is on the key's
 /// presence in the declaration, whatever its value (also `null`, also built
 /// from variables), before and independent of any evaluation. A future

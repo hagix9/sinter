@@ -297,6 +297,9 @@ Skills は参照情報です。取り込み・有効化・公開のどれも、�
 | `--inventory <PATH>`（別名 `--hosts`） | — | ホストとグループの定義。各レシピは自身の `targets` が選んだホストでだけ実行されます。[複数ホスト](#複数ホスト)参照。`--host` とは併用不可。 |
 | `--limit <ITEMS>` | — | `--inventory` と併用: これらのホストだけで実行します（ホスト名、グループ名、`host:<name>`、`group:<name>`、パターンのカンマ区切り）。[実行の絞り込み](#実行の絞り込み)参照。 |
 | `--vars-file <PATH>` | — | 変数ファイル（YAML または TOML）。レシピが宣言した変数に、実行全体・インベントリのグループ・ホストごとの値を与えます。[ホスト変数とグループ変数](#ホスト変数とグループ変数)参照。 |
+| `--env <NAME>` | — | *v1.18.0+。* `environments` のあるプロジェクトファイルの環境（その場合は必須）。[環境](#環境とコマンドラインの変数)参照。 |
+| `--var NAME=VALUE` | — | *v1.18.0+。* 1 つの変数の値（宣言どおりの型の YAML リテラル）。繰り返し可、最大 64 個。秘密には使いません。 |
+| `--expect-vars-digest <HEX>` | — | *v1.18.0+。* 実行の解決済みの変数の digest がこれでなければ、接続の前に止めます。 |
 | `-p`, `--port <PORT>` | インベントリ、ssh_config の `Port`、なければ `22` | SSH ポート。 |
 | `-u`, `--user <USER>` | インベントリ、ssh_config の `User`、なければ `$USER` | SSH ユーザ。 |
 | `--known-hosts <PATH>` | インベントリ、ssh_config の `UserKnownHostsFile`、なければ `~/.ssh/known_hosts` | ホスト鍵データベース（厳格）。 |
@@ -913,6 +916,74 @@ listen_port = 8081
 - `version: 1` だけのファイルは、値も結果も変えません。変わるのはレシピの一部の
   静的エラーの報告のしかただけです（`recipe <recipe> @ <host>:` の前置き、最後の
   `variables: ...` の行、バンドルではその順序）。
+
+### 環境とコマンドラインの変数
+
+*v1.18.0 から。* プロジェクトファイルに環境を書けます。環境ごとに 1 つの変数
+ファイルを持ち、inventory に結び付けます:
+
+```yaml
+version: 1
+recipe_paths: [./recipes]
+environments:
+  dir: ./environments          # 既定値
+  names: [dev, prod]
+  common: common               # 省略可。environments/common.yaml をすべての環境の土台にする
+  bind:
+    dev:  { inventory: ./inventories/dev.yaml }
+    prod: { inventory: ./inventories/prod.yaml }
+```
+
+```sh
+sinter plan  site --env prod
+sinter apply site @web --env prod --var app_port=8081
+sinter vars explain site --env prod [--format json]
+```
+
+- `environments` があるとき、plan、apply、audit、validate、`vars explain` には
+  `--env` が必須です（`environment_required`、exit 2）。既定の環境は無く、どの
+  環境にもフォールバックしません。読むのは指定した環境のファイルと共通のファイル
+  だけです。一覧に無い名前は `environment_unknown`、`environments` の無い
+  プロジェクト（または `--no-config`）での `--env` は `environment_not_configured`
+  です。
+- すべての名前に `bind.<name>.inventory` が必要です（`environment_unbound`）。
+  環境はその inventory を選びます。別の `--inventory` は
+  `environment_inventory_mismatch`、`--host` は `environment_host_refused` です。
+  `environments` と最上位の `inventory` は同時に書けません。
+- 優先順位（低い順）: レシピの既定値、バンドルの `vars`、環境の共通ファイル、
+  環境のファイル、`vars_files`（またはそのレシピの `recipe_vars`）、
+  `--vars-file`、`--var`。ファイルの中では
+  [ホスト変数とグループ変数](#ホスト変数とグループ変数)の層の規則が働きます。
+  値は丸ごと置き換えます。
+- 環境ファイルが与えた値を後のファイルが上書きすると、層に関わらず exit 2
+  `environment_value_shadowed` です（値は表示しません）。ホストごとの値は環境
+  ファイル自身の `hosts` に書きます。`--var` は上書きできます。
+- `--var NAME=VALUE`: 宣言どおりの型の YAML リテラル 1 つ（`--var port=8080` は
+  整数、`--var 'name="8080"'` は文字列。null と空の値は拒否）。宣言されていない
+  名前（`strict_vars` に関わらず）、sensitive な変数、同じ名前の繰り返しは exit 2
+  です。最大 64 個、1 つ 64 KiB まで。診断に値は出ません。コマンドラインは
+  シェルの履歴に残るので、秘密は渡さないでください。
+- バンドルは `vars:` に、そのレシピが宣言した変数の既定値を書けます（宣言されて
+  いない名前、違う型、sensitive な変数は exit 2）。
+- `vars.environment` は `--env` の名前です。名前 `environment` は予約されて
+  います。レシピが宣言すると `reserved_variable_name`、ファイルや `--var` で
+  与えると `environment_reserved` です。`--env` が無いときは absent です:
+  `defined(vars.environment)` は false、`vars.environment ?? "none"` は既定値に
+  なり、守らずに使うとエラーです（`absent_unguarded`）。接続の前に確定する
+  フィールド（`path` など）では、ホストに接続する前に止まります。実行中に評価
+  されるフィールド（`content` など）では、その資源を評価する時点で止まります
+  （ホストへの接続の後です）。
+- `sinter vars explain` は、plan がホストに接続する前に行う検査を行い、レシピと
+  ホストごとに、各変数の値（sensitive なら `<redacted>`）、型、層、ファイルと
+  その SHA-256、上書きした層を示します。どこにも接続しません。
+- `--env`、`--var`、`--expect-vars-digest` のどれかを使うと、plan、apply、audit、
+  validate は `vars: environment <e>, <n> variable(s), digest sha256:<hex>` を表示し、
+  JSON に `variables`（層とファイル。値は含めない）を足します。
+  `apply --expect-vars-digest <hex>` は、解決結果が違えば接続の前に
+  `vars_digest_mismatch` で止まります。これらのオプションで作ったローカル承認は
+  環境と解決済みのすべての値を拘束します。違う値・違う環境・オプションなしの
+  `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は
+  使われずに残ります。
 
 ## プロジェクトファイル
 

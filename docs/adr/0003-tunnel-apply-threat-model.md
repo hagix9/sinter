@@ -109,14 +109,14 @@ Applied when a proposal is accepted and again when it is applied:
   operations, `include`, `source`, secret references, `postgresql_role`,
   and the `validate` block of `file`/`template` resources (any value, on the
   key's presence; its program and arguments are free, so it is
-  command-equivalent — finding F-1, refused since v1.18.0 P0, DESIGN §24.4).
+  command-equivalent — finding F-1, refused since v1.18.0 P0, DESIGN §24.6).
   A fixed validator defined by Core is a separate future form that needs its
   own Owner decision; a validator named by the recipe stays refused.
   Likewise a non-empty `env` of any resource, including the recipe-wide
   `env:` merged into `package`, `dnf_module` and `command` (it sets the
   environment of a program run as root, for example the package manager —
   audit A-1, refused since v1.18.0 P0-R1).
-- Values (since v1.18.0 P0-R2, re-check S-1, S-3, S-4; DESIGN §24.4): a
+- Values (since v1.18.0 P0-R2, re-check S-1, S-3, S-4; DESIGN §24.6): a
   setuid or setgid `mode` of `file`/`template`/`directory` (o+w is high);
   `user` membership of a root-equivalent group (`root`, `wheel`, `sudo`,
   `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`,

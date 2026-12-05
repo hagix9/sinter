@@ -1388,11 +1388,11 @@ hosts:                # inventory host names (--host: the --host string; local t
 
 File. A regular file of at most 1 MiB, UTF-8, YAML (`.yaml`, `.yml`) or TOML (`.toml`) by extension; any other extension is an error. The top level allows exactly `version` (required, 1), `vars`, `groups` and `hosts`; each layer is a map of variable name to value; `groups` and `hosts` map a name (§19.2 name rules) to such a map. Variable names are `[A-Za-z0-9_]`, 1–128 characters. Values are literals (§7.3): never null, never interpolated (`{{ … }}` is plain text). Unknown keys are errors; nothing is ignored. There is one variables file per invocation.
 
-Overrides. Every variable the file names must be declared by at least one recipe of the invocation (the recipe, or any recipe of the bundle, includes included). For every recipe that declares it, the value must have the type of the declared default (string, integer, float, boolean, list, map; integer and float are distinct), and a variable declared `sensitive: true` cannot be overridden at all. A recipe that does not declare a name is not affected by it; recipes of a bundle that declare the same name receive the same value. A bundle has no variables of its own, and there is no command-line variable layer.
+Overrides. Every variable the file names must be declared by at least one recipe of the invocation (the recipe, or any recipe of the bundle, includes included). For every recipe that declares it, the value must have the type of the declared default (string, integer, float, boolean, list, map; integer and float are distinct), and a variable declared `sensitive: true` cannot be overridden at all. A recipe that does not declare a name is not affected by it; recipes of a bundle that declare the same name receive the same value. Before v1.18.0 a bundle had no variables of its own and there was no command-line variable layer; since v1.18.0 V1 a bundle may give defaults and `--var` gives single values, both described with environments in §19.6.
 
 Precedence, lowest to highest: the recipe default, `vars` (common), `groups`, `hosts.<name>`. The group layer of a host is every inventory group that contains the host, independent of which `targets` selected it. Group order never decides anything: when two of the host's groups give the same variable different values (type and value compared), it is an error for every host the run selects unless `hosts.<name>` sets that variable.
 
-Modes. With `--inventory`, every `groups` key and every `hosts` key must name an inventory group or host (checked even for hosts no recipe selects), and a host's name is its inventory name. With `--host <H>` or on the local target there is no group membership: a non-empty `groups` layer is an error (a one-host inventory gives a single host its groups), `vars` applies, and `hosts.<H>` applies where `<H>` is the `--host` string (`localhost` for the local target); other `hosts` entries are ignored. Tunnel apply has rules of its own (§24.4, variables files through the tunnel); these modes are unchanged by them.
+Modes. With `--inventory`, every `groups` key and every `hosts` key must name an inventory group or host (checked even for hosts no recipe selects), and a host's name is its inventory name. With `--host <H>` or on the local target there is no group membership: a non-empty `groups` layer is an error (a one-host inventory gives a single host its groups), `vars` applies, and `hosts.<H>` applies where `<H>` is the `--host` string (`localhost` for the local target); other `hosts` entries are ignored. Tunnel apply has rules of its own (§24.6, variables files through the tunnel); these modes are unchanged by them.
 
 Scope of the checks with `--limit`. Without `--limit` every check above covers every layer, as before. With `--limit`, what is structure stays global and is checked for the whole file and inventory: the file's syntax and schema, the inventory, that every `groups` and `hosts` key names an inventory group or host, the common layer, the single-target `groups` rule, and the ban on overriding a sensitive variable in any layer (a value for a host that does not run is still a value in the file, so a sensitive variable is refused wherever it appears). What is specific to a host is checked only for the hosts that run: the types and names of that host's own layer and of the layers of the groups it belongs to, the group conflicts that affect it, and its frozen model. A wrong value that only an unselected host or a group of unselected hosts would receive does not stop the run, and nothing about those hosts is contacted either way.
 
@@ -1405,6 +1405,47 @@ validate. `validate <recipe> --vars-file <path>` runs exactly the static gate ab
 Diagnostics never contain a value from the variables file, nor any part of one. A syntax error is reported with a fixed description, the file and, when the parser provides a position, the line and column (a TOML syntax error without one is reported without a position); invalid UTF-8 is reported with the line and column where it starts; a structural YAML problem found after parsing (duplicate key, anchor, alias, merge key, unsupported tag, out-of-range number, several documents) or a TOML datetime or non-finite number is reported with a fixed description and no position. A YAML core tag written with the default `!!` handle on a node of its kind is accepted (`!!str`, `!!int`, `!!float`, `!!bool` or `!!null` on a scalar, `!!seq` on a sequence, `!!map` on a mapping); any other tag, a core tag on another kind of node and a value its tag does not accept are unsupported. Schema and override errors name only the layer, group, host, variable, recipe and types, besides metadata that is never a value from the file: the variables file's path, the inventory's path (for a group or host it does not define) and, for a file that cannot be read, the operating system's error text; an unknown top-level key, and a key that is not a valid variable, group or host name, is never shown. Keys in name positions that are valid names are shown as names (for example an undeclared variable), so a value must never be written as a key. A static check that fails on a field whose value references a variable supplied by the file is reported by resource id and type, the field and check (with the other resource for an ownership conflict), and the variables with their layers, and states that the value is withheld; its original message is not used. Whether a check depends on such a variable is decided from the recipe (which fields reference which overridden variables) and from the stage of the check, never by reading the error text. A check that evaluates no value (field names, enumerations, literal syntax, references between resources) keeps its message; a check that is not attributed to a field is treated as depending on every overridden variable the resource references.
 
 Secrets. A variables file is plaintext and is not a place for secrets; it cannot override a sensitive variable, and it never changes how encrypted secret references (`content: { secret: … }` and the like) are confined, opened or redacted. A value that passes the checks is an ordinary non-sensitive value: like any non-sensitive recipe variable it appears in plan diffs, run results, identifiers and runtime messages. `sensitive: false` declares that a value may be displayed; it does not make a value safe to display. Template bodies and secret files are read when each model is frozen and again at run time, as without a variables file.
+
+19.6 Environments, command-line and bundle variables, provenance and the resolved-variables digest (v1.18.0 V1)
+
+Environments. A project file (§40.1) may declare the environments of its recipes:
+
+```yaml
+environments:
+  dir: ./environments          # default ./environments
+  names: [dev, stg, prod]      # closed list, at most 64
+  common: common               # optional: environments/common.yaml is the base of every environment
+  bind:                        # required for every name
+    dev:  { inventory: ./inventories/dev.yaml }
+    stg:  { inventory: ./inventories/stg.yaml }
+    prod: { inventory: ./inventories/prod.yaml }
+```
+
+An environment file is a variables file of §19.5 (`version`, `vars`, `groups`, `hosts`); for each stem exactly one of `<stem>.yaml`, `.yml`, `.toml` must exist in `dir` and is held to the §40.1 file rules. Names are 1–64 characters of `A-Z a-z 0-9 _ -`, starting with a letter or digit; `common` is not a name; unknown fields are exit 2. Every name needs `bind.<name>.inventory` (`environment_unbound` when the project file is loaded); a bind for a name not listed is `environment_unknown`. `environments` and the top-level `inventory` exclude each other. A list of inventories per environment is not supported.
+
+`--env <name>` (plan, apply, audit, validate, `vars explain`), fail closed:
+- With `environments`, `--env` is required (`environment_required`): there is no default environment and nothing falls back to one; only the named environment's file and the common file are read.
+- A name not listed is `environment_unknown`; `--env` without `environments`, or with `--no-config`, is `environment_not_configured`.
+- The environment selects its bound inventory. `--inventory` naming another file is `environment_inventory_mismatch`; naming the bound file is accepted. `--host` is `environment_host_refused`. A selector names hosts of the bound inventory, and the implicit-apply rule of §40.4 applies.
+- Recipes of a project without `environments` are not affected: no `--env` is asked for.
+
+Precedence, lowest to highest: the recipe default; a bundle's `vars` (inner bundle first, the outermost bundle strongest); the files, in the order environment common, environment, project `vars_files` (or the recipe's `recipe_vars` files), `--vars-file`, each with the layers of §19.5 (`vars` < `groups` < `hosts`, a later file wins inside a layer); `--var`. Values are replaced whole; lists and maps are never merged; types must match the declaration exactly. Environment files are the base of every recipe and may be combined with `recipe_vars` (OD-V3); their names are then checked once against every recipe of the run.
+
+Environment values cannot be shadowed by a later file (OD-V8, option b+). A value an environment file gives that any later file (project `vars_files`, `recipe_vars`, `--vars-file`) overrides for a host, in any layer, is exit 2 `environment_value_shadowed`, naming the files and layers and no value. The environment's own file may override the common file, and `--var` may override any file. A per-host value is written in the environment file's own `hosts`.
+
+The built-in `vars.environment` (OD-V2, OD-V9) holds the `--env` name: read-only, declared by no one, a string, layer `environment (--env)`. The name `environment` is reserved with or without environments: a recipe declaring it is `reserved_variable_name` at load; a variables or environment file or `--var` giving it is `environment_reserved` (a bundle cannot give it, since no recipe declares it). Without `--env`, `vars.environment` is Absent: `defined(vars.environment)` is false and `vars.environment ?? "x"` gives the default; read unguarded it is `absent_unguarded`: before contact in a field frozen before contact (such as `path`), and when the resource is evaluated in a field evaluated at run time (such as `content`), as for any absent variable (E0).
+
+`--var NAME=VALUE` (repeatable): one YAML flow literal read by the quiet parser of the variables files (no value in any diagnostic). The type must equal the declaration (`--var port=8080` is an integer, `--var 'name="8080"'` a string; no conversion); null and the empty value are refused. A name no recipe of the run declares is exit 2 whatever `strict_vars` says; a sensitive variable and `environment` are refused; at most 64 options and 64 KiB per value; a name given twice is refused. The value never appears in a diagnostic or in the `variables` JSON; there is nothing like it through the tunnel.
+
+Bundle variables. A bundle may hold `vars: {name: value}` (at most 1024): defaults for variables that a recipe of that bundle's subtree declares (a bundle declares nothing; an undeclared name, a type different from the declaration and a sensitive variable are exit 2). A bundle without `vars` behaves as before.
+
+Provenance. Every variable of every execution carries its layer (`recipe default`, `bundle <label>`, `vars`, `groups.<g>`, `hosts.<h>`, `command line`, `environment (--env)`), its file and that file's SHA-256, and the layers it overrides (labels and files only, never values). `sinter vars explain <recipe|bundle> [selector] [--env <e>] [--var …] [--vars-file …] [--format json]` runs the static gate of plan and shows, per execution, each variable's final value (`<redacted>` for a sensitive one), type, layer, file with SHA-256 and overridden layers; nothing is contacted and ssh is not run.
+
+Resolved-variables digest. Per execution, `resolved_vars_digest` is the SHA-256 of the canonical object `{schema: "sinter-resolved-vars/1", environment, recipe, host, vars: [{name, type, sensitive, layer, file_sha256, value | value_hmac | null}]}` (sorted by name). A sensitive value is left out (`null`): in this version a sensitive variable can only hold its recipe default, which the recipe text binds; local approvals use `value_hmac` with the controller key instead (§43.4). The digest of a run is the SHA-256 of `{schema: "sinter-resolved-vars-run/1", environment, executions: [{recipe, host, digest}]}` in run order. It is computed from the models that run, so it covers exactly the values applied.
+
+Output. With `--env`, `--var` or `--expect-vars-digest`, plan, apply, audit and validate print `vars: environment <e>, <n> variable(s), digest sha256:<run digest>` before anything connects and add `variables` to the JSON (`environment`, `resolved_vars_digest`, `variable_count`, and per execution `recipe`, `host`, `resolved_vars_digest` and the provenance entries without values); the text shows `environment: <e> (--env)`, the environment files and the bound inventory, and `resolved.environment` names them. Without these options the output is unchanged. `--expect-vars-digest <hex>` stops the run before contact with `vars_digest_mismatch` when the run digest differs.
+
+The terminal has no run record beyond the command's output; the tunnel's runs (§24.6) keep the request with its environment.
 
 20. Remote argv contract
 
@@ -1679,7 +1720,7 @@ There is no non-atomic fallback.
 Atomic visibility is required.
 Full power-loss crash durability is not guaranteed unless separately documented.
 
-24.4 Pre-publication validation (file, template)
+24.6 Pre-publication validation (file, template)
 
 A file or template resource may declare an optional validate block:
 
@@ -1714,6 +1755,14 @@ Variables files through the tunnel (v1.18.0 Z0, finding Z-1; fail closed). A pub
 - `vars_type` and `vars_sensitive`: a value whose type differs from the declared default (in `vars` and the requested targets' entries) and an override of a sensitive variable (in every layer, also the entry of an unrequested target), as on the terminal.
 
 Values are then applied as before: the recipe default, `vars`, then `hosts.<target>`. Before Z0 the tunnel silently left out a `groups` layer and undeclared names; a request or a validly signed approval made then is refused by an updated approver and runner. The terminal (`sinter plan`, `apply`, `audit`, `validate` with `--vars-file`, `--inventory`, `--host` or the local target, `--strict-vars`, `recipe_vars`) and its messages are unchanged. Group membership through the tunnel would need group names in the policy's targets, a separate design.
+
+Environments through the tunnel (v1.18.0 V1, OD-V4; fail closed). The policy decides a target's environment: `[targets.<t>] environment = "<name>"`, and optionally `[operate] environment_common = "<stem>"` (both 1–64 characters of `A-Z a-z 0-9 _ -`; a target's environment may not be the common stem). An environment's files are published in a recipe root as `environment-<stem>.yaml`, `.yml` or `.toml`, exactly one per stem. `sinter_request_apply` takes an optional `environment`:
+- `environment_required_by_target`: a target whose policy names an environment, requested without one;
+- `environment_mismatch`: a request naming another environment than the target's;
+- `environment_not_configured`: a request naming an environment for a target whose policy names none;
+- `environment_file_missing` / `environment_file_ambiguous`: no published file, or more than one, for a stem;
+- an environment file named as the request's `vars` is refused (the policy alone picks a target's environment).
+The request (schema `sinter-operate-request/2`) carries `environment` and `environment_files` (each with its text and SHA-256), in the order the policy derives (`environment_common`, then the environment), never chosen by the requester. The approver checks every rule above, that the files are exactly the policy's stems in that order (`environment_files_mismatch`) and that each equals its published file; the runner checks the same rules without reading the published files. The files pass the gate above together with the request's `vars` (environment files first, the precedence of §19.6), including `environment_value_shadowed` (a later file may not override an environment value), `environment_reserved` and every Z0 reason; a file that does not parse is `vars_refused` with `vars_parse` (Z0 LOW-2). Each host plan carries its `resolved_vars_digest` (§19.6, unkeyed; sensitive values left out, since sensitive resources are refused through the tunnel); the approver and the runner recompute it from the request and refuse a difference. The approval body (schema `sinter-approval/3`) adds `environment` and each host's `resolved_vars_digest`, and `vars_digest` is the digest of the list of files (`[{name, sha256}]`, environment files first, then `vars`). Every refusal comes before any host is contacted, at all three points. The tunnel offers nothing like `--var`. Requests and approvals of schema `/1` and `/2` are refused by this version (they are bound to the Sinter version anyway).
 
 25. Safe file replacement
 
@@ -3070,6 +3119,11 @@ backup:
 default_target: "@web"     # optional, see §40.4
 allow_implicit_apply: false
 strict_vars: false
+environments:             # v1.18.0 V1, §19.6 (then no top-level inventory)
+  names: [dev, prod]
+  bind:
+    dev:  { inventory: ./inventories/dev.yaml }
+    prod: { inventory: ./inventories/prod.yaml }
 ```
 
 Every field but `version` is optional; an unknown field, a wrong type or a duplicate entry in a list is exit 2. A relative path in the file is relative to the directory holding the file, never to the current directory. `~` and environment variables are not expanded: a path means what it says wherever the command is run.
@@ -3436,6 +3490,8 @@ Use. `sinter apply … --approval <id>` (repeatable; allowed for any run, where 
 2. Still before contact, every approval of the run is marked used by exclusive creation of `used/<request digest>` and a ledger line. If any marker already exists (a concurrent run), the run stops with exit 2; markers created a moment earlier stay (those approvals are spent: fail closed).
 3. After connecting to a host and before any mutation, apply computes a plan of that host on the same connection with a separate plan-mode, read-only `TargetFs` (no mutation permit), and its content digest. A different digest stops that host's run before any mutation: every resource is reported skipped with reason `approval mismatch`, exit 5.
 4. Each C or R resource, at its turn, recomputes its change digest from its fresh observation; a difference fails it before any mutation (exit 5). Ordinary resources follow the unchanged apply contract.
+
+Variables (v1.18.0 V1, §19.6). When plan runs with `--env`, `--var` or `--expect-vars-digest`, the content object of each host also holds `vars: {environment, resolved_vars_digest}`, where the digest is keyed with the controller key over the host's resolved variables (sensitive values as `value_hmac`), and the approval record copies it; `sinter approve` shows the environment and the keyed digest. `apply --approval` recomputes it from its own `--env`, files and `--var` before step 1 marks anything used and before any contact: a different environment or any different value (also one no diff shows), or a binding on one side only, is exit 2 `approval_vars_mismatch`, and the approval stays unused. The re-observed content digest of step 3 covers the binding as well.
 
 Ledger. `$XDG_STATE_HOME/sinter/approval-ledger.jsonl`, append-only, one JSON line per event (`requested`, `approved`, `used`, `mismatch`, `applied`, `failed`, `indeterminate`) with time, approval id, request digest, host and the SHA-256 of the previous line; writers take a lock. The chain detects edits to individual lines; someone who can write the file can rewrite it entirely (tamper-evident, not tamper-proof). A `used` without a final event is shown by `sinter approvals list` as interrupted, state unknown; it needs a new plan and a new approval.
 

@@ -42,6 +42,9 @@ pub struct Record {
 pub struct HostPlan {
     pub host: String,
     pub model_digest: String,
+    /// v1.18.0 V1: the resolved-variables digest of this host (unkeyed;
+    /// DESIGN §19.6), recomputed by the approver and the runner.
+    pub resolved_vars_digest: String,
     pub resources: Vec<Record>,
     pub handlers_pending: Vec<String>,
 }
@@ -55,6 +58,12 @@ pub struct Request {
     pub sinter_version: String,
     pub operation: String,
     pub recipe: TextFile,
+    /// v1.18.0 V1: the environment the targets' policy names, if any.
+    pub environment: Option<String>,
+    /// v1.18.0 V1: the environment files, in the order the policy derives
+    /// (`environment_common`, then the environment); empty without an
+    /// environment.
+    pub environment_files: Vec<TextFile>,
     pub vars: Option<TextFile>,
     pub targets: Vec<String>,
     pub hosts: Vec<HostPlan>,
@@ -96,7 +105,39 @@ impl Request {
         if !super::is_hex(&self.policy_digest, 64) {
             return Err(bad("invalid policy digest"));
         }
-        for f in std::iter::once(&self.recipe).chain(self.vars.iter()) {
+        match &self.environment {
+            None if !self.environment_files.is_empty() => {
+                return Err(bad("environment files without an environment"))
+            }
+            Some(e)
+                if !crate::project::valid_environment_name(e)
+                    || self.environment_files.is_empty()
+                    || self.environment_files.len() > 2 =>
+            {
+                return Err(bad("invalid environment or environment files"))
+            }
+            _ => {}
+        }
+        for f in &self.environment_files {
+            if super::environment_stem(&f.name).is_none() {
+                return Err(bad("invalid environment file name"));
+            }
+        }
+        // An environment file is never a request's variables file: only the
+        // policy decides which environment a target gets.
+        if self
+            .vars
+            .as_ref()
+            .is_some_and(|v| v.name.starts_with("environment-"))
+        {
+            return Err(bad(
+                "an environment file cannot be the variables file (the policy names a target's environment)",
+            ));
+        }
+        for f in std::iter::once(&self.recipe)
+            .chain(self.environment_files.iter())
+            .chain(self.vars.iter())
+        {
             if !file_name_ok(&f.name) || !super::is_hex(&f.sha256, 64) {
                 return Err(bad("invalid recipe or variables file entry"));
             }
@@ -118,8 +159,8 @@ impl Request {
             {
                 return Err(bad("invalid or duplicate target"));
             }
-            if !super::is_hex(&h.model_digest, 64) {
-                return Err(bad("invalid model digest"));
+            if !super::is_hex(&h.model_digest, 64) || !super::is_hex(&h.resolved_vars_digest, 64) {
+                return Err(bad("invalid model or resolved-variables digest"));
             }
             let mut ids = std::collections::BTreeSet::new();
             for r in &h.resources {

@@ -26,7 +26,35 @@ use crate::secret_source::ReferenceCheck;
 use crate::value::Value;
 use std::path::{Path, PathBuf};
 
-const BUNDLE_FIELDS: &[&str] = &["version", "name", "recipes"];
+const BUNDLE_FIELDS: &[&str] = &["version", "name", "recipes", "vars"];
+
+/// Most variables one bundle's `vars` may give.
+pub const MAX_BUNDLE_VARS: usize = 1024;
+
+/// The `vars` of the bundles above a recipe, outermost first: (label, values).
+pub type BundleVars = [(String, std::collections::BTreeMap<String, Value>)];
+
+/// Give a recipe the `vars` of the bundles above it (v1.18.0 V1, DESIGN
+/// §19.3): the innermost bundle first, so the outermost one wins. A name the
+/// recipe does not declare is not its concern (another recipe of the bundle
+/// declares it; that some recipe does is checked once the bundle is walked).
+/// No message carries a value.
+pub fn apply_bundle_vars(p: &mut Prepared, chain: &BundleVars, recipe: &Path) -> Result<()> {
+    for (label, vars) in chain.iter().rev() {
+        for (name, value) in vars {
+            if !p.declares(name) {
+                continue;
+            }
+            p.set_bundle_default(name, value, label).map_err(|e| {
+                SinterError::schema(format!(
+                    "bundle {label}: vars: recipe {}: {e}",
+                    recipe.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
 
 /// One recipe of a bundle (or the single recipe of a plain invocation).
 #[derive(Debug, Clone)]
@@ -123,7 +151,12 @@ pub fn load_source_with_plugins(path: &Path, plugins: &PluginContext) -> Result<
 }
 
 fn load_source_inner(path: &Path, refs: ReferenceCheck, plugins: &PluginContext) -> Result<Source> {
-    let load = |p: &Path| prepare_with_plugins(p, refs, plugins)?.freeze_default();
+    let load = |p: &Path, chain: &BundleVars| {
+        let mut prepared = prepare_with_plugins(p, refs, plugins)?;
+        apply_bundle_vars(&mut prepared, chain, p)?;
+        let names = prepared.declared().map(|(n, _, _)| n.to_string()).collect();
+        Ok((prepared.freeze_default()?, names))
+    };
     Ok(match walk_source(path, load)? {
         Walked::Recipe(u) => {
             let rel = file_name(&u.path);
@@ -249,8 +282,11 @@ pub fn prepare_source(path: &Path) -> Result<PreparedSource> {
 /// [`prepare_source`] with the controller's plugin context (the CLI).
 pub fn prepare_source_with_plugins(path: &Path, plugins: &PluginContext) -> Result<PreparedSource> {
     Ok(
-        match walk_source(path, |p| {
-            prepare_with_plugins(p, ReferenceCheck::Strict, plugins)
+        match walk_source(path, |p, chain: &BundleVars| {
+            let mut prepared = prepare_with_plugins(p, ReferenceCheck::Strict, plugins)?;
+            apply_bundle_vars(&mut prepared, chain, p)?;
+            let names = prepared.declared().map(|(n, _, _)| n.to_string()).collect();
+            Ok((prepared, names))
         })? {
             Walked::Recipe(u) => PreparedSource {
                 bundle: None,
@@ -284,10 +320,17 @@ pub const MAX_ENTRIES: usize = 64;
 /// Walk a recipe or bundle, loading each recipe with `load` in order. A
 /// nested bundle is expanded where it is listed, depth first, so the result
 /// is one flat, ordered list of recipe units (DESIGN §19.3).
-fn walk_source<T>(path: &Path, load: impl Fn(&Path) -> Result<T>) -> Result<Walked<T>> {
+/// A recipe loader: the recipe at a path, given the `vars` of the bundles
+/// above it, and the names it declares.
+type Loader<'l, T> = dyn Fn(&Path, &BundleVars) -> Result<(T, Vec<String>)> + 'l;
+
+fn walk_source<T>(
+    path: &Path,
+    load: impl Fn(&Path, &BundleVars) -> Result<(T, Vec<String>)>,
+) -> Result<Walked<T>> {
     let value = parse_file_value(path)?;
     if !is_bundle_value(&value) {
-        let item = load(path)?;
+        let (item, _) = load(path, &[])?;
         return Ok(Walked::Recipe(Loaded {
             label: stem(path),
             path: path.to_path_buf(),
@@ -308,6 +351,8 @@ fn walk_source<T>(path: &Path, load: impl Fn(&Path) -> Result<T>) -> Result<Walk
         recipes_seen: Vec::new(),
         bundles_seen: Vec::new(),
         stack: Vec::new(),
+        vars_stack: Vec::new(),
+        declared: Vec::new(),
     };
     let name = walk.bundle(path, &canon, &value, stem(path), None, 0)?;
     Ok(Walked::Bundle {
@@ -326,7 +371,7 @@ fn canonical(p: &Path, ctx: &str) -> Result<PathBuf> {
 
 /// The state of one expansion.
 struct Walk<'l, T> {
-    load: &'l dyn Fn(&Path) -> Result<T>,
+    load: &'l Loader<'l, T>,
     /// The canonical directory of the top bundle: paths are shown relative to it.
     top_dir: PathBuf,
     units: Vec<Loaded<T>>,
@@ -338,6 +383,10 @@ struct Walk<'l, T> {
     bundles_seen: Vec<(PathBuf, String)>,
     /// The bundles being expanded, outermost first: (canonical path, shown).
     stack: Vec<(PathBuf, String)>,
+    /// The `vars` of the bundles being expanded, outermost first.
+    vars_stack: Vec<(String, std::collections::BTreeMap<String, Value>)>,
+    /// The names each recipe of `units` declares.
+    declared: Vec<Vec<String>>,
 }
 
 impl<T> Walk<'_, T> {
@@ -425,6 +474,10 @@ impl<T> Walk<'_, T> {
             (_, None) => Some(name.clone()),
             (_, Some(p)) => Some(format!("{p}/{name}")),
         };
+        // `vars` (v1.18.0 V1): defaults for the variables its recipes
+        // declare; the recipes keep the declarations.
+        let shown_label = own.clone().unwrap_or_else(|| name.clone());
+        let bundle_vars = bundle_vars(map.get("vars"), &ctx)?;
         if let Some(label) = &own {
             self.nested.push(NestedBundle {
                 label: label.clone(),
@@ -435,6 +488,9 @@ impl<T> Walk<'_, T> {
         let reached = self.chain(&shown_self);
         self.bundles_seen.push((canon.to_path_buf(), reached));
         self.stack.push((canon.to_path_buf(), shown_self));
+        let first_unit = self.units.len();
+        self.vars_stack
+            .push((shown_label.clone(), bundle_vars.clone()));
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         for (i, item) in list.iter().enumerate() {
             let rel = item.as_str().ok_or_else(|| {
@@ -529,7 +585,8 @@ impl<T> Walk<'_, T> {
             }
             let reached = self.chain(&shown);
             self.recipes_seen.push((file_canon.clone(), reached));
-            let item = (self.load)(&file_canon)?;
+            let (item, names) = (self.load)(&file_canon, &self.vars_stack)?;
+            self.declared.push(names);
             let label = match &own {
                 None => stem(&p),
                 Some(b) => format!("{b}/{}", stem(&p)),
@@ -541,9 +598,51 @@ impl<T> Walk<'_, T> {
             });
             self.rel_paths.push(shown);
         }
+        // Every name of this bundle's `vars` must be declared by one of the
+        // recipes below it (a bundle makes no declarations).
+        for var in bundle_vars.keys() {
+            if !self.declared[first_unit..].iter().any(|d| d.contains(var)) {
+                return Err(SinterError::schema(format!(
+                    "{ctx}: vars: variable {var} is not declared by any recipe of bundle {shown_label} (a bundle gives defaults to the variables its recipes declare)"
+                )));
+            }
+        }
+        self.vars_stack.pop();
         self.stack.pop();
         Ok(name)
     }
+}
+
+/// A bundle's `vars`: a map of variable names to non-null values, at most
+/// [`MAX_BUNDLE_VARS`]. No message carries a value.
+fn bundle_vars(v: Option<&Value>, ctx: &str) -> Result<std::collections::BTreeMap<String, Value>> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(v) = v else { return Ok(out) };
+    let Some(m) = v.as_map() else {
+        return Err(SinterError::schema(format!(
+            "{ctx}: vars must be a map of variable names to values"
+        )));
+    };
+    if m.len() > MAX_BUNDLE_VARS {
+        return Err(SinterError::schema(format!(
+            "{ctx}: vars gives {} variables; at most {MAX_BUNDLE_VARS} are allowed",
+            m.len()
+        )));
+    }
+    for (name, value) in m {
+        if !crate::varsfile::valid_var_name(name) {
+            return Err(SinterError::schema(format!(
+                "{ctx}: vars: (invalid name, not shown) (variable names match [A-Za-z0-9_], 1-128 characters)"
+            )));
+        }
+        if value.is_null() {
+            return Err(SinterError::schema(format!(
+                "{ctx}: vars: variable {name} may not be null"
+            )));
+        }
+        out.insert(name.clone(), value.clone());
+    }
+    Ok(out)
 }
 
 /// The last part of a label: the recipe's file stem.

@@ -425,6 +425,11 @@ impl Store {
             "expires_at": now + expires,
             "approver": approver,
         });
+        // The variables the plan resolved (DESIGN §43.4), only when the plan
+        // bound them, so other records keep their shape.
+        if content["vars"].is_object() {
+            rec["vars"] = content["vars"].clone();
+        }
         let mac = self.keyed(&key, &rec);
         rec["mac"] = J::String(mac);
         let text = serde_json::to_string_pretty(&rec).unwrap() + "\n";
