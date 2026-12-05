@@ -260,7 +260,7 @@ areas = ["discover"]
 [[path]]
 globs = ["src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
   "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs",
-  "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/varsresolve.rs", "src/varschema.rs", "src/skips.rs",
+  "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/varsresolve.rs", "src/varschema.rs", "src/canonical.rs", "src/skips.rs",
   "src/passwd_hash.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/secret_source.rs",
   "src/progress_*.rs", "src/progress_plain/**", "src/progress_tty/**", "src/progress_session.rs", "examples/**"]
 areas = ["core"]
