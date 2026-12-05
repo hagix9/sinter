@@ -5924,6 +5924,16 @@ fn v1_old_formats_are_refused() {
     let mut b2 = body.clone();
     b2["schema"] = json!("sinter-approval/2");
     assert!(approve::body_matches_request(&b2, &req).is_err());
+    // v1.18.0 AB1: `/3` (before the per-resource binding) is refused
+    // explicitly, and so is the request schema `/2`.
+    b2["schema"] = json!("sinter-approval/3");
+    let m = approve::body_matches_request(&b2, &req)
+        .unwrap_err()
+        .message;
+    assert!(m.contains("older Sinter"), "{m}");
+    let mut old2 = req.clone();
+    old2.schema = "sinter-operate-request/2".into();
+    assert!(old2.check().unwrap_err().message.contains("older Sinter"));
     let mut b3 = body.clone();
     b3.as_object_mut().unwrap().remove("environment");
     assert!(approve::body_matches_request(&b3, &req).is_err());
@@ -6220,4 +6230,150 @@ fn sr1_runner_apply_stops_on_another_boot_or_hostname_before_any_change() {
     assert_eq!(outcome_state(&out, &d), "mismatch", "{:?}", out);
     assert_eq!(e.applies(), 0);
     assert!(e.state(&d).to_string().contains("snapshot_host_unproven"));
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 AB1 through the tunnel (request `/3`, approval body `/4`): the
+// request tool, the approver and the runner bind the same per-resource
+// applied content; the runner checks it before each resource.
+// ---------------------------------------------------------------------------
+
+/// The request binds, per record, the applied and inputs digests inside the
+/// change digest; the request and body schemas say so.
+#[test]
+fn ab1_tunnel_records_bind_the_applied_content() {
+    let e = env();
+    let id = e.request();
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    assert_eq!(p.request.schema, "sinter-operate-request/3");
+    assert_eq!(p.body["schema"], "sinter-approval/4");
+    for r in &p.request.hosts[0].resources {
+        let a = r.observed["applied_digest"].as_str().unwrap();
+        assert!(super::is_hex(a, 64), "{}", r.id);
+        assert!(super::is_hex(
+            r.observed["inputs_digest"].as_str().unwrap(),
+            64
+        ));
+        // The change digest covers them.
+        let mut shown = json!({
+            "id": r.id, "type": r.type_, "class": r.class,
+            "desired": r.desired, "observed": r.observed, "steps": r.steps,
+        });
+        assert_eq!(super::plan::change_digest(&shown), r.change_digest);
+        shown["observed"]["applied_digest"] = json!("0".repeat(64));
+        assert_ne!(super::plan::change_digest(&shown), r.change_digest);
+    }
+}
+
+/// The approver refuses a request whose resource ran in the plan without a
+/// determined applied content (the runner would never run it) and a
+/// malformed binding, before anything is signed.
+#[test]
+fn ab1_tunnel_the_approver_refuses_an_undetermined_or_malformed_binding() {
+    for (name, value, want) in [
+        (
+            "null",
+            J::Null,
+            "what it would apply could not be determined",
+        ),
+        (
+            "upper",
+            json!("A".repeat(64)),
+            "the per-resource binding is malformed (applied_digest)",
+        ),
+    ] {
+        let e = env();
+        let mut req = e.forge_request("app.yaml", None, None);
+        let r = &mut req.hosts[0].resources[0];
+        r.observed["applied_digest"] = value;
+        let shown = json!({
+            "id": r.id, "type": r.type_, "class": r.class,
+            "desired": r.desired, "observed": r.observed, "steps": r.steps,
+        });
+        r.change_digest = super::plan::change_digest(&shown);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("{name}: prepared"),
+            Err(er) => er.message,
+        };
+        assert!(m.contains(want), "{name}: {m}");
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+    }
+}
+
+/// Owner §6.4 through the tunnel (several resources, a mismatch in the
+/// middle, an external change between the runner's re-plan and its
+/// apply): `app-extra` was approved without a change; the host changes it
+/// before the apply. `app-conf` is applied, `app-extra` is refused before
+/// any change of it; the run is `failed`, the result and the ledger name
+/// what was changed and what was not run, without any content.
+#[test]
+fn ab1_tunnel_runner_refuses_mid_run_and_keeps_completed_and_unrun_apart() {
+    let e = env();
+    for f in [&e.read_fake, &e.write_fake] {
+        let mut t = f.lock().unwrap();
+        *t = t.clone().with_fs_file("/etc/app/extra.conf", "x=1\n");
+    }
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let fake = e.write_fake.clone();
+    let r = e.hooked_runner(
+        Mode::Apply,
+        Box::new(move || {
+            let mut f = fake.lock().unwrap();
+            *f = f
+                .clone()
+                .with_fs_file("/etc/app/extra.conf", "x=changed-elsewhere\n");
+        }),
+    );
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "failed", "{:?}", out);
+    let res = e.result(&d).expect("a result");
+    let m = &res["hosts"][0]["report"]["approved_plan_mismatch"];
+    assert_eq!(m["resource"], "app-extra", "{res}");
+    assert_eq!(m["category"], "no_change_approved", "{res}");
+    assert_eq!(m["changed"], json!(["app-conf"]), "{res}");
+    assert_eq!(m["not_run"], json!(["app-extra"]), "{res}");
+    let t = res.to_string();
+    assert!(
+        !t.contains("changed-elsewhere") && !t.contains(MARKER),
+        "{t}"
+    );
+    assert!(e.ledger_text().contains("\"approved_plan_mismatch\""));
+    assert_eq!(e.ledger_count("mismatch"), 1);
+    // The approval is spent.
+    assert!(r.process_once().unwrap().is_empty());
+}
+
+/// L3S1-L2: the tunnel's resolved-variables digest (`/2`) carries the type
+/// of every nested value; the display digest (`/1`) does not and is
+/// unchanged.
+#[test]
+fn ab1_tunnel_resolved_vars_digest_is_typed_at_every_depth() {
+    let d = |v: &str| {
+        let r = format!("version: 1\nvars:\n  x:\n    value: {v}\nresources:\n  - id: a\n    type: file\n    with: {{ path: /etc/app/a, content: y }}\n");
+        let m = super::plan::load_for_host("app.yaml", &r, None, "web01").unwrap();
+        (
+            super::plan::resolved_vars_digest(None, "app.yaml", "web01", &m).unwrap(),
+            crate::varsresolve::resolved_vars_digest(
+                None,
+                "app.yaml",
+                "web01",
+                &m,
+                crate::varsresolve::SensitiveValues::Omitted,
+            ),
+        )
+    };
+    let (typed_float, display_float) = d("[1.5]");
+    let (typed_str, display_str) = d("[\"1.5\"]");
+    assert_eq!(display_float, display_str, "/1 keeps its known collision");
+    assert_ne!(typed_float, typed_str, "/2 tells them apart");
+    let (a, _) = d("{ k: 1 }");
+    let (b, _) = d("{ k: \"1\" }");
+    assert_ne!(a, b);
 }

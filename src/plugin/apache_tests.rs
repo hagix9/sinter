@@ -3036,3 +3036,214 @@ fn n2_a_truncated_manager_environment_is_observe_failed() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 AB1 after the P4-R1 merge: the apache resources (the vhost with
+// redirect / proxy / listen / enabled, and the OD-A1 safe start inside the
+// approved reload handler) are bound by the approval and checked before
+// each change. The re-plan and the apply have independent scripted targets
+// (as an approval path's two runs do); the apply reuses the re-plan's
+// snapshot and is checked against the re-plan's own keyed plan (what a
+// local request and record bind) or against another plan.
+// ---------------------------------------------------------------------------
+
+const AB1_KEY: &[u8] = b"ab1-apache-test-key-not-a-secret";
+
+fn ab1_replan(
+    m: &Model,
+    fake: FakeTarget,
+) -> (
+    RunReport,
+    crate::approval_snapshot::ApprovalSnapshot,
+    crate::approved_plan::ApprovedPlan,
+) {
+    let mut rep = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, fake))
+        .unwrap()
+        .with_observation_batching(false)
+        .with_approval_binding(crate::approved_plan::Binding::Keyed(
+            zeroize::Zeroizing::new(AB1_KEY.to_vec()),
+        ))
+        .run()
+        .unwrap();
+    let snap = rep.approval_snapshot.take().expect("a snapshot");
+    let plan = crate::approved_plan::ApprovedPlan::for_tests_from_report(&rep, AB1_KEY);
+    (rep, snap, plan)
+}
+
+fn ab1_apply(
+    m: &Model,
+    fake: FakeTarget,
+    snap: crate::approval_snapshot::ApprovalSnapshot,
+    plan: crate::approved_plan::ApprovedPlan,
+) -> RunReport {
+    Engine::new_approved_apply(
+        m.clone(),
+        opts(Mode::Apply, fake),
+        std::sync::Arc::new(crate::progress::NoopSink),
+        snap,
+        plan,
+    )
+    .unwrap()
+    .run()
+    .unwrap()
+}
+
+const AB1_WITH: &str = "{ name: docs, port: [80], server_name: [docs.example.org], document_root: /var/www/docs, redirect: [{ path: /old, to: \"https://docs.example.org/new\" }], proxy: [{ path: /api/, backend: \"http://127.0.0.1:8008/\" }], listen: false, enabled: true }";
+
+fn ab1_reloaded_host() -> FakeTarget {
+    let mut q = vec![named(100, "httpd"), ps(&[(101, 100, 500)])];
+    for _ in 0..3 {
+        q.push(named(100, "httpd"));
+        q.push(ps(&[(401, 100, 0)]));
+    }
+    host_with_show(el_running())
+        .with_observations("ps", q)
+        .with_observations("httpd", vec![exited(0, "")])
+}
+
+#[test]
+fn ab1_an_approved_vhost_with_redirect_proxy_listen_and_enabled_is_bound_and_applied() {
+    let s = Setup::new();
+    let m = s.model(&site(AB1_WITH)).unwrap();
+    let (rep, snap, plan) = ab1_replan(&m, host_with_show(el_running()));
+    // Every resource the plan dispatched has a keyed applied digest.
+    let digests = rep.applied_digests.as_ref().expect("applied digests");
+    assert!(
+        digests.get("docs").is_some_and(|d| d.is_some()),
+        "{digests:?}"
+    );
+    assert_eq!(rep.handlers_pending, vec!["reload-httpd".to_string()]);
+    let a = plan.resource("docs").unwrap();
+    assert_eq!(a.change, "changed");
+    let r = ab1_apply(&m, ab1_reloaded_host(), snap, plan);
+    assert_eq!(
+        docs(&r).execution,
+        Execution::Succeeded,
+        "{:?}",
+        docs(&r).reason
+    );
+    assert_eq!(validations(&r).len(), 1);
+    assert_eq!(reloads(&r), 1);
+    assert!(crate::approved_plan::mismatch_summary(&r).is_none());
+}
+
+#[test]
+fn ab1_a_vhost_field_changed_after_approval_is_refused_before_anything_is_published() {
+    let s = Setup::new();
+    let approved_model = s.model(&site(AB1_WITH)).unwrap();
+    // Each field P4-R1 added, changed after the approval (same resource id,
+    // same model shape).
+    for (field, from, to) in [
+        ("redirect", "path: /old,", "path: /older,"),
+        ("proxy", "8008/", "8009/"),
+        ("listen", "listen: false", "listen: true"),
+        ("enabled", "enabled: true", "enabled: false"),
+    ] {
+        let (_, snap, plan) = ab1_replan(&approved_model, host_with_show(el_running()));
+        let changed = AB1_WITH.replace(from, to);
+        assert_ne!(changed, AB1_WITH, "{field}");
+        let m = s.model(&site(&changed)).unwrap();
+        let r = ab1_apply(&m, ab1_reloaded_host(), snap, plan);
+        let d = docs(&r);
+        assert_eq!(d.execution, Execution::Failed, "{field}");
+        assert_eq!(d.change, Change::None, "{field}");
+        let why = d.reason.as_deref().unwrap();
+        assert!(
+            why.starts_with("approved_plan_mismatch: docs: content_differs: "),
+            "{field}: {why}"
+        );
+        assert!(
+            !why.contains("8008") && !why.contains("/old"),
+            "{field}: {why}"
+        );
+        assert!(
+            r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none(),
+            "{field}: nothing published"
+        );
+        assert_eq!(validations(&r).len(), 0, "{field}: nothing validated");
+        assert_eq!(reloads(&r), 0, "{field}: no reload");
+        assert_eq!(starts(&r), 0, "{field}: no start");
+        assert!(r.handlers_run.is_empty(), "{field}");
+        let m = crate::approved_plan::mismatch_summary(&r).expect("summary");
+        assert_eq!(m["category"], "content_differs", "{field}");
+        assert_eq!(m["not_run"], serde_json::json!(["docs"]), "{field}");
+    }
+}
+
+#[test]
+fn ab1_a_vhost_approved_without_a_change_gets_no_permit_and_no_start() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    // Approved on a host where the file is already as rendered: no change,
+    // no handler.
+    let (rep, snap, plan) = ab1_replan(&m, loaded_host(40, true));
+    assert_eq!(docs(&rep).change, Change::None, "{:?}", docs(&rep).reason);
+    assert!(rep.handlers_pending.is_empty());
+    // The apply's host lost the file (and would stop on the reload, WA-10):
+    // the resource would change something no approval allowed.
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    let r = ab1_apply(&m, fake, snap, plan);
+    let d = docs(&r);
+    assert_eq!(d.execution, Execution::Failed);
+    assert_eq!(d.change, Change::None);
+    assert!(
+        d.reason
+            .as_deref()
+            .unwrap()
+            .starts_with("approved_plan_mismatch: docs: no_change_approved: "),
+        "{:?}",
+        d.reason
+    );
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
+    assert_eq!(reloads(&r), 0);
+    assert_eq!(
+        starts(&r),
+        0,
+        "the OD-A1 start never runs outside an approved reload"
+    );
+    assert!(r.handlers_run.is_empty());
+}
+
+#[test]
+fn ab1_the_od_a1_safe_start_stays_the_recovery_of_an_approved_reload() {
+    let s = Setup::new();
+    s.allow_start();
+    let m = s.model(&site(DOCS)).unwrap();
+    let (rep, snap, plan) = ab1_replan(&m, host_with_show(el_running()));
+    assert_eq!(rep.handlers_pending, vec!["reload-httpd".to_string()]);
+    let fake = wa10(
+        vec![
+            el_running(),
+            el_running(),
+            el_failed(),
+            el_failed(),
+            el_restarted(),
+        ],
+        wa10_ps_started(),
+        three_ok(),
+    );
+    let r = ab1_apply(&m, fake, snap, plan);
+    // P4-R1's semantics unchanged: one start after the failed approved
+    // reload, the apply stays failed.
+    let h = &r.handlers_run[0];
+    assert_eq!(h.state, HandlerOutcomeState::Failed, "{:?}", h);
+    assert!(h
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("(restore_class=started)"));
+    assert_eq!(starts(&r), 1);
+    assert_eq!(reloads(&r), 1);
+    assert!(crate::approved_plan::mismatch_summary(&r).is_none());
+}

@@ -361,9 +361,16 @@ mod tests {
     fn nesting_is_bounded_by_the_common_depth_limit() {
         let flow = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
         let v = parse_yaml(&flow(MAX_DEPTH)).unwrap();
-        assert!(crate::canonical::typed_json(&v).is_ok(), "what YAML accepts can be bound");
+        assert!(
+            crate::canonical::typed_json(&v).is_ok(),
+            "what YAML accepts can be bound"
+        );
         let e = parse_yaml(&flow(MAX_DEPTH + 1)).unwrap_err();
-        assert!(e.message.contains("deeper than 128 levels"), "{}", e.message);
+        assert!(
+            e.message.contains("deeper than 128 levels"),
+            "{}",
+            e.message
+        );
         assert!(!e.message.contains("[["), "{}", e.message);
         // Block mappings count the same way.
         let mut block = String::new();
@@ -378,7 +385,10 @@ mod tests {
         // scanner itself stops flow nesting past 255 with a syntax error).
         let deep = format!("x={}", flow(200));
         let problems = crate::varsresolve::parse_cli_vars(&[deep]).unwrap_err();
-        assert!(problems[0].contains("nesting deeper than 128 levels"), "{problems:?}");
+        assert!(
+            problems[0].contains("nesting deeper than 128 levels"),
+            "{problems:?}"
+        );
         assert!(problems[0].contains("not shown"), "{problems:?}");
         let deep = format!("x={}", flow(10_000));
         let problems = crate::varsresolve::parse_cli_vars(&[deep]).unwrap_err();

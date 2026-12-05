@@ -835,4 +835,288 @@ mod tests {
         assert_eq!(u.applied(&body), Binding::Unkeyed.applied(&body));
         assert_eq!(format!("{:?}", k1), "Binding::Keyed");
     }
+
+    // ---------------------------------------------------------------
+    // The engine wiring (one approval path's re-plan and apply on
+    // independent scripted targets).
+    // ---------------------------------------------------------------
+
+    use crate::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
+    use crate::executor::FakeTarget;
+    use crate::result::{Change, Execution, HandlerOutcomeState};
+
+    const KEY: &[u8] = b"approved-plan-test-key-not-secret";
+
+    fn opts(mode: Mode, t: FakeTarget) -> RunOptions {
+        RunOptions {
+            mode,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(t),
+        }
+    }
+
+    fn target() -> FakeTarget {
+        FakeTarget::ubuntu2404()
+            .with_fake_fs()
+            .with_fs_dir("/etc/app")
+            .with_service("nginx.service", ("loaded", "active", "enabled"))
+    }
+
+    fn model(body: &str) -> crate::model::Model {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("r.yaml");
+        std::fs::write(&p, body).unwrap();
+        let m = crate::model::load_model(&p).unwrap();
+        std::mem::forget(d);
+        m
+    }
+
+    fn replan(
+        m: &crate::model::Model,
+        t: FakeTarget,
+        binding: Binding,
+    ) -> (RunReport, crate::approval_snapshot::ApprovalSnapshot) {
+        let mut rep = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, t))
+            .unwrap()
+            .with_observation_batching(false)
+            .with_approval_binding(binding)
+            .run()
+            .unwrap();
+        let snap = rep.approval_snapshot.take().unwrap();
+        (rep, snap)
+    }
+
+    fn apply(
+        m: &crate::model::Model,
+        t: FakeTarget,
+        snap: crate::approval_snapshot::ApprovalSnapshot,
+        plan: ApprovedPlan,
+    ) -> RunReport {
+        Engine::new_approved_apply(
+            m.clone(),
+            opts(Mode::Apply, t),
+            std::sync::Arc::new(crate::progress::NoopSink),
+            snap,
+            plan,
+        )
+        .unwrap()
+        .run()
+        .unwrap()
+    }
+
+    fn written(r: &RunReport, path: &str) -> Option<Vec<u8>> {
+        r.fake_fs.as_ref().and_then(|f| f.file_bytes(path))
+    }
+
+    fn reason<'a>(r: &'a RunReport, id: &str) -> &'a str {
+        r.resources
+            .iter()
+            .find(|x| x.id == id)
+            .and_then(|x| x.reason.as_deref())
+            .unwrap_or("")
+    }
+
+    const ABC: &str = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a, content: \"a\\n\" }\n    notify: [h]\n  - id: b\n    type: file\n    with: { path: /etc/app/b, content: \"b\\n\" }\nhandlers:\n  - id: h\n    service: nginx\n    action: restart\n";
+
+    /// S2-1 / S2-2 / S2-9 / S2-3 on the engine: each way the approved plan
+    /// and the apply can differ refuses the first differing resource before
+    /// it is dispatched; earlier resources stay done, later ones are not
+    /// run, and the run is never a success. The unkeyed (tunnel) host plan
+    /// is edited consistently (as a forged but well-formed plan would be).
+    #[test]
+    fn the_engine_refuses_each_category_before_the_resource_is_dispatched() {
+        let m = model(ABC);
+        type Edit = fn(&mut J);
+        let cases: Vec<(&str, &str, Edit)> = vec![
+            ("a", "unknown_at_approval", |h| {
+                h["resources"][0]["observed"]["unknown"] = json!(true)
+            }),
+            ("a", "unknown_at_approval", |h| {
+                h["resources"][0]["observed"]["applied_digest"] = J::Null
+            }),
+            ("a", "disposition_differs", |h| {
+                h["resources"][0]["observed"]["disposition"] = json!("skipped_by_condition");
+                h["resources"][0]["observed"]["applied_digest"] = J::Null;
+            }),
+            ("a", "content_differs", |h| {
+                h["resources"][0]["observed"]["applied_digest"] = json!("0".repeat(64))
+            }),
+            ("a", "inputs_changed_since_plan", |h| {
+                h["resources"][0]["observed"]["inputs_digest"] = json!("0".repeat(64))
+            }),
+            ("b", "not_in_plan", |h| {
+                h["resources"].as_array_mut().unwrap().pop();
+            }),
+            ("b", "plan_failed", |h| {
+                h["resources"][1]["observed"]["execution"] = json!("failed")
+            }),
+        ];
+        for (who, category, edit) in cases {
+            let (rep, snap) = replan(&m, target(), Binding::Unkeyed);
+            let mut h =
+                crate::operate::plan::host_plan("web01", &m, &rep, &"0".repeat(64)).unwrap();
+            edit(&mut h);
+            let plan = ApprovedPlan::from_host_plan(&h).unwrap();
+            let r = apply(&m, target(), snap, plan);
+            let why = reason(&r, who);
+            assert!(
+                why.starts_with(&format!("{}: {}: {}: ", MISMATCH, who, category)),
+                "{category}: {why}"
+            );
+            assert!(
+                why.contains("nothing was changed for this resource"),
+                "{why}"
+            );
+            assert!(!why.contains(&"0".repeat(64)), "{why}");
+            assert_ne!(
+                r.status,
+                crate::engine::AggregateStatus::Success,
+                "{category}"
+            );
+            let s = mismatch_summary(&r).unwrap();
+            assert_eq!(s["category"], category);
+            if who == "a" {
+                assert_eq!(written(&r, "/etc/app/a"), None, "{category}");
+                assert_eq!(s["not_run"], json!(["a", "b"]), "{category}");
+                assert_eq!(s["changed"], json!([]), "{category}");
+            } else {
+                assert_eq!(written(&r, "/etc/app/a").as_deref(), Some(&b"a\n"[..]));
+                assert_eq!(s["changed"], json!(["a"]), "{category}");
+                assert_eq!(s["not_run"], json!(["b"]), "{category}");
+            }
+            assert_eq!(written(&r, "/etc/app/b"), None, "{category}");
+            assert!(
+                r.handlers_run.is_empty(),
+                "{category}: stopped before the handlers"
+            );
+        }
+    }
+
+    /// The handler gate: a handler the approval did not list (and no
+    /// notifier approved as `possible`) does not run; one it listed does.
+    #[test]
+    fn a_handler_outside_the_approved_plan_never_runs() {
+        let m = model(ABC);
+        let (rep, snap) = replan(&m, target(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+        assert_eq!(rep.handlers_pending, vec!["h".to_string()]);
+        let mut rec = json!({
+            "plan_schema": PLAN_SCHEMA,
+            "plan": plan_entries(&rep, &rep.resource_inputs.iter().map(|(k, v)| (k.clone(), v.keyed_digest(KEY))).collect(), BindingKind::Keyed),
+            "handlers_pending": [],
+        });
+        let plan = ApprovedPlan::from_local_record(&rec, Zeroizing::new(KEY.to_vec())).unwrap();
+        let r = apply(&m, target(), snap, plan);
+        assert_eq!(r.handlers_run.len(), 1);
+        let h = &r.handlers_run[0];
+        assert_eq!(h.state, HandlerOutcomeState::Failed);
+        assert!(
+            h.reason
+                .as_deref()
+                .unwrap()
+                .starts_with("approved_plan_mismatch: h: handler_not_approved: "),
+            "{:?}",
+            h.reason
+        );
+        assert!(
+            !r.commands
+                .iter()
+                .any(|c| c.args.iter().any(|a| a.contains("nginx"))),
+            "nothing was run for the refused handler"
+        );
+        let s = mismatch_summary(&r).unwrap();
+        assert_eq!(s["handler"], "h");
+        assert_eq!(s["changed"], json!(["a", "b"]));
+        // Listed: it runs.
+        let (rep, snap) = replan(&m, target(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+        rec["plan"] = json!(plan_entries(
+            &rep,
+            &rep.resource_inputs
+                .iter()
+                .map(|(k, v)| (k.clone(), v.keyed_digest(KEY)))
+                .collect(),
+            BindingKind::Keyed
+        ));
+        rec["handlers_pending"] = json!(["h"]);
+        let plan = ApprovedPlan::from_local_record(&rec, Zeroizing::new(KEY.to_vec())).unwrap();
+        let r = apply(&m, target(), snap, plan);
+        let why = r.handlers_run[0].reason.clone().unwrap_or_default();
+        assert!(!why.starts_with(MISMATCH), "{why}");
+        let nginx = |r: &RunReport| {
+            r.commands
+                .iter()
+                .filter(|c| c.args.iter().any(|a| a.contains("nginx")))
+                .count()
+        };
+        assert!(nginx(&r) > 0, "the listed handler was run");
+        assert!(mismatch_summary(&r).is_none());
+    }
+
+    /// S2-1 / S2-2: the applied digest covers the evaluated values and the
+    /// frozen identifiers; it is the same for the same model and run state
+    /// (plan and apply), keyed or unkeyed, and differs with a value, a path,
+    /// a type of value (typed canonical form) or a key.
+    #[test]
+    fn the_applied_digest_binds_values_paths_and_types() {
+        let digest = |body: &str, b: Binding| {
+            let m = model(body);
+            let (rep, _) = replan(&m, target(), b);
+            rep.applied_digests.unwrap()["a"].clone().unwrap()
+        };
+        let k = || Binding::Keyed(Zeroizing::new(KEY.to_vec()));
+        let base = "version: 1\nvars:\n  v:\n    value: \"1\"\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a, content: \"{{ vars.v }}\", mode: \"0644\" }\n";
+        let d0 = digest(base, k());
+        assert_eq!(d0, digest(base, k()), "deterministic");
+        assert_ne!(
+            d0,
+            digest(&base.replace("value: \"1\"", "value: \"2\""), k()),
+            "a value"
+        );
+        assert_ne!(
+            d0,
+            digest(&base.replace("/etc/app/a", "/etc/app/z"), k()),
+            "a path"
+        );
+        assert_ne!(
+            d0,
+            digest(&base.replace("0644", "0600"), k()),
+            "an attribute"
+        );
+        assert_ne!(
+            d0,
+            digest(&base.replace("{{ vars.v }}", "{{vars.v}}"), k()),
+            "the same evaluated content from another declared text"
+        );
+        assert_ne!(
+            d0,
+            digest(base, Binding::Keyed(Zeroizing::new(b"another".to_vec())))
+        );
+        assert_ne!(d0, digest(base, Binding::Unkeyed));
+        // A plan without a binding makes none (an ordinary plan is unchanged).
+        let m = model(base);
+        let rep = Engine::new(m, opts(Mode::Plan, target()))
+            .unwrap()
+            .run()
+            .unwrap();
+        assert!(rep.applied_digests.is_none() && rep.binding_kind.is_none());
+    }
+
+    /// An unkeyed (tunnel) binding never digests a sensitive value, a
+    /// controller file or a secret: such a resource has no applied digest
+    /// (the approver refuses it; the runner would never run it).
+    #[test]
+    fn an_unkeyed_binding_never_digests_sensitive_or_controller_input() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("t.in"), "x\n").unwrap();
+        let p = d.path().join("r.yaml");
+        std::fs::write(&p, "version: 1\nvars:\n  s:\n    value: hush\n    sensitive: true\nresources:\n  - id: s\n    type: file\n    with: { path: /etc/app/s, content: \"{{ vars.s }}\" }\n  - id: c\n    type: file\n    with: { path: /etc/app/c, source: t.in }\n  - id: p\n    type: file\n    with: { path: /etc/app/p, content: plain }\n").unwrap();
+        let m = crate::model::load_model(&p).unwrap();
+        let (rep, _) = replan(&m, target(), Binding::Unkeyed);
+        let ds = rep.applied_digests.unwrap();
+        assert_eq!(ds["s"], None);
+        assert_eq!(ds["c"], None);
+        assert!(ds["p"].is_some());
+    }
 }

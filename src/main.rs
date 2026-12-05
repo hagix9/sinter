@@ -10830,4 +10830,193 @@ resources:
         let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
         assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
     }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 AB1 through the real CLI wiring (plan --approval-request,
+    // approve, apply --approval). These use only the harness that existed
+    // before AB1, so they also run against the code before it (6b06b6e),
+    // where they fail: there the approval did not bind the bytes of a
+    // sensitive, large or non-UTF-8 controller input (only a diff of its
+    // length), and the apply was never checked against the approved plan.
+    // -----------------------------------------------------------------------
+
+    /// S2-1, S2-4, S2-10: a controller input changed after the approval, of
+    /// the same length (a sensitive template body, a file source over
+    /// 256 KiB, a non-UTF-8 source): the re-plan's applied digest differs,
+    /// so the apply stops before any change.
+    #[test]
+    fn ab1_cli_controller_bytes_changed_after_approval_are_refused() {
+        let big = |c: u8| {
+            let mut v = vec![b'x'; 300 * 1024];
+            v[1000] = c;
+            v
+        };
+        let cases: Vec<(&str, &str, &str, Vec<u8>, Vec<u8>)> = vec![
+            (
+                "sensitive template",
+                "version: 1\nresources:\n  - id: t\n    type: template\n    sensitive: true\n    with:\n      path: /etc/perf/t.conf\n      source: t.in\n",
+                "t.in",
+                b"token=AAAA\n".to_vec(),
+                b"token=BBBB\n".to_vec(),
+            ),
+            (
+                "large source",
+                "version: 1\nresources:\n  - id: t\n    type: file\n    with: { path: /etc/perf/t.bin, source: t.in }\n",
+                "t.in",
+                big(b'a'),
+                big(b'b'),
+            ),
+            (
+                "non-UTF-8 source",
+                "version: 1\nresources:\n  - id: t\n    type: file\n    with: { path: /etc/perf/t.bin, source: t.in }\n",
+                "t.in",
+                vec![0xff, 0xfe, b'a'],
+                vec![0xff, 0xfe, b'b'],
+            ),
+        ];
+        for (name, recipe, input, before, after) in cases {
+            let fx = ApprovalFx::new();
+            std::fs::write(fx.dir.path().join(input), &before).unwrap();
+            let r = fx.write("r.yaml", recipe);
+            let (id, _) = fx.plan_and_approve(&[&r]);
+            std::fs::write(fx.dir.path().join(input), &after).unwrap();
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            let e = run.result.expect_err(name);
+            assert!(
+                e.message.contains("differs from the approved plan"),
+                "{}: {}",
+                name,
+                e.message
+            );
+            assert!(
+                e.message.contains("nothing was changed"),
+                "{}: {}",
+                name,
+                e.message
+            );
+            assert_eq!(
+                run.untouched_targets, 1,
+                "{name}: the apply's target untouched"
+            );
+            assert_eq!(
+                ledger_events(&fx, &id).last().map(String::as_str),
+                Some("mismatch"),
+                "{name}"
+            );
+            assert!(!fx.store_text().contains("BBBB"), "{name}: no value stored");
+        }
+    }
+
+    /// S2-3, S2-8, Owner §6.4 (several resources, a mismatch in the middle,
+    /// an external change): approved with `b` already as desired (no
+    /// change), the apply's host has another `b`. `a` is applied, `b` is
+    /// refused before any change of it (no change was approved for it), `c`
+    /// is not run; the ledger and the outcome say which is which and the run
+    /// is not a success.
+    #[test]
+    fn ab1_cli_a_mismatch_in_the_middle_keeps_completed_and_unrun_apart() {
+        let fx = ApprovalFx::new();
+        let r = fx.write(
+            "r.yaml",
+            "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a, content: \"a\\n\" }\n  - id: b\n    type: file\n    with: { path: /etc/perf/b, content: \"b\\n\" }\n  - id: c\n    type: file\n    with: { path: /etc/perf/c, content: \"c\\n\" }\n",
+        );
+        let with_b = |body: &str| base().with_fs_file("/etc/perf/b", body);
+        // The plan of the request: b as desired.
+        let reqdir = fx.state.path().join("req-ab1");
+        let reqdir_s = reqdir.display().to_string();
+        let plan = fx.run_on(
+            Phase::Plan,
+            &[&r, "--approval-request", &reqdir_s],
+            vec![with_b("b\n")],
+        );
+        assert!(plan.result.is_ok(), "{:?}", plan.result.err());
+        let p = std::fs::read_dir(&reqdir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let rec = fx.store().approve(&p, 600, "test", |_| Ok(true)).unwrap();
+        let id = rec["approval_id"].as_str().unwrap().to_string();
+        // The re-plan sees the approved state; the apply's host changed b.
+        let run = fx.run_on(
+            Phase::Apply,
+            &[&r, "--approval", &id],
+            vec![with_b("b\n"), with_b("changed elsewhere\n")],
+        );
+        assert!(
+            !matches!(run.result, Ok(0)),
+            "a refused resource is never a success: {:?}",
+            run.result.as_ref().map_err(|e| e.message.clone())
+        );
+        let lines: Vec<serde_json::Value> = fx
+            .store()
+            .ledger_lines()
+            .unwrap()
+            .into_iter()
+            .filter(|l| l["approval_id"] == id.as_str())
+            .collect();
+        let events: Vec<&str> = lines.iter().filter_map(|l| l["event"].as_str()).collect();
+        assert!(events.contains(&"mismatch"), "{events:?}");
+        assert_eq!(events.last(), Some(&"failed"), "{events:?}");
+        let m = lines
+            .iter()
+            .find(|l| l["event"] == "mismatch")
+            .map(|l| l["approved_plan_mismatch"].clone())
+            .unwrap();
+        assert_eq!(m["resource"], "b", "{m}");
+        assert_eq!(m["category"], "no_change_approved", "{m}");
+        assert_eq!(m["changed"], serde_json::json!(["a"]), "{m}");
+        assert_eq!(m["not_run"], serde_json::json!(["b", "c"]), "{m}");
+        assert!(!m.to_string().contains("changed elsewhere"), "{m}");
+        assert_eq!(fx.state_of(&id), "used");
+        // The approval is spent: refused before any contact.
+        let again = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert!(again.result.is_err());
+        assert_eq!(again.untouched_targets, 2);
+    }
+
+    /// Owner §5: a `--var` equal to the recipe default is another source
+    /// than the default; the refusal shows no value and says a new plan
+    /// and approval are needed.
+    #[test]
+    fn ab1_cli_a_var_repeating_the_default_needs_a_new_approval() {
+        let fx = ApprovalFx::new();
+        let r = fx.write(
+            "r.yaml",
+            "version: 1\nvars:\n  greeting:\n    value: hello-default-canary\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a, content: \"{{ vars.greeting }}\" }\n",
+        );
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let run = fx.run(
+            Phase::Apply,
+            &[
+                &r,
+                "--approval",
+                &id,
+                "--var",
+                "greeting=hello-default-canary",
+            ],
+            2,
+        );
+        let e = run.result.expect_err("another source");
+        assert!(
+            e.message.starts_with("approval_vars_mismatch: "),
+            "{}",
+            e.message
+        );
+        assert!(!e.message.contains("hello-default-canary"), "{}", e.message);
+        assert!(
+            e.message
+                .contains("make a new plan with --approval-request and approve it again"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.message.contains("repeats the recipe default"),
+            "{}",
+            e.message
+        );
+        assert_eq!(run.untouched_targets, 2, "no host contacted");
+        assert_eq!(fx.state_of(&id), "unused", "no approval used");
+    }
 }

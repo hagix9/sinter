@@ -1077,8 +1077,11 @@ mod ab1_d7_tests {
         std::fs::write(&big, &body).unwrap();
         assert!(parse_file_value(&big).is_ok());
         let deep = d.path().join("deep.toml");
-        std::fs::write(&deep, format!("x = {}1{}\n", "[".repeat(100_000), "]".repeat(100_000)))
-            .unwrap();
+        std::fs::write(
+            &deep,
+            format!("x = {}1{}\n", "[".repeat(100_000), "]".repeat(100_000)),
+        )
+        .unwrap();
         assert!(parse_file_value(&deep).is_err());
         let bad = d.path().join("bad.yaml");
         std::fs::write(&bad, [b'a', b':', b' ', 0xff, b'\n']).unwrap();
