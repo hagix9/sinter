@@ -1054,8 +1054,10 @@ facts:
 
 ## 10. F3 個別の状態の取得（probes）
 
-状態（2026-12-06）: **F3 実装（branch `work/v1.18.0-f3pg1a`、ローカル commit のみ）。独立監査 AUDIT-F3PG1A は
-CONDITIONAL GO で、M-1・L-2・L-3 を是正した（是正の再確認は未実施）。**
+状態（2026-12-06）: **F3 実装（`work/v1.18.0-f3pg1a` の監査済み commit `00d306a1` を `work/v1.18.0` へ統合。ローカルのみ）。
+独立監査 AUDIT-F3PG1A は CONDITIONAL GO で、M-1・L-1・L-2・L-3 を是正し、再確認 RECHECK-F3PG1A は GO。**
+L-1 の是正: lstat の後の観測（`find` / `dd` / `readlink` / `stat`）も、walk が決めた身元（account の tree の中では
+`setpriv`）で行う。データディレクトリが tree の外にあるときの子の lstat は root のまま（RECHECK R-I2、後退ではない）。
 承認の経路は Owner 指示 2026-12-06 #2 §4.3 の案 B: probe を宣言したレシピは、承認の経路のすべて
 （`plan --approval-request`、`apply --approval`、Tunnel の依頼・承認者・co-sign・runner、engine）で
 接続の前に `refused_until_approved_plan_binding` で拒否する（承認の形式は変えない）。MCP は OD-F2 (a)。
@@ -1904,7 +1906,7 @@ HTML のエスケープなど形式ごとのエスケープは入れない（設
 | ブロックの入れ子 | 16 | `template_too_deep`（読み込み時） |
 | ループの反復の合計（入れ子を含む 1 回の描画） | 100,000 | `template_iteration_limit` |
 | 評価の手数（ノード訪問、式を含む） | 1,000,000 | `template_fuel_exhausted` |
-| 出力 | 4 MiB | `template_output_limit` |
+| 出力 | 4 MiB（`indent` と `join` の結果も、作る前に長さを数えて同じ上限で検査する。最終出力が小さくても中間の結果が超えればエラー。AUDIT-T1 L-2、RECHECK-T1 INFO-R1） | `template_output_limit` |
 | 経過時間 | 2 秒（手数の上限の後ろの安全網。決定性のために、通常は手数で止まる） | `template_timeout` |
 
 上限の値は §18 OD-T4 で確認する。すべて描画時のエラーで、何も公開しない（今の
@@ -1993,6 +1995,10 @@ B を選ぶ場合の条件: 機能を `fuel` のほか最小にし、`multi_temp
 
 ### 14.12 実装の状況（v1.18.0 T1、branch work/v1.18.0-t1）
 
+状態（2026-12-06）: 独立監査 AUDIT-T1 は GO（LOW 2）。L-1（フィルタの作業用キーとループ変数の衝突）と
+L-2（`indent` / `join` の出力上限の事前検査）を是正し、再確認 RECHECK-T1 は GO。監査済み commit
+`cb5bb3f1` を `work/v1.18.0` へ統合（ローカルのみ）。
+
 OD-T1..T5 は推奨どおり採用（A の自前実装、include / macro なし、§14.5 の上限、
 syntax 2 での `with.vars` の評価、覆い隠しの無い裸のループ変数）。実装は
 `src/resources/template2.rs`、DESIGN §26.4.1。この節の記述との差:
@@ -2014,8 +2020,8 @@ syntax 2 での `with.vars` の評価、覆い隠しの無い裸のループ変�
 
 ## 15. PG1 PostgreSQL の initdb（専用の資源と汎用の when）
 
-状態（2026-12-06）: **PG1a 実装（branch `work/v1.18.0-f3pg1a`、F3 の次の commit。ローカルのみ）。独立監査は
-CONDITIONAL GO で、M-2 を是正した（単一のレシピの probe に `refresh: on_use`。是正の再確認は未実施）。
+状態（2026-12-06）: **PG1a 実装（F3 の次の commit。監査済み `00d306a1` を `work/v1.18.0` へ統合。ローカルのみ）。独立監査は
+CONDITIONAL GO で、M-2 を是正し（単一のレシピの probe に `refresh: on_use`）、再確認 RECHECK-F3PG1A は GO。
 PG1b は未着手。** probe の型 `postgresql_data_dir` と §15.3 の分類、例 `04_initdb.yaml`（と単一のレシピ
 `examples/recipes/postgresql-pgdg17.yaml`）の差し替え。実装の注意: 式に list のリテラルが無いため、§15.5 の
 `state in ["absent", "empty"]` は `state == "absent" || state == "empty"` と書いた。§15.3 の優先順位は、
