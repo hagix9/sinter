@@ -123,13 +123,14 @@ pub fn provenance(model: &Model) -> Vec<J> {
 
 /// How a sensitive value enters a digest.
 #[derive(Clone, Copy)]
-pub enum SensitiveValues<'k> {
+pub enum SensitiveValues {
     /// Not at all: only its name, type and layer. In this version a sensitive
     /// variable can only hold its recipe default (no file, bundle or `--var`
     /// can set it), so its value is part of the recipe, not of the variables.
     Omitted,
-    /// As an HMAC with the controller key (local approval, DESIGN §43.4).
-    Keyed(&'k [u8]),
+    // The keyed form a local approval used before LOW-3 stage 1 is gone: a
+    // local approval binds the variables through [`approval_binding`] and
+    // the typed canonical form of [`crate::canonical`].
 }
 
 /// The canonical object of the resolved-variables digest of one execution
@@ -161,12 +162,6 @@ pub fn digest_object(
             match (v.sensitive, sensitive) {
                 (false, _) => o["value"] = value_json(&v.value),
                 (true, SensitiveValues::Omitted) => o["value"] = J::Null,
-                (true, SensitiveValues::Keyed(key)) => {
-                    o["value_hmac"] = J::String(crate::risk::approval::keyed(
-                        key,
-                        &json!({"name": v.name, "value": value_json(&v.value)}),
-                    ))
-                }
             }
             o
         })
