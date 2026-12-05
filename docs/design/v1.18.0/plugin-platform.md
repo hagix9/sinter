@@ -769,6 +769,13 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 
 ### 7.4 Samba
 
+> Status 2026-12-06 (series D, design only, not approved for implementation): detailed design in
+> [`samba-plugin.md`](samba-plugin.md). It supersedes the table below where they differ (notably: `interfaces` /
+> `bind interfaces only` are moved out of the initial `samba.global` pending OD-S5, because a reload did not rebind in M0;
+> the probe is `probe.smb_share_list@1`). Revision R1 (2026-12-06) addresses the independent design review
+> (publication of several shares through one main file, effective-configuration check by allow-list). Open decisions
+> OD-S1..OD-S18 (R2 after the targeted recheck; Samba's management mode is OD-S18, not OD-P7).
+
 | | Initial | Future |
 |---|---|---|
 | Types | `samba.share` (M3: one `[name]` section; keys `path` (path_under `share_root`), `comment`, `read only`, `browseable`, `valid users`/`write list` (names), `create mask`/`directory mask` (octal domain), `guest ok` (high-risk lint)), `samba.global` (closed key set: `workgroup`, `server string`, `server min protocol` (≥ SMB2), `map to guest`, `interfaces`/`bind interfaces only`) | `samba.user` (`smbpasswd -a -s` with the password on stdin from age, sensitive), AD membership (separate design), `include` files per share (M1+M2) |
@@ -792,6 +799,13 @@ acceptance criteria are in `apache-p4r1.md`. In short:
 | Refused | `init_file`, `plugin_load*`, `general_log_file`/`slow_query_log_file` outside the log root, `!include*`, `secure_file_priv` widening, grants on `*.*`, `GRANT OPTION`, `SUPER`/`FILE` privileges for third-party/tunnel | — |
 
 ### 7.6 Squid
+
+> Status 2026-12-06 (series D, design only, not approved for implementation): detailed design of P7a (`config.directive`
+> generic capabilities C-1..C-9) and P7b (data-only Squid plugin) in
+> [`squid-config-directive.md`](squid-config-directive.md). It supersedes the table below where they differ (notably:
+> `cache_dir` / `cache_mem` are not in the initial scope; `cache_dir` is refused in the effective configuration per Owner
+> §6.2). Revision R1 (2026-12-06) addresses the independent design review (built-in condition names, embedded IPv4
+> ranges, required M4 head rules); R2 after the targeted recheck. Open decisions OD-P7, OD-P10, OD-Q1..OD-Q14.
 
 | | Initial | Future |
 |---|---|---|
@@ -993,7 +1007,7 @@ Ansible patterns these products typically use, from Sinter's own code:
 | OD-C9 | Per-product detection of "published but not loaded" (Caddy design §11.8) | **Approved 2026-12-05 by the Owner**, mandatory with OD-P4. Nginx: the load check of §6.9 (P3) |
 | OD-P5 | Plugin reload handlers succeed only with a positive effect probe | Approve |
 | OD-P6 | MariaDB password idempotency: set on create only + explicit rotation, or compare stored hashes | Set on create + explicit `rotate` field; the statement carries the authentication string computed by Core (§7.5), stored hashes are not compared |
-| OD-P7 | Squid M4 whole-file management only with `exclusive: true` | Approve |
+| OD-P7 | Squid M4 whole-file management only with `exclusive: true` (Squid only; Samba's management mode is a separate decision, OD-S18 in `samba-plugin.md` §22) | Approve |
 | OD-P8 | Plugin types through MCP (read-only plan/audit) in v1.18.0 | Keep refused in v1.18.0 |
 | OD-P9 | Plugin order Nginx → Apache → Samba → MariaDB → Squid, SQL channel in parallel | Approve |
 | OD-P10 | Real-host matrix per plugin (EL9/EL10 x86_64 and aarch64, Ubuntu 24.04/26.04; Debian layout for Apache/Samba/MariaDB) | Decide labels before P3 |
