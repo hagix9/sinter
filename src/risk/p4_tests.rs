@@ -102,6 +102,35 @@ fn run(
     (r, l)
 }
 
+/// The plan of an approval request (`plan --approval-request`): bound with
+/// the controller key, as the CLI makes it (v1.18.0 AB1: each resource the
+/// plan runs carries its applied digest).
+fn run_request_plan(
+    model: Model,
+    t: FakeTarget,
+    c: RiskContext,
+    key: &[u8],
+) -> (crate::error::Result<RunReport>, RiskLog) {
+    let opts = RunOptions {
+        mode: Mode::Plan,
+        sudo: false,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t),
+    };
+    let e = Engine::new(model, opts)
+        .unwrap()
+        .with_approval_binding(crate::approved_plan::Binding::Keyed(
+            zeroize::Zeroizing::new(key.to_vec()),
+        ))
+        .with_risk(c);
+    let log = e.risk_log();
+    let r = e.run();
+    let l = log.lock().unwrap().clone();
+    (r, l)
+}
+
 fn audit(model: Model, t: FakeTarget) -> crate::audit::AuditReport {
     let opts = RunOptions {
         mode: Mode::Plan,
@@ -172,9 +201,9 @@ fn approval_for(
     let st = Store::at(&d.path().join("state"));
     let mut c = ctx();
     c.store = Some(st.clone());
-    let (r, l) = run(rc.model(body).unwrap(), Mode::Plan, t(), c.clone());
-    let rep = r.unwrap();
     let key = st.key().unwrap();
+    let (r, l) = run_request_plan(rc.model(body).unwrap(), t(), c.clone(), &key);
+    let rep = r.unwrap();
     let content =
         super::engine::content_object(&st, &key, "web01", &rc.model(body).unwrap(), &rep, &l);
     let mut content = content;
