@@ -281,6 +281,12 @@ globs = ["src/approval_snapshot.rs"]
 areas = ["core", "tunnel"]
 
 [[path]]
+# the approved plan every approval binds per resource and checks right before
+# each change (local approvals and the operate runner, v1.18.0 AB1)
+globs = ["src/approved_plan.rs"]
+areas = ["core", "tunnel"]
+
+[[path]]
 # progress output covers the package and service stages as well as the common engine
 globs = ["src/progress.rs"]
 areas = ["core", "pkg-dnf", "pkg-apt", "service"]

@@ -190,7 +190,7 @@ facts / probe の変化、スナップショットを渡さずに承認の経路
 
 ### 3.4 SR1 の実装状況（2026-12-05、未リリース。LOW-3 段階 2 工程 2）
 
-詳細は設計 `vars-facts-when-register-template.md` §11.11。独立監査は未実施（本工程の自己レビューのみ）。
+詳細は設計 `vars-facts-when-register-template.md` §11.11。独立監査 AUDIT-SR1 で GO（2026-12-05 訂正: 以前の「独立監査は未実施」は古い記載だった）。
 
 | ID | SR1 で入れたもの | AB1 に残すもの |
 |---|---|---|
@@ -204,14 +204,32 @@ facts / probe の変化、スナップショットを渡さずに承認の経路
 §3.3 のテストのうち「template の本文と `source` を再 plan と apply の間で変える」は、SR1 では apply が再 plan の
 バイトをそのまま使うこと（変更は届かない）で確かめた。承認と再 plan の間の変更を本文の digest で止めるのは AB1。
 
+### 3.5 AB1 の実装状況（2026-12-05、未リリース。LOW-3 段階 2 工程 3）
+
+詳細は設計 `vars-facts-when-register-template.md` §11.12。独立監査は別に行う（本工程は自己レビューのみ）。
+
+| ID | 満たした工程 | AB1 で入れたもの |
+|---|---|---|
+| S2-1 | AB1 | 資源ごとの鍵付き `applied_digest`（`Engine::applied_body`、型付きの canonical）を content と記録に入れ、変更の直前に `ApprovedPlan::check_dispatch` で照合（`content_differs`） |
+| S2-2 | AB1 | `frozen_part` が凍結された識別子をすべて型付きで `model_digest` と `applied_digest` に入れる |
+| S2-3 | AB1 | `plan_schema`、資源ごとの disposition / execution / change / unknown、`handlers_pending`。承認時 unknown は実行しない、変更なしの承認は `mutation_permit` が拒否、承認されない handler は動かない |
+| S2-4 | SR1 + AB1 | SR1 の一度だけの読み込みに加え、template の本文・描画結果・`source` のバイトの鍵付き digest を `applied_digest` に入れた |
+| S2-5 | SR1 | —（秘密のバイトもスナップショットに入れた: SR1 LOW-2） |
+| S2-6 | SR1 | — |
+| S2-7 | F1/F4 + SR1 + AB1 | `inputs_digest` を変更の直前に照合（`inputs_changed_since_plan`）。Tunnel `/4` で拘束し、Tunnel の `refused_until_snapshot_reuse` を外した。`refused_until_approved_plan_binding` は W1 / R1 のために残す |
+| S2-8 | AB1 | 照合は各資源の `when` の評価・観測の後、変更の直前。ホスト全体の比較は早期の停止として残す |
+| S2-9 | AB1 | `unknown_at_approval`、`undeterminable`、`plan_failed` で拒否 |
+| S2-10 | SR1 + AB1 | 256 KiB 超・非 UTF-8・sensitive も本文の鍵付き digest で拘束（Tunnel は sensitive を拒否するので鍵なし） |
+| S2-11 | SR1 + AB1 | SR1 の上限に加え、バッファを伸ばさない（LOW-4 b）、プロセス全体 256 MiB（LOW-4 a） |
+
 ---
 
 ## 4. 段階 1 の残り（LOW）と再評価点
 
 | ID | 内容 | 再評価点 |
 |---|---|---|
-| L3S1-L1 | ローカル記録の schema 文字列 `sinter-approval/2` が v1.17.x の Tunnel の承認本文の schema 文字列と同じ（保管場所・認証が別で、相互に拒否。Owner 指示どおり `/2`。独立監査 LOW-2: 相互受理の経路は見つからない。v1.17.x の runner 側はコードの推論のみ） | AB1 で Tunnel を `/4` にする時、またはローカル側を別の系列名にするかを Owner が判断する時 |
-| L3S1-L2 | Tunnel・表示用の `resolved_vars_digest`（`/1`）は入れ子の型の札が無いまま（G-4 の残り。Tunnel は本文も拘束するので実害なし。OD-L3-3） | AB1 の Tunnel `/4` |
+| L3S1-L1 | ローカル記録の schema 文字列 `sinter-approval/2` が v1.17.x の Tunnel の承認本文の schema 文字列と同じ（保管場所・認証が別で、相互に拒否。Owner 指示どおり `/2`。独立監査 LOW-2: 相互受理の経路は見つからない。v1.17.x の runner 側はコードの推論のみ） | AB1 で Tunnel を `/4` にした。ローカル記録 `sinter-approval/2` と Tunnel の `/4` は文字列でも重ならなくなり、v1.17.x の Tunnel 本文 `/2` との同名だけが残る（保管場所・認証が別で相互に拒否）。ローカル側の系列名の変更は Owner 判断（推奨: v1.18.0 では変えない） |
+| L3S1-L2 | Tunnel・表示用の `resolved_vars_digest`（`/1`）は入れ子の型の札が無いまま（G-4 の残り。Tunnel は本文も拘束するので実害なし。OD-L3-3） | **解消（AB1）**: Tunnel は型付きの `sinter-resolved-vars/2`。表示用の `/1` は互換のため不変（表示だけで照合に使わない） |
 | L3S1-L3 | 由来の拘束により、値を変えない編集（コメント）でも不一致（G-6、OD-L3-4 で採用） | v1.19.0 以降の利用者の負担の評価 |
 | L3S1-L4 | bundle の同じホストの複数 recipe を 1 つの承認で扱えない既知の制限は変わらない（DESIGN §43.7 Limits） | 変更なし |
-| L3S1-L5 | 依頼・記録（`/2`）は鍵なしでも sensitive でない変数名の一覧、sensitive な変数の数、承認の間での変数ごとの値の同一性（鍵付き digest の一致）を示す（§2.5。値は鍵なしでは導けない。独立監査 LOW-1） | AB1 の `/4` で名前の一覧を診断用に持ち続けるかを判断する時 |
+| L3S1-L5 | 依頼・記録（`/2`）は鍵なしでも sensitive でない変数名の一覧、sensitive な変数の数、承認の間での変数ごとの値の同一性（鍵付き digest の一致）を示す（§2.5。値は鍵なしでは導けない。独立監査 LOW-1） | AB1 では変えない（不一致の表示に名前が要る）。持ち続けるかは Owner 判断（推奨: 持ち続ける。依頼・記録は 0600 で、値は鍵なしでは導けない） |

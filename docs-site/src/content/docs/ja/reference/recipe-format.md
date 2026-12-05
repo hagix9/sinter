@@ -376,9 +376,9 @@ content: "listen = {{ vars.port }}"
   （`snapshot_host_changed`）。資源のどこであっても `uptime_seconds` と
   `swap.free_bytes` は拒否し（`refused_volatile_fact`）、シンボリックリンク、16 MiB を
   超えるもの、読み取り中に変わったテンプレートや `source` も拒否します
-  （`refused_controller_file`）。トンネルの承認は、これらの facts を使うレシピを引き続き
-  拒否します（`refused_until_snapshot_reuse`。値の中の二つの揮発 fact は
-  `refused_volatile_fact`）。
+  （`refused_controller_file`）。AB1 から、トンネルの承認も同じ規則です（依頼
+  `sinter-operate-request/3`、承認 `sinter-approval/4`）。承認は各資源の適用する内容と
+  読んだ facts も拘束し、apply は各変更の直前に照合します（`approved_plan_mismatch`）。
 - `&&` と `||` は短絡評価です。左のオペランドで結果が決まるとき、右は評価しません。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。
 - ユーザ定義関数なし。裸の識別子なし。

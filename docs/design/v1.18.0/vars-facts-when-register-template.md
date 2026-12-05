@@ -1338,6 +1338,18 @@ approver、co-sign、runner）は AB1 の `/4` で `inputs_digest` を拘束す�
 ので、承認と再 plan が常に食い違う。Owner の判断事項）。`refused_until_approved_plan_binding` は AB1 の
 監査まで残す（今は引き金が無い）。
 
+**AB1 の実装での扱い（2026-12-05、未リリース。詳細は §11.12）**: Tunnel（request tool、approver、co-sign、
+runner）でも 2 の `refused_until_snapshot_reuse` を外した。理由: runner の再 plan が SR1 で host と boot を
+証明し、apply はそのスナップショットだけを使う。依頼 `/3` が資源ごとの `inputs_digest` と `applied_digest` を
+change digest の中で拘束し、承認者はそれを含む依頼に署名し、runner は各資源の変更の直前に照合する。これで
+2 の拒否が防いでいた窓（承認と apply の間の facts の変化）は照合で止まる。volatile な facts は Tunnel でも
+`refused_volatile_fact`、facts でない名前は `refused_unknown_fact`（ローカルと同じ規則）。
+`refused_until_approved_plan_binding`（1 の probes・register・`resources.<id>`・`allow_skipped`）は**残す**:
+理由は、これらは W1 / R1 / F3 が入れる機能で、AB1 はその実行時の値（apply の途中で変わる register など）を
+照合する仕組みを持たないため（AB1 は W1 / R1 を実装しない）。今も引き金は無い（それらの構文がまだ無い）。
+2 の解除はこの branch の中だけで、AB1 の独立監査が GO になるまで main には入らない（OD-AB1 の「監査の前に
+緩めない」は merge の条件で守る）。
+
 **既知の残留（OD-AB1 の判断材料）**: SR1 の後も、AB1 が入るまでは次の窓が残る。
 
 - 各資源の自身の観測（今の資源の observe）は、apply の資源の番で行い直す。plan のし直しから
@@ -1498,6 +1510,56 @@ AB1（資源ごとの照合、Tunnel の承認の形式の変更、controller �
   （digest の拘束は AB1）。暗号化した秘密のファイル（`content: {secret}`）は Engine ごとに読む（SR1 の
   範囲外）。各資源の自身の観測の窓（§11.7 の既知の残留の 1 つ目）は残る。bundle は recipe ごとに
   `Registry` を持つ（同じファイルを 2 つの recipe が読めば 2 回読む）。
+
+### 11.12 AB1 の実装で決めたこと（2026-12-05、未リリース。LOW-3 段階 2 工程 3）
+
+`low3-approval-binding.md` §3 の S2-1〜S2-3、S2-7〜S2-10 と、SR1 の監査の LOW-1、LOW-2、LOW-4、
+RECHECK-F1F4 の LOW-R1、LOW-R2、Owner 指示 §4（D7）、§5。W1 / R1 / F3 は含まない。
+
+- **拘束（S2-1、S2-2、S2-10）**: `src/approved_plan.rs`。資源ごとの `applied_digest` は
+  `Engine::applied_body` が作る 1 つの型付きの正規の本体（`src/canonical.rs`）の digest。中身は評価後の
+  `with`（値ごとに型）、凍結された識別子（`frozen_part`: path、名前、unit ほか `FrozenResource` の全部）、
+  host、environment、評価後の条件、依存と通知、変数の拘束、`inputs_digest`、template の本文と描画結果、
+  `source` のバイト、秘密のバイト（それぞれ鍵付き digest）。ローカルは controller の鍵の HMAC
+  （`Binding::Keyed`）、Tunnel は鍵なし SHA-256（`Binding::Unkeyed`。sensitive と controller の入力は
+  Tunnel が拒否するので、鍵なしの本体にそれらは入らない。入りうる場合は digest を作らず undeterminable）。
+  256 KiB を超える本文・非 UTF-8・sensitive も本文の digest で拘束する（diff の表示の規則は変えない）。
+  `model_digest` も `frozen_part` を使う。
+- **形式（S2-3）**: ローカルの content と記録に `plan_schema`（`sinter-approved-plan/1`）、`plan`（資源ごとの
+  id、disposition、execution、change、unknown、`applied_digest`、`inputs_digest`）、`handlers_pending`。
+  schema の文字列は `/2` のまま（v1.18.0 は未リリース）。plan の無い記録は旧形式として拒否。
+- **照合（S2-8、S2-9）**: ホスト全体の content digest の比較は早期の停止として残す。apply の Engine は
+  各資源の `when` の評価と観測の後、変更の直前に `ApprovedPlan::check_dispatch` で記録の entry と比べ、
+  通れば `Gate` を `TargetFs` に置く。変更なしで承認された資源は `mutation_permit` が拒否する
+  （`no_change_approved`）。handler は承認に載っているか、通知元が `possible` で承認されたときだけ動く
+  （`handler_not_approved`）。分類: `not_in_plan`、`disposition_differs`、`unknown_at_approval`、
+  `plan_failed`、`undeterminable`、`content_differs`、`inputs_changed_since_plan`、`no_change_approved`、
+  `handler_not_approved`。表示 `approved_plan_mismatch: <id>: <分類>: <理由>; nothing was changed for this
+  resource, re-plan and approve again`（値・sensitive な資源のパス・digest を出さない）。
+- **途中の不一致**: JSON の `approved_plan_mismatch` に `changed`、`unchanged`、`not_run`、
+  `handlers_pending` を分けて出す。未実行を成功と見せない。ローカルは ledger に `mismatch`、runner は
+  ホストの `failed` と ledger の `mismatch`。
+- **Tunnel**: 依頼 `sinter-operate-request/3`、承認本文 `sinter-approval/4`。`observed` に
+  `applied_digest` と `inputs_digest`（change digest が覆う）。`resolved_vars_digest` は型付きの
+  `sinter-resolved-vars/2`（`varsresolve::tunnel_vars_digest`。L3S1-L2 を解消）。表示用の `/1` は不変。
+  承認者は実行される資源の applied digest が null、または entry が不正な依頼を署名の前に拒否。runner は
+  検証した依頼のホストの plan から `ApprovedPlan::from_host_plan` を作り、再 plan と apply を同じ鍵なしの
+  拘束で行う。旧形式（依頼 `/1`、`/2`、承認 `/2`、`/3`）は「older Sinter」と明示して拒否。H-1（適用する
+  パスでの検査）は不変。MCP の読み取り専用の経路に新しい副作用は無い。
+- **秘密（SR1 LOW-2）**: `resource_secret` が 1 回の実行で 1 度だけ開き、`controller_secrets` に持つ。
+  再 plan はそれを `ApprovalSnapshot::from_replan` に渡し、apply（Reused）はスナップショットからだけ読む
+  （無ければ `snapshot_mismatch`）。
+- **LOW-1**: 証明だけのために足した `boot.id` は `Facts.unlisted` に入れ、`fact_records` に出さない。
+- **LOW-4**: (b) 1 ファイルの読み取りのバッファは size + 1 で 1 度だけ確保し、伸ばさない（伸ばすと消去
+  されない複製が残る）。(a) プロセス全体で生きている controller ファイルのバイトの合計を 256 MiB に制限
+  （`ProcessExceeded`、`refused_controller_file`。解放で戻る）。
+- **D7**: YAML の入れ子は 128 段まで（`yaml::MAX_DEPTH` = `canonical::MAX_DEPTH`。型付き・型なしの
+  変数、recipe、変数ファイル、inventory の YAML すべて。イベント列で数える）。recipe ファイルは 16 MiB
+  まで（`document::MAX_RECIPE_BYTES`）。`--var` 64 KiB、変数ファイル 1 MiB は従来どおり。互換: 129 段
+  以上・16 MiB 超の recipe は読み込みで拒否（実用の recipe には無い深さ・大きさ）。inventory の YAML の
+  大きさの上限は無いまま（記録した残り）。
+- **§5**: `--var` が recipe の既定と同じ値でも由来が違うので `approval_vars_mismatch` のまま。表示は値を
+  出さず、新しい plan と承認が要ることを言う。
 
 ---
 

@@ -389,9 +389,10 @@ Used in `when`, `changed_when`, and interpolation:
   `uptime_seconds` and `swap.free_bytes` anywhere in a resource
   (`refused_volatile_fact`), and a template or `source` that is a symbolic
   link, larger than 16 MiB or changed while read (`refused_controller_file`).
-  Tunnel approvals still refuse a recipe that uses these facts
-  (`refused_until_snapshot_reuse`; `refused_volatile_fact` for the two
-  volatile facts in a value).
+  Since AB1 tunnel approvals follow the same rules (request
+  `sinter-operate-request/3`, approval `sinter-approval/4`); each approval
+  also binds what every resource will apply and the facts it read, and the
+  apply checks them right before each change (`approved_plan_mismatch`).
 - `&&` and `||` short-circuit: the right operand is not evaluated when the
   left one decides the result.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.

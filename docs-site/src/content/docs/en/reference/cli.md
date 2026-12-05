@@ -180,7 +180,19 @@ types are unchanged.
   layer, file (also a comment-only edit) or environment is exit 2
   `approval_vars_mismatch` before contact, and the approval stays unused; the
   message names the non-sensitive variables that differ, never a value.
-  Approvals and requests of an older Sinter are refused.
+  A `--var` that repeats the recipe default is a different source and needs
+  a new plan and approval. Approvals and requests of an older Sinter are
+  refused.
+- *From v1.18.0 (AB1)* every approval also binds, per resource, what it will
+  apply (evaluated values with their types, paths and names, template output,
+  `source` and secret bytes, the facts it read) and whether it changes.
+  `apply --approval` checks each resource right before its change and stops
+  the run with exit 5 `approved_plan_mismatch: <id>: <category>` on any
+  difference, without showing values; nothing is changed for that resource.
+  A resource unknown when approved never runs, one approved without a change
+  is not changed, and a handler runs only when approved. The JSON's
+  `approved_plan_mismatch` lists the resources already `changed` apart from
+  those `not_run`, which are never reported as successful.
 - `sinter approvals list` shows each approval and whether it is unused, used
   or expired; a used approval without a final result is shown as interrupted,
   and one of an older format as `unsupported (older format)`.

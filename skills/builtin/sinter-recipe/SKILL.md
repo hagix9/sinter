@@ -103,9 +103,8 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   before changing it, audit reports an error for it (in `when`, `with` or a
   template body). `--approval` accepts them (its apply reuses the re-plan's
   facts) except `facts.uptime_seconds` and `facts.swap.free_bytes`, which an
-  approval cannot bind (`refused_volatile_fact`); the tunnel still refuses
-  them (`refused_until_snapshot_reuse`), so keep them out of recipes applied
-  through the tunnel.
+  approval cannot bind (`refused_volatile_fact`); since v1.18.0 AB1 the tunnel
+  follows the same rule.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
   `&&` / `||` short-circuit. No functions, no bare identifiers.
 - `when` and `changed_when` must be strings that yield a boolean; there is no

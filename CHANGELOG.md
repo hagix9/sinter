@@ -260,7 +260,8 @@ All notable changes to Sinter are documented in this file.
   approval-path apply built without the snapshot refuses to run (`snapshot_required`). With that,
   the local approval path accepts the facts F1 adds; `uptime_seconds` and `swap.free_bytes` are now
   refused anywhere in a resource, `when` included (`refused_volatile_fact`), and a name that is not
-  a fact is `refused_unknown_fact`. Tunnel approvals keep `refused_until_snapshot_reuse` until AB1.
+  a fact is `refused_unknown_fact`. Tunnel approvals kept `refused_until_snapshot_reuse` until AB1
+  (next entries).
 - **Controller files are read once, bounded (v1.18.0 SR1; compatibility change).** Template bodies
   and `file` `source` files are read at most once per load (templates when the recipe is loaded,
   sources when a run first needs them), at most 16 MiB per file and 64 MiB per load, never
@@ -271,6 +272,32 @@ All notable changes to Sinter are documented in this file.
   approval path refuses it, and a file over a limit or changed while read, before contact
   (`refused_controller_file`). Content read from a `source` is now as sensitive as its resource
   (also when another field made it sensitive), so its diff is redacted.
+- **Every approval binds what each resource will apply, checked right before its change (v1.18.0
+  LOW-3 stage 2 AB1, DESIGN §43.4; compatibility change).** Local requests and records now carry
+  `plan_schema` (`sinter-approved-plan/1`), a per-resource plan (disposition, execution, change,
+  unknown, keyed `applied_digest`, `inputs_digest`) and the pending handlers; the applied digest
+  covers the evaluated `with` with its types, every frozen identifier (path, names, units), the
+  host, environment, condition, dependencies, variables binding, facts read, template text and
+  output, `source` bytes and secret bytes. `apply --approval` keeps the host-wide comparison as an
+  early stop and compares each resource with its entry right before changing it: any difference
+  stops the run with `approved_plan_mismatch: <id>: <category>: ...` (exit 5, no values), a
+  resource unknown when approved never runs, one that cannot be judged is refused, one approved
+  without a change is not changed, and a handler runs only when approved. On a stop in the middle
+  of a run the JSON lists the resources already changed apart from those not run (never shown as
+  successful) and the ledger records `mismatch`. Local requests and records made before AB1 are
+  refused as older (the schema names stay `/2`; v1.18.0 is unreleased). Tunnel: request schema
+  `sinter-operate-request/3` and approval `sinter-approval/4`; each resource binds its applied and
+  inputs digests inside its change digest, the resolved-variables digest is typed at every depth
+  (`sinter-resolved-vars/2`; `[1.5]` and `["1.5"]` now differ), the approver refuses a resource
+  whose applied content could not be determined, and the runner checks each resource before its
+  change; requests `/1`, `/2` and approvals `/2`, `/3` are refused as made by an older Sinter. The
+  tunnel now accepts the facts F1 adds (`refused_until_snapshot_reuse` lifted; volatile facts stay
+  `refused_volatile_fact`). Secrets are read once per approval run and the apply uses only the
+  re-plan's bytes. `boot.id` read only to prove the host is no longer listed in `fact_records`.
+  Recipes over 16 MiB and YAML nested deeper than 128 levels (typed variables or not) are refused
+  at load; controller-file buffers are never grown and all controller-file bytes alive together
+  are limited to 256 MiB. A `--var` equal to the recipe default still needs a new approval; the
+  message now says so.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.

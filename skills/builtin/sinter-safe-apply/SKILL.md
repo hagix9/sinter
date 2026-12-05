@@ -171,11 +171,16 @@ comment) is refused (`approval_vars_mismatch`) before contact, and the
 approval stays unused. The message names the non-sensitive variables that
 differ, never a value; a sensitive one is reported without its name. Make a
 new plan and a new approval after changing variables. Approvals of an older
-Sinter (`sinter-approval/1`) are refused. Known limit until AB1 (LOW-3
-stage 2): the approval binds the variables, not yet every evaluated value of a
-resource or the bytes of a controller file (template bodies, `file` `source`):
-a change there before the re-plan is caught only where the plan's diff shows
-it. Since SR1, `apply --approval` uses the facts and controller files of its
+Sinter (`sinter-approval/1`) are refused. Since v1.18.0 (AB1) every approval
+also binds, per resource, what it will apply (the evaluated values with their
+types, paths and names, template output, `source` and secret bytes, the facts
+it read) and whether it changes; `apply --approval` checks each resource right
+before changing it and stops with `approved_plan_mismatch: <id>: <category>`
+(no values) on any difference. A resource unknown when approved never runs, one
+approved without a change is not changed, and a handler runs only when
+approved. The JSON then lists the resources already changed apart from those
+not run (never successful). A `--var` that repeats the recipe default is
+another source: make a new plan and approval. Since SR1, `apply --approval` uses the facts and controller files of its
 re-plan (nothing is read again between the re-plan and the change) and stops
 before any change when the target rebooted or its hostname differs
 (`snapshot_host_changed`) or its boot id cannot be read
@@ -184,9 +189,9 @@ approval. A template or `source` that is a symbolic link, larger than 16 MiB
 or changed while read is refused before contact (`refused_controller_file`).
 The facts added in v1.18.0 (`facts.cpu.count`, `facts.kernel.release`, ...)
 are accepted by `--approval`, except `facts.uptime_seconds` and
-`facts.swap.free_bytes` anywhere in a resource (`refused_volatile_fact`); the
-tunnel still refuses them before contact (`refused_until_snapshot_reuse`)
-until AB1. Approvals made before the facts binding are refused.
+`facts.swap.free_bytes` anywhere in a resource (`refused_volatile_fact`); since
+AB1 the tunnel accepts them the same way (request `/3`, approval `/4`; older
+requests and approvals are refused). Approvals made before AB1 are refused.
 
 ## Reading apply results
 

@@ -152,10 +152,14 @@ sinter approvals list                                         # 未使用、使�
 `apply --approval` は、接続の前に拒否され（`approval_vars_mismatch`）、承認は未使用の
 まま残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。
 sensitive な変数は名前を出さずに報告します。変数を変えたら、plan と承認をやり直して
-ください。古い Sinter の承認（`sinter-approval/1`）は拒否されます。AB1（LOW-3 段階 2）までの
-既知の制限: 承認が拘束するのは変数であり、資源の評価後の値や、コントローラーの
-ファイル（template の本文、`file` の `source`）の中身のすべてではありません。
-再計画より前のそれらの変更は plan の差分に現れる範囲でだけ検出されます。
+ください。古い Sinter の承認（`sinter-approval/1`）は拒否されます。v1.18.0 から（AB1）、
+承認は資源ごとに、適用する内容（評価後の値と型、パスや名前、template の描画結果、
+`source` と秘密のバイト、読んだ facts）と変更の有無も拘束します。`apply --approval` は
+各資源の変更の直前に照合し、違えば `approved_plan_mismatch: <id>: <分類>`（値は出さない）で
+止まります。承認時に不明だった資源は実行せず、変更なしで承認された資源は変更せず、
+承認されていない handler は動きません。JSON は変更済みの資源と未実行の資源を分けて示し、
+未実行を成功とは示しません。レシピの既定値と同じ値の `--var` も由来が違うので、plan と
+承認をやり直してください。
 SR1 から、`apply --approval` は再計画の facts とコントローラーのファイルを使い
 （再計画と変更の間で読み直しません）、対象が再起動した場合やホスト名が異なる場合
 （`snapshot_host_changed`）、boot id を読めない場合（`snapshot_host_unproven`）は
@@ -164,9 +168,9 @@ SR1 から、`apply --approval` は再計画の facts とコントローラー�
 `source` は接続の前に拒否されます（`refused_controller_file`）。
 v1.18.0 で追加された facts（`facts.cpu.count`、`facts.kernel.release` など）は
 `--approval` で使えます。ただし資源のどこであっても `facts.uptime_seconds` と
-`facts.swap.free_bytes` は拒否されます（`refused_volatile_fact`）。トンネルは AB1 まで
-これらの facts を接続の前に拒否します（`refused_until_snapshot_reuse`）。facts の
-拘束より前に作った承認は拒否されます。
+`facts.swap.free_bytes` は拒否されます（`refused_volatile_fact`）。AB1 から、トンネルも
+同じ規則でこれらを受け付けます（依頼 `/3`、承認 `/4`。古い依頼と承認は拒否）。AB1 より前に
+作った承認は拒否されます。
 
 ## apply 結果の読み方
 

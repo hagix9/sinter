@@ -153,7 +153,8 @@ compliant または drift です。そこにあるシンボリックリンクや
 - `sinter plan <recipe> --approval-request <dir>` は、ホストごとに `<dir>/<host>.request.json` を書きます。
 - `sinter approve <request> [--expires <分>]` は、端末に要求を表示し、内容の digest の先頭 16 桁を入力させます。要求 1 つにつき承認を 1 つ書き（既定 30 分、最大 24 時間）、その id を表示します。端末が無ければ拒否します。
 - `sinter apply <recipe> --approval <id>`（ホストごとに 1 つ）は、どのホストにも接続する前に承認を検査して使用済みにし、読み取り専用で plan をやり直し、承認した内容と違えば何も変えずに止まります。
-- *v1.18.0 から*、すべての承認は、plan のオプションに関係なく、環境とホストのすべての変数（レシピの既定値、bundle の `vars`、環境ファイルと変数ファイル、`--var`。使われない変数も含む。鍵付きの digest だけ）と、読んだ変数ファイルを拘束します。違う値・層・ファイル（コメントだけの編集も）・環境での `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は使われずに残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。古い Sinter の承認と要求は拒否します。
+- *v1.18.0 から*、すべての承認は、plan のオプションに関係なく、環境とホストのすべての変数（レシピの既定値、bundle の `vars`、環境ファイルと変数ファイル、`--var`。使われない変数も含む。鍵付きの digest だけ）と、読んだ変数ファイルを拘束します。違う値・層・ファイル（コメントだけの編集も）・環境での `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は使われずに残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。レシピの既定値と同じ値の `--var` も由来が違うので、plan と承認のやり直しが必要です。古い Sinter の承認と要求は拒否します。
+- *v1.18.0（AB1）から*、承認は資源ごとに、適用する内容（評価後の値と型、パスや名前、template の描画結果、`source` と秘密のバイト、読んだ facts）と変更の有無も拘束します。`apply --approval` は各資源の変更の直前に照合し、違えば値を示さずに exit 5 `approved_plan_mismatch: <id>: <分類>` で止まります（その資源には何も変更しません）。承認時に不明だった資源は実行せず、変更なしで承認された資源は変更せず、承認されていない handler は動きません。JSON の `approved_plan_mismatch` は変更済み（`changed`）と未実行（`not_run`）を分けて示し、未実行を成功とは示しません。
 - `sinter approvals list` は、各承認が未使用・使用済み・期限切れのどれかを表示します。結果の記録が無い使用済みの承認は中断として、古い形式の承認は `unsupported (older format)` として表示します。
 - `--management-path loopback`（`--host` と一緒に）、またはインベントリのホストの `management_path: loopback` は、ループバック interface による直接のローカル接続であることを宣言します。宣言が無ければ、ループバックの接続は不明として扱います。
 

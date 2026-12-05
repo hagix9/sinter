@@ -94,9 +94,8 @@ handlers: []                     # 任意
   失敗させ、audit はその資源をエラーにします（`when`、`with`、テンプレート本文の
   いずれでも）。`--approval` はこれらを受け付けます（apply が再計画の facts を
   引き継ぐため）。ただし `facts.uptime_seconds` と `facts.swap.free_bytes` は承認が
-  拘束できないので拒否します（`refused_volatile_fact`）。トンネルは引き続き拒否する
-  ので（`refused_until_snapshot_reuse`）、トンネルで適用するレシピには使わないで
-  ください。
+  拘束できないので拒否します（`refused_volatile_fact`）。v1.18.0 から（AB1）、トンネルも
+  同じ規則です。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
   短絡評価。関数も裸の識別子もありません。
 - `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness
