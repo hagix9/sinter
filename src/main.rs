@@ -5623,14 +5623,21 @@ fn approval_vars(
     model: &Model,
 ) -> Result<serde_json::Value, SinterError> {
     let env = a.exec.resolved.environment.as_deref();
-    sinter::varsresolve::approval_binding(key, env, host, &model.vars, &model.var_files).map_err(
-        |e| {
-            SinterError::schema(format!(
-                "host {}: the variables cannot be bound to an approval: {}",
-                host, e
-            ))
-        },
+    sinter::varsresolve::approval_binding(
+        key,
+        env,
+        host,
+        &model.vars,
+        &model.var_schemas,
+        &model.absent_vars,
+        &model.var_files,
     )
+    .map_err(|e| {
+        SinterError::schema(format!(
+            "host {}: the variables cannot be bound to an approval: {}",
+            host, e
+        ))
+    })
 }
 
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
@@ -7223,6 +7230,8 @@ resources:
     /// are absent, so the plan of either is the same); `unused` is used by
     /// nothing.
     const LOW3_RECIPE: &str = "version: 1\nvars:\n  p: { value: a }\n  unused: { value: u }\nresources:\n  - id: f\n    type: file\n    with: { path: \"/etc/perf/{{ vars.p }}.conf\", content: \"x\\n\" }\n";
+    /// v1.18.0 V2: a typed variable with a default and an optional one.
+    const V2_RECIPE: &str = "version: 1\nvars:\n  p: { value: a }\n  port: { type: int, min: 1, max: 65535, value: 8080 }\n  sub: { type: string, format: name, optional: true }\nresources:\n  - id: f\n    type: file\n    with: { path: \"/etc/perf/{{ vars.p }}.conf\", content: \"{{ vars.sub ?? 'none' }}:{{ vars.port }}\\n\" }\n";
     const LOW3_CANARY: &str = "LOW3_CANARY_VALUE_DO_NOT_PRINT_7c41";
     const LOW3_SECRET: &str = "LOW3_SECRET_CANARY_DO_NOT_PRINT_9e02";
 
@@ -7365,6 +7374,7 @@ resources:
 
     fn low3_cases() -> Vec<Low3Case> {
         let r = || ("r.yaml", LOW3_RECIPE.to_string());
+        let r2 = || ("r.yaml", V2_RECIPE.to_string());
         let vars = |body: &str| ("v.yaml", format!("version: 1\nvars:\n{body}"));
         let env_recipe =
             LOW3_RECIPE.replace("version: 1\n", "version: 1\ntargets:\n  groups: [web]\n");
@@ -7542,6 +7552,37 @@ resources:
                 apply: vec!["r.yaml", "--config", "sinter.yaml", "--env", "prod", "--no-ssh-config"],
                 want: "the environment differs (approved: dev, this run: prod)",
                 inventory: true,
+            },
+            // v1.18.0 V2 (design §6.8): an Absent optional variable is bound
+            // explicitly (I-1), the schema is bound with the value (I-4),
+            // and an equal value from another layer is another provenance
+            // (I-2, OD-L3-4).
+            Low3Case {
+                name: "V2 an Absent optional variable given after approval",
+                files: vec![r2()],
+                plan: vec!["r.yaml"],
+                change: vec![],
+                apply: vec!["r.yaml", "--var", "sub=web"],
+                want: "variables differ: sub",
+                inventory: false,
+            },
+            Low3Case {
+                name: "V2 the schema narrowed, the value unchanged",
+                files: vec![r2()],
+                plan: vec!["r.yaml"],
+                change: vec![("r.yaml", V2_RECIPE.replace("max: 65535", "max: 65534"))],
+                apply: vec!["r.yaml"],
+                want: "variables differ: port",
+                inventory: false,
+            },
+            Low3Case {
+                name: "V2 a typed default replaced by an equal --var",
+                files: vec![r2()],
+                plan: vec!["r.yaml"],
+                change: vec![],
+                apply: vec!["r.yaml", "--var", "port=8080"],
+                want: "variables differ: port",
+                inventory: false,
             },
         ]
     }

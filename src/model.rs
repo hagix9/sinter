@@ -133,6 +133,10 @@ pub struct Model {
     /// Declared `optional` variables no layer gave a value (v1.18.0 V2):
     /// Absent, so only `defined()` and `??` may read them. Not in `vars`.
     pub absent_vars: BTreeSet<String>,
+    /// The schema of every typed variable (v1.18.0 V2), whether it has a
+    /// value (`vars`) or is Absent (`absent_vars`). Bound by a local approval
+    /// with the value (design §6.8 I-4); never changes what a run does.
+    pub var_schemas: BTreeMap<String, std::sync::Arc<crate::varschema::Schema>>,
     pub resources: Vec<FrozenResource>,
     pub handlers: Vec<FrozenHandler>,
     pub handler_index: BTreeMap<String, usize>,
@@ -204,6 +208,7 @@ impl Model {
         Model {
             vars: BTreeMap::new(),
             absent_vars: BTreeSet::new(),
+            var_schemas: BTreeMap::new(),
             resources: Vec::new(),
             handlers: Vec::new(),
             handler_index: BTreeMap::new(),
@@ -4155,9 +4160,15 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             }
         }
     }
+    let var_schemas = state
+        .vars
+        .iter()
+        .filter_map(|v| Some((v.name.clone(), v.schema.clone()?)))
+        .collect();
     Ok(Model {
         vars,
         absent_vars,
+        var_schemas,
         resources: frozen,
         handlers: state.handlers,
         handler_index,
@@ -6650,5 +6661,214 @@ mod v2_schema_tests {
         pr.clone().freeze_default().unwrap();
         let e = err_of(pr.freeze_with(&ov(&[("big", s("x"))])));
         assert!(e.contains("must be list, not string"), "{e}");
+    }
+
+    // ---- Phase B: the local approval binding (design §6.8 I-1..I-5) ----
+
+    const KEY: [u8; 32] = [7u8; 32];
+
+    fn bind(m: &Model) -> serde_json::Value {
+        crate::varsresolve::approval_binding(
+            &KEY,
+            None,
+            "web01",
+            &m.vars,
+            &m.var_schemas,
+            &m.absent_vars,
+            &m.var_files,
+        )
+        .unwrap()
+    }
+
+    fn named(b: &serde_json::Value) -> Vec<String> {
+        b["named"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn mismatch(a: &serde_json::Value, b: &serde_json::Value) -> String {
+        crate::varsresolve::binding_mismatch(a, b, &BTreeSet::new())
+    }
+
+    #[test]
+    fn an_absent_optional_variable_is_bound_explicitly_never_omitted() {
+        // I-1.
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(d.path(), TYPED)).unwrap();
+        let absent = pr
+            .clone()
+            .freeze_with(&ov(&[("db", s("db.example.com"))]))
+            .unwrap();
+        assert!(absent.absent_vars.contains("sub") && !absent.vars.contains_key("sub"));
+        let b_absent = bind(&absent);
+        crate::varsresolve::check_approval_binding(&b_absent).unwrap();
+        assert_eq!(b_absent["variables"], 3, "the Absent variable is counted");
+        assert_eq!(named(&b_absent), ["db", "port", "sub"]);
+        // Omitting it would be another binding.
+        let omitted = crate::varsresolve::approval_binding(
+            &KEY,
+            None,
+            "web01",
+            &absent.vars,
+            &absent.var_schemas,
+            &BTreeSet::new(),
+            &absent.var_files,
+        )
+        .unwrap();
+        assert_ne!(omitted["digest"], b_absent["digest"]);
+        // Absent differs from every value, the empty string included, and a
+        // mismatch names the variable (it is never sensitive, V2-D5).
+        for given in ["web", ""] {
+            let m = pr
+                .clone()
+                .freeze_with(&ov(&[("db", s("db.example.com")), ("sub", s(given))]));
+            let Ok(m) = m else {
+                // "" is not a valid `name`: the schema refuses it before any
+                // binding exists.
+                assert_eq!(given, "");
+                continue;
+            };
+            let b = bind(&m);
+            assert_eq!(b["variables"], 3);
+            assert_ne!(b["digest"], b_absent["digest"]);
+            assert_eq!(mismatch(&b_absent, &b), "variables differ: sub");
+        }
+        // The same Absent state binds identically (deterministic).
+        let again = pr.freeze_with(&ov(&[("db", s("db.example.com"))])).unwrap();
+        assert_eq!(bind(&again), b_absent);
+    }
+
+    #[test]
+    fn a_typed_default_and_an_equal_var_encode_identically() {
+        // I-2: the value, its type and its schema encode alike whatever
+        // layer gave them; only the layer itself (bound on purpose,
+        // OD-L3-4) tells them apart.
+        let body = "version: 1\nvars:\n  port: { type: int, value: 8080 }\n  ratio: { type: float, value: 1.5 }\n  label: { type: string, value: \"8080\" }\n  tags: { type: list, items: { type: string }, value: [a, b] }\n  limits: { type: map, values: { type: int }, value: { cpu: 2 } }\nresources: []\n";
+        let d = tempfile::tempdir().unwrap();
+        let pr = prepare(&recipe(d.path(), body)).unwrap();
+        let defaults = pr.clone().freeze_default().unwrap();
+        let cli = crate::varsresolve::parse_cli_vars(&[
+            "port=8080".to_string(),
+            "ratio=1.5".to_string(),
+            "label=\"8080\"".to_string(),
+            "tags=[a, b]".to_string(),
+            "limits={cpu: 2}".to_string(),
+        ])
+        .unwrap();
+        let mut o = VarOverrides::default();
+        for v in &cli {
+            o.insert_with_source(
+                &v.name,
+                v.value.clone(),
+                crate::varsresolve::VarSource {
+                    layer: crate::varsresolve::LAYER_COMMAND_LINE.to_string(),
+                    ..Default::default()
+                },
+            );
+        }
+        let from_cli = pr.freeze_with(&o).unwrap();
+        for name in ["port", "ratio", "label", "tags", "limits"] {
+            assert_eq!(
+                crate::canonical::canonical_value(&defaults.vars[name].value).unwrap(),
+                crate::canonical::canonical_value(&from_cli.vars[name].value).unwrap(),
+                "{name}"
+            );
+            assert_eq!(defaults.var_schemas[name], from_cli.var_schemas[name]);
+        }
+        // `"8080"` stays a string, 8080 an integer: no conversion.
+        assert_ne!(
+            crate::canonical::canonical_value(&from_cli.vars["port"].value).unwrap(),
+            crate::canonical::canonical_value(&from_cli.vars["label"].value).unwrap()
+        );
+        // The layer differs, so the bindings differ, and every variable is
+        // named (OD-L3-4)...
+        let (a, b) = (bind(&defaults), bind(&from_cli));
+        assert_ne!(a["digest"], b["digest"]);
+        assert_eq!(
+            mismatch(&a, &b),
+            "variables differ: label, limits, port, ratio, tags"
+        );
+        // ... and with the provenance made equal, the bindings are identical.
+        let mut same = from_cli.clone();
+        for (name, v) in same.vars.iter_mut() {
+            v.source = defaults.vars[name].source.clone();
+        }
+        assert_eq!(bind(&same), a);
+    }
+
+    #[test]
+    fn the_schema_is_bound_with_the_value() {
+        // I-4 (V2-D16): the same value under another schema is another
+        // approval; an untyped declaration binds no schema.
+        let d = tempfile::tempdir().unwrap();
+        let typed = prepare(&recipe(d.path(), TYPED))
+            .unwrap()
+            .freeze_with(&ov(&[("db", s("db.example.com"))]))
+            .unwrap();
+        let narrower = TYPED.replace("max: 65535", "max: 65534");
+        let d2 = tempfile::tempdir().unwrap();
+        let narrowed = prepare(&recipe(d2.path(), &narrower))
+            .unwrap()
+            .freeze_with(&ov(&[("db", s("db.example.com"))]))
+            .unwrap();
+        assert_eq!(typed.vars["port"].value, narrowed.vars["port"].value);
+        let (a, b) = (bind(&typed), bind(&narrowed));
+        assert_ne!(a["digest"], b["digest"]);
+        assert_eq!(mismatch(&a, &b), "variables differ: port");
+        // The schema of an Absent variable is bound too.
+        let sub_wider = TYPED.replace("format: name, optional", "optional");
+        let d3 = tempfile::tempdir().unwrap();
+        let wider = prepare(&recipe(d3.path(), &sub_wider))
+            .unwrap()
+            .freeze_with(&ov(&[("db", s("db.example.com"))]))
+            .unwrap();
+        assert_eq!(mismatch(&a, &bind(&wider)), "variables differ: sub");
+        // Untyped: the same value and type, no schema.
+        let untyped = "version: 1\nvars:\n  port: { value: 8080 }\nresources: []\n";
+        let typed_one = "version: 1\nvars:\n  port: { type: int, value: 8080 }\nresources: []\n";
+        let d4 = tempfile::tempdir().unwrap();
+        let u = prepare(&recipe(d4.path(), untyped))
+            .unwrap()
+            .freeze_default()
+            .unwrap();
+        let d5 = tempfile::tempdir().unwrap();
+        let t = prepare(&recipe(d5.path(), typed_one))
+            .unwrap()
+            .freeze_default()
+            .unwrap();
+        assert!(u.var_schemas.is_empty());
+        assert_eq!(u.vars["port"].value, t.vars["port"].value);
+        assert_ne!(bind(&u)["digest"], bind(&t)["digest"]);
+    }
+
+    #[test]
+    fn nested_numbers_and_strings_never_collide_in_a_local_approval() {
+        // I-5: with LOW-3's typed form, [1.5] and ["1.5"] (and a map holding
+        // either) are different approvals.
+        let d = tempfile::tempdir().unwrap();
+        let p = recipe(d.path(), "version: 1\nvars:\n  xs: { type: list, value: [] }\n  m: { type: map, value: {} }\nresources: []\n");
+        let pr = prepare(&p).unwrap();
+        let num = pr
+            .clone()
+            .freeze_with(&ov(&[
+                ("xs", Value::List(vec![Value::Float(1.5)])),
+                (
+                    "m",
+                    Value::Map([("k".to_string(), Value::Float(1.5))].into()),
+                ),
+            ]))
+            .unwrap();
+        let text = pr
+            .freeze_with(&ov(&[
+                ("xs", Value::List(vec![s("1.5")])),
+                ("m", Value::Map([("k".to_string(), s("1.5"))].into())),
+            ]))
+            .unwrap();
+        let (a, b) = (bind(&num), bind(&text));
+        assert_ne!(a["digest"], b["digest"]);
+        assert_eq!(mismatch(&a, &b), "variables differ: m, xs");
     }
 }

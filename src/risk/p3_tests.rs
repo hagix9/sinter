@@ -257,8 +257,16 @@ fn approval_for(
     );
     let mut content = content;
     let m = s.model(body, handlers).unwrap();
-    content["vars"] =
-        crate::varsresolve::approval_binding(&key, None, "web01", &m.vars, &m.var_files).unwrap();
+    content["vars"] = crate::varsresolve::approval_binding(
+        &key,
+        None,
+        "web01",
+        &m.vars,
+        &m.var_schemas,
+        &m.absent_vars,
+        &m.var_files,
+    )
+    .unwrap();
     let p = st
         .write_request(&d.path().join("req"), "web01", content, json!({}))
         .unwrap();

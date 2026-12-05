@@ -32,9 +32,10 @@
 //!   expression dependency.
 //! - A typed value is bounded: nesting depth [`MAX_VALUE_DEPTH`], list
 //!   elements [`MAX_LIST_ITEMS`], map keys [`MAX_MAP_KEYS`], string bytes
-//!   [`MAX_STRING_BYTES`]. The per-variable bound on the canonical size
-//!   (256 KiB) needs the shared canonical form of the approval binding and is
-//!   wired in with it (see [`CANONICAL_SIZE_INTEGRATION`]).
+//!   [`MAX_STRING_BYTES`], and the canonical size of the whole value
+//!   [`MAX_CANONICAL_BYTES`], measured with the shared canonical form of the
+//!   approval binding ([`crate::canonical::canonical_value`], LOW-3 stage 1;
+//!   this module has no normaliser of its own).
 //! - No message built here contains a value or a key taken from a value:
 //!   only the variable name, a path whose map keys come from the schema
 //!   (`fields`) and the kind of constraint. A key of an open map (`values`)
@@ -58,14 +59,12 @@ pub const MAX_ENUM_ENTRIES: usize = 1024;
 /// Longest name of a `fields` entry.
 pub const MAX_FIELD_NAME: usize = 128;
 
-/// Integration point with LOW-3 stage 1 (approval binding): design §6.3
-/// bounds "the canonical size of one variable" at 256 KiB. The canonical
-/// form is the typed, deterministic normalisation that LOW-3 stage 1 owns;
-/// V2 must not build a second one. Until it is merged, this bound is not
-/// enforced (the other bounds of this module are). Phase B measures the
-/// canonical encoding of each typed variable's final value with the LOW-3
-/// function and refuses more than this many bytes with `schema_limit`.
-pub const CANONICAL_SIZE_INTEGRATION: usize = 256 * 1024;
+/// Largest canonical size of one typed variable's value (design §6.3,
+/// "the canonical size of one variable", 256 KiB): the length in bytes of
+/// [`crate::canonical::canonical_value`], the typed canonical form that the
+/// approval binding digests (LOW-3 stage 1). More is `schema_limit`; the
+/// value is never truncated.
+pub const MAX_CANONICAL_BYTES: usize = 256 * 1024;
 
 /// The fields a variable declaration may carry besides its schema.
 pub const DECL_FIELDS: &[&str] = &["value", "sensitive", "required", "optional"];
@@ -271,6 +270,45 @@ impl Schema {
             fields: None,
             values: None,
         }
+    }
+}
+
+impl Schema {
+    /// The schema as the local approval binds it (design §6.8 I-4, V2-D16):
+    /// a JSON description with every key present (`null` when unset), so two
+    /// different schemas never describe alike. It is a structural
+    /// description only: the approval binding digests it with the shared
+    /// canonical writer ([`crate::canonical::keyed_digest`]); values are
+    /// never encoded here. Recursion is bounded by the parse (container
+    /// depth 8).
+    pub fn binding_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        let enumeration = match &self.enumeration {
+            None => serde_json::Value::Null,
+            Some(Enumeration::Str(set)) => json!({ "str": set.iter().collect::<Vec<_>>() }),
+            Some(Enumeration::Int(set)) => json!({ "int": set.iter().collect::<Vec<_>>() }),
+        };
+        let fields = self.fields.as_ref().map(|f| {
+            f.iter()
+                .map(|(k, field)| {
+                    (
+                        k.clone(),
+                        json!({"optional": field.optional, "schema": field.schema.binding_json()}),
+                    )
+                })
+                .collect::<serde_json::Map<String, serde_json::Value>>()
+        });
+        json!({
+            "type": self.ty.keyword(),
+            "min": self.min,
+            "max": self.max,
+            "enum": enumeration,
+            "format": self.format.map(Format::keyword),
+            "items": self.items.as_ref().map(|i| i.binding_json()),
+            "max_items": self.max_items,
+            "fields": fields,
+            "values": self.values.as_ref().map(|v| v.binding_json()),
+        })
     }
 }
 
@@ -576,9 +614,26 @@ impl Violation {
 /// the bounds of this module. Returns the first violation in a fixed order
 /// (depth first, list positions ascending, map keys in byte order), so the
 /// result is deterministic. The work is linear in the size of the value.
+/// The canonical size ([`MAX_CANONICAL_BYTES`]) is checked last, on a value
+/// that already passed every other bound, with the shared canonical form
+/// (never a second encoding).
 pub fn validate(schema: &Schema, v: &Value) -> Result<(), Violation> {
     let mut path = String::new();
-    check(schema, v, 1, &mut path)
+    check(schema, v, 1, &mut path)?;
+    let too_big = || {
+        violation(
+            Code::Limit,
+            "",
+            format!("a canonical size of at most {MAX_CANONICAL_BYTES} bytes"),
+        )
+    };
+    // The depth is already bounded far below the canonical form's limit;
+    // a refusal there is a refusal here too (fail closed).
+    let canonical = crate::canonical::canonical_value(v).map_err(|_| too_big())?;
+    if canonical.len() > MAX_CANONICAL_BYTES {
+        return Err(too_big());
+    }
+    Ok(())
 }
 
 fn violation(code: Code, path: &str, expected: impl Into<String>) -> Violation {
@@ -1127,6 +1182,33 @@ mod tests {
             ),
             Some("schema_limit")
         );
+    }
+
+    #[test]
+    fn canonical_size_bound_uses_the_shared_canonical_form() {
+        // Design §6.3: 256 KiB of the canonical form (LOW-3's
+        // `canonical_value`), measured on the whole value. Every element is
+        // within the per-string bound; only the total is over.
+        let list_s = schema_of(&[("type", s("list"))]);
+        let full = "a".repeat(MAX_STRING_BYTES);
+        let with_tail =
+            |n: usize| Value::List(vec![s(&full), s(&full), s(&full), s(&"a".repeat(n))]);
+        let base = crate::canonical::canonical_value(&with_tail(0))
+            .unwrap()
+            .len();
+        let fits = MAX_CANONICAL_BYTES - base;
+        assert!(fits <= MAX_STRING_BYTES);
+        let at = with_tail(fits);
+        assert_eq!(
+            crate::canonical::canonical_value(&at).unwrap().len(),
+            MAX_CANONICAL_BYTES
+        );
+        assert_eq!(validate(&list_s, &at), Ok(()));
+        let over = validate(&list_s, &with_tail(fits + 1)).unwrap_err();
+        assert_eq!(over.code.as_str(), "schema_limit");
+        assert!(over.expected.contains("canonical size"));
+        // The message names the bound, never the value.
+        assert!(!over.message("big", false).contains("aaaa"));
     }
 
     #[test]
