@@ -2,7 +2,7 @@ format = 2
 id = "apache"
 version = "0.2.0"
 requires_core = ["describe@1", "fields@1", "os_profile@1", "expand@2", "publish@1", "render.apache@1", "probe.child_generation@1"]
-registry = [{ file = "profiles/apache-0.2.0.profile.toml", sha256 = "c699ddfd101a617a22e6567c0606ce0c7745d915d89e010831a0f6dacccc04ac" }]
+registry = [{ file = "profiles/apache-0.2.0.profile.toml", sha256 = "42d45eb5034ddf630626d62075e29eddccb342cf288c4ab1a80c46594ffe4199" }]
 catalog = { id = "apache", version = "0.2.0" }
 doc = { en = "Apache HTTP Server from the distribution's package (EL: httpd, Ubuntu: apache2): install and run it, and manage Sinter-owned virtual-host files (validated on a staged copy, published atomically, reloaded gracefully only on change, confirmed by an effect probe, restored on failure).", ja = "ディストリビューションのパッケージの Apache HTTP Server (EL: httpd、Ubuntu: apache2)。インストールと起動、Sinter 管理の仮想ホスト ファイルの管理 (複製した設定で検証、原子的に公開、変更時のみ graceful reload、効果を probe で確認、失敗時は復旧)。" }
 

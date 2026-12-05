@@ -107,7 +107,7 @@ pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
     (
         "apache",
         "0.2.0",
-        "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350",
+        "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9",
     ),
     (
         "nginx",
@@ -121,7 +121,7 @@ pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
 pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[
     (
         "profiles/apache-0.2.0.profile.toml",
-        "c699ddfd101a617a22e6567c0606ce0c7745d915d89e010831a0f6dacccc04ac",
+        "42d45eb5034ddf630626d62075e29eddccb342cf288c4ab1a80c46594ffe4199",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/plugins/first-party/profiles/apache-0.2.0.profile.toml"

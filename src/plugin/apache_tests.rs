@@ -2886,6 +2886,36 @@ fn l2_a_sites_enabled_link_outside_sites_available_is_never_mirrored() {
     assert_eq!(reloads(&r), 0);
 }
 
+/// AUDIT-P4R1 L-4: the Ubuntu profiles name the measured VERSION_ID only;
+/// an interim release in the same major (24.10, 26.10) is os_unsupported,
+/// and so is a VERSION_ID with an extra component.
+#[test]
+fn l4_ubuntu_interim_releases_are_not_supported() {
+    let s = Setup::new();
+    planned(&s, DOCS, ub_host());
+    for (from, to) in [("24.04", "24.10"), ("24.04", "24.04.1"), ("26.04", "26.10")] {
+        let mut fake = ub_host();
+        if from == "26.04" {
+            fake.os_release = FakeTarget::ubuntu2604().os_release;
+        }
+        assert!(fake
+            .os_release
+            .contains(&format!("VERSION_ID=\"{}\"", from)));
+        fake.os_release = fake.os_release.replace(
+            &format!("VERSION_ID=\"{}\"", from),
+            &format!("VERSION_ID=\"{}\"", to),
+        );
+        let why = refused(&s, DOCS, fake);
+        assert!(why.contains("os_unsupported: "), "{}: {}", to, why);
+        assert!(
+            why.contains("ubuntu2404 (debian ubuntu 24.04, x86_64)")
+                && why.contains("ubuntu2604 (debian ubuntu 26.04, x86_64)"),
+            "{}",
+            why
+        );
+    }
+}
+
 /// AUDIT-P4R1 L-1: "running before the apply" is the unit state at the
 /// first config view of the run. A resource that acted earlier in the run
 /// (here a command; a package install that started the service is the

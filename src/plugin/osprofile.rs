@@ -43,6 +43,12 @@ pub struct ProfileDef {
     pub os_id: Vec<String>,
     /// Inclusive range of `facts.os.version_major`: `[min, max]`.
     pub version_major: Vec<u32>,
+    /// v1.18.0 P4-R1 (AUDIT-P4R1 L-4): when given, the exact os-release
+    /// `VERSION_ID` values the profile was measured on (`["24.04"]`); any
+    /// other version in the major range (an interim `24.10`) does not
+    /// match. Absent: the major range alone decides.
+    #[serde(default)]
+    pub version_id: Vec<String>,
     /// Supported architectures (`facts.arch`); at least one.
     pub arch: Vec<String>,
     #[serde(default)]
@@ -134,6 +140,9 @@ pub struct OsProfile {
     pub os_ids: Vec<String>,
     pub major_min: u32,
     pub major_max: u32,
+    /// Exact `VERSION_ID` values (sorted, distinct); empty = any version in
+    /// the major range.
+    pub version_ids: Vec<String>,
     pub arch: Vec<String>,
     pub paths: BTreeMap<String, String>,
     pub units: BTreeMap<String, String>,
@@ -370,6 +379,25 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
                 ))
             }
         };
+        let mut version_ids = d.version_id.clone();
+        version_ids.sort();
+        version_ids.dedup();
+        if version_ids.len() != d.version_id.len()
+            || version_ids.len() > MAX_TABLE_ENTRIES
+            || !version_ids.iter().all(|v| {
+                v.len() <= 16
+                    && crate::facts::version_major(v)
+                        .is_some_and(|m| m >= i64::from(min) && m <= i64::from(max))
+            })
+        {
+            return Err(bad(
+                shown,
+                format!(
+                    "{}: version_id is a list of distinct VERSION_ID values inside version_major",
+                    ctx
+                ),
+            ));
+        }
         let mut arch = d.arch.clone();
         arch.sort();
         arch.dedup();
@@ -450,6 +478,7 @@ pub fn verify(bytes: &[u8], file: &str, sha256: &str, shown: &str) -> Result<OsP
                 os_ids,
                 major_min: min,
                 major_max: max,
+                version_ids,
                 arch,
                 paths: d.paths,
                 units: d.units,
@@ -504,6 +533,7 @@ impl OsProfile {
             && f.family == self.family
             && major >= i64::from(self.major_min)
             && major <= i64::from(self.major_max)
+            && (self.version_ids.is_empty() || self.version_ids.iter().any(|v| v == f.version))
             && self.arch.iter().any(|a| a == f.arch)
     }
 }
@@ -549,13 +579,17 @@ impl OsSupport {
     pub fn describe_supported(&self) -> String {
         self.supported()
             .map(|p| {
+                let versions = if p.version_ids.is_empty() {
+                    format!("{}..{}", p.major_min, p.major_max)
+                } else {
+                    p.version_ids.join("/")
+                };
                 format!(
-                    "{} ({} {} {}..{}, {})",
+                    "{} ({} {} {}, {})",
                     p.name,
                     p.family,
                     p.os_ids.join("/"),
-                    p.major_min,
-                    p.major_max,
+                    versions,
                     p.arch.join("/")
                 )
             })

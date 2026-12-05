@@ -263,7 +263,7 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
         digests,
         vec![
             (
-                "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350",
+                "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9",
                 "c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96"
             ),
             (

@@ -41,7 +41,7 @@ pub const FIRST_PARTY_BUNDLE: &[EmbeddedPlugin] = &[
     EmbeddedPlugin {
         id: "apache",
         version: "0.2.0",
-        plugin_sha256: "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350",
+        plugin_sha256: "661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9",
         plugin: first_party_file!("plugins/apache-0.2.0.plugin.toml"),
         catalog_id: "apache",
         catalog_version: "0.2.0",
