@@ -4340,7 +4340,15 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     _ => crate::probes::add_value(&mut fact_refs.probes_bound, v),
                 }
             }
-            if let Some(file) = &template_file {
+            // Syntax 2 (T1): every parsed expression of the body (control
+            // tags, filters and function calls included), like the facts
+            // above; syntax 1: the `{{ }}` interpolations (audit
+            // FINAL-INTEGRATION M-1).
+            if let Some(exprs) = &syntax2_exprs {
+                for expr in exprs {
+                    expr.probe_refs(&mut fact_refs.probes_bound);
+                }
+            } else if let Some(file) = &template_file {
                 if let Ok(body) = controller_text(file) {
                     crate::probes::add_text(&mut fact_refs.probes_bound, body);
                 }

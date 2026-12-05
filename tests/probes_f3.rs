@@ -673,3 +673,143 @@ fn a_directory_swapped_for_a_link_around_find_is_not_empty() {
         FieldVal::Unavailable("changed_during_observation")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Audit FINAL-INTEGRATION M-1 / L-1 / I-1: a `syntax: 2` template body (T1)
+// reads probes in control tags, filtered interpolations and function calls;
+// those references are collected from the parsed expressions, like facts.
+// ---------------------------------------------------------------------------
+
+/// A recipe whose template `t.tmpl` (`syntax: 2`) is `body`; probe `c` reads
+/// the content and digest of a 0600 file, `e` is its stat.
+fn syntax2_recipe(label: &str, body: &str) -> std::path::PathBuf {
+    let dir = trusted_root(label);
+    std::fs::write(dir.join("t.tmpl"), body).unwrap();
+    write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1
+probes:
+  c: { type: file, path: /srv/a.txt, read: { max_bytes: 64 }, digest: true }
+  e: { type: path, path: /srv/a.txt }
+resources:
+  - id: t
+    type: template
+    with:
+      path: /etc/app/out.conf
+      source: t.tmpl
+      syntax: 2
+",
+    )
+}
+
+#[test]
+fn syntax2_template_bodies_cannot_read_sensitive_probe_fields() {
+    for (label, body) in [
+        // fa-c0: plain interpolation (refused before the fix as well).
+        ("fi-c0", "x={{ probes.c.content }}\n"),
+        // fa-c1: a filtered interpolation.
+        ("fi-c1", "x={{ probes.c.content | lower }}\n"),
+        // fa-c2: a control-tag condition (a boolean oracle).
+        (
+            "fi-c2",
+            "{% if probes.c.content == \"0123456789\" %}LEAKED\n{% endif %}",
+        ),
+        // fa-c3: sha256 in a function call inside a condition.
+        (
+            "fi-c3",
+            "{% if length(probes.c.sha256) == 64 %}LEAKED\n{% endif %}",
+        ),
+    ] {
+        let p = syntax2_recipe(label, body);
+        let e = match sinter::model::load_model(&p) {
+            Ok(_) => panic!("{label}: loaded"),
+            Err(e) => e.message,
+        };
+        assert!(
+            e.contains("is sensitive and may be read only in a when condition"),
+            "{label}: {e}"
+        );
+        assert!(!e.contains("0123456789"), "{label}: {e}");
+        // Nothing is written: apply never starts.
+        assert!(
+            try_run_recipe_fake(&p, Mode::Apply, false, host()).is_err(),
+            "{label}"
+        );
+    }
+    // An undeclared probe in a control tag is a load error too.
+    let p = syntax2_recipe(
+        "fi-c7",
+        "{% if probes.nope.kind == \"file\" %}x\n{% endif %}",
+    );
+    let e = sinter::model::load_model(&p).err().expect("loaded").message;
+    assert!(e.contains("is not a declared probe"), "{e}");
+}
+
+/// A non-sensitive probe field in a control tag is collected as a bound
+/// reference (fa-c5), so the MCP rule "a probe only in a when" counts it
+/// (I-1) and the approval paths see it like any other.
+#[test]
+fn syntax2_control_tag_probe_references_are_bound() {
+    let p = syntax2_recipe(
+        "fi-c5",
+        "{% if probes.e.kind == \"file\" %}present\n{% endif %}",
+    );
+    let m = sinter::model::load_model(&p).unwrap();
+    let bound = &m.resources[0].fact_refs.probes_bound;
+    assert!(bound.contains("e.kind"), "{bound:?}");
+    let why = sinter::probes::mcp_refusals(&m, Some(&["/srv/**".to_string()]));
+    assert!(
+        why.iter()
+            .any(|w| w.contains("probes.e.kind is used outside a when")),
+        "{why:?}"
+    );
+}
+
+/// L-1 (fa-a3): a probe read only in a syntax 2 control tag that cannot be
+/// taken makes the audit of the resource an `error` naming the probe, not
+/// `not_auditable` for a register.
+#[test]
+fn audit_reports_an_unavailable_probe_in_a_syntax2_control_tag_as_an_error() {
+    let dir = trusted_root("fi-a3");
+    std::fs::write(
+        dir.join("t.tmpl"),
+        "{% if probes.secret.kind == \"absent\" %}a{% endif %}\n",
+    )
+    .unwrap();
+    let p = write_recipe(
+        &dir,
+        "r.yaml",
+        "version: 1
+probes:
+  secret: { type: path, path: /srv/secret }
+resources:
+  - id: t
+    type: template
+    with:
+      path: /etc/app/out.conf
+      source: t.tmpl
+      syntax: 2
+",
+    );
+    let t = host().with_observations_at(
+        "stat",
+        "/srv/secret",
+        vec![out(
+            1,
+            "",
+            "stat: cannot statx '/srv/secret': Permission denied\n",
+        )],
+    );
+    let a = audit(&p, t);
+    let j = sinter::output::audit_report_json(&a);
+    let r = &j["resources"][0];
+    assert_eq!(r["status"], "error", "{j}");
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("probe_unavailable: probes.secret, permission_denied"),
+        "{j}"
+    );
+}
