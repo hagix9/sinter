@@ -312,27 +312,6 @@ All notable changes to Sinter are documented in this file.
 - **The variable name `environment` is reserved (v1.18.0 V1, OD-V9; compatibility change).** A
   recipe declaring it is refused at load (`reserved_variable_name`), with or without environments;
   a variables file or `--var` giving it is `environment_reserved`.
-- **Tunnel apply checks the path that is applied, not the path as written (independent audit
-  H-1).** The path allow-list, the always-refused paths and the high-risk class read a resource's
-  `path` as written in the recipe, before its variables were applied, while the runner wrote the
-  path with the variables applied: a `path` such as `"/etc/app/{{ vars.s }}"` under an allow-list
-  `/etc/app/**`, with a recipe default or a published variables file giving
-  `.ssh/authorized_keys`, was accepted as class `low`, shown to the approver only as written, and
-  written into the always-refused `.ssh` directory once signed; a high-risk path built this way
-  was class `low`. The path rules and the class now read the path with the variables applied, at
-  the request tool, the approver and the runner, before any contact; the change record carries
-  that value under `desired.resolved` (with the applied `name` of a `package` or `service`
-  written with variables) and `sinter approve` shows it as `applies to: path = …`. A `link`
-  `target`, a `user` `home` and every `state` must be literals through the tunnel, and a `user`
-  `home` is under the path rules too (audit L-5). Anything whose value is not available is
-  refused. No refusal is removed and no class is lowered; `sinter apply` is unchanged.
-- **The top directory of a high-risk tree is high-risk too (V118-L3-HIGHPATH-ROOT).** A
-  `directory` or `file` whose path is the root of a high-risk tree (`/etc/systemd`, `/root`,
-  `/etc/pam.d`, `/usr/local/bin`, `/etc/yum.repos.d` and the other tree roots) is now class
-  `high` through the tunnel (its owner could replace what root loads below it); a sibling that
-  only shares the prefix is unchanged, nothing that was high becomes low, and an allow-list that
-  names such a directory is warned about. Parent directories such as `/etc` are not covered:
-  keep them out of the path allow-lists.
 - **Tunnel apply refuses a variables file it cannot apply as written (finding Z-1).** Through the
   tunnel a published variables file's `groups` layer was left out and names the recipe does not
   declare were dropped, both silently, so a value written there was not applied and the plan
@@ -376,69 +355,6 @@ All notable changes to Sinter are documented in this file.
   approval digest entry (digests of other resources are unchanged). Every MCP manifest tool also
   checks the loaded model and refuses plugins, plugin types and origin records. Plugin types
   stay refused through MCP and the tunnel in v1.18.0, also for read-only plan and audit.
-
-- **Tunnel apply refuses `validate` (finding F-1).** In v1.17.0 the operate policy neither
-  refused nor classified as high the `validate` block of a `file` or `template` resource,
-  although its program and arguments are free: a published recipe (or a published variables
-  file it interpolates) whose `validate` names a program could be requested through
-  `sinter_request_apply`, was shown as class `low`, and after the Owner's signature the runner
-  ran that program on the target with the write identity. Every resource whose `with` contains
-  `validate` (any value, also `null` or built from variables) is now refused through the tunnel
-  like a `command` resource, on the key's presence before any evaluation: by
-  `sinter_request_apply` (before any host is contacted; no request is stored), by
-  `sinter approve` (before anything is signable) and by the runner (after the claim, before any
-  contact; an approval signed before the fix ends `refused`). Its operate class is high. No
-  policy setting re-enables it. The reason reads `<id>: validate runs a program on the target and
-  is refused through the tunnel like a command resource (ADR 0003 §5.3)`. `sinter apply` on the
-  terminal and read-only plans are unchanged. Until this fix is installed, do not publish recipes
-  containing the word `validate` (YAML or TOML, quoted or not) for tunnel apply, and do not sign
-  requests whose recipe contains it (see the Tunnel Apply guide).
-- **Tunnel apply refuses a non-empty `env` (audit A-1, same class as F-1).** The `env` of a
-  `package` or `dnf_module` resource (and the recipe-wide `env:` merged into it) has free names
-  and is set after `sudo` for the package manager run with the write identity; v1.17.0 accepted
-  it through the tunnel as class `low`, so names such as `LD_PRELOAD`, `PYTHONPATH` or
-  `APT_CONFIG` in a published recipe could make the package manager run code as root once the
-  Owner signed. Every resource whose `env` is not empty is now refused through the tunnel at the
-  same three points and before any contact, with `<id>: env sets environment variables of a
-  program run with the write identity on the target (for example the package manager) and is
-  refused through the tunnel like a command resource (ADR 0003 §5.3)`; its class is high. An
-  empty `env` is accepted. `sinter apply` on the terminal is unchanged. Until the fix is
-  installed, do not publish recipes with `env` for tunnel apply and do not sign requests whose
-  recipe contains it.
-- **Tunnel apply refuses values that escalate on the target (re-check S-1, S-3, S-4).** Through
-  the tunnel, a setuid or setgid `mode` of a `file`, `template` or `directory` is refused (v1.17.0
-  accepted it as class `low`, also for an existing file whose metadata only is managed); a mode
-  others can write is high. A `user` in a root-equivalent group (`wheel`, `sudo`, `docker`,
-  `libvirt`, `disk`, `shadow`, `adm`, `kmem`, `video` and others), with a login shell outside a fixed list, or a
-  `user`/`group` named `root` is refused, and so are `sysctl` parameters that make the kernel run
-  programs as root or weaken protections (`kernel.core_pattern`, `kernel.modprobe`,
-  `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable` and
-  others). The refusals run at the same three points before any contact; `sinter apply` is
-  unchanged.
-- **More high-risk paths and a warning for broad path allow-lists (re-check S-2).** logrotate,
-  tmpfiles.d, udev, polkit, NetworkManager dispatcher scripts, modules-load.d, `rc.local`,
-  `init.d`, `update-motd.d`, shell start-up files, `sudo.conf` and other configuration that root
-  runs or loads are classed high. A path glob that is very broad (such as `/etc/**`) or covers a
-  high-risk path is warned about by the runner at start and by `sinter approve` before signing;
-  the policy format is unchanged.
-- **Tunnel apply refuses `dnf_repository` (re-check S-5).** Its `baseurl`, `mirrorlist`,
-  `metalink` and `gpgkey` are free, so a published recipe could point the package manager at
-  another repository and key whose packages run scripts as root. The type is now refused through
-  the tunnel at the same three points before any contact, whatever the target allow-list says;
-  `sinter apply` is unchanged. A per-target allow-list of repository URLs may come later.
-- **Further refusals (re-check 2):** the groups `kmem` and `video` for a `user`, and the kernel
-  parameters `fs.binfmt_misc.*` and `vm.unprivileged_userfaultfd`.
-- **Upgrade note: some tunnel changes become high-risk.** The high-risk paths now also include
-  anacron, at, rsyslog, D-Bus, xinetd, kernel install hooks, initramfs, acpi, `/etc/network`,
-  NetworkManager, dhcp, ppp, openvpn, `resolv.conf`, `hosts`, NFS exports, firewall and AppArmor
-  configuration, the trust stores (`/etc/pki`, `/etc/ssl`, CA certificates), `/usr/local/lib`
-  and, from the earlier item, `/etc/sysconfig`, `/etc/default`, `/etc/dnf`, `/etc/selinux`,
-  `/boot`, `/root`, system binary and library directories and more. A tunnel request that changes
-  a file there was class `low` in v1.17.0 and is class `high` now: it needs the high-risk
-  signature rules (by default an `sk-*` key with user verification, i.e. the PIN, and an expiry
-  of at most `high_risk_max_expiry_minutes`). Prepare such keys before upgrading if your path
-  allow-lists cover these places. Approvals signed with v1.17.0 are refused after the upgrade
-  anyway (another Sinter version); request again.
 
 ### Release engineering
 
@@ -484,6 +400,119 @@ All notable changes to Sinter are documented in this file.
   stub's write descriptor. Stubs are now written by a separate short-lived
   process (`tests/common/exec_stub.rs`), so the test process never holds one.
   Test code only; no retry, sleep or skip was added.
+
+## [1.17.1] - 2026-12-04
+
+### Security
+
+- **Tunnel apply refuses `validate` (finding F-1).** In v1.17.0 the operate policy neither
+  refused nor classified as high the `validate` block of a `file` or `template` resource,
+  although its program and arguments are free: a published recipe (or a published variables
+  file it interpolates) whose `validate` names a program could be requested through
+  `sinter_request_apply`, was shown as class `low`, and after the Owner's signature the runner
+  ran that program on the target with the write identity. Every resource whose `with` contains
+  `validate` (any value, also `null` or built from variables) is now refused through the tunnel
+  like a `command` resource, on the key's presence before any evaluation: by
+  `sinter_request_apply` (before any host is contacted; no request is stored), by
+  `sinter approve` (before anything is signable) and by the runner (after the claim, before any
+  contact; an approval signed before the fix ends `refused`). Its operate class is high. No
+  policy setting re-enables it. The reason reads `<id>: validate runs a program on the target and
+  is refused through the tunnel like a command resource (ADR 0003 §5.3)`. `sinter apply` on the
+  terminal and read-only plans are unchanged. On v1.17.0, until you upgrade, do not publish recipes
+  containing the word `validate` (YAML or TOML, quoted or not) for tunnel apply, and do not sign
+  requests whose recipe contains it (see the Tunnel Apply guide).
+- **Tunnel apply refuses a non-empty `env` (audit A-1, same class as F-1).** The `env` of a
+  `package` or `dnf_module` resource (and the recipe-wide `env:` merged into it) has free names
+  and is set after `sudo` for the package manager run with the write identity; v1.17.0 accepted
+  it through the tunnel as class `low`, so names such as `LD_PRELOAD`, `PYTHONPATH` or
+  `APT_CONFIG` in a published recipe could make the package manager run code as root once the
+  Owner signed. Every resource whose `env` is not empty is now refused through the tunnel at the
+  same three points and before any contact, with `<id>: env sets environment variables of a
+  program run with the write identity on the target (for example the package manager) and is
+  refused through the tunnel like a command resource (ADR 0003 §5.3)`; its class is high. An
+  empty `env` is accepted. `sinter apply` on the terminal is unchanged. On v1.17.0, until you
+  upgrade, do not publish recipes with `env` for tunnel apply and do not sign requests whose
+  recipe contains it.
+- **Tunnel apply refuses values that escalate on the target (re-check S-1, S-3, S-4).** Through
+  the tunnel, a setuid or setgid `mode` of a `file`, `template` or `directory` is refused (v1.17.0
+  accepted it as class `low`, also for an existing file whose metadata only is managed); a mode
+  others can write is high. A `user` in a root-equivalent group (`wheel`, `sudo`, `docker`,
+  `libvirt`, `disk`, `shadow`, `adm`, `kmem`, `video` and others), with a login shell outside a fixed list, or a
+  `user`/`group` named `root` is refused, and so are `sysctl` parameters that make the kernel run
+  programs as root or weaken protections (`kernel.core_pattern`, `kernel.modprobe`,
+  `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable` and
+  others). The refusals run at the same three points before any contact; `sinter apply` is
+  unchanged.
+- **More high-risk paths and a warning for broad path allow-lists (re-check S-2).** logrotate,
+  tmpfiles.d, udev, polkit, NetworkManager dispatcher scripts, modules-load.d, `rc.local`,
+  `init.d`, `update-motd.d`, shell start-up files, `sudo.conf` and other configuration that root
+  runs or loads are classed high. A path glob that is very broad (such as `/etc/**`) or covers a
+  high-risk path is warned about by the runner at start and by `sinter approve` before signing;
+  the policy format is unchanged.
+- **Tunnel apply refuses `dnf_repository` (re-check S-5).** Its `baseurl`, `mirrorlist`,
+  `metalink` and `gpgkey` are free, so a published recipe could point the package manager at
+  another repository and key whose packages run scripts as root. The type is now refused through
+  the tunnel at the same three points before any contact, whatever the target allow-list says;
+  `sinter apply` is unchanged. A per-target allow-list of repository URLs may come later.
+- **Further refusals (re-check 2):** the groups `kmem` and `video` for a `user`, and the kernel
+  parameters `fs.binfmt_misc.*` and `vm.unprivileged_userfaultfd`.
+- **Upgrade note: some tunnel changes become high-risk.** The high-risk paths now also include
+  anacron, at, rsyslog, D-Bus, xinetd, kernel install hooks, initramfs, acpi, `/etc/network`,
+  NetworkManager, dhcp, ppp, openvpn, `resolv.conf`, `hosts`, NFS exports, firewall and AppArmor
+  configuration, the trust stores (`/etc/pki`, `/etc/ssl`, CA certificates), `/usr/local/lib`
+  and, from the earlier item, `/etc/sysconfig`, `/etc/default`, `/etc/dnf`, `/etc/selinux`,
+  `/boot`, `/root`, system binary and library directories and more. A tunnel request that changes
+  a file there was class `low` in v1.17.0 and is class `high` now: it needs the high-risk
+  signature rules (by default an `sk-*` key with user verification, i.e. the PIN, and an expiry
+  of at most `high_risk_max_expiry_minutes`). Prepare such keys before upgrading if your path
+  allow-lists cover these places. Approvals signed with v1.17.0 are refused after the upgrade
+  anyway (another Sinter version); request again.
+- **The top directory of a high-risk tree is high-risk too (register item
+  V118-L3-HIGHPATH-ROOT).** A high-risk path entry such as `/etc/systemd/**` matched only below
+  the directory, so a `directory` or `file` resource whose path is the directory itself
+  (`/etc/systemd`, `/root`, `/etc/pam.d`, `/usr/local/bin`, `/etc/yum.repos.d` and the other
+  tree roots) was class `low` through the tunnel, although changing its owner or group lets the
+  new owner replace the configuration root loads below it. Such a resource (also written with a
+  trailing slash) is now class `high`; a sibling that only shares the prefix (`/etc/systemdX`)
+  is unchanged. No refusal is added or removed and nothing that was high becomes low. A path
+  allow-list that names such a directory is now warned about like one that covers a high-risk
+  path. `sinter apply` on the terminal is unchanged. Parent directories such as `/etc` are not
+  covered by this rule: keep them out of the path allow-lists.
+- **Tunnel apply checks the path that is applied, not the path as written (independent audit
+  H-1).** In v1.17.0 the path allow-list, the always-refused paths and the high-risk class read a
+  resource's `path` as written in the recipe, before its variables were applied, while the runner
+  wrote the path with the variables applied. A `path` such as `"/etc/app/{{ vars.s }}"` under an
+  allow-list `/etc/app/**`, with a recipe default or a published variables file giving
+  `.ssh/authorized_keys`, was accepted as class `low`, shown to the approver only as written,
+  and written into the always-refused `.ssh` directory once signed; a high-risk path built this
+  way was class `low`. The path rules and the class now read the path with the variables applied
+  (the value the runner writes), at `sinter_request_apply`, `sinter approve` and the runner, before
+  any contact; the change record carries that value under `desired.resolved` (with the applied
+  `name` of a `package` or `service` written with variables) and `sinter approve` shows it as
+  `applies to: path = …`. A `link` `target`, a `user` `home` and every `state` have no value before
+  the engine runs and must now be literals through the tunnel; a `user` `home` is also under the
+  path rules (allow-list and always-refused paths; audit L-5). Anything whose value is not
+  available is refused. No refusal is removed and no class is lowered. `sinter apply` on the
+  terminal is unchanged. On v1.17.0, until you upgrade, do not publish recipes or variables files
+  in which a `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`, and do not sign
+  requests with a path built from variables.
+
+### Documentation
+
+- **Tunnel apply ignores the `groups:` layer of a variables file (Z-1, known limitation).**
+  Through the tunnel a published variables file contributes only its common `vars:` and the
+  target's `hosts:` entry; its `groups:` layer is not used and names the recipe does not declare
+  are dropped, without a message. The Tunnel Apply guide and the `sinter-safe-apply` Skill now
+  say so; put every value a tunnel apply needs in `vars:` or `hosts:` and check the values in the
+  review before signing. The behaviour itself is unchanged in this release.
+- The built-in Skills describe Tunnel apply and what it refuses (`sinter-safe-apply`,
+  `sinter-overview`, `sinter-security`): by default `sinter mcp` still offers the eight
+  read-only tools, and the opt-in `operate` profile adds the request tools.
+- The built-in Skills no longer claim a current release ("Covers Sinter v1.16.0" and similar
+  were stale in v1.17.0), and the built-in resource reference (`sinter-resource-reference`,
+  `references/resources.json`) no longer carries a `"version"` field: `sinter --version` and the
+  MCP `serverInfo.version` name the binary that serves it. In v1.17.0 that field still read
+  `1.16.0`.
 
 ## [1.17.0] - 2026-12-02
 
