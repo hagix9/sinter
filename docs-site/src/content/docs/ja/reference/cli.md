@@ -969,7 +969,10 @@ sinter vars explain site --env prod [--format json]
   います。レシピが宣言すると `reserved_variable_name`、ファイルや `--var` で
   与えると `environment_reserved` です。`--env` が無いときは absent です:
   `defined(vars.environment)` は false、`vars.environment ?? "none"` は既定値に
-  なり、守らずに使うと接続の前に止まります（`absent_unguarded`）。
+  なり、守らずに使うとエラーです（`absent_unguarded`）。接続の前に確定する
+  フィールド（`path` など）では、ホストに接続する前に止まります。実行中に評価
+  されるフィールド（`content` など）では、その資源を評価する時点で止まります
+  （ホストへの接続の後です）。
 - `sinter vars explain` は、plan がホストに接続する前に行う検査を行い、レシピと
   ホストごとに、各変数の値（sensitive なら `<redacted>`）、型、層、ファイルと
   その SHA-256、上書きした層を示します。どこにも接続しません。

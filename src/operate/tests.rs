@@ -5731,3 +5731,48 @@ fn e0_new_syntax_keeps_the_literal_requirements() {
         m
     );
 }
+
+/// v1.18.0 V1 (from the independent audit AUDIT-V1): the formats before
+/// environments are refused explicitly: a request of schema
+/// `sinter-operate-request/1`, an approval body of schema `sinter-approval/2`,
+/// a body without `environment`, an old request JSON without the environment
+/// fields, and a body whose per-host `resolved_vars_digest` differs.
+#[test]
+fn v1_old_formats_are_refused() {
+    let e = v1_env("version: 1\n", "version: 1\nvars:\n  greeting: p\n");
+    let req = v1_valid(&e);
+    let mut old = req.clone();
+    old.schema = "sinter-operate-request/1".into();
+    assert!(old.check().unwrap_err().message.contains("unknown schema"));
+    let ctx = e.approver(super::now());
+    let now = super::now();
+    let body = approve::body(
+        &req,
+        &ctx.exec,
+        &ctx.policy.policy.operate.runner_user,
+        &ctx.policy.digest,
+        &super::fsx::random_hex(16).unwrap(),
+        now,
+        now + 300,
+    )
+    .unwrap();
+    approve::body_matches_request(&body, &req).unwrap();
+    let mut b2 = body.clone();
+    b2["schema"] = json!("sinter-approval/2");
+    assert!(approve::body_matches_request(&b2, &req).is_err());
+    let mut b3 = body.clone();
+    b3.as_object_mut().unwrap().remove("environment");
+    assert!(approve::body_matches_request(&b3, &req).is_err());
+    // An old request JSON (no environment fields) does not even deserialize.
+    let mut j = req.to_json();
+    j.as_object_mut().unwrap().remove("environment");
+    j.as_object_mut().unwrap().remove("environment_files");
+    j["schema"] = json!("sinter-operate-request/1");
+    assert!(serde_json::from_value::<Request>(j).is_err());
+    // (A signed snapshot with the environment swapped is refused by the runner in
+    // `v1_runner_refuses_signed_snapshots_before_contact`.) A body whose per-host
+    // resolved_vars_digest differs from the request:
+    let mut b4 = body.clone();
+    b4["plan"][0]["resolved_vars_digest"] = json!("0".repeat(64));
+    assert!(approve::body_matches_request(&b4, &req).is_err());
+}

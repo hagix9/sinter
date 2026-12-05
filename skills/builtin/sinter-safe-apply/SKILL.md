@@ -162,8 +162,14 @@ same `environment` (else `environment_required_by_target` or
 environment files (`environment-<name>.yaml` in a recipe root) are taken from
 the policy, never chosen by the requester, and are shown and bound in the
 approval with each host's resolved-variables digest. On the controller,
-`apply --approval` refuses other `--env`, files or `--var` values than the
-approved plan's (`approval_vars_mismatch`) before contact.
+an approval made from a plan run with `--env`, `--var` or
+`--expect-vars-digest` binds the resolved variables: `apply --approval` with
+another environment, other files or `--var` values, or without those options,
+is refused (`approval_vars_mismatch`) before contact. An approval made without
+any of those options binds no variables digest: only the plan content (the
+resources' fields, diff and class) is checked again at apply, so a
+variables-file value that changes no planned resource is not caught. Use `--env`, `--var` or `--expect-vars-digest` when the values
+themselves must be approved.
 
 ## Reading apply results
 

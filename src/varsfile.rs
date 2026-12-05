@@ -209,6 +209,62 @@ fn edit_distance(a: &str, b: &str) -> usize {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Problems(pub Vec<String>);
 
+/// Lines in first-seen order, each once. A set remembers what was seen, so
+/// adding `n` lines costs O(n log n) rather than the O(n²) of scanning a list
+/// for every line (AUDIT-V1 M-1: an environment file of tens of thousands of
+/// undeclared names must be refused in about the time it takes to read it).
+#[derive(Debug, Clone, Default)]
+pub struct UniqueLines {
+    list: Vec<String>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl UniqueLines {
+    /// Add `line` unless it is already there; whether it was added.
+    pub fn push(&mut self, line: String) -> bool {
+        if self.seen.contains(&line) {
+            return false;
+        }
+        self.seen.insert(line.clone());
+        self.list.push(line);
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn into_vec(self) -> Vec<String> {
+        self.list
+    }
+}
+
+impl Extend<String> for UniqueLines {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, lines: I) {
+        for l in lines {
+            self.push(l);
+        }
+    }
+}
+
+impl FromIterator<String> for UniqueLines {
+    fn from_iter<I: IntoIterator<Item = String>>(lines: I) -> Self {
+        let mut u = UniqueLines::default();
+        u.extend(lines);
+        u
+    }
+}
+
+/// `lines` without repeats (first-seen order), at most [`MAX_REPORTED`]
+/// listed and the rest counted in one last line.
+pub fn unique_capped(lines: impl IntoIterator<Item = String>) -> Vec<String> {
+    capped(lines.into_iter().collect::<UniqueLines>().into_vec())
+}
+
 /// How the hosts of a run are named (DESIGN §19.5, modes).
 pub enum Mode<'a> {
     /// `--inventory`: inventory names and group membership.
@@ -694,7 +750,8 @@ pub fn freeze_executions_with(
     elsewhere: &BTreeSet<String>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Model>, Problems> {
-    freeze_for(
+    let mut seen: UniqueLines = std::mem::take(warnings).into_iter().collect();
+    let r = freeze_for(
         units,
         vf,
         mode,
@@ -702,9 +759,11 @@ pub fn freeze_executions_with(
         scope,
         unknown,
         elsewhere,
-        warnings,
+        &mut seen,
         "any recipe of this run",
-    )
+    );
+    *warnings = seen.into_vec();
+    r
 }
 
 /// The static gate with a variables file of its own for each recipe (the
@@ -731,7 +790,8 @@ pub fn freeze_executions_per_recipe(
     }
     let none = BTreeSet::new();
     let mut models: Vec<std::collections::VecDeque<Model>> = Vec::with_capacity(units.len());
-    let mut problems: Vec<String> = Vec::new();
+    let mut problems = UniqueLines::default();
+    let mut seen: UniqueLines = std::mem::take(warnings).into_iter().collect();
     for (i, unit) in units.iter().enumerate() {
         let own: Vec<(usize, String)> = pairs
             .iter()
@@ -747,22 +807,19 @@ pub fn freeze_executions_per_recipe(
             scope,
             unknown,
             &none,
-            warnings,
+            &mut seen,
             &who,
         ) {
             Ok(m) => models.push(m.into()),
             Err(Problems(p)) => {
                 models.push(Default::default());
-                for line in p {
-                    if !problems.contains(&line) {
-                        problems.push(line);
-                    }
-                }
+                problems.extend(p);
             }
         }
     }
+    *warnings = seen.into_vec();
     if !problems.is_empty() {
-        return Err(Problems(capped(problems)));
+        return Err(Problems(capped(problems.into_vec())));
     }
     let mut out = Vec::with_capacity(pairs.len());
     for (u, _) in pairs {
@@ -788,7 +845,7 @@ fn freeze_for(
     scope: Scope,
     unknown: UnknownVars,
     elsewhere: &BTreeSet<String>,
-    warnings: &mut Vec<String>,
+    warnings: &mut UniqueLines,
     who: &str,
 ) -> Result<Vec<Model>, Problems> {
     let problems = override_problems(
@@ -812,7 +869,7 @@ fn override_problems(
     scope: Scope,
     unknown: UnknownVars,
     elsewhere: &BTreeSet<String>,
-    warnings: &mut Vec<String>,
+    warnings: &mut UniqueLines,
     who: &str,
 ) -> Vec<String> {
     // The layers that apply to the executions of `pairs`.
@@ -903,9 +960,7 @@ fn override_problems(
                 let line = format!(
                     "{label}: variable {name}{from} is not declared by {who}{hint}; ignored (--strict-vars makes this an error)"
                 );
-                if !warnings.contains(&line) {
-                    warnings.push(line);
-                }
+                warnings.push(line);
             }
         }
     }
@@ -982,7 +1037,7 @@ fn environment_shadow_problems(
     if !vf.has_environment_files() {
         return Vec::new();
     }
-    let mut out: Vec<String> = Vec::new();
+    let mut out = UniqueLines::default();
     for (unit, host) in pairs {
         let groups = match mode {
             Mode::Inventory(inv) => groups_of(inv, host),
@@ -1012,13 +1067,11 @@ fn environment_shadow_problems(
                     vf.files[*ei].path.display(),
                     wf.path.display()
                 );
-                if !out.contains(&line) {
-                    out.push(line);
-                }
+                out.push(line);
             }
         }
     }
-    out
+    out.into_vec()
 }
 
 /// The reserved name `environment` (OD-V9) in a file, with or without an
@@ -1060,6 +1113,7 @@ pub fn environment_name_problems(
         .flat_map(|u| u.item.declared().map(|(n, _, _)| n))
         .collect();
     let mut problems = Vec::new();
+    let mut seen: UniqueLines = std::mem::take(warnings).into_iter().collect();
     for (_, label, name, _) in env.entries() {
         if declared.contains(name.as_str()) {
             continue;
@@ -1081,12 +1135,12 @@ pub fn environment_name_problems(
         if unknown == UnknownVars::Error || matches!(typo, Some(Typo::Certain(_))) {
             problems.push(line);
         } else if !elsewhere.contains(name.as_str()) {
-            let w = format!("{line}; ignored (--strict-vars makes this an error)");
-            if !warnings.contains(&w) {
-                warnings.push(w);
-            }
+            seen.push(format!(
+                "{line}; ignored (--strict-vars makes this an error)"
+            ));
         }
     }
+    *warnings = seen.into_vec();
     problems
 }
 
@@ -1174,7 +1228,7 @@ pub fn tunnel_problems(
         item: prepared.clone(),
     }];
     let pairs: Vec<(usize, String)> = hosts.iter().map(|h| (0, h.clone())).collect();
-    let mut warnings = Vec::new();
+    let mut warnings = UniqueLines::default();
     let problems = override_problems(
         &units,
         vf,
@@ -2251,6 +2305,40 @@ mod tests {
         assert_eq!(e.len(), MAX_REPORTED + 1);
         assert_eq!(e[MAX_REPORTED], "... and 10 more problem(s) not listed");
         assert!(e[0].contains("v00") && e[49].contains("v49"));
+    }
+
+    /// AUDIT-V1 M-1: lines are deduplicated by a set in first-seen order, and
+    /// past MAX_REPORTED only counted. 200 000 lines with every line repeated
+    /// once would take hours with a scan of the list per line; the result is
+    /// checked exactly, the time is not (the set makes it linear).
+    #[test]
+    fn unique_lines_keep_the_first_of_each_and_cap_the_rest() {
+        let mut u = UniqueLines::default();
+        assert!(u.push("b".into()));
+        assert!(u.push("a".into()));
+        assert!(!u.push("b".into()));
+        assert_eq!(
+            (u.len(), u.into_vec()),
+            (2, vec!["b".to_string(), "a".to_string()])
+        );
+        let lines = (0..100_000)
+            .flat_map(|i| [format!("p{i}"), format!("p{i}")])
+            .collect::<Vec<_>>();
+        let out = unique_capped(lines);
+        assert_eq!(out.len(), MAX_REPORTED + 1);
+        assert_eq!(out[0], "p0");
+        assert_eq!(out[MAX_REPORTED - 1], format!("p{}", MAX_REPORTED - 1));
+        assert_eq!(
+            out[MAX_REPORTED],
+            format!(
+                "... and {} more problem(s) not listed",
+                100_000 - MAX_REPORTED
+            )
+        );
+        assert_eq!(
+            unique_capped(vec!["x".into(), "x".into()]),
+            vec!["x".to_string()]
+        );
     }
 
     #[test]

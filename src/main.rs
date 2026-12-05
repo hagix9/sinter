@@ -2968,12 +2968,39 @@ fn print_validate(
         }
     }
     if format == OutputFormat::Text {
-        if let Some(v) = vars.filter(|v| v.files.is_empty()) {
+        // The environment's files are checked by the same gate (v1.18.0 V1;
+        // AUDIT-V1 L-1): they are named here, and "no variables file
+        // applies" is said only when none did.
+        let r = &a.exec.resolved;
+        if let (Some(v), Some(env)) = (vars, r.environment.as_deref()) {
+            let files: Vec<String> = r
+                .environment_files
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
             println!(
-                "{}: no variables file applies to the recipes of this run (recipe_vars): {} execution(s)",
+                "{}: environment {}: file{} {} checked: {} execution(s)",
                 style::status("ok", color),
+                sanitize_line(env),
+                if files.len() == 1 { "" } else { "s" },
+                sanitize_line(&files.join(", ")),
                 v.executions
             );
+        }
+        if let Some(v) = vars.filter(|v| v.files.is_empty()) {
+            if r.recipe_vars.is_some() {
+                println!(
+                    "{}: no variables file applies to the recipes of this run (recipe_vars): {} execution(s)",
+                    style::status("ok", color),
+                    v.executions
+                );
+            } else if r.environment.is_none() {
+                println!(
+                    "{}: no variables file applies to the recipes of this run: {} execution(s)",
+                    style::status("ok", color),
+                    v.executions
+                );
+            }
         } else if let Some(v) = vars {
             println!(
                 "{}: variables file{} {} checked: {} execution(s)",
@@ -3790,13 +3817,10 @@ fn vars_gate(
         ));
     }
     if !problems.is_empty() {
-        let mut deduped: Vec<String> = Vec::new();
-        for p in problems {
-            if !deduped.contains(&p) {
-                deduped.push(p);
-            }
-        }
-        return Err(static_failure(Problems(deduped)));
+        // Set-based, and at most MAX_REPORTED listed (AUDIT-V1 M-1).
+        return Err(static_failure(Problems(sinter::varsfile::unique_capped(
+            problems,
+        ))));
     }
     let cli_map: std::collections::BTreeMap<String, sinter::value::Value> = cli_vars
         .iter()

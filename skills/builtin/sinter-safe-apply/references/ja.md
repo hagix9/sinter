@@ -145,8 +145,14 @@ sinter approvals list                                         # 未使用、使�
 対象は、環境を指定した依頼をすべて拒否します。環境ファイル（レシピルートの
 `environment-<name>.yaml`）は policy から決まり、依頼する側は選べません。承認では
 環境ファイルとホストごとの解決済みの変数の digest が表示され、拘束されます。
-コントローラーでは、`apply --approval` が、承認した plan と違う `--env`、ファイル、
-`--var` の値を接続の前に拒否します（`approval_vars_mismatch`）。
+コントローラーでは、`--env`、`--var`、`--expect-vars-digest` のいずれかを使った plan
+から作った承認が、解決済みの変数を拘束します。違う環境、違うファイルや `--var` の値、
+またはそれらのオプションを付けない `apply --approval` は、接続の前に拒否されます
+（`approval_vars_mismatch`）。どのオプションも使わずに作った承認は変数の digest を
+拘束しません。apply の時に照合されるのは plan の内容（資源のフィールド、差分、
+class）だけなので、計画した資源を変えない変数ファイルの値の違いは
+検出されません。値そのものを承認する必要があるときは、`--env`、`--var`、
+`--expect-vars-digest` を使ってください。
 
 ## apply 結果の読み方
 

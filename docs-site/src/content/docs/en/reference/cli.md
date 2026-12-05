@@ -1044,8 +1044,11 @@ sinter vars explain site --env prod [--format json]
   reserved: a recipe declaring it is `reserved_variable_name`, a file or
   `--var` giving it is `environment_reserved`. Without `--env` it is absent:
   `defined(vars.environment)` is false, `vars.environment ?? "none"` gives
-  the default, and an unguarded use stops the run before contact
-  (`absent_unguarded`).
+  the default, and an unguarded use is an error (`absent_unguarded`): in a
+  field that is fixed before contact (such as `path`) the run stops before
+  any host is contacted; in a field evaluated while the run executes (such
+  as `content`) it stops when that resource is evaluated, after the host was
+  contacted.
 - `sinter vars explain` runs the checks plan runs before it contacts a host
   and shows, per recipe and host, each variable's value (`<redacted>` when
   sensitive), type, layer, file with SHA-256 and the layers it overrides.

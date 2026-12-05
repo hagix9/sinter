@@ -518,3 +518,110 @@ fn environment_is_reserved_and_absent_without_env() {
     let doc = f.explain(&["bare.yaml", "--env", "dev"]);
     assert_eq!(var(&doc, "environment")["value"], "dev");
 }
+
+/// AUDIT-V1 M-1: with `recipe_vars` and environments, an environment file of
+/// 75 000 undeclared names (under the 1 MiB file limit) is refused promptly
+/// with at most 50 problems listed and the rest counted. Before the fix the
+/// problems were deduplicated by scanning a list per line and the same run
+/// took more than 400 s; now it takes a few seconds in a debug build. The
+/// child is killed at the bound, so a regression fails the test instead of
+/// hanging the suite. The bound is far from both (no timing comparison).
+#[test]
+fn many_undeclared_environment_names_are_refused_promptly() {
+    let f = Fx::new();
+    f.mkdir("work/vars");
+    f.write(
+        "work/sinter.yaml",
+        &format!("{PROJECT}recipe_vars:\n  web:\n    - vars/web.yaml\n"),
+    );
+    f.write(
+        "work/vars/web.yaml",
+        "version: 1\nvars:\n  motd: from-recipe-vars\n",
+    );
+    let mut common = String::from("version: 1\nvars:\n  greeting: from-common\n");
+    for i in 0..75_000 {
+        common.push_str(&format!("  zq{i}: 1\n"));
+    }
+    assert!(common.len() < 1024 * 1024, "{}", common.len());
+    f.write("work/environments/common.yaml", &common);
+    let path = format!(
+        "{}:{}",
+        f.path("fakebin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = f.path("explain.out");
+    let err = f.path("explain.err");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sinter"))
+        .args([
+            "vars",
+            "explain",
+            "web.yaml",
+            "--env",
+            "dev",
+            "--strict-vars",
+        ])
+        .current_dir(f.path("work"))
+        .env("PATH", path)
+        .env("NO_COLOR", "1")
+        .env("SINTER_PROGRESS", "never")
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::fs::File::create(&err).unwrap())
+        .spawn()
+        .unwrap();
+    let bound = std::time::Duration::from_secs(120);
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > bound {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("still running after {bound:?}: quadratic problem handling is back");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    let stderr = std::fs::read_to_string(&err).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("variable zq0 (in "), "{stderr}");
+    assert!(
+        stderr.contains("... and 74950 more problem(s) not listed"),
+        "{stderr}"
+    );
+    assert!(stderr.lines().count() <= 52, "{}", stderr.lines().count());
+    assert_eq!(f.ssh_calls(), 0);
+}
+
+/// AUDIT-V1 L-1: `validate --env` names the environment's files it checked,
+/// and says "no variables file applies ... (recipe_vars)" only with
+/// `recipe_vars`.
+#[test]
+fn validate_names_the_environment_files_it_checked() {
+    let f = Fx::new();
+    let o = f.run(&["validate", "web.yaml", "--env", "dev"]);
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{}", all(&o));
+    let line = out
+        .lines()
+        .find(|l| l.starts_with("ok: environment dev: files "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(
+        line.contains("common.yaml, ") && line.contains("dev.yaml checked: 1 execution(s)"),
+        "{line}"
+    );
+    assert!(!out.contains("no variables file applies"), "{out}");
+    assert!(!out.contains("(recipe_vars)"), "{out}");
+    // With recipe_vars that gives this recipe no file, the old line stays.
+    f.write(
+        "work/sinter.yaml",
+        &format!("{PROJECT}recipe_vars:\n  other: []\n"),
+    );
+    let o = f.run(&["validate", "web.yaml", "--env", "dev"]);
+    let out = text(&o.stdout);
+    assert!(out.contains("ok: environment dev: files "), "{}", all(&o));
+    assert!(
+        out.contains("no variables file applies to the recipes of this run (recipe_vars)"),
+        "{}",
+        all(&o)
+    );
+}
