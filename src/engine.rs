@@ -316,6 +316,20 @@ pub struct Engine {
     /// Apply only: a cancellation the operate runner may raise (ADR 0005
     /// §4.5). `None` everywhere else.
     pub(crate) stop: Option<Arc<StopControl>>,
+    /// Apply only (v1.18.0 P3, OD-P4): per handler id, the restore plans of
+    /// the config resources that published in this run and notify it.
+    /// Controller memory only; a failed or undecided reload restores them.
+    pub(crate) config_restores:
+        BTreeMap<String, Vec<(String, crate::plugin::publish::RestorePlan)>>,
+    /// Plugins whose handler asked the service to reload in this run.
+    pub(crate) reloaded_plugins: std::collections::BTreeSet<String>,
+    /// Paths a restore of this run already handled (never restored twice).
+    pub(crate) restore_handled: std::collections::BTreeSet<String>,
+    /// Apply only: the model index of every resource dispatched in this run,
+    /// in order (RECHECK2-P3 R2-M1: a restore without a reload is allowed
+    /// only when every step after the publication is known to leave the
+    /// service alone).
+    pub(crate) dispatched: Vec<usize>,
 }
 
 /// Whether a raised stop is a cancellation, and the reason shown.
@@ -424,6 +438,15 @@ impl Engine {
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
         let (facts, target_uid, target_gid, home) = gather_target_info(&mut ex, opts.sudo)?;
+        // v1.18.0 P3: resolve the expand@2 OS-profile references of
+        // resources expanded from a plugin for this target, before anything
+        // reads them.
+        let mut model = model;
+        crate::plugin::expand::resolve_host(
+            model.plugins.clone().as_deref(),
+            &mut model.resources,
+            crate::plugin::osprofile::HostFacts::of(&facts),
+        )?;
         // Platform capability detection (DESIGN §8 phase F): the package
         // backend is selected from the detected OS identity, never guessed.
         // A recipe containing package resources on a platform without a
@@ -520,6 +543,10 @@ impl Engine {
             risk: Default::default(),
             carry: None,
             stop: None,
+            config_restores: BTreeMap::new(),
+            reloaded_plugins: std::collections::BTreeSet::new(),
+            restore_handled: std::collections::BTreeSet::new(),
+            dispatched: Vec::new(),
         })
     }
 
@@ -907,6 +934,9 @@ impl Engine {
 
             self.fs.set_stats_scope(scope_label(&res.type_));
             let _ = self.fs.take_writable_used();
+            if self.opts.mode == Mode::Apply {
+                self.dispatched.push(*ridx);
+            }
             let mut rr = match self.dispatch_resource(&res, item.as_ref()) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1075,6 +1105,20 @@ impl Engine {
             }
         }
 
+        // AUDIT-P3 M-2: publications whose reload handler never reloaded.
+        let (restore_floor, restore_unknown) = if self.opts.mode == Mode::Apply {
+            let cause = if stopped && cancelled {
+                "the run was cancelled and the handlers were skipped"
+            } else if stopped {
+                "the run stopped before the handlers"
+            } else {
+                "an earlier handler failed"
+            };
+            self.restore_unrun_handlers(&mut out_results, &handlers_run, cause)
+        } else {
+            (false, false)
+        };
+
         // Manager synchronization at the end of the run (apply), or the
         // projection of it (plan). Skipped after any stop: a failed run never
         // starts new work, it reports what was left unsynchronized.
@@ -1112,10 +1156,15 @@ impl Engine {
             }
         } else if handler_indeterminate
             || manager_indeterminate
+            || restore_unknown
             || out_results.iter().any(|r| r.is_indeterminate())
         {
             AggregateStatus::Indeterminate
-        } else if handler_failed || manager_failed || out_results.iter().any(|r| r.is_failure()) {
+        } else if handler_failed
+            || manager_failed
+            || restore_floor
+            || out_results.iter().any(|r| r.is_failure())
+        {
             AggregateStatus::ApplyFailed
         } else {
             AggregateStatus::Success
@@ -1390,7 +1439,20 @@ impl Engine {
         }
         let set = self.model.plugins.as_deref()?;
         let support = set.os_support(&res.type_, None)?;
-        support.select(facts).err()
+        let profile = match support.select(facts) {
+            Ok(p) => p,
+            Err(e) => return Some(e),
+        };
+        // v1.18.0 P3: a `path_under` value must be below the root of the
+        // profile this target selected (fields.rs, per-host root).
+        let info = set.plugins().iter().find_map(|p| p.type_info(&res.type_))?;
+        if !info.has_path_fields() {
+            return None;
+        }
+        match info.check_values(&res.with, &res.id) {
+            Ok(values) => info.check_host_paths(&values, profile).err(),
+            Err(e) => Some(e.message),
+        }
     }
 
     pub(crate) fn scope<'a>(

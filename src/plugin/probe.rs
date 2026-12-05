@@ -112,6 +112,7 @@ pub struct ProbeCommand {
 pub const PS: &str = "/usr/bin/ps";
 pub const TAIL: &str = "/usr/bin/tail";
 pub const MATCHPATHCON: &str = "/usr/sbin/matchpathcon";
+pub const DATE: &str = "/usr/bin/date";
 const PS_FORMAT: &str = "pid=,ppid=,etimes=";
 
 impl ProbeCommand {
@@ -156,6 +157,14 @@ impl ProbeCommand {
             args: vec!["-n".into(), "--".into(), path.to_string()],
         })
     }
+    /// `/usr/bin/date -u +%s`: the target clock in seconds since the epoch
+    /// (the load check compares target times only, never the controller's).
+    pub fn date_epoch() -> ProbeCommand {
+        ProbeCommand {
+            program: DATE,
+            args: vec!["-u".into(), "+%s".into()],
+        }
+    }
     pub fn program(&self) -> &str {
         self.program
     }
@@ -185,6 +194,7 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
         (MATCHPATHCON, [n, dd, path]) => {
             n == "-n" && dd == "--" && super::fields::path_syntax_ok(path)
         }
+        (DATE, [u, f]) => u == "-u" && f == "+%s",
         _ => false,
     }
 }
@@ -258,11 +268,210 @@ pub fn parse_pidfile(bytes: &[u8]) -> Result<u32, String> {
         .ok_or_else(|| "the pidfile does not hold one process id".to_string())
 }
 
-/// Whether new error-log bytes contain an `[emerg]` or `[alert]` line.
+/// Parse a `date -u +%s` answer strictly: exit 0, one line of decimal
+/// digits.
+pub fn parse_epoch(out: &Output) -> Result<i64, String> {
+    if out.stdout_truncated || !matches!(out.completion, Completion::Exited(0)) {
+        return Err("the target clock could not be read".to_string());
+    }
+    let t = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    if t.is_empty() || t.len() > 12 || !t.iter().all(u8::is_ascii_digit) {
+        return Err("the target clock answer is not a number of seconds".to_string());
+    }
+    std::str::from_utf8(t)
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| "the target clock answer is not a number of seconds".to_string())
+}
+
+/// Seconds since the epoch (rounded down) of a coreutils `%y` timestamp
+/// (`YYYY-MM-DD HH:MM:SS[.frac] [+-]HHMM`, the form the observation
+/// contract accepts). `None` for anything else.
+pub fn timestamp_epoch(s: &str) -> Option<i64> {
+    let (date, rest) = s.split_once(' ')?;
+    let (time, zone) = rest.split_once(' ')?;
+    let num = |x: &str, n: usize| -> Option<i64> {
+        (x.len() == n && x.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| x.parse().ok())
+            .flatten()
+    };
+    let d: Vec<&str> = date.split('-').collect();
+    let [y, mo, da] = d.as_slice() else {
+        return None;
+    };
+    let (y, mo, da) = (num(y, 4)?, num(mo, 2)?, num(da, 2)?);
+    let whole = time.split_once('.').map_or(time, |(w, f)| {
+        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+            ""
+        } else {
+            w
+        }
+    });
+    let t: Vec<&str> = whole.split(':').collect();
+    let [h, mi, se] = t.as_slice() else {
+        return None;
+    };
+    let (h, mi, se) = (num(h, 2)?, num(mi, 2)?, num(se, 2)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&da) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    let (sign, z) = match zone.as_bytes().first()? {
+        b'+' => (1, &zone[1..]),
+        b'-' => (-1, &zone[1..]),
+        _ => return None,
+    };
+    let z = num(z, 4)?;
+    let offset = sign * ((z / 100) * 3600 + (z % 100) * 60);
+    // Days from civil (proleptic Gregorian), 1970-01-01 = 0.
+    let yy = if mo <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + da - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + se - offset)
+}
+
+/// Whether the running service has loaded a published file (DESIGN §38.18,
+/// the cross-run gap after a failed reload, Caddy review H-1 / F-C1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadState {
+    /// Every current child of the master started at or after the file's
+    /// modification second (the file is not refuted as loaded; a window of
+    /// about two seconds around the publication cannot be resolved).
+    Loaded,
+    /// The oldest current child of the master started before the file was
+    /// last modified: the running service still runs a configuration read
+    /// before the publication (an earlier reload failed, was not effective
+    /// or never ran).
+    NotLoaded {
+        generation_start: i64,
+        file_mtime: i64,
+    },
+    /// No pidfile: no running master (the configuration is read at start).
+    NotRunning,
+    /// Anything not decidable; never treated as loaded.
+    Unknown(String),
+}
+
+impl LoadState {
+    pub fn describe(&self) -> String {
+        match self {
+            LoadState::Loaded => "loaded (the running worker generation started after the file was published)".to_string(),
+            LoadState::NotLoaded { generation_start, file_mtime } => format!(
+                "not loaded: the running worker generation started {} s before the file was last modified; an earlier reload failed, was not effective or did not run",
+                file_mtime - generation_start
+            ),
+            LoadState::NotRunning => "not checked: no running master (the pidfile is absent); the service reads the file when it starts".to_string(),
+            LoadState::Unknown(why) => format!("unknown: {}", why),
+        }
+    }
+}
+
+/// Read-only check (plan, apply and audit) whether the running master's
+/// current worker generation started after `mtime` (the `%y` modification
+/// time of the published file). Target times only: `date -u +%s` minus the
+/// largest `etimes` of the master's children is the start of the oldest
+/// child. A worker restarted by a crash keeps the other children's ages, so
+/// a single respawn does not look like a reload (only all children
+/// respawning would); a file modification time set back by hand (`cp -p`,
+/// `touch -d`) can hide a pending reload. Both are documented limits.
+pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> LoadState {
+    let Some(file_mtime) = timestamp_epoch(mtime) else {
+        return LoadState::Unknown("the file's modification time is not understood".into());
+    };
+    let master = match pidfile_master(t, pidfile) {
+        Ok(Some(m)) => m,
+        Ok(None) => return LoadState::NotRunning,
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    };
+    match ps(t, ProbeCommand::ps_pid(master)) {
+        Ok(rows) if rows.len() == 1 && rows[0].pid == master => {}
+        Ok(_) => {
+            return LoadState::Unknown(format!(
+                "the pidfile names {}, which is not a running process",
+                master
+            ))
+        }
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    }
+    let children = match ps(t, ProbeCommand::ps_children(master)) {
+        Ok(c) if !c.is_empty() => c,
+        Ok(_) => return LoadState::Unknown("the master has no worker process".into()),
+        Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
+    };
+    if children.iter().any(|c| c.ppid != master) {
+        return LoadState::Unknown("the worker listing names another parent".into());
+    }
+    let now = match t
+        .probe(&ProbeCommand::date_epoch())
+        .and_then(|o| parse_epoch(&o))
+    {
+        Ok(n) => n,
+        Err(e) => return LoadState::Unknown(e),
+    };
+    let oldest = children.iter().map(|c| c.etimes).max().unwrap_or(0);
+    let Ok(oldest) = i64::try_from(oldest) else {
+        return LoadState::Unknown("a worker age is out of range".into());
+    };
+    let generation_start = now - oldest;
+    // Both values are whole seconds rounded down: the start is certainly
+    // before the modification only when it is a whole second earlier.
+    if generation_start < file_mtime {
+        LoadState::NotLoaded {
+            generation_start,
+            file_mtime,
+        }
+    } else {
+        LoadState::Loaded
+    }
+}
+
+/// Whether new error-log bytes contain an `[emerg]` or `[alert]` line
+/// written by the latest reconfiguration.
+///
+/// The master handles one reconfiguration at a time and logs the notice
+/// `reconfiguring` (the whole message) when it starts one. A failed
+/// reconfiguration that is still retrying `bind()` (5 tries, 500 ms apart)
+/// keeps writing `[emerg]` lines after an earlier probe has decided; those
+/// lines precede the next `reconfiguring` notice. So when the new bytes hold
+/// that notice, only the lines after the last one count (P3 real-host
+/// measurement: the OD-P4 restore reload was reported not effective from the
+/// first reload's late retries). Without the notice (log level above
+/// `notice`, or the reconfiguration started before the bytes read) every
+/// line counts. The signal line (`signal 1 (SIGHUP) received from N,
+/// reconfiguring`) is written asynchronously and is not the notice. This
+/// criterion never decides success alone.
 pub fn log_has_emergency(bytes: &[u8]) -> bool {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .any(|l| l.contains("[emerg]") || l.contains("[alert]"))
+    emergency_in(bytes) != Emergency::None
+}
+
+/// The `[emerg]`/`[alert]` lines of new error-log bytes (see
+/// [`log_has_emergency`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emergency {
+    /// None that counts.
+    None,
+    /// After the latest `reconfiguring` notice: this reconfiguration's.
+    Scoped,
+    /// No notice in the bytes: the lines may be the late retries of an
+    /// earlier reconfiguration (AUDIT-P3 L-1), so the runner decides on
+    /// them only at its last poll and never reports success before.
+    Unscoped,
+}
+
+pub fn emergency_in(bytes: &[u8]) -> Emergency {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let is_notice = |l: &str| l.contains(" [notice] ") && l.trim_end().ends_with(": reconfiguring");
+    let is_emerg = |l: &&str| l.contains("[emerg]") || l.contains("[alert]");
+    match lines.iter().rposition(|l| is_notice(l)) {
+        Some(from) if lines[from..].iter().any(is_emerg) => Emergency::Scoped,
+        Some(_) => Emergency::None,
+        None if lines.iter().any(is_emerg) => Emergency::Unscoped,
+        None => Emergency::None,
+    }
 }
 
 /// Size and identity of the error log (not following a final symbolic
@@ -291,7 +500,11 @@ pub struct After {
     /// The master's row; `None` when no such process.
     pub master: Option<ProcRow>,
     pub workers: Vec<ProcRow>,
-    /// Whole seconds since the handler was dispatched (controller clock).
+    /// Whole seconds since the handler was dispatched (controller clock),
+    /// read **after** the worker listing of this poll returned, so that a
+    /// worker started after the handler never has a larger elapsed time
+    /// (both are rounded down; P3 real-host finding, see
+    /// [`decide_worker_generation`]).
     pub since_handler_secs: u64,
     /// The new error-log bytes; `None` when the criterion was skipped.
     pub new_log: Option<Vec<u8>>,
@@ -372,11 +585,21 @@ pub fn decide_worker_generation(
     // Criterion 4: no [emerg]/[alert] in the new log bytes; never decides
     // success alone.
     match (&after.new_log, &after.log_skipped) {
-        (Some(bytes), _) if log_has_emergency(bytes) => {
+        (Some(bytes), _) if emergency_in(bytes) != Emergency::None => {
+            if emergency_in(bytes) == Emergency::Unscoped && !last {
+                // Possibly an earlier reconfiguration's late retries: wait
+                // for this one's notice (or the last poll); never success.
+                let n = "error-log [emerg]/[alert] without a reconfiguring notice yet: waiting"
+                    .to_string();
+                if !notes.contains(&n) {
+                    notes.push(n);
+                }
+                return Verdict::Pending;
+            }
             return Verdict::NotEffective(
                 "the error log has an [emerg] or [alert] line written after the handler"
                     .to_string(),
-            )
+            );
         }
         (None, Some(why)) => {
             let n = format!("error-log criterion skipped: {}", why);
@@ -393,18 +616,29 @@ pub fn decide_worker_generation(
         }
     }
     // Criterion 3: a worker started after the handler (a process id the
-    // first observation did not list **and** an elapsed time shorter than the
-    // time since the handler), and the old generation drained.
+    // first observation did not list **and** an elapsed time not longer than
+    // the time since the handler), and the old generation drained.
+    //
+    // Both times are whole seconds rounded down, and `since_handler_secs`
+    // is read after the listing returned: for a worker started after the
+    // handler, floor(listing - start) <= floor(clock - handler) <=
+    // floor(clock) - floor(handler), so its `etimes` is never larger. The
+    // P2 rule (strictly shorter) reported real nginx reloads as not
+    // effective whenever the reload fell in the same rounded second, which
+    // then repeats at every poll (P3 real-host measurement). A worker with
+    // a new process id that started before the handler can pass only if it
+    // was started in the instant between the first listing and the handler,
+    // and success still needs every old process id gone.
     let old_pids: Vec<u32> = before.workers.iter().map(|w| w.pid).collect();
     let new = after
         .workers
         .iter()
-        .filter(|w| !old_pids.contains(&w.pid) && w.etimes < after.since_handler_secs)
+        .filter(|w| !old_pids.contains(&w.pid) && w.etimes <= after.since_handler_secs)
         .count();
     let old_left = after
         .workers
         .iter()
-        .filter(|w| old_pids.contains(&w.pid) || w.etimes >= after.since_handler_secs)
+        .filter(|w| old_pids.contains(&w.pid) || w.etimes > after.since_handler_secs)
         .count();
     if new >= 1 && old_left == 0 {
         if let Some(why) = &after.log_uncertain {
@@ -550,6 +784,21 @@ fn pidfile_master<T: ProbeTarget>(t: &mut T, path: &str) -> Result<Option<u32>, 
     }
 }
 
+/// The running master named by the pidfile, if any (read-only; the restore
+/// of OD-P4 checks it before asking the service to reload again).
+pub fn running_master<T: ProbeTarget>(t: &mut T, pidfile: &str) -> Result<Option<u32>, String> {
+    let m = match pidfile_master(t, pidfile) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(None),
+        Err(v) => return Err(v.reason().unwrap_or_default()),
+    };
+    match ps(t, ProbeCommand::ps_pid(m)) {
+        Ok(rows) if rows.len() == 1 && rows[0].pid == m => Ok(Some(m)),
+        Ok(_) => Ok(None),
+        Err(v) => Err(v.reason().unwrap_or_default()),
+    }
+}
+
 /// What the handler did: `Ok` when it exited with a listed success code;
 /// otherwise the verdict to report (`reload_failed` for a refused handler,
 /// `reload_unknown` for one whose completion is unknown).
@@ -617,8 +866,7 @@ pub fn run_worker_generation<T: ProbeTarget>(
     // Poll.
     let limit = params.deadline_secs + params.drain_secs;
     loop {
-        let since = t.clock_secs().saturating_sub(start);
-        let last = since >= limit;
+        let last = t.clock_secs().saturating_sub(start) >= limit;
         let pm = match pidfile_master(t, &pidfile) {
             Ok(p) => p,
             Err(v) => return (v, notes),
@@ -637,6 +885,8 @@ pub fn run_worker_generation<T: ProbeTarget>(
             },
             None => Vec::new(),
         };
+        // After the listing returned (see `After::since_handler_secs`).
+        let since = t.clock_secs().saturating_sub(start);
         let (new_log, log_skipped, log_uncertain) = match params.error_log.as_deref() {
             None => (
                 None,
@@ -755,8 +1005,27 @@ mod tests {
         // counted either: the pid was listed before).
         let a = after(vec![row(101, 100, 1)], 3);
         assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
-        // Started in the same second as the handler: not proven to be after it.
+        // A new process id whose elapsed time is longer than the time since
+        // the handler started before it: not a new generation.
+        let a = after(vec![row(201, 100, 4)], 3);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
+    }
+
+    #[test]
+    fn a_worker_started_in_the_same_rounded_second_as_the_handler_is_new() {
+        // P3 real-host finding: both times are rounded down, so a worker
+        // started right after the handler can show the same whole seconds
+        // at every poll. Equal is new; one second more is not.
         let a = after(vec![row(201, 100, 0)], 0);
+        assert_eq!(d(&a, false), Verdict::Effective);
+        let a = after(vec![row(201, 100, 131), row(202, 100, 131)], 131);
+        assert_eq!(d(&a, true), Verdict::Effective);
+        let a = after(vec![row(201, 100, 132)], 131);
+        assert_eq!(d(&a, false), Verdict::Pending);
+        let v = d(&a, true);
+        assert_eq!(v.code(), Some(ReasonCode::ReloadNotEffective), "{v:?}");
+        // The old process ids must still all be gone.
+        let a = after(vec![row(201, 100, 3), row(102, 100, 503)], 3);
         assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
     }
 
@@ -776,9 +1045,23 @@ mod tests {
             b"2026/12/04 [emerg] 1#1: bind() to 127.0.0.1:22 failed (13: Permission denied)\n"
                 .to_vec(),
         );
-        assert_eq!(d(&a, false).code(), Some(ReasonCode::ReloadNotEffective));
+        // AUDIT-P3 L-1: without a reconfiguring notice the line may be an
+        // earlier reconfiguration's late retry: pending (never success,
+        // although a new generation runs) until the last poll.
+        assert_eq!(d(&a, false), Verdict::Pending);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
         a.new_log = Some(b"x [alert] y\n".to_vec());
+        assert_eq!(d(&a, false), Verdict::Pending);
+        assert_eq!(d(&a, true).code(), Some(ReasonCode::ReloadNotEffective));
+        // With this reconfiguration's notice before it: decided at once.
+        a.new_log = Some(b"t [notice] 1#1: reconfiguring\nt [emerg] 1#1: bind() failed\n".to_vec());
         assert_eq!(d(&a, false).code(), Some(ReasonCode::ReloadNotEffective));
+        // Late retries before the notice, nothing after it: the process
+        // criteria decide.
+        a.new_log = Some(
+            b"t [emerg] 1#1: still could not bind()\nt [notice] 1#1: reconfiguring\n".to_vec(),
+        );
+        assert_eq!(d(&a, false), Verdict::Effective);
         // Unreadable log: skipped and noted; the process criteria still decide.
         let mut a = after(vec![row(101, 100, 503)], 3);
         a.new_log = None;
@@ -988,6 +1271,9 @@ mod tests {
         truncate_after_read: Option<usize>,
         tail_truncated: bool,
         ps_fail: bool,
+        /// Seconds the clock advances while a children listing runs (a slow
+        /// target): the rows are computed at the advanced clock.
+        ps_latency: u64,
         cmds: Vec<String>,
         waits: u64,
     }
@@ -1032,6 +1318,7 @@ mod tests {
             let rows: Vec<ProcRow> = if cmd.args()[2] == "-p" {
                 self.master_rows.into_iter().collect()
             } else {
+                self.clock += self.ps_latency;
                 (self.children)(self.clock)
             };
             if rows.is_empty() {
@@ -1079,9 +1366,30 @@ mod tests {
             truncate_after_read: None,
             tail_truncated: false,
             ps_fail: false,
+            ps_latency: 0,
             cmds: Vec::new(),
             waits: 0,
         }
+    }
+
+    #[test]
+    fn runner_reads_the_handler_clock_after_the_listing() {
+        // P3 real-host finding: the worker listing takes time. Each children
+        // listing advances the clock by one second and the rows are computed
+        // then. The first listing (clock 100 -> 101) shows old workers
+        // 501/502; the handler (clock 101) starts the new worker 600 at once.
+        // Its elapsed time is one second more than a clock read before the
+        // listing, and equal to one read after it.
+        let mut t = pt(Box::new(|c| {
+            if c <= 101 {
+                vec![row(501, 500, 9000), row(502, 500, 9000)]
+            } else {
+                vec![row(600, 500, c - 101)]
+            }
+        }));
+        t.ps_latency = 1;
+        let (v, notes) = run_worker_generation(&mut t, &params(), |_| Ok(()));
+        assert_eq!(v, Verdict::Effective, "{:?}", notes);
     }
 
     #[test]
@@ -1118,6 +1426,32 @@ mod tests {
         // Polled until deadline + drain, never beyond.
         assert_eq!(t.waits, 8);
         assert!(notes.iter().any(|n| n.contains("no new error-log bytes")));
+    }
+
+    #[test]
+    fn only_the_latest_reconfiguration_counts_for_emergency_lines() {
+        // Real nginx (P3): the first reload's late bind() retries are logged
+        // before the master starts the next reconfiguration.
+        let late = b"2026/12/05 10:48:29 [emerg] 10#10: bind() to 0.0.0.0:8009 failed (98: Address already in use)\n\
+2026/12/05 10:48:29 [emerg] 10#10: still could not bind()\n\
+2026/12/05 10:48:31 [notice] 10#10: signal 1 (SIGHUP) received from 19, reconfiguring\n\
+2026/12/05 10:48:31 [notice] 10#10: reconfiguring\n\
+2026/12/05 10:48:31 [notice] 10#10: start worker process 20\n";
+        assert!(!log_has_emergency(late));
+        // An [emerg] after the latest notice still counts.
+        let mut again = late.to_vec();
+        again.extend_from_slice(b"2026/12/05 10:48:31 [emerg] 10#10: bind() failed\n");
+        assert!(log_has_emergency(&again));
+        // The asynchronous signal line is not the notice.
+        let signal_only = b"2026/12/05 [emerg] 10#10: still could not bind()\n\
+2026/12/05 [notice] 10#10: signal 1 (SIGHUP) received from 19, reconfiguring\n";
+        assert!(log_has_emergency(signal_only));
+        // Without any notice every line counts.
+        assert!(log_has_emergency(b"x [alert] y\n"));
+        // A notice before the [emerg] of the same reconfiguration.
+        assert!(log_has_emergency(
+            b"a [notice] 1#1: reconfiguring\nb [emerg] 1#1: bind() failed\n"
+        ));
     }
 
     #[test]
@@ -1418,5 +1752,130 @@ mod tests {
         assert!(notes
             .iter()
             .any(|n| n.contains("skipped: the error log could not be read safely before")));
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 P3: the read-only load check (H-1 / F-C1)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn timestamps_and_the_target_clock_are_parsed_strictly() {
+        assert_eq!(
+            timestamp_epoch("1970-01-01 00:00:00.000000000 +0000"),
+            Some(0)
+        );
+        assert_eq!(timestamp_epoch("1970-01-01 09:00:00 +0900"), Some(0));
+        assert_eq!(timestamp_epoch("1969-12-31 19:00:00.999 -0500"), Some(0));
+        // 2026-12-05T00:00:00Z = 1795*86400 days... checked against a known value.
+        assert_eq!(
+            timestamp_epoch("2026-12-05 09:00:00.123456789 +0900"),
+            Some(1_796_428_800)
+        );
+        assert_eq!(
+            timestamp_epoch("2000-02-29 00:00:00 +0000"),
+            Some(951_782_400)
+        );
+        for bad in [
+            "",
+            "2026-12-05",
+            "2026-12-05 09:00:00",
+            "2026-13-05 09:00:00 +0000",
+            "2026-12-05 24:00:00 +0000",
+            "2026-12-05 09:00:00 0900",
+            "2026-12-05 09:00:00. +0000",
+            "26-12-05 09:00:00 +0000",
+            "2026-12-05 09:00 +0000",
+        ] {
+            assert_eq!(timestamp_epoch(bad), None, "{}", bad);
+        }
+        assert_eq!(parse_epoch(&exited(0, "1796428800\n")), Ok(1_796_428_800));
+        for (code, out) in [
+            (0, ""),
+            (0, "-1\n"),
+            (0, "12 3\n"),
+            (1, "5\n"),
+            (0, "1e9\n"),
+        ] {
+            assert!(parse_epoch(&exited(code, out)).is_err(), "{:?}", out);
+        }
+        let d = ProbeCommand::date_epoch();
+        assert!(is_probe_shape(d.program(), d.args()));
+        assert!(!is_probe_shape(DATE, &["+%s".to_string()]));
+        assert!(!is_probe_shape(DATE, &["-u".to_string(), "-s".to_string()]));
+    }
+
+    struct LoadT {
+        pidfile: Option<Vec<u8>>,
+        answers: std::collections::VecDeque<Output>,
+    }
+    impl ProbeTarget for LoadT {
+        fn read_small(&mut self, _p: &str) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.pidfile.clone())
+        }
+        fn log_stat(&mut self, _p: &str) -> Option<LogStat> {
+            None
+        }
+        fn probe(&mut self, _c: &ProbeCommand) -> Result<Output, String> {
+            self.answers
+                .pop_front()
+                .ok_or_else(|| "no answer".to_string())
+        }
+        fn clock_secs(&mut self) -> u64 {
+            0
+        }
+        fn wait(&mut self, _s: u64) {}
+    }
+
+    fn load(pidfile: Option<&str>, answers: Vec<Output>) -> LoadState {
+        let mut t = LoadT {
+            pidfile: pidfile.map(|p| p.as_bytes().to_vec()),
+            answers: answers.into(),
+        };
+        // mtime = 1000 (epoch seconds).
+        load_state(&mut t, "/run/nginx.pid", "1970-01-01 00:16:40.500 +0000")
+    }
+
+    #[test]
+    fn the_load_check_decides_only_what_the_target_clock_proves() {
+        let m = || exited(0, "100 1 9000\n");
+        let w = |age: u64| exited(0, &format!("101 100 {}\n102 100 5\n", age));
+        let now = |t: i64| exited(0, &format!("{}\n", t));
+        // Oldest worker started at 1100 - 101 = 999 < 1000: not loaded.
+        assert_eq!(
+            load(Some("100\n"), vec![m(), w(101), now(1100)]),
+            LoadState::NotLoaded {
+                generation_start: 999,
+                file_mtime: 1000
+            }
+        );
+        // Started at 1000 (same second): not refuted, loaded.
+        assert_eq!(
+            load(Some("100\n"), vec![m(), w(100), now(1100)]),
+            LoadState::Loaded
+        );
+        // No pidfile: no running master.
+        assert_eq!(load(None, vec![]), LoadState::NotRunning);
+        // Everything undecidable is Unknown, never Loaded.
+        for (pf, answers) in [
+            (Some("x\n"), vec![]),
+            (Some("100\n"), vec![exited(1, "")]),
+            (Some("100\n"), vec![exited(0, "200 1 5\n")]),
+            (Some("100\n"), vec![m(), exited(1, "")]),
+            (Some("100\n"), vec![m(), exited(0, "101 7 5\n")]),
+            (Some("100\n"), vec![m(), w(5), exited(1, "")]),
+            (Some("100\n"), vec![m(), w(5), exited(0, "soon\n")]),
+            (Some("100\n"), vec![m(), exited(0, "garbage\n")]),
+        ] {
+            let st = load(pf, answers.clone());
+            assert!(matches!(st, LoadState::Unknown(_)), "{:?} {:?}", pf, st);
+        }
+        let mut t = LoadT {
+            pidfile: Some(b"100\n".to_vec()),
+            answers: vec![m(), w(5), now(10)].into(),
+        };
+        assert!(matches!(
+            load_state(&mut t, "/run/nginx.pid", "not a time"),
+            LoadState::Unknown(_)
+        ));
     }
 }

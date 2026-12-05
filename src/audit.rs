@@ -2004,6 +2004,35 @@ fn audit_plugin(
     item: Option<&EvalVal>,
     sensitive: bool,
 ) -> AuditResourceResult {
+    // v1.18.0 P3: a config type compares the Sinter-owned file only.
+    if engine
+        .model
+        .plugins
+        .as_deref()
+        .is_some_and(|s| s.config_type(&res.type_).is_some())
+    {
+        let v = match obs_or_error(res, sensitive, engine.plugin_config_view(res)) {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        let sensitive = sensitive || v.sensitive;
+        let (ok, details, reason) = crate::plugin::config_run::audit_summary(&v);
+        let mut r = AuditResourceResult::base(
+            res,
+            if ok {
+                AuditResourceStatus::Compliant
+            } else {
+                AuditResourceStatus::Drift
+            },
+            sensitive,
+        );
+        r.details = details
+            .into_iter()
+            .map(|(n, o, w)| AuditDriftDetail::new(&n, o, w, sensitive))
+            .collect();
+        r.reason = Some(reason);
+        return r;
+    }
     let obs = match obs_or_error(res, sensitive, engine.plugin_observe_resource(res, item)) {
         Ok(o) => o,
         Err(r) => return *r,

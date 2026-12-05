@@ -1,0 +1,57 @@
+format = 2
+id = "nginx"
+version = "0.1.0"
+requires_core = ["describe@1", "fields@1", "os_profile@1", "expand@2", "publish@1", "render.nginx@1", "probe.worker_generation@1"]
+registry = [{ file = "profiles/nginx-0.1.0.profile.toml", sha256 = "706f5dc61102d95a330a6056a85319b7d5f8cf67d3289c6caa55ac210e8e60ca" }]
+catalog = { id = "nginx", version = "0.1.0" }
+doc = { en = "Nginx from the distribution's package: install and run it, and manage Sinter-owned server files in conf.d (validated with nginx -t on a staged copy, published atomically, reloaded only on change and confirmed by an effect probe).", ja = "ディストリビューションのパッケージの Nginx。インストールと起動、conf.d の Sinter 管理の server ファイルの管理 (複製した設定を nginx -t で検証、原子的に公開、変更時のみ reload、効果を probe で確認)。" }
+
+[[type]]
+name = "nginx.install"
+doc = { en = "The nginx package of the target's OS, installed, and its unit running.", ja = "対象 OS の nginx パッケージをインストールし、ユニットを起動する。" }
+fields.enabled = { kind = "bool", optional = true, default = true, doc = { en = "Start nginx at boot.", ja = "起動時に nginx を開始する。" } }
+
+[[type.expand]]
+part = "package"
+type = "package"
+with = { name = "{os.packages.nginx}", state = "present" }
+
+[[type.expand]]
+part = "service"
+type = "service"
+with = { name = "{os.units.nginx}", state = "running", enabled = "{enabled}" }
+
+[[type.example]]
+title = "installed, running and enabled"
+with = {}
+
+[[type]]
+name = "nginx.site"
+doc = { en = "One Sinter-owned server block in conf.d (sinter-<name>.conf). Unmanaged files are never changed.", ja = "conf.d の Sinter 管理の server ブロック 1 つ (sinter-<name>.conf)。管理外のファイルは変更しない。" }
+fields.name = { kind = "name", doc = { en = "File stem: the file is sinter-<name>.conf.", ja = "ファイル名の語幹。ファイルは sinter-<name>.conf。" } }
+fields.listen = { kind = "list", of = "int", min = 1, max = 65535, max_items = 4, doc = { en = "TCP ports to listen on (1 to 4).", ja = "待ち受ける TCP ポート (1〜4 個)。" } }
+fields.server_name = { kind = "list", of = "ident", max_items = 16, optional = true, doc = { en = "Host names (no wildcard, no regular expression).", ja = "ホスト名 (ワイルドカードと正規表現は不可)。" } }
+fields.root = { kind = "path_under", root = "web_root", doc = { en = "Document root, below the OS profile's web root (/var/www).", ja = "ドキュメント ルート。OS プロファイルの Web ルート (/var/www) の下。" } }
+fields.index = { kind = "list", of = "ident", max_items = 8, optional = true, doc = { en = "Index file names.", ja = "インデックス ファイル名。" } }
+fields.ipv6 = { kind = "bool", optional = true, default = false, doc = { en = "Also listen on IPv6 ([::]:port).", ja = "IPv6 ([::]:port) でも待ち受ける。" } }
+fields.autoindex = { kind = "bool", optional = true, default = false, doc = { en = "Directory listings (exposes file names; off by default).", ja = "ディレクトリ一覧 (ファイル名が見える。既定は無効)。" } }
+
+[type.config]
+render = "nginx.server"
+file = "sinter-{name}.conf"
+dir = "confd"
+conf_root = "conf_root"
+main = "main_conf"
+live_read = ["modules"]
+mode = "0644"
+validator = "check"
+handler = "reload"
+probe = "worker_generation"
+pidfile = "pidfile"
+error_log = "error_log"
+deadline_secs = 10
+drain_secs = 120
+
+[[type.example]]
+title = "static site"
+with = { name = "docs", listen = [80], server_name = ["docs.example.org"], root = "/var/www/docs", index = ["index.html"] }

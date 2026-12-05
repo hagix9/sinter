@@ -71,8 +71,10 @@ impl Fail {
     }
 }
 
-/// One live file as the held-descriptor reader saw it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One live file as the held-descriptor reader saw it. `Debug` never shows
+/// the bytes or the attribute values (AUDIT-P3 L-3): a configuration file
+/// may hold secrets.
+#[derive(Clone, PartialEq, Eq)]
 pub struct FileState {
     pub exists: bool,
     pub bytes: Vec<u8>,
@@ -89,6 +91,12 @@ pub struct FileState {
     pub xattrs: Vec<(String, String)>,
     /// The decoded SELinux label, if the file has one.
     pub label: Option<String>,
+    /// Hard link count of an existing file (0 when absent). A managed file
+    /// with more than one link is refused before anything is written
+    /// (v1.18.0 P3): replacing it by rename would leave its other names with
+    /// the old bytes, so the file Sinter reports as published would not be
+    /// the only configuration under those names.
+    pub nlink: u64,
 }
 
 impl FileState {
@@ -106,6 +114,7 @@ impl FileState {
             gid: 0,
             xattrs: Vec::new(),
             label: None,
+            nlink: 0,
         }
     }
 
@@ -183,6 +192,9 @@ pub trait PublishTarget {
     fn selinux(&mut self) -> SelinuxMode;
     /// The policy default context for a path (`matchpathcon -n`).
     fn policy_label(&mut self, path: &str) -> Result<String, String>;
+    /// Remove one regular file a publication of this run created (restore,
+    /// OD-P4). The caller re-checks its identity immediately before.
+    fn remove(&mut self, path: &str) -> Result<(), Fail>;
 }
 
 /// One file the resource owns, as the renderer/editor computed it.
@@ -202,8 +214,14 @@ pub struct Candidate {
     pub tree_rel: Option<String>,
 }
 
+/// Core's rewrite of the main file for a staged tree: `(live bytes, tree
+/// path)` → staged main bytes. A closure since v1.18.0 P3, so the config
+/// runner can bind the dialect and the managed directory it derived (audit
+/// P2 L-2: derivation and rewrite in one place).
+pub type Rewrite = std::sync::Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
+
 /// How the staged tree is built (§6.4).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TreePlan {
     /// The product's configuration root (the tree is made directly in it).
     pub root: String,
@@ -214,7 +232,7 @@ pub struct TreePlan {
     pub main_path: String,
     /// Core's rewrite of the main file for this tree: `(live bytes, tree
     /// path)` → staged main bytes (the dialect code of `include.rs`).
-    pub rewrite: fn(&[u8], &str) -> Result<Vec<u8>, String>,
+    pub rewrite: Rewrite,
     /// Literal files the relative includes need: `(tree relpath, live path)`.
     pub mirrors: Vec<(String, String)>,
     /// The managed include directory, its place in the tree and the glob its
@@ -224,15 +242,29 @@ pub struct TreePlan {
     pub managed_glob: String,
 }
 
+impl std::fmt::Debug for TreePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreePlan")
+            .field("root", &self.root)
+            .field("main_rel", &self.main_rel)
+            .field("main_path", &self.main_path)
+            .field("mirrors", &self.mirrors)
+            .field("managed_dir", &self.managed_dir)
+            .field("managed_rel", &self.managed_rel)
+            .field("managed_glob", &self.managed_glob)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the pipeline needs besides the candidates.
 ///
-/// Precondition (audit P2 L-2, recorded for P3): `run` does not scan the main
-/// configuration itself. The caller derives `live_includes` and
-/// `candidate_includes` with [`super::include::scan`] from the bytes it
-/// observed, and the tree plan's `mirrors` and `managed_glob` with
-/// `managed_include`, `check_include_roots` and `relative_mirrors`, refusing
-/// on any error. P2 has no such caller; the P3 wiring must do this inside
-/// one function and test it end to end.
+/// Precondition (audit P2 L-2): `run` does not scan the main configuration
+/// itself. Its only caller, the config runner (`config_run.rs`,
+/// `derive_config`), derives `live_includes` and `candidate_includes` with
+/// [`super::include::scan`] from the bytes it observed, and the tree plan's
+/// `mirrors`, `managed_glob` and `rewrite` with `managed_include`,
+/// `check_include_roots` and `relative_mirrors`, refusing on any error, in
+/// one function (v1.18.0 P3).
 pub struct Inputs<'a> {
     pub candidates: Vec<Candidate>,
     pub tree: Option<TreePlan>,
@@ -244,6 +276,10 @@ pub struct Inputs<'a> {
     pub live_includes: Vec<Include>,
     pub candidate_includes: Vec<Include>,
     pub sensitive: bool,
+    /// Validate the staged tree even when no candidate changed (v1.18.0 P3,
+    /// a published file the running service has not loaded): the outcome
+    /// stays `Unchanged` with `validated` set, or fails without publishing.
+    pub revalidate: bool,
 }
 
 /// The result change of a pipeline run.
@@ -263,8 +299,9 @@ pub enum Status {
 }
 
 /// The bytes and metadata of a replaced file, kept in controller memory for
-/// the run only (§6.3 step 7). Never written to the target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the run only (§6.3 step 7). Never written to the target, and its
+/// `Debug` never shows the bytes or the attribute values (AUDIT-P3 L-3).
+#[derive(Clone, PartialEq, Eq)]
 pub struct PreImage {
     pub path: String,
     pub bytes: Vec<u8>,
@@ -273,6 +310,50 @@ pub struct PreImage {
     pub gid: u32,
     pub xattrs: Vec<(String, String)>,
     pub label: Option<String>,
+}
+
+fn xattr_names(x: &[(String, String)]) -> Vec<&str> {
+    x.iter().map(|(k, _)| k.as_str()).collect()
+}
+
+impl std::fmt::Debug for PreImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreImage")
+            .field("path", &self.path)
+            .field(
+                "bytes",
+                &format_args!("<{} bytes redacted>", self.bytes.len()),
+            )
+            .field("mode", &format_args!("{:o}", self.mode))
+            .field("uid", &self.uid)
+            .field("gid", &self.gid)
+            .field("xattrs", &xattr_names(&self.xattrs))
+            .field("label", &self.label)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for FileState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileState")
+            .field("exists", &self.exists)
+            .field(
+                "bytes",
+                &format_args!("<{} bytes redacted>", self.bytes.len()),
+            )
+            .field("dev", &self.dev)
+            .field("ino", &self.ino)
+            .field("size", &self.size)
+            .field("mtime", &self.mtime)
+            .field("ctime", &self.ctime)
+            .field("mode", &format_args!("{:o}", self.mode))
+            .field("uid", &self.uid)
+            .field("gid", &self.gid)
+            .field("xattrs", &xattr_names(&self.xattrs))
+            .field("label", &self.label)
+            .field("nlink", &self.nlink)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +370,9 @@ pub struct Outcome {
     pub pre_images: Vec<PreImage>,
     /// Whether the validator ran and accepted the staged tree.
     pub validated: bool,
+    /// What step 9 verified for each published file (the restore baseline:
+    /// a restore never overwrites a file that no longer has this state).
+    pub published_states: Vec<(String, FileState)>,
 }
 
 impl Outcome {
@@ -302,6 +386,7 @@ impl Outcome {
             leftovers: Vec::new(),
             pre_images: Vec::new(),
             validated: false,
+            published_states: Vec::new(),
         }
     }
     fn fail(mut self, code: ReasonCode, change: Change, m: impl AsRef<str>) -> Outcome {
@@ -601,6 +686,16 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
     let mut live: Vec<FileState> = Vec::with_capacity(inp.candidates.len());
     for c in &inp.candidates {
         match t.observe(&c.path) {
+            Ok(s) if s.exists && s.nlink != 1 => {
+                return out.fail(
+                    ReasonCode::PathRefused,
+                    Change::None,
+                    format!(
+                        "{} has {} hard links; Sinter does not replace a managed file that is also reachable under another name (find the other names with `find / -xdev -samefile {}`)",
+                        c.path, s.nlink, c.path
+                    ),
+                )
+            }
             Ok(s) => live.push(s),
             Err(e) => {
                 return out.fail(
@@ -622,6 +717,37 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
         })
         .collect();
     if !changed.iter().any(|x| *x) {
+        let mut out = out;
+        if inp.revalidate {
+            if let (Some(tp), Some(op)) = (&inp.tree, inp.validator) {
+                match build_and_validate(
+                    t,
+                    tp,
+                    op,
+                    &tree_files(&inp.candidates),
+                    &[],
+                    inp.sensitive,
+                ) {
+                    Validation::Valid(left) => {
+                        out.validated = true;
+                        out.leftovers.extend(left);
+                    }
+                    Validation::Failed(m, left) => {
+                        out.leftovers.extend(left);
+                        return out.fail(ReasonCode::ValidationFailed, Change::None, m);
+                    }
+                    Validation::NotBuilt(m, left) => {
+                        out.leftovers.extend(left);
+                        return out.fail(ReasonCode::PublishFailed, Change::None, m);
+                    }
+                    Validation::Unknown(m, tree_path) => {
+                        out.leftovers
+                            .push(format!("{} (validation tree)", tree_path));
+                        return out.fail(ReasonCode::ValidationUnknown, Change::None, m);
+                    }
+                }
+            }
+        }
         return out;
     }
     let mut out = out;
@@ -665,7 +791,7 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
     }
     // Step 5: the staged tree and the validator.
     if let (Some(tp), Some(op)) = (&inp.tree, inp.validator) {
-        match build_and_validate(t, tp, op, inp) {
+        match build_and_validate(t, tp, op, &tree_files(&inp.candidates), &[], inp.sensitive) {
             Validation::Valid(left) => {
                 out.validated = true;
                 // §6.8 rule 5: every staging directory or tree left is listed
@@ -761,26 +887,27 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
                         out.leftovers.push(cl.describe());
                         let rest: Vec<Option<T::Staged>> = staged.clone();
                         discard_all(t, &rest, &mut out);
-                        return out.fail(
-                            ReasonCode::PublishFailed,
-                            Change::Changed,
-                            format!("{} was published, but {}", c.path, cl.describe()),
-                        );
+                        let m = format!("{} was published, but {}", c.path, cl.describe());
+                        return partial_restore(t, inp, out, ReasonCode::PublishFailed, m);
                     }
                 }
             }
             Published::No(why) => {
                 staged[i] = None;
                 discard_all(t, &staged, &mut out);
-                let published = if out.published.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (published before: {})", out.published.join(", "))
-                };
+                if !out.published.is_empty() {
+                    let m = format!(
+                        "{} was not published: {} (published before: {})",
+                        c.path,
+                        why,
+                        out.published.join(", ")
+                    );
+                    return partial_restore(t, inp, out, ReasonCode::PublishFailed, m);
+                }
                 return out.fail(
                     ReasonCode::PublishFailed,
                     change_so_far,
-                    format!("{} was not published: {}{}", c.path, why, published),
+                    format!("{} was not published: {}", c.path, why),
                 );
             }
             Published::Unknown(why) => {
@@ -815,11 +942,8 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
         let got = match t.observe(&c.path) {
             Ok(s) => s,
             Err(e) => {
-                return out.fail(
-                    ReasonCode::PublishFailed,
-                    Change::Changed,
-                    format!("{}: verification after publication: {}", c.path, e.msg),
-                )
+                let m = format!("{}: verification after publication: {}", c.path, e.msg);
+                return partial_restore(t, inp, out, ReasonCode::PublishFailed, m);
             }
         };
         let (u, g, m) = wanted_meta(c, &live[i]);
@@ -829,14 +953,11 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
             || got.gid != g
             || (got.mode & 0o7777) != m
         {
-            return out.fail(
-                ReasonCode::PublishFailed,
-                Change::Changed,
-                format!(
-                    "{}: the published file does not have the bytes and metadata Sinter staged",
-                    c.path
-                ),
+            let m = format!(
+                "{}: the published file does not have the bytes and metadata Sinter staged",
+                c.path
             );
+            return partial_restore(t, inp, out, ReasonCode::PublishFailed, m);
         }
         let pre = out.pre_images.iter().find(|p| p.path == c.path).cloned();
         let default =
@@ -849,11 +970,520 @@ pub fn run<T: PublishTarget>(t: &mut T, inp: &Inputs<'_>) -> Outcome {
             LabelCheck::Ok => {}
             LabelCheck::NotVerified(n) => out.notes.push(n),
             LabelCheck::Mismatch(m) => {
-                return out.fail(ReasonCode::PublishFailed, Change::Changed, m)
+                return partial_restore(t, inp, out, ReasonCode::PublishFailed, m);
+            }
+        }
+        out.published_states.push((c.path.clone(), got));
+    }
+    out
+}
+
+/// A publication that failed after at least one file was published (§6.3
+/// step 8 or 9, OD-P4): the files published so far are restored at once
+/// (no handler ran, so the running service still has the previous
+/// configuration). The outcome stays failed with the original code; the
+/// restore result is appended to the reason.
+fn partial_restore<T: PublishTarget>(
+    t: &mut T,
+    inp: &Inputs<'_>,
+    mut out: Outcome,
+    code: ReasonCode,
+    m: impl AsRef<str>,
+) -> Outcome {
+    let mut files = Vec::new();
+    let mut unknown = None;
+    for p in &out.published {
+        let i = inp
+            .candidates
+            .iter()
+            .position(|c| &c.path == p)
+            .expect("published candidate");
+        match t.observe(p) {
+            Ok(st) if st.exists && st.bytes == inp.candidates[i].bytes => files.push(RestoreFile {
+                path: p.clone(),
+                published: st,
+                pre: out.pre_images.iter().find(|x| &x.path == p).cloned(),
+                tree_rel: inp.candidates[i].tree_rel.clone(),
+            }),
+            Ok(_) => unknown = Some(format!("{} no longer has the bytes Sinter published", p)),
+            Err(e) => unknown = Some(format!("{}: {}", p, e.msg)),
+        }
+    }
+    let r = match unknown {
+        Some(why) => RestoreOutcome::Impossible(format!("{}; nothing was restored", why)),
+        None => {
+            let plan = RestorePlan {
+                files,
+                tree: inp.tree.clone(),
+                validator: inp.validator.cloned(),
+                managed_roots: inp.managed_roots.clone(),
+                sensitive: inp.sensitive,
+            };
+            restore(t, &plan)
+        }
+    };
+    out.leftovers.extend(r.leftovers().iter().cloned());
+    let text = format!("{}; {}", m.as_ref(), r.reason());
+    let change = if matches!(r, RestoreOutcome::Unknown(..)) {
+        Change::Possible
+    } else {
+        Change::Changed
+    };
+    out.fail(code, change, text)
+}
+
+/// One file of a restore (§6.3 step 11, OD-P4).
+#[derive(Clone, PartialEq, Eq)]
+pub struct RestoreFile {
+    pub path: String,
+    /// What the publication left (step 9): the file is restored only while
+    /// it still has exactly this state.
+    pub published: FileState,
+    /// The file before publication (bytes, owner, mode, full xattr set
+    /// including the SELinux label); `None` when the publication created it,
+    /// in which case the restore removes it.
+    pub pre: Option<PreImage>,
+    /// Its place in the staged tree.
+    pub tree_rel: Option<String>,
+}
+
+impl std::fmt::Debug for RestoreFile {
+    // Never the bytes: a configuration may hold secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestoreFile")
+            .field("path", &self.path)
+            .field("new", &self.pre.is_none())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Everything a restore needs, kept in controller memory for the run only
+/// (§6.3 step 7): never written to the target, a log, an audit record or the
+/// provenance. A controller crash loses it; the next run then sees the state
+/// through the product's load check (OD-C9) or the file diff, never as
+/// success.
+#[derive(Clone)]
+pub struct RestorePlan {
+    /// In publication order.
+    pub files: Vec<RestoreFile>,
+    pub tree: Option<TreePlan>,
+    pub validator: Option<VerifiedOp>,
+    pub managed_roots: Vec<String>,
+    pub sensitive: bool,
+}
+
+impl std::fmt::Debug for RestorePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestorePlan")
+            .field("files", &self.files)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RestorePlan {
+    /// The restore plan of a pipeline run that published (`None` when
+    /// nothing was published).
+    pub fn of(inp: &Inputs<'_>, out: &Outcome) -> Option<RestorePlan> {
+        if out.status != Status::Published || out.published_states.is_empty() {
+            return None;
+        }
+        let files = out
+            .published_states
+            .iter()
+            .map(|(p, st)| RestoreFile {
+                path: p.clone(),
+                published: st.clone(),
+                pre: out.pre_images.iter().find(|x| &x.path == p).cloned(),
+                tree_rel: inp
+                    .candidates
+                    .iter()
+                    .find(|c| &c.path == p)
+                    .and_then(|c| c.tree_rel.clone()),
+            })
+            .collect();
+        Some(RestorePlan {
+            files,
+            tree: inp.tree.clone(),
+            validator: inp.validator.cloned(),
+            managed_roots: inp.managed_roots.clone(),
+            sensitive: inp.sensitive,
+        })
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.path.clone()).collect()
+    }
+
+    /// One plan for every publication of the run that notified the same
+    /// failed handler (Caddy design recheck R3-M1): the handler reloads once
+    /// for all of them, so they are restored together, validated as one
+    /// previous configuration, and the service is checked once. Plans of
+    /// different configuration trees, or with a file in two plans, are
+    /// refused: the caller reports `restore_impossible` and restores nothing
+    /// (never a partial restore).
+    pub fn merge(plans: &[RestorePlan]) -> Result<RestorePlan, String> {
+        let first = plans
+            .first()
+            .ok_or_else(|| "no published file is recorded".to_string())?;
+        let tree_key = |p: &RestorePlan| {
+            p.tree
+                .as_ref()
+                .map(|t| (t.root.clone(), t.main_path.clone(), t.managed_dir.clone()))
+        };
+        let op_key = |p: &RestorePlan| p.validator.as_ref().map(|v| v.id().to_string());
+        let mut out = first.clone();
+        for p in &plans[1..] {
+            if tree_key(p) != tree_key(first) || op_key(p) != op_key(first) {
+                return Err("the publications for this handler belong to different configuration trees; they cannot be validated and restored as one configuration".into());
+            }
+            for f in &p.files {
+                if out.files.iter().any(|g| g.path == f.path) {
+                    return Err(format!("{} was published by two resources", f.path));
+                }
+                out.files.push(f.clone());
+            }
+            for r in &p.managed_roots {
+                if !out.managed_roots.contains(r) {
+                    out.managed_roots.push(r.clone());
+                }
+            }
+            out.sensitive |= p.sensitive;
+        }
+        Ok(out)
+    }
+}
+
+/// What a restore did (OD-P4). The original failure is never changed by it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// Every file has its previous bytes and metadata again (or is gone,
+    /// when the publication created it), verified on the target. The
+    /// service is checked by the caller.
+    Restored {
+        files: Vec<String>,
+        notes: Vec<String>,
+        leftovers: Vec<String>,
+    },
+    /// Refused before any live file was written.
+    Impossible(String),
+    /// Attempted and proven failed.
+    Failed(String, Vec<String>),
+    /// Indeterminate.
+    Unknown(String, Vec<String>),
+}
+
+impl RestoreOutcome {
+    pub fn code(&self) -> ReasonCode {
+        match self {
+            RestoreOutcome::Restored { .. } => ReasonCode::Restored,
+            RestoreOutcome::Impossible(_) => ReasonCode::RestoreImpossible,
+            RestoreOutcome::Failed(..) => ReasonCode::RestoreFailed,
+            RestoreOutcome::Unknown(..) => ReasonCode::RestoreUnknown,
+        }
+    }
+
+    /// `<code>: …` (files restored, or why not).
+    pub fn reason(&self) -> String {
+        match self {
+            RestoreOutcome::Restored { files, .. } => self.code().msg(format!(
+                "the previous state of {} was restored and verified",
+                files.join(", ")
+            )),
+            RestoreOutcome::Impossible(m)
+            | RestoreOutcome::Failed(m, _)
+            | RestoreOutcome::Unknown(m, _) => self.code().msg(m),
+        }
+    }
+
+    pub fn leftovers(&self) -> &[String] {
+        match self {
+            RestoreOutcome::Restored { leftovers, .. }
+            | RestoreOutcome::Failed(_, leftovers)
+            | RestoreOutcome::Unknown(_, leftovers) => leftovers,
+            RestoreOutcome::Impossible(_) => &[],
+        }
+    }
+}
+
+fn same_state(a: &FileState, b: &FileState) -> bool {
+    a.identity() == b.identity()
+        && a.bytes == b.bytes
+        && a.uid == b.uid
+        && a.gid == b.gid
+        && a.mode == b.mode
+}
+
+/// Restore the files of one publication (plugin-platform §6.3 step 11,
+/// Owner decision OD-P4, 2026-12-05). The common base of every config type:
+///
+/// 1. apply only (mutation permit), no leftover in the managed roots;
+/// 2. every file must still have exactly the state the publication verified
+///    (identity, bytes, owner, mode): a file someone changed afterwards is
+///    never overwritten (`restore_impossible`, nothing written);
+/// 3. the previous configuration is validated as a whole on a staged tree
+///    (the previous bytes, without the files the publication created);
+///    refused → `restore_impossible`, nothing written;
+/// 4. the previous bytes are staged with their recorded owner, mode and
+///    full xattr set (SELinux label included); every file is re-checked
+///    just before publication; replaced files are published in reverse
+///    publication order, then the created files are removed (each re-checked
+///    immediately before);
+/// 5. bytes, metadata and label are verified.
+///
+/// Unmanaged files are never written. A failure after the first live write
+/// is `restore_failed` (proven) or `restore_unknown` (indeterminate), with
+/// the files restored so far.
+pub fn restore<T: PublishTarget>(t: &mut T, plan: &RestorePlan) -> RestoreOutcome {
+    let mut leftovers = Vec::new();
+    if let Err(e) = t.mutation_allowed() {
+        return RestoreOutcome::Impossible(format!("a restore runs only in apply: {}", e));
+    }
+    if plan.files.is_empty() {
+        return RestoreOutcome::Impossible("no published file is recorded".into());
+    }
+    if plan.tree.is_some() != plan.validator.is_some() {
+        return RestoreOutcome::Impossible(
+            "a staged tree needs a validator and a validator needs a staged tree".into(),
+        );
+    }
+    match self::leftovers(t, &plan.managed_roots) {
+        Ok(l) if !l.is_empty() => {
+            return RestoreOutcome::Impossible(format!(
+                "leftover: {}; nothing was restored",
+                l.join(", ")
+            ))
+        }
+        Ok(_) => {}
+        Err(e) => return RestoreOutcome::Impossible(format!("{}; nothing was restored", e)),
+    }
+    // 2. Conflict check before anything is written.
+    let check = |t: &mut T, f: &RestoreFile| -> Result<(), String> {
+        match t.observe(&f.path) {
+            Ok(st) if same_state(&st, &f.published) => Ok(()),
+            Ok(_) => Err(format!(
+                "{} changed after Sinter published it (someone else edited, replaced or removed it); it is not overwritten",
+                f.path
+            )),
+            Err(e) => Err(format!("{}: {}", f.path, e.msg)),
+        }
+    };
+    for f in &plan.files {
+        if let Err(m) = check(t, f) {
+            return RestoreOutcome::Impossible(format!("{}; nothing was restored", m));
+        }
+    }
+    // 3. Validate the previous configuration as a whole.
+    if let (Some(tp), Some(op)) = (&plan.tree, &plan.validator) {
+        let mut tree_in: Vec<TreeFile<'_>> = Vec::new();
+        let mut exclude = Vec::new();
+        for f in &plan.files {
+            match (&f.pre, f.tree_rel.as_deref()) {
+                (Some(p), Some(rel)) => tree_in.push((f.path.as_str(), rel, p.bytes.as_slice())),
+                (None, _) => {
+                    if let Some((d, b)) = parent_and_base(&f.path) {
+                        if d == tp.managed_dir {
+                            exclude.push(b.to_string());
+                        }
+                    }
+                }
+                (Some(_), None) => {
+                    return RestoreOutcome::Impossible(format!(
+                        "{} has no place in the staged tree; nothing was restored",
+                        f.path
+                    ))
+                }
+            }
+        }
+        match build_and_validate(t, tp, op, &tree_in, &exclude, plan.sensitive) {
+            Validation::Valid(left) => leftovers.extend(left),
+            Validation::Failed(m, left) | Validation::NotBuilt(m, left) => {
+                leftovers.extend(left);
+                return RestoreOutcome::Impossible(format!(
+                    "the previous configuration was not accepted ({}); nothing was restored",
+                    m.trim_end_matches("; nothing was published")
+                ));
+            }
+            Validation::Unknown(m, tree_path) => {
+                leftovers.push(format!("{} (validation tree)", tree_path));
+                return RestoreOutcome::Unknown(
+                    format!(
+                        "validating the previous configuration did not finish ({}); nothing was restored",
+                        m
+                    ),
+                    leftovers,
+                );
             }
         }
     }
-    out
+    // 4. Stage the previous bytes.
+    let mut staged: Vec<(usize, T::Staged)> = Vec::new();
+    let discard = |t: &mut T, staged: &[(usize, T::Staged)], left: &mut Vec<String>| {
+        for (_, s) in staged {
+            let c = t.discard(s);
+            if !c.is_clean() {
+                left.push(format!("{} ({})", t.staged_path(s), c.describe()));
+            }
+        }
+    };
+    for (i, f) in plan.files.iter().enumerate() {
+        let Some(p) = &f.pre else { continue };
+        match t.stage(&f.path, &p.bytes, p.mode, p.uid, p.gid, &p.xattrs) {
+            Ok(st) => staged.push((i, st)),
+            Err(e) => {
+                let (unknown, m) = match e {
+                    StageFail::Unknown(m) => (true, m),
+                    StageFail::Rejected(m) | StageFail::Failed(m) => (false, m),
+                };
+                if unknown {
+                    for (_, s) in &staged {
+                        leftovers.push(format!("{} (staging directory)", t.staged_path(s)));
+                    }
+                    return RestoreOutcome::Unknown(
+                        format!(
+                            "staging the previous version of {}: {}; nothing was restored",
+                            f.path, m
+                        ),
+                        leftovers,
+                    );
+                }
+                discard(t, &staged, &mut leftovers);
+                return RestoreOutcome::Failed(
+                    format!(
+                        "staging the previous version of {}: {}; nothing was restored",
+                        f.path, m
+                    ),
+                    leftovers,
+                );
+            }
+        }
+    }
+    // Re-check just before the first live write.
+    for f in &plan.files {
+        if let Err(m) = check(t, f) {
+            discard(t, &staged, &mut leftovers);
+            return RestoreOutcome::Impossible(format!("{}; nothing was restored", m));
+        }
+    }
+    let mut done: Vec<String> = Vec::new();
+    let so_far = |done: &[String]| {
+        if done.is_empty() {
+            "nothing was restored".to_string()
+        } else {
+            format!("restored before: {}", done.join(", "))
+        }
+    };
+    // Replaced files, in reverse publication order.
+    for k in (0..staged.len()).rev() {
+        let (i, st) = staged[k].clone();
+        let f = &plan.files[i];
+        let (_, base) = parent_and_base(&f.path).expect("normal form");
+        match t.publish(&st, false, base) {
+            Published::Yes(cl) => {
+                staged.remove(k);
+                done.push(f.path.clone());
+                if !cl.is_clean() {
+                    leftovers.push(cl.describe());
+                }
+            }
+            Published::No(why) => {
+                staged.remove(k);
+                discard(t, &staged, &mut leftovers);
+                return RestoreOutcome::Failed(
+                    format!("{} was not restored: {} ({})", f.path, why, so_far(&done)),
+                    leftovers,
+                );
+            }
+            Published::Unknown(why) => {
+                for (_, s) in &staged {
+                    leftovers.push(format!("{} (staging directory)", t.staged_path(s)));
+                }
+                return RestoreOutcome::Unknown(
+                    format!(
+                        "restoring {} is indeterminate: {} ({})",
+                        f.path,
+                        why,
+                        so_far(&done)
+                    ),
+                    leftovers,
+                );
+            }
+        }
+    }
+    // Files the publication created: removed, each re-checked just before.
+    for f in plan.files.iter().rev().filter(|f| f.pre.is_none()) {
+        if let Err(m) = check(t, f) {
+            return RestoreOutcome::Failed(format!("{} ({})", m, so_far(&done)), leftovers);
+        }
+        match t.remove(&f.path) {
+            Ok(()) => done.push(format!("{} (created by this run, removed)", f.path)),
+            Err(e) if e.indeterminate => {
+                return RestoreOutcome::Unknown(
+                    format!(
+                        "removing {} is indeterminate: {} ({})",
+                        f.path,
+                        e.msg,
+                        so_far(&done)
+                    ),
+                    leftovers,
+                )
+            }
+            Err(e) => {
+                return RestoreOutcome::Failed(
+                    format!("{} was not removed: {} ({})", f.path, e.msg, so_far(&done)),
+                    leftovers,
+                )
+            }
+        }
+    }
+    // 5. Verify.
+    let mode = t.selinux();
+    let mut notes = Vec::new();
+    for f in &plan.files {
+        let got = match t.observe(&f.path) {
+            Ok(g) => g,
+            Err(e) => {
+                return RestoreOutcome::Unknown(
+                    format!("{}: verification after the restore: {}", f.path, e.msg),
+                    leftovers,
+                )
+            }
+        };
+        match &f.pre {
+            None if got.exists => {
+                return RestoreOutcome::Failed(
+                    format!("{} still exists after its removal", f.path),
+                    leftovers,
+                )
+            }
+            None => {}
+            Some(p) => {
+                if !got.exists
+                    || got.bytes != p.bytes
+                    || got.uid != p.uid
+                    || got.gid != p.gid
+                    || (got.mode & 0o7777) != p.mode
+                {
+                    return RestoreOutcome::Failed(
+                        format!(
+                            "{}: the restored file does not have the previous bytes and metadata",
+                            f.path
+                        ),
+                        leftovers,
+                    );
+                }
+                match check_label(&f.path, mode, Some(p), got.label.as_deref(), None) {
+                    LabelCheck::Ok => {}
+                    LabelCheck::NotVerified(n) => notes.push(n),
+                    LabelCheck::Mismatch(m) => return RestoreOutcome::Failed(m, leftovers),
+                }
+            }
+        }
+    }
+    RestoreOutcome::Restored {
+        files: done,
+        notes,
+        leftovers,
+    }
 }
 
 enum Validation {
@@ -865,11 +1495,32 @@ enum Validation {
     Unknown(String, String),
 }
 
+/// One file of a staged tree: (final path, place in the tree, bytes).
+type TreeFile<'b> = (&'b str, &'b str, &'b [u8]);
+
+fn tree_files(cands: &[Candidate]) -> Vec<TreeFile<'_>> {
+    cands
+        .iter()
+        .map(|c| {
+            (
+                c.path.as_str(),
+                c.tree_rel.as_deref().expect("checked"),
+                c.bytes.as_slice(),
+            )
+        })
+        .collect()
+}
+
+/// Build the staged tree (§6.4) with `files` and run the validator. Entries
+/// of the managed directory named in `exclude` are not mirrored (a restore
+/// validates the configuration without the files it will remove).
 fn build_and_validate<T: PublishTarget>(
     t: &mut T,
     tp: &TreePlan,
     op: &VerifiedOp,
-    inp: &Inputs<'_>,
+    files_in: &[TreeFile<'_>],
+    exclude: &[String],
+    sensitive: bool,
 ) -> Validation {
     if !crate::fsvtree::relpath_ok(&tp.main_rel)
         || !crate::fsvtree::relpath_ok(&tp.managed_rel)
@@ -904,12 +1555,12 @@ fn build_and_validate<T: PublishTarget>(
             Err(e) => return Validation::NotBuilt(format!("{}: {}", path, e.msg), vec![]),
         }
     }
-    let cand_names: Vec<String> = inp
-        .candidates
+    let mut cand_names: Vec<String> = files_in
         .iter()
-        .filter(|c| parent_and_base(&c.path).is_some_and(|(d, _)| d == tp.managed_dir))
-        .filter_map(|c| parent_and_base(&c.path).map(|(_, b)| b.to_string()))
+        .filter(|(p, _, _)| parent_and_base(p).is_some_and(|(d, _)| d == tp.managed_dir))
+        .filter_map(|(p, _, _)| parent_and_base(p).map(|(_, b)| b.to_string()))
         .collect();
+    cand_names.extend(exclude.iter().cloned());
     let names = match t.entries(&tp.managed_dir) {
         Ok(n) => n,
         Err(e) => return Validation::NotBuilt(format!("{}: {}", tp.managed_dir, e.msg), vec![]),
@@ -932,8 +1583,8 @@ fn build_and_validate<T: PublishTarget>(
             Err(e) => return Validation::NotBuilt(format!("{}: {}", path, e.msg), vec![]),
         }
     }
-    for c in &inp.candidates {
-        files.push((c.tree_rel.clone().expect("checked"), c.bytes.clone(), 0o600));
+    for (_, rel, bytes) in files_in {
+        files.push((rel.to_string(), bytes.to_vec(), 0o600));
     }
     // Make the tree.
     let root_id = match t.dir_id(&tp.root) {
@@ -990,7 +1641,7 @@ fn build_and_validate<T: PublishTarget>(
         }
     }
     // The validator: apply only, against the staged tree.
-    let call = match ValidatorCall::new(op, &tree, &tp.main_rel, inp.sensitive) {
+    let call = match ValidatorCall::new(op, &tree, &tp.main_rel, sensitive) {
         Ok(c) => c,
         Err(e) => {
             let left = finish(t, &tree);

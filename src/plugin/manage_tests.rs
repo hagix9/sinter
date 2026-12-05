@@ -210,7 +210,7 @@ fn snapshot(root: &Path) -> Vec<String> {
 
 #[test]
 fn the_embedded_files_are_the_repository_files_with_their_digests() {
-    assert_eq!(FIRST_PARTY_BUNDLE.len(), 3);
+    assert_eq!(FIRST_PARTY_BUNDLE.len(), 4);
     for e in FIRST_PARTY_BUNDLE {
         let p = repo(&format!("plugins/{}-{}.plugin.toml", e.id, e.version));
         let c = repo(&format!(
@@ -232,15 +232,29 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
         assert_eq!(sha256_hex(e.plugin), e.plugin_sha256);
         assert_eq!(sha256_hex(e.catalog), e.catalog_sha256);
         // The plugin file names itself and its catalog as the entry does.
-        let pf: format::PluginFile =
-            toml::from_str(std::str::from_utf8(e.plugin).unwrap()).unwrap();
+        #[derive(serde::Deserialize)]
+        struct Names {
+            id: String,
+            version: String,
+            catalog: format::CatalogRef,
+        }
+        #[derive(serde::Deserialize)]
+        struct Any {
+            #[serde(flatten)]
+            n: Names,
+            #[serde(flatten)]
+            _rest: std::collections::BTreeMap<String, toml::Value>,
+        }
+        let pf: Any = toml::from_str(std::str::from_utf8(e.plugin).unwrap()).unwrap();
+        let pf = pf.n;
         assert_eq!((pf.id.as_str(), pf.version.as_str()), (e.id, e.version));
         assert_eq!(
             (pf.catalog.id.as_str(), pf.catalog.version.as_str()),
             (e.catalog_id, e.catalog_version)
         );
     }
-    // The six exact digests reviewed for firewalld 0.1.0, 0.2.0 and 0.3.0.
+    // The exact digests reviewed for firewalld 0.1.0, 0.2.0, 0.3.0 and
+    // nginx 0.1.0.
     let digests: Vec<(&str, &str)> = FIRST_PARTY_BUNDLE
         .iter()
         .map(|e| (e.plugin_sha256, e.catalog_sha256))
@@ -259,6 +273,10 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
             (
                 "df3a558edef094e7d4ca8200cc6f7d1b03d392e81b06bde12a1324f8c74ff215",
                 "1ef3c8a18d99ef7f1bf8899f18d243095a03ab52868a43d45aa8e1d1d874989d"
+            ),
+            (
+                "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
+                "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
             ),
         ]
     );
@@ -356,7 +374,11 @@ fn list_without_a_root_shows_the_embedded_plugins_and_creates_nothing() {
     let r = f.list();
     assert_eq!(r.root, "absent");
     assert_eq!(r.exit_code(), 0);
-    assert_eq!(r.plugins.len(), 3);
+    assert_eq!(r.plugins.len(), 4);
+    let ng = r.plugins.iter().find(|p| p.id == "nginx").unwrap();
+    assert!(ng.available);
+    assert_eq!(ng.plugin_format, Some(2));
+    assert_eq!(ng.types, ["nginx.install", "nginx.site"]);
     for v in ["0.1.0", "0.2.0", "0.3.0"] {
         let p = entry(&r, v);
         assert!(p.available);
@@ -576,7 +598,7 @@ fn symbolic_links_and_unsafe_files_are_refused() {
         r.plugins
             .iter()
             .all(|p| (p.installed == Some(true) && p.status == "refused")
-                || (p.version == "0.3.0"
+                || ((p.version == "0.3.0" || p.id == "nginx")
                     && p.installed == Some(false)
                     && p.status == "not-trusted")),
         "{:?}",
@@ -620,7 +642,8 @@ fn list_orders_plugins_deterministically() {
             "firewalld@0.1.0",
             "firewalld@0.2.0",
             "firewalld@0.3.0",
-            "firewalld@0.10.0"
+            "firewalld@0.10.0",
+            "nginx@0.1.0"
         ]
     );
 }
@@ -779,7 +802,7 @@ fn reports_serialize_to_json_with_states_only() {
     assert_eq!(l["format"], 1);
     assert_eq!(l["command"], "list");
     assert_eq!(l["root"], "absent");
-    assert_eq!(l["plugins"].as_array().unwrap().len(), 3);
+    assert_eq!(l["plugins"].as_array().unwrap().len(), 4);
     assert!(l.get("messages").is_none());
     let v = serde_json::to_value(f.verify(&[])).unwrap();
     assert_eq!(v["plugins"], serde_json::json!([]));

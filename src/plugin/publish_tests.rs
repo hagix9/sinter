@@ -207,6 +207,8 @@ struct Fake {
     policy: Result<String, String>,
     /// Published bytes differ from the staged ones (verification).
     corrupt_publish: bool,
+    /// The answer of `remove` (restore of a created file).
+    remove_fail: Option<Fail>,
 }
 
 const ROOT: &str = "/etc/nginx";
@@ -228,6 +230,7 @@ fn file(bytes: &[u8], ino: u64, label: Option<&str>) -> FileState {
             .map(|l| vec![("security.selinux".to_string(), format!("label:{}", l))])
             .unwrap_or_default(),
         label: label.map(String::from),
+        nlink: 1,
     }
 }
 
@@ -289,6 +292,7 @@ impl Fake {
             replaced_label: None,
             policy: Ok(LBL.into()),
             corrupt_publish: false,
+            remove_fail: None,
         }
     }
     fn ops(&self) -> Vec<&str> {
@@ -422,6 +426,7 @@ impl PublishTarget for Fake {
                     gid: s.gid,
                     xattrs: s.xattrs.clone(),
                     label,
+                    nlink: 1,
                 },
             );
         }
@@ -470,6 +475,16 @@ impl PublishTarget for Fake {
         self.log.push(format!("policy_label {}", path));
         self.policy.clone()
     }
+    fn remove(&mut self, path: &str) -> Result<(), Fail> {
+        assert!(self.permit, "removing without the permit");
+        self.log.push(format!("remove {}", path));
+        if let Some(f) = self.remove_fail.clone() {
+            return Err(f);
+        }
+        self.live_writes += 1;
+        self.files.remove(path);
+        Ok(())
+    }
 }
 
 fn rewrite(src: &[u8], tree: &str) -> Result<Vec<u8>, String> {
@@ -501,7 +516,7 @@ fn tree_plan() -> TreePlan {
         root: ROOT.into(),
         main_rel: "nginx.conf".into(),
         main_path: format!("{}/nginx.conf", ROOT),
-        rewrite,
+        rewrite: std::sync::Arc::new(rewrite),
         mirrors: vec![("mime.types".into(), format!("{}/mime.types", ROOT))],
         managed_dir: CONFD.into(),
         managed_rel: "conf.d".into(),
@@ -518,6 +533,7 @@ fn inputs<'a>(cat: &'a VerifiedCatalog, cands: Vec<Candidate>) -> Inputs<'a> {
         live_includes: vec![],
         candidate_includes: vec![],
         sensitive: false,
+        revalidate: false,
     }
 }
 
@@ -744,6 +760,18 @@ fn several_files_publish_in_order_and_partial_failure_reports_changed() {
     assert_eq!(code(&o), "publish_failed");
     assert_eq!(o.change, Change::Changed);
     assert!(o.reason.as_ref().unwrap().contains("published before"));
+    // OD-P4 (WA-08 scenario 10, a failure partway through a multi-file
+    // publication): the file published so far is restored at once and the
+    // outcome stays publish_failed.
+    assert!(
+        o.reason.as_ref().unwrap().contains("; restored: "),
+        "{:?}",
+        o.reason
+    );
+    assert_eq!(
+        t.files[&format!("{}/sinter-site.conf", CONFD)].bytes,
+        b"server { listen 80; }\n"
+    );
     // The first file fails: nothing published, the other staged file is
     // discarded.
     let mut t = Fake::new();
@@ -801,6 +829,27 @@ fn an_include_that_could_read_a_staging_place_is_refused() {
     assert_eq!(code(&o), "path_refused", "{:?}", o.reason);
     assert!(!t.has("stage") && !t.has("observe"));
     let _ = Family::Block;
+}
+
+#[test]
+fn p3_a_managed_file_with_several_hard_links_is_refused_before_any_change() {
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let path = format!("{}/sinter-site.conf", CONFD);
+    t.files.insert(path.clone(), {
+        let mut f = file(b"server { listen 80; }\n", 21, Some(LBL));
+        f.nlink = 2;
+        f
+    });
+    let o = run(
+        &mut t,
+        &inputs(&cat, vec![site(b"server { listen 8080; }\n")]),
+    );
+    assert_eq!(code(&o), "path_refused", "{:?}", o.reason);
+    assert!(o.reason.as_deref().unwrap().contains("has 2 hard links"));
+    assert_eq!(o.change, Change::None);
+    assert!(!t.has("stage") && !t.has("tree_make") && !t.has("validate") && !t.has("publish"));
+    assert_eq!(t.live_writes, 0);
 }
 
 #[test]
@@ -1171,8 +1220,8 @@ fn check_label_unit_rows() {
 
 #[test]
 fn pre_images_are_never_written_to_the_target() {
-    // The trait has no operation that could write a pre-image: every write
-    // in a successful run is the staged candidate itself.
+    // A successful run writes no pre-image: every write is the staged
+    // candidate itself (a pre-image is staged only by a restore, OD-P4).
     let cat = vcat(&["check"]);
     let mut t = Fake::new();
     let o = run(&mut t, &inputs(&cat, vec![site(b"new\n")]));
@@ -1259,4 +1308,434 @@ fn selinux_label_of_decodes_getfattr_values() {
     assert_eq!(selinux_label_of("0s!!!"), None);
     let sp = format!("0s{}", crate::targetfs::b64_encode(b"a b"));
     assert_eq!(selinux_label_of(&sp), None);
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 P3: the config runner's outcome mapping (`config_run::apply_view`)
+// ---------------------------------------------------------------------------
+
+fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
+    use super::v2::{ConfigPaths, ConfigSpec};
+    let spec = ConfigSpec {
+        render: "nginx.server".into(),
+        file_suffix: ".conf".into(),
+        dir: "confd".into(),
+        conf_root: "conf_root".into(),
+        main: "main_conf".into(),
+        live_read: vec![],
+        mode: 0o644,
+        validator: "check".into(),
+        handler: "reload".into(),
+        probe: super::probe::ProbeKind::WorkerGeneration,
+        pidfile: "pidfile".into(),
+        error_log: None,
+        deadline_secs: 10,
+        drain_secs: 0,
+    };
+    let paths = ConfigPaths {
+        dir: CONFD.into(),
+        conf_root: ROOT.into(),
+        main: format!("{}/nginx.conf", ROOT),
+        live_read: vec![],
+        pidfile: "/run/nginx.pid".into(),
+        error_log: None,
+    };
+    let derived =
+        super::config_run::derive_config(&spec, &paths, MAIN, "sinter-site.conf", desired).unwrap();
+    super::config_run::ConfigView {
+        provenance: "plugin=nginx@0.1.0".into(),
+        path: format!("{}/sinter-site.conf", CONFD),
+        desired: desired.to_vec(),
+        live,
+        mode: 0o644,
+        changed: true,
+        sensitive: false,
+        derived,
+        spec,
+        paths,
+        validator: "check".into(),
+        runtime: None,
+    }
+}
+
+fn p3_res() -> crate::model::FrozenResource {
+    crate::model::FrozenResource {
+        id: "site".into(),
+        type_: "nginx.site".into(),
+        with: Default::default(),
+        when: None,
+        depends_on: vec![],
+        notify: vec![],
+        sensitive: false,
+        derived_sensitive: false,
+        origin: "r.yml".into(),
+        loop_index: None,
+        loop_item: None,
+        path: None,
+        program: None,
+        creates: None,
+        removes: None,
+        package_name: None,
+        service_name: None,
+        account_name: None,
+        controller_source: None,
+        secret: None,
+        register: None,
+        plugin_origin: None,
+    }
+}
+
+#[test]
+fn p3_apply_view_maps_every_pipeline_outcome_without_turning_a_failure_into_success() {
+    use crate::result::{Change as RC, Execution, Verification};
+    let cat = vcat(&["check"]);
+    let op = cat.op("check").unwrap();
+    let live = || file(b"server { listen 80; }\n", 11, Some(LBL));
+    let res = p3_res();
+
+    // Published: changed, verified.
+    let mut t = Fake::new();
+    let r = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap();
+    assert_eq!((r.execution, r.change), (Execution::Succeeded, RC::Changed));
+    assert_eq!(r.verification, Verification::Verified);
+    assert!(r.notes[0].contains("validated=yes"), "{:?}", r.notes);
+
+    // Validation failure: an error with no change; the live file is intact.
+    let mut t = Fake::new();
+    t.validate_answer = Ok(Completion::Exited(1));
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("validation_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::None);
+    assert_eq!(t.live_writes, 0);
+
+    // Verification after publication fails: an error that says changed.
+    let mut t = Fake::new();
+    t.corrupt_publish = true;
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("publish_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Changed);
+
+    // Label mismatch on the replaced file: publish_failed, changed.
+    let mut t = Fake::new();
+    t.replaced_label = Some("system_u:object_r:etc_t:s0".into());
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.message.contains("publish_failed: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Changed);
+
+    // Indeterminate publication: indeterminate, possibly changed.
+    let mut t = Fake::new();
+    t.publish_answer.insert(
+        format!("{}/sinter-site.conf", CONFD),
+        Published::Unknown("signal 9".into()),
+    );
+    let e = super::config_run::apply_view(
+        &mut t,
+        &res,
+        &p3_view(b"server { listen 81; }\n", live()),
+        op,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, crate::error::ErrorKind::Indeterminate);
+    assert!(e.message.contains("publish_unknown: "), "{}", e.message);
+    assert_eq!(e.mutation, crate::error::MutationState::Possible);
+
+    // Reload pending (`revalidate`): the unchanged live tree is validated
+    // again, nothing is written; a refusal is an error.
+    let same = b"server { listen 80; }\n";
+    let mut t = Fake::new();
+    let r = super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, true).unwrap();
+    assert_eq!(r.change, RC::None);
+    assert!(
+        r.notes[0].contains("validated=yes published=none"),
+        "{:?}",
+        r.notes
+    );
+    assert_eq!(t.live_writes, 0);
+    assert_eq!(t.validate_argv.len(), 1);
+    let mut t = Fake::new();
+    t.validate_answer = Ok(Completion::Exited(1));
+    let e =
+        super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, true).unwrap_err();
+    assert!(e.message.contains("validation_failed: "), "{}", e.message);
+    assert_eq!(t.live_writes, 0);
+    // Without `revalidate` an unchanged file runs no validator.
+    let mut t = Fake::new();
+    super::config_run::apply_view(&mut t, &res, &p3_view(same, live()), op, false).unwrap();
+    assert!(t.validate_argv.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// OD-P4: the common restore base (FakeTarget-free scripted target)
+// ---------------------------------------------------------------------------
+
+const SITE_P: &str = "/etc/nginx/conf.d/sinter-site.conf";
+
+/// Publish `bytes` over the fake's sinter-site.conf (replace) and return
+/// the restore plan.
+fn published(t: &mut Fake, cat: &VerifiedCatalog, cands: Vec<Candidate>) -> RestorePlan {
+    let i = inputs(cat, cands);
+    let o = run(t, &i);
+    assert_eq!(o.status, Status::Published, "{:?}", o.reason);
+    RestorePlan::of(&i, &o).expect("a plan after a publication")
+}
+
+#[test]
+fn od_p4_a_restore_puts_back_the_previous_bytes_metadata_and_label() {
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    assert!(
+        !format!("{:?}", plan).contains("8080"),
+        "Debug never shows bytes"
+    );
+    t.log.clear();
+    t.tree_files.clear();
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::Restored, "{:?}", r);
+    let f = &t.files[SITE_P];
+    assert_eq!(f.bytes, b"server { listen 80; }\n");
+    assert_eq!((f.uid, f.gid, f.mode & 0o7777), (0, 0, 0o644));
+    assert_eq!(f.label.as_deref(), Some(LBL));
+    // The previous configuration was validated as a whole first, with the
+    // previous bytes in the tree, and nothing was published before that.
+    let ops = t.ops();
+    let pos = |op: &str| ops.iter().position(|x| *x == op).unwrap();
+    assert!(pos("validate") < pos("publish"));
+    assert!(t
+        .tree_files
+        .iter()
+        .any(|(r, b, _)| r == "conf.d/sinter-site.conf" && b == b"server { listen 80; }\n"));
+    assert!(t
+        .log
+        .iter()
+        .any(|l| l == &format!("publish {} replace", SITE_P)));
+    // Unmanaged files were read for the tree, never written.
+    assert!(!t
+        .log
+        .iter()
+        .any(|l| l.starts_with("stage") && l.contains("sinter-other")));
+}
+
+#[test]
+fn od_p4_a_file_the_publication_created_is_removed_and_excluded_from_validation() {
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let mut c = site(b"server { listen 82; }\n");
+    c.path = format!("{}/sinter-new.conf", CONFD);
+    c.tree_rel = Some("conf.d/sinter-new.conf".into());
+    t.dirs
+        .get_mut(CONFD)
+        .unwrap()
+        .push("sinter-new.conf".into());
+    let plan = published(&mut t, &cat, vec![c]);
+    t.tree_files.clear();
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::Restored, "{:?}", r);
+    assert!(
+        r.reason().contains("created by this run, removed"),
+        "{}",
+        r.reason()
+    );
+    assert!(!t.files.contains_key(&format!("{}/sinter-new.conf", CONFD)));
+    assert!(
+        !t.tree_files
+            .iter()
+            .any(|(r, _, _)| r.contains("sinter-new")),
+        "the created file is not part of the previous configuration"
+    );
+}
+
+#[test]
+fn od_p4_a_file_changed_by_someone_else_is_never_overwritten() {
+    // WA-08 scenario 7.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    let f = t.files.get_mut(SITE_P).unwrap();
+    f.bytes = b"server { listen 9999; } # by hand\n".to_vec();
+    f.size = f.bytes.len() as u64;
+    f.ctime = "2026-12-05 00:00:09".into();
+    let writes = t.live_writes;
+    t.log.clear();
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+    assert!(
+        r.reason().contains("it is not overwritten"),
+        "{}",
+        r.reason()
+    );
+    assert_eq!(t.live_writes, writes);
+    assert!(!t.has("stage") && !t.has("validate") && !t.has("publish"));
+    // Removed by someone else: also never touched.
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.files.remove(SITE_P);
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+}
+
+#[test]
+fn od_p4_a_previous_configuration_that_does_not_validate_is_not_restored() {
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.validate_answer = Ok(Completion::Exited(1));
+    let writes = t.live_writes;
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+    assert!(r.reason().contains("was not accepted"), "{}", r.reason());
+    assert_eq!(t.live_writes, writes);
+    assert_eq!(t.files[SITE_P].bytes, b"server { listen 8080; }\n");
+    // A validator that does not finish: unknown, the tree kept as evidence.
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.validate_answer = Ok(Completion::Indeterminate {
+        started: true,
+        reason: "timeout".into(),
+    });
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreUnknown, "{:?}", r);
+    assert!(!r.leftovers().is_empty());
+}
+
+#[test]
+fn od_p4_restore_failures_are_failed_or_unknown_never_restored() {
+    // WA-08 scenario 6 at the pipeline layer.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.publish_answer
+        .insert(SITE_P.into(), Published::No("exit 4: rename failed".into()));
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreFailed, "{:?}", r);
+    assert!(
+        r.reason().contains("nothing was restored"),
+        "{}",
+        r.reason()
+    );
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.publish_answer
+        .insert(SITE_P.into(), Published::Unknown("lost connection".into()));
+    assert_eq!(restore(&mut t, &plan).code(), ReasonCode::RestoreUnknown);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.corrupt_publish = true;
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreFailed, "{:?}", r);
+    assert!(r.reason().contains("does not have the previous bytes"));
+    // A created file whose removal fails.
+    let mut t = Fake::new();
+    let mut c = site(b"server { listen 82; }\n");
+    c.path = format!("{}/sinter-new.conf", CONFD);
+    c.tree_rel = Some("conf.d/sinter-new.conf".into());
+    let plan = published(&mut t, &cat, vec![c]);
+    t.remove_fail = Some(Fail::failed("rm: permission denied"));
+    assert_eq!(restore(&mut t, &plan).code(), ReasonCode::RestoreFailed);
+    t.remove_fail = Some(Fail::unknown("timeout"));
+    assert_eq!(restore(&mut t, &plan).code(), ReasonCode::RestoreUnknown);
+}
+
+#[test]
+fn od_p4_a_restore_needs_apply_and_no_leftover() {
+    // WA-08 scenario 12: a plan or audit target cannot restore.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.permit = false;
+    t.log.clear();
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+    assert!(t.log.is_empty(), "{:?}", t.log);
+    let mut t = Fake::new();
+    let plan = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    t.dirs
+        .get_mut(CONFD)
+        .unwrap()
+        .push(".sinter-stage.Zz".into());
+    let r = restore(&mut t, &plan);
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+    assert!(r.reason().contains("leftover"));
+}
+
+#[test]
+fn od_p4_publications_of_one_notification_restore_together() {
+    // Caddy recheck R3-M1: two sites notify one reload; their plans merge,
+    // are validated as one previous configuration and restored together.
+    let cat = vcat(&["check"]);
+    let mut t = Fake::new();
+    let a = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    let mut c = site(b"server { listen 8181; }\n");
+    c.path = format!("{}/sinter-other.conf", CONFD);
+    c.tree_rel = Some("conf.d/sinter-other.conf".into());
+    let b = published(&mut t, &cat, vec![c]);
+    let m = RestorePlan::merge(&[a.clone(), b.clone()]).unwrap();
+    assert_eq!(m.paths().len(), 2);
+    t.tree_files.clear();
+    let r = restore(&mut t, &m);
+    assert_eq!(r.code(), ReasonCode::Restored, "{:?}", r);
+    assert_eq!(t.files[SITE_P].bytes, b"server { listen 80; }\n");
+    assert_eq!(
+        t.files[&format!("{}/sinter-other.conf", CONFD)].bytes,
+        b"server { listen 81; }\n"
+    );
+    // One validation with both previous versions (not one with the other
+    // resource's new file mirrored).
+    assert_eq!(t.ops().iter().filter(|o| **o == "validate").count(), 3);
+    assert!(t
+        .tree_files
+        .iter()
+        .any(|(r, b, _)| r == "conf.d/sinter-other.conf" && b == b"server { listen 81; }\n"));
+    // A file in two plans or another tree: refused (nothing restored).
+    assert!(RestorePlan::merge(&[a.clone(), a.clone()]).is_err());
+    let mut other = b.clone();
+    other.tree.as_mut().unwrap().managed_dir = "/etc/nginx/other.d".into();
+    assert!(RestorePlan::merge(&[a, other]).is_err());
+    // One member changed by someone else: the whole restore is impossible
+    // and nothing is written (never a partial restore).
+    let mut t = Fake::new();
+    let a = published(&mut t, &cat, vec![site(b"server { listen 8080; }\n")]);
+    let mut c = site(b"server { listen 8181; }\n");
+    c.path = format!("{}/sinter-other.conf", CONFD);
+    c.tree_rel = Some("conf.d/sinter-other.conf".into());
+    let b = published(&mut t, &cat, vec![c]);
+    let f = t
+        .files
+        .get_mut(&format!("{}/sinter-other.conf", CONFD))
+        .unwrap();
+    f.ctime = "2026-12-05 00:00:09".into();
+    let writes = t.live_writes;
+    let r = restore(&mut t, &RestorePlan::merge(&[a, b]).unwrap());
+    assert_eq!(r.code(), ReasonCode::RestoreImpossible, "{:?}", r);
+    assert_eq!(t.live_writes, writes);
+    assert_eq!(t.files[SITE_P].bytes, b"server { listen 8080; }\n");
 }

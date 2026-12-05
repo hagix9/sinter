@@ -210,6 +210,15 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<ResourceResult> {
+        // v1.18.0 P3: a format-2 config type runs the publication pipeline.
+        if self
+            .model
+            .plugins
+            .as_deref()
+            .is_some_and(|s| s.config_type(&res.type_).is_some())
+        {
+            return self.run_plugin_config(res);
+        }
         // C1: the run-level gate refused this already; checked again here,
         // before anything about this resource is observed or changed.
         if let Some(set) = self.model.plugins.clone() {
@@ -541,6 +550,145 @@ impl Engine {
         }
         let permit = self.fs.mutation_permit()?;
         let call = MutateCall::new(mop, &BTreeMap::new(), h.sensitive)?;
+        // v1.18.0 P3 (OD-P5): the handler operation of a config type runs
+        // inside its effect probe and succeeds only when the probe shows the
+        // new configuration took effect.
+        if let Some((info, spec)) =
+            super::config_run::probe_spec_for_handler(&set, &plugin_id, &op_id)
+        {
+            let profile = match info.os.as_ref().map(|o| {
+                o.select(super::osprofile::HostFacts::of(&self.facts))
+            }) {
+                Some(Ok(p)) => p.clone(),
+                Some(Err(m)) => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!("handler {}: {} (the handler was not run)", h.id, m)),
+                    ))
+                }
+                None => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!(
+                            "handler {}: os_unsupported: the type has no OS profiles (the handler was not run)",
+                            h.id
+                        )),
+                    ))
+                }
+            };
+            let paths = match spec.paths(&profile) {
+                Ok(p) => p,
+                Err(m) => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!("handler {}: {} (the handler was not run)", h.id, m)),
+                    ))
+                }
+            };
+            let params = super::probe::WorkerGenerationParams {
+                profile_pidfile: paths.pidfile.clone(),
+                rendered_pidfile: None,
+                error_log: paths.error_log.clone(),
+                deadline_secs: spec.deadline_secs,
+                drain_secs: spec.drain_secs,
+            };
+            // Whether this handler asked the service to reload (AUDIT-P3 M-2:
+            // the files of a handler that did not run are restored without a
+            // reload only when no handler of the plugin reloaded the service).
+            let invoked = std::cell::Cell::new(false);
+            let reload = |fs: &mut crate::targetfs::TargetFs| -> super::probe::HandlerResult {
+                invoked.set(true);
+                match fs.plugin_mutate(&permit, &call) {
+                    Ok(out) => match classify_mutation(mop, &out) {
+                        Mutated::Ok => Ok(()),
+                        Mutated::Failed(m) => Err(super::probe::Verdict::Failed(format!(
+                            "the reload was refused: {}",
+                            m
+                        ))),
+                        Mutated::Unknown(m) => Err(super::probe::Verdict::Unknown(m)),
+                    },
+                    Err(e) => Err(super::probe::Verdict::Unknown(format!(
+                        "operation {} could not be completed: {} (not retried)",
+                        call.op_id(),
+                        e.message
+                    ))),
+                }
+            };
+            let (verdict, notes) =
+                super::probe::run_worker_generation(&mut self.fs, &params, |fs| reload(fs));
+            let verdict_id = |v: &super::probe::Verdict| match v {
+                super::probe::Verdict::Effective => "effective",
+                super::probe::Verdict::Pending => "pending",
+                super::probe::Verdict::Failed(_) => "reload_failed",
+                super::probe::Verdict::NotEffective(_) => "reload_not_effective",
+                super::probe::Verdict::Unknown(_) => "reload_unknown",
+            };
+            let mut probe_note = format!(
+                "probe={} verdict={}{}",
+                spec.probe.id(),
+                verdict_id(&verdict),
+                if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" notes={}", notes.join("; "))
+                }
+            );
+            let plans = self.config_restores.remove(&h.id).unwrap_or_default();
+            if invoked.get() {
+                self.reloaded_plugins.insert(plugin_id.clone());
+            }
+            if verdict == super::probe::Verdict::Effective {
+                let mut r = result(HandlerOutcomeState::Succeeded, None);
+                r.provenance = Some(format!("{} {}", provenance, probe_note));
+                return Ok(r);
+            }
+            // OD-P4 (approved 2026-12-05): restore what this run published,
+            // then check the real service state again. The handler result
+            // stays failed (or indeterminate) whatever the restore does.
+            let original = verdict
+                .reason()
+                .unwrap_or_else(|| "reload_unknown: undecided".into());
+            let (code, restore_text, files_restored) = self.restore_after_reload(
+                &plans,
+                &paths.pidfile,
+                &params,
+                &reload,
+                &mut probe_note,
+            );
+            if invoked.get() {
+                self.reloaded_plugins.insert(plugin_id.clone());
+            }
+            let state = if code == super::reason::ReasonCode::RestoreUnknown
+                || matches!(
+                    verdict,
+                    super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending
+                ) {
+                HandlerOutcomeState::Indeterminate
+            } else {
+                HandlerOutcomeState::Failed
+            };
+            // The closing text follows what is actually true (AUDIT-P3 M-1):
+            // every file back and confirmed → nothing; every file back but
+            // the service not confirmed → RESTORED_NOT_CONFIRMED; otherwise
+            // the files not restored stay on disk, and the running state is
+            // what the first reload left (no second reload happened).
+            let tail = if code == super::reason::ReasonCode::Restored {
+                String::new()
+            } else if files_restored {
+                format!("; {}", RESTORED_NOT_CONFIRMED)
+            } else {
+                format!("; {}", not_restored_text(&verdict))
+            };
+            let mut r = result(
+                state,
+                Some(format!(
+                    "handler {}: {}; {}{}",
+                    h.id, original, restore_text, tail
+                )),
+            );
+            r.provenance = Some(format!("{} {}", provenance, probe_note));
+            return Ok(r);
+        }
         let outcome = match self.fs.plugin_mutate(&permit, &call) {
             Ok(out) => classify_mutation(mop, &out),
             Err(e) => Mutated::Unknown(format!(
@@ -560,6 +708,353 @@ impl Engine {
                 Some(format!("handler {}: {}", h.id, m)),
             ),
         })
+    }
+}
+
+impl Engine {
+    /// AUDIT-P3 M-2: the files a config type published for a reload handler
+    /// that never reloaded (the run stopped after a resource, an earlier
+    /// handler failed, a cancellation skipped the handlers, or the handler
+    /// stopped before its reload) are restored **without** a reload, under
+    /// the same rules as every restore (re-check, never over a third-party
+    /// change, distinct outcomes): the service never loaded them, so the
+    /// previous files match it again. When a handler of the same plugin did
+    /// ask the service to reload in this run, or any step ran after the
+    /// publication that is not on the allow-list of
+    /// [`Engine::steps_not_known_safe`] (fail closed; RECHECK-P3 R-M1,
+    /// RECHECK2-P3 R2-M1), a restore without a reload could leave the
+    /// service on files no longer on disk: nothing is restored and the
+    /// divergence is reported. The outcome is a note on
+    /// every contributing resource. Returns (a failure floor for the run,
+    /// an indeterminate outcome).
+    pub(crate) fn restore_unrun_handlers(
+        &mut self,
+        results: &mut [ResourceResult],
+        ran: &[crate::result::HandlerResult],
+        cause: &str,
+    ) -> (bool, bool) {
+        use super::publish::RestoreOutcome;
+        let mut floor = false;
+        let mut unknown = false;
+        let left = std::mem::take(&mut self.config_restores);
+        for (hid, plans) in left {
+            let Some(hi) = self.model.handler_index.get(&hid).copied() else {
+                continue;
+            };
+            let Some((plugin, _)) = self.model.handlers[hi].plugin_op.clone() else {
+                continue;
+            };
+            let plans: Vec<(String, super::publish::RestorePlan)> = plans
+                .into_iter()
+                .filter(|(_, p)| !p.paths().iter().any(|x| self.restore_handled.contains(x)))
+                .collect();
+            if plans.is_empty() {
+                continue;
+            }
+            let ids: Vec<String> = plans.iter().map(|(id, _)| id.clone()).collect();
+            let why = if ran.iter().any(|h| h.id == hid) {
+                format!("handler {} stopped before its reload", hid)
+            } else {
+                format!("handler {} did not run ({})", hid, cause)
+            };
+            floor = true;
+            // RECHECK2-P3 R2-M1 (fail closed): a restore without a reload
+            // is allowed only when every step that ran after the first
+            // publication of these files is known to leave the service
+            // alone; any other resource or handler that ran (or was
+            // attempted, failed included) blocks it.
+            let blockers = self.steps_not_known_safe(&ids, &plugin, ran);
+            let text = if self.reloaded_plugins.contains(&plugin) {
+                format!(
+                    "{}; another handler of plugin {} asked the service to reload in this run, so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
+                    why, plugin
+                )
+            } else if let Some(steps) = blockers {
+                format!(
+                    "{}; {} ran in this run after the publication and may have started, restarted or reloaded the service (only config resources of plugin {}, `file` resources without `validate`, `directory` resources and the plugin's reload handler before its reload are known not to), so a restore without a reload could leave the service on files no longer on disk: nothing was restored; the published files stay on disk and whether the running service loaded them is not confirmed; a restart or reboot would load them. A later plan, apply or audit reports a file the service has not loaded as reload pending",
+                    why, steps, plugin
+                )
+            } else {
+                let only: Vec<super::publish::RestorePlan> =
+                    plans.iter().map(|(_, p)| p.clone()).collect();
+                match super::publish::RestorePlan::merge(&only) {
+                    Err(e) => format!(
+                        "{}; {}; nothing was restored; the published files stay on disk and are not loaded by a reload of this run; a restart or reboot would load them. A later plan, apply or audit reports them as reload pending",
+                        why,
+                        super::reason::ReasonCode::RestoreImpossible.msg(e)
+                    ),
+                    Ok(merged) => {
+                        self.restore_handled.extend(merged.paths());
+                        let r = super::publish::restore(&mut self.fs, &merged);
+                        let mut t = format!("{}; resources {}: {}", why, ids.join(", "), r.reason());
+                        if !r.leftovers().is_empty() {
+                            t.push_str(&format!(
+                                " (left on the target, the next apply refuses until it is removed: {})",
+                                r.leftovers().join(", ")
+                            ));
+                        }
+                        match r {
+                            RestoreOutcome::Restored { .. } => t.push_str(
+                                "; Sinter did not reload the service for these files in this run, so no reload is needed for the previous files",
+                            ),
+                            RestoreOutcome::Unknown(..) => {
+                                unknown = true;
+                                t.push_str("; the files not restored stay on disk and are not loaded by a reload of this run; a restart or reboot would load them. A later plan, apply or audit reports them as reload pending");
+                            }
+                            _ => t.push_str("; the files not restored stay on disk and are not loaded by a reload of this run; a restart or reboot would load them. A later plan, apply or audit reports them as reload pending"),
+                        }
+                        t
+                    }
+                }
+            };
+            for r in results.iter_mut().filter(|r| ids.contains(&r.id)) {
+                r.notes.push(format!("OD-P4: {}", text));
+            }
+        }
+        (floor, unknown)
+    }
+}
+
+impl Engine {
+    /// RECHECK2-P3 R2-M1: the steps of this run, after the first dispatch of
+    /// the resources `ids`, that are not on the allow-list of steps known to
+    /// leave the service alone; `None` when there are none. Allowed: a
+    /// resource not dispatched (skipped, blocked, never reached), a config
+    /// resource of `plugin`, a `file` resource without `validate`, a
+    /// `directory` resource; a handler that did not run, or a handler running
+    /// `plugin`'s own probe handler (whether it asked for a reload is
+    /// tracked by `reloaded_plugins`). Everything else blocks, whatever its
+    /// outcome. Unknown positions block too (fail closed).
+    fn steps_not_known_safe(
+        &self,
+        ids: &[String],
+        plugin: &str,
+        ran: &[crate::result::HandlerResult],
+    ) -> Option<String> {
+        let set = self.model.plugins.as_ref();
+        let first = self
+            .dispatched
+            .iter()
+            .position(|&i| ids.contains(&self.model.resources[i].id));
+        let mut resources: Vec<String> = Vec::new();
+        match first {
+            None => resources.push("(the publication could not be located)".into()),
+            Some(first) => {
+                for &i in &self.dispatched[first + 1..] {
+                    let res = &self.model.resources[i];
+                    let safe = match res.type_.as_str() {
+                        "directory" => true,
+                        "file" => !res.with.contains_key("validate"),
+                        t => set
+                            .and_then(|s| s.config_type(t))
+                            .is_some_and(|(p, _)| p.id() == plugin),
+                    };
+                    if !safe {
+                        resources.push(res.id.clone());
+                    }
+                }
+            }
+        }
+        let handlers: Vec<String> = ran
+            .iter()
+            .filter(|hr| hr.state != crate::result::HandlerOutcomeState::NotRun)
+            .filter(|hr| {
+                let own = self
+                    .model
+                    .handler_index
+                    .get(&hr.id)
+                    .and_then(|&i| self.model.handlers[i].plugin_op.as_ref())
+                    .is_some_and(|(p, op)| {
+                        p == plugin
+                            && set.is_some_and(|s| {
+                                super::config_run::probe_spec_for_handler(s, p, op).is_some()
+                            })
+                    });
+                !own
+            })
+            .map(|hr| hr.id.clone())
+            .collect();
+        let mut parts = Vec::new();
+        if !resources.is_empty() {
+            parts.push(format!("resource {}", resources.join(", ")));
+        }
+        if !handlers.is_empty() {
+            parts.push(format!("handler {}", handlers.join(", ")));
+        }
+        (!parts.is_empty()).then(|| parts.join(" and "))
+    }
+}
+
+/// Handler text when not every published file could be restored: those
+/// files stay on disk; the running state is stated only as far as the first
+/// reload's verdict proves it (no second reload happens then).
+pub(crate) fn not_restored_text(verdict: &super::probe::Verdict) -> String {
+    let running = match verdict {
+        super::probe::Verdict::NotEffective(_) => {
+            "the running service keeps the configuration it had before the reload (the reload was not effective, and Sinter did not reload again)"
+        }
+        super::probe::Verdict::Failed(_) => {
+            "the reload failed, so the running state is whatever the failure left (see the reload result; Sinter did not reload again)"
+        }
+        _ => "the running configuration is not confirmed (Sinter did not reload again)",
+    };
+    format!(
+        "{} and {}; a restart or reboot would load the files on disk (or fail to start). Fix the cause, then apply again, or restore the previous files and reload by hand. A later plan, apply or audit compares the file's modification time with the running worker generation and reports a file the service has not loaded as reload pending until a reload takes effect",
+        NOT_RESTORED_MARK, running
+    )
+}
+
+/// The opening words of [`not_restored_text`].
+pub(crate) const NOT_RESTORED_MARK: &str =
+    "the published files that were not restored stay on disk";
+
+/// Handler text when every file holds its previous state again but the
+/// service did not confirm it (restore_failed / restore_unknown with all
+/// files restored): the files no longer diverge, the running state does.
+pub(crate) const RESTORED_NOT_CONFIRMED: &str = "the files hold their previous state again (verified), but the running service is not confirmed on it; check the service by hand (a restart would load the previous files). A later plan, apply or audit reports the change again and checks the running state";
+
+impl Engine {
+    /// After a reload that failed, was not effective or could not be
+    /// decided (OD-P4): restore every plan, then, if anything was restored,
+    /// reload once more and probe. Returns the restore code and its text.
+    /// Never turns the original failure into success.
+    fn restore_after_reload(
+        &mut self,
+        plans: &[(String, super::publish::RestorePlan)],
+        pidfile: &str,
+        params: &super::probe::WorkerGenerationParams,
+        reload: &dyn Fn(&mut crate::targetfs::TargetFs) -> super::probe::HandlerResult,
+        probe_note: &mut String,
+    ) -> (super::reason::ReasonCode, String, bool) {
+        use super::publish::RestoreOutcome;
+        use super::reason::ReasonCode;
+        if plans.is_empty() {
+            return (
+                ReasonCode::RestoreImpossible,
+                ReasonCode::RestoreImpossible.msg(
+                    "no file was published for this handler in this run (an earlier run published it, and its previous version is not recorded); nothing was restored",
+                ),
+                false,
+            );
+        }
+        let rank = |c: ReasonCode| match c {
+            ReasonCode::Restored => 0,
+            ReasonCode::RestoreImpossible => 1,
+            ReasonCode::RestoreFailed => 2,
+            _ => 3,
+        };
+        // Every publication of this run that notified the handler is
+        // restored together (R3-M1), or none is.
+        let ids: Vec<&str> = plans.iter().map(|(id, _)| id.as_str()).collect();
+        let only: Vec<super::publish::RestorePlan> = plans.iter().map(|(_, p)| p.clone()).collect();
+        let merged = match super::publish::RestorePlan::merge(&only) {
+            Ok(m) => m,
+            Err(e) => {
+                return (
+                    ReasonCode::RestoreImpossible,
+                    format!(
+                        "{}; nothing was restored ({}); the original failure stands",
+                        ReasonCode::RestoreImpossible.msg(e),
+                        ids.join(", ")
+                    ),
+                    false,
+                )
+            }
+        };
+        self.restore_handled.extend(merged.paths());
+        let r = super::publish::restore(&mut self.fs, &merged);
+        let files_restored = matches!(r, RestoreOutcome::Restored { .. });
+        let mut worst = r.code();
+        let mut text0 = format!("resources {}: {}", ids.join(", "), r.reason());
+        if let RestoreOutcome::Restored { notes, .. } = &r {
+            for n in notes {
+                text0.push_str(&format!(" ({})", n));
+            }
+        }
+        if !r.leftovers().is_empty() {
+            text0.push_str(&format!(
+                " (left on the target, the next apply refuses until it is removed: {})",
+                r.leftovers().join(", ")
+            ));
+        }
+        let parts = [text0];
+        let mut service = String::new();
+        if matches!(r, RestoreOutcome::Failed(..) | RestoreOutcome::Unknown(..)) {
+            // Not every file is back (AUDIT-P3 M-1): no second reload, which
+            // could load an unvalidated mix; the master is only read.
+            service = match super::probe::running_master(&mut self.fs, pidfile) {
+                Ok(Some(m)) => format!(
+                    "the service was not reloaded again because not every file is back (its master {} is running)",
+                    m
+                ),
+                Ok(None) => "the service was not reloaded again because not every file is back (it is not running)".into(),
+                Err(e) => format!(
+                    "the service was not reloaded again because not every file is back (its state cannot be read: {})",
+                    e
+                ),
+            };
+        }
+        if files_restored {
+            // Re-check the real service state on the previous configuration.
+            match super::probe::running_master(&mut self.fs, pidfile) {
+                Ok(None) => {
+                    service = "the service is not running after the restore; Sinter has no start operation for it, so it was not started (start it by hand)".into();
+                    if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                        worst = ReasonCode::RestoreFailed;
+                    }
+                }
+                Err(e) => {
+                    service = format!("the service state after the restore cannot be read: {}", e);
+                    worst = ReasonCode::RestoreUnknown;
+                }
+                Ok(Some(_)) => {
+                    let (v, notes) =
+                        super::probe::run_worker_generation(&mut self.fs, params, |fs| reload(fs));
+                    probe_note.push_str(&format!(
+                        " restore_reload_verdict={}{}",
+                        match &v {
+                            super::probe::Verdict::Effective => "effective",
+                            super::probe::Verdict::Pending => "pending",
+                            super::probe::Verdict::Failed(_) => "reload_failed",
+                            super::probe::Verdict::NotEffective(_) => "reload_not_effective",
+                            super::probe::Verdict::Unknown(_) => "reload_unknown",
+                        },
+                        if notes.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" notes={}", notes.join("; "))
+                        }
+                    ));
+                    match &v {
+                        super::probe::Verdict::Effective => {
+                            service = "the service was reloaded on the previous configuration and the effect probe confirmed it".into();
+                        }
+                        super::probe::Verdict::Unknown(_) | super::probe::Verdict::Pending => {
+                            service = format!(
+                                "the reload after the restore could not be confirmed ({})",
+                                v.reason().unwrap_or_default()
+                            );
+                            worst = ReasonCode::RestoreUnknown;
+                        }
+                        _ => {
+                            service = format!(
+                                "the service did not come back on the previous configuration ({})",
+                                v.reason().unwrap_or_default()
+                            );
+                            if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                                worst = ReasonCode::RestoreFailed;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut text = format!("{}: {}", worst.as_str(), parts.join("; "));
+        if !service.is_empty() {
+            text.push_str(&format!("; {}", service));
+        }
+        text.push_str("; the original failure stands");
+        (worst, text, files_restored)
     }
 }
 
@@ -624,6 +1119,11 @@ pub(crate) fn wanted_ensure_ops(
 /// with `{{ }}`, or a missing one, counts as every value of the field. A type
 /// no enabled plugin provides needs nothing here (it is refused elsewhere).
 pub(crate) fn unallowed_mutations(set: &PluginSet, res: &FrozenResource) -> Vec<String> {
+    // v1.18.0 P3: a config type needs its validator attested and its
+    // handler allowed.
+    if let Some(missing) = super::config_run::unattested_config_ops(set, res) {
+        return missing;
+    }
     let mut out = std::collections::BTreeSet::new();
     let Ok((_, catalog, rtype)) = resolve(set, res) else {
         return Vec::new();

@@ -46,14 +46,24 @@ pub const CORE_CAPABILITIES: &[(&str, u32)] = &[
     // plugin declares it).
     ("describe", 1),
     // `[[type.expand]]`: expansion into built-in `package` and `service`
-    // resources with an origin record.
-    ("expand", 1),
+    // resources with an origin record. Version 2 (v1.18.0 P3) adds the
+    // OS-profile references `{os.packages.<key>}` and `{os.units.<key>}` in
+    // part values, resolved per target from the selected profile.
+    ("expand", 2),
     // Format-1 facets over a first-party catalog.
     ("facet", 1),
     // The field kinds of `fields.rs` (every format-2 plugin declares it).
     ("fields", 1),
     // `kind = "os_profiles"` registry data and per-type `os`.
     ("os_profile", 1),
+    // v1.18.0 P3: `[type.config]`, Sinter-owned configuration files through
+    // the managed-publication pipeline (validator on a staged tree, atomic
+    // publication, label check, reload handler with an effect probe).
+    ("publish", 1),
+    // v1.18.0 P3: the Core renderer `nginx.server` (`nginx.rs`).
+    ("render.nginx", 1),
+    // v1.18.0 P3: the `worker_generation` effect probe (`probe.rs`).
+    ("probe.worker_generation", 1),
 ];
 
 /// Built-in types an expansion part may be, and the `with` keys a part may
@@ -82,13 +92,26 @@ const MAX_ENUM_VALUES: usize = 32;
 // ---------------------------------------------------------------------------
 
 /// First-party format-2 plugins of this release: `(id, version, sha256 of
-/// the plugin file)`. Empty in v1.18.0 P1: a product plugin is registered
-/// only after its real-host measurement (plugin-platform §11 P3+).
-pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[];
+/// the plugin file)`. A product plugin is registered only after its
+/// real-host measurement (plugin-platform §11 P3+). nginx 0.1.0 (v1.18.0
+/// P3): measured on Rocky Linux 10 aarch64, SELinux enforcing; its profile
+/// lists only that combination (OD-P10).
+pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[(
+    "nginx",
+    "0.1.0",
+    "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
+)];
 
 /// First-party registry data files of this release: `(file, sha256, bytes)`.
-/// Empty in v1.18.0 P1 for the same reason.
-pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[];
+/// The bytes are compiled in; a plugin root never supplies them.
+pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[(
+    "profiles/nginx-0.1.0.profile.toml",
+    "706f5dc61102d95a330a6056a85319b7d5f8cf67d3289c6caa55ac210e8e60ca",
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plugins/first-party/profiles/nginx-0.1.0.profile.toml"
+    )),
+)];
 
 /// The format-2 registries one load uses: the release's, or a test's.
 #[derive(Debug, Clone, Default)]
@@ -196,6 +219,46 @@ pub struct TypeDefV2 {
     pub expand: Vec<ExpandDef>,
     #[serde(default)]
     pub example: Vec<ExampleDef>,
+    /// v1.18.0 P3: one Sinter-owned configuration file per resource.
+    #[serde(default)]
+    pub config: Option<ConfigDef>,
+}
+
+/// `[type.config]` (v1.18.0 P3, `publish@1`): how a resource of the type
+/// becomes one Sinter-owned file. Every path is an OS-profile `paths` key;
+/// every operation is a catalog operation the trust file must attest or
+/// allow. No key holds a program, argv, path text or template language.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigDef {
+    /// The Core renderer (`nginx.server`).
+    pub render: String,
+    /// The file name: `sinter-{name}<suffix>` (`{name}`: the `name` field).
+    pub file: String,
+    /// Profile paths keys: the managed include directory, the product's
+    /// configuration root (where the staged tree is made) and its main file.
+    pub dir: String,
+    pub conf_root: String,
+    pub main: String,
+    /// Profile paths keys of package-owned include roots the validator reads
+    /// in place (TP-14). A key a profile does not define is skipped.
+    #[serde(default)]
+    pub live_read: Vec<String>,
+    /// Octal mode of the file (`"0644"`); owner and group are root.
+    pub mode: String,
+    /// Catalog operation of class `validator` (`-t -q -c {staged_root_conf}`).
+    pub validator: String,
+    /// Catalog operation with `role = "handler"`: the reload a resource of
+    /// the type must notify (through a `plugin` handler of the recipe).
+    pub handler: String,
+    /// Effect probe kind of the handler (`worker_generation`).
+    pub probe: String,
+    /// Profile paths keys of the probe's pidfile and error log.
+    pub pidfile: String,
+    #[serde(default)]
+    pub error_log: Option<String>,
+    pub deadline_secs: u64,
+    pub drain_secs: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +314,47 @@ pub enum PartValue {
     Literal(Value),
     /// The whole value of this field of the plugin resource.
     Field(String),
+    /// `expand@2`: an entry of the selected OS profile's `packages` or
+    /// `units` table (`{os.packages.<key>}`, `{os.units.<key>}`), resolved
+    /// for each target from its facts. Every supported profile has the key
+    /// (checked when the plugin is verified).
+    Os(OsTable, String),
+}
+
+/// The OS-profile tables a part value may reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OsTable {
+    Packages,
+    Units,
+}
+
+impl OsTable {
+    pub fn name(self) -> &'static str {
+        match self {
+            OsTable::Packages => "packages",
+            OsTable::Units => "units",
+        }
+    }
+
+    /// The entry of this table in a profile.
+    pub fn get(self, p: &super::osprofile::OsProfile, key: &str) -> Option<String> {
+        match self {
+            OsTable::Packages => p.packages.get(key).cloned(),
+            OsTable::Units => p.units.get(key).cloned(),
+        }
+    }
+}
+
+/// `{os.packages.<key>}` / `{os.units.<key>}` → (table, key).
+fn os_reference(s: &str) -> Option<(OsTable, &str)> {
+    let inner = s.strip_prefix("{os.")?.strip_suffix('}')?;
+    let (table, key) = inner.split_once('.')?;
+    let table = match table {
+        "packages" => OsTable::Packages,
+        "units" => OsTable::Units,
+        _ => return None,
+    };
+    lower_ident(key, 32).then_some((table, key))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,10 +380,16 @@ pub struct TypeInfoV2 {
     pub os: Option<OsSupport>,
     /// Non-empty exactly for an expansion type.
     pub expand: Vec<ExpandPart>,
+    /// `Some` exactly for a config type (v1.18.0 P3).
+    pub config: Option<ConfigSpec>,
     pub examples: Vec<Example>,
 }
 
 impl TypeInfoV2 {
+    pub fn is_config(&self) -> bool {
+        self.config.is_some()
+    }
+
     pub fn is_expansion(&self) -> bool {
         !self.expand.is_empty()
     }
@@ -338,6 +448,46 @@ impl TypeInfoV2 {
             }
         }
         Ok(out)
+    }
+}
+
+impl TypeInfoV2 {
+    /// v1.18.0 P3 per-host `path_under` (fields.rs [`RootLookup`]): every
+    /// `path_under` value (defaults applied) must be strictly below the root
+    /// of the profile selected for the target. The error starts with
+    /// `path_refused`, names the field, the root and the profile, never the
+    /// value.
+    pub fn check_host_paths(
+        &self,
+        values: &BTreeMap<String, Value>,
+        profile: &super::osprofile::OsProfile,
+    ) -> std::result::Result<(), String> {
+        for (name, spec) in &self.fields {
+            let Some(root) = super::fields::path_under_root(&spec.kind) else {
+                continue;
+            };
+            let Some(v) = values.get(name) else {
+                continue;
+            };
+            let root_path = profile.paths.get(root).map(String::as_str);
+            if super::fields::check_host_path(&spec.kind, v, root_path).is_err() {
+                return Err(ReasonCode::PathRefused.msg(format!(
+                    "field {} is not below {} ({}) of OS profile {}, which this target uses (the value is not shown)",
+                    name,
+                    root,
+                    root_path.unwrap_or("not defined"),
+                    profile.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the type has a `path_under` field.
+    pub fn has_path_fields(&self) -> bool {
+        self.fields
+            .values()
+            .any(|f| super::fields::path_under_root(&f.kind).is_some())
     }
 }
 
@@ -674,6 +824,7 @@ pub(crate) fn verify_plugin_v2(
         )));
     }
     let mut declared: BTreeSet<&str> = BTreeSet::new();
+    let mut declared_version: BTreeMap<&str, u32> = BTreeMap::new();
     for c in &p.requires_core {
         let (name, ver) = parse_capability(c).ok_or_else(|| {
             refuse(format!(
@@ -688,6 +839,7 @@ pub(crate) fn verify_plugin_v2(
                 shown, name
             )));
         }
+        declared_version.insert(name, ver);
         if !core_provides(name, ver) {
             return Err(refuse(format!(
                 "{}: requires Core capability {}@{}, which this Sinter does not provide (it provides {})",
@@ -776,7 +928,12 @@ pub(crate) fn verify_plugin_v2(
     let catalog = match &p.catalog {
         None => None,
         Some(c) => {
-            require(&declared, "facet", "a catalog", shown)?;
+            if !declared.contains("facet") && !declared.contains("publish") {
+                return Err(refuse(format!(
+                    "{}: a catalog needs requires_core to list facet@1 or publish@1",
+                    shown
+                )));
+            }
             Some(
                 catalogs
                     .get(&(c.id.clone(), c.version.clone()))
@@ -902,14 +1059,31 @@ pub(crate) fn verify_plugin_v2(
         }
         let has_facets = !t.facet.is_empty();
         let has_expand = !t.expand.is_empty();
-        if has_facets == has_expand {
+        let has_config = t.config.is_some();
+        if usize::from(has_facets) + usize::from(has_expand) + usize::from(has_config) != 1 {
             return Err(refuse(format!(
-                "{}: a type has either facets or expansion parts, not both and not neither",
+                "{}: a type has either facets or expansion parts or a config table, exactly one of them",
                 ctx
             )));
         }
         let mut expand = Vec::new();
-        if has_facets {
+        let mut config = None;
+        if let Some(cd) = &t.config {
+            if !t.precheck.is_empty() || !t.deny.is_empty() {
+                return Err(refuse(format!(
+                    "{}: precheck and deny apply to facet types only",
+                    ctx
+                )));
+            }
+            config = Some(verify_config(
+                cd,
+                &fields,
+                os.as_ref(),
+                catalog,
+                &declared,
+                &ctx,
+            )?);
+        } else if has_facets {
             let catalog = catalog.ok_or_else(|| {
                 refuse(format!("{}: facets need the plugin to name a catalog", ctx))
             })?;
@@ -990,17 +1164,63 @@ pub(crate) fn verify_plugin_v2(
                         )));
                     }
                     let pv = match v {
+                        toml::Value::String(s) if s.starts_with("{os.") => {
+                            // expand@2: an OS-profile reference.
+                            if declared_version.get("expand").copied().unwrap_or(0) < 2 {
+                                return Err(refuse(format!(
+                                    "{}: {} names an OS-profile reference, which needs requires_core to list expand@2",
+                                    pctx, k
+                                )));
+                            }
+                            let (table, key) = os_reference(s).ok_or_else(|| {
+                                refuse(format!(
+                                    "{}: {} must be {{os.packages.<key>}} or {{os.units.<key>}}",
+                                    pctx, k
+                                ))
+                            })?;
+                            let sink_ok = matches!(
+                                (e.type_.as_str(), k.as_str(), table),
+                                ("package", "name", OsTable::Packages)
+                                    | ("service", "name", OsTable::Units)
+                            );
+                            if !sink_ok {
+                                return Err(refuse(format!(
+                                    "{}: {{os.{}.*}} cannot fill {} of a {} part (packages fill a package name, units a service name)",
+                                    pctx,
+                                    table.name(),
+                                    k,
+                                    e.type_
+                                )));
+                            }
+                            let support = os.as_ref().expect("checked above");
+                            let missing: Vec<&str> = support
+                                .supported()
+                                .filter(|pr| table.get(pr, key).is_none())
+                                .map(|pr| pr.name.as_str())
+                                .collect();
+                            if !missing.is_empty() {
+                                return Err(refuse(format!(
+                                    "{}: {} names {{os.{}.{}}}, which OS profile(s) {} of the type do not define",
+                                    pctx,
+                                    k,
+                                    table.name(),
+                                    key,
+                                    missing.join(", ")
+                                )));
+                            }
+                            PartValue::Os(table, key.to_string())
+                        }
                         toml::Value::String(s) => {
                             match s.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
                                 Some(field) if !field.contains(['{', '}']) => {
                                     let spec = fields.get(field).ok_or_else(|| {
-                                    refuse(format!(
-                                        "{}: {} names {{{}}}, which is not a field of the type (OS-profile references are not supported by this Sinter)",
-                                        pctx,
-                                        k,
-                                        printable(field)
-                                    ))
-                                })?;
+                                        refuse(format!(
+                                            "{}: {} names {{{}}}, which is not a field of the type",
+                                            pctx,
+                                            k,
+                                            printable(field)
+                                        ))
+                                    })?;
                                     let sink_ok = match (k.as_str(), &spec.kind) {
                                         ("enabled", Kind::Scalar(Scalar::Bool)) => true,
                                         ("enabled", _) => false,
@@ -1056,6 +1276,7 @@ pub(crate) fn verify_plugin_v2(
             fields,
             os,
             expand,
+            config,
             examples: Vec::new(),
         };
         // Examples are data and must validate (plugin-platform §2
@@ -1130,6 +1351,265 @@ pub(crate) fn verify_plugin_v2(
             types: infos,
         },
     ))
+}
+
+/// A verified `[type.config]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSpec {
+    pub render: String,
+    /// `sinter-` + name + suffix.
+    pub file_suffix: String,
+    pub dir: String,
+    pub conf_root: String,
+    pub main: String,
+    pub live_read: Vec<String>,
+    pub mode: u32,
+    pub validator: String,
+    pub handler: String,
+    pub probe: super::probe::ProbeKind,
+    pub pidfile: String,
+    pub error_log: Option<String>,
+    pub deadline_secs: u64,
+    pub drain_secs: u64,
+}
+
+/// The paths of a config type on one target (from its selected profile).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPaths {
+    pub dir: String,
+    pub conf_root: String,
+    pub main: String,
+    pub live_read: Vec<String>,
+    pub pidfile: String,
+    pub error_log: Option<String>,
+}
+
+impl ConfigSpec {
+    /// The file name for a `name` value.
+    pub fn file_name(&self, name: &str) -> String {
+        format!("sinter-{}{}", name, self.file_suffix)
+    }
+
+    /// The paths of this config on a target whose selected profile is `p`.
+    /// Verification guarantees every required key in every supported
+    /// profile; a missing one is an error all the same (fail closed).
+    pub fn paths(
+        &self,
+        p: &super::osprofile::OsProfile,
+    ) -> std::result::Result<ConfigPaths, String> {
+        let get = |k: &str| {
+            p.paths.get(k).cloned().ok_or_else(|| {
+                ReasonCode::PathRefused
+                    .msg(format!("OS profile {} has no paths entry {}", p.name, k))
+            })
+        };
+        Ok(ConfigPaths {
+            dir: get(&self.dir)?,
+            conf_root: get(&self.conf_root)?,
+            main: get(&self.main)?,
+            live_read: self
+                .live_read
+                .iter()
+                .filter_map(|k| p.paths.get(k).cloned())
+                .collect(),
+            pidfile: get(&self.pidfile)?,
+            error_log: match &self.error_log {
+                Some(k) => Some(get(k)?),
+                None => None,
+            },
+        })
+    }
+}
+
+fn verify_config(
+    cd: &ConfigDef,
+    fields: &BTreeMap<String, FieldSpec>,
+    os: Option<&OsSupport>,
+    catalog: Option<&VerifiedCatalog>,
+    declared: &BTreeSet<&str>,
+    ctx: &str,
+) -> Result<ConfigSpec> {
+    let bad = |m: String| refuse(format!("{}: config: {}", ctx, m));
+    require(declared, "publish", "a config table", ctx)?;
+    require(declared, "os_profile", "a config table", ctx)?;
+    // The renderer and its fields.
+    let render_fields = match cd.render.as_str() {
+        super::nginx::RENDER_SERVER => {
+            require(declared, "render.nginx", "the nginx.server renderer", ctx)?;
+            super::nginx::SERVER_FIELDS
+        }
+        other => {
+            return Err(bad(format!(
+                "unknown renderer {} (this Sinter renders nginx.server)",
+                printable(other)
+            )))
+        }
+    };
+    for (name, spec) in fields {
+        let rf = render_fields
+            .iter()
+            .find(|f| f.name == name)
+            .ok_or_else(|| {
+                bad(format!(
+                    "field {} is not a field of renderer {} (its fields: {})",
+                    name,
+                    cd.render,
+                    render_fields
+                        .iter()
+                        .map(|f| f.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+        if !rf.shape.matches(&spec.kind) {
+            return Err(bad(format!(
+                "field {} must be {} for renderer {}",
+                name,
+                rf.shape.label(),
+                cd.render
+            )));
+        }
+        if rf.required && spec.optional {
+            return Err(bad(format!("field {} is required by the renderer", name)));
+        }
+    }
+    for rf in render_fields.iter().filter(|f| f.required) {
+        if !fields.contains_key(rf.name) {
+            return Err(bad(format!(
+                "renderer {} needs field {}",
+                cd.render, rf.name
+            )));
+        }
+    }
+    // The file name.
+    let suffix = cd
+        .file
+        .strip_prefix("sinter-{name}")
+        .ok_or_else(|| bad("file must be sinter-{name}<suffix>".to_string()))?;
+    let sb = suffix.as_bytes();
+    if !(2..=9).contains(&sb.len())
+        || sb[0] != b'.'
+        || !sb[1..]
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    {
+        return Err(bad(
+            "the file suffix is a dot and 1..=8 lowercase letters or digits".to_string(),
+        ));
+    }
+    // Mode: octal, no special bits, never world-writable.
+    let mode = (cd.mode.len() == 4 && cd.mode.starts_with('0'))
+        .then(|| u32::from_str_radix(&cd.mode, 8).ok())
+        .flatten()
+        .filter(|m| *m <= 0o777 && m & 0o002 == 0)
+        .ok_or_else(|| {
+            bad("mode is a 4-digit octal string without special bits, not world-writable".into())
+        })?;
+    // Operations.
+    let catalog = catalog
+        .ok_or_else(|| bad("a config type needs the plugin to name a catalog".to_string()))?;
+    match catalog.op(&cd.validator) {
+        Some(o) if o.class() == super::verify::OpClass::Validator => {}
+        _ => {
+            return Err(bad(format!(
+                "validator {} is not a validator operation of catalog {}@{}",
+                printable(&cd.validator),
+                catalog.id(),
+                catalog.version()
+            )))
+        }
+    }
+    match catalog.op(&cd.handler) {
+        Some(o) if o.is_handler() => {}
+        _ => {
+            return Err(bad(format!(
+                "handler {} is not a handler operation of catalog {}@{}",
+                printable(&cd.handler),
+                catalog.id(),
+                catalog.version()
+            )))
+        }
+    }
+    let probe = super::probe::ProbeKind::from_id(&cd.probe)
+        .ok_or_else(|| bad(format!("unknown probe {}", printable(&cd.probe))))?;
+    match probe {
+        super::probe::ProbeKind::WorkerGeneration => {
+            require(
+                declared,
+                "probe.worker_generation",
+                "the worker_generation probe",
+                ctx,
+            )?;
+        }
+    }
+    if !(1..=super::probe::MAX_DEADLINE_SECS).contains(&cd.deadline_secs)
+        || cd.drain_secs > super::probe::MAX_DRAIN_SECS
+    {
+        return Err(bad(format!(
+            "deadline_secs is 1..={} and drain_secs at most {}",
+            super::probe::MAX_DEADLINE_SECS,
+            super::probe::MAX_DRAIN_SECS
+        )));
+    }
+    // Paths in every supported profile.
+    let os = os.ok_or_else(|| bad("a config type needs OS profiles".to_string()))?;
+    let mut keys: Vec<&str> = vec![&cd.dir, &cd.conf_root, &cd.main, &cd.pidfile];
+    if let Some(l) = &cd.error_log {
+        keys.push(l);
+    }
+    if cd.live_read.len() > 8 || cd.live_read.iter().any(|k| !lower_ident(k, 32)) {
+        return Err(bad("live_read lists at most 8 paths keys".to_string()));
+    }
+    for k in &keys {
+        if !lower_ident(k, 32) {
+            return Err(bad(format!("{} is not a paths key", printable(k))));
+        }
+    }
+    for p in os.supported() {
+        for k in &keys {
+            if !p.paths.contains_key(*k) {
+                return Err(bad(format!(
+                    "OS profile {} has no paths entry {}",
+                    p.name, k
+                )));
+            }
+        }
+        let root = &p.paths[&cd.conf_root];
+        let main = &p.paths[&cd.main];
+        let dir = &p.paths[&cd.dir];
+        let main_parent = main.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if main_parent != root {
+            return Err(bad(format!(
+                "OS profile {}: the main file must be directly in the configuration root",
+                p.name
+            )));
+        }
+        let rel = dir
+            .strip_prefix(&format!("{}/", root))
+            .filter(|r| crate::fsvtree::relpath_ok(r));
+        if rel.is_none() {
+            return Err(bad(format!(
+                "OS profile {}: the managed directory must be below the configuration root",
+                p.name
+            )));
+        }
+    }
+    Ok(ConfigSpec {
+        render: cd.render.clone(),
+        file_suffix: suffix.to_string(),
+        dir: cd.dir.clone(),
+        conf_root: cd.conf_root.clone(),
+        main: cd.main.clone(),
+        live_read: cd.live_read.clone(),
+        mode,
+        validator: cd.validator.clone(),
+        handler: cd.handler.clone(),
+        probe,
+        pidfile: cd.pidfile.clone(),
+        error_log: cd.error_log.clone(),
+        deadline_secs: cd.deadline_secs,
+        drain_secs: cd.drain_secs,
+    })
 }
 
 /// The `format` of a plugin file, read before anything else.

@@ -18,6 +18,11 @@ Sinter v1.17.0 は、公式プラグインを 3 つ（それぞれの catalog �
 | `firewalld` 0.2.0 | `firewalld.service`、`firewalld.port`、`firewalld.port_range`、`firewalld.protocol` | v1.12.0 以降 |
 | `firewalld` 0.3.0 | 0.2.0 のタイプと `firewalld.interface`、`firewalld.source`、`firewalld.zone`、handler の操作 `reload` | v1.15.0 以降 |
 
+v1.18.0 (未リリース) では、ファイル形式 2 の最初のプラグイン `nginx` 0.1.0 が加わります。
+`nginx.install` と `nginx.site` があり、validator と reload handler を持ちます。準備、
+レシピ、限界は [Nginx プラグインのガイド](/ja/guides/nginx-plugin/) を参照してください。
+validator を attest できるのは利用者本人だけなので、`sinter plugin install` はこのプラグインを拒否します。
+
 他者の catalog には対応していません。catalog は、この Sinter に組み込まれたレビュー済みの
 公式 catalog である場合にだけ使われ、それ以外は pin してあっても拒否されます。v1.12.0 より前の
 リリースは firewalld 0.2.0 を、v1.15.0 より前のリリースは firewalld 0.3.0 を拒否します。

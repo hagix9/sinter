@@ -365,6 +365,23 @@ struct Permissions {
     mutate_not_allowed: Vec<String>,
 }
 
+/// The type names of an embedded format-2 plugin file (its digest was
+/// checked); `None` for anything else.
+fn v2_type_names(bytes: &[u8]) -> Option<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Types {
+        format: u32,
+        #[serde(rename = "type", default)]
+        types: Vec<Named>,
+    }
+    let t: Types = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    (t.format == 2).then(|| t.types.into_iter().map(|n| n.name).collect())
+}
+
 /// Count the catalog's operations by class, those the trust entry enables,
 /// and the operations the plugin's types use that it does not enable: observe
 /// operations (the loader refuses the plugin) and mutate operations (the
@@ -503,6 +520,11 @@ pub(crate) fn list_with(
             if let Ok(pf) = verify::parse::<PluginFile>(e.plugin, "embedded plugin") {
                 entry.plugin_format = Some(pf.format);
                 entry.types = pf.types.iter().map(|t| t.name.clone()).collect();
+            } else if let Some(names) = v2_type_names(e.plugin) {
+                // Format 2 (v1.18.0 P3, P1 L-5): format and type names only;
+                // the permission counts stay null (they are format-1 facts).
+                entry.plugin_format = Some(2);
+                entry.types = names;
             }
         }
         let tp = view

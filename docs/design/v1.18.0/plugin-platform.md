@@ -6,7 +6,11 @@ C-1…C-4 and the LOW items answered in §14). P0 (F-1) implemented and
 audited; P1 implemented and independently audited (CONDITIONAL GO, findings
 remediated in R1, §15.3), not released (§15). P2 implemented on
 `work/v1.18.0-p2` (2026-12-04, self-reviewed, not independently audited,
-not released; §15.4). Phases P3 and later are not implemented.** Base: main
+not released; §15.4). P3 (Nginx) implemented on `work/v1.18.0-p3`
+(2026-12-05, self-reviewed, not independently audited, not released; §15.5;
+Owner decisions OD-P4 and OD-C9 approved 2026-12-05 and implemented there,
+§6.9).
+Phases P4 and later are not implemented.** Base: main
 `729164f` (v1.17.0 + post-release fix). Decision record: ADR 0008. Threat
 model: `plugin-threat-model.md`. Builds on
 `docs/design/v1.17.0/resource-plugin-foundation.md` (Owner decision A-03,
@@ -65,7 +69,7 @@ still valid), **new**.
 | apply | facet mutate op when observed ≠ wanted | managed publication pipeline (§6.3): stage → validate tree → publish → handler → effect probe | extend |
 | audit | observe ops only | renderers/editors compare live bytes; SQL observe templates; no validators, no handlers, no probes that change anything | extend |
 | backup | declared backups (§4.12) | unchanged + per-resource pre-image kept in the controller's memory for the run, never written on the target (§6.3 step 7, §6.8 rule 4) | extend |
-| rollback | none (§36) | none by default; in-resource pre-image restore only if Owner decision OD-P4 amends §36 | O |
+| rollback | none (§36) | config types only: the pre-images of one failed handler notification are restored (OD-P4, approved 2026-12-05, mandatory for the first-party web-server plugins; §6.3 step 11, §6.9). Never for database data, schemas, users or credentials | O |
 | Error classification | exit codes 2/4/5/6/7; reasons free text | same exit codes; stable reason codes in `notes`/`reason` (§2.1) | extend |
 | Enable / disable | recipe `plugins:` (top-level only); install/remove | unchanged; `remove` is the disable path; no global switch | keep |
 | List | `sinter plugin list` (status, ops attested/allowed) | adds `format`, `requires_core` satisfied?, OS profiles, types | extend |
@@ -90,8 +94,10 @@ add a structured key later).
 | `reload_failed` | handler non-zero exit, or the service is no longer active after the handler (§7.3: an Apache graceful restart can stop the server) | 5, change changed |
 | `reload_not_effective` | handler exit 0 but the effect probe shows the old configuration still serving | 5, change changed |
 | `reload_unknown` | probe unreadable or timeout | 6 |
-| `restored` | (only with OD-P4) pre-image restored after `reload_not_effective`/`reload_failed`, restore verified | 5, change `changed` (the run changed the host twice; the note lists the files restored) |
-| `restore_unknown` | (only with OD-P4) the restore could not be verified, or the live file no longer had the bytes Sinter published | 6, change `possible` |
+| `restored` | (OD-P4) after `reload_failed`/`reload_not_effective`/`reload_unknown` or a publication that failed partway: the pre-images were restored and verified and, after a handler, one more reload was confirmed by the effect probe; the original failure stands | 5, change `changed` (the run changed the host twice; the reason lists the files restored) |
+| `restore_impossible` | (OD-P4, v1.18.0 P3) refused before any live write: a file no longer has the state Sinter published (a third-party change is never overwritten), the previous configuration does not validate, a leftover, the plans of one notification cannot be merged, or the published files came from an earlier run | 5, change `changed` |
+| `restore_failed` | (OD-P4, v1.18.0 P3) attempted and proven failed: a restore write refused, the restored file does not match, or the service did not come back on the previous configuration (or is not running, and Sinter has no start operation for it) | 5, change `changed` |
+| `restore_unknown` | (OD-P4) indeterminate: a restore write or its validation did not finish, or the reload after the restore could not be confirmed | 6, change `possible` |
 | `sql_refused` / `sql_failed` | typed SQL policy refusal / statement error | 2 / 5 |
 
 ## 3. The platform (format 2 over Core capabilities)
@@ -323,8 +329,9 @@ For one plugin resource (which may own several files):
    step 1; any difference → discard, `observe_failed` (someone changed it).
 7. **Keep the pre-image** of every file that will be replaced (the bytes
    read in step 1 from the held descriptor, plus owner, group, mode and the
-   full xattr set including the whole `security.selinux` label) **in the
-   controller's memory for the run**. Nothing is written on the target for
+   full xattr set including the whole `security.selinux` label; for a file
+   the publication creates, the record "absent") **in the controller's
+   memory for the run**. Nothing is written on the target for
    it, so no pre-image can be picked up by a product include (§6.8). It is
    not persisted (a controller crash loses it); a durable copy exists only
    when a §4.12 backup is declared, which keeps its existing store and
@@ -339,16 +346,53 @@ For one plugin resource (which may own several files):
     Exit non-zero, or the service no longer active → `reload_failed`; exit 0
     but the probe shows the old configuration → `reload_not_effective`;
     probe unreadable or inconsistent → `reload_unknown`.
-11. **On reload failure**: default (today's §36): report failure with the
-    backup location (if a §4.12 backup was declared), restore nothing. With
-    OD-P4 approved: if the live file still has exactly the bytes published
-    in step 8 (re-read through the held-descriptor reader), publish the
-    pre-image bytes and metadata through steps 4–9 with the §23.5 script
-    (validation of the old bytes is run again), then reload — or **start**
-    when the service stopped (§7.3) — and probe. The result stays `failed`
-    with reason `restored` and the list of files; a restore that cannot be
-    verified, or a live file that no longer has Sinter's bytes, is
-    `restore_unknown` (indeterminate) and nothing more is written.
+11. **On reload failure** (`reload_failed`, `reload_not_effective`,
+    `reload_unknown`; OD-P4 approved 2026-12-05): the scope is **every
+    publication of this run that notified the failed handler** (the handler
+    runs once for all of them, Caddy design recheck R3-M1), merged into one
+    restore plan. If every file still has exactly the state step 9 verified
+    (re-read through the held-descriptor reader), the previous configuration
+    is validated as a whole on a staged tree (the pre-image bytes, without
+    the files the publication created), the pre-images are published
+    through steps 4–9 with the §23.5 script (re-checked just before), the
+    created files are removed (re-checked just before), the result is
+    verified, and then the service is reloaded once more and probed — or,
+    when it stopped, `restore_failed` (§7.3 start is not in any catalog yet:
+    no operation is added, approval scope is not widened). The handler
+    result stays `failed` (or indeterminate) with the restore code of §2.1
+    after the original code: `restored`, `restore_impossible` (nothing
+    written), `restore_failed` or `restore_unknown`; never a partial success
+    (one member that cannot be restored makes the whole restore impossible).
+    A publication that fails partway (step 8 or 9) restores the files
+    published so far at once (no handler ran). The second reload happens
+    only when every file is back and verified (`restored` so far); after
+    `restore_failed` / `restore_unknown` the master is only read, never
+    reloaded, so an unvalidated mix is never loaded, and the text lists the
+    files restored before the failure and states the running state only as
+    far as the first reload's verdict proves it (AUDIT-P3 M-1).
+    **When the handler does not reload** (the run stopped after a resource
+    failed, an earlier handler failed, a cancellation skipped the handlers,
+    or the handler stopped before its reload), the publications waiting for
+    it are restored **without** a reload under the same rules (the service
+    never loaded them); when a handler of the same plugin asked the service
+    to reload in this run, or any step ran after the first publication that
+    is not on the allow-list below, nothing is restored and the divergence
+    is reported (fail closed). Allow-list (steps known not to start,
+    restart or reload a service): a resource that was not dispatched
+    (skipped, blocked, never reached); a config resource of the same
+    plugin; a `file` resource without `validate`; a `directory` resource; a
+    handler that did not run; the plugin's own probe handler (whether it
+    asked for a reload is tracked separately). Every other resource or
+    handler that was dispatched or attempted blocks the restore, whatever
+    its outcome (a failed one included): `command`, `service`, `template`,
+    `package`, plugin resources other than the config types, `link`, every
+    other built-in type, and service, command, CA-trust and other plugins'
+    handlers. Restore plans wait only under the type's
+    own probe handler (plugin of the type, operation = the config handler),
+    never under another handler the resource notifies. The outcome is a note
+    on every contributing resource and makes the run `apply_failed`
+    (`indeterminate` for `restore_unknown`) (AUDIT-P3 M-2, RECHECK-P3 R-M1,
+    RECHECK2-P3 R2-M1).
 
 Idempotency: step 2 makes a second apply a no-op; the handler is notified
 only when a file definitely changed (§18 unchanged).
@@ -494,7 +538,7 @@ the product design.
 | Run the validator (step 5) | argv template of the program profile, `{staged_root_conf}` = `<conf_root>/<tree name>/<main file>` from the `make` answer | §20 argv, existing exec path |
 | Publish (step 8) | `fsstage.sh publish` (`new` = `ln -T`, `replace` = `mv -T -f`) | §23.5, unchanged |
 | Pre-image keep (step 7) | none on the target (controller memory); §4.12 backups keep their existing path | — |
-| Restore (step 11, OD-P4) | `fsstage.sh stage` + `publish replace` with the pre-image bytes and recorded metadata | §23.5, unchanged |
+| Restore (step 11, OD-P4) | `fsstage.sh stage` + `publish replace` with the pre-image bytes and recorded metadata; a file the publication created is removed with the existing fixed `rm -f -- <path>` argv after its identity was re-checked | §23.5, unchanged; DESIGN §20 argv |
 | Handler | argv template (`systemctl reload|restart -- <unit>`) | §20, existing plugin handler (§44.2) |
 | Effect probe (step 10) | Core-fixed read-only argv commands, below | §20 argv |
 
@@ -533,6 +577,71 @@ old generation only → `reload_not_effective`; anything not parseable →
 `reload_unknown`. Probes for Apache, Samba, Squid and MariaDB are defined
 the same way (Core-fixed argv reads) and measured per OS before their
 plugin is registered.
+
+### 6.9 Common restore base and published-but-not-loaded detection (OD-P4, OD-C9, WA-08; v1.18.0 P3)
+
+Owner decision 2026-12-05: both are mandatory for the first-party
+web-server plugins (P3 Nginx; P4 Apache and P4b Caddy reuse them). The
+development plan §2.6 lists the common acceptance items WA-01…WA-10 and the
+twelve WA-08 scenarios.
+
+**Restore base** (`src/plugin/publish.rs`, the P2 layer, no product code):
+`RestorePlan` (per published file: the verified post-publication state, the
+pre-image or "absent", the place in the staged tree; plus the tree plan,
+the attested validator and the managed roots), `RestorePlan::merge` (one
+plan per failed handler notification; different trees or a file in two
+plans → `restore_impossible`), `restore()` (step 11 above) and
+`RestoreOutcome` (`Restored`, `Impossible`, `Failed`, `Unknown`). The
+handler side (`run.rs`) restores the merged plan, reads the master again
+and, when it runs, reloads once more under the effect probe. Safety rules
+kept: held-descriptor reads, no final symlink, trusted parents, owner, mode
+and the full xattr set (SELinux label) of the pre-image, unmanaged files
+read for the tree and never written, leftovers block, mutation permit
+(plan, audit and MCP cannot restore).
+
+**Where the pre-images are kept.** In controller memory for the run only
+(step 7): never on the target (§6.8 rule 4), never in a log, an audit
+record, the provenance or a `Debug` output (the plan's `Debug` shows paths
+only). No persistent state was added: a controller crash loses the
+pre-images, and the next run then sees the state through the detection
+below or through the file diff, never as success. A durable copy exists
+only with a declared §4.12 backup.
+
+**Detection (OD-C9, Nginx).** The read-only load check of DESIGN §38.19
+compares the published file's modification time with the start of the
+master's oldest current worker, both on the target clock. Disk state and
+running state are reported separately. Covered states, none healthy:
+
+| State | plan | apply | audit |
+|---|---|---|---|
+| published, reload failed / not effective (no restore, or restore impossible/failed) | change `reload pending` | re-validate, no write, reload + probe; failed until it takes effect | drift `runtime` |
+| Sinter stopped after publication, before confirmation | same (the workers predate the file) | same | same |
+| Sinter stopped during a restore | the file differs (previous bytes) or a leftover | normal change, or refused (leftover) | drift `content`, or leftover |
+| file matches, running configuration older | as the first row | as the first row | drift `runtime` |
+| undecidable (no worker, unparseable answers) | treated as not loaded | as the first row | drift `runtime` (`unknown`) |
+| no running master | not checked (reload pointless; the service reads the file at start) | no change, verification `not_performed` with the reason (never verified; AUDIT-P3 M-3) | drift `runtime` (never compliant) |
+
+A past success record is never used. Limits (DESIGN §38.19): all workers
+respawned after crashes look loaded; a modification time set back by hand
+can hide a pending reload; publication and reload less than about 2 s apart
+cannot be separated. With nginx stopped, the validator (`nginx -t`) creates an
+empty pidfile, so the stopped service reads as `unknown` (`reload_unknown`,
+`restore_unknown`), never as running (P3 real-host finding P3-RF-3). A step
+of the target's wall clock after the publication (NTP correction, VM resume)
+moves the computed worker start: a step forward can make an unloaded file
+look loaded (a step back is fail-safe). A stale pidfile whose process id was
+reused by another process after a crash is read as that process (the
+`ps` shape has no command name); re-evaluated with the Apache child
+generation probe in P4 (AUDIT-P3 L-2). The removal of a file the
+publication created re-checks its state and then runs `rm -f --`; a
+replacement in between would be removed (no inode check at unlink time;
+AUDIT-P3 L-5, re-evaluated in P4). `PreImage` and `FileState` print no
+bytes or attribute values in `Debug` (AUDIT-P3 L-3).
+
+**Reuse.** Samba, MariaDB and Squid configuration types can use the same
+plan, merge and restore with their own validator and probe. Database
+data, schemas, users and credentials are never restored like configuration
+files (the SQL channel has no pre-image restore).
 
 ### 6.8 Leftovers and product includes (audit B-3, condition C-4)
 
@@ -780,7 +889,7 @@ narrows the first slice (M1 render instead of a general block editor).
 | P7a | `config.directive` + generic ordered-access-list predicates (Core, product-neutral fixtures) | P2 | 2–3 |
 | P7b | Squid as data only (zero `src/` diff) | P7a | 1–2 |
 | P8 | Skills generation (EN/JA), docs, plan/audit display | P3+ | 3–4 |
-| P9 | (OD-P4) in-resource restore; (OD-P3) third-party data plugins | decisions | 3–4 + 4–6 |
+| P9 | (OD-P3) third-party data plugins (the OD-P4 restore moved to P3, 2026-12-05) | decisions | 4–6 |
 | Total | without P9 | | **45–62** |
 
 Real-host acceptance per OS label is separate and follows the release
@@ -833,7 +942,8 @@ Ansible patterns these products typically use, from Sinter's own code:
 | OD-P1 | Adopt ADR 0008 (data plugins over Core capabilities; embedded first-party; no plugin code; dylib rejected; external-process plugins rejected; WASM deferred) | Adopt |
 | OD-P2 | Separately distributed first-party plugins | Defer until a signing design (FR-019) |
 | OD-P3 | Third-party data plugins in v1.18.0? Third-party program profiles? | Third-party data plugins as P9 only after P1–P8 pass audit; third-party program profiles refused in v1.18.0 (narrows A-03) |
-| OD-P4 | Amend §36 for an in-resource pre-image restore after `reload_failed`/`reload_not_effective` (same run, same resource, exact bytes, result stays failed, bound into the approval as `restore_on_reload_failure`) | Approve the narrow amendment; until then report only |
+| OD-P4 | Amend §36 for a pre-image restore after `reload_failed`/`reload_not_effective` (same run, exact bytes, result stays failed) | **Approved 2026-12-05 by the Owner**, mandatory for the first-party web-server plugins (P3 Nginx, P4 Apache, P4b Caddy). Scope widened from "same resource" to every publication of the run that notified the failed handler (R3-M1). Always on for config types, so there is no `restore_on_reload_failure` opt-in to bind into the approval. Implemented in P3 (§6.9) |
+| OD-C9 | Per-product detection of "published but not loaded" (Caddy design §11.8) | **Approved 2026-12-05 by the Owner**, mandatory with OD-P4. Nginx: the load check of §6.9 (P3) |
 | OD-P5 | Plugin reload handlers succeed only with a positive effect probe | Approve |
 | OD-P6 | MariaDB password idempotency: set on create only + explicit rotation, or compare stored hashes | Set on create + explicit `rotate` field; the statement carries the authentication string computed by Core (§7.5), stored hashes are not compared |
 | OD-P7 | Squid M4 whole-file management only with `exclusive: true` | Approve |
@@ -1030,3 +1140,31 @@ next step):
 | L-2 `run` trusts its include inputs | documented precondition; the P3 wiring derives and checks them in one place and tests it end to end |
 | L-3 tree left after success only noted | listed in leftovers (also an empty staging directory left after publication) |
 | L-4…L-8 | recorded for P3 (see the P2 implementation report) |
+
+### 15.5 P3 (2026-12-05, branch `work/v1.18.0-p3`, not released)
+
+Implemented as in §7.2 and the P3 row of §11 (DESIGN §38.19). Self-review
+only; an independent audit is still required.
+
+| Item | P3 | Where |
+|---|---|---|
+| D-1 `expand@2` | `{os.packages.*}`/`{os.units.*}` part values, substituted after facts in `Engine::connect`; collisions over every profile entry | `src/plugin/v2.rs`, `src/plugin/expand.rs`, `src/engine.rs`, `src/model.rs` |
+| D-2 per-host `path_under` | load: under some supported profile's root; run: under the selected profile's root (`path_refused`) | `src/plugin/fields.rs`, `src/plugin/v2.rs` |
+| D-3 recipe → pipeline wiring | `[type.config]` (`publish@1`), renderer `nginx.server` (`render.nginx@1`), plan/apply/audit of config types, include facts derived in one place (L-2), handler → `worker_generation` | `src/plugin/config_run.rs`, `src/plugin/nginx.rs`, `src/plugin/run.rs`, `src/audit.rs` |
+| D-5 / P1 L-5 | `list` shows format 2 and type names; `describe` reads embedded format-2 files; example-validation test covers the registered plugin; `install` refuses format 2 | `src/plugin/manage.rs`, `src/plugin/describe.rs`, `src/plugin/install.rs` |
+| Hard links (coordinator note) | a managed file with nlink > 1 is refused in the view and in pipeline step 1 (the shared-directory reader already refuses it) | `src/plugin/config_run.rs`, `src/plugin/publish.rs` |
+| F-C1 / H-1 | failed/ineffective reload after publication = failure with the divergence text; read-only load check (file mtime vs oldest worker start, target clock) makes later plan/apply/audit report `reload pending`; apply re-validates without writing and reloads; undecidable = not loaded | `src/plugin/probe.rs` (`load_state`, `date -u +%s`), `src/plugin/config_run.rs`, `src/plugin/publish.rs` (`revalidate`) |
+| Registration (OD-P10) | nginx 0.1.0, profile `el10` = Rocky Linux 10 aarch64 only | `plugins/first-party/`, `src/plugin/mod.rs`, `src/plugin/v2.rs`, `src/plugin/bundle.rs` |
+| Reason codes | every code except the SQL codes is emitted; `restore_impossible` and `restore_failed` added (OD-P4) | `src/plugin/reason.rs` |
+| OD-P4 restore base | §6.3 step 11, §6.9: merged per failed handler notification, validated, re-checked, verified, one more reload + probe; partial publication restored at once | `src/plugin/publish.rs` (`RestorePlan`, `restore`), `src/plugin/run.rs`, `src/plugin/config_run.rs` |
+| OD-C9 detection | load check (§6.9 table); audit drift `runtime` also when no master runs | `src/plugin/probe.rs`, `src/plugin/config_run.rs` |
+| §6.7 criterion 3 rounding (real-host finding) | "started after the reload" is decided with whole-second values rounded down: a new process id whose `etimes` is not larger than the time since the handler, that time read after the listing returned. The P2 strict "shorter than" reported real reloads in the same rounded second as `reload_not_effective` at every poll | `src/plugin/probe.rs` |
+| §6.7 criterion 4 scope (real-host finding) | When the new error-log bytes hold the master's `reconfiguring` notice (the whole message), only the `[emerg]`/`[alert]` lines after the last one count. nginx retries `bind()` 5 times 500 ms apart and keeps writing `[emerg]` lines after the first probe decided; the OD-P4 restore reload was reported `reload_not_effective` from those late lines although its new generation ran. Without the notice an `[emerg]`/`[alert]` line keeps the poll pending until the last poll, then decides `reload_not_effective` (it may be an earlier reconfiguration's late retry: AUDIT-P3 L-1); never success before; the criterion never decides success alone | `src/plugin/probe.rs` |
+| AUDIT-P3 remediation | M-1: second reload only after `restored`; M-2: restore without reload when the handler never reloads (none when the same plugin reloaded); M-3: no running master → `not_performed`; L-1: notice-less `[emerg]` pending until the last poll; L-3: redacted `Debug`; L-4: reload-pending publication keeps its restore plan; L-2 / L-5 recorded as limits (§6.9) | `src/plugin/run.rs`, `src/engine.rs`, `src/plugin/config_run.rs`, `src/plugin/probe.rs`, `src/plugin/publish.rs` |
+| RECHECK-P3 remediation | R-M1: restore plans only under the type's probe handler; no restore without a reload after any service, command, other-plugin or other-operation handler ran in the run (divergence reported). R-L1 (`changed` row of a reverted resource) recorded for P4 | `src/plugin/config_run.rs`, `src/plugin/run.rs` |
+| RECHECK2-P3 remediation | R2-M1: the restore without a reload is fail closed: allowed only when every step dispatched after the first publication (resources) and every handler that ran is on the allow-list of step 11; otherwise divergence | `src/plugin/run.rs` (`steps_not_known_safe`), `src/engine.rs` (`dispatched`) |
+
+Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
+(§6.9). Recorded, not implemented: install support for format-2 plugins
+with `attested_validator` (P3 refuses and documents the manual steps).
+

@@ -79,8 +79,9 @@ pub enum FieldError {
     Length,
     /// A list with too many items (or none).
     Items,
-    /// A `path_under` value not strictly below its root in every OS profile
-    /// the type supports.
+    /// A `path_under` value not strictly below its root in any OS profile
+    /// the type supports (at load), or below the root of the profile selected
+    /// for the target (at run time, [`check_host_path`]).
     NotUnderRoot,
     /// A `secret` value that is not exactly `{ secret: <relative path> }`
     /// with a valid reference text.
@@ -153,10 +154,17 @@ pub fn strictly_under(p: &str, root: &str) -> bool {
 }
 
 /// The roots a `path_under` value is checked against: for the field's root
-/// name, the path of every OS profile the type supports. The value must be
-/// strictly below every one of them (fail closed: a value valid on one
-/// supported OS only is refused in v1.18.0 P1; per-host selection of the
-/// root is the publication pipeline's, P2).
+/// name, the path of every OS profile the type supports (empty when one of
+/// them has no such root: then no value is valid).
+///
+/// v1.18.0 P3 (per-host root selection): when the recipe is loaded the target
+/// is not known yet, so a value must be strictly below the root of **at least
+/// one** supported profile. When the target's facts are known, the value must
+/// be strictly below the root of the **selected** profile
+/// ([`check_host_path`]); otherwise the resource is refused with
+/// `path_refused` before anything is observed or changed. P1 required the
+/// value to be below every root, which made a field unusable whenever two
+/// supported operating systems put the root in different places.
 pub trait RootLookup {
     fn roots(&self, name: &str) -> Vec<String>;
 }
@@ -210,7 +218,7 @@ pub fn check_scalar(k: &Scalar, v: &Value, roots: &dyn RootLookup) -> Result<(),
                         return Err(FieldError::OutOfDomain);
                     }
                     let rs = roots.roots(root);
-                    if rs.is_empty() || !rs.iter().all(|r| strictly_under(s, r)) {
+                    if !rs.iter().any(|r| strictly_under(s, r)) {
                         return Err(FieldError::NotUnderRoot);
                     }
                     true
@@ -223,6 +231,41 @@ pub fn check_scalar(k: &Scalar, v: &Value, roots: &dyn RootLookup) -> Result<(),
                 Err(FieldError::OutOfDomain)
             }
         }
+    }
+}
+
+/// The run-time check of a `path_under` value (or list of them) against the
+/// root of the OS profile selected for the target. `root` is `None` when the
+/// selected profile has no such root (never valid). Pure; the value is never
+/// shown.
+pub fn check_host_path(k: &Kind, v: &Value, root: Option<&str>) -> Result<(), FieldError> {
+    let under = |item: &Value| match (item, root) {
+        (Value::Str(s), Some(r)) if path_syntax_ok(s) && strictly_under(s, r) => Ok(()),
+        (Value::Str(_), _) => Err(FieldError::NotUnderRoot),
+        _ => Err(FieldError::WrongType),
+    };
+    match k {
+        Kind::Scalar(Scalar::PathUnder { .. }) => under(v),
+        Kind::List {
+            of: Scalar::PathUnder { .. },
+            ..
+        } => match v {
+            Value::List(items) => items.iter().try_for_each(under),
+            _ => Err(FieldError::WrongType),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// The root name of a `path_under` field kind (scalar or list).
+pub fn path_under_root(k: &Kind) -> Option<&str> {
+    match k {
+        Kind::Scalar(Scalar::PathUnder { root })
+        | Kind::List {
+            of: Scalar::PathUnder { root },
+            ..
+        } => Some(root),
+        _ => None,
     }
 }
 

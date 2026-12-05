@@ -69,6 +69,38 @@ All notable changes to Sinter are documented in this file.
   completely (rotated, truncated, more than 64 KiB new) never lets a reload count as effective;
   the staged tree no longer mirrors dot files the product's glob skips; a tree or staging
   directory left after success is listed as a leftover.
+- **Nginx plugin 0.1.0 (v1.18.0 P3).** The first first-party plugin in file format 2 and the
+  first config type (`[type.config]`, `publish@1`, core renderer `render.nginx@1`).
+  `nginx.install` installs the distribution's `nginx` package and runs `nginx.service`; package
+  and unit names come from the OS profile (`expand@2`, `{os.packages.*}`, `{os.units.*}`).
+  `nginx.site` manages one Sinter-owned `server {}` file, `conf.d/sinter-<name>.conf`, through
+  the P2 pipeline: `nginx -t` on a staged tree, atomic publication with the policy SELinux label,
+  and a reload only when the file changed. The reload counts as successful only when the
+  `worker_generation` probe sees the new configuration take effect. A site must notify a `plugin`
+  handler of `reload`. `nginx.conf` and unmanaged files are never changed. A managed file with
+  several hard links is refused. `path_under` roots are checked against the selected profile.
+  After a reload that failed, did not take effect or could not be confirmed, Sinter restores the
+  previous configuration (Owner decision OD-P4): every file the run published for that reload is
+  checked to be unchanged since publication (a file someone else changed is never overwritten),
+  the previous configuration is validated with `nginx -t`, the previous files are put back with
+  their owner, mode and SELinux label (files the run created are removed), and nginx is reloaded
+  once more and probed. The run still fails; the handler result adds `restored`,
+  `restore_impossible`, `restore_failed` or `restore_unknown` (the middle two are new reason
+  codes). When nothing was restored, later `plan`, `apply` and `audit` runs report the file as
+  `reload pending` (audit: drift on `runtime`; also when nginx is not running) by comparing its
+  modification time with the running worker generation on the target clock (Owner decision
+  OD-C9). `apply` then re-validates the configuration without writing and reloads again. Supported only on Rocky
+  Linux 10 aarch64, where it was measured; every other target is `os_unsupported`.
+  `sinter plugin install` refuses format-2 plugins (the validator must be attested by hand),
+  `sinter plugin list` and `describe` show them, and the pipeline and probe reason codes are now
+  reported as emitted. The tunnel and MCP keep refusing every plugin operation. The
+  `worker_generation` probe now counts a worker as new when its elapsed time is not larger than
+  the time since the handler (both in whole seconds, read after the listing): the stricter P2
+  rule reported real reloads in the same rounded second as `reload_not_effective`. Error-log
+  lines written before the master's latest `reconfiguring` notice no longer count against a reload.
+  After an incomplete restore Sinter no longer reloads again; publications whose reload never ran
+  are restored without a reload only when every other step that ran after the publication is known
+  not to start, restart or reload a service (fail closed); an unchanged file with nginx stopped is reported as not verified.
 
 ### Security
 

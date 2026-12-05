@@ -242,9 +242,13 @@ fn block_tokens(src: &str) -> Result<Vec<Tok>, String> {
                     line: start_line,
                 });
                 i += 1;
-                if i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{') {
+                // nginx also accepts `)` right after a closing quote (an `if`
+                // condition such as `($a = "b")`, audit P2 R-L3); the `)`
+                // then starts the next word, as it does in nginx.
+                if i < b.len() && !matches!(b[i], b' ' | b'\t' | b'\r' | b'\n' | b';' | b'{' | b')')
+                {
                     return Err(format!(
-                        "a quoted string not followed by a space, ';' or '{{' (line {})",
+                        "a quoted string not followed by a space, ';', '{{' or ')' (line {})",
                         line
                     ));
                 }
@@ -720,8 +724,13 @@ pub fn include_could_reach(inc: &Include, dir: &str) -> bool {
     match inc.form {
         Form::Directory => {
             // The directory and (NOT VERIFIED) its subdirectories: it reaches
-            // `dir`'s entries when it is `dir` or an ancestor of it.
-            p.len() <= d.len() && p.iter().zip(&d).all(|(a, b)| a == b)
+            // `dir`'s entries when it is `dir` or an ancestor of it, and a
+            // Sinter entry when it names one below `dir` (audit P2 R-L2).
+            if p.len() <= d.len() {
+                p.iter().zip(&d).all(|(a, b)| a == b)
+            } else {
+                p.iter().zip(&d).all(|(a, b)| a == b) && component_could_match_sinter(&p[d.len()])
+            }
         }
         Form::File | Form::Glob => {
             if p.len() <= d.len() {
@@ -1194,6 +1203,41 @@ mod tests {
                 "{src:?}: {e}"
             );
         }
+        // M-1 (P3 real-host): nginx 1.26.3 on Rocky Linux 10 followed the
+        // include in each of these configurations (an invalid directive in
+        // the included file made `nginx -t` fail, a valid one passed). The
+        // scanner must find the same include, and nothing else.
+        for (src, arg) in [
+            (
+                "events {}\nhttp {\nadd_header X \" \\\" \";\ninclude /d/bad/*.conf;\nadd_header Y \\\";\n}\n",
+                "/d/bad/*.conf",
+            ),
+            (
+                "events {}\nhttp {\nadd_header X ' \\' ';\nadd_header Z \"it's\";\ninclude bad/*.conf;\n}\n",
+                "bad/*.conf",
+            ),
+            (
+                "events {}\nhttp {\nadd_header X \"\\\"\";\ninclude /d/bad/*.conf;\nadd_header W \\\";\n}\n",
+                "/d/bad/*.conf",
+            ),
+            (
+                "events {}\nhttp { server { location ~ \\.php$ { return 404; } include /d/bad/*.conf; } }\n",
+                "/d/bad/*.conf",
+            ),
+        ] {
+            let inc = scan(&nginx(), src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+            assert_eq!(inc.len(), 1, "{src:?}: {inc:?}");
+            assert_eq!(inc[0].arg, arg, "{src:?}");
+        }
+        // R-L3: `)` right after a closing quote (an `if` condition) is read
+        // as nginx reads it, and the include after it is found.
+        let src =
+            "http { server { if ($http_x = \"b\") { return 404; } include conf.d/*.conf; } }\n";
+        let inc = scan(&nginx(), src).unwrap();
+        assert_eq!(inc.len(), 1, "{inc:?}");
+        assert_eq!(inc[0].arg, "conf.d/*.conf");
+        let src = "http { server { if ($http_x = 'b') { return 404; } } include conf.d/*.conf; }\n";
+        assert_eq!(scan(&nginx(), src).unwrap().len(), 1);
         // A `#` inside a word is not a comment (nginx), so a statement there
         // is not hidden.
         let src = "add_header X a#b;\ninclude conf.d/*.conf;\n";
@@ -1239,6 +1283,33 @@ mod tests {
             assert!(
                 check_placement(&live, &[], &[dir]).is_ok(),
                 "{pat} must not reach {dir}"
+            );
+        }
+        // R-L2: a directory literal that names a Sinter entry below the
+        // directory reaches it; one that names another entry does not.
+        let mk = |resolved: &str| Include {
+            arg: resolved.into(),
+            resolved: resolved.into(),
+            relative: false,
+            form: Form::Directory,
+            context: vec![],
+            span: (0, 0),
+            quote: None,
+            line: 1,
+            recursive: true,
+        };
+        for (path, reach) in [
+            ("/etc/httpd/conf.d/.sinter-vtree.Ab12Cd34", true),
+            ("/etc/httpd/conf.d/.sinter-stage.x/y", true),
+            ("/etc/httpd/conf.d/sites", false),
+            ("/etc/httpd/conf.d", true),
+            ("/etc/httpd", true),
+            ("/etc/other/.sinter-vtree.x", false),
+        ] {
+            assert_eq!(
+                include_could_reach(&mk(path), "/etc/httpd/conf.d"),
+                reach,
+                "{path}"
             );
         }
         // Nginx reads a matched path as a file, never a directory's

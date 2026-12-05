@@ -65,6 +65,7 @@ impl PublishTarget for TargetFs {
             )));
         }
         let bytes = self.read_nofollow_checked(path).map_err(fail)?;
+        let nlink = self.hard_links(path).map_err(fail)?;
         let after = self.inspect(path).map_err(fail)?;
         if after.kind != ObjKind::File
             || (
@@ -101,6 +102,7 @@ impl PublishTarget for TargetFs {
                 .map(|(n, v)| (n.clone(), v.clone()))
                 .collect(),
             label,
+            nlink,
         })
     }
 
@@ -208,6 +210,14 @@ impl PublishTarget for TargetFs {
     fn policy_label(&mut self, path: &str) -> Result<String, String> {
         self.policy_default_label(path)
     }
+
+    fn remove(&mut self, path: &str) -> Result<(), Fail> {
+        let permit = self.mutation_permit().map_err(fail)?;
+        // The caller re-checked the file's identity immediately before; the
+        // trusted-parent walk is repeated here (no symlinked parent).
+        self.check_trusted_parents_observed(path).map_err(fail)?;
+        self.remove_file(&permit, path).map_err(fail)
+    }
 }
 
 /// The controller clock of probe runs (monotonic).
@@ -252,7 +262,9 @@ impl super::probe::ProbeTarget for TargetFs {
     }
 
     fn clock_secs(&mut self) -> u64 {
-        controller_secs()
+        // A scripted target never sleeps: its clock is the waits it recorded,
+        // so the probe sees time pass exactly as the runner waited.
+        self.fake_clock_secs().unwrap_or_else(controller_secs)
     }
 
     fn wait(&mut self, secs: u64) {

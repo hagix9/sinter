@@ -1119,6 +1119,11 @@ impl TargetFs {
     pub fn fake_fs(&self) -> Option<crate::fakesys::FakeFs> {
         self.ex.fake_fs()
     }
+    /// The scripted target's recorded wait time (test support; `None` on a
+    /// real target).
+    pub fn fake_clock_secs(&self) -> Option<u64> {
+        self.ex.fake_clock_secs()
+    }
 
     pub fn target_uid(&self) -> u32 {
         self.target_uid

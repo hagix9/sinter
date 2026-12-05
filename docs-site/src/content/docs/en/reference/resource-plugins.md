@@ -19,6 +19,11 @@ Sinter v1.17.0 carries three first-party plugins, each with its catalog:
 | `firewalld` 0.2.0 | `firewalld.service`, `firewalld.port`, `firewalld.port_range`, `firewalld.protocol` | v1.12.0 and later |
 | `firewalld` 0.3.0 | the 0.2.0 types and `firewalld.interface`, `firewalld.source`, `firewalld.zone`; handler operation `reload` | v1.15.0 and later |
 
+v1.18.0 (not released yet) adds `nginx` 0.1.0, the first plugin in file format 2:
+`nginx.install` and `nginx.site`, with a validator and a reload handler. Its
+setup, recipe and limits are in the [Nginx plugin guide](/en/guides/nginx-plugin/).
+`sinter plugin install` refuses it, since only you can attest its validator.
+
 Catalogs from anyone else are not supported: a catalog is used only when it is one
 of the reviewed first-party catalogs compiled into this Sinter, and any other
 catalog is refused, even when it is pinned. A release before v1.12.0 refuses
