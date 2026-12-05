@@ -39,6 +39,16 @@ macro_rules! first_party_file {
 /// The first-party plugins of this release, ordered by id and version.
 pub const FIRST_PARTY_BUNDLE: &[EmbeddedPlugin] = &[
     EmbeddedPlugin {
+        id: "apache",
+        version: "0.1.0",
+        plugin_sha256: "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
+        plugin: first_party_file!("plugins/apache-0.1.0.plugin.toml"),
+        catalog_id: "apache",
+        catalog_version: "0.1.0",
+        catalog_sha256: "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31",
+        catalog: first_party_file!("catalogs/apache-0.1.0.catalog.toml"),
+    },
+    EmbeddedPlugin {
         id: "firewalld",
         version: "0.1.0",
         plugin_sha256: "47f33f171d239103cbb97450d17b57c857ce22436620ddf809fdd2be94948544",

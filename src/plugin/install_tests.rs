@@ -168,7 +168,7 @@ impl Fx {
         let l = self.list();
         l.plugins
             .iter()
-            .find(|p| p.version == v)
+            .find(|p| p.id == "firewalld" && p.version == v)
             .map(|p| p.status)
             .unwrap()
     }

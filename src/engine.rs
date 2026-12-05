@@ -327,6 +327,10 @@ pub struct Engine {
     pub(crate) reloaded_plugins: std::collections::BTreeSet<String>,
     /// Paths a restore of this run already handled (never restored twice).
     pub(crate) restore_handled: std::collections::BTreeSet<String>,
+    /// RECHECK-P3 R-L1 (v1.18.0 P4): per resource id, what an OD-P4
+    /// restore did with its publication; becomes the resource reason after
+    /// the handler phase.
+    pub(crate) restore_marks: BTreeMap<String, String>,
     /// Apply only: the model index of every resource dispatched in this run,
     /// in order (RECHECK2-P3 R2-M1: a restore without a reload is allowed
     /// only when every step after the publication is known to leave the
@@ -548,6 +552,7 @@ impl Engine {
             carry: None,
             stop: None,
             config_restores: BTreeMap::new(),
+            restore_marks: BTreeMap::new(),
             reloaded_plugins: std::collections::BTreeSet::new(),
             restore_handled: std::collections::BTreeSet::new(),
             dispatched: Vec::new(),
@@ -1122,6 +1127,18 @@ impl Engine {
         } else {
             (false, false)
         };
+        // RECHECK-P3 R-L1 (v1.18.0 P4): a published-then-restored config
+        // resource keeps change/verification of its publication step, and
+        // its reason says it was reverted (or not), in the existing optional
+        // `reason` key (no JSON key or enum value changes).
+        for r in out_results.iter_mut() {
+            if let Some(m) = self.restore_marks.remove(&r.id) {
+                r.reason = Some(match r.reason.take() {
+                    Some(old) if !old.is_empty() => format!("{}; {}", m, old),
+                    _ => m,
+                });
+            }
+        }
 
         // Manager synchronization at the end of the run (apply), or the
         // projection of it (plan). Skipped after any stop: a failed run never

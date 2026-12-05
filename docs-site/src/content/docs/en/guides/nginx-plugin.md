@@ -192,6 +192,15 @@ first, then the restore result:
 | `restore_failed` | The restore was attempted but failed (the result lists the files restored before the failure), or nginx did not come back on the previous configuration (or is not running: Sinter does not start it). |
 | `restore_unknown` | The restore or the reload after it could not be confirmed (exit 6). |
 
+The handler result also names the class of the restore (`restore_class=reload`,
+`needs_start` when nginx is no longer running, `impossible`, `failed` or `unknown`; when
+the reload never ran, the site's reason names `no_reload` or `no_reload_blocked`), and the
+`reason` of each site starts with `reverted: `, `reverted on disk: `, `reverted without a reload: ` or
+`not reverted: `. The [Apache plugin guide](/en/guides/apache-plugin/) explains each
+prefix. The JSON keys, enum values, statuses, reason codes and exit codes are
+unchanged; the `reason` and provenance strings are new text, and the provenance
+also names `service_after_restore=running`, `stopped` or `unknown`.
+
 If the reload never happens (a later resource failed, an earlier handler
 failed, or the run was cancelled with the handlers skipped), Sinter restores
 the files this run published for it without a reload, because nginx never

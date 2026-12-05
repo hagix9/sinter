@@ -187,6 +187,15 @@ probe は読み取り専用のコマンド (`ps`、`tail`、`date`) だけを使
 | `restore_failed` | 復旧を試みましたが失敗したか (失敗の前に戻したファイルを一覧にします)、nginx が前の設定で動いていることを確認できませんでした (nginx が停止している場合も含みます。Sinter は起動しません)。 |
 | `restore_unknown` | 復旧またはその後の reload を確認できませんでした (終了コード 6)。 |
 
+handler の結果は復旧の分類も示します (`restore_class=reload`、nginx が動いていない
+ときの `needs_start`、`impossible`、`failed`、`unknown`。reload が実行されなかったときは
+サイトの reason に `no_reload` か `no_reload_blocked` を示します)。各サイトの `reason` の先頭は `reverted: `、
+`reverted on disk: `、`reverted without a reload: `、`not reverted: ` のいずれかです。
+各接頭辞の意味は [Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
+JSON のキー、enum の値、status、reason code、終了コードは変わりません。`reason` と
+provenance の文字列は新しい文になり、provenance には `service_after_restore=running`、
+`stopped`、`unknown` も示します。
+
 reload が行われない場合 (後のリソースが失敗した、先の handler が失敗した、
 handler を飛ばす指定で実行を取り消した) は、nginx がまだ読み込んでいないので、
 Sinter はこの実行で公開したファイルを reload なしで戻します。結果は各リソースの

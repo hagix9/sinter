@@ -720,6 +720,38 @@ pipeline) and merged when its audit is done.
 | Handler / probe | `systemctl reload httpd|apache2` (graceful); probe = child generation change of the parent PID (measure per OS before registration). **NOT VERIFIED, blocks Apache registration (audit C-2):** when a graceful restart cannot bind a new `Listen`, the parent may exit ("no listening sockets available, shutting down") instead of keeping the old configuration as nginx does. Measurement item before registration: parent behaviour on bind failure (SELinux label and port in use). Design consequence now: a stopped service after the handler is `reload_failed`; the OD-P4 restore then **starts** the unit instead of reloading it; adding or changing `Listen` requires the SELinux port-label precheck and, once measured, a port-in-use precheck | — |
 | Refused | `LoadModule`, `LoadFile`, piped logs, `RewriteMap prg:`, `ScriptAlias`, CGI options, `Options Indexes FollowSymLinks` outside high-risk lint, `<Directory />` grants | — |
 
+#### 7.3.1 As implemented in P4 (apache 0.1.0, 2026-12-05)
+
+Measured before registration on Rocky Linux 10.2 aarch64 (native
+virtualization), httpd 2.4.63 (event MPM), SELinux enforcing (M0, no
+Sinter): `HTTPD_ROOT=/etc/httpd`, `SERVER_CONFIG_FILE=conf/httpd.conf`,
+`ServerRoot "/etc/httpd"` in the package's file, no `PidFile` directive
+(pidfile `/run/httpd/httpd.pid`), `ExecReload=httpd -k graceful`,
+`Restart=no`. A graceful restart keeps the parent process id, replaces every
+child (servers and the cgid daemon) within one second and rewrites the
+pidfile; the error log gets `AH00493: SIGUSR1 received.` and levels in the
+form `[module:level]`. `httpd -t -f <file>` resolves relative includes
+against `ServerRoot` (the directive in effect at that line, else the
+compiled default; `-d` replaces only the compiled default), never against
+the directory of `-f`. A directory-form `Include` reads subdirectories
+recursively; `*` does not match dot files. **Audit C-2 measured:** a
+graceful restart whose new `Listen` cannot be bound (port in use, or a port
+without the `http_port_t` label) makes `systemctl reload` exit 0, then the
+parent logs `no listening sockets available, shutting down` and exits
+(status 1, unit `failed`, `Restart=no`), leaving a stale pidfile; a reload
+of the stopped unit is refused and only a start brings it back.
+
+| Item | P4 decision | Why |
+|---|---|---|
+| Types | `apache.install` (package + unit from the profile) and `apache.vhost` with `name`, `port` (`<VirtualHost *:p>`, ≤4), `server_name` (first = `ServerName`, rest = `ServerAlias`), `document_root` (path_under `web_root`), `indexes` (`Options Indexes` / `None`); `<Directory>` always `AllowOverride None`, `Require all granted` | a subset of the row above; `Redirect`, `ProxyPass` and `apache.site` are not in 0.1.0 (no feature beyond the design) |
+| `Listen` | never rendered or managed; a vhost names ports the package's configuration already listens on | the measured parent exit comes from `Listen`; without it the port prechecks of the row above have nothing to check |
+| Profiles | `el10` only (Rocky Linux 10 aarch64); Debian/Ubuntu `os_unsupported` | not measured (OD-P10); the Debian main file takes `PidFile` and users from the envvars wrapper (refused: `$`), enabled sites are symbolic links the staged-tree mirror refuses, and the validator would need the wrapper's variables, which the catalog has no contract for. FakeTarget tests show these fail closed |
+| Validator | `/usr/sbin/httpd -t -f {staged_root_conf}`, the staged main at `<tree>/conf/httpd.conf` | measured exit 0/1; the main file may now be below the root (`verify_config`) |
+| Includes (R-L1) | dialect: line family, `Include`/`IncludeOptional`, server config level, base = profile `server_root`, literal may be a directory, relative includes read in place (`relative_in_tree = false`); the main file's every `ServerRoot` must be literal, absolute, at server level and equal to `server_root`, and a `PidFile` must equal the profile's pidfile | otherwise the scanner could not tell which files an include reads, or the probe would read another pidfile |
+| Probe | `child_generation` (`probe.child_generation@1`): the `worker_generation` criteria, the master named by `ps -o comm=` (`process = "httpd"`), Apache's notice and levels, an `emerg`/`alert` line decides only after 3 s or at the last poll | a stale pidfile naming a reused process id is not the master; a parent that exits after the alert is `reload_failed`, not `reload_not_effective` |
+| Load check | also not loaded when the pidfile was last written before the file | httpd rewrites the pidfile for each generation, while children can be replaced without a restart |
+| Restore after the parent exited | files restored, no second reload, `restore_failed` with `restore_class=needs_start`; Sinter does **not** start the unit | the row above says the restore starts the unit; starting is a mutate operation outside the approved catalog (`check`, `reload`), so P4 stops at the explicit class and the text "start the service by hand"; adding a start operation is an Owner decision |
+
 ### 7.4 Samba
 
 | | Initial | Future |
@@ -1167,3 +1199,51 @@ only; an independent audit is still required.
 Owner decisions: OD-P4 and OD-C9 approved 2026-12-05 and implemented
 (§6.9). Recorded, not implemented: install support for format-2 plugins
 with `attested_validator` (P3 refuses and documents the manual steps).
+
+### 15.6 P4 (2026-12-05, branch `work/v1.18.0-p4`, not released)
+
+Implemented as in §7.3.1 (DESIGN §38.20). Self-review only; an independent
+audit is still required.
+
+| Item | P4 | Where |
+|---|---|---|
+| Apache 0.1.0 | `apache.install`, `apache.vhost`, profile `el10` (Rocky Linux 10 aarch64); catalog `check` (`httpd -t -f`), `reload` (graceful) | `plugins/first-party/`, `src/plugin/mod.rs`, `src/plugin/v2.rs`, `src/plugin/bundle.rs` |
+| Renderer | `render.apache@1`, `apache.vhost`; never `Listen`/`Include`/`LoadModule`/`ServerRoot`/`PidFile` | `src/plugin/apache.rs` |
+| RECHECK-P2 R-L1 (includes) | `server_root` in `[type.config]` and the profile; relative includes against it, read in place (`relative_in_tree`); main-file `ServerRoot`/`PidFile` must match the profile; main file may be below the root | `src/plugin/include.rs` (`check_server_root`, `line_values`), `src/plugin/apache.rs` (`check_main`), `src/plugin/config_run.rs`, `src/plugin/v2.rs` |
+| Probe `child_generation` | named master (`ps ... comm=`), Apache log dialect, 3 s settle for `emerg`/`alert`, pidfile-mtime load criterion, stale pidfile = not running | `src/plugin/probe.rs`, `src/plugin/publish_fs.rs` |
+| Restore classes (Owner §5.2) | `restore_class=` reload, needs_start, impossible, failed, unknown on the handler; `no_reload`/`no_reload_blocked` in the resource reason; needs_start = files back, service stopped, never effective, not started | `src/plugin/run.rs` (`restore_class`, `restore_after_reload`) |
+| RECHECK-P3 R-L1 (output) | resource reason prefixes `reverted: `, `reverted on disk: `, `reverted without a reload: `, `not reverted: ` applied after the handler phase; JSON keys, enums, statuses and exit codes unchanged | `src/plugin/run.rs` (`resource_mark`), `src/engine.rs` (`restore_marks`) |
+| RECHECK3-P3 R3-L1 | the restore without a reload states what Sinter observes (its own run) and that a reload or restart by someone else in between is outside it; recommendation 1 (a load check before the restore) not implemented (LOW) | `src/plugin/run.rs` |
+
+Measured on the real host (Rocky Linux 10.2 aarch64, httpd 2.4.63, SELinux
+enforcing; implementer evidence `audit-artifacts/v1.18.0-impl/p4/`): first
+publication and change effective; idempotent apply; plan/audit without side
+effects (loaded, change, reload pending); unmanaged syntax error and a
+relative include against `ServerRoot` (`validation_failed`); `ServerRoot`
+moved away refused; WA-10 with a busy port and with a port outside
+`http_port_t` (`reload_failed`, `restore_class=needs_start`, unit stays
+failed until the operator starts it); a third-party edit before and after the
+reload (`publish_failed`/`restore_impossible`, edit kept); an old child kept
+past the drain window (`reload_not_effective`, `restored`, second graceful
+restart effective); later file / command / validated-file resource failures
+(M-2, R2-M1, R3-L2); the controller killed after publication (reload pending,
+re-validating apply); a stopped service (M-3, `needs_start`).
+
+Owner decisions open: a start operation for `needs_start` (the §7.3 row);
+Debian/Ubuntu registration; `Redirect`/`ProxyPass`.
+
+AUDIT-P4 remediation (CONDITIONAL GO): M-1 the restore without a reload
+reports a refused restore as `restore_class=impossible` (was `failed`); L-1
+the master is read after every restore class (no second reload unless every
+file is back) and the provenance names `service_after_restore=`; L-2 the
+start advice says the cause must be fixed first; L-3 a mixed nginx + apache
+product test of the no-reload allow-list; L-4 `OPTIONS` of
+`/etc/sysconfig/httpd` documented as a limitation (refusing a non-empty value
+would be a new check: Owner decision); L-5 the docs no longer say reason
+values are unchanged. Where: `src/plugin/run.rs`, `src/plugin/apache_tests.rs`,
+the guides.
+
+RECHECK-P4 (GO) N-1: when the reload after a restore is not confirmed, the
+master is read again (read-only), so `service_after_restore` reflects the
+state after that reload; RI-1: a test of the third-party-change variant of
+the restore without a reload (`impossible`).

@@ -25,17 +25,27 @@ pub enum ProbeKind {
     /// Master process unchanged, a worker generation started after the
     /// handler, the old generation drained (Nginx; measured in PoC T5/T6).
     WorkerGeneration,
+    /// v1.18.0 P4 (Apache httpd graceful restart, measured on Rocky Linux 10
+    /// with httpd 2.4.63): the same process criteria with the parent named
+    /// by its command name (a stale pidfile is left behind when the parent
+    /// exits), Apache's error-log notice and levels, a settle time before an
+    /// `emerg`/`alert` line decides (the parent may still exit), and the
+    /// pidfile modification time as a second load criterion (the parent
+    /// rewrites the pidfile for every configuration generation it starts).
+    ChildGeneration,
 }
 
 impl ProbeKind {
     pub fn id(self) -> &'static str {
         match self {
             ProbeKind::WorkerGeneration => "worker_generation",
+            ProbeKind::ChildGeneration => "child_generation",
         }
     }
     pub fn from_id(s: &str) -> Option<ProbeKind> {
         match s {
             "worker_generation" => Some(ProbeKind::WorkerGeneration),
+            "child_generation" => Some(ProbeKind::ChildGeneration),
             _ => None,
         }
     }
@@ -47,6 +57,24 @@ pub const MAX_DEADLINE_SECS: u64 = 60;
 pub const MAX_DRAIN_SECS: u64 = 300;
 /// Bytes of new error-log text the probe reads at most.
 pub const MAX_LOG_BYTES: u64 = 64 * 1024;
+/// `child_generation`: seconds after the handler during which an
+/// `emerg`/`alert` line of this restart does not decide yet. Measured
+/// (P4, WA-10): when a graceful restart cannot bind a new `Listen`, httpd
+/// logs `[mpm_event:alert] ... no listening sockets available, shutting
+/// down` and the parent exits shortly after; the probe waits so that the
+/// outcome is `reload_failed` (the service stopped), not
+/// `reload_not_effective` (the old configuration still serving).
+pub const CHILD_SETTLE_SECS: u64 = 3;
+
+/// Whether `s` is a process command name the probe may compare with
+/// (`ps -o comm=`): 1..=15 bytes of lowercase letters, digits, `.`, `_`, `-`.
+pub fn process_name_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 15
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
 
 /// Typed parameters of `worker_generation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +89,12 @@ pub struct WorkerGenerationParams {
     pub deadline_secs: u64,
     /// Extra seconds an old generation may take to drain.
     pub drain_secs: u64,
+    /// The probe kind (log dialect, settle time, load criteria).
+    pub kind: ProbeKind,
+    /// The master's command name: when set, a process is the master only if
+    /// its `ps -o comm=` is exactly this name (a stale pidfile naming a
+    /// reused process id is not the master; AUDIT-P3 L-2 re-evaluated).
+    pub process: Option<String>,
 }
 
 impl WorkerGenerationParams {
@@ -75,6 +109,9 @@ impl WorkerGenerationParams {
             || self.error_log.as_deref().is_some_and(|p| !path_ok(p))
         {
             return Err("probe paths must be absolute normal-form paths".to_string());
+        }
+        if self.process.as_deref().is_some_and(|p| !process_name_ok(p)) {
+            return Err("the probe's process name is not a plain command name".to_string());
         }
         if !(1..=MAX_DEADLINE_SECS).contains(&self.deadline_secs)
             || self.drain_secs > MAX_DRAIN_SECS
@@ -114,6 +151,7 @@ pub const TAIL: &str = "/usr/bin/tail";
 pub const MATCHPATHCON: &str = "/usr/sbin/matchpathcon";
 pub const DATE: &str = "/usr/bin/date";
 const PS_FORMAT: &str = "pid=,ppid=,etimes=";
+const PS_FORMAT_COMM: &str = "pid=,ppid=,etimes=,comm=";
 
 impl ProbeCommand {
     /// `/usr/bin/ps -o pid=,ppid=,etimes= -p <pid>`.
@@ -121,6 +159,19 @@ impl ProbeCommand {
         ProbeCommand {
             program: PS,
             args: vec!["-o".into(), PS_FORMAT.into(), "-p".into(), pid.to_string()],
+        }
+    }
+    /// `/usr/bin/ps -o pid=,ppid=,etimes=,comm= -p <pid>` (v1.18.0 P4: the
+    /// master check of a probe with a process name).
+    pub fn ps_pid_named(pid: u32) -> ProbeCommand {
+        ProbeCommand {
+            program: PS,
+            args: vec![
+                "-o".into(),
+                PS_FORMAT_COMM.into(),
+                "-p".into(),
+                pid.to_string(),
+            ],
         }
     }
     /// `/usr/bin/ps -o pid=,ppid=,etimes= --ppid <pid>`.
@@ -178,7 +229,10 @@ pub fn is_probe_shape(program: &str, args: &[String]) -> bool {
     let num = |s: &str| !s.is_empty() && s.len() <= 10 && s.bytes().all(|b| b.is_ascii_digit());
     match (program, args) {
         (PS, [o, f, sel, pid]) => {
-            o == "-o" && f == PS_FORMAT && (sel == "-p" || sel == "--ppid") && num(pid)
+            o == "-o"
+                && ((f == PS_FORMAT && (sel == "-p" || sel == "--ppid"))
+                    || (f == PS_FORMAT_COMM && sel == "-p"))
+                && num(pid)
         }
         (TAIL, [c, n, dd, path]) => {
             c == "-c"
@@ -247,6 +301,57 @@ pub fn parse_ps(out: &Output) -> Result<Vec<ProcRow>, String> {
             [] => return Err("an empty process listing line".to_string()),
             _ => return Err("a process listing line does not have three fields".to_string()),
         }
+    }
+    if rows.is_empty() {
+        return Err("exit 0 without a process".to_string());
+    }
+    Ok(rows)
+}
+
+/// Parse a `ps -o pid=,ppid=,etimes=,comm= -p <pid>` answer strictly: exit 0
+/// with one row of three decimal fields and a command name (the rest of the
+/// line, trimmed), or exit 1 with no output. Every other answer is unknown.
+pub fn parse_ps_named(out: &Output) -> Result<Vec<(ProcRow, String)>, String> {
+    if out.stdout_truncated {
+        return Err("the process listing was truncated".to_string());
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|_| "the process listing is not text".to_string())?;
+    match out.completion {
+        Completion::Exited(1) if text.trim().is_empty() => return Ok(Vec::new()),
+        Completion::Exited(0) => {}
+        _ => return Err("the process listing did not complete".to_string()),
+    }
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim_start();
+        let mut nums = [0u64; 3];
+        for n in nums.iter_mut() {
+            let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+            let f = &rest[..end];
+            if f.is_empty() || f.len() > 12 || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("a process listing line is not numeric".to_string());
+            }
+            *n = f
+                .parse()
+                .map_err(|_| "a process listing line is not numeric".to_string())?;
+            rest = rest[end..].trim_start();
+        }
+        let comm = rest.trim_end();
+        if comm.is_empty() {
+            return Err("a process listing line has no command name".to_string());
+        }
+        let (Ok(p), Ok(pp)) = (u32::try_from(nums[0]), u32::try_from(nums[1])) else {
+            return Err("a process id is out of range".to_string());
+        };
+        rows.push((
+            ProcRow {
+                pid: p,
+                ppid: pp,
+                etimes: nums[2],
+            },
+            comm.to_string(),
+        ));
     }
     if rows.is_empty() {
         return Err("exit 0 without a process".to_string());
@@ -349,8 +454,11 @@ pub enum LoadState {
         generation_start: i64,
         file_mtime: i64,
     },
-    /// No pidfile: no running master (the configuration is read at start).
-    NotRunning,
+    /// No running master (the configuration is read at start): no pidfile,
+    /// or (a probe with a process name) a stale pidfile naming `stale_pid`,
+    /// which is no process of that name. httpd leaves its pidfile behind
+    /// when the parent exits after a failed graceful restart (P4 WA-10).
+    NotRunning { stale_pid: Option<u32> },
     /// Anything not decidable; never treated as loaded.
     Unknown(String),
 }
@@ -363,7 +471,8 @@ impl LoadState {
                 "not loaded: the running worker generation started {} s before the file was last modified; an earlier reload failed, was not effective or did not run",
                 file_mtime - generation_start
             ),
-            LoadState::NotRunning => "not checked: no running master (the pidfile is absent); the service reads the file when it starts".to_string(),
+            LoadState::NotRunning { stale_pid: None } => "not checked: no running master (the pidfile is absent); the service reads the file when it starts".to_string(),
+            LoadState::NotRunning { stale_pid: Some(p) } => format!("not checked: no running master (the pidfile names {}, which is not a running process of the service: the service stopped without removing it); the service reads the file when it starts", p),
             LoadState::Unknown(why) => format!("unknown: {}", why),
         }
     }
@@ -378,17 +487,41 @@ impl LoadState {
 /// respawning would); a file modification time set back by hand (`cp -p`,
 /// `touch -d`) can hide a pending reload. Both are documented limits.
 pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> LoadState {
+    load_state_for(t, pidfile, mtime, ProbeKind::WorkerGeneration, None)
+}
+
+/// [`load_state`] for a probe kind and master process name (v1.18.0 P4).
+/// With a process name, a pidfile whose process id is no running process
+/// of that name is a stale pidfile: [`LoadState::NotRunning`]. For
+/// [`ProbeKind::ChildGeneration`] the file is also not loaded when the
+/// pidfile was last written before the file was modified: httpd rewrites
+/// its pidfile when it starts a configuration generation (start or graceful
+/// restart, measured on Rocky Linux 10), while its children can be replaced
+/// without a restart (idle-server maintenance), so the child ages alone
+/// could look newer than the configuration they run.
+pub fn load_state_for<T: ProbeTarget>(
+    t: &mut T,
+    pidfile: &str,
+    mtime: &str,
+    kind: ProbeKind,
+    process: Option<&str>,
+) -> LoadState {
     let Some(file_mtime) = timestamp_epoch(mtime) else {
         return LoadState::Unknown("the file's modification time is not understood".into());
     };
     let master = match pidfile_master(t, pidfile) {
         Ok(Some(m)) => m,
-        Ok(None) => return LoadState::NotRunning,
+        Ok(None) => return LoadState::NotRunning { stale_pid: None },
         Err(v) => return LoadState::Unknown(v.reason().unwrap_or_default()),
     };
-    match ps(t, ProbeCommand::ps_pid(master)) {
-        Ok(rows) if rows.len() == 1 && rows[0].pid == master => {}
-        Ok(_) => {
+    match master_row(t, master, process) {
+        Ok(Some(_)) => {}
+        Ok(None) if process.is_some() => {
+            return LoadState::NotRunning {
+                stale_pid: Some(master),
+            }
+        }
+        Ok(None) => {
             return LoadState::Unknown(format!(
                 "the pidfile names {}, which is not a running process",
                 master
@@ -415,7 +548,20 @@ pub fn load_state<T: ProbeTarget>(t: &mut T, pidfile: &str, mtime: &str) -> Load
     let Ok(oldest) = i64::try_from(oldest) else {
         return LoadState::Unknown("a worker age is out of range".into());
     };
-    let generation_start = now - oldest;
+    let mut generation_start = now - oldest;
+    if kind == ProbeKind::ChildGeneration {
+        let written = match t.file_mtime(pidfile) {
+            Ok(Some(m)) => m,
+            Ok(None) => {
+                return LoadState::Unknown("the pidfile disappeared during the check".into())
+            }
+            Err(e) => return LoadState::Unknown(format!("the pidfile's time: {}", e)),
+        };
+        let Some(written) = timestamp_epoch(&written) else {
+            return LoadState::Unknown("the pidfile's modification time is not understood".into());
+        };
+        generation_start = generation_start.min(written);
+    }
     // Both values are whole seconds rounded down: the start is certainly
     // before the modification only when it is a whole second earlier.
     if generation_start < file_mtime {
@@ -471,6 +617,30 @@ pub fn emergency_in(bytes: &[u8]) -> Emergency {
         Some(_) => Emergency::None,
         None if lines.iter().any(is_emerg) => Emergency::Unscoped,
         None => Emergency::None,
+    }
+}
+
+/// [`emergency_in`] for a probe kind. `child_generation` (Apache httpd):
+/// the notice that starts a restart is `AH00493: SIGUSR1 received.` (the
+/// graceful restart; measured), and a level is written as `[module:level]`
+/// (`[mpm_event:alert]`, `[:emerg]`, `[core:emerg]`), so a line counts when
+/// it holds `:emerg]` or `:alert]`.
+pub fn emergency_in_for(kind: ProbeKind, bytes: &[u8]) -> Emergency {
+    match kind {
+        ProbeKind::WorkerGeneration => emergency_in(bytes),
+        ProbeKind::ChildGeneration => {
+            let text = String::from_utf8_lossy(bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let is_notice =
+                |l: &str| l.contains(":notice] ") && l.contains(" AH00493: SIGUSR1 received.");
+            let is_emerg = |l: &&str| l.contains(":emerg]") || l.contains(":alert]");
+            match lines.iter().rposition(|l| is_notice(l)) {
+                Some(from) if lines[from..].iter().any(is_emerg) => Emergency::Scoped,
+                Some(_) => Emergency::None,
+                None if lines.iter().any(is_emerg) => Emergency::Unscoped,
+                None => Emergency::None,
+            }
+        }
     }
 }
 
@@ -562,6 +732,21 @@ pub fn decide_worker_generation(
     last: bool,
     notes: &mut Vec<String>,
 ) -> Verdict {
+    decide_generation(ProbeKind::WorkerGeneration, before, after, last, notes)
+}
+
+/// [`decide_worker_generation`] for a probe kind (v1.18.0 P4). For
+/// [`ProbeKind::ChildGeneration`] the error log is read with Apache's
+/// notice and levels, and an `emerg`/`alert` line of this restart decides
+/// only after [`CHILD_SETTLE_SECS`] (or at the last poll), so a parent that
+/// exits after it is `reload_failed`.
+pub fn decide_generation(
+    kind: ProbeKind,
+    before: &Before,
+    after: &After,
+    last: bool,
+    notes: &mut Vec<String>,
+) -> Verdict {
     // A missing or changed master: the service stopped or restarted.
     let Some(pm) = after.pidfile_master else {
         return Verdict::Failed(
@@ -585,8 +770,20 @@ pub fn decide_worker_generation(
     // Criterion 4: no [emerg]/[alert] in the new log bytes; never decides
     // success alone.
     match (&after.new_log, &after.log_skipped) {
-        (Some(bytes), _) if emergency_in(bytes) != Emergency::None => {
-            if emergency_in(bytes) == Emergency::Unscoped && !last {
+        (Some(bytes), _) if emergency_in_for(kind, bytes) != Emergency::None => {
+            let found = emergency_in_for(kind, bytes);
+            if found == Emergency::Scoped
+                && kind == ProbeKind::ChildGeneration
+                && after.since_handler_secs < CHILD_SETTLE_SECS
+                && !last
+            {
+                let n = "error-log emerg/alert after the restart notice: waiting for the parent to settle (it may exit)".to_string();
+                if !notes.contains(&n) {
+                    notes.push(n);
+                }
+                return Verdict::Pending;
+            }
+            if found == Emergency::Unscoped && !last {
                 // Possibly an earlier reconfiguration's late retries: wait
                 // for this one's notice (or the last poll); never success.
                 let n = "error-log [emerg]/[alert] without a reconfiguring notice yet: waiting"
@@ -597,7 +794,7 @@ pub fn decide_worker_generation(
                 return Verdict::Pending;
             }
             return Verdict::NotEffective(
-                "the error log has an [emerg] or [alert] line written after the handler"
+                "the error log has an [emerg] or [alert] line written after the handler, and the master is still running"
                     .to_string(),
             );
         }
@@ -761,6 +958,12 @@ pub trait ProbeTarget {
     /// Size and identity of a regular file, not following a final symbolic
     /// link (`None`: absent, not a regular file or not safely readable).
     fn log_stat(&mut self, path: &str) -> Option<LogStat>;
+    /// The `%y` modification time of a regular file, not following a final
+    /// symbolic link (`None`: absent). v1.18.0 P4: the pidfile criterion of
+    /// [`ProbeKind::ChildGeneration`]; a target without it cannot decide.
+    fn file_mtime(&mut self, _path: &str) -> Result<Option<String>, String> {
+        Err("the modification time cannot be read on this target".to_string())
+    }
     /// One fixed probe command.
     fn probe(&mut self, cmd: &ProbeCommand) -> Result<Output, String>;
     /// Seconds on the controller clock (monotonic within a run).
@@ -784,17 +987,58 @@ fn pidfile_master<T: ProbeTarget>(t: &mut T, path: &str) -> Result<Option<u32>, 
     }
 }
 
+/// The row of process `pid` when it is running (and, with a process name,
+/// has exactly that command name); `None` otherwise.
+fn master_row<T: ProbeTarget>(
+    t: &mut T,
+    pid: u32,
+    process: Option<&str>,
+) -> Result<Option<ProcRow>, Verdict> {
+    match process {
+        None => {
+            let rows = ps(t, ProbeCommand::ps_pid(pid))?;
+            Ok((rows.len() == 1 && rows[0].pid == pid).then(|| rows[0]))
+        }
+        Some(name) => {
+            let out = t
+                .probe(&ProbeCommand::ps_pid_named(pid))
+                .map_err(Verdict::Unknown)?;
+            let rows = parse_ps_named(&out).map_err(Verdict::Unknown)?;
+            Ok(match rows.as_slice() {
+                [(r, comm)] if r.pid == pid && comm == name => Some(*r),
+                [(r, _)] if r.pid == pid => None,
+                [] => None,
+                _ => {
+                    return Err(Verdict::Unknown(
+                        "the process listing is inconsistent".to_string(),
+                    ))
+                }
+            })
+        }
+    }
+}
+
 /// The running master named by the pidfile, if any (read-only; the restore
 /// of OD-P4 checks it before asking the service to reload again).
 pub fn running_master<T: ProbeTarget>(t: &mut T, pidfile: &str) -> Result<Option<u32>, String> {
+    running_master_named(t, pidfile, None)
+}
+
+/// [`running_master`] with the master's command name (a stale pidfile
+/// naming a reused process id is no running master).
+pub fn running_master_named<T: ProbeTarget>(
+    t: &mut T,
+    pidfile: &str,
+    process: Option<&str>,
+) -> Result<Option<u32>, String> {
     let m = match pidfile_master(t, pidfile) {
         Ok(Some(m)) => m,
         Ok(None) => return Ok(None),
         Err(v) => return Err(v.reason().unwrap_or_default()),
     };
-    match ps(t, ProbeCommand::ps_pid(m)) {
-        Ok(rows) if rows.len() == 1 && rows[0].pid == m => Ok(Some(m)),
-        Ok(_) => Ok(None),
+    match master_row(t, m, process) {
+        Ok(Some(_)) => Ok(Some(m)),
+        Ok(None) => Ok(None),
         Err(v) => Err(v.reason().unwrap_or_default()),
     }
 }
@@ -835,13 +1079,15 @@ pub fn run_worker_generation<T: ProbeTarget>(
             ),
             Err(v) => return (v, notes),
         };
-    match ps(t, ProbeCommand::ps_pid(master)) {
-        Ok(rows) if rows.len() == 1 && rows[0].pid == master => {}
-        Ok(_) => {
+    let process = params.process.as_deref();
+    match master_row(t, master, process) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
             return (
                 Verdict::Unknown(format!(
-                    "the pidfile names {}, which is not a running process before the handler",
-                    master
+                    "the pidfile names {}, which is not a running process{} before the handler",
+                    master,
+                    process.map(|p| format!(" named {}", p)).unwrap_or_default()
                 )),
                 notes,
             )
@@ -872,9 +1118,15 @@ pub fn run_worker_generation<T: ProbeTarget>(
             Err(v) => return (v, notes),
         };
         let m = match pm {
-            Some(p) => match ps(t, ProbeCommand::ps_pid(p)) {
-                Ok(rows) => rows.into_iter().find(|r| r.pid == p),
-                Err(v) => return (v, notes),
+            Some(p) => match process {
+                None => match ps(t, ProbeCommand::ps_pid(p)) {
+                    Ok(rows) => rows.into_iter().find(|r| r.pid == p),
+                    Err(v) => return (v, notes),
+                },
+                Some(_) => match master_row(t, p, process) {
+                    Ok(r) => r,
+                    Err(v) => return (v, notes),
+                },
             },
             None => None,
         };
@@ -908,7 +1160,7 @@ pub fn run_worker_generation<T: ProbeTarget>(
             log_skipped,
             log_uncertain,
         };
-        match decide_worker_generation(&before, &after, last, &mut notes) {
+        match decide_generation(params.kind, &before, &after, last, &mut notes) {
             Verdict::Pending => t.wait(POLL_SECS),
             v => return (v, notes),
         }
@@ -1096,6 +1348,8 @@ mod tests {
             error_log: None,
             deadline_secs: 5,
             drain_secs: 0,
+            kind: ProbeKind::WorkerGeneration,
+            process: None,
         };
         assert_eq!(
             p.pidfile().unwrap_err().code(),
@@ -1349,6 +1603,8 @@ mod tests {
             error_log: Some("/var/log/nginx/error.log".into()),
             deadline_secs: 5,
             drain_secs: 3,
+            kind: ProbeKind::WorkerGeneration,
+            process: None,
         }
     }
 
@@ -1854,7 +2110,10 @@ mod tests {
             LoadState::Loaded
         );
         // No pidfile: no running master.
-        assert_eq!(load(None, vec![]), LoadState::NotRunning);
+        assert_eq!(
+            load(None, vec![]),
+            LoadState::NotRunning { stale_pid: None }
+        );
         // Everything undecidable is Unknown, never Loaded.
         for (pf, answers) in [
             (Some("x\n"), vec![]),
@@ -1877,5 +2136,203 @@ mod tests {
             load_state(&mut t, "/run/nginx.pid", "not a time"),
             LoadState::Unknown(_)
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.18.0 P4: child_generation (Apache httpd graceful restart)
+    // -----------------------------------------------------------------------
+
+    /// Error-log lines of the real WA-10 measurement (Rocky Linux 10, httpd
+    /// 2.4.63; host and ports replaced): the graceful notice, then the bind
+    /// failure and the parent's exit.
+    const WA10_LOG: &str = "[Sat Dec 05 07:17:01.100000 2026] [mpm_event:notice] [pid 100:tid 100] AH00493: SIGUSR1 received.  Doing graceful restart\n(98)Address already in use: AH00072: make_sock: could not bind to address [::]:8009\n[Sat Dec 05 07:17:01.200000 2026] [mpm_event:alert] [pid 100:tid 100] no listening sockets available, shutting down\n[Sat Dec 05 07:17:01.200000 2026] [:emerg] [pid 100:tid 100] AH00019: Unable to open logs, exiting\n";
+    const GRACEFUL_OK: &str = "[Sat Dec 05 07:16:01.100000 2026] [mpm_event:notice] [pid 100:tid 100] AH00493: SIGUSR1 received.  Doing graceful restart\n[Sat Dec 05 07:16:01.200000 2026] [mpm_event:notice] [pid 100:tid 100] AH00489: Apache/2.4.63 configured -- resuming normal operations\n";
+
+    #[test]
+    fn p4_the_apache_log_dialect_scopes_emerg_and_alert_to_the_last_graceful_notice() {
+        let k = ProbeKind::ChildGeneration;
+        assert_eq!(emergency_in_for(k, WA10_LOG.as_bytes()), Emergency::Scoped);
+        assert_eq!(emergency_in_for(k, GRACEFUL_OK.as_bytes()), Emergency::None);
+        // A failure of an earlier restart followed by a clean one: scoped
+        // to the last notice, nothing counts.
+        let both = format!("{}{}", WA10_LOG, GRACEFUL_OK);
+        assert_eq!(emergency_in_for(k, both.as_bytes()), Emergency::None);
+        // Without the notice: unscoped.
+        let lone = "[x] [core:emerg] [pid 1] AH00020: something\n";
+        assert_eq!(emergency_in_for(k, lone.as_bytes()), Emergency::Unscoped);
+        // The nginx rules do not read Apache's levels, and the reverse.
+        assert_eq!(emergency_in(WA10_LOG.as_bytes()), Emergency::None);
+        let ng = "2026/12/04 [notice] 1#1: reconfiguring\n2026/12/04 [emerg] 1#1: bind() failed\n";
+        assert_eq!(emergency_in_for(k, ng.as_bytes()), Emergency::None);
+        assert_eq!(
+            emergency_in_for(ProbeKind::WorkerGeneration, ng.as_bytes()),
+            Emergency::Scoped
+        );
+    }
+
+    fn dk(a: &After, last: bool) -> Verdict {
+        decide_generation(
+            ProbeKind::ChildGeneration,
+            &before(),
+            a,
+            last,
+            &mut Vec::new(),
+        )
+    }
+
+    #[test]
+    fn p4_an_apache_emerg_waits_for_the_parent_to_settle_then_decides() {
+        // WA-10: the alert line is there, the parent still runs: pending
+        // during the settle time, then reload_not_effective if it still runs.
+        let mut a = after(vec![row(101, 100, 501)], 1);
+        a.new_log = Some(WA10_LOG.as_bytes().to_vec());
+        assert_eq!(dk(&a, false), Verdict::Pending);
+        a.since_handler_secs = CHILD_SETTLE_SECS;
+        assert!(matches!(dk(&a, false), Verdict::NotEffective(_)));
+        // At the last poll it decides at once.
+        a.since_handler_secs = 1;
+        assert!(matches!(dk(&a, true), Verdict::NotEffective(_)));
+        // The parent exited (stale pidfile, no such process): reload_failed,
+        // whatever the log says.
+        let mut gone = a.clone();
+        gone.master = None;
+        gone.workers.clear();
+        assert!(matches!(dk(&gone, false), Verdict::Failed(_)));
+        // The nginx kind decides a scoped emerg at once (unchanged).
+        let mut n = after(vec![row(101, 100, 501)], 1);
+        n.new_log =
+            Some(b"2026/12/04 [notice] 1#1: reconfiguring\n2026/12/04 [emerg] 1#1: x\n".to_vec());
+        assert!(matches!(d(&n, false), Verdict::NotEffective(_)));
+        // A clean graceful restart with a new generation is effective.
+        let mut ok = after(vec![row(201, 100, 0), row(202, 100, 0)], 1);
+        ok.new_log = Some(GRACEFUL_OK.as_bytes().to_vec());
+        assert_eq!(dk(&ok, false), Verdict::Effective);
+    }
+
+    #[test]
+    fn p4_the_named_ps_shape_and_parser_are_strict() {
+        let c = ProbeCommand::ps_pid_named(4242);
+        assert!(is_probe_shape(c.program(), c.args()));
+        assert_eq!(c.args()[1], "pid=,ppid=,etimes=,comm=");
+        // Only with -p, never with --ppid.
+        let bad: Vec<String> = ["-o", "pid=,ppid=,etimes=,comm=", "--ppid", "1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(!is_probe_shape(PS, &bad));
+        let rows = parse_ps_named(&exited(0, "    100       1    9000 httpd\n")).unwrap();
+        assert_eq!(rows, vec![(row(100, 1, 9000), "httpd".to_string())]);
+        let rows = parse_ps_named(&exited(0, "100 1 5 my prog\n")).unwrap();
+        assert_eq!(rows[0].1, "my prog");
+        assert!(parse_ps_named(&exited(1, "")).unwrap().is_empty());
+        for bad in ["100 1 9000\n", "x 1 2 httpd\n", "", "100 1\n"] {
+            assert!(parse_ps_named(&exited(0, bad)).is_err(), "{:?}", bad);
+        }
+        assert!(parse_ps_named(&exited(2, "")).is_err());
+        assert!(process_name_ok("httpd") && process_name_ok("apache2"));
+        for bad in ["", "Httpd", "a b", "abcdefghijklmnop", "a/b"] {
+            assert!(!process_name_ok(bad), "{:?}", bad);
+        }
+    }
+
+    struct NamedT {
+        pidfile: Option<Vec<u8>>,
+        pid_mtime: Option<String>,
+        answers: std::collections::VecDeque<Output>,
+    }
+    impl ProbeTarget for NamedT {
+        fn read_small(&mut self, _p: &str) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.pidfile.clone())
+        }
+        fn log_stat(&mut self, _p: &str) -> Option<LogStat> {
+            None
+        }
+        fn file_mtime(&mut self, _p: &str) -> Result<Option<String>, String> {
+            Ok(self.pid_mtime.clone())
+        }
+        fn probe(&mut self, c: &ProbeCommand) -> Result<Output, String> {
+            assert!(is_probe_shape(c.program(), c.args()));
+            self.answers
+                .pop_front()
+                .ok_or_else(|| "no answer".to_string())
+        }
+        fn clock_secs(&mut self) -> u64 {
+            0
+        }
+        fn wait(&mut self, _s: u64) {}
+    }
+
+    fn load_named(pid_mtime: Option<&str>, answers: Vec<Output>) -> LoadState {
+        let mut t = NamedT {
+            pidfile: Some(b"100\n".to_vec()),
+            pid_mtime: pid_mtime.map(str::to_string),
+            answers: answers.into(),
+        };
+        // The file's mtime = 1000.
+        load_state_for(
+            &mut t,
+            "/run/httpd/httpd.pid",
+            "1970-01-01 00:16:40.500 +0000",
+            ProbeKind::ChildGeneration,
+            Some("httpd"),
+        )
+    }
+
+    #[test]
+    fn p4_the_apache_load_check_needs_the_master_by_name_and_a_newer_pidfile() {
+        let m = |comm: &str| exited(0, &format!("100 1 9000 {}\n", comm));
+        let w = |age: u64| exited(0, &format!("101 100 {}\n", age));
+        let now = exited(0, "1100\n");
+        let after = Some("1970-01-01 00:16:45.000 +0000");
+        let before = Some("1970-01-01 00:16:30.000 +0000");
+        // Children younger, pidfile rewritten after the file: loaded.
+        assert_eq!(
+            load_named(after, vec![m("httpd"), w(50), now.clone()]),
+            LoadState::Loaded
+        );
+        // Children younger, pidfile older than the file: not loaded (the
+        // children were replaced without a restart).
+        assert!(matches!(
+            load_named(before, vec![m("httpd"), w(50), now.clone()]),
+            LoadState::NotLoaded {
+                generation_start: 990,
+                file_mtime: 1000
+            }
+        ));
+        // A stale pidfile: no such process, or another program.
+        for ans in [exited(1, ""), m("bash")] {
+            assert_eq!(
+                load_named(after, vec![ans]),
+                LoadState::NotRunning {
+                    stale_pid: Some(100)
+                }
+            );
+        }
+        // The pidfile time unreadable: unknown, never loaded.
+        let mut t = NamedT {
+            pidfile: Some(b"100\n".to_vec()),
+            pid_mtime: None,
+            answers: vec![m("httpd"), w(50), now].into(),
+        };
+        assert!(matches!(
+            load_state_for(
+                &mut t,
+                "/run/httpd/httpd.pid",
+                "1970-01-01 00:16:40.500 +0000",
+                ProbeKind::ChildGeneration,
+                Some("httpd")
+            ),
+            LoadState::Unknown(_)
+        ));
+        // running_master_named: a stale pidfile is no master.
+        let mut t = NamedT {
+            pidfile: Some(b"100\n".to_vec()),
+            pid_mtime: None,
+            answers: vec![m("python3")].into(),
+        };
+        assert_eq!(
+            running_master_named(&mut t, "/run/httpd/httpd.pid", Some("httpd")),
+            Ok(None)
+        );
     }
 }

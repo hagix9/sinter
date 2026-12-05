@@ -358,9 +358,10 @@ const ATTESTED_PLUGIN_SHA256: &str =
 
 #[test]
 fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
-    // Exactly four entries, each the digest of a repository file measured on
-    // real hosts: firewalld 0.1.0 (2026-11-01), 0.2.0 (2026-11-09) and 0.3.0
-    // (2026-11-20, v1.15.0 P7-R1), nginx 0.1.0 (v1.18.0 P3).
+    // Exactly five entries, each the digest of a repository file measured on
+    // real hosts: apache 0.1.0 (v1.18.0 P4), firewalld 0.1.0 (2026-11-01),
+    // 0.2.0 (2026-11-09) and 0.3.0 (2026-11-20, v1.15.0 P7-R1), nginx 0.1.0
+    // (v1.18.0 P3).
     const CATALOG_020: &str =
         include_str!("../../plugins/first-party/catalogs/firewalld-0.2.0.catalog.toml");
     let entries: Vec<(&str, &str, &str)> = FIRST_PARTY_CATALOGS
@@ -370,6 +371,11 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
     assert_eq!(
         entries,
         [
+            (
+                "apache",
+                "0.1.0",
+                "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31"
+            ),
             ("firewalld", "0.1.0", ATTESTED_CATALOG_SHA256),
             (
                 "firewalld",
@@ -388,7 +394,7 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
             ),
         ]
     );
-    assert_eq!(sha256_hex(CATALOG_020.as_bytes()), entries[1].2);
+    assert_eq!(sha256_hex(CATALOG_020.as_bytes()), entries[2].2);
     // Every catalog file in the repository is listed, and nothing else.
     let mut files: Vec<String> = std::fs::read_dir(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -401,6 +407,7 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
     assert_eq!(
         files,
         [
+            "apache-0.1.0.catalog.toml",
             "firewalld-0.1.0.catalog.toml",
             "firewalld-0.2.0.catalog.toml",
             "firewalld-0.3.0.catalog.toml",

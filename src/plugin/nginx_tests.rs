@@ -1292,7 +1292,23 @@ fn m2_a_later_resource_failure_restores_without_a_reload() {
         note
     );
     assert!(note.contains("resources docs: restored: "), "{}", note);
-    assert!(note.contains("no reload is needed"), "{}", note);
+    // RECHECK3-P3 R3-L1 (v1.18.0 P4): a fact about this run, not a claim
+    // that no one else reloaded the service.
+    assert!(
+        note.contains("Sinter did not reload or restart the service for these files in this run"),
+        "{}",
+        note
+    );
+    assert!(!note.contains("no reload is needed"), "{}", note);
+    // RECHECK-P3 R-L1 (v1.18.0 P4): the row says it was reverted.
+    let docs = r.resources.iter().find(|x| x.id == "docs").unwrap();
+    assert!(
+        docs.reason
+            .as_deref()
+            .is_some_and(|m| m.starts_with("reverted without a reload: ")),
+        "{:?}",
+        docs.reason
+    );
     assert_eq!(reloads(&r), 0);
     assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);
@@ -1790,7 +1806,23 @@ fn r2_m1_only_allow_listed_steps_after_the_publication_still_restore_without_a_r
         .expect("note")
         .clone();
     assert!(note.contains("resources docs: restored: "), "{}", note);
-    assert!(note.contains("no reload is needed"), "{}", note);
+    // RECHECK3-P3 R3-L1 (v1.18.0 P4): a fact about this run, not a claim
+    // that no one else reloaded the service.
+    assert!(
+        note.contains("Sinter did not reload or restart the service for these files in this run"),
+        "{}",
+        note
+    );
+    assert!(!note.contains("no reload is needed"), "{}", note);
+    // RECHECK-P3 R-L1 (v1.18.0 P4): the row says it was reverted.
+    let docs = r.resources.iter().find(|x| x.id == "docs").unwrap();
+    assert!(
+        docs.reason
+            .as_deref()
+            .is_some_and(|m| m.starts_with("reverted without a reload: ")),
+        "{:?}",
+        docs.reason
+    );
     assert_eq!(reloads(&r), 0);
     assert!(r.fake_fs.as_ref().unwrap().file_bytes(SITE).is_none());
     assert_eq!(r.status, crate::engine::AggregateStatus::ApplyFailed);

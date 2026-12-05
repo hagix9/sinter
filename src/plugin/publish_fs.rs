@@ -254,6 +254,17 @@ impl super::probe::ProbeTarget for TargetFs {
         })
     }
 
+    fn file_mtime(&mut self, path: &str) -> Result<Option<String>, String> {
+        self.check_trusted_parents_observed(path)
+            .map_err(|e| e.message)?;
+        let st = self.inspect(path).map_err(|e| e.message)?;
+        match st.kind {
+            ObjKind::Absent => Ok(None),
+            ObjKind::File => Ok(Some(st.mtime)),
+            other => Err(format!("{} is a {}", path, other.describe())),
+        }
+    }
+
     fn probe(
         &mut self,
         cmd: &super::probe::ProbeCommand,

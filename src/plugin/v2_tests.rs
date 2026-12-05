@@ -597,16 +597,17 @@ fn a_trusted_format2_plugin_that_is_not_first_party_is_refused() {
     let e = msg(s.load(&[("demo", "0.1.0")]));
     assert!(e.starts_with("plugin_refused: "), "{}", e);
     assert!(e.contains("not a first-party format-2 plugin"), "{}", e);
-    // The release registry lists exactly the measured format-2 plugin
-    // (nginx 0.1.0, v1.18.0 P3) and its profile data.
+    // The release registry lists exactly the measured format-2 plugins
+    // (apache 0.1.0, v1.18.0 P4; nginx 0.1.0, v1.18.0 P3) and their profile
+    // data.
     assert_eq!(
         super::v2::FIRST_PARTY_PLUGINS_V2
             .iter()
             .map(|(i, v, _)| format!("{}@{}", i, v))
             .collect::<Vec<_>>(),
-        ["nginx@0.1.0"]
+        ["apache@0.1.0", "nginx@0.1.0"]
     );
-    assert_eq!(super::v2::FIRST_PARTY_DATA.len(), 1);
+    assert_eq!(super::v2::FIRST_PARTY_DATA.len(), 2);
     for (f, sha, bytes) in super::v2::FIRST_PARTY_DATA {
         assert_eq!(sha256_hex(bytes), *sha, "{}", f);
     }
@@ -1953,7 +1954,11 @@ fn describe_shows_every_embedded_format1_plugin() {
     let src = super::describe::Sources::release();
     for e in super::bundle::FIRST_PARTY_BUNDLE {
         let r = super::describe::describe(&src, e.id, e.version, None).unwrap();
-        let want = if e.id == "nginx" { 2 } else { 1 };
+        let want = if e.id == "nginx" || e.id == "apache" {
+            2
+        } else {
+            1
+        };
         assert_eq!(r.plugin.format, want, "{}@{}", e.id, e.version);
         assert!(!r.plugin.types.is_empty());
         assert!(r

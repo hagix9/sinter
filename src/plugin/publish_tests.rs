@@ -1331,6 +1331,8 @@ fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
         error_log: None,
         deadline_secs: 10,
         drain_secs: 0,
+        server_root: None,
+        process: None,
     };
     let paths = ConfigPaths {
         dir: CONFD.into(),
@@ -1339,6 +1341,7 @@ fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
         live_read: vec![],
         pidfile: "/run/nginx.pid".into(),
         error_log: None,
+        server_root: None,
     };
     let derived =
         super::config_run::derive_config(&spec, &paths, MAIN, "sinter-site.conf", desired).unwrap();

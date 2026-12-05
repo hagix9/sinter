@@ -22,7 +22,7 @@
 use super::include::{
     check_include_roots, managed_include, relative_mirrors, rewrite_managed, scan, Include,
 };
-use super::probe::{LoadState, ProbeKind};
+use super::probe::LoadState;
 use super::publish::{self, Candidate, FileState, Inputs, PublishTarget, Rewrite, TreePlan};
 use super::reason::ReasonCode;
 use super::v2::{ConfigPaths, ConfigSpec, TypeInfoV2};
@@ -93,9 +93,16 @@ pub(crate) fn derive_config(
     file_name: &str,
     candidate: &[u8],
 ) -> std::result::Result<Derived, String> {
-    let d = super::nginx::dialect(&paths.main);
+    let d = dialect_of(spec, paths)?;
     let text = std::str::from_utf8(main_bytes)
         .map_err(|_| ReasonCode::PathRefused.msg(format!("{} is not valid UTF-8", paths.main)))?;
+    // v1.18.0 P4 (RECHECK-P2 R-L1): Apache resolves relative includes
+    // against ServerRoot and the probe reads the profile's pidfile, so the
+    // main file must keep both as the profile assumes.
+    if spec.render == super::apache::RENDER_VHOST {
+        let sr = paths.server_root.as_deref().unwrap_or_default();
+        super::apache::check_main(&d, text, sr, &paths.pidfile)?;
+    }
     let cand_text = std::str::from_utf8(candidate)
         .map_err(|_| ReasonCode::SchemaRefused.msg("the rendered file is not valid UTF-8"))?;
     let live_includes = scan(&d, text)?;
@@ -125,13 +132,16 @@ pub(crate) fn derive_config(
         .rsplit_once('/')
         .map(|(_, g)| g.to_string())
         .unwrap_or_default();
+    // The main file's path below the configuration root (`nginx.conf`;
+    // `conf/httpd.conf` for EL httpd): the staged tree keeps it.
     let main_rel = paths
         .main
-        .rsplit_once('/')
-        .map(|(_, b)| b.to_string())
+        .strip_prefix(&format!("{}/", paths.conf_root))
+        .map(str::to_string)
         .filter(|b| crate::fsvtree::relpath_ok(b))
-        .ok_or_else(|| ReasonCode::PathRefused.msg("the main file has no usable name"))?;
-    let _ = spec;
+        .ok_or_else(|| {
+            ReasonCode::PathRefused.msg("the main file is not below the configuration root")
+        })?;
     // The rewrite rescans the bytes the pipeline reads when it builds the
     // tree (they may differ from the bytes above if someone edited the main
     // file in between) and finds the managed include again; any doubt
@@ -159,6 +169,21 @@ pub(crate) fn derive_config(
         file_name: file_name.to_string(),
         rewrite,
     })
+}
+
+/// The include dialect of a config type's renderer on one target.
+fn dialect_of(
+    spec: &ConfigSpec,
+    paths: &ConfigPaths,
+) -> std::result::Result<super::include::DialectSpec, String> {
+    match spec.render.as_str() {
+        super::nginx::RENDER_SERVER => Ok(super::nginx::dialect(&paths.main)),
+        super::apache::RENDER_VHOST => match paths.server_root.as_deref() {
+            Some(sr) => Ok(super::apache::dialect(sr)),
+            None => Err(ReasonCode::PathRefused.msg("the OS profile names no server_root")),
+        },
+        other => Err(ReasonCode::SchemaRefused.msg(format!("unknown renderer {}", other))),
+    }
 }
 
 fn config_of<'a>(
@@ -240,6 +265,8 @@ impl Engine {
         let desired = match spec.render.as_str() {
             super::nginx::RENDER_SERVER => super::nginx::render_server(&values)
                 .map_err(|m| refused(ReasonCode::SchemaRefused, &res.id, m))?,
+            super::apache::RENDER_VHOST => super::apache::render_vhost(&values)
+                .map_err(|m| refused(ReasonCode::SchemaRefused, &res.id, m))?,
             other => {
                 return Err(refused(
                     ReasonCode::SchemaRefused,
@@ -291,8 +318,15 @@ impl Engine {
             && (live.mode & 0o7777) == spec.mode);
         // Caddy review H-1 / F-C1: after a failed reload the file is already
         // desired, so without this check a later run would report success.
-        let runtime = (!changed && spec.probe == ProbeKind::WorkerGeneration)
-            .then(|| super::probe::load_state(&mut self.fs, &paths.pidfile, &live.mtime));
+        let runtime = (!changed).then(|| {
+            super::probe::load_state_for(
+                &mut self.fs,
+                &paths.pidfile,
+                &live.mtime,
+                spec.probe,
+                spec.process.as_deref(),
+            )
+        });
         Ok(ConfigView {
             provenance,
             path,
@@ -329,7 +363,7 @@ impl Engine {
         if !v.changed && !v.reload_pending() {
             // AUDIT-P3 M-3: with no running master the running configuration
             // is not confirmed, so the result is never "verified".
-            let stopped = matches!(v.runtime, Some(LoadState::NotRunning));
+            let stopped = matches!(v.runtime, Some(LoadState::NotRunning { .. }));
             let mut r = result(
                 res,
                 sensitive,
@@ -762,7 +796,7 @@ pub(crate) fn audit_summary(v: &ConfigView) -> (bool, Vec<(String, String, Strin
         // is shown to run the file; not loaded, undecidable and not running
         // are drift on `runtime` (a file that matches on disk proves nothing
         // about the running configuration).
-        if v.reload_pending() || matches!(v.runtime, Some(LoadState::NotRunning)) {
+        if v.reload_pending() || matches!(v.runtime, Some(LoadState::NotRunning { .. })) {
             details.push((
                 "runtime".to_string(),
                 v.runtime.as_ref().map(|l| l.describe()).unwrap_or_default(),
