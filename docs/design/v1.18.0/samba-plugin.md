@@ -6,6 +6,8 @@
   §6.9 の OD-P4 共通復旧と検出）、§7.4（Samba の素案）、`apache-p4r1.md`（OD-A1、OD-A4）、`plugin-threat-model.md`、
   `low3-approval-binding.md` と `src/approved_plan.rs`（AB1）。共通の Core 拡張は `squid-config-directive.md` §3 と
   番号を共有する（C-1、C-6、C-7、C-8）。
+- 改訂: **R2（2026-12-06）** 対象を絞った再確認 `RECHECK-SAMBA-P5.md`（CONDITIONAL GO、新規 MEDIUM 2 / LOW 4 / INFO 2）を反映:
+  逐次公開の合流に連鎖の連続性（N-1）、キーの 3 分類と `write list` の常時明示（N-2）ほか。対応表は `DESIGN-REPORT.md` §11。
 - 改訂: **R1（2026-12-06）** 独立設計レビュー `REVIEW-SAMBA-P5.md`（CONDITIONAL GO、HIGH 3 / MEDIUM 7 / LOW 11 / INFO 4）を
   反映。指摘と変更箇所の対応は証跡の `DESIGN-REPORT.md` §10。新しい実機測定はしていない（測定が要る点は §21.2 の
   登録前の実機項目 / NOT VERIFIED に記録）。
@@ -69,7 +71,7 @@ renderer の実装方式は OD-S1（§22）。
 | C-10 | `config.ini@1` | INI 方言の reader / 編集器（§6）。方言データ（注釈文字、大文字小文字、同義語表、継続行の可否、include の名前） | MariaDB（将来、M1） |
 | C-11 | `include.ini@1` | INI の include の解決（辿る、root の中、深さ ≤ 4、循環拒否、マクロ・相対・glob の拒否） | — |
 | C-12 | `validator.effective_dump@1` | validator の出力の解析型: 既存の validator の契約（slot なし、`{staged_root_conf}` 1 つ）のまま `testparm -s -v` を **1 回**実行し、stdout（上限 4 MiB）の `[section]` と `key = value` を Core が解析して、データの許可リスト（§9.2）で判定する。apply だけ、mutation permit の下、staged の候補に対して。出力の形は登録前に測る（NOT VERIFIED） | — |
-| C-15 | `publish.shared_main@1` | 同じ型ファミリーの M3 資源が 1 つの main file を共有する公開（§6.3）。所有の主張は既存の `dnf_repository` の `Owners`（1 ファイルに複数の資源、他の種類の path 所有者とは衝突）と同じ形。各資源が自分の dispatch で live を再観測し、自分の塊だけを変えた候補を公開。`RestorePlan::merge` に「同じ shared-main ファミリーの同じパスは、run の最初の pre-image を復元先、最後の公開後の状態を再確認の基準にする」規則を追加 | — |
+| C-15 | `publish.shared_main@1` | 同じ型ファミリーの M3 資源が 1 つの main file を共有する公開（§6.3）。所有の主張は既存の `dnf_repository` の `Owners`（1 ファイルに複数の資源、他の種類の path 所有者とは衝突）と同じ形。各資源が自分の dispatch で live を再観測し、自分の塊だけを変えた候補を公開。`RestorePlan::merge` に「同じ shared-main ファミリーの同じパスは、run の最初の pre-image を復元先、最後の公開後の状態を再確認の基準にする」規則を追加。合流の条件として各公開の pre-image が直前の公開の post-image と一致すること（連鎖の連続性）を要求し、切れていれば `restore_impossible`（R2、N-1） | — |
 | C-16 | `precheck.deferred@1` | 同じ run の `depends_on` の資源が作る / 導入するもの（共有ディレクトリ、`smb.conf`、`smbclient`）は plan で「apply で確認」と表示し、dispatch の直前に plan と同じ規則（存在、symlink、mode、ラベル、probe の前提）で確認、満たさなければその資源を拒否 | Squid（任意） |
 | C-13 | `probe.smb_share_list@1` | §14。新しい接続で読まれることの確認（既存の接続は対象外） | — |
 | C-14 | `selinux.path_precheck@1` | 指定したパスの実ラベルの型が許可集合に入るか（`getfattr` / 既存の xattr の読み取り）、ポリシーの既定（`matchpathcon`）も記録、boolean は `getsebool` の固定 argv で読むだけ | — |
@@ -164,7 +166,11 @@ R1 で方式を決めた（独立レビュー H-3。OD-S16 で Owner に確認�
 5. handler（reload）は notify された run の最後に 1 回（既存の規則）。probe は run で変わった全共有を確かめる（§14）。
 6. 復元（OD-P4、§17）: 同じパスを複数の資源が公開した run では、`RestorePlan::merge` を C-15 の規則で合流する
    — **復元先は run の最初の公開の pre-image**（run の前の状態）、**再確認の基準は最後の公開後の状態**。live が
-   最後の公開後の状態のままのときだけ、run の前の状態へ 1 単位で戻す（部分的な復元はしない）。現行の
+   最後の公開後の状態のままのときだけ、run の前の状態へ 1 単位で戻す（部分的な復元はしない）。
+   **合流の条件（R2、再確認 N-1）**: 同じパスについて、各公開の pre-image（バイト、identity、所有者、mode、ラベル）が
+   **直前の公開の post-image と一致する**こと（連鎖の連続性）。一致しない = 2 つの公開の間に第三者が変更した場合は、
+   合流した計画を `restore_impossible`（何も書かない、部分的な復元もしない）にし、どの公開の間で連鎖が切れたかを結果に
+   示す。これで「第三者の変更は上書きしない」（`publish.rs` の restore、plugin-platform §6）を逐次公開でも保つ。現行の
    「published by two resources」= `restore_impossible` は shared-main ファミリーにだけこの規則で置き換え、他の場合は
    現行のまま。
 7. AB1 は資源ごとのまま（S2-8 を満たす）。ある資源の公開が他の資源の承認より前に出ることはない。
@@ -193,11 +199,11 @@ EL では導入しても smb / nmb は inactive・disabled のまま（**実測*
 | `comment` | text(≤ 64、印字可能 ASCII、`%`・`\`・`#`・`;` 不可) | 空 | — |
 | `read_only` | bool | true | **false は `valid_users`（空でない）が必須**（R1、H-1）。`write_list` だけでは不可（Samba の `write list` は `read only = no` のとき書き込みを制限しない = 文書、未測定 NV。登録前に 1 回測る §21.2） |
 | `valid_users` | list<unix_name>（≤ 32） | 空（描画しない、§9.2） | `[a-z_][a-z0-9_-]{0,31}`、`@group` 可。`root`、`nobody`、実効の `guest account`（§9.2 の判定で読む）は不可 |
-| `write_list` | list<unix_name> | 空 | 同上。**`read_only: true` のときだけ**（読み取り専用の共有に書ける利用者を足す意味だけで使う）。`read_only: false` と併用は拒否 |
+| `write_list` | list<unix_name> | 空（**空でも `write list =` を常に明示**して `[global]` の値を打ち消す。R2、N-2） | 同上。**`read_only: true` のときだけ**（読み取り専用の共有に書ける利用者を足す意味だけで使う）。`read_only: false` と併用は拒否 |
 | `guest_ok` | bool | false | true は `read_only = true` かつ `write_list` が空が必須（R1、H-1。`allow_guest_write` は初期版に無い、OD-S4） |
 | `browseable` | bool | true | — |
 | `hosts_allow` | list<cidr>（≤ 16） | 空（描画しない、§9.2） | CIDR のみ（名前不可）。指定時は `hosts deny = 0.0.0.0/0 ::/0` を併記（IPv6 CIDR と `::/0` の受理は登録前に測る、NV） |
-| `create_mask` | octal | 指定なし（描画しない = `[global]` を継承、§9.2） | 上限 0775（other の書き込みビット不可） |
+| `create_mask` | octal | 指定なし（**上限つきの継承**、§9.2 の規則 2b: `[global]` の値が上限以内なら継承、超えれば「継承値 AND 上限」を描画。R2、N-2） | 上限 0775（other の書き込みビット不可） |
 | `directory_mask` | octal | 指定なし（同上） | 上限 0775 |
 | `state` | enum present/absent | present | absent はデータを消さない（§1） |
 
@@ -252,7 +258,10 @@ reload では待ち受けが変わらず、restart で初めて 127.0.0.1 / ::1 
 | unit の `$SMBDOPTIONS`（EL `/etc/sysconfig/samba`、Ubuntu `/etc/default/samba`） | C-6 で値が空であることを要求（`-s`/`--configfile` で別の設定を読ませられる）。環境ファイルは静的文法、systemd の manager environment も確認 | unit の `ExecStart=… $SMBDOPTIONS`、`EnvironmentFile=-/etc/default/samba`（Ubuntu **実測**）。EL は `EnvironmentFile=-/etc/sysconfig/samba`、`SMBDOPTIONS=""`（**実測**、§20.1） |
 | systemd の drop-in | 拒否（C-6） | OD-A4 と同じ |
 | `add share command`、`change share command`、`delete share command` | 拒否（R1、M-2）。権限のあるリモート利用者が RPC で共有を作成・変更でき、通常は `smb.conf` を書き換えるスクリプトを呼ぶ = Sinter の外の書き込み経路 | 文書 |
-| `*script`、`*command` の全般（`[global]` の `add user script` 等を含む） | Sinter の共有に効くものは §9.2 の許可リストで拒否。`[global]` だけに効く管理用のもの（例 `panic action`、Ubuntu 既定 = 実測）は報告だけ（Sinter の共有の安全に影響しない）。どちらに当たるかの一覧はデータ（`plugin-platform.md` §7.4 の `*script`/`*command` 拒否を Sinter の共有について維持） | 文書 + 既定ファイル |
+| `*script`、`*command` の全般（`[global]` の `add user script` 等を含む） | Sinter の共有に効くものは §9.2 の許可リストで拒否。`[global]` だけに効く管理用のもの（例 `panic action`、Ubuntu 既定 = 実測）は報告だけ（Sinter の共有の安全に影響しない）。
+ただし認証・利用者の写像を変えるもの（`username map script`、`username map`、`add machine script` 等。写像で root や
+`valid users` の利用者に至りうる）は「Sinter の共有に効く」側に置き、`username map script` は拒否、`username map`（ファイル）は
+高リスクの表示（ファイルの中身は読まない）とする（R2、N-L3）。どちらに当たるかの一覧はデータ（`plugin-platform.md` §7.4 の `*script`/`*command` 拒否を Sinter の共有について維持） | 文書 + 既定ファイル |
 | `net conf` / `net usershare` で作られた共有 | §9.3 | — |
 
 ### 9.2 `[global]` の既定値・重複による迂回への対策（R1 で改訂: 方向つきの固定キーと許可リスト）
@@ -263,10 +272,18 @@ reload では待ち受けが変わらず、restart で初めて 127.0.0.1 / ::1 
 `create mask = 0600`、`hosts allow = 10.0.0.0/8`）にも働く。R1 の規則（独立レビュー H-2）:
 
 1. **許可方向の固定キー（renderer が常に明示する）**: `read only`、`guest ok`、`guest only = no`、`browseable`、
-   `wide links = no`、`force create mode = 0`、`force directory mode = 0`。これらは Sinter の値が安全側の上限なので、
+   `wide links = no`、`force create mode = 0`、`force directory mode = 0`、**`write list`**（R2、N-2: 書ける利用者を **足す**
+   キーなので許可方向。利用者の `write_list` を、指定が無ければ空の `write list =` を常に描き、`[global]` の
+   `write list = @staff` 等で読み取り専用の共有に書き込みが足されるのを防ぐ）。これらは Sinter の値が安全側の上限なので、
    明示して `[global]` の緩い値を打ち消す。
-2. **制限方向のキー（利用者が指定したときだけ描画、指定が無ければ `[global]` を継承）**: `valid users`、`invalid users`、
-   `write list`、`read list`、`hosts allow` / `hosts deny`、`follow symlinks`、`create mask`、`directory mask`。
+2. **制限方向のキー（利用者が指定したときだけ描画、指定が無ければ `[global]` を継承）**: `valid users`、`read list`、
+   `hosts allow` / `hosts deny`、`follow symlinks`。
+   **2b. 上限つきのキー（R2、N-2: 継承値が Sinter の上限以内のときだけ継承）**: `create mask`、`directory mask`（上限 0775 =
+   other の書き込みなし）、`invalid users`（下限 `root` を必ず含む）。利用者が指定しなければ、`[global]` の値が上限以内なら
+   描画せず継承し、超えれば mask は「継承値 AND 0775」、`invalid users` は「`[global]` の値 + `root`」を描画する（どちらも
+   `[global]` より緩くならず、Sinter の上限も満たす）。`[global]` の値が判定できない形なら拒否。R1 で `invalid users = root` の
+   常時描画をやめたのは `[global]` の値を上書きして緩めるためで、R2 の「`[global]` の値 + `root`」で両方を満たす（N-L3）。
+   規則 2 と 2b のキーで、
    利用者が指定した値が **実効の `[global]` の値より緩い** 場合（例: `[global]` の `create mask = 0600` に対し 0644、
    `[global]` の `hosts allow` に無い CIDR、`[global]` の `invalid users` の利用者を含む `valid_users`、`follow symlinks = no`
    に対する yes）は plan で明示し **拒否**（OD-S14 で Owner に確認。代替は高リスクの印つきで許す）。緩いかどうかの判定は
@@ -274,8 +291,10 @@ reload では待ち受けが変わらず、restart で初めて 127.0.0.1 / ::1 
    `hosts allow`、`+group` 等）は拒否。
 3. **許可リストによる実効値の判定（C-12、apply の validator の段。OD-S12 (c)、R1 で照会型から変更）**: staged の候補に
    対して `testparm -s -v {staged_root_conf}` を **1 回**実行し、出力の全パラメータを解析する。Sinter の各共有について、
-   共有レベルの **全パラメータ** を許可リスト（データ: キーごとに「renderer の値」「`[global]` の継承値（規則 2）」
-   「既定値のまま」のどれを期待するか）で判定し、**一覧に無いキーが既定値以外なら `validation_failed`**（何も公開しない）。
+   共有レベルの **全パラメータ** を許可リスト（データ: キーごとに「renderer の値」「`[global]` の継承値（規則 2、2b の
+   上限内に限る）」「既定値のまま」「**閉じた許容値の集合**（R2、N-L1: 印刷系など Sinter の共有の安全に無関係なキーで、
+   各 OS の既定の `[global]` が既定値以外にするもの。例 EL の `cups options` は共有レベルかどうかを含め P-2 で測る）」の
+   どれを期待するか）で判定し、**一覧に無いキーが既定値以外なら `validation_failed`**（何も公開しない）。
    これで `dfree command`、`get/set quota command`、`print command`・`printable`、`msdfs root`/`msdfs proxy`、`magic output`、
    `available`、`veto files`、`vfs objects`、`force user`、`root preexec` などが `[global]` や include から入っても検出される
    （拒否リストの穴をふさぐ、独立レビュー M-2）。既定値の表は版ごとに `testparm -s -v` の空の設定の出力から作る
@@ -318,7 +337,8 @@ Sinter が自分で次を判定する（C-10/C-11 の読み取り結果に対し
   EL では「`service` 部品の起動・有効化により、管理外の共有 `[homes]`（`read only = No`、実測）・`[printers]`・`[print$]` が
   有効になる」（§9.4 の静的評価の結果を使う）。推奨構成として、firewalld の資源（別プラグイン）を `samba.install` より前に
   置く例を文書に載せる。
-- 保証の時点（R1、L-11）: Samba は接続ごとに設定を読み直す（実測）。Sinter の評価が保証するのは apply の公開の時点の実効設定
+- 保証の時点（R1、L-11）: Samba は新しい接続で設定を読む（実測は共有の追加が reload なしで新しい接続の一覧に出たこと。
+  接続ごとに読み直すという一般化は文書。R2、N-I2）。Sinter の評価が保証するのは apply の公開の時点の実効設定
   だけで、後から include 先や管理外の行が変わると、次の plan / audit まで分からない（その時点の新しい接続に直ちに効く）。
   `plugin-threat-model.md` への TP の追加（include を辿る評価、管理外設定による保証の弱化、保証の時点）は、この設計の範囲
   （新しい 2 文書と plugin-platform の状態行だけ）の外なので、main session への提案として DESIGN-REPORT に記録した。
@@ -416,7 +436,7 @@ handler（reload）の後、deadline（≤ 30 s）まで:
 3. browseable でない共有、パラメータだけの変更（`read only` 等、コメント以外）は 2 で確かめられない。**これを成功に
    するのは承認済みの OD-P5（「正の効果 probe があるときだけ成功」）の例外にあたるので、OD-S8 として Owner の判断に出す**
    （R1、M-1）。選択肢: (a) 例外を認め、一覧の取得の成功と、一覧の Disk の共有の集合が候補の browseable な共有の集合
-   （管理外を含む）と一致することを条件に成功とし、結果に別の注記コード `effect_partially_confirmed`（パラメータの効果は
+   （管理外を含む）**と、読み取り済みの利用者共有（usershares、§9.3。R2、N-L2）の和**と一致することを条件に成功とし、結果に別の注記コード `effect_partially_confirmed`（パラメータの効果は
    公開前の §9.2 の判定に頼り、接続では確認していない）を付ける。(b) 例外を認めず `reload_unknown`（失敗 → OD-P4 の復元）。
    この場合、パラメータだけの変更は Samba では常に失敗になり、実質的に適用できない。(c) 認証つきの probe（実際に接続して
    `read only` 等を確かめる。V3 の秘密の経路が要る）まで、パラメータだけの変更を初期版から外す。推奨は (a)。
@@ -488,7 +508,7 @@ handler（reload）の後、deadline（≤ 30 s）まで:
 - Samba 固有の注意: 公開の時点で新しい接続には新しい設定が効く（§12）。したがって「reload の失敗」より前に影響は出ている。
   復元も公開の時点で効く。plan / 結果の文はこれを明記する。
 - 同じ `smb.conf` を複数の資源が公開した run の復元（R1、H-3）: §6.3 (a) の 6。C-15 の合流規則で run の最初の pre-image へ
-  1 単位で戻す（live が最後の公開後の状態のときだけ）。
+  1 単位で戻す（live が最後の公開後の状態で、各公開の pre-image が直前の公開の post-image と一致するときだけ。R2、N-1）。
 - smbd が停止した場合（reload で停止する事象は M0 では起きなかった = 測定範囲では NOT OBSERVED）: C-8 の条件で一度だけ start、
   満たさなければ `needs_start`（start 操作はカタログ、trust file で任意）。Samba の C-8 の判定（R1、L-5）: Samba は既定の
   ログ量で失敗の行を書かない（実測）ので、ログの fatal 目印は使わない。条件は `Type=notify` の unit が start の後に
@@ -550,7 +570,7 @@ EL9 = Rocky 9.9 と Alma 9.9（両方で同じ値を実測）、EL10 = Rocky 10.
 | 導入直後の状態 | smb / nmb とも inactive・disabled（実） | 同（実） | smbd・nmbd が active・enabled、0.0.0.0 / [::] の 139・445 で待ち受け（実） | smbd active・enabled、nmbd inactive・enabled（実） | 文（EL と同じ見込み） |
 | reload | PID・子・`InvocationID` 不変、既定のログに記録なし、新しい共有が一覧に出る（実） | 同（実） | 同（実） | 同（実） | NV |
 | reload なしの反映 | 設定ファイルの変更が直後の新しい接続に効く（実） | 同（実） | 同（実） | 同（実） | NV |
-| 読めない設定 + reload | 動作を続け、前の一覧のまま（実） | 同（実） | 同（実） | 同（実） | NV |
+| 読めない設定 + reload | 動作を続け、前の一覧のまま（実。判別力なし = §12、P-3） | 同（実） | 同（実） | 同（実） | NV |
 | `interfaces` の変更 | reload では待ち受け不変、restart で 127.0.0.1 / ::1 だけ（実） | 同（実） | 同（実） | 同（実） | NV |
 | aarch64 | NV（パッケージはある見込み = 文） | NV | NV | NV | NV |
 
@@ -570,12 +590,14 @@ EL9 = Rocky 9.9 と Alma 9.9（両方で同じ値を実測）、EL10 = Rocky 10.
 | S-U3 | include: 絶対・相対（拒否）・`%` マクロ（拒否）・存在しない（拒否）・root の外・symlink・循環・深さ超え、塊の中・直後の include の拒否 |
 | S-U4 | 別経路: `config backend = registry`、`registry shares`、`include = registry`、`config file`、`$SMBDOPTIONS` が空でない・環境ファイルの不正な文法・drop-in → 拒否 |
 | S-U5 | フィールドの検証: 名前・パス（`share_root` の外、`%`、空白）、`read_only: false` で `valid_users` 空（`write_list` だけを含む）→ 拒否、`read_only: false` + `write_list` → 拒否、`guest_ok: true` + `write_list` → 拒否、`valid_users`/`write_list` に `nobody`・実効の `guest account` → 拒否、mask の上限、`root` の利用者、SMB1、`restrict anonymous = 2` → 拒否 |
-| S-U6 | 許可リストの判定（C-12）: 期待値と違う（`[global]` の `force user`、include で差し込まれた `guest ok`、`dfree command`、`msdfs proxy`、`vfs objects`）→ `validation_failed`、公開なし。**`[global]` の厳しい値（`valid users`、`invalid users`、`hosts allow`、`follow symlinks = no`、`create mask = 0600`）を Sinter が緩めない**: 利用者が指定しなければ描画しない、緩い指定は拒否（H-2）。`testparm -s -v` の出力が解析できない・上限超え → `validation_failed` |
-| S-U11 | C-15: 同じ `smb.conf` に 2 つの共有と `samba.global` を逐次公開、2 つ目の資源の拒否で 1 つ目は残る、AB1 の `check_dispatch` は資源ごと、同じパスの復元が run の最初の pre-image に 1 単位で戻る、最後の公開後に第三者が変えていれば復元しない、他の path 所有者（`file`）との衝突 |
+| S-U6 | 許可リストの判定（C-12）: 期待値と違う（`[global]` の `force user`、include で差し込まれた `guest ok`、`dfree command`、`msdfs proxy`、`vfs objects`）→ `validation_failed`、公開なし。**`[global]` の厳しい値（`valid users`、`invalid users`、`hosts allow`、`follow symlinks = no`、`create mask = 0600`）を Sinter が緩めない**: 利用者が指定しなければ描画しない、緩い指定は拒否（H-2）。**`[global]` の緩い値を
+継承しない**（R2、N-2）: `[global]` の `write list = @staff` は空の `write list =` で打ち消す、`create mask = 0777` /
+`directory mask = 0777` は 0775 を描画、`invalid users` は `[global]` の値 + `root`。閉じた許容値の集合のキー（N-L1）は通る。`testparm -s -v` の出力が解析できない・上限超え → `validation_failed` |
+| S-U11 | C-15: 同じ `smb.conf` に 2 つの共有と `samba.global` を逐次公開、2 つ目の資源の拒否で 1 つ目は残る、AB1 の `check_dispatch` は資源ごと、同じパスの復元が run の最初の pre-image に 1 単位で戻る、最後の公開後に第三者が変えていれば復元しない、**資源 A と B の公開の間に第三者が管理外の部分を変えた → 連鎖が切れて `restore_impossible`、何も書かない**（R2、N-1）、他の path 所有者（`file`）との衝突 |
 | S-U12 | C-16: 同じ run の `directory` → `samba.share` で plan が「apply で確認」、dispatch でディレクトリが無い / symlink / 型違い → 拒否。`depends_on` が無ければ plan で拒否 |
 | S-U13 | 継続行（L-8）: 注釈の行末 `\`、BEGIN の直前の行末 `\`、見出しの直前の行末 `\` → 曖昧なので拒否（Samba の扱いは登録前に測る） |
 | S-U14 | 利用者共有の名前の衝突 → 拒否、`usershare allow guests = yes` → 高リスク表示、AppArmor の smbd profile が enforce → 拒否、plan の diff に管理外の行の内容が出ない |
-| S-U7 | probe（C-13）: 一覧に現れる → 成功、現れない → `reload_not_effective`、接続不可・解析不可 → `reload_unknown`、PID / `InvocationID` の変化 → `reload_failed` |
+| S-U7 | probe（C-13）: 一覧に現れる → 成功、現れない → `reload_not_effective`、利用者共有が一覧にある場合も期待集合に含めて一致（R2、N-L2）、接続不可・解析不可 → `reload_unknown`、PID / `InvocationID` の変化 → `reload_failed` |
 | S-U8 | 復旧: OD-P4 の各分岐（`restored`、`restore_failed`、`restore_not_attempted`）、第三者の変更があれば復元しない、同じパスの複数資源（S-U11） |
 | S-U9 | plan / audit で validator・許可リストの判定・`smbclient`・`smbcontrol`・reload を実行しない（FakeTarget のコマンド記録で 0 回） |
 | S-U10 | `state: absent` で共有ディレクトリへの操作が 0 回（FakeTarget の記録）、結果の文に「データは削除しない」 |
@@ -628,7 +650,7 @@ EL9 = Rocky 9.9 と Alma 9.9（両方で同じ値を実測）、EL10 = Rocky 10.
 
 | ID | 論点 | 選択肢 | 推奨 |
 |---|---|---|---|
-| **OD-P7** | 管理方式（Samba。`plugin-platform.md` §13 の OD-P7 は Squid の M4 についての問いなので、ここでは「製品ごとの管理方式」として同じ ID を使う。R1、L-3） | (a) M3（`smb.conf` の印つき section）、(b) M1+M2（Sinter 所有の 1 ファイルに全共有を書き、`smb.conf` に include 1 行）、(c) M4（全体管理） | **(a)**。(b) は 1 ファイルにまとめても複数資源の集約（§6.3）と実効評価（§9）の量は同じで、include の位置（最後の section の中に入ると、その section の続きとして読まれる）の規則が増える（R1、L-4 で理由を訂正）。(c) は既定の `[global]` を失う |
+| **OD-S18**（R2 で ID を分離。R1 までの「OD-P7（Samba）」） | 管理方式（Samba。`plugin-platform.md` §13 の OD-P7 は Squid の M4 についての問いなので、Samba は別の ID にする。R2、N-L4） | (a) M3（`smb.conf` の印つき section）、(b) M1+M2（Sinter 所有の 1 ファイルに全共有を書き、`smb.conf` に include 1 行）、(c) M4（全体管理） | **(a)**。(b) は 1 ファイルにまとめても複数資源の集約（§6.3）と実効評価（§9）の量は同じで、include の位置（最後の section の中に入ると、その section の続きとして読まれる）の規則が増える（R1、L-4 で理由を訂正）。(c) は既定の `[global]` を失う |
 | **OD-P10** | 登録する OS / arch | (a) 実測した OS × x86_64 だけ、(b) 文書の情報で aarch64・RHEL も登録 | **(a)** |
 | OD-S1 | renderer の実装 | (a) データ駆動の `config.ini@1`（方言・同義語・固定キーをデータ）、(b) Samba 専用の Rust renderer（Nginx / Apache と同じ形） | **(a)**（ADR 0008 Decision 2。MariaDB の M1 でも使える） |
 | OD-S2 | 共有ディレクトリの root と作成 | (a) `share_root` = `/srv/samba` 固定、作成は利用者が built-in `directory` で、(b) root をプロファイルで複数、(c) プラグインが作成 | **(a)**。(c) は「再帰的な権限変更をしない」と境界が曖昧になる |
@@ -667,5 +689,5 @@ EL9 = Rocky 9.9 と Alma 9.9（両方で同じ値を実測）、EL10 = Rocky 10.
 | 独立監査と修正（複数回の往復、過去の P3 / P4 の実績） | 3〜4 |
 | **合計** | **およそ 25〜33 人日**（R1 で見直し。初版 19〜26。既存計画の 5〜7 人日は表 1 枚の段階の見積り。共有部品 C-1・C-6・C-8 の 3〜4 人日を Squid 側で数えれば 22〜29。aarch64 の測定は別項目 = 承認後） |
 
-依存: OD-P7・OD-P10・OD-S1・OD-S8・OD-S12・OD-S16 の決定 → C-1・C-6・C-8（Squid と共有、先に着手する側）→ C-10〜C-16 → データ → 登録前の実機項目（§21.2）→ 受入。
+依存: OD-S18・OD-P10・OD-S1・OD-S8・OD-S12・OD-S16 の決定 → C-1・C-6・C-8（Squid と共有、先に着手する側）→ C-10〜C-16 → データ → 登録前の実機項目（§21.2）→ 受入。
 AB1・OD-P4・§6.9 の検出は既存のまま（承認形式は変えない）。ユーザー・passdb（V3 の秘密の経路）には依存しない。

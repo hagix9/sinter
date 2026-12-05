@@ -6,6 +6,9 @@
   §6.9 の検出）、§7.6（Squid の素案）、`apache-p4r1.md`（OD-A1 の一度だけの start、OD-A4 の実行時検査）、
   `plugin-threat-model.md`、`low3-approval-binding.md` と `src/approved_plan.rs`（AB1）。
 - 関連: Samba の詳細設計 `samba-plugin.md`（共通の Core 拡張 C-1〜C-6 を共有する。§3）。
+- 改訂: **R2（2026-12-06）** 対象を絞った再確認 `RECHECK-SQUID-P7.md`（CONDITIONAL GO、新規 MEDIUM 4 / LOW 6 / INFO 3）を反映:
+  `to_linklocal` の代替を廃止し組み込みに無い版は登録しない（N-M1）、和集合の上限を全 allow に（N-M2）、P-10 の基準点の再定義
+  （N-M3）、OD-Q12 にパッケージ導入時の `-z`（N-M4）ほか。対応表は `DESIGN-REPORT.md` §11。
 - 改訂: **R1（2026-12-06）** 独立設計レビュー `REVIEW-SQUID-P7.md`（CONDITIONAL GO、HIGH 4 / MEDIUM 9 / LOW 8 / INFO 5）を
   反映。指摘と変更箇所の対応は証跡の `DESIGN-REPORT.md` §10。新しい実機測定はしていない（測定が要る点は §10.2 の
   登録前の実機項目 / NOT VERIFIED に記録）。
@@ -61,6 +64,9 @@ Samba（P5）と共有する機能に「共有」と書く。番号は `samba-pl
 宛先 port）は製品名を持たないが「HTTP forward proxy の領域」の述語で、第三者の proxy 製品も同じ述語を選べる（R1、L-2）。
 P7b の `src/` 差分ゼロは、R1 で P7a に入れた部品（M4 の必須先頭規則と宛先の述語 H-4、目印の位置 M-4、表記のテンプレート M-7、
 `m4_keep` M-3、組み込み名の保護 H-1、範囲の正規化と上限 H-2）を前提に成立する（独立レビュー I-1）。
+規則言語の構造（否定の記号 `!`、`define NAME TYPE VALUES...` の引数の位置、action の語の集合をデータの `actions` から取ること）は
+Core の汎用の規則言語の前提として固定する（R2、N-L4。`zetagate` もこの構造の上で注釈・キーワード・表記・値の文法を変える。
+構造自体が違う製品は P7a の対象外で、将来の別 capability）。
 第三者のプラグイン（OD-P3、後の工程）は述語を **追加** できるだけで、第一者の述語の削除・緩和は検証で拒否する
 （`plugin-platform.md` §7.6 の規則を維持）。
 
@@ -91,7 +97,8 @@ rules = { rule = "http_access", define = "acl", actions = ["allow", "deny"] }
 condition_types = { src = "source_cidr", port = "dest_port", method = "method", dstdomain = "dest_domain" }
 # 組み込み名（R1: 管理外の行がこの名前を acl で定義・追記したら拒否 = H-1。版ごとに測定してデータに入れる = M-2）
 condition_builtin = { all = "any", localhost = "source_loopback", to_localhost = "dest_loopback",
-                      to_linklocal = "dest_linklocal", manager = "unknown" }
+                      to_linklocal = "dest_linklocal", manager = "unknown", CONNECT = "method:CONNECT" }
+                      # R2（N-L1）: 既定ファイルは `acl CONNECT` を定義せずに使う（M0 = 実）。完全な一覧は版ごとに NV-4
 # 値の文法（R1、M-7。Core は文法の名前だけを知る）
 value_grammar = { src = ["cidr", "range"], port = ["port", "port_range"] }
 acl_options = []                  # `-i`、`-n`、`--` 等は拒否（R1、L-4）
@@ -102,8 +109,9 @@ listener_directives = ["http_port", "https_port", "ftp_port", "icp_port", "htcp_
 reject_keywords = ["if", "else", "endif"]   # R1、M-7
 macro_open = "${"
 log_line_prefix = { time = "YYYY/MM/DD HH:MM:SS", worker = "kidN| " }   # R1、M-4
-m4_head = ["deny !safe_ports", "deny CONNECT !ssl_ports", "deny manager", "deny to_localhost", "deny to_linklocal"]  # R1、H-4
-m4_keep = {}                      # プロファイルごと。例: Ubuntu `logfile_rotate = "0"`（R1、M-3、OD-Q13）
+m4_head = ["deny !{safe_ports}", "deny CONNECT !{ssl_ports}", "deny manager", "deny to_localhost", "deny to_linklocal"]  # R1、H-4
+# R2（N-L2）: `{safe_ports}`・`{ssl_ports}` は Core が `sinter_safe_ports`・`sinter_ssl_ports` の acl として、データの
+# `safe_ports`・`ssl_ports`（+ 利用者の `connect_ports`）の値から描く。`m4_keep` は OS ごとに違うのでプロファイルに置く（N-L6）
 
 [directive]
 http_port = "managed"
@@ -183,7 +191,7 @@ C-2 で実効設定の行の列を作り、C-4 で次を作る。
 
 1. 条件定義（`acl NAME TYPE VALUES...`）: 同名の定義は出現順に値を追記、型が違えば拒否（Squid 自身も拒否する見込み、
    NOT VERIFIED）。組み込み名はデータの意味を使う。**管理外の行が組み込み名（`condition_builtin` の全キー: `all`、
-   `localhost`、`to_localhost`、`to_linklocal`、`manager` ほか）を `acl` で定義・追記していたら拒否**（`schema_refused`。
+   `localhost`、`to_localhost`、`to_linklocal`、`manager`、`CONNECT`。版ごとの完全な一覧は NV-4）を `acl` で定義・追記していたら拒否**（`schema_refused`。
    R1、H-1: 例 `acl localhost src 0.0.0.0/0` で既定の `allow localhost` を全開放にする迂回）。Squid が組み込み名への追記を
    実際に受け付けるかは登録前に測る（NV）が、結果に関わらず拒否（fail closed）。Sinter の acl 名（`sinter_*`）を管理外の行が
    定義・追記していたら拒否（**値の水増しによる迂回の防止**）。
@@ -192,15 +200,19 @@ C-2 で実効設定の行の列を作り、C-4 で次を作る。
    acl のオプション（`-i`、`-n`、`--`）は拒否。名前解決・外部照会を伴う型（`dst`、`srcdomain`、`external`、`proxy_auth` 等。
    データの `acl_types_refused`）は定義で拒否、それ以外のデータに無い型（`time`、`arp` 等）は `unknown` 条件（P-8）（R1、L-4）。
 3. **IPv4 を埋め込む IPv6 範囲（R1、H-2）**: `::ffff:0:0/96`（v4-mapped）、`::/96`（v4-compatible）、`64:ff9b::/96`（NAT64）、
-   `2002::/16`（6to4）ほか、データの閉じた一覧の範囲は、IPv4 に正規化して IPv4 の規則で判定する。一覧の範囲と重なるが
-   正規化できない値（範囲の一部だけ、範囲をまたぐ）は拒否。Squid が v4-mapped の値で IPv4 クライアントに一致するかは
+   `2002::/16`（6to4）ほか、データの閉じた一覧の範囲は、IPv4 に正規化して IPv4 の規則で判定する。正規化の **前に** `::1`
+   （loopback）と `::`（未指定）を除き、loopback の判定と P-3 の私用一覧を優先する（R2、N-L3: `::1` は `::/96` に含まれる）。
+   一覧の範囲の中で、埋め込みの境界（96 ビット等）以上の長さの prefix（例 `::ffff:10.0.0.0/104`）は正しく正規化する。
+   境界より短い prefix で一覧の範囲とそろわない値・一覧の範囲をまたぐ値は拒否。Squid が v4-mapped の値で IPv4 クライアントに一致するかは
    登録前に測る（NV）が、結果に関わらずこの規則で判定する。
 4. 規則（`http_access ACTION [!]NAME...`）: 出現順の列。各規則の条件を意味（`source_cidr` の集合、`source_loopback`、`any`、
    `unknown` ほか）に解決。未定義の名前は拒否。`source_loopback`（組み込み `localhost`）は **制限する source（loopback 集合
    `127.0.0.0/8`、`::1`）** として数える（R1、M-2）。
-5. **source 集合の大きさの上限（R1、H-2）**: 各 `allow` の否定でない source 条件の値を和集合にし、データの閉じた私用・特殊範囲
+5. **source 集合の大きさの上限（R1、H-2。R2、N-M2 で全 allow に拡張）**: **実効設定のすべての `allow`** の否定でない source 条件の
+   値を 1 つの和集合にし（allow ごとの上限も残す）、データの閉じた私用・特殊範囲
    （下の P-3）を除いた **公開アドレス空間の部分の大きさ** を数える。上限（初期案: IPv4 は /16 相当 = 65536 アドレス以下、IPv6 は
-   /32 相当以下。データ、第三者は厳しくするだけ）を超えれば拒否。/8 を 255 個並べる等の分割による迂回を防ぐ。値の個数は
+   /32 相当以下。データ、第三者は厳しくするだけ）を超えれば拒否。/8 を 255 個並べる、公開 /16 を多数の allow に分ける等の
+   分割による迂回を防ぐ。値の個数は
    条件定義 1 つにつき ≤ 256、実効設定の全 acl 値で ≤ 4096（超えれば拒否。評価の計算量の上限を兼ねる）。
 
 ### 6.2 述語（Core の閉じた集合、データが選ぶ）
@@ -216,17 +228,21 @@ C-2 で実効設定の行の列を作り、C-4 で次を作る。
 | P-7 | `managed_rules_reachable` | Sinter の規則より前に、条件 `any` の規則（`deny all` / `allow all`）が無い（到達できない規則の拒否） | 選択 |
 | P-8 | `unknown_condition_in_allow → refuse_unless_source_restricted` | `allow` に `unknown` の条件（例: 認証、時間）があっても、P-3 の source 制限が無ければ拒否（未知の条件を制限と数えない） | 選択 |
 | P-9 | `listener_extra_zero` | 受け口以外のネットワーク入口（`icp_port` 等、データで列挙）が 0 以外なら拒否 | 選択 |
-| P-10（R1、H-4） | `deny_before_first_allow(dest_loopback)`、`deny_before_first_allow(dest_linklocal)` | 最初の `allow` より前に、否定なしの `deny` で条件が宛先 loopback（組み込み `to_localhost`）だけの規則と、宛先 link-local（`to_linklocal`）だけの規則がある。既定ファイルの `deny to_localhost`（Ubuntu・EL10 は有効、EL9 は注釈 = M0 の既定ファイルで確認、§10.1 T-D1 で表にする）を M4 / M1 で弱めない。proxy 経由で自ホストの loopback サービスや link-local のメタデータ端点に届く経路を閉じる | 選択 |
+| P-10（R1、H-4） | `deny_before_first_allow(dest_loopback)`、`deny_before_first_allow(dest_linklocal)` | **基準点（R2、N-M3）= source が loopback 集合に収まらない最初の `allow`**（`source_loopback` だけを source に持つ `allow localhost manager`・`allow localhost` は基準点にならない）。その基準点より前に、否定なしの `deny` で条件が宛先 loopback（組み込み `to_localhost`）だけの規則と、宛先 link-local（`to_linklocal`）だけの規則がある。loopback のクライアントは proxy を通さずに自ホストの loopback サービスへ届くので、loopback の allow を先に置いても新しい到達経路は増えない。cache manager は P-11 が loopback に限る。Ubuntu 24.04 / 26.04・EL10 の既定の順序（`allow localhost manager` → `deny manager` → `deny to_localhost` → `deny to_linklocal`、M0 = 実）はこの定義で P-10 を満たす見込みで、T-D1 の表で確かめる（R1 の「最初の allow」では既定ファイルが拒否される = 再確認の指摘どおり）。既定ファイルの `deny to_localhost`（Ubuntu・EL10 は有効、EL9 は注釈 = M0 の既定ファイルで確認、§10.1 T-D1 で表にする）を M4 / M1 で弱めない。proxy 経由で自ホストの loopback サービスや link-local のメタデータ端点に届く経路を閉じる | 選択 |
 | P-11（R1、H-4） | `allow_condition_requires(manager → source_loopback)` | cache manager の組み込み名 `manager` を条件に持つ `allow` は、条件に `source_loopback` を含む場合だけ許す（既定の `allow localhost manager`）。それ以外の `allow ... manager` は拒否 | 選択 |
 
 - 述語は **生成した規則だけでなく実効設定の全体**に適用する（finding D の指摘への対応）。管理外の行が原因の
   拒否は「管理外の行（ファイル:行）が述語 P-n に反する」と示し、行の内容は伏せる。
-- M4 では Core が描画時にデータの `m4_head`（Squid: `deny !Safe_ports`、`deny CONNECT !SSL_ports`、`deny manager`、
+- M4 では Core が描画時にデータの `m4_head`（Squid: `deny !sinter_safe_ports`、`deny CONNECT !sinter_ssl_ports`、`deny manager`、
   `deny to_localhost`、`deny to_linklocal`）を先頭、`deny all` を末尾に必ず書き、P-1・P-4・P-5・P-10・P-11 を満たす。利用者の
   規則はその間に入る（R1、H-4: 初版は `deny to_localhost`・`deny manager` を落とし、既定より弱かった）。`m4_head` の各行は
-  述語で検証される（データが規則を減らしても描画後の評価で拒否される）。`to_linklocal` が組み込み名として無い版
-  （Squid 5.5 の扱いは NV、§10.2 NV-4）は、データで `acl sinter_linklocal dst 169.254.0.0/16 fe80::/10` を描く代替を選ぶ
-  （`dst` は管理外では拒否する型だが、Sinter が IP リテラルだけで書く場合に限る。名前解決は起きない）。測れない版は登録しない。
+  述語で検証される（データが規則を減らしても描画後の評価で拒否される）。**R2（N-M1）**: R1 の
+  「`to_linklocal` が無い版は Sinter が `dst` の acl を描く」代替は廃止する（データ・述語で表現されず、型ごとの由来による
+  例外は Core に製品専用の分岐を招く）。`to_linklocal` が組み込み名に無い版、または一覧が測れない版は **M4 でも登録しない**
+  （NV-4、OD-Q14）。EL9（Squid 5.5）の既定ファイルは `to_linklocal` を使っていない（M0 = 実）ので、EL9 の登録は NV-4 の結果に
+  依存する（OD-P10）。
+- M4 の `m4_head` は `deny manager` を含み `allow localhost manager` を含まないので、M4 では loopback からの cache manager も
+  拒否される（既定より厳しい。利用者の規則は `m4_head` の後なので戻せない）。plan と文書にこの機能差を表示する（R2、N-L2）。
 - 第三者のデータは述語を足せるだけ（第一者の述語の削除・引数の緩和は拒否）。
 
 ### 6.3 接続元 ACL、CONNECT、非 loopback の受け口
@@ -375,8 +391,12 @@ PID が変わらないので「master の開始時刻 vs ファイルの mtime�
   start（`squid.install` の `service` 部品の start、C-8 の一度だけの start）すると vendor unit が `-z` を伴う。`cache_dir` を
   実効設定で拒否するので新しいキャッシュの初期化は起きない見込みだが、`cache_dir` 無しの `-z` の副作用（`/var/spool/squid` の
   前後差分）は測定していない（NV-6）。→ OD-Q12 で Owner に示す。推奨: 測定で無害と確認するまで Ubuntu では C-8 の自動 start を
-  無効にして `needs_start` だけを返し、`squid.install` の start も行わない（導入直後の Ubuntu はパッケージが自動起動する =
-  実測、§12.1。Sinter は既に動いている unit を reload するだけ）。
+  無効にして `needs_start` だけを返し、`squid.install` の start も行わない。
+- **R2（N-M4）パッケージ導入時の `-z`**: 導入直後の Ubuntu は active・enabled（M0 = 実）で、vendor unit の start は
+  `ExecStartPre ... -z` を伴うので、Sinter の `squid.install` の package 部品が導入した時点で `-z` が走っていると読める
+  （M0 の導入後の状態からの推定。パッケージの postinst は読んでいない = NV-6）。上の推奨（Sinter は start しない）でも、
+  導入を起点とする `-z` の経路が残る。→ OD-Q12 に (d)（Ubuntu では package 導入を対象外にし、導入済みのホストだけを扱う）と
+  (e)（導入時の `-z` をパッケージ既定の挙動として受け入れる）を加えた。NV-6 に「導入の前後の `/var/spool/squid` の差分」を加える。
 
 ## 9. SELinux、AB1、副作用の禁止
 
@@ -407,8 +427,8 @@ PID が変わらないので「master の開始時刻 vs ファイルの mtime�
 | T-N2 | P7b の commit で `src/` の差分ゼロ（commit 単位の検査を報告書に記録） |
 | T-T1 | トークナイザ: 行継続・`if`・`${}`・二重引用の file・`#` を含む引数・制御文字・非 UTF-8・上限超え → 拒否。fuzz 往復（管理外のバイトの保持、M1） |
 | T-I1 | include: glob、入れ子、循環、深さ超え、root の外、相対（拒否）、一致しない glob（Squid は FATAL = 実測。実効評価でも拒否し、M1 で Sinter のファイルを消すと glob が 0 件になる配置は `state: absent` の plan で拒否）。R1（M-1）: glob の展開はバイト順、許す文字集合の外のファイル名（大文字、`~`、非 ASCII 等）は拒否 |
-| T-R1 | 述語 P-1〜P-11 の陽性・陰性（管理外の `allow all` が include より前・後、`deny all` の後の Sinter の規則、否定だけの allow、`0.0.0.0/0`、`::/0`、短い prefix、`sinter_*` の追記、未定義の名前、型の不一致）。R1 の陰性: 組み込み名の再定義・追記（`acl localhost src 0.0.0.0/0`、`acl to_localhost dst ...`、`acl manager ...`。H-1）、v4-mapped・v4-compatible・NAT64・6to4 の範囲（`::ffff:0:0/96` ほか）と範囲をまたぐ値（H-2）、/8 を多数並べた分割和集合・個数上限超え（H-2）、公開 IPv4 /15・IPv6 /31（H-3）、`deny to_localhost` の欠落・`allow` の後への移動（H-4）、`allow ... manager` で loopback 以外（H-4）、acl のオプション・拒否する型（`dst <名前>`）（L-4） |
-| T-D1（R1、M-2） | M0 で取得した 6 つの既定 `squid.conf`（EL9 ×2、EL10 ×2、Ubuntu 24.04、26.04。証跡 `m0/`）に P-1〜P-11 を当てた **期待結果の表**（OS × 述語 → 通る / 拒否 / 理由）を fixture にして固定。Ubuntu の M1 成立（OD-P7）と EL9 の `allow localnet` 有効の扱いをこの表で示す |
+| T-R1 | 述語 P-1〜P-11 の陽性・陰性（管理外の `allow all` が include より前・後、`deny all` の後の Sinter の規則、否定だけの allow、`0.0.0.0/0`、`::/0`、短い prefix、`sinter_*` の追記、未定義の名前、型の不一致）。R1 の陰性: 組み込み名の再定義・追記（`acl localhost src 0.0.0.0/0`、`acl to_localhost dst ...`、`acl manager ...`。H-1）、v4-mapped・v4-compatible・NAT64・6to4 の範囲（`::ffff:0:0/96` ほか）と範囲をまたぐ値（H-2）、/8 を多数並べた分割和集合・個数上限超え（H-2）、公開 IPv4 /15・IPv6 /31（H-3）、**複数の allow に分けた公開 /16 の合計が上限を超える（R2、N-M2）**、`::1`・`::` が `::/96` の正規化で IPv4 にならない・`::ffff:10.0.0.0/104` は正しく正規化（R2、N-L3）、`acl CONNECT ...` の再定義（R2、N-L1）、`deny to_localhost` の欠落・`allow` の後への移動（H-4）、`allow ... manager` で loopback 以外（H-4）、acl のオプション・拒否する型（`dst <名前>`）（L-4） |
+| T-D1（R1、M-2） | M0 で取得した 6 つの既定 `squid.conf`（EL9 ×2、EL10 ×2、Ubuntu 24.04、26.04。証跡 `m0/`）に P-1〜P-11 を当てた **期待結果の表**（R2、N-M3: Ubuntu・EL10 は P-10 の新しい基準点で通る見込み、EL9 は `deny to_localhost` が注釈なので M1 では P-10 で拒否 = EL9 は M4 だけ。表で確定する）（OS × 述語 → 通る / 拒否 / 理由）を fixture にして固定。Ubuntu の M1 成立（OD-P7）と EL9 の `allow localnet` 有効の扱いをこの表で示す |
 | T-AU1（R1、M-8） | audit / plan: 公開後に管理外のファイルへ `http_access allow all` を置く → drift（`policy`）で compliant にならない。`state: absent` の plan でも違反を表示。validator・handler・probe の呼び出しは 0 回 |
 | T-L1 | 受け口: loopback / 全アドレス / IPv6、選択肢の拒否、port の事前確認（使用中・`allowed_ports` 外）。R1（L-5）: 管理外を含む重複・重なり（全アドレスと特定アドレスの同じ port）、曖昧な loopback 表記（`[::ffff:127.0.0.1]`）の拒否 |
 | T-P1 | `log_marker`: 目印あり → 成功、目印なし → `reload_not_effective`、fatal + master 消失 → `reload_failed`、回転・切り詰め → `reload_unknown`、PID 再利用（comm 不一致）。R1（M-4）の陰性: `3128` が失敗し `31280` が成功（`local=[::]:31280` の行を 3128 と数えない）、行の途中に現れた目印、接頭辞の形が違う行。`reloading` の副状態を経た成功（I-2）。同じ秒・TZ 不明の OD-Q5 (a) → `unknown` |
@@ -419,7 +439,7 @@ PID が変わらないので「master の開始時刻 vs ファイルの mtime�
 ### 10.2 実機（登録前の測定と受入）
 
 各 OS ラベルで: パッケージ導入、M4 の公開と effect、冪等、parse の拒否、述語の拒否（管理外の `allow all` を含む M1）、
-reconfigure の正の確認、bind 失敗（使用中・port 型外）→ `reload_failed` → 復元 → start 一度 / `needs_start`、
+reconfigure の正の確認、bind 失敗（使用中。`allowed_ports` の外は plan で拒否されるので実機の対象外 = R2、N-L5）→ `reload_failed` → 復元 → start 一度 / `needs_start`、
 外部の停止 → `needs_start`、OD-A4 相当の拒否（drop-in、`SQUID_OPTS`）、SELinux enforcing / AppArmor を変えないこと。
 
 **登録前の実機項目（R1。NOT VERIFIED、この改訂では測定していない。結果に関わらず設計の拒否規則は変えない）**:
@@ -429,10 +449,11 @@ reconfigure の正の確認、bind 失敗（使用中・port 型外）→ `reloa
 | NV-1 | ログ回転（EL の logrotate の `-k rotate`、Ubuntu の `logfile_rotate 0` + logrotate）と目印・OD-Q5 (a) の成立 | 回転時は `reload_unknown`。(a) が成り立たなければ OD-Q5 (c) で登録を止める |
 | NV-2 | アドレス指定の受け口（`127.0.0.1:3128`、`[::1]:3128`）の ready 表記 | 測定まで `address` 指定を登録しない（port だけ） |
 | NV-3 | 受け口の移動 + 使用中（M-5） | WA-10 の実機必須に追加 |
-| NV-4 | Squid が組み込み名への追記・v4-mapped の値をどう扱うか、版ごとの組み込み名の一覧（`to_linklocal` の有無を含む）（H-1、H-2、M-2） | 測定に関わらず §6.1 の拒否。組み込み名の一覧が測れない版は登録しない |
+| NV-4 | Squid が組み込み名への追記・v4-mapped の値をどう扱うか、版ごとの組み込み名の完全な一覧（`to_linklocal`・`CONNECT` の有無を含む）（H-1、H-2、M-2、R2 N-M1・N-L1） | 測定に関わらず §6.1 の拒否。組み込み名の一覧が測れない版、`to_linklocal` が無い版は登録しない（OD-Q14） |
 | NV-5 | SELinux の port 型（`semanage port -l`）、squid の domain（`ps -eZ`）、`semanage permissive -l`、auditd の稼働（M-9） | `allowed_ports` は Sinter の方針として適用（OD-Q11 (a)） |
-| NV-6 | Ubuntu の `ExecStartPre ... -z` の副作用（`cache_dir` 無し、`/var/spool/squid` の前後差分）、glob の照合順と Squid の展開順（M-1）、aarch64、RHEL 9 / 10、`ExecMainCode`（I-5） | OD-Q12 (b): Ubuntu は `needs_start` のみ。glob は文字集合の外を拒否。aarch64・RHEL は `os_unsupported` |
+| NV-6 | Ubuntu の `ExecStartPre ... -z` の副作用（`cache_dir` 無し、`/var/spool/squid` の前後差分。**R2、N-M4: パッケージ導入の前後の差分と postinst が unit を start するかを含む**）、glob の照合順と Squid の展開順（M-1）、aarch64、RHEL 9 / 10、`ExecMainCode`（I-5） | OD-Q12 (b): Ubuntu は `needs_start` のみ。glob は文字集合の外を拒否。aarch64・RHEL は `os_unsupported` |
 | NV-7 | reconfigure で受け口を開き直す間の既存接続と受付停止の時間（I-3） | 既知の制限として利用者に表示 |
+| NV-8（R2、N-I2） | クライアント由来の文字列が改行を含んで `cache.log` に新しい行として出る経路の有無（行頭固定の目印の偽装） | 行の接頭辞（時刻の形）を要求するので偽装には時刻の形も要る。経路は登録前に調べる |
 
 ### 10.3 WA-01〜WA-10 と WA-08 の 12 シナリオ
 
@@ -516,7 +537,7 @@ Alma 10.3（各 2 つで実測）。
 | ID | 論点 | 選択肢 | 推奨 |
 |---|---|---|---|
 | **OD-P7** | 管理方式 | (a) M4（`exclusive: true`）を既定、M1 は include が既にあり実効設定の評価が毎回通る場合だけ、(b) M4 だけ、(c) M1 だけ | **(a)**。EL の既定に include が無い（§12）ため EL は実質 M4。Ubuntu は conf.d の include が既定の `deny` 群の後・`deny all` の前にある（実測）。R1（M-2）: Ubuntu の M1 は、6 つの既定ファイルに P-1〜P-11 を当てた期待結果の表（§10.1 T-D1）と glob 順の規則（M-1）で成立を示してから登録する。示せなければ初期版は **(b) M4 だけ** |
-| **OD-P10** | 登録する OS / arch | (a) 実測した OS × x86_64 だけ、(b) 文書の情報で aarch64・RHEL も登録 | **(a)**。aarch64・RHEL 9/10 は測定まで登録しない（`os_unsupported`）。測定は別の Owner 承認（ローカル aarch64 VM か購読） |
+| **OD-P10** | 登録する OS / arch | (a) 実測した OS × x86_64 だけ、(b) 文書の情報で aarch64・RHEL も登録 | **(a)**。aarch64・RHEL 9/10 は測定まで登録しない（`os_unsupported`）。測定は別の Owner 承認（ローカル aarch64 VM か購読）。R2（N-M1）: EL9（Squid 5.5）は `to_linklocal` が組み込みにあることを NV-4 で確かめるまで登録しない（OD-Q14） |
 | OD-Q1 | P7a の Core 拡張 C-1〜C-9 を新しい capability として承認するか | (a) 全部、(b) C-7（log_marker）と C-9 を外して P7b を延期、(c) P7a を C-1〜C-6 に絞り、P7b を probe なし（`reload_unknown` 固定）で出す | **(a)**。(c) は正の反映確認（OD-P5）を満たさないので不可。中立性の試験 T-N1 を必須 |
 | OD-Q2 | include が無い main file（M2 = include 行を足す形が要る） | (a) M4 だけ（初期版）、(b) include の挿入位置の汎用規則を C-3 に追加 | **(a)**（§11 R-3） |
 | OD-Q3 | 正の反映確認の方式 | (a) `probe.log_marker@1`（ログの目印、§8.2）、(b) cache manager の HTTP 照会（新しい probe プログラム、loopback の接続 = 副作用の評価が必要）、(c) 受け口の再 bind の観測（`ss`、新しい受け口だけ確認可能） | **(a)**。目印は 4 版で実測。一致の位置と境界の規則（§8.2、M-4）を条件にする。(c) を (a) の補助に加える（新しい受け口の追加時） |
@@ -528,8 +549,9 @@ Alma 10.3（各 2 つで実測）。
 | OD-Q9（新） | M1 で conf.d の glob が 0 件になる場合（Squid は一致しない glob を FATAL にする = 実測） | (a) `state: absent` で Sinter のファイルを消した結果 glob が 0 件になる配置は plan で拒否、(b) 空の Sinter 所有ファイルを残す | **(a)**（Ubuntu の既定は `debian.conf` があり通常は起きない） |
 | OD-Q10（新） | reconfigure が部分反映（bind 失敗）になった場合 | (a) `reload_not_effective` → OD-P4 の復元 + reload、(b) restart で再試行 | **(a)**。restart の自動化は初期版の範囲外。復元後の reload も同じ probe で確認する（既存 §6.9） |
 | OD-Q11（新） | 新しい port の事前確認（C-9 `listener.port_policy@1`）の基準 | (a) プロファイルの `allowed_ports`（Sinter 自身の port 方針の閉じた一覧。SELinux の既定の port 型を参考にする）に無い port を拒否し、Ubuntu にも同じ一覧を適用、(b) OS ごとに policy が bind を許す範囲（非予約 port）を許す、(c) 事前確認なし | **(a)**（初期版）。R1（M-9）: SELinux の port 型の一覧は M0 で取得していない（NV-5）。Rocky 9.9 で 8019 の bind に AVC denied 0 件だった理由（policy の許可・permissive・auditd 停止）は未確認なので、SELinux を防御層として当てにせず、Sinter の方針として (a) を置く |
-| **OD-Q12**（R1、M-6） | Ubuntu の start（`squid.install` の start、C-8 の一度だけの start）が vendor unit の `ExecStartPre=squid --foreground -z` を伴うこと（Owner §6.2 は `squid -z` を対象外とする） | (a) `cache_dir` 無しの `-z` の副作用を測って無害と確認した後に start を許し、利用者に `-z` が伴うことを表示、(b) 測定まで Ubuntu では Sinter は start しない（C-8 は `needs_start` だけ、`squid.install` の start も行わない。導入直後はパッケージが自動起動 = 実測）、(c) Ubuntu を登録しない | **(b)**（測定まで）。測定（NV-6）で無害と確認できたら (a) へ移す判断を Owner に求める。条件（`-z` は対象外）は撤回しない |
+| **OD-Q12**（R1、M-6） | Ubuntu の start（`squid.install` の start、C-8 の一度だけの start）が vendor unit の `ExecStartPre=squid --foreground -z` を伴うこと（Owner §6.2 は `squid -z` を対象外とする） | (a) `cache_dir` 無しの `-z` の副作用を測って無害と確認した後に start を許し、利用者に `-z` が伴うことを表示、(b) 測定まで Ubuntu では Sinter は start しない（C-8 は `needs_start` だけ、`squid.install` の start も行わない）、(c) Ubuntu を登録しない、**(d)（R2、N-M4）** (b) に加え、Ubuntu では `squid.install` の package 導入も対象外（導入済みのホストだけを扱い、未導入なら拒否 + 案内。導入は postinst の起動で vendor unit の `-z` を伴うと推定 = NV-6）、**(e)（R2）** 導入時の `-z` だけはパッケージ既定の挙動として Owner が受け入れ、Sinter 自身の start は (b) | **(d)**（測定まで。R2 で (b) から変更: (b) だけでは導入を起点とする `-z` が残る）。測定（NV-6: 導入・start の前後差分、postinst）で無害と確認できたら (a) または (e) へ移す判断を Owner に求める。条件（`-z` は対象外）は撤回しない |
 | **OD-Q13**（R1、M-3） | M4 で消える OS 既定の directive（Ubuntu `conf.d/debian.conf` の `logfile_rotate 0` = logrotate との分担） | (a) プロファイルの `m4_keep` で M4 の描画に残す（汎用欄、§5）、(b) Ubuntu の M4 を登録しない（Ubuntu は M1 だけ）、(c) 消える行として表示するだけ（ログ回転が二重になりうる） | **(a)**。`m4_keep` の値は測定済みの既定ファイルから取り、述語の対象外の directive（`opaque`）に限る |
+| **OD-Q14**（R2、N-M1） | `to_linklocal` が組み込み名に無い版 | (a) その版は M4 でも登録しない、(b) 汎用のデータ欄（例 `condition_types_managed_only = { dst = "dest_cidr" }`）と、宛先 CIDR 集合がデータの link-local 集合と一致する deny を `dest_linklocal` と同等に数える P-10 の規則を P7a に足す（Sinter が IP リテラルだけで描く。名前解決が起きないことは NV） | **(a)**（安全側、Core の分岐を増やさない）。EL9 が該当すれば EL9 は登録しない（OD-P10） |
 
 ## 14. 工数と依存
 
