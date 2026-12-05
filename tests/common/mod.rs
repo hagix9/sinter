@@ -18,6 +18,7 @@ pub fn trusted_root(label: &str) -> PathBuf {
     // The whole ancestry must be demonstrably non-writable by untrusted
     // principals, so force 0700 on the container regardless of umask.
     set_mode(&root_container, 0o700);
+    PRUNE_ONCE.call_once(|| prune_finished_test_roots(&root_container));
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = root_container.join(format!("{}-{}-{}", label, std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
@@ -25,6 +26,67 @@ pub fn trusted_root(label: &str) -> PathBuf {
     set_mode(&root_container, 0o700);
     set_mode(&dir, 0o700);
     dir
+}
+
+static PRUNE_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// Remove the test roots (`<label>-<pid>-<n>`) left behind by test processes
+/// that have ended, so `$HOME/.sinter-tests` does not grow without bound.
+/// Only real directories (never symbolic links) whose recorded process is
+/// gone are removed; roots of live processes, including other test binaries
+/// running at the same time, are kept. Failures are ignored: pruning is
+/// housekeeping and must never fail a test.
+pub fn prune_finished_test_roots(container: &Path) {
+    let me = std::process::id();
+    let Ok(entries) = std::fs::read_dir(container) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(pid) = test_root_pid(name) else {
+            continue;
+        };
+        if pid == me || process_is_alive(pid) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() || kind.is_symlink() {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
+/// The pid of a `<label>-<pid>-<n>` test root name, or None for any other name.
+pub fn test_root_pid(name: &str) -> Option<u32> {
+    let mut parts = name.rsplitn(3, '-');
+    let n = parts.next()?;
+    let pid = parts.next()?;
+    let label = parts.next()?;
+    if label.is_empty() || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pid.parse().ok().filter(|p| *p > 0)
+}
+
+/// True unless the process is known to be gone (ESRCH). A permission error
+/// means the process exists, so its root is kept.
+fn process_is_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: kill with signal 0 performs only the existence and permission
+    // check; no signal is delivered.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 pub fn set_mode(path: &Path, mode: u32) {
