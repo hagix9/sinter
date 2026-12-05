@@ -331,6 +331,10 @@ pub struct Engine {
     /// restore did with its publication; becomes the resource reason after
     /// the handler phase.
     pub(crate) restore_marks: BTreeMap<String, String>,
+    /// Apply only (v1.18.0 P4-R1, OD-A1): per service unit, its state at the
+    /// first view of a config resource of this run, before anything was
+    /// published (safe-start condition 1). Controller memory only.
+    pub(crate) service_before: BTreeMap<String, crate::plugin::apache_runtime::UnitState>,
     /// Apply only: the model index of every resource dispatched in this run,
     /// in order (RECHECK2-P3 R2-M1: a restore without a reload is allowed
     /// only when every step after the publication is known to leave the
@@ -553,6 +557,7 @@ impl Engine {
             stop: None,
             config_restores: BTreeMap::new(),
             restore_marks: BTreeMap::new(),
+            service_before: BTreeMap::new(),
             reloaded_plugins: std::collections::BTreeSet::new(),
             restore_handled: std::collections::BTreeSet::new(),
             dispatched: Vec::new(),

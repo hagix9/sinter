@@ -521,6 +521,7 @@ fn tree_plan() -> TreePlan {
         managed_dir: CONFD.into(),
         managed_rel: "conf.d".into(),
         managed_glob: "sinter-*.conf".into(),
+        link_source: None,
     }
 }
 
@@ -1333,6 +1334,9 @@ fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
         drain_secs: 0,
         server_root: None,
         process: None,
+        start: None,
+        link_source: None,
+        unit: None,
     };
     let paths = ConfigPaths {
         dir: CONFD.into(),
@@ -1342,6 +1346,11 @@ fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
         pidfile: "/run/nginx.pid".into(),
         error_log: None,
         server_root: None,
+        link_source: None,
+        process: None,
+        defines: Default::default(),
+        aliases: vec![],
+        unit: None,
     };
     let derived =
         super::config_run::derive_config(&spec, &paths, MAIN, "sinter-site.conf", desired).unwrap();
@@ -1358,6 +1367,7 @@ fn p3_view(desired: &[u8], live: FileState) -> super::config_run::ConfigView {
         paths,
         validator: "check".into(),
         runtime: None,
+        unit_state: None,
     }
 }
 

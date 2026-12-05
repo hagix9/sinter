@@ -1,0 +1,67 @@
+format = 2
+id = "apache"
+version = "0.2.0"
+requires_core = ["describe@1", "fields@1", "os_profile@1", "expand@2", "publish@1", "render.apache@1", "probe.child_generation@1"]
+registry = [{ file = "profiles/apache-0.2.0.profile.toml", sha256 = "c699ddfd101a617a22e6567c0606ce0c7745d915d89e010831a0f6dacccc04ac" }]
+catalog = { id = "apache", version = "0.2.0" }
+doc = { en = "Apache HTTP Server from the distribution's package (EL: httpd, Ubuntu: apache2): install and run it, and manage Sinter-owned virtual-host files (validated on a staged copy, published atomically, reloaded gracefully only on change, confirmed by an effect probe, restored on failure).", ja = "ディストリビューションのパッケージの Apache HTTP Server (EL: httpd、Ubuntu: apache2)。インストールと起動、Sinter 管理の仮想ホスト ファイルの管理 (複製した設定で検証、原子的に公開、変更時のみ graceful reload、効果を probe で確認、失敗時は復旧)。" }
+
+[[type]]
+name = "apache.install"
+doc = { en = "The Apache package of the target's OS (httpd or apache2), installed, and its unit running.", ja = "対象 OS の Apache パッケージ (httpd または apache2) をインストールし、ユニットを起動する。" }
+fields.enabled = { kind = "bool", optional = true, default = true, doc = { en = "Start the service at boot.", ja = "起動時にサービスを開始する。" } }
+
+[[type.expand]]
+part = "package"
+type = "package"
+with = { name = "{os.packages.httpd}", state = "present" }
+
+[[type.expand]]
+part = "service"
+type = "service"
+with = { name = "{os.units.httpd}", state = "running", enabled = "{enabled}" }
+
+[[type.example]]
+title = "installed, running and enabled"
+with = {}
+
+[[type]]
+name = "apache.vhost"
+doc = { en = "One Sinter-owned <VirtualHost> (sinter-<name>.conf in conf.d on EL, sites-enabled on Ubuntu). Unmanaged files are never changed; modules, the main file, envvars and the package's sites stay the package's.", ja = "Sinter 管理の <VirtualHost> 1 つ (EL は conf.d、Ubuntu は sites-enabled の sinter-<name>.conf)。管理外のファイルは変更しない。モジュール、メインの設定、envvars、パッケージのサイトはパッケージのまま。" }
+fields.name = { kind = "name", doc = { en = "File stem: the file is sinter-<name>.conf.", ja = "ファイル名の語幹。ファイルは sinter-<name>.conf。" } }
+fields.port = { kind = "list", of = "int", min = 1, max = 65535, max_items = 4, doc = { en = "Ports of the virtual host (<VirtualHost *:port>, 1 to 4). The service must listen on them: already (the package's Listen) or through listen = true.", ja = "仮想ホストのポート (<VirtualHost *:port>、1〜4 個)。サービスが待ち受けていること (パッケージの Listen、または listen = true)。" } }
+fields.server_name = { kind = "list", of = "ident", max_items = 16, doc = { en = "Host names: the first is ServerName, the others ServerAlias (no wildcard).", ja = "ホスト名。最初が ServerName、残りが ServerAlias (ワイルドカード不可)。" } }
+fields.document_root = { kind = "path_under", root = "web_root", doc = { en = "DocumentRoot, below the OS profile's web root (/var/www).", ja = "DocumentRoot。OS プロファイルの Web ルート (/var/www) の下。" } }
+fields.indexes = { kind = "bool", optional = true, default = false, doc = { en = "Directory listings (Options Indexes; exposes file names; off by default).", ja = "ディレクトリ一覧 (Options Indexes。ファイル名が見える。既定は無効)。" } }
+fields.redirect = { kind = "list", of = "redirect", max_items = 16, optional = true, doc = { en = "Redirects: tables { path = \"/old\", to = \"https://host/new\", status = 301 } (status 301, 302, 303, 307 or 308; default 301). Rendered as Redirect lines.", ja = "リダイレクト。{ path = \"/old\", to = \"https://host/new\", status = 301 } の表 (status は 301、302、303、307、308。既定 301)。Redirect 行になる。" } }
+fields.proxy = { kind = "list", of = "proxy", max_items = 16, optional = true, doc = { en = "Reverse-proxy mappings: tables { path = \"/app/\", backend = \"http://127.0.0.1:8080/\", reverse = true } (ProxyPass and, unless reverse = false, ProxyPassReverse). On Ubuntu mod_proxy and mod_proxy_http must be enabled first (a2enmod; Sinter does not run it). On EL with SELinux enforcing the backend port must be one httpd may connect to.", ja = "リバース プロキシ。{ path = \"/app/\", backend = \"http://127.0.0.1:8080/\", reverse = true } の表 (ProxyPass と、reverse = false でなければ ProxyPassReverse)。Ubuntu では mod_proxy と mod_proxy_http を先に有効にすること (a2enmod。Sinter は実行しない)。SELinux enforcing の EL では httpd が接続できるポートであること。" } }
+fields.listen = { kind = "bool", optional = true, default = false, doc = { en = "Also render Listen <port> for every port (checked before publication: the port is free and, on EL, in the SELinux policy's http_port_t). Off by default: the package's Listen is used.", ja = "各ポートの Listen も書く (公開前に、ポートが空いていること、EL では SELinux の http_port_t に含まれることを確認)。既定は無効 (パッケージの Listen を使う)。" } }
+fields.enabled = { kind = "bool", optional = true, default = true, doc = { en = "false disables the site: the Sinter file then defines nothing (validated, published and reloaded like any change).", ja = "false でサイトを無効にする。Sinter のファイルは何も定義しない (通常の変更と同じく検証、公開、reload する)。" } }
+
+[type.config]
+render = "apache.vhost"
+file = "sinter-{name}.conf"
+dir = "confd"
+conf_root = "conf_root"
+main = "main_conf"
+server_root = "server_root"
+link_source = "sites_available"
+unit = "httpd"
+mode = "0644"
+validator = "check"
+handler = "reload"
+start = "start"
+probe = "child_generation"
+process = "httpd"
+pidfile = "pidfile"
+error_log = "error_log"
+deadline_secs = 10
+drain_secs = 120
+
+[[type.example]]
+title = "static site"
+with = { name = "docs", port = [80], server_name = ["docs.example.org"], document_root = "/var/www/docs" }
+
+[[type.example]]
+title = "reverse proxy with a redirect"
+with = { name = "app", port = [80], server_name = ["app.example.org"], document_root = "/var/www/app", proxy = [{ path = "/api/", backend = "http://127.0.0.1:8008/" }], redirect = [{ path = "/old", to = "https://app.example.org/new" }] }

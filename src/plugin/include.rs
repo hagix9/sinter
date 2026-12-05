@@ -575,6 +575,18 @@ pub struct LineValue {
 /// a control character in the argument refuses (`path_refused`): the value
 /// would depend on rules the scanner does not implement.
 pub fn line_values(src: &str, name: &str) -> Result<Vec<LineValue>, String> {
+    line_values_with(src, name, false)
+}
+
+/// [`line_values`], but an argument that is exactly `${NAME}` (one variable
+/// of `[A-Z][A-Z0-9_]*`, nothing else) is returned as written for the caller
+/// to resolve from OS-profile data (v1.18.0 P4-R1, Ubuntu `PidFile
+/// ${APACHE_PID_FILE}`). Any other `$` still refuses.
+pub fn line_values_with(
+    src: &str,
+    name: &str,
+    allow_define: bool,
+) -> Result<Vec<LineValue>, String> {
     let mut out = Vec::new();
     walk_line(src, &mut |d| {
         if !d.name.eq_ignore_ascii_case(name) {
@@ -587,6 +599,19 @@ pub fn line_values(src: &str, name: &str) -> Result<Vec<LineValue>, String> {
             )));
         }
         let (text, _, _) = line_one_arg(d, &format!("a {} directive", name))?;
+        let one_define = allow_define
+            && text
+                .strip_prefix("${")
+                .and_then(|r| r.strip_suffix('}'))
+                .is_some_and(super::osprofile::define_name_ok);
+        if one_define {
+            out.push(LineValue {
+                value: text.to_string(),
+                line: d.line,
+                context: d.context.to_vec(),
+            });
+            return Ok(());
+        }
         arg_certain(text).map_err(|m| {
             refuse(format!(
                 "{} (a {} directive, line {})",

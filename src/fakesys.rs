@@ -401,6 +401,10 @@ pub struct FakeFs {
     /// `setpriv` (util-linux) is not installed: staging as root is refused
     /// (test knob).
     pub setpriv_missing: bool,
+    /// v1.18.0 P4-R1: every file the tree script put (relative path and
+    /// bytes, in order), so a test can read the staged validation tree
+    /// after it was discarded.
+    pub vtree_puts: Vec<(String, Vec<u8>)>,
 }
 
 impl Default for FakeFs {
@@ -417,6 +421,7 @@ impl Default for FakeFs {
             payload_undeletable: false,
             no_hard_links: false,
             setpriv_missing: false,
+            vtree_puts: Vec::new(),
         };
         for d in [
             "/",
@@ -592,6 +597,8 @@ impl FakeFs {
                 }
                 let m = u32::from_str_radix(mode, 8).unwrap_or(0o600);
                 self.put_file(&full, stdin.unwrap_or(&[]), m, me, 0);
+                self.vtree_puts
+                    .push((rel.to_string(), stdin.unwrap_or(&[]).to_vec()));
                 exited(0, String::new(), String::new())
             }
             ("discard", [root, _rid, name, _g, _tid]) => {

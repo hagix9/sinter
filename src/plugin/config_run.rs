@@ -53,6 +53,10 @@ pub(crate) struct ConfigView {
     /// Whether the running service loaded the (unchanged) live file; `None`
     /// when the file changes in this run or the type has no load check.
     pub runtime: Option<LoadState>,
+    /// v1.18.0 P4-R1: the unit facts of the runtime check (OD-A4), when the
+    /// profile describes the service; OD-A1 keeps the first as the state
+    /// before the apply.
+    pub unit_state: Option<super::apache_runtime::UnitState>,
 }
 
 impl ConfigView {
@@ -101,7 +105,7 @@ pub(crate) fn derive_config(
     // main file must keep both as the profile assumes.
     if spec.render == super::apache::RENDER_VHOST {
         let sr = paths.server_root.as_deref().unwrap_or_default();
-        super::apache::check_main(&d, text, sr, &paths.pidfile)?;
+        super::apache::check_main(&d, text, sr, &paths.pidfile, &paths.defines, &paths.aliases)?;
     }
     let cand_text = std::str::from_utf8(candidate)
         .map_err(|_| ReasonCode::SchemaRefused.msg("the rendered file is not valid UTF-8"))?;
@@ -152,12 +156,22 @@ pub(crate) fn derive_config(
         managed_rel.clone(),
         file_name.to_string(),
     );
+    // v1.18.0 P4-R1 (Ubuntu): the variables the service gets from the
+    // statically checked envvars are put at the top of the staged main file
+    // as `Define` lines, so the validator reads the configuration with the
+    // values the service runs with (OS-profile data, never a shell value).
+    let prelude = if spec.render == super::apache::RENDER_VHOST {
+        super::apache::define_lines(&paths.defines)
+    } else {
+        String::new()
+    };
     let rewrite: Rewrite = Arc::new(move |src: &[u8], tree: &str| {
         let text = std::str::from_utf8(src)
             .map_err(|_| ReasonCode::PathRefused.msg("the main file is not valid UTF-8"))?;
         let incs = scan(&dd, text)?;
         let inc = managed_include(&dd, &incs, &dir, &[fname.as_str()])?;
-        rewrite_managed(text, inc, &format!("{}/{}", tree, rel)).map(String::into_bytes)
+        rewrite_managed(text, inc, &format!("{}/{}", tree, rel))
+            .map(|t| format!("{}{}", prelude, t).into_bytes())
     });
     Ok(Derived {
         live_includes,
@@ -243,6 +257,10 @@ impl Engine {
         let paths = spec
             .paths(profile)
             .map_err(|m| SinterError::apply(format!("{}: {}", res.id, m)))?;
+        // v1.18.0 P4-R1: the operations this OS uses (profile `ops`).
+        let (validator_op, _, _) = spec.ops_for(profile);
+        let validator_op = validator_op.to_string();
+
         let name = match values.get("name") {
             Some(Value::Str(n)) => n.clone(),
             _ => {
@@ -292,6 +310,15 @@ impl Engine {
                 ),
             ));
         }
+        // v1.18.0 P4-R1 (OD-A4): the configuration the service reads must be
+        // the one Sinter validates; read-only, also in plan and audit.
+        let unit_state = match &paths.unit {
+            Some(unit) => {
+                super::apache_runtime::check_runtime(&mut self.fs, profile, unit, &paths.pidfile)
+                    .map_err(|m| SinterError::apply(format!("{}: {}", res.id, m)))?
+            }
+            None => None,
+        };
         let derived = derive_config(spec, &paths, &main.bytes, &file_name, &desired)
             .map_err(|m| SinterError::apply(format!("{}: {}", res.id, m)))?;
         let live = PublishTarget::observe(&mut self.fs, &path).map_err(|e| {
@@ -301,6 +328,10 @@ impl Engine {
                 format!("{}: {}", path, e.msg),
             )
         })?;
+        if spec.render == super::apache::RENDER_VHOST {
+            self.apache_prechecks(res, profile, &values, &desired, &live)
+                .map_err(|m| SinterError::apply(format!("{}: {}", res.id, m)))?;
+        }
         if live.exists && live.nlink != 1 {
             return Err(refused(
                 ReasonCode::PathRefused,
@@ -324,7 +355,7 @@ impl Engine {
                 &paths.pidfile,
                 &live.mtime,
                 spec.probe,
-                spec.process.as_deref(),
+                paths.process.as_deref(),
             )
         });
         Ok(ConfigView {
@@ -338,9 +369,77 @@ impl Engine {
             derived,
             spec: spec.clone(),
             paths,
-            validator: spec.validator.clone(),
+            validator: validator_op,
             runtime,
+            unit_state,
         })
+    }
+
+    /// v1.18.0 P4-R1 (OD-A3): what the target must already provide for the
+    /// rendered virtual host (read-only, plan and apply): the proxy modules
+    /// on a layout that enables modules with links (Sinter never runs
+    /// `a2enmod`), and, for every port the file starts to `Listen` on, a
+    /// free port (`ss`) that the SELinux policy's default port type allows
+    /// (profile data). A bind that still fails later (a race) is WA-10 and
+    /// is handled by the restore and the safe start (OD-A1).
+    fn apache_prechecks(
+        &mut self,
+        _res: &FrozenResource,
+        profile: &super::osprofile::OsProfile,
+        values: &std::collections::BTreeMap<String, Value>,
+        desired: &[u8],
+        live: &FileState,
+    ) -> std::result::Result<(), String> {
+        if super::apache::uses_proxy(values) {
+            if let Some(mods) = profile.paths.get("mods_enabled") {
+                for m in ["proxy.load", "proxy_http.load"] {
+                    let p = format!("{}/{}", mods, m);
+                    let text = PublishTarget::link_text(&mut self.fs, &p)
+                        .map_err(|e| ReasonCode::ObserveFailed.msg(format!("{}: {}", p, e.msg)))?;
+                    if text.as_deref() != Some(format!("../mods-available/{}", m).as_str()) {
+                        return Err(ReasonCode::PathRefused.msg(format!(
+                            "field proxy needs mod_proxy and mod_proxy_http enabled ({} is not the package's link); enable them first, for example with a2enmod proxy proxy_http (Sinter does not run it)",
+                            p
+                        )));
+                    }
+                }
+            }
+        }
+        let wanted = super::apache::listen_ports(desired);
+        let had = if live.exists {
+            super::apache::listen_ports(&live.bytes)
+        } else {
+            Vec::new()
+        };
+        let new: Vec<u32> = wanted.into_iter().filter(|p| !had.contains(p)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        if !profile.selinux_ports.is_empty() {
+            if let Some(p) = new.iter().find(|p| !profile.selinux_ports.contains(p)) {
+                return Err(ReasonCode::PathRefused.msg(format!(
+                    "Listen {}: the port is not one the SELinux policy lets httpd bind by default (http_port_t: {}); a graceful restart would fail to bind it and stop the service (WA-10). Sinter does not change SELinux; use a listed port",
+                    p,
+                    profile
+                        .selinux_ports
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+        let ss = profile.paths.get("ss").cloned().ok_or_else(|| {
+            ReasonCode::PathRefused.msg("field listen needs the OS profile's ss path (port check)")
+        })?;
+        let busy = super::apache_runtime::read_listening(&mut self.fs, &ss)?;
+        if let Some(p) = new.iter().find(|p| busy.contains(p)) {
+            return Err(ReasonCode::PathRefused.msg(format!(
+                "Listen {}: the port is already listened on (by this or another service); a graceful restart that cannot bind it stops the service (WA-10), so Sinter refuses before publishing",
+                p
+            )));
+        }
+        Ok(())
     }
 
     /// `dispatch_resource` for a config type (plan and apply).
@@ -420,12 +519,13 @@ impl Engine {
                 .catalog()
                 .and_then(|r| set.catalog(r))
                 .expect("checked in the view");
-            let validator = catalog.op(&spec.validator).ok_or_else(|| {
+            let validator = catalog.op(&v.validator).ok_or_else(|| {
                 SinterError::schema(format!(
                     "{}: validator {} is not in the catalog",
-                    res.id, spec.validator
+                    res.id, v.validator
                 ))
             })?;
+            self.keep_service_before(&v);
             let (mut r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, true)?;
             // AUDIT-P3 L-4: a file changed after the view makes the pipeline
             // publish; its restore plan waits like any other.
@@ -479,12 +579,13 @@ impl Engine {
             .catalog()
             .and_then(|r| set.catalog(r))
             .expect("checked in the view");
-        let validator = catalog.op(&spec.validator).ok_or_else(|| {
+        let validator = catalog.op(&v.validator).ok_or_else(|| {
             SinterError::schema(format!(
                 "{}: validator {} is not in the catalog",
-                res.id, spec.validator
+                res.id, v.validator
             ))
         })?;
+        self.keep_service_before(&v);
         let (r, plan) = apply_view_with_restore(&mut self.fs, res, &v, validator, false)?;
         // OD-P4: the restore plan waits in controller memory for the handlers
         // this resource notifies; a failed or undecided reload restores it.
@@ -492,6 +593,16 @@ impl Engine {
             self.stack_restore(res, plugin.id(), &spec.handler, plan);
         }
         Ok(r)
+    }
+
+    /// OD-A1 condition 1: the unit state at the first view of this run,
+    /// before anything was published (apply only; never replaced).
+    fn keep_service_before(&mut self, v: &ConfigView) {
+        if let (Some(unit), Some(u)) = (&v.paths.unit, &v.unit_state) {
+            self.service_before
+                .entry(unit.clone())
+                .or_insert_with(|| u.clone());
+        }
     }
 
     /// Keep a restore plan only under the notified handlers that run the
@@ -568,6 +679,7 @@ pub(crate) fn apply_view_with_restore<T: PublishTarget>(
             managed_dir: v.paths.dir.clone(),
             managed_rel: d.managed_rel.clone(),
             managed_glob: d.managed_glob.clone(),
+            link_source: v.paths.link_source.clone(),
         }),
         validator: Some(validator),
         managed_roots: vec![v.paths.dir.clone(), v.paths.conf_root.clone()],
@@ -717,12 +829,61 @@ pub(crate) fn unattested_config_ops(set: &PluginSet, res: &FrozenResource) -> Op
         return Some(vec!["(the catalog is not loaded)".to_string()]);
     };
     let mut out = Vec::new();
-    if !catalog.op(&c.validator).is_some_and(|o| o.is_enabled()) {
-        out.push(format!("{} (validator: attested_validator)", c.validator));
+    // v1.18.0 P4-R1: the operations of every supported OS profile (`ops`);
+    // the target is not known when this gate runs.
+    let mut validators = vec![c.validator.clone()];
+    let mut handlers = vec![c.handler.clone()];
+    if let Some(os) = t.os.as_ref() {
+        for p in os.supported() {
+            let (v, h, _) = c.ops_for(p);
+            validators.push(v.to_string());
+            handlers.push(h.to_string());
+        }
     }
-    if !catalog.op(&c.handler).is_some_and(|o| o.is_enabled()) {
-        out.push(format!("{} (handler: allowed_mutate)", c.handler));
+    validators.sort();
+    validators.dedup();
+    handlers.sort();
+    handlers.dedup();
+    for v in &validators {
+        if !catalog.op(v).is_some_and(|o| o.is_enabled()) {
+            out.push(format!("{} (validator: attested_validator)", v));
+        }
     }
+    for h in &handlers {
+        if !catalog.op(h).is_some_and(|o| o.is_enabled()) {
+            out.push(format!("{} (handler: allowed_mutate)", h));
+        }
+    }
+    Some(out)
+}
+
+/// v1.18.0 P4-R1: for a plugin handler that is a config type's handler, the
+/// per-OS variants (profile `ops`) the trust file does not allow; `None`
+/// when the handler is not a config type's.
+pub(crate) fn unallowed_handler_variants(
+    set: &PluginSet,
+    plugin_id: &str,
+    op: &str,
+) -> Option<Vec<String>> {
+    let (info, spec) = probe_spec_for_handler(set, plugin_id, op)?;
+    let p = set.plugins().iter().find(|p| p.id() == plugin_id)?;
+    let catalog = p.catalog().and_then(|r| set.catalog(r))?;
+    let mut out: Vec<String> = info
+        .os
+        .as_ref()
+        .map(|os| {
+            os.supported()
+                .map(|pr| spec.ops_for(pr).1.to_string())
+                .filter(|h| {
+                    !catalog
+                        .op(h)
+                        .is_some_and(|o| o.is_handler() && o.is_enabled())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
     Some(out)
 }
 

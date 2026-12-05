@@ -211,6 +211,14 @@ impl PublishTarget for TargetFs {
         self.policy_default_label(path)
     }
 
+    fn link_text(&mut self, path: &str) -> Result<Option<String>, Fail> {
+        self.check_trusted_parents_observed(path).map_err(fail)?;
+        match self.inspect(path).map_err(fail)?.kind {
+            ObjKind::Symlink => self.readlink(path).map(Some).map_err(fail),
+            _ => Ok(None),
+        }
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), Fail> {
         let permit = self.mutation_permit().map_err(fail)?;
         // The caller re-checked the file's identity immediately before; the

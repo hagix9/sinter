@@ -605,7 +605,7 @@ fn a_trusted_format2_plugin_that_is_not_first_party_is_refused() {
             .iter()
             .map(|(i, v, _)| format!("{}@{}", i, v))
             .collect::<Vec<_>>(),
-        ["apache@0.1.0", "nginx@0.1.0"]
+        ["apache@0.2.0", "nginx@0.1.0"]
     );
     assert_eq!(super::v2::FIRST_PARTY_DATA.len(), 2);
     for (f, sha, bytes) in super::v2::FIRST_PARTY_DATA {

@@ -19,6 +19,7 @@
 //! (DESIGN §38.15). Neither grants trust nor changes what the loader accepts.
 
 pub mod apache;
+pub mod apache_runtime;
 #[cfg(all(test, unix))]
 mod apache_tests;
 pub mod bundle;
@@ -114,14 +115,17 @@ pub struct FirstPartyCatalog {
 ///
 /// Other OS and firewalld versions are not verified.
 pub const FIRST_PARTY_CATALOGS: &[FirstPartyCatalog] = &[
-    // apache 0.1.0 (v1.18.0 P4): the validator `check` (httpd -t -f on a
-    // staged tree) and the reload handler `reload` (graceful restart); exit
-    // codes measured on Rocky Linux 10 aarch64 with the distribution's
-    // httpd, SELinux enforcing.
+    // apache 0.2.0 (v1.18.0 P4-R1; replaces the unreleased 0.1.0): the
+    // validators `check` / `check_apache2` (-t -f on a staged tree), the
+    // reload handlers `reload` / `reload_apache2` (graceful restart) and the
+    // safe-start operations `start` / `start_apache2` (OD-A1); the OS
+    // profile picks the variant. Exit codes measured on Rocky Linux 9 / 10,
+    // AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04 (x86_64) and Rocky Linux 10
+    // (aarch64) with the distributions' packages.
     FirstPartyCatalog {
         id: "apache",
-        version: "0.1.0",
-        sha256: "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31",
+        version: "0.2.0",
+        sha256: "c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96",
     },
     FirstPartyCatalog {
         id: "firewalld",

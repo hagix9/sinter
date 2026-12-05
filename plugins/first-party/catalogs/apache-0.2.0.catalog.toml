@@ -1,0 +1,81 @@
+# Apache HTTP Server 0.2.0 (v1.18.0 P4-R1). Operations per OS family; the OS
+# profile of the target (profiles/apache-0.2.0.profile.toml, `ops`) says
+# which one a resource uses (EL: httpd, Ubuntu: apache2):
+# - check / check_apache2: the validator of the managed-publication pipeline,
+#   run only in apply, under the mutation permit, against a staged validation
+#   tree Sinter builds in the configuration root; never in plan, audit or MCP.
+#   The Owner must attest it (attested_validator) after reading the residual
+#   risk (it runs the httpd / apache2 binary as root on a staged
+#   configuration). The staged main file keeps the product's ServerRoot, so
+#   relative includes are read in place; on Ubuntu the variables the service
+#   gets from /etc/apache2/envvars are put at the top of the staged main file
+#   as Define lines (OS-profile data; the envvars file is checked statically,
+#   never sourced). apachectl / apache2ctl are not used (wrappers).
+# - reload / reload_apache2: the reload handler (a graceful restart; ExecReload
+#   of the unit). A resource of type apache.vhost notifies a plugin handler of
+#   operation reload; Sinter runs the target's variant only when a file
+#   changed, inside the child_generation effect probe (OD-P5). The Owner must
+#   allow every variant (allowed_mutate).
+# - start / start_apache2: the one start a restore may make after a reload
+#   whose graceful restart stopped the service (OD-A1, apache-p4r1.md §4):
+#   only when every safe-start condition holds, never retried, never a recipe
+#   handler. Optional: without allowed_mutate the service stays needs_start.
+# Exit codes measured on Rocky Linux 9.9 / 10.3, AlmaLinux 9.9 / 10.3 and
+# Ubuntu 24.04 / 26.04 (x86_64) and Rocky Linux 10 (aarch64): -t answers 0
+# for a valid configuration and 1 otherwise. A graceful restart whose new
+# Listen cannot be bound makes systemctl reload answer 0, 1, or block until
+# the unit's timeout (Type=notify); the probe decides, and the timeout here
+# is above the unit's default start timeout (90 s).
+format = 1
+id = "apache"
+version = "0.2.0"
+
+[[op]]
+id = "check"
+class = "validator"
+program = "/usr/sbin/httpd"
+argv = ["-t", "-f", "{staged_root_conf}"]
+timeout_secs = 30
+exit = { "0" = "ok" }
+
+[[op]]
+id = "check_apache2"
+class = "validator"
+program = "/usr/sbin/apache2"
+argv = ["-t", "-f", "{staged_root_conf}"]
+timeout_secs = 30
+exit = { "0" = "ok" }
+
+[[op]]
+id = "reload"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["reload", "--", "httpd.service"]
+timeout_secs = 120
+exit = { "0" = "ok" }
+role = "handler"
+
+[[op]]
+id = "reload_apache2"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["reload", "--", "apache2.service"]
+timeout_secs = 120
+exit = { "0" = "ok" }
+role = "handler"
+
+[[op]]
+id = "start"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["start", "--", "httpd.service"]
+timeout_secs = 120
+exit = { "0" = "ok" }
+
+[[op]]
+id = "start_apache2"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["start", "--", "apache2.service"]
+timeout_secs = 120
+exit = { "0" = "ok" }

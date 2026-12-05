@@ -263,8 +263,8 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
         digests,
         vec![
             (
-                "170050df85df67e7d7d12efb6a88d9dd53424422967d44917ce4b096e28d9e62",
-                "8cc3ba920022fd652a531f8312e03fed90b6374ea0116e98640e538f8721db31"
+                "392d586e7b44aa15f21c1b83214c21b9808927a56808108bb0254a45cea37350",
+                "c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96"
             ),
             (
                 "47f33f171d239103cbb97450d17b57c857ce22436620ddf809fdd2be94948544",
@@ -646,7 +646,7 @@ fn list_orders_plugins_deterministically() {
         order,
         [
             "aaa@1.0.0",
-            "apache@0.1.0",
+            "apache@0.2.0",
             "firewalld@0.1.0",
             "firewalld@0.2.0",
             "firewalld@0.3.0",

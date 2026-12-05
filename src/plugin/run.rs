@@ -585,6 +585,48 @@ impl Engine {
                     ))
                 }
             };
+            // v1.18.0 P4-R1: the operation this OS uses for the logical
+            // handler (profile `ops`); it must be a handler the trust file
+            // allows (the run-level gate checked every profile's variant).
+            let (_, eff_handler, eff_start) = spec.ops_for(&profile);
+            let mop = match catalog.op(eff_handler) {
+                Some(o) if o.is_handler() && o.is_enabled() => o,
+                _ => {
+                    return Ok(result(
+                        HandlerOutcomeState::Failed,
+                        Some(format!(
+                            "handler {}: operation {} (the {} handler on this OS) is not an allowed handler operation (the handler was not run)",
+                            h.id, eff_handler, op_id
+                        )),
+                    ))
+                }
+            };
+            let call = MutateCall::new(mop, &BTreeMap::new(), h.sensitive)?;
+            let start_op = eff_start.and_then(|s| catalog.op(s));
+            // OD-A1: the unit state just before the reload (condition 2) and
+            // the error log offset the failure must be found after.
+            let pre_reload = match (&paths.unit, profile.service.is_some()) {
+                (Some(u), true) => super::apache_runtime::read_unit(&mut self.fs, u).ok(),
+                _ => None,
+            };
+            let log0 = paths
+                .error_log
+                .as_ref()
+                .and_then(|l| super::probe::ProbeTarget::log_stat(&mut self.fs, l));
+            let safe_ctx = paths
+                .unit
+                .as_ref()
+                .filter(|_| profile.service.is_some())
+                .map(|u| SafeStartCtx {
+                    unit: u.clone(),
+                    before: self.service_before.get(u).cloned(),
+                    pre_reload: pre_reload.clone(),
+                    log0,
+                    error_log: paths.error_log.clone(),
+                    start_op: start_op.cloned(),
+                    start_id: eff_start.map(str::to_string),
+                    sensitive: h.sensitive,
+                });
             let params = super::probe::WorkerGenerationParams {
                 profile_pidfile: paths.pidfile.clone(),
                 rendered_pidfile: None,
@@ -592,7 +634,7 @@ impl Engine {
                 deadline_secs: spec.deadline_secs,
                 drain_secs: spec.drain_secs,
                 kind: spec.probe,
-                process: spec.process.clone(),
+                process: paths.process.clone(),
             };
             // Whether this handler asked the service to reload (AUDIT-P3 M-2:
             // the files of a handler that did not run are restored without a
@@ -626,7 +668,12 @@ impl Engine {
                 super::probe::Verdict::Unknown(_) => "reload_unknown",
             };
             let mut probe_note = format!(
-                "probe={} verdict={}{}",
+                "{}probe={} verdict={}{}",
+                if eff_handler != op_id {
+                    format!("effective_op={} ", eff_handler)
+                } else {
+                    String::new()
+                },
                 spec.probe.id(),
                 verdict_id(&verdict),
                 if notes.is_empty() {
@@ -650,14 +697,21 @@ impl Engine {
             let original = verdict
                 .reason()
                 .unwrap_or_else(|| "reload_unknown: undecided".into());
-            let (code, restore_text, files_restored, needs_start, running) = self
-                .restore_after_reload(&plans, &paths.pidfile, &params, &reload, &mut probe_note);
+            let (code, restore_text, files_restored, needs_start, running, started) = self
+                .restore_after_reload(
+                    &plans,
+                    &paths.pidfile,
+                    &params,
+                    &reload,
+                    &mut probe_note,
+                    safe_ctx.as_ref(),
+                );
             // v1.18.0 P4 (Owner §5.2): the restore class, explicit for every
             // outcome. `reload`: files back and the service confirmed on them
             // by a second reload; `needs_start`: files back but the service
             // is not running (an Apache graceful restart whose parent exited,
             // WA-10); `impossible`, `failed`, `unknown`: the restore codes.
-            let class = restore_class(code, needs_start);
+            let class = restore_class(code, needs_start, started);
             // AUDIT-P4 L-1: the service state read after the restore, for
             // every class (not only after a complete restore), so a stopped
             // service is visible whatever the restore could do.
@@ -689,7 +743,7 @@ impl Engine {
             // the service not confirmed → RESTORED_NOT_CONFIRMED; otherwise
             // the files not restored stay on disk, and the running state is
             // what the first reload left (no second reload happened).
-            let tail = if code == super::reason::ReasonCode::Restored {
+            let tail = if code == super::reason::ReasonCode::Restored || started {
                 String::new()
             } else if files_restored {
                 format!("; {}", RESTORED_NOT_CONFIRMED)
@@ -988,7 +1042,15 @@ impl Engine {
         params: &super::probe::WorkerGenerationParams,
         reload: &dyn Fn(&mut crate::targetfs::TargetFs) -> super::probe::HandlerResult,
         probe_note: &mut String,
-    ) -> (super::reason::ReasonCode, String, bool, bool, Option<bool>) {
+        safe: Option<&SafeStartCtx>,
+    ) -> (
+        super::reason::ReasonCode,
+        String,
+        bool,
+        bool,
+        Option<bool>,
+        bool,
+    ) {
         use super::publish::RestoreOutcome;
         use super::reason::ReasonCode;
         if plans.is_empty() {
@@ -1005,9 +1067,11 @@ impl Engine {
                 false,
                 false,
                 running,
+                false,
             );
         }
         let mut needs_start = false;
+        let mut started = false;
         let rank = |c: ReasonCode| match c {
             ReasonCode::Restored => 0,
             ReasonCode::RestoreImpossible => 1,
@@ -1033,6 +1097,7 @@ impl Engine {
                     false,
                     false,
                     running,
+                    false,
                 );
             }
         };
@@ -1069,7 +1134,7 @@ impl Engine {
                 Ok(None) => {
                     running = Some(false);
                     format!(
-                        "the service was not reloaded again because not every file is back (it is not running; {})",
+                        "the service was not reloaded again because not every file is back (it is not running and Sinter did not start it; {})",
                         START_BY_HAND
                     )
                 }
@@ -1093,14 +1158,47 @@ impl Engine {
                 params.process.as_deref(),
             ) {
                 Ok(None) => {
-                    needs_start = true;
-                    running = Some(false);
-                    service = format!(
-                        "the service is not running after the restore (restore_class=needs_start): the previous files are back, but a stopped service runs no configuration, so nothing is in effect; a reload cannot bring it back and Sinter has no start operation for it, so it was not started; {}",
-                        START_BY_HAND
-                    );
-                    if rank(ReasonCode::RestoreFailed) > rank(worst) {
-                        worst = ReasonCode::RestoreFailed;
+                    // v1.18.0 P4-R1 (OD-A1): one start, only when every
+                    // safe-start condition holds; otherwise needs_start.
+                    let outcome = match safe {
+                        Some(c) => self.safe_start(c, &merged, pidfile, params, probe_note),
+                        None => StartOutcome::NotStarted(
+                            "this type has no safe start (no start operation for it)".into(),
+                        ),
+                    };
+                    let failed = matches!(outcome, StartOutcome::StartFailed(_));
+                    match outcome {
+                        StartOutcome::Started(text) => {
+                            started = true;
+                            running = Some(true);
+                            service = text;
+                        }
+                        StartOutcome::NotStarted(why) | StartOutcome::StartFailed(why) => {
+                            needs_start = true;
+                            // Not started: the state just read stands (no
+                            // second read). A failed start reads it again:
+                            // the start may have left a process behind.
+                            running = if !failed {
+                                Some(false)
+                            } else {
+                                match super::probe::running_master_named(
+                                    &mut self.fs,
+                                    pidfile,
+                                    params.process.as_deref(),
+                                ) {
+                                    Ok(Some(_)) => Some(true),
+                                    Ok(None) => Some(false),
+                                    Err(_) => None,
+                                }
+                            };
+                            service = format!(
+                                "the service is not running after the restore (restore_class=needs_start): the previous files are back, but a stopped service runs no configuration, so nothing is in effect, and a reload cannot bring it back; {}; {}",
+                                why, START_BY_HAND
+                            );
+                            if rank(ReasonCode::RestoreFailed) > rank(worst) {
+                                worst = ReasonCode::RestoreFailed;
+                            }
+                        }
                     }
                 }
                 Err(e) => {
@@ -1160,7 +1258,7 @@ impl Engine {
                             Ok(Some(_)) => Some(true),
                             Ok(None) => {
                                 service.push_str(&format!(
-                                    "; the service is not running after that reload; {}",
+                                    "; the service is not running after that reload and Sinter did not start it; {}",
                                     START_BY_HAND
                                 ));
                                 Some(false)
@@ -1176,7 +1274,7 @@ impl Engine {
             text.push_str(&format!("; {}", service));
         }
         text.push_str("; the original failure stands");
-        (worst, text, files_restored, needs_start, running)
+        (worst, text, files_restored, needs_start, running, started)
     }
 
     /// AUDIT-P4 L-1: the service state when a restore wrote nothing (no
@@ -1198,7 +1296,7 @@ impl Engine {
             Ok(None) => (
                 Some(false),
                 format!(
-                    "the service was not reloaded again because nothing was restored (it is not running; {})",
+                    "the service was not reloaded again because nothing was restored (it is not running and Sinter did not start it; {})",
                     START_BY_HAND
                 ),
             ),
@@ -1217,7 +1315,7 @@ impl Engine {
 /// configuration, unmanaged files included, so the cause of the failure
 /// (for example a `Listen` on a port that cannot be bound) makes it fail
 /// again until it is fixed.
-const START_BY_HAND: &str = "Sinter does not start it; a start reads the whole live configuration, unmanaged files included, so fix the cause of the failure first (for example an unmanaged Listen on a port that cannot be bound), or the start fails the same way; then start the service by hand, for example with systemctl start";
+const START_BY_HAND: &str = "a start reads the whole live configuration, unmanaged files included, so fix the cause of the failure first (for example an unmanaged Listen on a port that cannot be bound), or the start fails the same way; then start the service by hand, for example with systemctl start";
 
 /// The `service_after_restore=` word of the handler provenance.
 pub(crate) fn service_word(running: Option<bool>) -> &'static str {
@@ -1229,10 +1327,17 @@ pub(crate) fn service_word(running: Option<bool>) -> &'static str {
 }
 
 /// The restore class of an OD-P4 restore after a reload (v1.18.0 P4).
-pub(crate) fn restore_class(code: super::reason::ReasonCode, needs_start: bool) -> &'static str {
+pub(crate) fn restore_class(
+    code: super::reason::ReasonCode,
+    needs_start: bool,
+    started: bool,
+) -> &'static str {
     use super::reason::ReasonCode;
     match code {
         _ if needs_start => "needs_start",
+        // v1.18.0 P4-R1 (OD-A1): files back, the stopped service started
+        // once and confirmed on them.
+        _ if started => "started",
         ReasonCode::Restored => "reload",
         ReasonCode::RestoreImpossible => "impossible",
         ReasonCode::RestoreFailed => "failed",
@@ -1255,11 +1360,18 @@ pub(crate) fn resource_mark(
     // AUDIT-P4 L-1: a stopped service is named in the reason whatever the
     // restore could do (the handler result says what a start needs).
     let stopped = if running == Some(false) {
-        "; the service is not running (Sinter does not start it)"
+        "; the service is not running (Sinter did not start it)"
     } else {
         ""
     };
-    let base = resource_mark_base(code, files_restored, class);
+    let base = if class == "started" {
+        format!(
+            "reverted: the previous file was restored and the stopped service was started once and confirmed on it (OD-P4 {}, restore_class=started); this change is not in effect",
+            code.as_str()
+        )
+    } else {
+        resource_mark_base(code, files_restored, class)
+    };
     format!("{}{}", base, stopped)
 }
 
@@ -1421,6 +1533,20 @@ pub fn require_allowed_mutations(model: &crate::model::Model) -> Result<()> {
     // a notified handler whose operation the trust file does not allow.
     for h in &model.handlers {
         if let Some((plugin, op)) = &h.plugin_op {
+            // v1.18.0 P4-R1: the handler of a config type runs the operation
+            // of the target's OS profile; every supported profile's variant
+            // must be allowed (the target is not known yet).
+            if let Some(missing) = super::config_run::unallowed_handler_variants(set, plugin, op) {
+                if !missing.is_empty() {
+                    return Err(SinterError::schema(format!(
+                        "handler {}: operation {} of plugin {} runs {} on the supported operating systems, which the trust file does not allow; plan and apply refuse it before contacting any target (allow them under allowed_mutate)",
+                        h.id,
+                        op,
+                        plugin,
+                        missing.join(", ")
+                    )));
+                }
+            }
             match super::resolve_handler(set, plugin, op) {
                 Some((_, _, o)) if o.is_enabled() => {}
                 Some(_) => {
@@ -1445,4 +1571,281 @@ pub fn require_allowed_mutations(model: &crate::model::Model) -> Result<()> {
 /// type names never contain a dot (DESIGN §38.6).
 pub(crate) fn is_plugin_type(type_: &str) -> bool {
     type_.contains('.')
+}
+
+/// v1.18.0 P4-R1 (OD-A1): what the safe start after a restore decides on.
+pub(crate) struct SafeStartCtx {
+    pub unit: String,
+    /// The unit at the first view of this run, before any publication.
+    pub before: Option<super::apache_runtime::UnitState>,
+    /// The unit just before the reload.
+    pub pre_reload: Option<super::apache_runtime::UnitState>,
+    /// The error log before the reload.
+    pub log0: Option<super::probe::LogStat>,
+    pub error_log: Option<String>,
+    /// The start operation this OS uses (enabled or not), if the type has one.
+    pub start_op: Option<super::VerifiedOp>,
+    pub start_id: Option<String>,
+    pub sensitive: bool,
+}
+
+/// The outcome of [`Engine::safe_start`].
+pub(crate) enum StartOutcome {
+    /// Started once and confirmed (the text says so).
+    Started(String),
+    /// Not attempted: a condition does not hold (the text says which).
+    NotStarted(String),
+    /// The one start was attempted and did not bring a confirmed service.
+    StartFailed(String),
+}
+
+/// How long the unit may stay in a transition after the failed reload
+/// (`reloading` until the start timeout with `Type=notify`; measured).
+const SETTLE_SECS: u64 = 120;
+/// How long a started service may take to be confirmed.
+const START_CONFIRM_SECS: u64 = 30;
+
+impl Engine {
+    /// v1.18.0 P4-R1 (OD-A1, `apache-p4r1.md` §4): start a service the
+    /// failed reload stopped, exactly once, only when every condition
+    /// holds. Called only after a complete restore (`Restored`) found no
+    /// running master. Never retries; the handler stays failed.
+    fn safe_start(
+        &mut self,
+        c: &SafeStartCtx,
+        merged: &super::publish::RestorePlan,
+        pidfile: &str,
+        params: &super::probe::WorkerGenerationParams,
+        probe_note: &mut String,
+    ) -> StartOutcome {
+        use super::apache_runtime::read_unit;
+        use super::probe::ProbeTarget;
+        let no = |m: String| {
+            StartOutcome::NotStarted(format!("the safe start was not attempted: {}", m))
+        };
+        // The start operation, allowed by the trust file.
+        let Some(op) = c.start_op.as_ref() else {
+            return no("this type has no start operation on this OS".into());
+        };
+        if !op.is_enabled() {
+            return no(format!(
+                "the trust file does not allow operation {} (allowed_mutate)",
+                c.start_id.as_deref().unwrap_or("start")
+            ));
+        }
+        // 1. Running before this apply.
+        let Some(before) = c.before.as_ref() else {
+            return no("the unit state before this apply is not known".into());
+        };
+        if !before.running() {
+            return no(format!(
+                "{} was not running before this apply ({})",
+                c.unit,
+                before.describe()
+            ));
+        }
+        // 2a. Unchanged up to the reload.
+        let Some(pre) = c.pre_reload.as_ref() else {
+            return no("the unit state before the reload could not be read".into());
+        };
+        if pre.invocation() != before.invocation()
+            || pre.main_pid() != before.main_pid()
+            || !pre.running()
+        {
+            return no(format!(
+                "{} changed between the start of this apply and the reload (someone else restarted or stopped it)",
+                c.unit
+            ));
+        }
+        // 2b. Stopped by this reload: wait (bounded) until the unit leaves
+        // its transition, then require the failure signature.
+        let t0 = self.fs.clock_secs();
+        let after = loop {
+            match read_unit(&mut self.fs, &c.unit) {
+                Ok(u) if u.settled() => break u,
+                Ok(_) if self.fs.clock_secs().saturating_sub(t0) < SETTLE_SECS => {
+                    self.fs.wait(super::probe::POLL_SECS);
+                }
+                Ok(u) => {
+                    return no(format!(
+                        "{} did not leave its transition within {} s ({})",
+                        c.unit,
+                        SETTLE_SECS,
+                        u.describe()
+                    ))
+                }
+                Err(e) => return no(format!("the unit state cannot be read: {}", e)),
+            }
+        };
+        probe_note.push_str(&format!(
+            " unit_after_reload={}",
+            after.describe().replace(' ', ",")
+        ));
+        let signature = after.active() == "failed"
+            && after.get("Result") == "exit-code"
+            && after.get("ExecMainCode") == "1"
+            && after.exec_main_pid() == before.main_pid()
+            && after.invocation() == before.invocation()
+            && after.get("NRestarts") == before.get("NRestarts");
+        if !signature {
+            return no(format!(
+                "{} is not in the state this reload's failure leaves (failed, exit-code, same invocation and main process); it may have been stopped or restarted by someone else ({})",
+                c.unit,
+                after.describe()
+            ));
+        }
+        match (&c.error_log, &c.log0) {
+            (Some(log), Some(l0)) => {
+                let now = self.fs.log_stat(log);
+                if now.is_none_or(|n| n.dev != l0.dev || n.ino != l0.ino || n.size < l0.size) {
+                    return no("the error log was rotated or replaced during the reload".into());
+                }
+                let Some(cmd) = super::probe::ProbeCommand::tail_from(l0.size + 1, log) else {
+                    return no("the error log path is not usable".into());
+                };
+                let found = match self.fs.probe(&cmd) {
+                    Ok(o) if o.completion == crate::executor::Completion::Exited(0) => {
+                        let t = String::from_utf8_lossy(&o.stdout);
+                        t.contains(":emerg]") || t.contains(":alert]")
+                    }
+                    _ => false,
+                };
+                if !found {
+                    return no("no emerg or alert line after the reload in the error log".into());
+                }
+            }
+            _ => return no("the error log is not known".into()),
+        }
+        // 4. The whole live configuration validates now.
+        if let Err(m) = super::publish::validate_live(&mut self.fs, merged) {
+            return no(m);
+        }
+        // 5. Nothing else acted since: same failed unit, no master.
+        match read_unit(&mut self.fs, &c.unit) {
+            Ok(u) if u.active() == "failed" && u.invocation() == before.invocation() => {}
+            Ok(u) => {
+                return no(format!(
+                    "{} changed after the restore ({})",
+                    c.unit,
+                    u.describe()
+                ))
+            }
+            Err(e) => return no(format!("the unit state cannot be read: {}", e)),
+        }
+        match super::probe::running_master_named(&mut self.fs, pidfile, params.process.as_deref()) {
+            Ok(None) => {}
+            Ok(Some(m)) => return no(format!("a master ({}) is running", m)),
+            Err(e) => return no(format!("the master cannot be read: {}", e)),
+        }
+        // 6. Exactly one start.
+        let permit = match self.fs.mutation_permit() {
+            Ok(p) => p,
+            Err(e) => return no(e.message),
+        };
+        let call = match MutateCall::new(op, &BTreeMap::new(), c.sensitive) {
+            Ok(call) => call,
+            Err(e) => return no(e.message),
+        };
+        let log1 = c.error_log.as_ref().and_then(|l| self.fs.log_stat(l));
+        probe_note.push_str(" safe_start=attempted");
+        match self.fs.plugin_mutate(&permit, &call) {
+            Ok(out) => match classify_mutation(op, &out) {
+                Mutated::Ok => {}
+                Mutated::Failed(m) | Mutated::Unknown(m) => {
+                    return StartOutcome::StartFailed(format!(
+                        "one start ({}) was attempted and did not succeed: {} (not retried)",
+                        call.op_id(),
+                        m
+                    ))
+                }
+            },
+            Err(e) => {
+                return StartOutcome::StartFailed(format!(
+                    "one start ({}) was attempted and could not be completed: {} (not retried)",
+                    call.op_id(),
+                    e.message
+                ))
+            }
+        }
+        // 7. Confirm: running under a new invocation, the pidfile names the
+        // main process, the restored files loaded, no new emerg/alert.
+        let mtimes: Vec<String> = merged
+            .paths()
+            .iter()
+            .filter_map(|p| super::publish::PublishTarget::observe(&mut self.fs, p).ok())
+            .filter(|s| s.exists)
+            .map(|s| s.mtime)
+            .collect();
+        let t1 = self.fs.clock_secs();
+        let mut last = String::new();
+        loop {
+            let ok = match read_unit(&mut self.fs, &c.unit) {
+                Ok(u) if u.running() && u.invocation() != before.invocation() => {
+                    let master = super::probe::running_master_named(
+                        &mut self.fs,
+                        pidfile,
+                        params.process.as_deref(),
+                    );
+                    if master != Ok(Some(u.main_pid())) {
+                        last = "the pidfile does not name the new main process yet".into();
+                        false
+                    } else if let Some(bad) = mtimes.iter().find_map(|m| {
+                        match super::probe::load_state_for(
+                            &mut self.fs,
+                            pidfile,
+                            m,
+                            params.kind,
+                            params.process.as_deref(),
+                        ) {
+                            super::probe::LoadState::Loaded => None,
+                            other => Some(other.describe()),
+                        }
+                    }) {
+                        last = bad;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                Ok(u) => {
+                    last = u.describe();
+                    false
+                }
+                Err(e) => {
+                    last = e;
+                    false
+                }
+            };
+            if ok {
+                break;
+            }
+            if self.fs.clock_secs().saturating_sub(t1) >= START_CONFIRM_SECS {
+                return StartOutcome::StartFailed(format!(
+                    "one start ({}) was made, but the service was not confirmed within {} s ({}); not retried",
+                    call.op_id(),
+                    START_CONFIRM_SECS,
+                    last
+                ));
+            }
+            self.fs.wait(super::probe::POLL_SECS);
+        }
+        if let (Some(log), Some(l1)) = (&c.error_log, &log1) {
+            if let Some(cmd) = super::probe::ProbeCommand::tail_from(l1.size + 1, log) {
+                if let Ok(o) = self.fs.probe(&cmd) {
+                    let t = String::from_utf8_lossy(&o.stdout);
+                    if t.contains(":emerg]") || t.contains(":alert]") {
+                        return StartOutcome::StartFailed(format!(
+                            "one start ({}) was made, but the error log has an emerg or alert line after it; not retried",
+                            call.op_id()
+                        ));
+                    }
+                }
+            }
+        }
+        probe_note.push_str(" safe_start=confirmed");
+        StartOutcome::Started(format!(
+            "the service was stopped by this reload (restore_class=started): every safe-start condition held (running before the apply, stopped by this reload, files restored, the whole live configuration validated, no other operation seen), so Sinter started it once with {} and confirmed it running on the restored files",
+            call.op_id()
+        ))
+    }
 }

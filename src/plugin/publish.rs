@@ -195,6 +195,28 @@ pub trait PublishTarget {
     /// Remove one regular file a publication of this run created (restore,
     /// OD-P4). The caller re-checks its identity immediately before.
     fn remove(&mut self, path: &str) -> Result<(), Fail>;
+    /// v1.18.0 P4-R1: the text of a symbolic link (`readlink`, trusted
+    /// parents), `None` when the path is not a symbolic link. Only the
+    /// link-aware mirror of a managed directory with a link source asks.
+    fn link_text(&mut self, _path: &str) -> Result<Option<String>, Fail> {
+        Ok(None)
+    }
+}
+
+/// v1.18.0 P4-R1: the one link form the staged tree mirrors: the text is
+/// exactly `../<link source dir name>/<name>` (the link source is a sibling
+/// of the managed directory, checked when the plugin is verified) or
+/// `<link source>/<name>`, with `<name>` one plain component. Returns the
+/// name.
+pub(crate) fn link_source_name<'a>(text: &'a str, source: &str, managed: &str) -> Option<&'a str> {
+    let (sdir, sbase) = source.rsplit_once('/')?;
+    let (mdir, _) = managed.rsplit_once('/')?;
+    let name = if let Some(n) = text.strip_prefix(&format!("../{}/", sbase)) {
+        (sdir == mdir).then_some(n)?
+    } else {
+        text.strip_prefix(&format!("{}/", source))?
+    };
+    (!name.contains('/') && crate::fsvtree::relpath_ok(name)).then_some(name)
 }
 
 /// One file the resource owns, as the renderer/editor computed it.
@@ -240,6 +262,11 @@ pub struct TreePlan {
     pub managed_dir: String,
     pub managed_rel: String,
     pub managed_glob: String,
+    /// v1.18.0 P4-R1: the directory an unmanaged entry of the managed
+    /// directory may link to (Ubuntu `sites-available`); such a link is
+    /// mirrored as a copy of its regular target. `None`: any link refuses
+    /// the tree (the observe of a link fails).
+    pub link_source: Option<String>,
 }
 
 impl std::fmt::Debug for TreePlan {
@@ -252,6 +279,7 @@ impl std::fmt::Debug for TreePlan {
             .field("managed_dir", &self.managed_dir)
             .field("managed_rel", &self.managed_rel)
             .field("managed_glob", &self.managed_glob)
+            .field("link_source", &self.link_source)
             .finish_non_exhaustive()
     }
 }
@@ -1495,6 +1523,32 @@ enum Validation {
     Unknown(String, String),
 }
 
+/// v1.18.0 P4-R1 (OD-A1 condition 4): validate the live configuration as a
+/// whole (every unmanaged file included, the same staged-tree validator as
+/// the publication), immediately before a safe start. Apply only (the tree
+/// needs the mutation permit). `Ok` only for a validator exit the catalog
+/// maps to success; the error says why and what the cleanup left.
+pub fn validate_live<T: PublishTarget>(t: &mut T, plan: &RestorePlan) -> Result<(), String> {
+    let (Some(tp), Some(op)) = (&plan.tree, &plan.validator) else {
+        return Err("the restore plan has no staged-tree validation".into());
+    };
+    match build_and_validate(t, tp, op, &[], &[], plan.sensitive) {
+        Validation::Valid(left) if left.is_empty() => Ok(()),
+        Validation::Valid(left) => Err(format!(
+            "the live configuration validated, but the validation tree was not removed ({})",
+            left.join(", ")
+        )),
+        Validation::Failed(m, _) | Validation::NotBuilt(m, _) => Err(format!(
+            "the live configuration was not accepted ({})",
+            m.trim_end_matches("; nothing was published")
+        )),
+        Validation::Unknown(m, tree) => Err(format!(
+            "validating the live configuration did not finish ({}; left: {})",
+            m, tree
+        )),
+    }
+}
+
 /// One file of a staged tree: (final path, place in the tree, bytes).
 type TreeFile<'b> = (&'b str, &'b str, &'b [u8]);
 
@@ -1576,6 +1630,37 @@ fn build_and_validate<T: PublishTarget>(
                 format!("{} cannot be mirrored into the staged tree", path),
                 vec![],
             );
+        }
+        if let Some(source) = &tp.link_source {
+            match t.link_text(&path) {
+                Ok(Some(text)) => {
+                    let Some(name) = link_source_name(&text, source, &tp.managed_dir) else {
+                        return Validation::NotBuilt(
+                            format!(
+                                "{} is a symbolic link that does not name one file of {} as ../<dir>/<name>; it cannot be mirrored into the staged tree",
+                                path, source
+                            ),
+                            vec![],
+                        );
+                    };
+                    let target = format!("{}/{}", source, name);
+                    match t.observe(&target) {
+                        Ok(s) if s.exists => files.push((rel, s.bytes, 0o600)),
+                        Ok(_) => {
+                            return Validation::NotBuilt(
+                                format!("{} links to {}, which does not exist", path, target),
+                                vec![],
+                            )
+                        }
+                        Err(e) => {
+                            return Validation::NotBuilt(format!("{}: {}", target, e.msg), vec![])
+                        }
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(e) => return Validation::NotBuilt(format!("{}: {}", path, e.msg), vec![]),
+            }
         }
         match t.observe(&path) {
             Ok(s) if s.exists => files.push((rel, s.bytes, 0o600)),
