@@ -829,7 +829,9 @@ vars:
 状態: **Phase A + Phase B 実装（branch `work/v1.18.0-v2`、ローカル commit のみ）。** Phase A で正規化・承認 digest に
 依存しない部分を実装し、Phase B で LOW-3 段階 1（独立監査 GO、`work/v1.18.0-low3` 2ee5b73）を merge して、その
 `src/canonical.rs` の API に統合点 I-1〜I-5 をつないだ（`src/canonical.rs` は無変更、二つ目の正規化なし）。
-独立監査は未実施。DESIGN §4.4.1 に規則を書いた。
+独立監査: AUDIT-V2 で GO（`audit-artifacts/v1.18.0-impl/independent-audit/AUDIT-V2.md`）。`work/v1.18.0` に merge 済み
+（802f3a5）。（2026-12-05 訂正: 以前の「独立監査は未実施」は古い記載だった。Owner 指示 2026-12-05 #3 §4。）
+DESIGN §4.4.1 に規則を書いた。
 
 §6 が決めていない点は fail-closed の側を選び、次の判断として **Owner レビューの対象**とする。
 
