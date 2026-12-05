@@ -142,12 +142,15 @@ pub struct ControllerFile {
     followed_symlink: bool,
     /// Bytes reserved in the process-wide count (released on drop).
     reserved: usize,
+    /// The process-wide count the bytes are reserved in ([`LIVE`]; a test
+    /// registry may name a smaller one).
+    live: &'static LiveBytes,
 }
 
 impl Drop for ControllerFile {
     fn drop(&mut self) {
         if self.reserved > 0 {
-            LIVE.release(self.reserved);
+            self.live.release(self.reserved);
         }
     }
 }
@@ -214,6 +217,8 @@ struct SharedState {
 struct Shared {
     limits: Limits,
     state: Mutex<SharedState>,
+    /// The process-wide count ([`LIVE`] outside tests).
+    live: &'static LiveBytes,
 }
 
 /// One controller file as named by a resource: the `source` text as frozen
@@ -283,9 +288,19 @@ impl Registry {
             shared: Arc::new(Shared {
                 limits,
                 state: Mutex::new(SharedState::default()),
+                live: &LIVE,
             }),
             sources: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// A registry counting its bytes in `live` instead of the process-wide
+    /// count (test support for the wiring of [`MAX_PROCESS_BYTES`]).
+    #[cfg(test)]
+    pub(crate) fn with_live(limits: Limits, live: &'static LiveBytes) -> Registry {
+        let mut r = Registry::with_limits(limits);
+        Arc::get_mut(&mut r.shared).unwrap().live = live;
+        r
     }
 
     /// The source `spelled` of a resource declared in `origin` (relative to
@@ -328,6 +343,7 @@ fn read_shared(path: &Path, shared: &Shared) -> Arc<ControllerFile> {
             outcome: Err(r),
             followed_symlink: false,
             reserved: 0,
+            live: shared.live,
         }),
         Ok(r) => {
             if let Some(f) = st.by_identity.get(&r.identity) {
@@ -340,13 +356,15 @@ fn read_shared(path: &Path, shared: &Shared) -> Arc<ControllerFile> {
                     outcome: Err(Refusal::TotalExceeded),
                     followed_symlink: r.followed_symlink,
                     reserved: 0,
+                    live: shared.live,
                 }
-            } else if !LIVE.reserve(r.bytes.len()) {
+            } else if !shared.live.reserve(r.bytes.len()) {
                 // The bytes read are dropped (and zeroized) here.
                 ControllerFile {
                     outcome: Err(Refusal::ProcessExceeded),
                     followed_symlink: r.followed_symlink,
                     reserved: 0,
+                    live: shared.live,
                 }
             } else {
                 st.total += r.bytes.len();
@@ -355,6 +373,7 @@ fn read_shared(path: &Path, shared: &Shared) -> Arc<ControllerFile> {
                     outcome: Ok(r.bytes),
                     followed_symlink: r.followed_symlink,
                     reserved,
+                    live: shared.live,
                 }
             };
             let file = Arc::new(file);
@@ -714,6 +733,39 @@ mod tests {
         let f = Registry::default().source(&origin, "x").load();
         assert_eq!(f.reserved, 1000);
         assert!(LIVE.used() >= 1000);
+    }
+
+    /// AB1-L1 (independent audit AUDIT-AB1-STAGE2, mutant MA): a read
+    /// through a registry is refused, never truncated, when the process
+    /// count is full, and the count is released when the holder drops it.
+    #[test]
+    fn a_read_past_the_process_cap_is_refused_and_released_on_drop() {
+        let live: &'static LiveBytes = Box::leak(Box::new(LiveBytes::new(1500)));
+        let d = dir();
+        for n in ["a", "b", "c"] {
+            std::fs::write(d.path().join(n), vec![b'x'; 1000]).unwrap();
+        }
+        let origin = d.path().join("r.yaml").display().to_string();
+        let reg = Registry::with_live(Limits::default(), live);
+        let a = reg.source(&origin, "a").load();
+        assert_eq!(a.bytes().map(|b| b.len()), Ok(1000));
+        assert_eq!(live.used(), 1000);
+        let b = Registry::with_live(Limits::default(), live)
+            .source(&origin, "b")
+            .load();
+        assert_eq!(
+            b.bytes(),
+            Err(Refusal::ProcessExceeded),
+            "refused, not truncated"
+        );
+        assert_eq!(live.used(), 1000, "a refused read reserves nothing");
+        drop(a);
+        drop(reg);
+        assert_eq!(live.used(), 0, "released with the last holder");
+        let c = Registry::with_live(Limits::default(), live)
+            .source(&origin, "c")
+            .load();
+        assert_eq!(c.bytes().map(|b| b.len()), Ok(1000));
     }
 
     #[test]

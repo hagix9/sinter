@@ -592,3 +592,95 @@ fn plan_and_audit_change_nothing() {
     assert_eq!(audit.resources.len(), 3);
     assert_eq!(list(), before);
 }
+
+/// A secret source for these tests that hands out fixed synthetic bytes
+/// (the file must still be a well-formed age file inside the recipe's
+/// directory; nothing is decrypted).
+struct FixedSecret(Vec<u8>);
+
+impl sinter::secret_source::SecretSource for FixedSecret {
+    fn open(
+        &mut self,
+        _r: &sinter::secret_source::SecretRef,
+    ) -> sinter::error::Result<sinter::secrets::Secret> {
+        Ok(sinter::secrets::Secret::new(self.0.clone()))
+    }
+}
+
+/// AB1-M2 (a) (independent audit AUDIT-AB1-STAGE2, mutant MI): the bytes of
+/// a secret are bound by the applied digest. Two secrets of the same length
+/// (the diff of a sensitive resource is redacted and the change is the same)
+/// give different digests, the same secret the same digest, and an apply
+/// approved with one secret whose re-plan read another is refused before
+/// anything is written.
+#[test]
+fn ab1_m2_the_bytes_of_a_secret_are_bound_by_the_applied_digest() {
+    let dir = common::trusted_root("ab1m2secret");
+    let id = sinter::secrets::generate_identity();
+    let ct = sinter::secrets::encrypt_to_recipients(
+        b"synthetic-placeholder",
+        std::slice::from_ref(&id.recipient),
+    )
+    .unwrap();
+    std::fs::write(dir.join("s.age"), ct).unwrap();
+    let r = dir.join("r.yaml");
+    std::fs::write(
+        &r,
+        "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/app/s.conf\n      content: { secret: s.age }\n",
+    )
+    .unwrap();
+    let model = load_model(&r).unwrap_or_else(|e| panic!("{}", e.message));
+    let replan_with = |plain: &[u8]| {
+        let src: sinter::secret_source::SharedSecrets =
+            std::rc::Rc::new(std::cell::RefCell::new(FixedSecret(plain.to_vec())));
+        let mut rep = Engine::new_approval_replan(model.clone(), opts(Mode::Plan, target()))
+            .unwrap_or_else(|e| panic!("{}", e.message))
+            .with_observation_batching(false)
+            .with_secrets(src)
+            .with_approval_binding(sinter::approved_plan::Binding::Keyed(
+                zeroize::Zeroizing::new(TEST_KEY.to_vec()),
+            ))
+            .run()
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let snap = rep.approval_snapshot.take().expect("a snapshot");
+        let plan = plan_of(&rep);
+        let d = rep.applied_digests.as_ref().unwrap()["f"]
+            .clone()
+            .expect("an applied digest");
+        (d, Approved { snap, plan })
+    };
+    let (da, approved_a) = replan_with(b"fake-secret-AAAA");
+    let (da2, _) = replan_with(b"fake-secret-AAAA");
+    let (db, approved_b) = replan_with(b"fake-secret-BBBB");
+    assert_eq!(da, da2, "the same secret, the same digest");
+    assert_ne!(da, db, "a secret of the same length with other bytes");
+    // Approved with A; the re-plan (and so the apply's snapshot) read B.
+    let run = apply(
+        model,
+        target(),
+        Approved {
+            snap: approved_b.snap,
+            plan: approved_a.plan,
+        },
+    );
+    let refused = match &run {
+        Err(e) => e.message.clone(),
+        Ok(rep) => {
+            assert!(file_on(rep, "/etc/app/s.conf").is_none(), "nothing written");
+            rep.resources
+                .iter()
+                .find(|x| x.id == "f")
+                .map(|x| format!("{:?}", x))
+                .unwrap_or_default()
+        }
+    };
+    assert!(
+        refused.contains("approved_plan_mismatch: f: content_differs"),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("AAAA") && !refused.contains("BBBB"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

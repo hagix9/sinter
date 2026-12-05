@@ -6275,7 +6275,7 @@ fn ab1_tunnel_the_approver_refuses_an_undetermined_or_malformed_binding() {
         (
             "null",
             J::Null,
-            "what it would apply could not be determined",
+            "approval_unusable: app-conf: undeterminable",
         ),
         (
             "upper",
@@ -6376,4 +6376,80 @@ fn ab1_tunnel_resolved_vars_digest_is_typed_at_every_depth() {
     let (a, _) = d("{ k: 1 }");
     let (b, _) = d("{ k: \"1\" }");
     assert_ne!(a, b);
+}
+
+/// A recipe whose condition reads `facts.cpu.count`, true for any count the
+/// tests use: only the inputs digest tells two counts apart.
+const AB1_CPU_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.cpu.count >= 1\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+
+fn cpu_answer(n: &str) -> (crate::facts::FactQuery, crate::executor::Output) {
+    (
+        crate::facts::FactQuery::CpuCount,
+        crate::executor::Output {
+            completion: crate::executor::Completion::Exited(0),
+            stdout: format!("{n}\n").into_bytes(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        },
+    )
+}
+
+/// AB1-M2 (b) (independent audit AUDIT-AB1-STAGE2, mutant MZ): through the
+/// tunnel, the facts a resource reads are bound by its inputs digest, even
+/// where the condition and the applied content stay the same. A fact that
+/// changed between the request and the runner's re-plan is a mismatch and
+/// nothing is applied; the same fact runs (the control).
+#[test]
+fn ab1_m2_tunnel_facts_a_resource_reads_are_bound() {
+    for (name, at_request, at_run, want) in [
+        ("same", "2", "2", "succeeded"),
+        ("changed", "2", "4", "mismatch"),
+    ] {
+        let e = env_with(true, "", AB1_CPU_RECIPE);
+        {
+            let mut f = e.read_fake.lock().unwrap();
+            *f = f.clone().with_fact_answers([cpu_answer(at_request)]);
+        }
+        {
+            let mut f = e.write_fake.lock().unwrap();
+            *f = f.clone().with_fact_answers([cpu_answer(at_run)]);
+        }
+        let id = e.request();
+        let d = e.sign(&id, &e.key).unwrap();
+        let out = e.runner().process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), want, "{name}: {:?}", out);
+        if want == "mismatch" {
+            assert_eq!(e.applies(), 0, "{name}: no apply engine was started");
+            assert_eq!(e.state(&d)["mismatch"]["resources"], json!(["app-conf"]));
+        }
+    }
+}
+
+/// AB1-M2 (c): the tunnel's typed resolved-variables digest
+/// (`sinter-resolved-vars/2`) changes with a variable's schema (the value
+/// unchanged) and when an optional variable goes from Absent to a value.
+#[test]
+fn ab1_m2_tunnel_resolved_vars_digest_binds_schema_and_absent() {
+    let recipe = |port_max: &str| {
+        format!(
+            "version: 1\nvars:\n  port: {{ type: int, min: 1, max: {port_max}, value: 8080 }}\n  sub: {{ type: string, format: name, optional: true }}\nresources:\n  - id: a\n    type: file\n    with: {{ path: /etc/app/a, content: \"{{{{ vars.sub ?? 'none' }}}}:{{{{ vars.port }}}}\" }}\n"
+        )
+    };
+    let d = |text: &str, vars: Option<(&str, &str)>| {
+        let m = super::plan::load_for_host("app.yaml", text, vars, "web01")
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        super::plan::resolved_vars_digest(None, "app.yaml", "web01", &m).unwrap()
+    };
+    let base = d(&recipe("65535"), None);
+    assert_eq!(base, d(&recipe("65535"), None), "deterministic");
+    assert_ne!(base, d(&recipe("65534"), None), "the schema narrowed");
+    assert_ne!(
+        base,
+        d(
+            &recipe("65535"),
+            Some(("app.vars.yaml", "version: 1\nvars:\n  sub: web\n"))
+        ),
+        "an Absent optional variable given a value"
+    );
 }
