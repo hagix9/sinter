@@ -2015,12 +2015,36 @@ resources:
         groups: [postgres]
 V116EOF
 v6_emb 04_initdb.yaml <<'V116EOF'
-# Create the database cluster once (the guard makes a second apply a no-op).
+# Create the database cluster only when the data directory is absent or empty.
+#
+# The postgresql_data_dir probe (v1.18.0) classifies the directory without
+# following links: absent, empty, initialized, version_mismatch,
+# not_empty_unrecognized, bad_ownership, symlink or running. initdb runs only
+# for absent or empty; every other state skips it, so a non-empty directory
+# that is not a PostgreSQL 17 cluster, a version mismatch, wrong ownership or
+# a symbolic link is never initialised over. A directory that cannot be
+# observed (permission denied, timeout, untrusted parent) makes the condition
+# unknown: plan shows it, apply fails this resource before it runs.
+#
+# This generic form is weaker than a dedicated resource: nothing observes the
+# directory again right before initdb runs, and a state that should be an
+# error (version_mismatch, bad_ownership, ...) is a skip, not a failure. The
+# creates guard and initdb's own refusal of a non-empty directory remain.
+# Keep the data directory below a mount point, not at its top: lost+found
+# makes it not_empty_unrecognized. A recipe with probes is for plain plan and
+# apply; an approval path refuses it.
 version: 1
+
+probes:
+  pg:
+    type: postgresql_data_dir
+    path: /var/lib/pgsql/17/data
+    major_version: 17
 
 resources:
   - id: pg_initdb
     type: command
+    when: probes.pg.state == "absent" || probes.pg.state == "empty"
     with:
       program: /usr/pgsql-17/bin/postgresql-17-setup
       args: ["initdb"]

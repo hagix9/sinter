@@ -42,6 +42,8 @@ full_scope = [
   "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
+  # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
+  "src/probes.rs", "src/probes/**",
   # controller-file reads of every template and file `source` (v1.18.0 SR1)
   "src/ctlfile.rs",
   # the installer (an `installer` area is not decided yet; release-hardening.md §6.1)
@@ -189,7 +191,7 @@ areas = ["docs"]
 
 [[path]]
 globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "release/*.py", "release/*.json",
-  "release/verify-local.sh", "release/acceptance-harness/README.md", "release/acceptance-harness/SHA256SUMS",
+  "release/verify-local.sh", "release/test-trusted-tmpdir.sh", "release/acceptance-harness/README.md", "release/acceptance-harness/SHA256SUMS",
   "release/acceptance-harness/run-target.sh", "release/acceptance-harness/run-all.sh",
   "release/acceptance-harness/run-target-ssh.sh", "release/acceptance-harness/run-lima-target.sh",
   "release/acceptance-harness/lima-host.sh", "release/acceptance-harness/env-record.sh",
