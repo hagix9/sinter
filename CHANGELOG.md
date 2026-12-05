@@ -87,7 +87,10 @@ All notable changes to Sinter are documented in this file.
   Linux 10 aarch64, where it was measured; every other target is `os_unsupported`.
   `sinter plugin install` refuses format-2 plugins (the validator must be attested by hand),
   `sinter plugin list` and `describe` show them, and the pipeline and probe reason codes are now
-  reported as emitted. The tunnel and MCP keep refusing every plugin operation.
+  reported as emitted. The tunnel and MCP keep refusing every plugin operation. The
+  `worker_generation` probe now counts a worker as new when its elapsed time is not larger than
+  the time since the handler (both in whole seconds, read after the listing): the stricter P2
+  rule reported real reloads in the same rounded second as `reload_not_effective`.
 
 ### Security
 
