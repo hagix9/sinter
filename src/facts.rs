@@ -68,6 +68,10 @@ pub struct Facts {
     /// does not reference it (SR1). Kept in the records (and the snapshot)
     /// but not listed in `fact_records` (v1.18.0 AB1, SR1 audit LOW-1).
     pub unlisted: std::collections::BTreeSet<FactName>,
+    /// The probes of this run (v1.18.0 F3): taken with the facts (phase G)
+    /// and kept here so that the snapshot and the expressions see them
+    /// together. Empty for a recipe without `probes:`.
+    pub probes: crate::probes::ProbeSet,
 }
 
 /// The facts a recipe may read (closed set). The first six are the facts of
@@ -444,6 +448,7 @@ impl Facts {
             records: BTreeMap::new(),
             stale: BTreeMap::new(),
             unlisted: Default::default(),
+            probes: Default::default(),
         }
     }
 
@@ -535,6 +540,7 @@ impl Facts {
     pub fn snapshot(&self) -> FactSnapshot {
         let mut facts = self.clone();
         facts.stale.clear();
+        facts.probes.stale.clear();
         FactSnapshot { facts }
     }
 }
@@ -575,9 +581,10 @@ impl FactSnapshot {
         (boot, self.facts.hostname.as_str())
     }
 
-    /// Probes of the snapshot. F3 is not implemented: always none.
+    /// Probes of the snapshot (F3). An approval path refuses a recipe with
+    /// probes before any contact, so the snapshot SR1 hands on has none.
     pub fn probe_count(&self) -> usize {
-        0
+        self.facts.probes.records.len()
     }
 }
 
@@ -621,6 +628,10 @@ impl ResourceInputs {
 pub struct FactRefs {
     pub when: BTreeSet<String>,
     pub bound: BTreeSet<String>,
+    /// The probes (`<name>.<field>`, v1.18.0 F3) read in the `when`.
+    pub probes_when: BTreeSet<String>,
+    /// The probes read anywhere else a value is bound.
+    pub probes_bound: BTreeSet<String>,
 }
 
 impl FactRefs {
@@ -706,15 +717,20 @@ pub enum ApprovalPath {
 ///   approval could never match its re-plan.
 /// * `refused_unknown_fact`: a name that is not a fact.
 ///
+/// * `refused_until_approved_plan_binding` (v1.18.0 F3, design §11.7,
+///   Owner instruction 2026-12-06 #2 §4.3 option B): a recipe that declares
+///   probes, on either path ([`crate::probes::approval_refusal`]). Probe
+///   values are not bound to an approval in this version. W1 / R1 would add
+///   further triggers.
+///
 /// The tunnel's interim `refused_until_snapshot_reuse` was lifted by
 /// v1.18.0 AB1 (both paths bind `inputs_digest` and reuse the snapshot).
-/// `refused_until_approved_plan_binding` stays reserved for what W1 / R1
-/// would add (no current trigger).
 ///
 /// The CLI apply without an approval, plan, audit and the MCP are not
 /// approval paths and refuse nothing here.
 pub fn approval_path_refusals(model: &crate::model::Model, path: ApprovalPath) -> Vec<String> {
     let mut out = Vec::new();
+    out.extend(crate::probes::approval_refusal(model));
     for r in &model.resources {
         out.extend(resource_refusals(&r.id, &r.fact_refs, path));
     }
@@ -860,6 +876,7 @@ impl Facts {
             records: BTreeMap::new(),
             stale: BTreeMap::new(),
             unlisted: Default::default(),
+            probes: Default::default(),
         })
     }
 
@@ -1202,6 +1219,7 @@ mod tests {
             records: BTreeMap::new(),
             stale: BTreeMap::new(),
             unlisted: Default::default(),
+            probes: Default::default(),
         }
     }
 
@@ -1449,6 +1467,7 @@ mod tests {
         FactRefs {
             when: when.iter().map(|s| s.to_string()).collect(),
             bound: bound.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         }
     }
 

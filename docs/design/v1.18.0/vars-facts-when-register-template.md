@@ -1054,6 +1054,14 @@ facts:
 
 ## 10. F3 個別の状態の取得（probes）
 
+状態（2026-12-06）: **F3 実装（branch `work/v1.18.0-f3pg1a`、ローカル commit のみ。独立監査は未実施）。**
+承認の経路は Owner 指示 2026-12-06 #2 §4.3 の案 B: probe を宣言したレシピは、承認の経路のすべて
+（`plan --approval-request`、`apply --approval`、Tunnel の依頼・承認者・co-sign・runner、engine）で
+接続の前に `refused_until_approved_plan_binding` で拒否する（承認の形式は変えない）。MCP は OD-F2 (a)。
+設計からの縮小: `package` は `installed` と `instances` だけ（versions / arch なし）、`service` は
+`sub_state` なし、path の probe は `uid` / `gid` だけ（owner / group の名前なし）。実装の記述は DESIGN §11
+（Probes）。
+
 ### 10.1 既存 / 不足
 
 既存: command の `creates` / `removes`（パスの有無だけ）。資源の内部の観測関数

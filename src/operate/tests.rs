@@ -3062,8 +3062,13 @@ impl Env {
         let rtext = std::fs::read_to_string(self.base.join("recipes").join(recipe)).unwrap();
         let vtext =
             vars.map(|v| std::fs::read_to_string(self.base.join("recipes").join(v)).unwrap());
-        let model = super::plan::load_for_host(recipe, &rtext, vars.zip(vtext.as_deref()), "web01")
-            .unwrap();
+        let mut model =
+            super::plan::load_for_host(recipe, &rtext, vars.zip(vtext.as_deref()), "web01")
+                .unwrap();
+        // v1.18.0 F3: the engine refuses to bind a plan of a recipe with
+        // probes; a forged request is planned without its (unreferenced)
+        // probes, so the approver and the runner are the ones that refuse.
+        model.probes.clear();
         let report = crate::engine::Engine::new(
             model.clone(),
             RunOptions {
@@ -5819,10 +5824,8 @@ fn h1_cli_still_applies_a_templated_path() {
 #[test]
 fn e0_reserved_namespaces_are_refused_before_contact() {
     for when in [
-        "probes.data.empty",
         "resources.web.changed",
         "outputs.app.web.addr == \"x\"",
-        "defined(probes.data.empty)",
         "vars.v ?? resources.web.changed",
     ] {
         let recipe = format!(
@@ -6042,11 +6045,31 @@ const F1_OSID_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type
 /// Only the facts of v0.1.
 const F1_LEGACY_RECIPE: &str = "version: 1\nresources:\n  - id: app-conf\n    type: file\n    when: facts.os.family == \"redhat\" && facts.os.version_major >= 9\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ facts.hostname }}\\n\"\n";
 
-fn f1f4_cases() -> [(&'static str, &'static str); 1] {
-    [(
-        F1_VOLATILE_RECIPE,
-        "refused_volatile_fact: app-conf: facts.uptime_seconds",
-    )]
+/// v1.18.0 F3 (Owner instruction 2026-12-06 #2 §4.3 option B): a recipe
+/// that declares a probe (declaring one is enough to be refused; the
+/// forged request of the approver test can then be planned without it).
+const F3_PROBE_RECIPE: &str = "version: 1\nprobes:\n  d:\n    type: directory\n    path: /var/lib/app\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+/// A probe that reads the content (refused by the manifest boundary).
+const F3_PROBE_READ_RECIPE: &str = "version: 1\nprobes:\n  c:\n    type: file\n    path: /etc/app/token\n    read:\n      max_bytes: 64\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+/// Probes read in a `when` (the request tool refuses it the same way).
+const F3_PROBE_WHEN_RECIPE: &str = "version: 1\nprobes:\n  d:\n    type: directory\n    path: /var/lib/app\nresources:\n  - id: app-conf\n    type: file\n    when: probes.d.kind == \"absent\"\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+
+fn f1f4_cases() -> [(&'static str, &'static str); 3] {
+    [
+        (
+            F1_VOLATILE_RECIPE,
+            "refused_volatile_fact: app-conf: facts.uptime_seconds",
+        ),
+        // v1.18.0 F3: probes are refused at every tunnel point (B).
+        (
+            F3_PROBE_RECIPE,
+            "refused_until_approved_plan_binding: probes: this recipe declares probes (d)",
+        ),
+        (
+            F3_PROBE_READ_RECIPE,
+            "read and digest are not available over MCP or the Tunnel",
+        ),
+    ]
 }
 
 #[test]
@@ -6091,9 +6114,78 @@ fn f1f4_request_tool_refuses_new_facts_before_contact() {
     assert!(!m.contains("refused_until_snapshot_reuse"), "{}", m);
 }
 
+/// v1.18.0 F3: probes read in a `when` are refused by the request tool
+/// before any contact, and a plan with an approval binding refuses them in
+/// the engine as well (defence in depth).
+#[test]
+fn f3_probes_in_when_are_refused_by_the_request_tool_and_the_engine() {
+    let e = env_with(true, "", F3_PROBE_WHEN_RECIPE);
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    let m = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        m.contains("refused_until_approved_plan_binding: probes"),
+        "{}",
+        m
+    );
+    assert_eq!(e.requests_stored(), 0);
+    assert_eq!(*contacts.lock().unwrap(), 0);
+    let model =
+        super::plan::load_for_host("app.yaml", F3_PROBE_WHEN_RECIPE, None, "web01").unwrap();
+    let opts = || RunOptions {
+        mode: Mode::Plan,
+        sudo: false,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(e.read_fake.lock().unwrap().clone()),
+    };
+    let er = crate::engine::Engine::new(model.clone(), opts())
+        .unwrap()
+        .with_approval_binding(crate::approved_plan::Binding::Unkeyed)
+        .run()
+        .err()
+        .expect("a bound plan with probes ran");
+    assert!(
+        er.message.contains("refused_until_approved_plan_binding"),
+        "{}",
+        er.message
+    );
+    let er = crate::engine::Engine::new_approval_replan(model, opts())
+        .err()
+        .expect("an approval re-plan with probes connected");
+    assert!(
+        er.message.contains("refused_until_approved_plan_binding"),
+        "{}",
+        er.message
+    );
+    assert!(
+        er.message.contains("nothing was contacted"),
+        "{}",
+        er.message
+    );
+}
+
 #[test]
 fn f1f4_approver_cosign_and_runner_refuse_new_facts_before_contact() {
-    for (recipe, want) in f1f4_cases() {
+    // v1.18.0 F3: a probe with `read` never loads through the operate
+    // loader (the approver and the runner load with it), so no request of
+    // it can even be forged.
+    let Err(er) = super::plan::load_for_host("app.yaml", F3_PROBE_READ_RECIPE, None, "web01")
+    else {
+        panic!("a probe with read loaded through the operate loader")
+    };
+    let m = er.message;
+    assert!(m.contains("read and digest are not available"), "{}", m);
+    for (recipe, want) in f1f4_cases()
+        .into_iter()
+        .filter(|(r, _)| *r != F3_PROBE_READ_RECIPE)
+    {
         let e = env_with(true, "", recipe);
         // A request stored without the request tool's check.
         let req = e.forge_request("app.yaml", None, None);

@@ -588,6 +588,19 @@ impl Engine {
         progress: Arc<dyn ProgressSink>,
         collect: Collect,
     ) -> Result<Self> {
+        // v1.18.0 F3 (design §11.7, Owner instruction 2026-12-06 #2 §4.3
+        // option B): probe values are not bound to an approval, so the
+        // re-plan and the apply of an approval path refuse a recipe that
+        // declares probes before anything is contacted (the callers refuse it
+        // earlier still; this keeps every caller equally safe).
+        if !matches!(collect, Collect::Fresh) {
+            if let Some(why) = crate::probes::approval_refusal(&model) {
+                return Err(SinterError::schema(format!(
+                    "{}; nothing was contacted or changed",
+                    why
+                )));
+            }
+        }
         let mut ex = build_executor(&opts)?;
         ex = connect_and_prepare(ex, opts.sudo)?;
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
@@ -733,7 +746,7 @@ impl Engine {
             }
         }
         let fact_snapshot = facts.snapshot();
-        Ok(Engine {
+        let mut engine = Engine {
             model,
             fs,
             facts,
@@ -765,7 +778,14 @@ impl Engine {
             dispatched: Vec::new(),
             acted: BTreeSet::new(),
             service_before_unsure: BTreeMap::new(),
-        })
+        };
+        // v1.18.0 F3 (design §10.5): the probes are taken with the facts
+        // (phase G), read-only, before any resource; the snapshot holds them.
+        if engine.snapshot_use == SnapshotUse::Collected {
+            engine.collect_probes();
+            engine.fact_snapshot = engine.facts.snapshot();
+        }
+        Ok(engine)
     }
 
     /// Test support (SR1): an engine with risk context `ctx`, built the
@@ -976,6 +996,14 @@ impl Engine {
                 crate::approval_snapshot::REQUIRED
             )));
         }
+        // v1.18.0 F3: a run that writes or checks an approval binding (a plan
+        // writing an approval request, an approval path) never uses probes
+        // (design §11.7, option B). Before any resource.
+        if self.binding.is_some() || self.risk.ctx.as_ref().is_some_and(|c| c.approval.is_some()) {
+            if let Some(why) = crate::probes::approval_refusal(&self.model) {
+                return Err(SinterError::schema(format!("{}; nothing was changed", why)));
+            }
+        }
         // plan and apply: a plugin resource that could need a mutate operation
         // the trust file does not allow is refused before any backup,
         // observation or change (C1, DESIGN §38.4). The CLI checks every
@@ -1128,6 +1156,11 @@ impl Engine {
             // a false condition short-circuits an Unknown dependency: the
             // outcome is resolved by the condition.
             let item = res.loop_item.as_ref().map(|v| EvalVal::known(v.clone()));
+            // v1.18.0 F3 (design §10.5): `refresh: on_use` probes this
+            // resource reads are read again right before it, in apply only.
+            if self.opts.mode == Mode::Apply {
+                self.refresh_probes_for(&res);
+            }
             // F4 §11.5: what this resource reads of the facts, as it is
             // evaluated (after the invalidations of the resources before it).
             let inputs = self.facts.inputs(&res.fact_refs.all());
@@ -1351,6 +1384,10 @@ impl Engine {
                 for name in crate::facts::invalidated_by(&res.type_) {
                     self.facts.mark_stale(*name, &res.id);
                 }
+                // v1.18.0 F3 (§11.3): and the probes it may affect.
+                self.facts
+                    .probes
+                    .invalidate(&res.type_, res.path.as_deref(), &res.id);
             }
             if self.opts.mode == Mode::Apply
                 && !(rr.execution == Execution::Succeeded && rr.change == Change::None)
@@ -2198,6 +2235,20 @@ pub(crate) fn unknown_reason_text(info: Option<&crate::expressions::UnknownInfo>
         Some(r @ R::FactStale { fact, by }) => {
             format!(" ({}: facts.{} after {} changed)", r.code(), fact, by)
         }
+        // v1.18.0 F3: a probe that could not be taken, or that a change made
+        // stale (`known after apply` in plan).
+        Some(r @ R::ProbeUnavailable { probe, cause }) => {
+            format!(" ({}: probes.{}, {})", r.code(), probe, cause)
+        }
+        Some(r @ R::ProbeStale { probe }) => match info.and_then(|i| i.known_after.as_deref()) {
+            Some(by) => format!(
+                " ({}: probes.{} after {} changed; known after apply)",
+                r.code(),
+                probe,
+                by
+            ),
+            None => format!(" ({}: probes.{})", r.code(), probe),
+        },
         _ => String::new(),
     }
 }

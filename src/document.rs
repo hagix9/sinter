@@ -41,6 +41,9 @@ pub struct Document {
     /// publish or remove whole files (`allow_writable_parents`, DESIGN §63),
     /// from the entry recipe only. Empty when the key is absent.
     pub writable_parents: Vec<String>,
+    /// Declarative read-only probes (`probes`, v1.18.0 F3), from the entry
+    /// recipe only. Empty when the key is absent.
+    pub probes: Vec<crate::probes::ProbeDecl>,
 }
 
 /// A recipe's explicit execution targets, by inventory host and group
@@ -336,6 +339,10 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         None => Vec::new(),
         Some(v) => parse_writable_parents(v, origin)?,
     };
+    let probes = match map.get("probes") {
+        None => Vec::new(),
+        Some(v) => crate::probes::parse_decls(v, origin)?,
+    };
 
     Ok(Document {
         path: path.to_path_buf(),
@@ -351,6 +358,7 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         env,
         plugins,
         writable_parents,
+        probes,
     })
 }
 

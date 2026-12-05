@@ -215,6 +215,64 @@ vars:
   `sinter approve` makes `apply --approval` stop before contact
   (`approval_vars_mismatch`).
 
+## probes (*v1.18.0+*)
+
+Closed, read-only observations of the target, declared by name and read in
+expressions as `probes.<name>.<field>`. A probe never runs a command, a shell
+or an argv from the recipe: each type is one fixed observation.
+
+```yaml
+version: 1
+probes:
+  data: { type: directory, path: /srv/app/data }
+  token: { type: file, path: /etc/app/token, read: { max_bytes: 128 } }
+  nginx: { type: package, name: nginx }
+resources:
+  - id: seed
+    type: command
+    when: probes.data.kind == "absent" || probes.data.empty
+    with: { program: /usr/local/bin/app-seed }
+```
+
+| type | keys | fields |
+|------|------|--------|
+| `path`, `file`, `directory`, `symlink` | `path`, `read`, `digest`, `refresh` | `kind` (`absent`, `file`, `directory`, `symlink`, `other`), `uid`, `gid`, `mode`, `size`, `mtime`, `empty` (directories), `target` (links); `content` with `read: { max_bytes: N }` (1..65536), `sha256` with `digest: true` |
+| `package` | `name`, `refresh` | `installed`, `instances` |
+| `service` | `name`, `refresh` | `exists`, `load_state`, `active_state`, `enabled` |
+| `mount` | `path`, `refresh` | `is_mountpoint`, `source`, `fstype`, `options` (from `/proc/self/mountinfo`) |
+| `free_space` | `path`, `refresh` | `avail_bytes`, `size_bytes`, `fstype` (`stat -f`) |
+
+- Paths are observed without following a symbolic link (a link is reported as
+  `kind: symlink`), after the same parent check as file resources; a path
+  under a missing directory is `absent`. `content` and `sha256` are read only
+  from a regular file, between two `lstat`s that must agree.
+- A probe that cannot be taken is **unavailable**, never `absent`: permission
+  denied, an untrusted parent, a timeout, too large, not UTF-8, changed while
+  read. As with facts, the expression is unknown (`probe_unavailable`): plan
+  shows the resource as unknown, apply fails it before its change, audit
+  reports an error for it.
+- Probes are taken once with the facts, before any resource (the snapshot
+  plan and apply share). A resource that changes or may change something
+  makes the probes it may affect **stale** (`probe_stale`, "known after
+  apply"): a `file`, `directory`, `link` or `template` those on, above or
+  below its path; any other type every probe. `refresh: on_use` reads the
+  probe again in apply right before each resource that reads it.
+- `content` and `sha256` are sensitive: only a `when` may read them (a `with`
+  value, a template body or `changed_when` is refused when the recipe loads)
+  and they are never printed. The JSON output lists each probe in
+  `probe_records` (source, identity, generation, status, the other fields).
+- Limits: 64 probes, 64 KiB per `content`, 30 s per observation, 120 s for
+  all of them; one after the other. Only the top-level recipe may declare
+  probes.
+- **Plain CLI only.** A recipe that declares probes cannot be used on an
+  approval path in v1.18.0: `plan --approval-request`, `apply --approval`
+  and the tunnel's request tool, approver and runner refuse it before any
+  contact (`refused_until_approved_plan_binding`), because probe values are
+  not bound to an approval yet. MCP `plan_host` and `audit_host` accept
+  probes only inside the target profile's `probe_paths` (empty by default)
+  and only in a `when`, refuse `read` and `digest`, and never return a probe
+  value; the canned `sinter_plan` refuses probes.
+
 ## plugins
 
 *Available from v1.9.0.* Enables [Resource Plugins](/en/reference/resource-plugins/) by

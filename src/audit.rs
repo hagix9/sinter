@@ -380,11 +380,14 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
         }
         // F1 (design §11.4): a fact the target did not give is a failed
         // observation, an error of this resource (never drift, never "not
-        // applicable"), with the fact and the cause code.
+        // applicable"), with the fact and the cause code. v1.18.0 F3: so is
+        // a probe that could not be taken (design §10.4).
         Ok((None, Some(info)))
             if matches!(
                 info.reason,
                 crate::expressions::UnknownReason::FactUnavailable { .. }
+                    | crate::expressions::UnknownReason::ProbeUnavailable { .. }
+                    | crate::expressions::UnknownReason::ProbeStale { .. }
             ) =>
         {
             let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
@@ -415,7 +418,8 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
     // observation: an error of this resource, before anything is observed,
     // whether or not the target exists (never not-auditable, drift or
     // no-drift). The reason names the fact and the cause, never a value.
-    if let Some(why) = bound_fact_unknown(engine, res) {
+    if let Some(why) = bound_fact_unknown(engine, res).or_else(|| bound_probe_unknown(engine, res))
+    {
         let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
         r.reason = Some(format!("a value is unknown{}", why));
         return r;
@@ -607,6 +611,18 @@ fn bound_fact_unknown(engine: &Engine, res: &FrozenResource) -> Option<String> {
             }
             _ => None,
         }
+    })
+}
+
+/// v1.18.0 F3: the first probe field (in name order) that `res` binds in a
+/// value and that is Unknown (`probe_unavailable`, `probe_stale`), as
+/// ` (<code>: probes.<name>, ...)`. Never a value.
+fn bound_probe_unknown(engine: &Engine, res: &FrozenResource) -> Option<String> {
+    res.fact_refs.probes_bound.iter().find_map(|r| {
+        let (name, field) = r.split_once('.')?;
+        let ev = engine.facts.probes.lookup(name, field).ok()?;
+        ev.reason
+            .map(|info| crate::engine::unknown_reason_text(Some(&info)))
     })
 }
 

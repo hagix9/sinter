@@ -28,9 +28,9 @@ handlers: []                     # 任意
 
 使えるトップレベルフィールド: `version`、`vars`、`include`、`resources`、
 `handlers`、`targets`、`backup`、`env`、`plugins`（v1.9.0+）、
-`allow_writable_parents`（v1.16.0+）。それ以外はスキーマエラー（終了コード 2）
-です。`targets`、`env`、`plugins`、`allow_writable_parents` は実行するレシピ
-にだけ書け、include されるファイルには書けません。
+`allow_writable_parents`（v1.16.0+）、`probes`（v1.18.0+）。それ以外はスキーマ
+エラー（終了コード 2）です。`targets`、`env`、`plugins`、`allow_writable_parents`、
+`probes` は実行するレシピにだけ書け、include されるファイルには書けません。
 
 ## 変数
 
@@ -96,6 +96,10 @@ handlers: []                     # 任意
   引き継ぐため）。ただし `facts.uptime_seconds` と `facts.swap.free_bytes` は承認が
   拘束できないので拒否します（`refused_volatile_fact`）。v1.18.0 から（AB1）、トンネルも
   同じ規則です。
+- probe（v1.18.0+）: `probes:` で宣言した probe の `probes.<名前>.<フィールド>`
+  （下記）。取れないものは unknown（`probe_unavailable`）で、`absent` にはなりません。
+  影響しうる変更の後は、`refresh: on_use` でなければ `probe_stale`（apply の後に
+  分かる）です。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
   短絡評価。関数も裸の識別子もありません。
 - `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness
@@ -159,6 +163,16 @@ audit は実行しません（plan では `?`、audit では `NOT_AUDITABLE`）�
   メタデータのみの変更、`validate` コマンド、ディレクトリ、リンク、バックアップは
   そこでは引き続き拒否されます。CLI リファレンスが説明する内容をレシピ所有者が
   受け入れる場合にのみ使います。
+- `probes:`（v1.18.0+）: 読むだけの閉じた観測。最大 64 個。`path` / `file` /
+  `directory` / `symlink`（`path`。フィールド `kind`、`uid`、`gid`、`mode`、`size`、
+  `mtime`、`empty`、`target`。`read: { max_bytes }` で `content`、`digest: true` で
+  `sha256`。どちらも sensitive で `when` でだけ読める）、`package` / `service`
+  （`name`）、`mount` / `free_space`（`path`）。probe はコマンドを実行しません。
+  コマンド・シェル・argv の型はありません。リンクはたどりません。**普通の `plan` /
+  `apply` / `audit` だけで使えます**: `plan --approval-request`、`apply --approval`、
+  トンネルは probe のあるレシピを拒否します（`refused_until_approved_plan_binding`）。
+  MCP のホストツールは target の `probe_paths` の中、`when` の中だけで、`read` /
+  `digest` なしで受け付け、probe の値を返しません。
 
 ## 厳格さ
 

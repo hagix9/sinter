@@ -22,8 +22,8 @@ All notable changes to Sinter are documented in this file.
   (`evaluation_limit`); a reference no longer copies the value it reads. Plan and apply are
   budgeted separately and apply also charges register values that plan sees as Unknown, so a run
   that planned successfully can stop in apply with `evaluation_limit` (before changing the
-  resource being evaluated; earlier resources stay applied). `outputs`, `probes` and `resources` are reserved names and
-  refused. Existing expressions keep their meaning; expressions that were refused before
+  resource being evaluated; earlier resources stay applied). `outputs` and `resources` are reserved names and
+  refused (`probes` was reserved until F3, below). Existing expressions keep their meaning; expressions that were refused before
   (`vars.a.b`, `item.name`) are now structured reads. Nothing new is reachable through the tunnel
   or local approval: a value with `{{ }}` is still not a literal for the operate policy.
 - **Environments, command-line and bundle variables (v1.18.0 V1, DESIGN §19.6).** A project file
@@ -81,6 +81,30 @@ All notable changes to Sinter are documented in this file.
   collected fact). A `hostname` resource that changes the name makes `facts.hostname` stale for
   the rest of the run (Unknown `fact_stale`; compatibility change: before, the old name was
   read). Each resource's evaluation records a keyed `inputs_digest` of the facts it read.
+- **Probes: closed, read-only observations of the target (v1.18.0 F3, DESIGN §11).** A recipe
+  may declare up to 64 `probes:` and read them in expressions as `probes.<name>.<field>`. The
+  types are closed: `path`, `file`, `directory`, `symlink` (`kind`, `uid`, `gid`, `mode`, `size`,
+  `mtime`, `empty`, `target`; `read: { max_bytes }` adds `content`, at most 64 KiB, and
+  `digest: true` adds `sha256`), `package` (`installed`, `instances`), `service` (`exists`,
+  `load_state`, `active_state`, `enabled`), `mount` (from `/proc/self/mountinfo`) and
+  `free_space` (`stat -f`). There is no command, shell or argv type; each type is a fixed
+  observation with the declared path or name as its only recipe value, links are never followed,
+  and nothing is changed. Probes are taken once, with the facts, before any resource (30 s per
+  observation, 120 s in all). A probe that cannot be taken is `unavailable` with a cause
+  (`permission_denied`, `untrusted_parent`, `incomplete`, `too_large`, `not_utf8`,
+  `changed_during_observation`, ...), never `absent`: the expression is Unknown
+  (`probe_unavailable`). A resource that changes or may change something makes the probes it may
+  affect stale (`probe_stale`, known after apply); `refresh: on_use` reads the probe again in
+  apply right before the resource. `content` and `sha256` are sensitive, readable only in `when`,
+  and never printed. The plan, apply and audit JSON carry `probe_records` when probes are
+  declared. **Plain CLI only:** `plan --approval-request`, `apply --approval` and the tunnel's
+  request tool, approver and runner refuse a recipe with probes before any contact
+  (`refused_until_approved_plan_binding`; probe values are not bound to an approval yet). MCP
+  `plan_host` / `audit_host` accept probes only inside the new target-profile field
+  `probe_paths` (empty by default), only in `when`, without `read` / `digest`, and never return a
+  probe value; `sinter_plan` refuses them. Reductions against the design: `package` has no
+  versions or architectures, `service` no `sub_state`, path probes give `uid` / `gid` and no
+  names.
 - **Plugin platform foundation (v1.18.0 P1).** Plugin file format 2 for first-party plugins:
   `requires_core` (a capability this Sinter does not provide refuses the plugin before any
   contact), first-party registry data resolved only from data compiled into Sinter, documented
