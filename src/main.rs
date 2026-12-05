@@ -5250,13 +5250,18 @@ fn approved_plan_mismatch_line(host: &str, m: &serde_json::Value) -> String {
         .or_else(|| m["handler"].as_str().map(|h| format!("handler {}", h)))
         .unwrap_or_default();
     sanitize_line(&format!(
-        "host {}: {} ({}): {}: the apply stopped before changing it; changed before the stop: {}; not run: {}; re-plan and approve again",
+        "host {}: {} ({}): {}: the apply stopped before changing it; changed before the stop: {}; not run: {}; {}",
         host,
         sinter::approved_plan::MISMATCH,
         m["category"].as_str().unwrap_or("?"),
         who,
         ids("changed"),
         ids("not_run"),
+        if m["category"] == "unknown_at_approval" {
+            "approving it again will not help (see approval_unusable)"
+        } else {
+            "re-plan and approve again"
+        },
     ))
 }
 
@@ -10975,6 +10980,54 @@ resources:
         let again = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
         assert!(again.result.is_err());
         assert_eq!(again.untouched_targets, 2);
+    }
+
+    /// AB1-M1 (independent audit AUDIT-AB1-STAGE2): a resource no approval
+    /// can let run (a `command` that would run is unknown in every plan) is
+    /// refused when the request would be written: no request, so nothing
+    /// can be approved, consumed or applied (the audit's reproduction: a
+    /// file, then a command). The message does not ask to approve again.
+    /// A command whose `creates` guard already holds is known (it does
+    /// nothing) and stays approvable.
+    #[test]
+    fn ab1_m1_a_resource_no_approval_can_run_is_refused_before_the_request_is_written() {
+        let fx = ApprovalFx::new();
+        let r = fx.write(
+            "r.yaml",
+            "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a, content: \"a\\n\" }\n  - id: c\n    type: command\n    with:\n      program: /usr/bin/true\n",
+        );
+        let reqdir = fx.state.path().join("req-m1");
+        let reqdir_s = reqdir.display().to_string();
+        let plan = fx.run(Phase::Plan, &[&r, "--approval-request", &reqdir_s], 1);
+        let m = match plan.result {
+            Ok(code) => panic!("a request for an unknown command was accepted (exit {code})"),
+            Err(e) => e.message,
+        };
+        assert!(
+            m.contains("approval_unusable: c: unknown_at_approval")
+                && m.contains("approving it again will not help")
+                && m.contains("no approval request was written")
+                && !m.contains("re-plan and approve again"),
+            "{m}"
+        );
+        let written = std::fs::read_dir(&reqdir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(written, 0, "no request file is written");
+        assert!(fx.store().ledger_lines().unwrap().is_empty());
+
+        // A command whose guard already holds is known in the plan.
+        let g = fx.write(
+            "g.yaml",
+            "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a, content: \"a\\n\" }\n  - id: c\n    type: command\n    with:\n      program: /usr/bin/true\n      creates: /etc/perf/done\n",
+        );
+        let reqdir = fx.state.path().join("req-m1-guard");
+        let reqdir_s = reqdir.display().to_string();
+        let guarded = fx.run_on(
+            Phase::Plan,
+            &[&g, "--approval-request", &reqdir_s],
+            vec![base().with_fs_file("/etc/perf/done", "")],
+        );
+        assert!(guarded.result.is_ok(), "{:?}", guarded.result.err());
+        assert_eq!(std::fs::read_dir(&reqdir).unwrap().count(), 1);
     }
 
     /// Owner §5: a `--var` equal to the recipe default is another source

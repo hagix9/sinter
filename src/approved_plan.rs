@@ -293,6 +293,53 @@ pub fn parse_entry(e: &J) -> std::result::Result<ApprovedResource, String> {
     Ok(r)
 }
 
+/// The reason code of a resource that no approval can let run (AB1-M1).
+pub const UNUSABLE: &str = "approval_unusable";
+
+/// v1.18.0 AB1-M1: the one rule, shared by the local request
+/// (`plan --approval-request`, before the request is written), `sinter
+/// approve`, the loading of a local record (before it is marked used) and
+/// the tunnel approver (before it signs), for a resource that an apply with
+/// an approval would always refuse (`check_dispatch`): a resource the plan
+/// ran whose result was unknown (a `command` that would run: plan never
+/// runs a command; a value read from `registers.*`), whose plan failed, or
+/// whose applied content could not be determined. `Some`: the message
+/// (reason code, id, category, why; no value). Approving again cannot help,
+/// so the message does not say so.
+pub fn unusable(id: &str, e: &ApprovedResource) -> Option<String> {
+    if !e.dispatched() {
+        return None;
+    }
+    let (category, why) = if e.unknown {
+        (
+            "unknown_at_approval",
+            "what it would do is not known when it is planned (plan never runs a command, so a command that would run is unknown unless a creates or removes guard already holds; a value read from registers.* is also unknown)",
+        )
+    } else if matches!(e.execution.as_str(), "failed" | "indeterminate") {
+        ("plan_failed", "its plan failed")
+    } else if e.applied_digest.is_none() {
+        (
+            "undeterminable",
+            "what it would apply cannot be determined when it is planned (an input this approval path cannot bind)",
+        )
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{}: {}: {}: {}; an apply with an approval would refuse it before changing anything for it, so approving it again will not help: keep it out of the approved run, or make what it does known in the plan",
+        UNUSABLE, id, category, why
+    ))
+}
+
+/// [`unusable`] over the entries of a local plan list (`content.plan` or a
+/// record's `plan`); the first resource no approval can let run.
+pub fn first_unusable(plan: &J) -> Option<String> {
+    plan.as_array()?.iter().find_map(|e| {
+        let id = e["id"].as_str()?;
+        unusable(id, &parse_entry(e).ok()?)
+    })
+}
+
 /// Check the per-resource plan of a local request content or record: the
 /// schema, one entry per listed resource id (in order, no duplicate), and
 /// `handlers_pending` (strings). `Err` carries no value.
@@ -347,9 +394,16 @@ pub const CATEGORIES: &[&str] = &[
 /// code, id, category and a fixed reason; never a value, digest or path.
 pub fn refusal(id: &str, category: &str, why: &str) -> String {
     debug_assert!(CATEGORIES.contains(&category));
+    // A resource unknown when it was approved is unknown in every plan
+    // (AB1-M1): approving it again cannot help.
+    let next = if category == "unknown_at_approval" {
+        "approving it again will not help (see approval_unusable)"
+    } else {
+        "re-plan and approve again"
+    };
     format!(
-        "{}: {}: {}: {}; nothing was changed for this resource, re-plan and approve again",
-        MISMATCH, id, category, why
+        "{}: {}: {}: {}; nothing was changed for this resource, {}",
+        MISMATCH, id, category, why, next
     )
 }
 
@@ -1052,6 +1106,56 @@ mod tests {
         };
         assert!(nginx(&r) > 0, "the listed handler was run");
         assert!(mismatch_summary(&r).is_none());
+    }
+
+    /// AB1-L2 (independent audit AUDIT-AB1-STAGE2, mutant MO): on the
+    /// engine, a handler the approval did not list runs when the resource
+    /// that notified it was approved with a `possible` change, and only
+    /// that resource counts (another resource approved `possible` does not
+    /// let it run).
+    #[test]
+    fn a_handler_runs_when_its_own_notifier_was_approved_possible() {
+        let m = model(ABC);
+        let nginx = |r: &RunReport| {
+            r.commands
+                .iter()
+                .filter(|c| c.args.iter().any(|a| a.contains("nginx")))
+                .count()
+        };
+        for (possible, runs) in [("a", true), ("b", false)] {
+            let (rep, snap) = replan(&m, target(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+            let mut plan = json!(plan_entries(
+                &rep,
+                &rep.resource_inputs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.keyed_digest(KEY)))
+                    .collect(),
+                BindingKind::Keyed
+            ));
+            for e in plan.as_array_mut().unwrap() {
+                if e["id"] == possible {
+                    e["change"] = json!("possible");
+                }
+            }
+            let rec = json!({
+                "plan_schema": PLAN_SCHEMA,
+                "plan": plan,
+                "handlers_pending": [],
+            });
+            let plan = ApprovedPlan::from_local_record(&rec, Zeroizing::new(KEY.to_vec())).unwrap();
+            let r = apply(&m, target(), snap, plan);
+            let why = r.handlers_run[0].reason.clone().unwrap_or_default();
+            if runs {
+                assert!(!why.starts_with(MISMATCH), "{possible}: {why}");
+                assert!(nginx(&r) > 0, "{possible}: the handler was run");
+            } else {
+                assert!(
+                    why.starts_with("approved_plan_mismatch: h: handler_not_approved: "),
+                    "{possible}: {why}"
+                );
+                assert_eq!(nginx(&r), 0, "{possible}");
+            }
+        }
     }
 
     /// S2-1 / S2-2: the applied digest covers the evaluated values and the

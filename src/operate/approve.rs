@@ -386,12 +386,6 @@ pub fn verify_request_locally(
                     rec.id
                 )));
             }
-            if rec.observed["unknown"] != json!(false) {
-                return Err(err(format!(
-                    "request refused: {}: an unknown plan cannot be approved",
-                    rec.id
-                )));
-            }
             // v1.18.0 AB1: what the runner checks before the resource runs
             // (applied and inputs digests) is well formed, and a resource
             // the plan ran has a determined applied content; otherwise the
@@ -402,11 +396,15 @@ pub fn verify_request_locally(
                     rec.id, why
                 ))
             })?;
-            if matches!(entry.disposition.as_str(), "normal" | "guard_satisfied")
-                && entry.applied_digest.is_none()
-            {
+            // AB1-M1: the same rule as the local request, `sinter approve`
+            // and the local record (one function).
+            if let Some(m) = crate::approved_plan::unusable(&rec.id, &entry) {
+                return Err(err(format!("request refused: {m}")));
+            }
+            // A resource that did not run must still say it is not unknown.
+            if rec.observed["unknown"] != json!(false) {
                 return Err(err(format!(
-                    "request refused: {}: what it would apply could not be determined; it cannot be approved",
+                    "request refused: {}: an unknown plan cannot be approved",
                     rec.id
                 )));
             }

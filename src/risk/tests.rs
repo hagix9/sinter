@@ -2170,3 +2170,99 @@ fn requests_and_records_without_the_inputs_binding_are_refused() {
         .message
         .contains("fails its integrity check"));
 }
+
+/// AB1-M1: one rule (`approved_plan::unusable`) refuses a resource no
+/// approval can let run at every local point: the request is not written,
+/// a request made otherwise is not approved, and a record made otherwise is
+/// not loaded (so never marked used). The tunnel approver uses the same
+/// function (`operate::tests`).
+#[test]
+fn ab1_m1_requests_approvals_and_records_no_approval_can_run_are_refused() {
+    let (d, s) = store();
+    let key = s.key().unwrap();
+    let cases: Vec<(&str, serde_json::Value, &str)> = vec![
+        ("unknown", json!({"unknown": true}), "unknown_at_approval"),
+        ("failed", json!({"execution": "failed"}), "plan_failed"),
+        ("null", json!({"applied_digest": null}), "undeterminable"),
+        (
+            "guard",
+            json!({"disposition": "guard_satisfied", "unknown": true}),
+            "unknown_at_approval",
+        ),
+    ];
+    let edit = |c: &mut serde_json::Value, patch: &serde_json::Value| {
+        for (k, v) in patch.as_object().unwrap() {
+            c["plan"][0][k] = v.clone();
+        }
+    };
+    for (name, patch, want) in &cases {
+        let mut c = content("web01", &[("p", "R", "x")]);
+        edit(&mut c, patch);
+        let e = s
+            .write_request(
+                &d.path().join(format!("w-{name}")),
+                "web01",
+                c.clone(),
+                json!({}),
+            )
+            .unwrap_err();
+        assert!(
+            e.message.contains(&format!("approval_unusable: p: {want}"))
+                && e.message.contains("no approval request was written")
+                && e.message.contains("approving it again will not help"),
+            "{name}: {}",
+            e.message
+        );
+        // A request written by other means (valid MAC) is not approved.
+        let dir = d.path().join(format!("raw-{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = json!({
+            "schema": approval::REQUEST_SCHEMA,
+            "content": c,
+            "content_digest": approval::sha256_hex(approval::canonical(&c).as_bytes()),
+            "summary": {},
+            "created_at": approval::now_secs(),
+            "nonce": "00".repeat(16),
+        });
+        req["mac"] = json!(approval::keyed(&key, &req));
+        let p = dir.join("web01.request.json");
+        std::fs::write(&p, serde_json::to_string(&req).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+        assert!(
+            e.message.contains(&format!("approval_unusable: p: {want}"))
+                && e.message.contains("it was not approved"),
+            "{name}: {}",
+            e.message
+        );
+    }
+    assert!(s.list().unwrap().is_empty(), "nothing approved");
+    // A record made by other means (valid MAC) is refused when loaded.
+    let p = s
+        .write_request(
+            &d.path().join("good"),
+            "web01",
+            content("web01", &[("p", "R", "x")]),
+            json!({}),
+        )
+        .unwrap();
+    let mut rec = s.approve(&p, 600, "t", |_| Ok(true)).unwrap();
+    rec.as_object_mut().unwrap().remove("mac");
+    let id = "6".repeat(32);
+    rec["approval_id"] = json!(id);
+    rec["request_digest"] = json!("6".repeat(64));
+    rec["plan"][0]["unknown"] = json!(true);
+    rec["mac"] = json!(approval::keyed(&key, &rec));
+    let rp = s.root().join("approvals").join(format!("{id}.json"));
+    std::fs::write(&rp, serde_json::to_string(&rec).unwrap()).unwrap();
+    std::fs::set_permissions(&rp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = s.load(&id).unwrap_err();
+    assert!(
+        e.message
+            .contains("approval_unusable: p: unknown_at_approval")
+            && e.message.contains("it was not used"),
+        "{}",
+        e.message
+    );
+}

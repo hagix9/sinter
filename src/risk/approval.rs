@@ -395,6 +395,12 @@ impl Store {
                 "internal error: the approval request's per-resource plan binding is {why}; no request was written"
             )));
         }
+        // AB1-M1: a resource no approval can let run is refused before a
+        // request is written (the same rule as `approve`, the record and
+        // the tunnel approver).
+        if let Some(m) = crate::approved_plan::first_unusable(&content["plan"]) {
+            return Err(err(format!("{m}; no approval request was written")));
+        }
         self.private_dir(dir)?;
         let key = self.key()?;
         let nonce = hex(&random_bytes::<16>()?);
@@ -493,6 +499,9 @@ impl Store {
             return Err(err(format!(
                 "the request's per-resource plan binding (content.plan_schema, plan, handlers_pending) is {why}; it cannot be approved; make a new plan with --approval-request"
             )));
+        }
+        if let Some(m) = crate::approved_plan::first_unusable(&content["plan"]) {
+            return Err(err(format!("{m}; it was not approved")));
         }
         let request_digest = sha256_hex(canonical(&req).as_bytes());
         if !confirm(&req)? {
@@ -598,6 +607,9 @@ impl Store {
             return Err(err(format!(
                 "approval {id}: its per-resource plan binding is {why}; it cannot be used; make a new plan with --approval-request and approve it"
             )));
+        }
+        if let Some(m) = crate::approved_plan::first_unusable(&rec["plan"]) {
+            return Err(err(format!("approval {id}: {m}; it was not used")));
         }
         rec["mac"] = J::String(mac);
         Ok(rec)
