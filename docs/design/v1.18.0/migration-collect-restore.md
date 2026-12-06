@@ -1,7 +1,8 @@
 # Design delta: existing-server migration, age-encrypted collection and safe restore (MIG-E0..MIG-E6)
 
-Status: **DESIGN DELTA, 2026-12-06, revision R1 (MIG-E0, after the
-independent design audit `AUDIT-MIG-E0-DESIGN.md`, CONDITIONAL GO; §19).** Written for the
+Status: **DESIGN DELTA, 2026-12-06, revision R2 (MIG-E0, after the
+independent design audit `AUDIT-MIG-E0-DESIGN.md` and its recheck
+`AUDIT-MIG-E0-DESIGN-RECHECK.md`, both CONDITIONAL GO; §19, §20).** Written for the
 Owner instruction of 2026-12-06 #5 ("Owner #5"). It reconciles the existing
 design `discover-enroll-and-secrets.md` (R2, design commit `87b0cc4`, audited
 GO) with the new requirements; it does not redesign from scratch. Where the
@@ -15,7 +16,7 @@ Reading order: §1 inputs, §2 classification of existing items, §3 decisions
 in one table, §4–§13 the decisions in detail, §14 work breakdown, §15 tests
 and threats, §16 replacement texts for DESIGN/FR ledgers, §17 residual risks
 and NOT VERIFIED, §18 open questions, §19 response to the independent
-audit (R1).
+audit (R1), §20 response to the recheck (R2).
 
 Conventions: as in the older design. "Entry" = one file, directory or
 symbolic link inside an artifact. "Artifact" = one age file produced by one
@@ -415,7 +416,7 @@ Two new **optional** fields on the `user` resource, both non-secret:
 
 | Field | Type | Rules |
 |---|---|---|
-| `password_locked` | bool | requires `password_hash`. `true`: the account must end locked. `false`: the account must have a usable hash **if Sinter sets one**; Sinter never removes an existing lock (a desired `false` against a locked account is the existing `LOCKED_REFUSAL`/Same relation, `src/accounts.rs:1914`, `src/passwd_hash.rs:150`, unchanged) |
+| `password_locked` | bool | requires `password_hash`. `true`: the account must end locked. `false`: the account must have a usable hash **if Sinter sets one**; Sinter never removes an existing lock (a desired `false` against a locked account is the existing `LOCKED_REFUSAL`/Same relation, `src/accounts.rs:1914`, `src/passwd_hash.rs:150`, unchanged). Locked account with the **same** hash and desired `false` (R2 RL-4): plan shows the hash dimension `unchanged` and the lock dimension `not applied: account is locked; Sinter never unlocks` (a warning, no change, no fence); `audit` reports drift on `password_locked` (desired false, actual true) on every run, so the difference is never shown as in sync |
 | `password_aging` | map `{last_change, min_days, max_days, warn_days, inactive_days, expire_date}`, each an integer (days since epoch or day counts, `-1`/null = empty field) | requires `password_hash`; validated ranges (0 ≤ value ≤ 2^31-1, or empty); observed from `getent -s files shadow` fields 3–8 in the same sensitive read the hash relation already uses (`src/accounts.rs:1470`–`:1500`); compared per field; never printed with the hash |
 
 Observation and plan: the shadow observation already read for the hash
@@ -447,12 +448,48 @@ except `chpasswd`:
    stays password-expired.
 
 A failure at steps 2–5 leaves the account **expired** (fence still up) and
-the apply reports the user as failed with the step; the operator lifts it
-deliberately (or re-runs apply). This is fail closed: an expired or
+the apply reports the user as failed with the step. The fence is lifted by
+**re-running apply** after fixing the cause (it repeats steps 1–5 and ends
+with the recorded lock and expiry). The report and the documentation say
+not to lift it by hand with `chage -E -1`: if step 3 had not run, that would
+leave a newly set hash unlocked and loginable (R2 RL-4). This is fail closed: an expired or
 invalidated source account can never become password-loginable on the
 target through Sinter. A failure at step 1 aborts before the hash is set.
 
+**Accounts the fence must never touch (R2 RH-1).** Step 1 expires the
+account; PAM's `account` stage then denies it everything, including `sshd`
+key login and `sudo` (sudo runs `pam_acct_mgmt` for the invoking user even
+under `NOPASSWD`; NOT VERIFIED until measured, §17). Because `--sudo` starts
+`/usr/bin/sudo` separately for every wrapped command (`src/executor.rs:2708`,
+`:2754`), fencing the account Sinter itself uses would make steps 2–5 fail
+and leave that account expired and unreachable. Plan therefore **refuses**
+any change that needs the fence (hash, lock or aging dimension) when the
+target account is:
+
+| Case | How plan decides | Override |
+|---|---|---|
+| (a) the connection account | the SSH user of the connection (or the local process user for a local target); name equality **or** uid equality with that user, observed through the existing `getent -s files passwd` lookup in plan | none |
+| (b) the `--sudo` invoker | same as (a) when `--sudo` is used (the invoker is the connection account); also refused by (a) | **none, ever**: sudo would stop working in the middle of the fence |
+| (c) uid 0 | any account with uid 0 on the target, whatever its name, and any desired `user` with uid 0 | none |
+| (d) undeterminable | the connection user cannot be determined (no SSH user known, lookup failed) | none: refuse (fail closed) |
+
+The refusal is a fixed message ("the expiry fence cannot be applied to the
+account used to connect or to uid 0; nothing was changed") and the report
+names the procedure: connect with another administrative account and
+re-run plan/apply, or set the password, lock and aging at the console with
+`chpasswd -e`, `usermod -L` and `chage` by hand. The hash is not applied
+without the fence for these accounts either (a restore that dropped
+expiry or lock would widen login). No option relaxes (a)–(d); the decision
+is static and does not depend on a runtime probe, so it holds even before
+the sudo behaviour is measured. A runtime probe after step 1 was considered
+and not chosen: when it fails, the fence can no longer be lifted through
+the same path, so it would only report the lock-out, not prevent it.
+restore-recipe (offline) cannot know the connection account; it marks
+every uid 0 user under "NEW PRIVILEGED PATHS" (§8.4) and leaves the
+decision to plan.
+
 Refusals at plan time (before any change):
+- the account is one of (a)–(d) above and the change needs the fence;
 - `password_aging` given and `/usr/bin/chage` absent, or `password_locked:
   true` and `/usr/sbin/usermod` absent → refuse the user; the hash is not
   applied (main-session decision: if aging cannot be re-set, do not apply
@@ -484,7 +521,10 @@ Existing `user` semantics otherwise define the cases (row 14):
 Measurement items (§5.6, NOT VERIFIED until measured on each OS): whether
 `chpasswd -e` resets field 3 (expected yes; step 4 re-sets it), whether
 `usermod -L` or `chage -E` change field 3 (expected no), and that `chage -E
-1` makes `su`/`sshd` password login fail.
+1` makes `su`/`sshd` password login fail, and that `sudo` (sudo 1.9 on
+Rocky, sudo-rs on Ubuntu 26.04) run by an expired invoker fails in PAM's
+`account` stage (R2 RH-1; the static refusal above does not depend on the
+result).
 
 ## 8. Artifact format (decision c)
 
@@ -589,10 +629,21 @@ Every buffer that holds container plaintext is `Zeroizing`.
   stored in the sidecar) or `--expect-artifact-id HEX` (checked against the
   header after decryption, before anything is written); neither given →
   exit 2 before decryption. If the sidecar is given or found next to the
-  artifact, its `artifact_id` and `ciphertext_sha256` must also match. This
-  binds a restore to an artifact the operator recorded, which is the
-  practical defence against a forged artifact, since age gives no sender
-  authenticity (§8.3).
+  artifact, its `artifact_id` and `ciphertext_sha256` must also match.
+  The two pins protect against different things (R2 RL-2):
+  - `--expect-sha256` with a digest the operator recorded **elsewhere** at
+    collection time (printed by the collection, written down outside the
+    artifact's directory) is the **defence against a forged or substituted
+    artifact**: a forger who knows a recipient's public key can produce a
+    valid age file (§8.3) but not one with the recorded digest.
+  - `--expect-artifact-id` only **prevents mix-ups** between the operator's
+    own artifacts. It does **not** prevent forgery: the `artifact_id` is in
+    the plaintext sidecar (§8.1), so a forger can copy it into a forged
+    artifact. The same holds for a digest taken from a sidecar that sits
+    next to the artifact.
+  restore-recipe prints which pin was used; with `--expect-artifact-id`
+  alone it prints "artifact authenticity is not checked (mix-up check
+  only)" in stderr, the recipe header and the report.
 - **Privileged paths highlighted (R1 M-5).** The restore recipe header
   comment, the stderr summary and the report list first, under "NEW
   PRIVILEGED PATHS", every entry that would create or replace a path below
@@ -614,7 +665,13 @@ Every buffer that holds container plaintext is `Zeroizing`.
   equals the recorded one (restore onto the same machine), plan reports
   "same host" and, if `machine_id` was recorded, compares it with the
   target's `/etc/machine-id` read in plan (mismatch → refuse the host
-  identity entries). When the target is a rebuilt machine with a new key,
+  identity entries). The target's machine-id is read through the secret
+  sink (`sensitive = true`), compared in memory and dropped; plan, apply,
+  audit, records, logs and reports show only `machine_id: match`,
+  `mismatch` or `unavailable`, never the value (R2 RL-3). A machine-id or
+  host key shared by disk-image clones is not a clone detector: this check
+  only confirms the source, not that the target is not a clone (§13.1,
+  R-9). When the target is a rebuilt machine with a new key,
   the operator must update known_hosts for the label deliberately before
   plan (that is the documented host key change, §13.1); the recipe cannot
   do it.
@@ -816,7 +873,8 @@ rule); the operator corrects the source or edits the candidate.
    (§8.4); check the sidecar and the expected ciphertext digest (computed
    over the file before decryption).
 2. Check the recipients against the allow-list (§9.3) and create the
-   private staging directory beside the output (0700, `O_EXCL`), so that no
+   private staging directory `.sinter-restore-staging-<pid>-<nanos>` beside
+   the output (0700, `O_EXCL`), so that no
    plaintext ever has to be held for more than one entry.
 3. Stream-decrypt with the identity into the container parser (§8.2); every
    check of §8.2 and §12 runs while streaming. The HEADER is checked first
@@ -845,8 +903,16 @@ rule); the operator corrects the source or edits the candidate.
 6. Only after the age stream ended with the last chunk and the trailer
    matched: round trip through `model::load_model` (all references resolve
    inside the staging directory), then publish the directory by rename to the
-   new `--output-dir` (must not exist). Any failure removes the staging
-   directory (ciphertext and plaintext metadata only, no secret content).
+   new `--output-dir` (must not exist). Any failure the process can handle
+   (error, SIGINT/SIGTERM/SIGHUP) removes the staging directory (ciphertext
+   and plaintext metadata only, no secret content). **SIGKILL, a crash or
+   power loss leave it in place** (R2 RL-5): it then holds re-encrypted
+   `secrets/*.age` files (ciphertext to the explicit recipients) and possibly
+   a partial recipe and report with **plaintext metadata** (paths, owners,
+   modes, user names, uids, lock and aging values; never secret content or
+   hashes). Sinter never deletes such directories automatically (a later run
+   cannot prove ownership); the operator removes them, and the
+   documentation says so, as for the collection temp file (§8.5).
 
 ### 11.2 Restore recipe content
 
@@ -952,8 +1018,10 @@ back up configuration files later managed as secrets.
 | free space at output | planned bytes + 1 % + 64 MiB | §8.5 |
 | restore-recipe: decrypted max | same caps, enforced while streaming; peak plaintext one entry ≤ 16 MiB | §11.1 |
 
-No option raises a limit in v1.18.0 (fail closed; larger migrations use
-several artifacts).
+No option raises a limit in v1.18.0 (fail closed). A collection whose
+total or entry count exceeds the per-artifact limits can be split into
+several artifacts by root; this does **not** help a single file over
+16 MiB, which cannot be collected at all (§12.4, R2 RL-1).
 
 ### 12.2 File change during collection
 
@@ -1078,10 +1146,11 @@ read.
 |---|---|---|
 | 13.1 files/dirs | single file; several files; one and several directories; empty dir; depth 16 (accepted) and 17 (root refused, `depth_exceeded`, R1 M-3); unreadable child directory in a tree read as U (root refused, `walk_incomplete`); `find` non-zero exit and stderr output from the fake (refused); Japanese and space names; binary file; 16 MiB and 16 MiB + 1 file (explicit: preflight refusal without a read; in a directory: `over_limit`, trailer `partial`); file growing past 16 MiB during the read (`grew_during_read`); 256 MiB total + 1; modes incl. sticky; uid/gid and names; ACL, xattr, SELinux recorded and reported not preserved; symlinks (relative, absolute, dangling, cyclic, out of root) kept as links; hard links inside/outside the set; `--exclude-secret` | unit (fake), Lima |
 | 13.2 SSH | one private key with/without `--allow-private-keys`; whole `.ssh` with/without; `authorized_keys` restore; restore-recipe without `--allow-private-keys` excludes keys; `.ssh` mode rules at restore; host keys refused by default, refused with `deploy`, refused without `--allow-host-keys` at collection and at restore, refused with a different target label; same-label restore accepted; host identity refused at collection under `--host` (`cli-host`) and the generic `inventory-host` label; restore-recipe without `--confirm-source-host-key` or with a different fingerprint refused; plan refuses host identity entries when the recorded `machine_id` differs from the target's (R1 M-4) | unit, Lima |
-| 13.3 hashes | one and several users; missing user (exit 4 before reads); `!$6$…` and `!!$y$…` carried as `locked: true` with the hash without prefix, restored **locked** (never unlocked), `!!` normalised to `!` and reported; `!`/`*` (not carried; created accounts locked); empty (not carried, auth change reported); `$1$`/`$5$` (not carried); `$y$`/`$6$` byte-exact; aging fields 3–8 round trip; **expired account** (`expire_date` in the past) restored still expired; **password-expired account** (`last_change + max_days` past, and `last_change = 0`) restored still password-expired; fence failure injected at steps 2, 3, 4 and 5 leaves the account expired and the user reported failed; `chage` absent → plan refuses and no hash is applied; non-numeric aging → user fails; restore sets the hash, locked target with different hash and `password_locked: false` refused, uid mismatch refused (R1 M-1, H-1) | unit (fake accounts), Lima |
+| 13.3 hashes | one and several users; missing user (exit 4 before reads); `!$6$…` and `!!$y$…` carried as `locked: true` with the hash without prefix, restored **locked** (never unlocked), `!!` normalised to `!` and reported; `!`/`*` (not carried; created accounts locked); empty (not carried, auth change reported); `$1$`/`$5$` (not carried); `$y$`/`$6$` byte-exact; aging fields 3–8 round trip; **expired account** (`expire_date` in the past) restored still expired; **password-expired account** (`last_change + max_days` past, and `last_change = 0`) restored still password-expired; fence failure injected at steps 2, 3, 4 and 5 leaves the account expired and the user reported failed; `chage` absent → plan refuses and no hash is applied; non-numeric aging → user fails; restore sets the hash, locked target with different hash and `password_locked: false` refused, uid mismatch refused (R1 M-1, H-1); locked target with the same hash and `password_locked: false` → plan warning, no change, audit drift on `password_locked` (R2 RL-4) | unit (fake accounts), Lima |
+| 13.3 fence scope (R2 RH-1, RL-6) | plan refuses fence changes for: the connection account (root login and `--sudo` login), another account name with the connection account's uid, the `--sudo` invoker, any uid 0 account (`root` and a second uid 0 name), and when the connection user is undeterminable; each refusal changes nothing (shadow fields before = after) and prints the fixed message and the procedure; no option overrides it. **New account**: `useradd` is followed by all of steps 1–5 (never skipped), the account is never loginable in between, and a failure injected at steps 1–5 right after creation leaves it expired or unusable; fence skip only when nothing changes (re-apply with equal values runs no `chage`) | unit (fake accounts and fake executor recording argv), Lima |
 | 13.3 forbidden | `/etc/shadow`, `gshadow`, `shadow-`, `gshadow-`, `nshadow`, `shadow.rpmsave`, `opasswd` via `--include-secret` refused; `/etc` as a root excludes them; synthetic `/var/backups/gshadow.bak` and `shadow.bak` under a test prefix refused by path and, renamed to an unrelated name, by content (gshadow and shadow formats); a hard link and a bind mount of a synthetic shadow file refused by inode; the synthetic forbidden file renamed over a selected entry between the before and the after stat → entry refused (`forbidden_inode`) (R1 H-2). On real hosts only the test-owned synthetic copies are used; the real `/etc/shadow` is never read by the test, only its identity is stat'ed by Sinter | unit, Lima |
-| 13.4 crypto | right identity; wrong identity; malformed/upper-case recipient; bit flip; truncation at several offsets (inside a chunk, at a chunk boundary, before the trailer); disk full (small filesystem image on the external SSD); SSH cut and timeout during a read; no plaintext fallback; fs-watch shows only `.age`/JSON/YAML created; canary absent from stdout, stderr, JSON, records, snapshot, procedure, recipe, report; failure paths present only on stderr, absent from `--format json`, records, sidecar, snapshot and procedure (R1 L-7); trailer `partial` shown first by collection stderr, `inspect`, restore-recipe and the report (R1 L-5); SIGINT during publication removes the temp file; publication through `renameat2`/`renamex_np` and the hard-link fallback; an existing final name is never replaced (R1 L-6) | unit, controller, Lima |
-| 13.5 restore attacks | crafted containers: `..`, absolute escape after mapping, duplicate path, file/dir type clash, symlink with children, hardlink pointing forward, DATA length ≠ size, oversize records, unknown record/key, trailing bytes, setuid entries, capability xattr, owner not on target; target-side symlink swap during apply (DESIGN §23 refusal); wrong target label; `on_conflict: refuse` with an existing different file → no change; restore-recipe without `--expect-sha256`/`--expect-artifact-id` refused; a swapped artifact (other valid artifact to the same recipient) refused by the pin; privileged paths listed first in the recipe header and the report (R1 M-5); re-encryption recipient not in the allow-list refused when key or hash entries are emitted; restore-recipe peak memory stays at one entry (allocation counter in a unit test, R1 L-7); `backup.paths` over a secret `file` gives the validate/plan warning (R1 L-4) | unit (crafted fixtures built at test time), Lima |
+| 13.4 crypto | right identity; wrong identity; malformed/upper-case recipient; bit flip; truncation at several offsets (inside a chunk, at a chunk boundary, before the trailer); disk full (small filesystem image on the external SSD); SSH cut and timeout during a read; no plaintext fallback; fs-watch shows only `.age`/JSON/YAML created; canary absent from stdout, stderr, JSON, records, snapshot, procedure, recipe, report; failure paths present only on stderr, absent from `--format json`, records, sidecar, snapshot and procedure (R1 L-7); trailer `partial` shown first by collection stderr, `inspect`, restore-recipe and the report (R1 L-5); restore-recipe killed with SIGKILL leaves only `.sinter-restore-staging-*` with ciphertext and plaintext metadata, no secret content, never auto-removed (R2 RL-5); target machine-id never appears in plan/apply/audit output, records or reports (only match/mismatch/unavailable, R2 RL-3); SIGINT during publication removes the temp file; publication through `renameat2`/`renamex_np` and the hard-link fallback; an existing final name is never replaced (R1 L-6) | unit, controller, Lima |
+| 13.5 restore attacks | crafted containers: `..`, absolute escape after mapping, duplicate path, file/dir type clash, symlink with children, hardlink pointing forward, DATA length ≠ size, oversize records, unknown record/key, trailing bytes, setuid entries, capability xattr, owner not on target; target-side symlink swap during apply (DESIGN §23 refusal); wrong target label; `on_conflict: refuse` with an existing different file → no change; restore-recipe without `--expect-sha256`/`--expect-artifact-id` refused; a swapped artifact (other valid artifact to the same recipient) refused by `--expect-sha256`; a forged artifact carrying a copied `artifact_id` passes `--expect-artifact-id` alone, and the "authenticity not checked" notice is printed (R2 RL-2); privileged paths listed first in the recipe header and the report (R1 M-5); re-encryption recipient not in the allow-list refused when key or hash entries are emitted; restore-recipe peak memory stays at one entry (allocation counter in a unit test, R1 L-7); `backup.paths` over a secret `file` gives the validate/plan warning (R1 L-4) | unit (crafted fixtures built at test time), Lima |
 | 13.6 regression | discover default behaviour unchanged (existing tests); file/directory/link/user/age/bundle/plan/apply/reapply/audit; W1/R1, F3/T1, SR1/AB1, LOW-3; MCP/tunnel refusals incl. new commands and a restore recipe through the tunnel; v1.17.1 recipes load unchanged (`on_conflict` default) | full suites, 3 environments |
 | zeroize | every exit path of the secret sink and the container parser (older S-17) | unit |
 | fuzz | container parser (bounded cargo test fuzz-style corpus generated at test time) | unit |
@@ -1139,6 +1208,7 @@ comparison, `on_conflict: refuse` and the expiry fence order.
 | T-13 | privilege attributes restored | setuid/setgid refused by default; capabilities never |
 | T-14 | resource exhaustion (huge dirs, huge entries, truncated streams) | §12 caps enforced while streaming |
 | T-15 | lock state, expiry or account changed unintentionally | lock carried as a field and never removed; aging/expiry carried and re-set under an expiry fence; no hash applied when aging cannot be re-set (§7.3) |
+| T-21 | administrator locked out by the fence (connection account, sudo invoker, uid 0) | static plan refusal without override (§7.3, R2 RH-1) |
 | T-16 | host keys duplicated on clones | class `host_identity`, purpose and label rules, separate permissions |
 | T-17 | memory retention | §4.2 bounds; NOT VERIFIED parts stated |
 | T-18 | regression of existing boundaries | §15.1 13.6 |
@@ -1215,6 +1285,11 @@ NOT VERIFIED at design time (R1 NV-2, NV-3):
   unmeasured form refuses on that OS;
 - `chpasswd -e`, `usermod -L` and `chage` effects on shadow fields 3–8 and
   that `chage -E 1` blocks password login (E3, Lima);
+- whether `sudo` run by an invoker expired with `chage -E 1` fails in PAM's
+  `account` stage, also under `NOPASSWD` (R2 NV-R1): sudo 1.9 measured in
+  the Lima Rocky Linux 10 VM with a test account; sudo-rs (Ubuntu 26.04)
+  NOT VERIFIED until an Ubuntu 26.04 environment is available. The static
+  refusal of §7.3 (a)–(d) does not depend on this result;
 - libssh2 internal buffers: Sinter cannot zeroize memory inside libssh2;
   the residual risk stays (R-1). E1 documents the buffer path and does not
   claim zeroization beyond Sinter's own buffers;
@@ -1243,6 +1318,9 @@ override later without blocking work:
 6. A single file over 16 MiB is a known limitation (§12.4, R1 M-2).
 7. `backup.paths` over a secret file gives a warning, not a refusal (§11.6,
    R1 L-4).
+8. The expiry fence is refused without override for the connection
+   account, the `--sudo` invoker and uid 0 (static rule, no runtime probe;
+   §7.3, R2 RH-1).
 
 ## 19. Response to the independent design audit (R1)
 
@@ -1271,3 +1349,21 @@ raised, no refusal removed).
 | NV-2 argv measurement | measurement table and refusal of unmeasured forms | §5.6, §17 |
 | NV-3 libssh2 buffers | stays a residual risk, no claim | §17 |
 | NV-4 FR-025 ledger | E6 applies the texts to the ledger and checks the ledger file | §14.1, §17 |
+
+## 20. Response to the recheck (R2)
+
+Recheck: `audit-artifacts/v1.18.0-impl/independent-audit/AUDIT-MIG-E0-DESIGN-RECHECK.md`
+(CONDITIONAL GO; HIGH 1, LOW 6, NOT VERIFIED 3; all R0 findings closed).
+Nothing was weakened.
+
+| Finding | Change | Sections |
+|---|---|---|
+| RH-1 fence can lock out the connection account, the sudo invoker or root | plan refuses fence changes for (a) connection account (name or uid), (b) `--sudo` invoker (no override ever), (c) uid 0, (d) undeterminable; fixed message and procedure; static rule chosen over a runtime probe (reason stated); tests and Lima measurement of sudo's PAM `account` stage added | §7.3, §15.1, §15.2 T-21, §17, §18 |
+| RL-1 "larger migrations use several artifacts" | rewritten: splitting helps totals and counts, never a single file over 16 MiB | §12.1 |
+| RL-2 `--expect-artifact-id` does not prevent forgery | written separately: `--expect-sha256` recorded elsewhere = forgery defence; `--expect-artifact-id` = mix-up only, with an "authenticity not checked" notice | §8.4, §15.1 |
+| RL-3 target machine-id value in output | read through the secret sink; only match/mismatch/unavailable is shown | §8.4, §15.1 |
+| RL-4 desired unlocked vs. locked same hash; manual fence lift | plan warning without change, audit drift every run; fence lifted by re-running apply, not by `chage -E -1` | §7.3, §15.1 |
+| RL-5 restore-recipe staging after SIGKILL | named staging directory, contents stated (ciphertext + plaintext metadata), never auto-removed, operator removes | §11.1, §15.1 |
+| RL-6 new-account fence tests | new test row: `useradd` then steps 1–5 always, failure injection right after creation | §15.1 |
+| NV-R1 sudo PAM `account` stage after expiry | measurement item (sudo 1.9 in Lima; sudo-rs NOT VERIFIED) | §7.3, §17 |
+| NV-R2, NV-R3 | unchanged measurement items | §5.6, §17 |
