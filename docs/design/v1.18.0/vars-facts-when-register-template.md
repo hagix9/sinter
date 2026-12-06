@@ -1763,6 +1763,18 @@ OD-W1〜W3 は推奨どおり、承認の経路は Owner 指示 2026-12-06 #4 §
   依頼の検査（書き込みと `sinter approve`）がこれを拒否する（古い Sinter は未知の fact として拒否）。
   error を含む plan は、ローカルの依頼と `sinter approve` と Tunnel の承認者で `approved_plan::unusable`
   （plan_failed）、Tunnel の依頼と runner で `policy::plan_refusals` により拒否する（§12.4 M-6）。
+- ローカル `sinter approve` の拒否の範囲（監査 W1 L-1）: `sinter approve` が見るのは依頼の本文
+  （keyed digest と `fact_refs`）だけで、レシピは見ない。したがって approve の拒否は依頼の書き手が
+  入れた `unbound:` の印による。レシピから独立した検出ではない。印の無い依頼（controller 鍵で手作りした
+  もの。旧版は `resources.*` と `allow_skipped` を書けないので作れない）は approve を通りうるが、
+  次の後段で止まる:
+  1. ローカルの `apply --approval` の静的検査（`approval_path_check`）が接続の前に拒否し、承認は unused のまま。
+  2. engine のガード（`Engine::new_approval_replan` の接続の前と、承認の文脈の run）が拒否する。
+  3. 再 plan の content には印が入るので、印の無い承認の `content_digest` と一致しない。
+  4. Tunnel の承認者・co-sign・runner は依頼の中のレシピを読み直して `policy::refusals` を呼び、
+     独立に検出する。
+  依頼を書く前の `plan --approval-request` も同じ静的検査で拒否する。レシピの独立な検査を approve に
+  入れるには依頼の形式の変更が要り、Owner §3.5 により行わない。R1 で同じ方式を使うときも同じ記述を付ける。
 
 ---
 
