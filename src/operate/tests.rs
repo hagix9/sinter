@@ -3067,6 +3067,8 @@ impl Env {
         for r in &mut model.resources {
             r.resource_refs.clear();
             r.allow_skipped.clear();
+            // v1.18.0 R1: and register reads.
+            r.register_refs.clear();
         }
         let report = crate::engine::Engine::new(
             model.clone(),
@@ -6441,6 +6443,96 @@ fn w1_approver_cosign_and_runner_refuse_resource_results_before_contact() {
         assert_eq!(e.applies(), 0, "nothing applied");
         let why = reason_of(&e, &d);
         assert!(why.contains(want), "{}", why);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 R1 (design §13.7; Owner instruction 2026-12-06 #4 §3.5, old
+// OD-R2 revoked): a recipe that reads `registers.<name>.*` of any producer
+// type is refused at every tunnel point before any contact; the approver,
+// co-sign and runner detect it from the recipe in the request.
+// ---------------------------------------------------------------------------
+
+const R1_WHEN_RECIPE: &str = "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/app/base.conf\n      content: \"x\\n\"\n      register: rb\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    when: registers.rb.observed.kind == \"file\"\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+/// A register in a `with` value.
+const R1_WITH_RECIPE: &str = "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/app/base.conf\n      content: \"x\\n\"\n      register: rb\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ registers.rb.status }}\\n\"\n";
+const R1_WANT: &str = "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*";
+
+#[test]
+fn r1_request_tool_refuses_registers_before_contact() {
+    for recipe in [R1_WHEN_RECIPE, R1_WITH_RECIPE] {
+        let e = env_with(true, "", recipe);
+        let (st, contacts) = e.mcp_counting();
+        let v = e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": "app.yaml", "targets": ["web01"]}),
+        );
+        assert_eq!(v["_is_error"], true, "{}", v);
+        let m = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(m.contains(R1_WANT), "{}", m);
+        assert_eq!(e.requests_stored(), 0, "no request stored");
+        assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+    }
+    // A producer nobody reads is requested as before.
+    let e = env_with(
+        true,
+        "",
+        &R1_WHEN_RECIPE.replace("    when: registers.rb.observed.kind == \"file\"\n", ""),
+    );
+    let (st, _) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    assert_eq!(e.requests_stored(), 1);
+}
+
+#[test]
+fn r1_approver_cosign_and_runner_refuse_registers_before_contact() {
+    for recipe in [R1_WHEN_RECIPE, R1_WITH_RECIPE] {
+        // Plan a stand-in without the register read, then put the recipe
+        // text into the request, as a writer that skips every check could.
+        let stand_in = recipe
+            .replace("    when: registers.rb.observed.kind == \"file\"\n", "")
+            .replace("{{ registers.rb.status }}", "x");
+        assert_ne!(stand_in, recipe);
+        let e = env_with(true, "", &stand_in);
+        let mut req = e.forge_request("app.yaml", None, None);
+        req.recipe = TextFile {
+            name: req.recipe.name.clone(),
+            sha256: super::sha256_hex(recipe.as_bytes()),
+            text: recipe.to_string(),
+        };
+        e.publish_recipe("app.yaml", recipe);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted {}", recipe),
+            Err(er) => er.message,
+        };
+        assert!(m.contains(R1_WANT), "prepare: {}", m);
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+        let d = e.signed_snapshot(&req);
+        let m = approve::cosign(&ctx, &d, &e.key2, |_, _| Ok(true))
+            .err()
+            .map(|er| er.message)
+            .unwrap_or_default();
+        assert!(m.contains(R1_WANT), "cosign: {}", m);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Apply, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+        assert!(!*replanned.lock().unwrap(), "no re-plan (no contact)");
+        assert_eq!(e.applies(), 0, "nothing applied");
+        let why = reason_of(&e, &d);
+        assert!(why.contains(R1_WANT), "{}", why);
     }
 }
 

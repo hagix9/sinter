@@ -758,6 +758,9 @@ pub const UNBOUND: &str = "refused_until_approved_plan_binding";
 /// * v1.18.0 W1: a resource that reads `resources.<id>.*` (where it is
 ///   written does not matter: `when`, a `with` value, a template body), and
 ///   a `depends_on` entry with `allow_skipped: true`.
+/// * v1.18.0 R1: a resource that reads `registers.<name>.*` (anywhere; any
+///   producer type, any field): a register value is made during the run
+///   (Owner instruction 2026-12-06 #4 §3.5; old OD-R2 revoked).
 ///
 /// `sinter approve` cannot see the recipe: a request for such a recipe is
 /// never written, and if one were, the markers [`binding_markers`] puts in
@@ -772,6 +775,18 @@ pub fn binding_refusals(model: &crate::model::Model) -> Vec<String> {
                 UNBOUND,
                 crate::diff::sanitize_line(&r.id),
                 r.resource_refs
+                    .iter()
+                    .map(|x| crate::diff::sanitize_line(x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !r.register_refs.is_empty() {
+            out.push(format!(
+                "{}: {}: it reads registers.{{{}}}.*; a register value is made while the run goes on and is not bound to an approval in this version, so it cannot be used on an approval path (use plan and apply without an approval)",
+                UNBOUND,
+                crate::diff::sanitize_line(&r.id),
+                r.register_refs
                     .iter()
                     .map(|x| crate::diff::sanitize_line(x))
                     .collect::<Vec<_>>()
@@ -816,6 +831,12 @@ pub fn binding_markers(r: &crate::model::FrozenResource) -> Vec<String> {
         r.allow_skipped
             .iter()
             .map(|x| format!("{}allow_skipped.{}", BINDING_MARKER, x)),
+    );
+    // v1.18.0 R1: one per register it reads.
+    out.extend(
+        r.register_refs
+            .iter()
+            .map(|x| format!("{}registers.{}", BINDING_MARKER, x)),
     );
     out
 }

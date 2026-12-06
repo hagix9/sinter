@@ -298,15 +298,14 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
     // uses for a command it did not run — so `registers.x.*` expressions
     // evaluate to Unknown rather than "undefined register" errors. Audit then
     // classifies those consumers truthfully as NOT_AUDITABLE (§10 register).
+    // v1.18.0 R1 (design §13.3): every field is Unknown except
+    // `observed.*`, which is filled in when the producer is visited (audit
+    // observes; it runs nothing).
     for res in &engine.model.resources {
         if let Some(reg) = &res.register {
-            engine.registers.insert(
-                reg.clone(),
-                EvalVal::unknown_because(
-                    crate::expressions::UnknownReason::RegisterNotRun,
-                    Some(res.id.clone()),
-                ),
-            );
+            engine
+                .registers
+                .insert(reg.clone(), crate::registers::audit_view(res, None));
         }
     }
     // v1.18.0 W1: audit runs no resource, so every `resources.<id>.*` is
@@ -343,6 +342,17 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         engine
             .fs
             .set_stats_scope(crate::engine::scope_label(&res.type_));
+        // v1.18.0 R1: a producer some resource reads is observed (the
+        // read-only observation of plan and apply), so `observed.*` is
+        // known to the resources after it.
+        if engine.observes_register(&res) {
+            let o = engine.register_observe(&res);
+            if let Some(reg) = &res.register {
+                engine
+                    .registers
+                    .insert(reg.clone(), crate::registers::audit_view(&res, Some(&o)));
+            }
+        }
         engine.fs.clear_identity();
         let _ = engine.fs.take_writable_used();
         let r = audit_resource(&mut engine, &res);

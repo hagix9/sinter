@@ -24,6 +24,11 @@ pub enum UnknownReason {
     FactStale { fact: String, by: String },
     /// A provider output not yet known (`<node>.<output>`).
     OutputUnknown { node: String },
+    /// A field of a register's `observed` or `result` (v1.18.0 R1, design
+    /// §13.4) that could not be taken: the observation failed, or the
+    /// value is over the field limits (a string over 4 KiB, a list over
+    /// 1,024 elements). Never truncated.
+    RegisterFieldUnavailable,
 }
 
 impl UnknownReason {
@@ -37,6 +42,7 @@ impl UnknownReason {
             UnknownReason::ProbeStale { .. } => "probe_stale",
             UnknownReason::FactStale { .. } => "fact_stale",
             UnknownReason::OutputUnknown { .. } => "output_unknown",
+            UnknownReason::RegisterFieldUnavailable => "register_field_unavailable",
         }
     }
 }
@@ -145,6 +151,16 @@ pub const RESOURCE_FIELDS: &[&str] = &["status", "changed", "skipped_reason"];
 
 /// What `resources.<id>.<field>` reads: per resource id, per field.
 pub type ResourceViews = BTreeMap<String, BTreeMap<String, EvalVal>>;
+
+/// What `registers.<name>.<field>` reads (v1.18.0 R1, design §13.2): per
+/// register name, per field. The fields of `observed` and `result` are
+/// named `observed.<field>` and `result.<field>`, so each field is Known or
+/// Unknown on its own (plan knows `observed.*` and not `result.*`).
+pub type RegisterViews = BTreeMap<String, BTreeMap<String, EvalVal>>;
+
+/// The two register fields that hold the closed per-type fields
+/// (`registers.<name>.observed.<field>`, `registers.<name>.result.<field>`).
+pub const REGISTER_NAMESPACES: &[&str] = &["observed", "result"];
 
 #[derive(Debug, Clone)]
 pub struct ExprError(pub String);
@@ -388,6 +404,18 @@ impl Expr {
         }
         for c in self.children() {
             c.resource_refs(out);
+        }
+    }
+
+    /// The `(name, field)` of every `registers.<name>.<field>` this
+    /// expression reads (v1.18.0 R1); `observed.<f>` and `result.<f>` are
+    /// one field each.
+    pub fn register_field_refs(&self, out: &mut BTreeSet<(String, String)>) {
+        if let Expr::Register(n, f) = self {
+            out.insert((n.clone(), f.clone()));
+        }
+        for c in self.children() {
+            c.register_field_refs(out);
         }
     }
 
@@ -986,6 +1014,34 @@ impl P {
                 Expr::Fact(parts[1..].iter().map(|s| s.to_string()).collect()),
                 Vec::new(),
             ),
+            // v1.18.0 R1: `registers.<name>.observed.<field>` and
+            // `registers.<name>.result.<field>` name one field each
+            // (`observed.<field>`); `observed` and `result` alone are not
+            // values.
+            "registers" if parts.len() >= 3 && REGISTER_NAMESPACES.contains(&parts[2]) => {
+                if parts.len() >= 4 {
+                    (
+                        Expr::Register(parts[1].to_string(), format!("{}.{}", parts[2], parts[3])),
+                        keys(&parts[4..]),
+                    )
+                } else {
+                    match (self.peek(), self.peek2()) {
+                        (Tok::LBracket, Tok::Str(field))
+                            if self.toks.get(self.pos + 2) == Some(&Tok::RBracket) =>
+                        {
+                            let field = format!("{}.{}", parts[2], field);
+                            self.pos += 3;
+                            (Expr::Register(parts[1].to_string(), field), Vec::new())
+                        }
+                        _ => {
+                            return err(format!(
+                                "invalid register reference: {} (use registers.<name>.{}.<field>)",
+                                name, parts[2]
+                            ))
+                        }
+                    }
+                }
+            }
             "registers" if parts.len() >= 3 => (
                 Expr::Register(parts[1].to_string(), parts[2].to_string()),
                 keys(&parts[3..]),
@@ -1454,7 +1510,7 @@ pub struct Scope<'a> {
     /// one is Absent, not an undefined name.
     pub absent_vars: Option<&'a BTreeSet<String>>,
     pub facts: Option<&'a crate::facts::Facts>,
-    pub registers: Option<&'a BTreeMap<String, EvalVal>>,
+    pub registers: Option<&'a RegisterViews>,
     /// The results of the resources processed so far in this run, by id and
     /// field (v1.18.0 W1). `None`: not available here (static contexts,
     /// approval paths).
@@ -1892,7 +1948,7 @@ impl<'a> Ctx<'_, 'a> {
                     }
                 };
                 match regs.get(name) {
-                    Some(v) => register_field(v, field)?,
+                    Some(v) => register_field(v, name, field)?,
                     None => return err(format!("undefined register: {}", name)),
                 }
             }
@@ -2346,37 +2402,35 @@ fn func_type_error(f: Func, want: &str, got: &Value) -> ExprError {
     ))
 }
 
-fn register_field<'a>(v: &'a EvalVal, field: &str) -> Result<IV<'a>, ExprError> {
-    match &v.val {
-        None => Ok(IV::unknown_from(v.reason.clone(), v.sensitive)),
-        Some(Value::Map(m)) => {
-            // Command output that is incomplete (truncated or non-UTF-8) must
-            // not be silently used as an empty/truncated value (DESIGN §10.5).
-            let complete_key = match field {
-                "stdout" => Some("stdout_complete"),
-                "stderr" => Some("stderr_complete"),
-                _ => None,
-            };
-            if let Some(k) = complete_key {
-                if matches!(m.get(k), Some(Value::Bool(false))) {
-                    return err(format!(
-                        "register output field {} is incomplete (truncated or non-UTF-8) and cannot be used",
-                        field
-                    ));
-                }
-            }
-            match m.get(field) {
-                Some(fv) => Ok(IV {
-                    val: Some(Cow::Borrowed(fv)),
-                    sensitive: v.sensitive,
-                    reason: None,
-                }),
-                None => err(format!("unknown command result field: {}", field)),
-            }
+fn register_field<'a>(
+    view: &'a BTreeMap<String, EvalVal>,
+    name: &str,
+    field: &str,
+) -> Result<IV<'a>, ExprError> {
+    // Command output that is incomplete (truncated, over the register
+    // limit or non-UTF-8) must not be silently used as an empty/truncated
+    // value (DESIGN §10.5).
+    let complete_key = match field {
+        "stdout" => Some("stdout_complete"),
+        "stderr" => Some("stderr_complete"),
+        _ => None,
+    };
+    if let Some(k) = complete_key {
+        if view
+            .get(k)
+            .is_some_and(|c| matches!(c.val, Some(Value::Bool(false))))
+        {
+            return err(format!(
+                "register output field {} is incomplete (truncated, over register_limit_bytes or non-UTF-8) and cannot be used",
+                field
+            ));
         }
-        Some(other) => err(format!(
-            "register value is not a command result: {}",
-            other.type_name()
+    }
+    match view.get(field) {
+        Some(v) => Ok(IV::borrow_ev(v)),
+        None => err(format!(
+            "unknown_field: registers.{}.{} is not a field of this register",
+            name, field
         )),
     }
 }
@@ -3373,9 +3427,12 @@ mod tests {
         // The incomplete-output rule applies to the subscript form too.
         let mut regs = BTreeMap::new();
         let mut m = BTreeMap::new();
-        m.insert("stdout".to_string(), s("partial"));
-        m.insert("stdout_complete".to_string(), Value::Bool(false));
-        regs.insert("r".to_string(), EvalVal::known(Value::Map(m)));
+        m.insert("stdout".to_string(), EvalVal::known(s("partial")));
+        m.insert(
+            "stdout_complete".to_string(),
+            EvalVal::known(Value::Bool(false)),
+        );
+        regs.insert("r".to_string(), m);
         let sc = Scope {
             vars: None,
             absent_vars: None,
@@ -4252,9 +4309,15 @@ mod tests {
         );
         let mut rv = BTreeMap::new();
         let mut reg = BTreeMap::new();
-        reg.insert("stdout".to_string(), Value::Str("ok\n".into()));
-        reg.insert("stdout_complete".to_string(), Value::Bool(true));
-        rv.insert("r".to_string(), EvalVal::known(Value::Map(reg)));
+        reg.insert(
+            "stdout".to_string(),
+            EvalVal::known(Value::Str("ok\n".into())),
+        );
+        reg.insert(
+            "stdout_complete".to_string(),
+            EvalVal::known(Value::Bool(true)),
+        );
+        rv.insert("r".to_string(), reg);
         let sc = Scope {
             registers: Some(&rv),
             resources: None,

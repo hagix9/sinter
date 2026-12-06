@@ -2990,7 +2990,11 @@ impl Engine {
     ) -> Result<(String, bool)> {
         match self.render_template_body(res, item, template_text) {
             Ok(TemplateOutcome::Text(s, sensitive)) => Ok((s, sensitive)),
-            Ok(TemplateOutcome::Unknown) => Err(SinterError::apply(format!(
+            // An Unknown kind: plan shows the resource as unknown (a value
+            // the body reads is known only after apply, for example a
+            // register's `result.*`, v1.18.0 R1); apply refuses to change it
+            // (`dispatch_resource`).
+            Ok(TemplateOutcome::Unknown) => Err(SinterError::unknown(format!(
                 "{}: template rendering produced Unknown",
                 res.id
             ))),
@@ -3281,7 +3285,7 @@ impl Engine {
         if self.opts.mode == Mode::Plan {
             // Plan never executes a command resource.
             if let Some(reg) = &res.register {
-                self.registers.insert(
+                self.command_registers.insert(
                     reg.clone(),
                     EvalVal::unknown_because(
                         crate::expressions::UnknownReason::RegisterNotRun,
@@ -3327,8 +3331,9 @@ impl Engine {
                         Some(&out),
                         None,
                         "indeterminate",
+                        crate::registers::register_limit(res),
                     );
-                    self.registers
+                    self.command_registers
                         .insert(reg.clone(), register_eval(map, command_sensitive));
                 }
                 let mut r = changed_result(res);
@@ -3340,10 +3345,16 @@ impl Engine {
                 Ok(r)
             }
             Completion::Signaled(sig) => {
-                let map =
-                    command_register_map(true, Some(&out.completion), Some(&out), None, "failed");
+                let map = command_register_map(
+                    true,
+                    Some(&out.completion),
+                    Some(&out),
+                    None,
+                    "failed",
+                    crate::registers::register_limit(res),
+                );
                 if let Some(reg) = &res.register {
-                    self.registers
+                    self.command_registers
                         .insert(reg.clone(), register_eval(map, command_sensitive));
                 }
                 let mut r = changed_result(res);
@@ -3363,9 +3374,10 @@ impl Engine {
                         Some(&out),
                         None,
                         "failed",
+                        crate::registers::register_limit(res),
                     );
                     if let Some(reg) = &res.register {
-                        self.registers
+                        self.command_registers
                             .insert(reg.clone(), register_eval(map, command_sensitive));
                     }
                     let mut r = changed_result(res);
@@ -3390,9 +3402,10 @@ impl Engine {
                         Some(&out),
                         None,
                         "failed",
+                        crate::registers::register_limit(res),
                     );
                     if let Some(reg) = &res.register {
-                        self.registers
+                        self.command_registers
                             .insert(reg.clone(), register_eval(map, command_sensitive));
                     }
                     let mut r = changed_result(res);
@@ -3411,8 +3424,9 @@ impl Engine {
                         Some(&out),
                         changed,
                         "succeeded",
+                        crate::registers::register_limit(res),
                     );
-                    self.registers
+                    self.command_registers
                         .insert(reg.clone(), register_eval(map, command_sensitive));
                 }
                 let mut r = changed_result(res);
@@ -3542,7 +3556,7 @@ impl Engine {
             map.insert("stderr_complete".to_string(), Value::Bool(true));
             map.insert("changed".to_string(), Value::Bool(false));
             map.insert("execution".to_string(), Value::Str("succeeded".into()));
-            self.registers
+            self.command_registers
                 .insert(reg.clone(), register_eval(map, res.sensitive));
         }
         let mut r = changed_result(res);

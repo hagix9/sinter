@@ -285,6 +285,26 @@ All notable changes to Sinter are documented in this file.
   when evaluated. Every approval path refuses `resources.*` and `allow_skipped` before any contact
   (`refused_until_approved_plan_binding`, also in `sinter approve`) and never approves a plan with
   an error; the approval formats are unchanged.
+- **Registers on every Core resource type (v1.18.0 R1, DESIGN §10.5; compatibility change).**
+  `with.register` may be written on every built-in type (not on plugin types or handlers; still
+  not inside a loop, names unique, consumers list the producer directly in `depends_on`).
+  `registers.<name>` has the closed fields `status`, `changed`, `skipped`, `reason`, and per type
+  `observed.<field>` (taken right before the resource) and `result.<field>` (right after it):
+  `file`/`template` `kind`, `sha256`; `directory` `kind`; `link` `kind`, `target`; `package`
+  `installed`; `service` `active_state`; other types none. `command` keeps its fields and gains
+  the common ones. Plan knows `observed.*` (Unknown when an earlier planned change may alter it),
+  a predicted `changed` and a skip; `result.*`, the status of a resource that runs and command
+  output are Unknown; audit knows only `observed.*`. A producer is observed only when some
+  resource reads its register, with the read-only observations Core already uses; plan and audit
+  never run a command for it. A field the producer's type does not have is now refused at load
+  (exit 2), also for `command` (it used to fail only when evaluated in apply). `command` gains
+  `register_limit_bytes` (1024..1048576, default 65536): output longer than the limit is null and
+  incomplete in the register (it used to be kept up to the 1 MiB capture limit; set
+  `register_limit_bytes: 1048576` for the old limit). A template body whose rendering is Unknown
+  in plan now shows the resource as unknown instead of failing the plan. Every approval path
+  refuses a resource that reads `registers.*` before any contact
+  (`refused_until_approved_plan_binding`; `sinter approve` refuses the `unbound:registers.<name>`
+  marker of the request); the approval formats and the tunnel's privileges are unchanged.
 
 ### Changed
 

@@ -2163,6 +2163,124 @@ resources:
     assert!(e.contains("refused_until_approved_plan_binding"), "{e}");
 }
 
+/// v1.18.0 R1 (Owner instruction 2026-12-06 #4 §3.5): the request content
+/// lists `unbound:registers.<name>` for every resource that reads a
+/// register (any producer type), so a request is never written and one
+/// written with a valid MAC is not approved by `sinter approve`, although
+/// it never sees the recipe. No request format change; a recipe without
+/// register reads has the same content as before.
+#[test]
+fn requests_that_read_registers_are_marked_and_refused_by_write_and_approve() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let st = Store::at(&d.path().join("state"));
+    let key = st.key().unwrap();
+    let p = d.path().join("r.yml");
+    std::fs::write(
+        &p,
+        "version: 1
+resources:
+  - id: a
+    type: file
+    with: { path: /etc/app/a.conf, content: x, register: ra }
+  - id: b
+    type: file
+    depends_on: [a]
+    when: registers.ra.observed.kind == \"absent\"
+    with: { path: /etc/app/b.conf, content: y }
+  - id: c
+    type: file
+    with: { path: /etc/app/c.conf, content: z }
+",
+    )
+    .unwrap();
+    let m = crate::model::load_model(&p).unwrap();
+    let opts = crate::engine::RunOptions {
+        mode: Mode::Plan,
+        sudo: false,
+        target: crate::engine::TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(
+            crate::executor::FakeTarget::rocky9()
+                .with_fake_fs()
+                .as_root()
+                .with_fs_dir("/etc")
+                .with_fs_dir("/etc/app"),
+        ),
+    };
+    let rep = crate::engine::Engine::new(m.clone(), opts)
+        .unwrap()
+        .run()
+        .unwrap();
+    let mut c = super::engine::content_object(
+        &st,
+        &key,
+        "web01",
+        &m,
+        &rep,
+        &super::engine::RiskLog::default(),
+    );
+    c["vars"] = crate::varsresolve::approval_binding(
+        &key,
+        None,
+        "web01",
+        &m.vars,
+        &m.var_schemas,
+        &m.absent_vars,
+        &m.var_files,
+    )
+    .unwrap();
+    let refs = |id: &str| {
+        c["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["fact_refs"]
+            .clone()
+    };
+    // The producer itself reads nothing; the consumer is marked.
+    assert_eq!(refs("a"), json!([]));
+    assert_eq!(refs("b"), json!(["unbound:registers.ra"]));
+    assert_eq!(refs("c"), json!([]));
+    let e = st
+        .write_request(&d.path().join("w"), "web01", c.clone(), json!({}))
+        .unwrap_err();
+    assert!(
+        e.message.contains("refused_until_approved_plan_binding")
+            && e.message.contains("registers.ra")
+            && e.message.contains("no request was written"),
+        "{}",
+        e.message
+    );
+    let dir = d.path().join("raw");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut req = json!({
+        "schema": approval::REQUEST_SCHEMA,
+        "content": c,
+        "content_digest": approval::sha256_hex(approval::canonical(&c).as_bytes()),
+        "summary": {},
+        "created_at": approval::now_secs(),
+        "nonce": "00".repeat(16),
+    });
+    req["mac"] = json!(approval::keyed(&key, &req));
+    let rp = dir.join("web01.request.json");
+    std::fs::write(&rp, serde_json::to_string(&req).unwrap()).unwrap();
+    std::fs::set_permissions(&rp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = st.approve(&rp, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(
+        e.message.contains("refused_until_approved_plan_binding")
+            && e.message.contains("registers.ra"),
+        "{}",
+        e.message
+    );
+    assert!(st.list().unwrap().is_empty(), "nothing approved");
+    // A marker is never a fact path.
+    assert!(crate::facts::FactName::from_path("unbound:registers.ra").is_none());
+}
+
 /// v1.18.0 W1 OD-W2 (audit W1 L-4): the content of a real plan whose
 /// `when` fails at run time (the error is recorded, the plan continues)
 /// is not written as a request, and a request of it written by other means

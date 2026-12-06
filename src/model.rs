@@ -104,6 +104,11 @@ pub struct FrozenResource {
     /// against the recipe that names it. Such a resource is always sensitive.
     pub secret: Option<crate::secret_source::SecretRef>,
     pub register: Option<String>,
+    /// The register names this resource reads through `registers.<name>.*`
+    /// anywhere an expression is written (`when`, a `with` value, a
+    /// template body; v1.18.0 R1). Each producer is a direct dependency
+    /// and each field one its type has (checked at load).
+    pub register_refs: BTreeSet<String>,
     /// Set by Core only, for a built-in resource expanded from a format-2
     /// plugin resource (plugin-platform §6.1.1). No recipe key maps to it.
     pub plugin_origin: Option<crate::plugin::expand::PluginOrigin>,
@@ -1793,10 +1798,95 @@ fn text_resource_refs(s: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The `registers.<name>.<field>` read by a `when` and by the `{{ }}` of
+/// the `with` values, including a bare `changed_when` (v1.18.0 R1).
+fn declared_register_fields(
+    when: Option<&str>,
+    with: &BTreeMap<String, Value>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    if let Some(w) = when {
+        if let Ok(e) = parse_expr(w) {
+            e.register_field_refs(out);
+        }
+    }
+    fn value(v: &Value, out: &mut BTreeSet<(String, String)>) {
+        match v {
+            Value::Str(s) => text_register_fields(s, out),
+            Value::List(l) => l.iter().for_each(|x| value(x, out)),
+            Value::Map(m) => m.values().for_each(|x| value(x, out)),
+            _ => {}
+        }
+    }
+    for (k, v) in with {
+        match (k.as_str(), v) {
+            ("changed_when", Value::Str(cw)) => {
+                if let Ok(e) = parse_expr(cw) {
+                    e.register_field_refs(out);
+                }
+            }
+            _ => value(v, out),
+        }
+    }
+}
+
+/// The `registers.<name>.<field>` of every `{{ }}` in a text.
+fn text_register_fields(s: &str, out: &mut BTreeSet<(String, String)>) {
+    if !s.contains("{{") {
+        return;
+    }
+    for tok in extract_interpolation_exprs(s) {
+        if let Ok(e) = parse_expr(&tok) {
+            e.register_field_refs(out);
+        }
+    }
+}
+
 /// Validate a single declaration's field types and static identifiers without
 /// evaluating loops. Mirrors the per-instance validation so the same errors are
 /// reported whether or not the loop is empty.
 fn validate_declaration_shape(
+    d: &Declaration,
+    sensitive_var_names: &BTreeSet<String>,
+    plugins: Option<&crate::plugin::PluginSet>,
+) -> Result<()> {
+    // v1.18.0 R1: a Core type other than `command` checks its fields
+    // without `register` (see `lift_register`).
+    if let Some(with) = lift_register(d.type_.as_str(), &d.with, &d.id)? {
+        let mut c = d.clone();
+        c.with = with;
+        return validate_declaration_shape_inner(&c, sensitive_var_names, plugins);
+    }
+    validate_declaration_shape_inner(d, sensitive_var_names, plugins)
+}
+
+/// v1.18.0 R1 (design §13.2): `with` without `register` for a Core type
+/// other than `command` that writes one (`None`: nothing to take out; a
+/// plugin type keeps it, and its own field check refuses it). The name must
+/// be a non-empty string.
+fn lift_register(
+    type_: &str,
+    with: &BTreeMap<String, Value>,
+    ctx: &str,
+) -> Result<Option<BTreeMap<String, Value>>> {
+    if type_ == "command" || !crate::registers::CORE_TYPES.contains(&type_) {
+        return Ok(None);
+    }
+    let Some(v) = with.get("register") else {
+        return Ok(None);
+    };
+    if !matches!(v, Value::Str(s) if !s.is_empty()) {
+        return Err(SinterError::schema(format!(
+            "{}: register must be a non-empty identifier",
+            ctx
+        )));
+    }
+    let mut w = with.clone();
+    w.remove("register");
+    Ok(Some(w))
+}
+
+fn validate_declaration_shape_inner(
     d: &Declaration,
     sensitive_var_names: &BTreeSet<String>,
     plugins: Option<&crate::plugin::PluginSet>,
@@ -1901,6 +1991,7 @@ fn validate_declaration_shape(
         }
         "command" => {
             validate_with_fields(&d.with, COMMAND_FIELDS, ctx)?;
+            crate::registers::check_register_limit(&d.with, ctx).map_err(SinterError::schema)?;
             require_static_string_field(&d.with, "program", ctx, field_sensitive("program"))?;
             if let Some(Value::Str(p)) = d.with.get("program") {
                 if !p.starts_with('/') {
@@ -2852,6 +2943,13 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         }
     }
 
+    // v1.18.0 R1: the type of each resource, for the register fields.
+    let producer_types: BTreeMap<String, String> = state
+        .resources
+        .iter()
+        .map(|r| (r.id.clone(), r.type_.clone()))
+        .collect();
+
     // Resolve static identifiers, validate dependencies and ownership conflicts.
     let mut frozen: Vec<FrozenResource> = Vec::with_capacity(state.resources.len());
     let mut path_owner: BTreeMap<String, String> = BTreeMap::new();
@@ -2869,7 +2967,26 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     // Fields referencing an overridden variable, per frozen resource (the
     // other side of an ownership conflict). Empty without a variables file.
     let mut peer_refs: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
-    for r in &state.resources {
+    for r_written in &state.resources {
+        // v1.18.0 R1 (design §13.2): `register` may be written on every
+        // Core type. Outside `command` (where it stays a field, unchanged)
+        // it is taken out of `with` here, so no type's own checks, change
+        // digests or runners see it.
+        let register_name = r_written
+            .with
+            .get("register")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let lifted;
+        let r = match lift_register(r_written.type_.as_str(), &r_written.with, &r_written.id)? {
+            Some(with) => {
+                let mut c = r_written.clone();
+                c.with = with;
+                lifted = c;
+                &lifted
+            }
+            None => r_written,
+        };
         let refs = override_refs(&r.with, overrides);
         let mut stage = Stage::Unattributed;
         // Every early return of this resource's checks leaves the closure and
@@ -3024,11 +3141,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 controller_source: None,
                 controller_file: None,
                 secret: None,
-                register: r
-                    .with
-                    .get("register")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
+                register: register_name.clone(),
+                register_refs: BTreeSet::new(),
                 plugin_origin: r.plugin_origin.clone(),
                 fact_refs: Default::default(),
             };
@@ -3229,7 +3343,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 }
                 "command" => {
                     staged(&mut stage, Stage::ValueFree, || {
-                        validate_with_fields(&r.with, COMMAND_FIELDS, &resource_ctx)
+                        validate_with_fields(&r.with, COMMAND_FIELDS, &resource_ctx)?;
+                        crate::registers::check_register_limit(&r.with, &resource_ctx)
+                            .map_err(SinterError::schema)
                     })?;
                     let program = staged_field(&mut stage, &tol, "program", || {
                         let program = static_string(
@@ -4482,6 +4598,40 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 return Err(resource_ref_not_direct(&fr.id, id));
             }
             fr.resource_refs = resource_refs;
+            // v1.18.0 R1 (design §13.2): the `registers.<name>.<field>` it
+            // reads, wherever an expression is written (the same places as
+            // above); each field must be one the producer's type has.
+            let mut register_fields: BTreeSet<(String, String)> = BTreeSet::new();
+            declared_register_fields(fr.when.as_deref(), &fr.with, &mut register_fields);
+            if let Some(exprs) = &syntax2_exprs {
+                for expr in exprs {
+                    expr.register_field_refs(&mut register_fields);
+                }
+            } else if let Some(file) = &template_file {
+                if let Ok(body) = controller_text(file) {
+                    text_register_fields(body, &mut register_fields);
+                }
+            }
+            for (name, field) in &register_fields {
+                let Some(ptype) = register_producers
+                    .get(name)
+                    .and_then(|pid| producer_types.get(pid))
+                else {
+                    // Unknown registers are refused above.
+                    continue;
+                };
+                if let Some(m) = crate::registers::field_refusal(&fr.id, name, field, ptype) {
+                    return Err(SinterError::schema(if fr.sensitive || derived {
+                        format!(
+                            "{}: unknown_field: a register field this resource reads does not exist (value redacted)",
+                            fr.id
+                        )
+                    } else {
+                        m
+                    }));
+                }
+            }
+            fr.register_refs = register_fields.into_iter().map(|(n, _)| n).collect();
             fr.fact_refs = fact_refs;
             fr.derived_sensitive = derived;
             Ok(fr)
@@ -5543,6 +5693,8 @@ pub const COMMAND_FIELDS: &[&str] = &[
     "removes",
     "changed_when",
     "register",
+    // v1.18.0 R1 (design §13.4, OD-R1).
+    "register_limit_bytes",
 ];
 pub const PACKAGE_FIELDS: &[&str] = &[
     "name",

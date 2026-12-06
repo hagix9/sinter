@@ -10853,6 +10853,80 @@ resources:
     }
 
     // -----------------------------------------------------------------------
+    // v1.18.0 R1 (design §13.7, Owner instruction 2026-12-06 #4 §3.5): a
+    // resource that reads `registers.<name>.*` (any producer type, any
+    // place) is refused by `plan --approval-request` and `apply --approval`
+    // before any contact, like W1 values; old OD-R2 is revoked. Plain plan
+    // and apply use them.
+    // -----------------------------------------------------------------------
+
+    const R1_WHEN: &str = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a.conf, content: \"x\\n\", register: ra }\n  - id: f\n    type: file\n    depends_on: [a]\n    when: registers.ra.observed.kind == \"absent\"\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    const R1_WITH: &str = "version: 1\nresources:\n  - id: a\n    type: directory\n    with: { path: /etc/perf/d, register: ra }\n  - id: f\n    type: file\n    depends_on: [a]\n    with: { path: /etc/perf/f1.conf, content: \"{{ registers.ra.status }}\\n\" }\n";
+    /// A register in a template body (`syntax: 2`, control tag): `r.tmpl`.
+    const R1_TEMPLATE: &str = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a.conf, content: \"x\\n\", register: ra }\n  - id: f\n    type: template\n    depends_on: [a]\n    with: { path: /etc/perf/f1.conf, source: r.tmpl, syntax: 2 }\n";
+    /// A command register (refused here too, before the old unknown rule).
+    const R1_COMMAND: &str = "version: 1\nresources:\n  - id: a\n    type: command\n    with: { program: /usr/bin/true, register: ra }\n  - id: f\n    type: file\n    depends_on: [a]\n    when: registers.ra.exit_code == 0\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+    /// A register with a resource result (W1) and a probe (F3) in one `when`.
+    const R1_MIXED: &str = "version: 1\nprobes:\n  d: { type: directory, path: /etc/perf }\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/perf/a.conf, content: \"x\\n\", register: ra }\n  - id: f\n    type: file\n    depends_on: [a]\n    when: probes.d.kind == \"directory\" && resources.a.changed && registers.ra.changed\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\" }\n";
+
+    #[test]
+    fn r1_local_approval_paths_refuse_registers_before_contact() {
+        let fx = ApprovalFx::new();
+        fx.write("r.tmpl", "{% if registers.ra.changed %}on{% endif %}\n");
+        let want = "refused_until_approved_plan_binding: f: it reads registers.{ra}.*";
+        for body in [R1_WHEN, R1_WITH, R1_TEMPLATE, R1_COMMAND, R1_MIXED] {
+            let n = fx.write("n.yaml", body);
+            let reqdir = fx.state.path().join("req-r1");
+            let reqdir_s = reqdir.display().to_string();
+            let argv = vec![n.as_str(), "--approval-request", &reqdir_s];
+            let run = fx.run(Phase::Plan, &argv, 1);
+            let e = run.result.expect_err("approval request with registers");
+            assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+            assert!(e.message.contains(want), "{}", e.message);
+            assert!(e
+                .message
+                .contains("no approval request was written and no host was contacted"));
+            assert_eq!(run.untouched_targets, 1, "contacted");
+            assert!(!reqdir.exists() || std::fs::read_dir(&reqdir).unwrap().next().is_none());
+            if body == R1_MIXED {
+                for also in [
+                    "refused_until_approved_plan_binding: probes",
+                    "refused_until_approved_plan_binding: f: it reads resources.{a}.*",
+                ] {
+                    assert!(e.message.contains(also), "{also}: {}", e.message);
+                }
+            }
+            // Plain plan is not an approval path.
+            let run = fx.run(Phase::Plan, &argv[..1], 1);
+            assert!(
+                run.result.is_ok(),
+                "{:?}",
+                run.result.err().map(|e| e.message)
+            );
+        }
+        // An approval made for a recipe without registers; the recipe then
+        // reads one: apply --approval refuses before using it.
+        let r = fx.write("r.yaml", F1_LEGACY);
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        for body in [R1_WHEN, R1_WITH, R1_TEMPLATE, R1_COMMAND] {
+            fx.write("r.yaml", body);
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            let e = run.result.expect_err("apply --approval with registers");
+            assert!(e.message.contains(want), "{}", e.message);
+            assert!(e
+                .message
+                .contains("no approval was used and no host was contacted"));
+            assert_eq!(run.untouched_targets, 2, "contacted");
+            assert_eq!(fx.state_of(&id), "unused");
+        }
+        // Restored: the approval still applies (consumption unchanged).
+        fx.write("r.yaml", F1_LEGACY);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+    }
+
+    // -----------------------------------------------------------------------
     // v1.18.0 SR1 (design §11.8, low3 §3.2 S2-4, S2-5, S2-6, S2-11) on the
     // local approval path: the apply uses the re-plan's snapshot, stops on
     // another boot or hostname, and controller files an approval path cannot

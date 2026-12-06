@@ -1884,6 +1884,38 @@ plan で unknown になる資源を含む依頼は、この規則で承認でき
   Tunnel で今と同じく拒否されること（AB1 の後も）。
 - 工数 4〜5 人日。依存: E0、W1（`resources.<id>` と結果の構造を共有）。
 
+### 13.9 実装の状況（v1.18.0 R1、branch work/v1.18.0-r1）
+
+状態（2026-12-06）: 実装とテストを完了（ローカルの commit のみ。未リリース、実機は未確認、独立監査は未実施）。
+OD-R1 は推奨どおり（既定 64 KiB）。OD-R2 は Owner 指示 2026-12-06 #4 で取り消し、承認の経路では
+`registers.*` を拒否する（AB1 の後も）。承認の形式と Tunnel の権限は変えていない。DESIGN §10.5.1。
+実装の報告は `<PROJECT_ROOT>/audit-artifacts/v1.18.0-impl/r1/IMPLEMENTATION-REPORT.md`。この節までの記述との差と補足:
+
+- `with.register` は Core の全 22 型で書ける（command 以外は検証の時に `with` から取り出す）。plugin の型と
+  handler では今までどおり未知のフィールドとして拒否する。
+- フィールドの名前はロードの時に型ごとに検査する（`unknown_field: registers.N.F: ...`）。command の
+  register にもこの検査が新しく掛かる（互換の変化。存在しないフィールドを読む式は今まで null だった）。
+- `observed` / `result` のフィールド: file・template は `kind`・`sha256`、directory は `kind`、link は
+  `kind`・`target`、package は `installed`（§13.2 の版の一覧は入れていない。版の取得は既存の観測 API に
+  無いため）、service は `active_state`。その他の型は共通のフィールドだけ。観測は既存の読み取り専用の
+  API だけを使い、文字列 4 KiB、リスト 1024 要素で打ち切る。取得の失敗は Unknown
+  （`register_field_unavailable`）。読まれない register の生成元は観測しない。
+- plan: `observed` は既知（ただし、前の資源の変更・unknown・失敗で古くなりうるときは Unknown。パスを
+  持たない型ではより厳しく、前のいずれかの変更で Unknown）。実行される資源の `status` と `result.*` は
+  Unknown（`apply_time_value`）、command のフィールドは Unknown（`register_not_run`）。audit は
+  `observed` だけを既知にする。plan と audit はコマンドを実行しない（テストで確認）。
+- `status` の値は W1 の表（`blocked` を含む）に合わせた。
+- `register_limit_bytes`（command だけ、1024〜1048576、既定 65536、`register` が必要）。既定は 1 MiB から
+  64 KiB に狭まる（互換の変化。CHANGELOG）。既存の 1 MiB の取り込みの上限は上げていない。
+- template の本文の Unknown は plan 全体を止めず、資源を unknown にする（apply では今までどおり失敗）。
+- 承認の経路: `facts::binding_refusals` が `registers.*` を読む資源を拒否し、依頼の `fact_refs` に
+  `unbound:registers.<name>` の印を入れる。拒否の場所は W1 と同じ（ローカルの `plan --approval-request` /
+  `apply --approval` / `sinter approve`、Tunnel の依頼・承認者・co-sign・runner、engine の 2 か所の
+  ガード。承認の経路の run では scope に register を入れない）。読まれない register の生成元は拒否しない。
+- ローカル `sinter approve` の拒否の範囲: §12.9 の W1 の記述と同じ。approve はレシピを見ず、
+  `unbound:registers.*` の印で拒否する。印の無い手作りの依頼は、`apply --approval` の静的検査、engine の
+  ガード、再 plan の `content_digest` の不一致、Tunnel の承認者・co-sign・runner の `policy::refusals` で止まる。
+
 ---
 
 ## 14. T1 template の制御構文
@@ -2256,7 +2288,7 @@ resources:
 | F1 / F2 facts | 資源の記録の `inputs_digest` | 今は plan のし直しのホスト全体の比較だけ。SR1 の後は plan のし直しのスナップショットを apply で再利用（§11.8）。SR1 までは新しい facts を承認の経路で拒否、volatile な値は `with` などで常に拒否（§11.7）。AB1 の後は資源ごと |
 | F3 / F4 probes | 同上。`probes` の宣言はレシピの本文 | 同上（SR1 までは `probes.*` を承認の経路で拒否）。`read`・`digest`・範囲外のパスは MCP / Tunnel で拒否（§10.6）。`refresh: on_use` は AB1 まで拒否（§11.7） |
 | W1 when | 記録の `observed` に条件の結果（**実装では入れていない**。承認の形式を変えないため。§12.9） | 同上。`resources.<id>` と `allow_skipped` は承認の経路で拒否（**AB1 の後も拒否**。Owner 指示 2026-12-06 #4 §3.5、§12.9）。OD-W2 を採ったので error を含む plan を 4 か所で拒否（§12.4、実装済み） |
-| R1 register | `inputs_digest` に参照した `observed.*` | `registers.*` は AB1 まで拒否（§13.7） |
+| R1 register | `inputs_digest` に参照した `observed.*`（**実装では入れていない**。承認の経路では使えないため） | `registers.*` は承認の経路で拒否（**AB1 の後も拒否**。OD-R2 は Owner 指示 2026-12-06 #4 で取り消し。§13.7、§13.9、実装済み） |
 | SR1 | なし（runner の中の受け渡し） | plan のし直しのスナップショットを apply の Engine に渡し、`boot.id` と `hostname` で同じホストを確認（§11.8） |
 | AB1 | 承認した plan の資源ごとの記録を apply の Engine に渡す | 資源ごとに変更の直前で照合（§11.6） |
 | T1 template | なし（Tunnel では拒否のまま） | — |
@@ -2450,7 +2482,7 @@ Tunnel で command 以外の register と `resources.<id>` を許す」）と §
 AB1 の後も、承認と apply の間で安全に拘束できると証明できない W1 / R1 の動的な値（`resources.<id>.*`、
 `allow_skipped`、`registers.*`）は、依頼・承認者・Tunnel の runner・ローカル承認の apply の 4 か所で拒否する
 （`sinter approve` の側でも拒否する）。承認の形式の変更、自動の緩和、Tunnel の権限の拡大はしない。
-W1 の実装は §12.9。
+W1 の実装は §12.9、R1 の実装は §13.9。
 
 plugin-platform §15.2 の暫定制約 2（展開する型の `{{ }}` の拒否）は、**この設計の判断事項に
 含めない**。この要望を理由に緩めないため。
@@ -2475,7 +2507,7 @@ plugin-platform §15.2 の暫定制約 2（展開する型の `{{ }}` の拒否�
 | OD-V7、OD-V9、OD-V10、OD-V11 | 推奨どおり。`--var` と bundle の変数を導入する。秘密をコマンドライン引数や平文のログに出さない |
 | OD-F1、OD-F2、OD-F3、OD-F4 | 推奨どおり。facts と probes を分ける。**任意のシェルの実行を facts の収集に混ぜない**。不明・取得失敗・権限不足・存在しないを区別する。MCP / Tunnel では probes の `read` と `digest` を拒否し、`probe_paths` の既定は空。IP、MAC などを MCP の出力に無条件に含めない。取得の時点・取得元・鮮度を管理する |
 | OD-W1、OD-W2、OD-W3 | 推奨どおり。三値論理を保ち、true / false / unknown / error を区別する。型の誤りはできる範囲で validate の時点で検出する。承認の経路での動的な値は SR1・AB1 の完了条件に従う |
-| OD-R1、OD-R2 | 推奨どおり（既定 64 KiB、Tunnel では AB1 の独立監査の後に許す） |
+| OD-R1、OD-R2 | 推奨どおり（既定 64 KiB、Tunnel では AB1 の独立監査の後に許す）。**注（2026-12-06）: OD-R2 は Owner 指示 2026-12-06 #4 で取り消し**、承認の経路では AB1 の後も拒否する。OD-R1 と取り消しは R1 で実装済み（§13.9） |
 | OD-T1〜OD-T5 | 推奨どおり。既存の式の評価器を広げる自前の Rust 実装。if、elif、else、for、コメント、既定値、安全なフィルタ。include と macro は入れない。任意のコード、コマンド、ファイルの参照、ネットワークを許さない。入力・出力の大きさ、ループの回数、構文の深さ、評価の手数に上限を置く。既存のテンプレートとの互換を確かめる |
 | OD-P1、OD-P2、OD-P3 | 推奨どおり。専用の資源は Core。v1.18.0 では Tunnel Apply からの利用を拒否する。正常な初期化済みの DB、存在しない、空、異常なデータディレクトリ、版の不一致、権限不足を区別し、既存の DB の破壊・再初期化・意図しない上書きを禁止する。**実機で安全性を確かめられなかった場合は PG1b を公開の対象から外し、次の版へ繰り越す** |
 | plugin-platform §15.2 の暫定制約 2 | **保つ**（plugin の定義の中の `{{ }}` の拒否）。この要望を理由に緩めない |

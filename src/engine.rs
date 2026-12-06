@@ -331,7 +331,20 @@ pub struct Engine {
     pub(crate) vars: BTreeMap<String, EvalVal>,
     /// The model's Absent optional variables (v1.18.0 V2).
     pub(crate) absent_vars: BTreeSet<String>,
-    pub(crate) registers: BTreeMap<String, EvalVal>,
+    /// What `registers.<name>.<field>` reads (v1.18.0 R1, design §13.2):
+    /// the view of each producer processed so far in this run.
+    pub(crate) registers: crate::expressions::RegisterViews,
+    /// The structured result Core built for a `command` producer (DESIGN
+    /// §10.5), by register name; turned into its view after the resource.
+    pub(crate) command_registers: BTreeMap<String, EvalVal>,
+    /// The register names some resource reads (v1.18.0 R1): only their
+    /// producers are observed.
+    pub(crate) registers_read: BTreeSet<String>,
+    /// The observation before each observed producer (`None`: the plan's
+    /// would be stale, an earlier planned change may alter it).
+    pub(crate) register_observed: BTreeMap<String, Option<crate::registers::Observation>>,
+    /// The observation after each observed producer (apply).
+    pub(crate) register_result: BTreeMap<String, crate::registers::Observation>,
     /// What `resources.<id>.<field>` reads (v1.18.0 W1): the result of each
     /// resource processed so far in this run.
     pub(crate) resource_views: crate::expressions::ResourceViews,
@@ -758,6 +771,11 @@ impl Engine {
             }
         }
         let fact_snapshot = facts.snapshot();
+        let registers_read: BTreeSet<String> = model
+            .resources
+            .iter()
+            .flat_map(|r| r.register_refs.iter().cloned())
+            .collect();
         let mut engine = Engine {
             model,
             fs,
@@ -772,6 +790,10 @@ impl Engine {
             absent_vars,
             vars,
             registers: BTreeMap::new(),
+            command_registers: BTreeMap::new(),
+            registers_read,
+            register_observed: BTreeMap::new(),
+            register_result: BTreeMap::new(),
             resource_views: BTreeMap::new(),
             conditions: BTreeMap::new(),
             opts,
@@ -1141,6 +1163,12 @@ impl Engine {
                 );
                 self.resource_views
                     .insert(out_results[viewed].id.clone(), view);
+                // v1.18.0 R1: and what `registers.<name>` reads of it.
+                let pres = &self.model.resources[order[viewed]];
+                if let Some(reg) = pres.register.clone() {
+                    let rv = self.register_view(&out_results[viewed], pres);
+                    self.registers.insert(reg, rv);
+                }
                 viewed += 1;
             }
             if !stopped && self.opts.mode == Mode::Apply {
@@ -1366,6 +1394,25 @@ impl Engine {
                     }
                 }
             }
+            // v1.18.0 R1 (design §13.3): a producer some resource reads is
+            // observed right before it (read-only). In plan the observation
+            // is left Unknown when an earlier planned change may alter it.
+            let observe_register = self.observes_register(&res);
+            if observe_register {
+                let stale = self.opts.mode == Mode::Plan
+                    && out_results.iter().enumerate().any(|(i, pr)| {
+                        (pr.change != Change::None
+                            || pr.is_unknown_dependency()
+                            || pr.execution == Execution::Failed)
+                            && crate::registers::stale_by(&self.model.resources[order[i]], &res)
+                    });
+                let o = if stale {
+                    None
+                } else {
+                    Some(self.register_observe(&res))
+                };
+                self.register_observed.insert(res.id.clone(), o);
+            }
             self.fs.set_stats_scope(scope_label(&res.type_));
             let _ = self.fs.take_writable_used();
             if self.opts.mode == Mode::Apply {
@@ -1412,6 +1459,15 @@ impl Engine {
             // says so, in plan and apply, text and JSON.
             if let Some(d) = self.fs.take_writable_used() {
                 rr.notes.push(crate::targetfs::writable_parent_note(&d));
+            }
+            // v1.18.0 R1: and observed again right after it, in apply.
+            if observe_register
+                && self.opts.mode == Mode::Apply
+                && !rr.is_failure()
+                && !rr.is_indeterminate()
+            {
+                let o = self.register_observe(&res);
+                self.register_result.insert(res.id.clone(), o);
             }
             let is_stop = rr.is_failure() || rr.is_indeterminate();
             if is_stop {
@@ -2100,6 +2156,45 @@ impl Engine {
                 .is_some_and(|c| c.approval.is_some() || c.expect_host_key.is_some())
     }
 
+    /// Whether this producer's register is read and its type has observed
+    /// fields (v1.18.0 R1): only then is it observed.
+    pub(crate) fn observes_register(&self, res: &FrozenResource) -> bool {
+        res.register
+            .as_ref()
+            .is_some_and(|r| self.registers_read.contains(r))
+            && !crate::registers::observed_fields(&res.type_).is_empty()
+    }
+
+    /// The `registers.<name>` view of a processed producer (v1.18.0 R1).
+    pub(crate) fn register_view(
+        &self,
+        r: &ResourceResult,
+        res: &FrozenResource,
+    ) -> BTreeMap<String, EvalVal> {
+        use crate::expressions::UnknownReason as U;
+        use crate::registers::Part;
+        let plan = self.opts.mode == Mode::Plan;
+        let ran = r.disposition == Disposition::Normal;
+        let observed = match self.register_observed.get(&res.id) {
+            Some(Some(o)) => Part::Taken(o),
+            Some(None) => Part::Unknown(U::ApplyTimeValue),
+            None if !ran => Part::NotRun,
+            None if plan => Part::Unknown(U::ApplyTimeValue),
+            None => Part::Unknown(U::RegisterFieldUnavailable),
+        };
+        let result = match self.register_result.get(&res.id) {
+            _ if !ran => Part::NotRun,
+            _ if plan => Part::Unknown(U::ApplyTimeValue),
+            Some(o) => Part::Taken(o),
+            None => Part::Unknown(U::RegisterFieldUnavailable),
+        };
+        let command = res
+            .register
+            .as_ref()
+            .and_then(|n| self.command_registers.get(n));
+        crate::registers::view(r, res, plan, observed, result, command)
+    }
+
     pub(crate) fn scope<'a>(
         &'a self,
         item: Option<&'a EvalVal>,
@@ -2110,7 +2205,8 @@ impl Engine {
             vars: Some(&self.vars),
             absent_vars: Some(&self.absent_vars),
             facts: Some(&self.facts),
-            registers: Some(&self.registers),
+            // v1.18.0 R1: like resource results, never on an approval path.
+            registers: (!self.approval_path()).then_some(&self.registers),
             // v1.18.0 W1: never on an approval path (refused before contact;
             // a reference that got this far is an error, never a value).
             resources: (!self.approval_path()).then_some(&self.resource_views),
@@ -2697,6 +2793,9 @@ pub fn command_register_map(
     output: Option<&Output>,
     changed: Option<bool>,
     execution: &str,
+    // v1.18.0 R1 (design §13.4): the bytes of each stream a register keeps
+    // (`register_limit_bytes`); longer output is null and incomplete.
+    limit: usize,
 ) -> BTreeMap<String, Value> {
     let mut m = BTreeMap::new();
     m.insert("executed".to_string(), Value::Bool(executed));
@@ -2717,7 +2816,9 @@ pub fn command_register_map(
     m.insert("exit_code".to_string(), exit_code.unwrap_or(Value::Null));
     let (stdout, stdout_complete) = match output {
         Some(o) => {
-            let usable = !o.stdout_truncated && std::str::from_utf8(&o.stdout).is_ok();
+            let usable = !o.stdout_truncated
+                && o.stdout.len() <= limit
+                && std::str::from_utf8(&o.stdout).is_ok();
             (
                 if usable {
                     Value::Str(String::from_utf8_lossy(&o.stdout).to_string())
@@ -2731,7 +2832,9 @@ pub fn command_register_map(
     };
     let (stderr, stderr_complete) = match output {
         Some(o) => {
-            let usable = !o.stderr_truncated && std::str::from_utf8(&o.stderr).is_ok();
+            let usable = !o.stderr_truncated
+                && o.stderr.len() <= limit
+                && std::str::from_utf8(&o.stderr).is_ok();
             (
                 if usable {
                     Value::Str(String::from_utf8_lossy(&o.stderr).to_string())
