@@ -214,6 +214,228 @@ pub fn publish_new(out: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Streaming no-clobber publication (v1.18.0 MIG-E1, design
+// `migration-collect-restore.md` §8.5). An encrypted collection artifact is
+// streamed into a temporary file in the output directory (ciphertext only)
+// and published under its final name without ever replacing anything:
+// Linux `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, and
+// where the file system refuses those (EINVAL/ENOTSUP) a hard link followed by
+// unlinking the temporary name. There is no non-atomic fallback: if none of
+// the three works, nothing is published.
+// ---------------------------------------------------------------------------
+
+/// How a [`StreamTemp`] was published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishMethod {
+    /// `renameat2(..., RENAME_NOREPLACE)` (Linux).
+    RenameNoReplace,
+    /// `renamex_np(..., RENAME_EXCL)` (macOS).
+    RenameExcl,
+    /// `link` to the final name, then `unlink` of the temporary name.
+    HardLink,
+}
+
+/// A temporary file being written in the directory of its final name,
+/// created `O_CREAT | O_EXCL | O_NOFOLLOW` with mode 0600 and named
+/// `.sinter-tmp-<pid>-<nanos>`. Removed when dropped unless published.
+pub struct StreamTemp {
+    path: PathBuf,
+    file: Option<File>,
+    armed: bool,
+}
+
+impl std::fmt::Debug for StreamTemp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamTemp(..)")
+    }
+}
+
+impl Drop for StreamTemp {
+    fn drop(&mut self) {
+        self.file = None;
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+// Test seam: make the next publication behave as if the file system refused
+// the no-replace rename (EINVAL), so the hard-link path runs.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FORCE_LINK_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl StreamTemp {
+    /// Create the temporary file next to `out`.
+    pub fn create(out: &Path) -> std::io::Result<StreamTemp> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let path = parent_of(out).join(format!(".sinter-tmp-{:x}-{:x}", std::process::id(), nanos));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)?;
+        Ok(StreamTemp {
+            path,
+            file: Some(file),
+            armed: true,
+        })
+    }
+
+    /// The temporary name (for messages and tests).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The open file to write the ciphertext into.
+    pub fn file(&mut self) -> &mut File {
+        self.file
+            .as_mut()
+            .expect("the temporary file is open until published")
+    }
+
+    /// Sync the file and publish it as `out`, never replacing an existing
+    /// name (a symbolic link included). On any failure the temporary file is
+    /// removed (by `Drop`) and `out` is untouched.
+    pub fn publish_noreplace(mut self, out: &Path) -> std::io::Result<PublishMethod> {
+        if parent_of(out) != parent_of(&self.path) {
+            return Err(std::io::Error::other(
+                "the temporary file is not in the directory of the final name",
+            ));
+        }
+        {
+            let f = self.file.as_ref().expect("open until published");
+            f.flush_all()?;
+        }
+        self.file = None;
+        let method = rename_noreplace(&self.path, out)?;
+        // Published: from here on the final name holds the content. With the
+        // hard-link method the temporary name is removed (a failure to remove
+        // it leaves a second name of the same ciphertext, never plaintext).
+        self.armed = false;
+        if method == PublishMethod::HardLink {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        sync_dir(out);
+        Ok(method)
+    }
+}
+
+trait FlushAll {
+    fn flush_all(&self) -> std::io::Result<()>;
+}
+
+impl FlushAll for File {
+    fn flush_all(&self) -> std::io::Result<()> {
+        full_sync(self)
+    }
+}
+
+fn is_unsupported(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(code) if code == libc::EINVAL || code == libc::ENOTSUP || code == libc::ENOSYS
+            || code == libc::EOPNOTSUPP
+    )
+}
+
+/// Rename `from` to `to` without replacing `to`; see [`PublishMethod`].
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<PublishMethod> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let f = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("a path contains a NUL byte"))?;
+    let t = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("a path contains a NUL byte"))?;
+    #[cfg(test)]
+    let forced = FORCE_LINK_FALLBACK.with(|c| c.replace(false));
+    #[cfg(not(test))]
+    let forced = false;
+    let first: std::io::Result<PublishMethod> = if forced {
+        Err(std::io::Error::from_raw_os_error(libc::EINVAL))
+    } else {
+        native_noreplace(&f, &t)
+    };
+    match first {
+        Ok(m) => Ok(m),
+        Err(e) if is_unsupported(&e) => {
+            std::fs::hard_link(from, to)?;
+            Ok(PublishMethod::HardLink)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn native_noreplace(f: &std::ffi::CStr, t: &std::ffi::CStr) -> std::io::Result<PublishMethod> {
+    // SAFETY: two valid NUL-terminated paths relative to the working
+    // directory (absolute or relative as given); the syscall reads them only.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        Ok(PublishMethod::RenameNoReplace)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn native_noreplace(f: &std::ffi::CStr, t: &std::ffi::CStr) -> std::io::Result<PublishMethod> {
+    // SAFETY: two valid NUL-terminated paths; the call reads them only.
+    let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+    if r == 0 {
+        Ok(PublishMethod::RenameExcl)
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn native_noreplace(_f: &std::ffi::CStr, _t: &std::ffi::CStr) -> std::io::Result<PublishMethod> {
+    Err(std::io::Error::from_raw_os_error(libc::ENOTSUP))
+}
+
+/// Bytes available to this (unprivileged) process on the file system that
+/// holds `dir` (`statvfs`: `f_bavail * f_frsize`).
+pub fn available_bytes(dir: &Path) -> std::io::Result<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("a path contains a NUL byte"))?;
+    // SAFETY: zeroed POD struct filled by the call; `c` is a valid path.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::statvfs(c.as_ptr(), &mut st) };
+    if r != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    let avail = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+    Ok(avail)
+}
+
+/// The free-space rule of an artifact (design §8.5): `planned` bytes plus
+/// 1 % plus 64 MiB must be available in `dir`.
+pub fn check_free_space(dir: &Path, planned: u64) -> std::io::Result<bool> {
+    let need = planned
+        .saturating_add(planned / 100)
+        .saturating_add(64 * 1024 * 1024);
+    Ok(available_bytes(dir)? >= need)
+}
+
 /// Replace `out` atomically with `data` (rename over it). The caller checks
 /// beforehand that `out` is the regular file it means to replace.
 pub fn replace(out: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {

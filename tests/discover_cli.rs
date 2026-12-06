@@ -149,3 +149,225 @@ fn discover_is_listed_but_plan_and_apply_options_are_not_accepted() {
         assert_eq!(code, 2, "{opt}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 MIG: encrypted collection options (design §9.1); every refusal is
+// before contact. Synthetic recipients only.
+// ---------------------------------------------------------------------------
+
+fn synthetic_recipient() -> String {
+    sinter::secrets::generate_identity().recipient.to_text()
+}
+
+#[test]
+fn secret_options_need_a_secrets_mode_and_a_purpose() {
+    let d = private_dir();
+    let r = synthetic_recipient();
+    for args in [
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--include-secret",
+            "/srv/app",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--allow-host-keys",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--recipient",
+            r.as_str(),
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--secrets-output",
+            "a.age",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--secrets",
+            "encrypt",
+            "--include-secret",
+            "/srv/app",
+            "--recipient",
+            r.as_str(),
+            "--secrets-output",
+            "a.age",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--secrets",
+            "preview",
+            "--include-secret",
+            "/srv/app",
+        ],
+        vec!["discover", "web01", "--secrets", "bogus"],
+    ] {
+        let (code, _, err) = sinter(d.path(), &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    let left: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n != "hosts.yaml")
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn secret_selection_refusals_before_contact() {
+    let d = private_dir();
+    let r = synthetic_recipient();
+    let base = |extra: &[&str]| {
+        let mut v: Vec<String> = [
+            "discover",
+            "web01",
+            "--secrets",
+            "encrypt",
+            "--secret-purpose",
+            "restore",
+            "--recipient",
+            &r,
+            "--secrets-output",
+            "a.age",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    for extra in [
+        vec!["--include-secret", "/etc/shadow"],
+        vec!["--include-secret", "/etc/gshadow-"],
+        vec!["--include-secret", "/proc/self"],
+        vec!["--include-secret", "relative/path"],
+        vec!["--include-secret", "/srv/a", "--include-secret", "/srv/a/b"],
+        vec!["--include-secret", "/etc/ssh/ssh_host_ed25519_key"],
+        vec![
+            "--include-secret",
+            "/srv/app",
+            "--exclude-secret",
+            "[unclosed",
+        ],
+        vec!["--include-password-hash", "bad name"],
+        vec![],
+    ] {
+        let args = base(&extra);
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let (code, _, err) = sinter(d.path(), &refs);
+        assert_eq!(code, 2, "{extra:?}: {err}");
+    }
+    // A bad recipient and an artifact name that is not *.age.
+    for args in [
+        vec![
+            "discover",
+            "web01",
+            "--secrets",
+            "encrypt",
+            "--secret-purpose",
+            "restore",
+            "--include-secret",
+            "/srv/app",
+            "--recipient",
+            "age1notarecipient",
+            "--secrets-output",
+            "a.age",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--secrets",
+            "encrypt",
+            "--secret-purpose",
+            "restore",
+            "--include-secret",
+            "/srv/app",
+            "--recipient",
+            r.as_str(),
+            "--secrets-output",
+            "a.txt",
+        ],
+    ] {
+        let (code, _, err) = sinter(d.path(), &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert!(!d.path().join("a.age").exists());
+}
+
+#[test]
+fn preview_writes_nothing_and_snapshot_is_never_overwritten() {
+    let d = private_dir();
+    let (code, _, err) = sinter(
+        d.path(),
+        &[
+            "discover",
+            "web01",
+            "--secrets",
+            "preview",
+            "--secret-purpose",
+            "restore",
+            "--include-secret",
+            "/srv/app",
+            "--snapshot",
+            "s.json",
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    std::fs::write(d.path().join("s.json"), "keep").unwrap();
+    let (code, _, err) = sinter(
+        d.path(),
+        &[
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--snapshot",
+            "s.json",
+        ],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("s.json")).unwrap(),
+        "keep"
+    );
+}
+
+/// The production confirmation and allow-list cannot be moved: main.rs
+/// uses `TtyPrompter` and `AllowList::system()` and nothing else (design
+/// §15.3), and no environment variable is consulted for either.
+#[test]
+fn main_uses_the_tty_prompter_and_the_fixed_allow_list() {
+    let main = include_str!("../src/main.rs");
+    let start = main.find("fn discover_command(").unwrap();
+    let end = main[start..].find("fn approvals_command(").unwrap() + start;
+    let body = &main[start..end];
+    assert!(body.contains("sinter::secrets_cli::TtyPrompter"));
+    assert!(body.contains("sinter::secrets_cli::AllowList::system()"));
+    assert!(!body.contains("AllowList::at"));
+    assert!(!body.contains("env::var"));
+    assert!(!main.contains("SINTER_DISCOVER_ALLOWLIST"));
+    let sc = include_str!("../src/secrets_cli.rs");
+    let at = sc
+        .find("pub(crate) fn at(")
+        .or_else(|| sc.find("pub fn at("))
+        .unwrap();
+    assert!(
+        sc[..at].trim_end().ends_with("#[cfg(test)]")
+            || sc[at.saturating_sub(200)..at].contains("#[cfg(test)]")
+    );
+}

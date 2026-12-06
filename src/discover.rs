@@ -527,16 +527,22 @@ impl Engine {
         match self.facts.os_family.as_str() {
             "debian" => {}
             "redhat" => {
-                // DESIGN §46.2: a cache-only user-installed query of the
-                // installed dnf, measured per target. Not measured yet, so the
-                // profile is unsupported; no dnf command is run (so no
-                // metadata can be refreshed) and nothing falls back to the
-                // list of every installed package.
-                d.unsupported(
-                    "profile",
-                    "packages",
-                    "the cache-only user-installed dnf query is not measured on this platform yet",
-                );
+                // DESIGN §46.2, v1.18.0 MIG-E5 (design §13): a cache-only
+                // user-installed query of the installed dnf, enabled only for
+                // the OS versions where its read-only measurement passed.
+                // Elsewhere the profile is unsupported; no dnf command is run
+                // (so no metadata can be refreshed) and nothing falls back to
+                // the list of every installed package.
+                if !rpm_form_measured(&self.facts) {
+                    d.unsupported(
+                        "profile",
+                        "packages",
+                        "the cache-only user-installed dnf query is not measured on this OS \
+                         version",
+                    );
+                    return;
+                }
+                self.collect_rpm_packages(d);
                 return;
             }
             _ => {
@@ -580,6 +586,50 @@ impl Engine {
                 value_sha256: Some(value_digest(&with)),
                 with,
                 collector: "packages.apt-mark".into(),
+                source_key: format!("package:{}", line),
+            });
+        }
+    }
+
+    /// RPM manual packages: `dnf -C -q repoquery --userinstalled --qf
+    /// '%{name}\n'` (v1.18.0 MIG-E5, design §13 item 1).
+    fn collect_rpm_packages(&mut self, d: &mut Discovery) {
+        let Some(text) = self.discover_run(
+            d,
+            "packages.dnf-userinstalled",
+            &DiscoverQuery::DnfUserinstalled,
+            DiscoverQuery::DnfUserinstalled.argv(),
+            true,
+        ) else {
+            d.unsupported(
+                "profile",
+                "packages",
+                "the dnf user-installed query did not answer",
+            );
+            return;
+        };
+        let mut seen = BTreeSet::new();
+        for (n, line) in lines(&text).into_iter().enumerate() {
+            if !valid_package_name(line) {
+                d.unsupported(
+                    "package",
+                    &format!("(line {})", n + 1),
+                    "unreadable package name",
+                );
+                continue;
+            }
+            if !seen.insert(line.to_string()) {
+                continue;
+            }
+            let mut with = BTreeMap::new();
+            with.insert("name".into(), s(line));
+            with.insert("state".into(), s("present"));
+            d.resources.push(IrResource {
+                id: slug("pkg", line),
+                type_: "package".into(),
+                value_sha256: Some(value_digest(&with)),
+                with,
+                collector: "packages.dnf-userinstalled".into(),
                 source_key: format!("package:{}", line),
             });
         }
@@ -1049,6 +1099,30 @@ impl Engine {
     }
 }
 
+/// OS versions (`ID`, major version, architecture) on which the read-only
+/// measurement of the RPM user-installed query passed (design §13 item 1,
+/// OD-DSC-12: no change below `/var/lib/rpm`, `/var/lib/dnf`,
+/// `/var/cache/dnf`). Empty until a measurement is recorded: every other
+/// version stays `unsupported`.
+pub const RPM_FORM_MEASURED: &[(&str, &str, &str)] = &[];
+
+#[cfg(test)]
+thread_local! {
+    /// Unit tests only: treat the running OS version as measured.
+    pub(crate) static TEST_RPM_MEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rpm_form_measured(f: &crate::facts::Facts) -> bool {
+    #[cfg(test)]
+    if TEST_RPM_MEASURED.with(|c| c.get()) {
+        return true;
+    }
+    let major = f.os_version.split('.').next().unwrap_or("");
+    RPM_FORM_MEASURED
+        .iter()
+        .any(|(id, v, arch)| *id == f.os_id && *v == major && *arch == f.arch)
+}
+
 /// Make ids unique in order: a repeat gets `-2`, `-3`, …
 fn unique_ids(rs: &mut [IrResource]) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -1391,6 +1465,284 @@ pub fn run(opts: RunOptions, cfg: &DiscoverConfig, out: &Path) -> Result<(Discov
     Ok((d, p))
 }
 
+// ---------------------------------------------------------------------------
+// v1.18.0 MIG-E5: snapshot, procedure, and the combined run (design §13)
+// ---------------------------------------------------------------------------
+
+pub const SNAPSHOT_SCHEMA: &str = "sinter-discover-snapshot/1";
+
+/// A new output file other than the recipe: it must not exist, and its
+/// directory must be a real directory owned by this account and not
+/// writable by group or others.
+pub fn check_new_output(p: &Path, option: &str) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let name_ok = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        !n.is_empty() && !n.starts_with('.') && n.bytes().all(|b| (0x21..0x7f).contains(&b))
+    });
+    if !name_ok {
+        return Err(SinterError::schema(format!(
+            "{}: the file name must be printable ASCII without spaces and must not start with a dot",
+            option
+        )));
+    }
+    match std::fs::symlink_metadata(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => {
+            return Err(SinterError::schema(format!(
+                "{}: {} already exists (discover never overwrites)",
+                option,
+                p.display()
+            )))
+        }
+    }
+    let parent = match p.parent() {
+        Some(x) if !x.as_os_str().is_empty() => x.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let m = std::fs::symlink_metadata(&parent).map_err(|e| {
+        SinterError::schema(format!(
+            "{}: the directory {} cannot be used: {}",
+            option,
+            parent.display(),
+            e
+        ))
+    })?;
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    if !m.file_type().is_dir() || m.uid() != euid || m.mode() & 0o022 != 0 {
+        return Err(SinterError::schema(format!(
+            "{}: the directory {} must be a real directory owned by this account and not writable by group or others",
+            option,
+            parent.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The snapshot document (`sinter-discover-snapshot/1`, one JSON file): the
+/// IR, OS facts, collectors, unsupported items, warnings and the artifacts
+/// by id, file name and ciphertext digest. Never an entry path or a user
+/// name of an encrypted selection, never a plaintext digest of them.
+pub fn snapshot(
+    d: &Discovery,
+    cfg: &DiscoverConfig,
+    facts: &crate::facts::Facts,
+    artifacts: &[crate::collect::ArtifactInfo],
+) -> J {
+    json!({
+        "schema": SNAPSHOT_SCHEMA,
+        "sinter_version": env!("CARGO_PKG_VERSION"),
+        "host": cfg.host_label,
+        "collected_at": cfg.collected_at,
+        "applied": false,
+        "facts": {
+            "os_id": facts.os_id,
+            "os_family": facts.os_family,
+            "os_version": facts.os_version,
+            "arch": facts.arch,
+        },
+        "ir": d.resources.iter().map(|r| json!({
+            "id": r.id,
+            "type": r.type_,
+            "with": r.with.iter().map(|(k, v)| (k.clone(), J::String(scalar(v)))).collect::<serde_json::Map<String, J>>(),
+            "collector": r.collector,
+            "source_key": r.source_key,
+        })).collect::<Vec<_>>(),
+        "collectors": d.collectors.iter().map(|c| json!({
+            "id": c.id,
+            "argv": c.argv,
+            "exit_status": c.exit_status,
+            "output_sha256": c.output_sha256,
+        })).collect::<Vec<_>>(),
+        "unsupported": d.unsupported.iter().map(|u| json!({
+            "kind": u.kind,
+            "key": u.key,
+            "reason": u.reason,
+        })).collect::<Vec<_>>(),
+        "warnings": d.warnings,
+        "artifacts": artifacts.iter().map(|a| json!({
+            "artifact_id": a.artifact_id,
+            "file_name": a.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            "ciphertext_sha256": a.ciphertext_sha256,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The migration/recovery procedure (English with a Japanese section) from
+/// fixed templates only: no secret, no path of an encrypted entry, no user
+/// name.
+pub fn procedure(
+    cfg: &DiscoverConfig,
+    recipe: Option<&Path>,
+    artifact: Option<&crate::collect::ArtifactInfo>,
+) -> String {
+    let recipe_name = recipe
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "<candidate recipe>".to_string());
+    let (art, id, sha) = match artifact {
+        Some(a) => (
+            a.path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            a.artifact_id.clone(),
+            a.ciphertext_sha256.clone(),
+        ),
+        None => (
+            "<artifact>.age".to_string(),
+            "<artifact id>".to_string(),
+            "<ciphertext sha256>".to_string(),
+        ),
+    };
+    let host = &cfg.host_label;
+    format!(
+        "# Migration and recovery procedure (generated by sinter discover; nothing was applied)\n\
+\n\
+Source host label: {host}\n\
+Collected: {at}\n\
+Candidate recipe: {recipe_name}\n\
+Encrypted artifact: {art} (artifact id {id})\n\
+Ciphertext SHA-256: {sha}\n\
+Record this digest somewhere other than the artifact's directory: it is the defence against a\n\
+substituted artifact (restore-recipe --expect-sha256).\n\
+\n\
+1. Review the candidate recipe. It is a candidate only: check every resource.\n\
+2. Apply the reviewed base recipe to the new host (sinter plan, then sinter apply).\n\
+3. Create the restore recipe offline:\n\
+   sinter secrets restore-recipe {art} --identity <identity> --target-host <label> \\\n\
+     --output-dir <dir> --recipient <age1...> --expect-sha256 {sha}\n\
+4. Review the restore recipe and its report (privileged paths are listed first).\n\
+5. sinter plan, then sinter apply with the restore recipe.\n\
+6. sinter audit to verify the restored state.\n\
+7. sinter apply again: every resource must report no change.\n\
+\n\
+Notes:\n\
+- The artifact is not a snapshot: entries were read one after the other.\n\
+- Files larger than 16 MiB were not collected; move them with tools meant for them.\n\
+- A .sinter-tmp-* file left by an interrupted run holds ciphertext only; remove it yourself.\n\
+- SSH host keys:\n\
+{danger}\
+\n\
+## 日本語\n\
+\n\
+1. 候補レシピを確認します。候補にすぎないため、すべてのリソースを確認してください。\n\
+2. 確認したベースレシピを新しいホストへ適用します (sinter plan の後に sinter apply)。\n\
+3. オフラインで復元レシピを作成します (sinter secrets restore-recipe、--expect-sha256 {sha})。\n\
+4. 復元レシピとレポートを確認します (特権パスが先頭に一覧されます)。\n\
+5. 復元レシピで sinter plan、続いて sinter apply を実行します。\n\
+6. sinter audit で復元後の状態を検証します。\n\
+7. もう一度 sinter apply を実行し、変更がないことを確認します。\n\
+\n\
+注意:\n\
+- アーティファクトはスナップショットではありません (エントリーは順に読み取られます)。\n\
+- 16 MiB を超えるファイルは収集されません。\n\
+- 中断で残った .sinter-tmp-* は暗号文のみを含みます。手動で削除してください。\n\
+- SSH ホスト鍵を復元すると、新しいサーバーはすべてのクライアントから旧サーバーと区別できなく\n\
+  なります。旧サーバーを廃止または置き換える場合に限って使用し、同じ鍵で両方を動かさないで\n\
+  ください。クローンや追加サーバーには使用せず、旧マシンが侵害された可能性があれば鍵を更新\n\
+  してください。\n",
+        at = cfg.collected_at,
+        danger = crate::collect::HOST_KEY_DANGER,
+    )
+}
+
+/// Everything one `sinter discover` run writes (design §13 item 4).
+#[derive(Debug, Default)]
+pub struct RunAll {
+    pub discovery: Discovery,
+    pub published: Option<Published>,
+    pub secrets: Option<crate::collect::CollectOutcome>,
+    pub snapshot: Option<PathBuf>,
+    pub procedure: Option<PathBuf>,
+}
+
+/// The requested encrypted collection of a combined run.
+pub struct SecretsRequest<'a> {
+    pub cfg: crate::collect::CollectConfig,
+    pub validated: crate::collect::Validated,
+    pub prompter: &'a mut dyn crate::secrets_cli::Prompter,
+}
+
+/// The combined run over one connection: candidate recipe (optional),
+/// encrypted artifact (optional), snapshot and procedure (optional). The
+/// artifact is published first; a refused or failed collection publishes
+/// nothing else.
+pub fn run_all(
+    opts: RunOptions,
+    cfg: &DiscoverConfig,
+    out: Option<&Path>,
+    secrets: Option<SecretsRequest<'_>>,
+    snapshot_out: Option<&Path>,
+    procedure_out: Option<&Path>,
+) -> Result<RunAll> {
+    if opts.mode != Mode::Plan {
+        return Err(SinterError::schema(
+            "internal error: discover runs only a plan-mode engine",
+        ));
+    }
+    if let Some(o) = out {
+        check_outputs(o)?;
+    }
+    if let Some(p) = snapshot_out {
+        check_new_output(p, "--snapshot")?;
+    }
+    if let Some(p) = procedure_out {
+        check_new_output(p, "--procedure")?;
+    }
+    let mut engine = Engine::new(empty_model(), opts)?;
+    let mut all = RunAll::default();
+    if out.is_some() || snapshot_out.is_some() {
+        all.discovery = engine.discover(cfg)?;
+    }
+    if let Some(req) = secrets {
+        all.secrets = Some(engine.collect_secrets(&req.cfg, &req.validated, req.prompter)?);
+    }
+    let artifact = all.secrets.as_ref().and_then(|s| s.artifact.clone());
+    if let Some(o) = out {
+        let yaml = render_yaml(&all.discovery, cfg);
+        let parent = match o.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        round_trip(&yaml, &all.discovery, &parent)?;
+        let prov = provenance(&all.discovery, cfg);
+        all.published = Some(publish(o, &yaml, &prov)?);
+    }
+    if let Some(p) = snapshot_out {
+        let doc = snapshot(&all.discovery, cfg, &engine.facts, artifact.as_slice());
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&doc)
+                .map_err(|e| SinterError::plan(format!("discover: snapshot: {}", e)))?
+        );
+        crate::securefile::publish_new(p, text.as_bytes(), 0o600).map_err(|e| {
+            SinterError::apply(format!(
+                "discover: the snapshot {} was not written ({}); the other outputs are complete",
+                p.display(),
+                e
+            ))
+        })?;
+        all.snapshot = Some(p.to_path_buf());
+    }
+    if let Some(p) = procedure_out {
+        let text = procedure(cfg, out, artifact.as_ref());
+        crate::securefile::publish_new(p, text.as_bytes(), 0o600).map_err(|e| {
+            SinterError::apply(format!(
+                "discover: the procedure {} was not written ({}); the other outputs are complete",
+                p.display(),
+                e
+            ))
+        })?;
+        all.procedure = Some(p.to_path_buf());
+    }
+    Ok(all)
+}
+
 #[cfg(test)]
 #[path = "discover_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "discover_e5_tests.rs"]
+mod e5_tests;

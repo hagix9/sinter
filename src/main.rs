@@ -130,19 +130,40 @@ enum Command {
     /// Show runs of the operate store, sign cancellations, export the
     /// ledger head (ADR 0005 §4.5, §6).
     Runs(RunsArgs),
-    /// Read one host's state into a candidate recipe (DESIGN §46). Read-only.
+    /// Read one host's state into a candidate recipe (DESIGN §46), and
+    /// optionally collect named secrets into an encrypted artifact. Read-only.
     ///
     /// Exactly one host (--host, or a selector naming one inventory host).
-    /// Collects manually installed packages (Debian family), enabled service
-    /// and timer unit files, local accounts in the login.defs UID/GID ranges
-    /// and the --include-path files, on a read-only connection, and writes
-    /// the candidate recipe and <OUTPUT>.discover.json (provenance), both
-    /// mode 0600, never over an existing file. Nothing is planned or applied;
-    /// review the candidate before use. File content is taken in only when a
-    /// heuristic classifies it as not secret; excluded items are listed with
-    /// path and reason only. Exit: 0 written, 2 invalid request, 3 connection,
-    /// 4 the candidate did not load back (nothing written), 5 a file could
-    /// not be written (the message says which exists).
+    /// Collects manually installed packages (Debian family; the RPM list is
+    /// not collected), enabled service and timer unit files, local accounts
+    /// in the login.defs UID/GID ranges and the --include-path files, on a
+    /// read-only connection, and writes the candidate recipe (--output) and
+    /// <OUTPUT>.discover.json (provenance), both mode 0600, never over an
+    /// existing file. Nothing is planned or applied; review the candidate
+    /// before use. File content is taken in only when a heuristic classifies
+    /// it as not secret; excluded items are listed with path and reason only.
+    ///
+    /// Secrets (--secrets preview|encrypt, --secret-purpose required): only
+    /// the --include-secret paths and --include-password-hash users are
+    /// read, streamed into an age artifact (--secrets-output, mode 0600, no
+    /// plaintext on disk) for recipients listed in the root-owned allow-list
+    /// /etc/sinter/discover-recipients. The shadow family is never collected;
+    /// private keys need --allow-private-keys; SSH host keys also need
+    /// --allow-host-keys, purpose restore and a specific inventory host. A
+    /// target-side session recording check runs first (with --sudo it
+    /// includes the sudo I/O policy). The run asks on the terminal for "yes"
+    /// and the last 8 characters of a recipient. Failed and excluded entries
+    /// are listed on stderr by path and reason, with a summary by reason;
+    /// `sinter secrets inspect` and `sinter secrets restore-recipe` read the
+    /// artifact. --snapshot and --procedure write a state snapshot and a
+    /// migration procedure.
+    ///
+    /// Exit: 0 written, 2 invalid or refused request, including a declined
+    /// confirmation (no secret is read), 3 connection, or recording on the
+    /// target, 4 a selection refused at preflight (nothing written), a
+    /// partial artifact (PARTIAL ARTIFACT on stderr), or a candidate that did
+    /// not load back, 5 a file could not be written (the message says which
+    /// exists).
     Discover(DiscoverArgs),
 }
 
@@ -170,15 +191,54 @@ struct DiscoverArgs {
     /// Observe through sudo (needed for files only root can stat or read).
     #[arg(long)]
     sudo: bool,
-    /// The candidate recipe to write (must not exist).
+    /// The candidate recipe to write (must not exist). Optional when
+    /// --secrets-output is given or with --secrets preview.
     #[arg(long, value_name = "FILE")]
-    output: PathBuf,
+    output: Option<PathBuf>,
     /// An absolute path to take in (repeatable; not walked recursively).
     #[arg(long = "include-path", value_name = "ABS_PATH")]
     include_path: Vec<String>,
     /// Collectors: packages,units,accounts,files (default: all).
     #[arg(long, value_name = "LIST")]
     profile: Option<String>,
+    /// Encrypted secret collection (v1.18.0 MIG): exclude (default),
+    /// preview (walk only, reads no content) or encrypt.
+    #[arg(long, value_name = "MODE", value_parser = ["exclude", "preview", "encrypt"], default_value = "exclude")]
+    secrets: String,
+    /// A file or directory (walked recursively) to collect encrypted
+    /// (repeatable).
+    #[arg(long = "include-secret", value_name = "ABS_PATH")]
+    include_secret: Vec<String>,
+    /// A glob relative to the roots to leave out (repeatable; wins).
+    #[arg(long = "exclude-secret", value_name = "PATTERN")]
+    exclude_secret: Vec<String>,
+    /// A local user whose password hash and aging are collected (repeatable).
+    #[arg(long = "include-password-hash", value_name = "NAME")]
+    include_password_hash: Vec<String>,
+    /// Permit collecting files holding private keys.
+    #[arg(long)]
+    allow_private_keys: bool,
+    /// Permit collecting SSH host identity (see the warning it prints).
+    #[arg(long)]
+    allow_host_keys: bool,
+    /// restore or deploy (required with --secrets preview|encrypt).
+    #[arg(long = "secret-purpose", value_name = "PURPOSE", value_parser = ["restore", "deploy"])]
+    secret_purpose: Option<String>,
+    /// An age recipient (age1...) of the artifact (repeatable).
+    #[arg(long = "recipient", value_name = "AGE1")]
+    recipient: Vec<String>,
+    /// A file of age recipients, one per line.
+    #[arg(long = "recipients-file", value_name = "FILE")]
+    recipients_file: Option<PathBuf>,
+    /// The encrypted artifact to write (FILE.age; must not exist).
+    #[arg(long = "secrets-output", value_name = "FILE.age")]
+    secrets_output: Option<PathBuf>,
+    /// A sinter-discover-snapshot/1 JSON file to write (must not exist).
+    #[arg(long, value_name = "FILE")]
+    snapshot: Option<PathBuf>,
+    /// A migration/recovery procedure text to write (must not exist).
+    #[arg(long, value_name = "FILE")]
+    procedure: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -494,6 +554,96 @@ enum SecretsCommand {
     /// on the terminal. With -y, print the public key (recipient) of each
     /// identity in an existing identity file instead.
     Keygen(SecretsKeygenArgs),
+    /// Describe an encrypted collection artifact (offline). Without
+    /// --identity: the sidecar, the age header and the ciphertext digest.
+    /// With --identity: a full streaming decryption and validation in memory,
+    /// then the entry and account table (never content or hashes).
+    Inspect(SecretsInspectArgs),
+    /// Write a candidate restore recipe from an encrypted collection artifact
+    /// (offline; never contacts a host, never extracts anything). Every
+    /// carried file and hash is re-encrypted to the explicit recipients; the
+    /// recipe is then restored with `sinter plan` / `apply` / `audit`.
+    RestoreRecipe(Box<SecretsRestoreRecipeArgs>),
+}
+
+#[derive(Args, Debug)]
+struct SecretsInspectArgs {
+    /// The artifact (`.age`).
+    file: PathBuf,
+    /// Identity file; given, the artifact is decrypted and validated in memory.
+    #[arg(long, value_name = "PATH")]
+    identity: Option<PathBuf>,
+    /// Output format: text or json.
+    #[arg(long, default_value = "text")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct SecretsRestoreRecipeArgs {
+    /// The artifact (`.age`).
+    file: PathBuf,
+    /// Identity file that opens the artifact.
+    #[arg(long, value_name = "PATH")]
+    identity: PathBuf,
+    /// Inventory label of the target host (written as the recipe's targets).
+    #[arg(long, value_name = "LABEL")]
+    target_host: String,
+    /// New directory for the recipe, the report and the re-encrypted secrets
+    /// (must not exist).
+    #[arg(long, value_name = "DIR")]
+    output_dir: PathBuf,
+    /// Re-encryption recipient (age1...); repeatable.
+    #[arg(long = "recipient", value_name = "RECIPIENT")]
+    recipient: Vec<String>,
+    /// File of re-encryption recipients.
+    #[arg(long, value_name = "FILE")]
+    recipients_file: Option<PathBuf>,
+    /// restore or deploy (default: the artifact's purpose; may only narrow).
+    #[arg(long, value_name = "PURPOSE")]
+    secret_purpose: Option<String>,
+    /// Emit private key entries.
+    #[arg(long)]
+    allow_private_keys: bool,
+    /// Emit host identity entries (with --allow-private-keys).
+    #[arg(long)]
+    allow_host_keys: bool,
+    /// Emit `on_conflict: replace` instead of `refuse`.
+    #[arg(long)]
+    allow_overwrite: bool,
+    /// Emit setuid/setgid modes as collected.
+    #[arg(long)]
+    allow_setid: bool,
+    /// SRC=DST whole-component path prefix mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_path: Vec<String>,
+    /// SRC=DST owner name mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_owner: Vec<String>,
+    /// SRC=DST group name mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_group: Vec<String>,
+    /// Use numeric uid/gid instead of names.
+    #[arg(long)]
+    owner_by_id: bool,
+    /// existing-only: emit no user/group resources.
+    #[arg(long, value_name = "MODE")]
+    users: Option<String>,
+    /// Keep only entries at or below this source path; repeatable.
+    #[arg(long, value_name = "PATH")]
+    select: Vec<String>,
+    /// Emit a restorecon command resource per restored root.
+    #[arg(long)]
+    selinux_relabel: bool,
+    /// Ciphertext SHA-256 recorded at collection (defends against a forged
+    /// or substituted artifact when recorded outside its directory).
+    #[arg(long, value_name = "HEX")]
+    expect_sha256: Option<String>,
+    /// Artifact id (mix-up check only; does not check authenticity).
+    #[arg(long, value_name = "HEX")]
+    expect_artifact_id: Option<String>,
+    /// Recorded source SSH host key (required for host identity entries).
+    #[arg(long, value_name = "SHA256:...")]
+    confirm_source_host_key: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -2490,6 +2640,46 @@ fn secrets_command(a: SecretsArgs) -> Result<u8, SinterError> {
             },
             &mut io,
         ),
+        SecretsCommand::Inspect(i) => {
+            let json = matches!(parse_format(&i.format)?, OutputFormat::Json);
+            sinter::restore_recipe::inspect(
+                &sinter::restore_recipe::InspectArgs {
+                    file: i.file,
+                    identity: i.identity,
+                    json,
+                },
+                &mut io,
+            )
+        }
+        SecretsCommand::RestoreRecipe(r) => {
+            let r = *r;
+            sinter::restore_recipe::restore_recipe(
+                &sinter::restore_recipe::RestoreArgs {
+                    file: r.file,
+                    identity: r.identity,
+                    target_host: r.target_host,
+                    output_dir: r.output_dir,
+                    recipients: r.recipient,
+                    recipients_file: r.recipients_file,
+                    secret_purpose: r.secret_purpose,
+                    allow_private_keys: r.allow_private_keys,
+                    allow_host_keys: r.allow_host_keys,
+                    allow_overwrite: r.allow_overwrite,
+                    allow_setid: r.allow_setid,
+                    map_path: r.map_path,
+                    map_owner: r.map_owner,
+                    map_group: r.map_group,
+                    owner_by_id: r.owner_by_id,
+                    users: r.users,
+                    select: r.select,
+                    selinux_relabel: r.selinux_relabel,
+                    expect_sha256: r.expect_sha256,
+                    expect_artifact_id: r.expect_artifact_id,
+                    confirm_source_host_key: r.confirm_source_host_key,
+                },
+                &mut io,
+            )
+        }
         SecretsCommand::List(l) => {
             let json = matches!(parse_format(&l.format)?, OutputFormat::Json);
             sc::list_for_recipes(
@@ -5611,7 +5801,44 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
             "--include-path needs the files profile",
         ));
     }
-    discover::check_outputs(&a.output)?;
+    let secrets_mode = match a.secrets.as_str() {
+        "preview" => Some(sinter::collect::SecretsMode::Preview),
+        "encrypt" => Some(sinter::collect::SecretsMode::Encrypt),
+        _ => None,
+    };
+    let secret_options = !a.include_secret.is_empty()
+        || !a.exclude_secret.is_empty()
+        || !a.include_password_hash.is_empty()
+        || a.allow_private_keys
+        || a.allow_host_keys
+        || a.secret_purpose.is_some()
+        || !a.recipient.is_empty()
+        || a.recipients_file.is_some()
+        || a.secrets_output.is_some();
+    if secrets_mode.is_none() && secret_options {
+        return Err(SinterError::schema(
+            "discover: the secret options need --secrets preview or --secrets encrypt",
+        ));
+    }
+    if secrets_mode.is_some() && a.secret_purpose.is_none() {
+        return Err(SinterError::schema(
+            "discover: --secrets preview|encrypt needs --secret-purpose restore|deploy",
+        ));
+    }
+    let preview = secrets_mode == Some(sinter::collect::SecretsMode::Preview);
+    if a.output.is_none() && a.secrets_output.is_none() && !preview {
+        return Err(SinterError::schema(
+            "discover: --output is required unless --secrets-output is given or with --secrets preview",
+        ));
+    }
+    if preview && (a.secrets_output.is_some() || a.snapshot.is_some() || a.procedure.is_some()) {
+        return Err(SinterError::schema(
+            "discover: --secrets preview writes no artifact, snapshot or procedure",
+        ));
+    }
+    if let Some(o) = &a.output {
+        discover::check_outputs(o)?;
+    }
     let selector = selector_of(&a.selector);
     if a.host.is_some() && (selector.is_some() || a.inventory.is_some()) {
         return Err(SinterError::schema(
@@ -5672,12 +5899,46 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
             ))
         }
     };
+    let collected_at = discover::rfc3339(sinter::risk::approval::now_secs());
+    // Validate the whole secret selection before any contact (exit 2).
+    let secrets = match secrets_mode {
+        None => None,
+        Some(mode) => {
+            let purpose = match a.secret_purpose.as_deref() {
+                Some("deploy") => sinter::collect_format::Purpose::Deploy,
+                _ => sinter::collect_format::Purpose::Restore,
+            };
+            let recipients = sinter::secrets_cli::collection_recipients(
+                &a.recipient,
+                a.recipients_file.as_deref(),
+            )?;
+            let ccfg = sinter::collect::CollectConfig {
+                mode,
+                roots: a.include_secret.clone(),
+                excludes: a.exclude_secret.clone(),
+                users: a.include_password_hash.clone(),
+                allow_private_keys: a.allow_private_keys,
+                allow_host_keys: a.allow_host_keys,
+                purpose,
+                recipients,
+                output: a.secrets_output.clone(),
+                host_label: label.clone(),
+                host_label_generic: label == "cli-host" || label == "inventory-host",
+                created_at: collected_at.clone(),
+            };
+            // The allow-list path is fixed; no option or environment
+            // variable moves it (design §9.4).
+            let validated =
+                sinter::collect::validate(&ccfg, &sinter::secrets_cli::AllowList::system())?;
+            Some((ccfg, validated))
+        }
+    };
     let spec = resolve_request(&req, !a.no_ssh_config)?;
     let cfg = DiscoverConfig {
         profiles,
         include_paths: a.include_path.clone(),
         host_label: label,
-        collected_at: discover::rfc3339(sinter::risk::approval::now_secs()),
+        collected_at,
     };
     // A plan-mode engine: its TargetFs can never produce a mutation permit.
     let opts = RunOptions {
@@ -5688,7 +5949,13 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
         fault: None,
         fake_target: test_fake_target(),
     };
-    let (d, p) = discover::run(opts, &cfg, &a.output)?;
+    if secrets.is_some() || a.snapshot.is_some() || a.procedure.is_some() {
+        return discover_all_command(&a, opts, &cfg, secrets);
+    }
+    let Some(output) = a.output.as_deref() else {
+        return Err(SinterError::schema("discover: --output is required"));
+    };
+    let (d, p) = discover::run(opts, &cfg, output)?;
     for u in &d.unsupported {
         eprintln!(
             "sinter: discover: unsupported {} {}: {}",
@@ -5707,6 +5974,124 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
         sanitize_line(&p.provenance.display().to_string())
     );
     Ok(0)
+}
+
+/// `sinter discover` with an encrypted collection, a snapshot or a
+/// procedure (v1.18.0 MIG-E2/E5). The confirmation reads `/dev/tty` only
+/// (`TtyPrompter`); production has no other prompter.
+fn discover_all_command(
+    a: &DiscoverArgs,
+    opts: RunOptions,
+    cfg: &sinter::discover::DiscoverConfig,
+    secrets: Option<(sinter::collect::CollectConfig, sinter::collect::Validated)>,
+) -> Result<u8, SinterError> {
+    use sinter::discover;
+    let mut tty = sinter::secrets_cli::TtyPrompter;
+    if secrets.is_some() {
+        sinter::collect::install_stop_handlers();
+    }
+    let req = secrets.map(|(c, v)| discover::SecretsRequest {
+        cfg: c,
+        validated: v,
+        prompter: &mut tty,
+    });
+    let all = discover::run_all(
+        opts,
+        cfg,
+        a.output.as_deref(),
+        req,
+        a.snapshot.as_deref(),
+        a.procedure.as_deref(),
+    )?;
+    let mut exit = 0u8;
+    if let Some(o) = &all.secrets {
+        let failed: Vec<_> = o.notes.iter().filter(|n| n.failed).collect();
+        if !failed.is_empty() {
+            // Paths only on transient stderr (design §9.5).
+            eprintln!("PARTIAL ARTIFACT: {} entries failed", failed.len());
+            for n in &failed {
+                eprintln!(
+                    "sinter: discover: failed {}: {}",
+                    sanitize_line(&n.what),
+                    n.reason.as_str()
+                );
+            }
+        }
+        for n in o.notes.iter().filter(|n| !n.failed) {
+            eprintln!(
+                "sinter: discover: excluded {}: {}",
+                sanitize_line(&n.what),
+                n.reason.as_str()
+            );
+        }
+        let counts = sinter::collect::excluded_counts(&o.notes);
+        if !counts.is_empty() {
+            let total: usize = counts.iter().map(|(_, c)| c).sum();
+            let parts: Vec<String> = counts.iter().map(|(r, c)| format!("{r} {c}")).collect();
+            eprintln!(
+                "sinter: discover: excluded {} entries in all ({})",
+                total,
+                parts.join(", ")
+            );
+        }
+        for l in &o.preview {
+            println!(
+                "preview: {} {} {} {} {}",
+                l.kind,
+                l.size,
+                l.class.as_str(),
+                l.decision,
+                sanitize_line(&l.path)
+            );
+        }
+        if !o.preview.is_empty() || o.artifact.is_none() {
+            println!("preview: content checks run at collection; nothing was read or written");
+        }
+        if let Some(art) = &o.artifact {
+            println!(
+                "discover: encrypted artifact {} written (artifact id {}, ciphertext sha256 {})",
+                sanitize_line(&art.path.display().to_string()),
+                art.artifact_id,
+                art.ciphertext_sha256
+            );
+            if let Some(e) = &art.sidecar_error {
+                eprintln!("sinter: discover: warning: {}", sanitize_line(e));
+            }
+        }
+        exit = exit.max(o.exit);
+    }
+    for u in &all.discovery.unsupported {
+        eprintln!(
+            "sinter: discover: unsupported {} {}: {}",
+            u.kind,
+            sanitize_line(&u.key),
+            u.reason
+        );
+    }
+    for w in &all.discovery.warnings {
+        eprintln!("sinter: discover: warning: {}", sanitize_line(w));
+    }
+    if let Some(p) = &all.published {
+        println!(
+            "discover: {} candidate resources written to {} (provenance {}); not applied, review before use",
+            all.discovery.resources.len(),
+            sanitize_line(&p.recipe.display().to_string()),
+            sanitize_line(&p.provenance.display().to_string())
+        );
+    }
+    if let Some(p) = &all.snapshot {
+        println!(
+            "discover: snapshot written to {}",
+            sanitize_line(&p.display().to_string())
+        );
+    }
+    if let Some(p) = &all.procedure {
+        println!(
+            "discover: procedure written to {}",
+            sanitize_line(&p.display().to_string())
+        );
+    }
+    Ok(exit)
 }
 
 fn approvals_command(a: ApprovalsArgs) -> Result<u8, SinterError> {

@@ -1,0 +1,720 @@
+//! Engine-level tests of the restore side (v1.18.0 MIG-E3/E4): `on_conflict`
+//! on `file`/`directory`/`link`, the `user` expiry fence with
+//! `password_locked`/`password_aging` and its plan-time refusals (R2 RH-1),
+//! the `source_host` binding with the machine-id read through the secret
+//! sink (R1 M-4, R2 RL-3) and the backup warning (R1 L-4). Synthetic data
+//! only; the scripted target models shadow-utils (no real `/etc/shadow`).
+
+use crate::audit::AuditResourceStatus;
+use crate::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
+use crate::error::SinterError;
+use crate::executor::FakeTarget;
+use crate::model::load_model;
+use crate::result::{Change, Execution};
+use crate::secret_source::{ProcessSecrets, SharedSecrets};
+use crate::secrets::{self, GeneratedIdentity};
+use crate::secrets_cli::{Env, Prompter};
+use std::cell::RefCell;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use zeroize::Zeroizing;
+
+const SRC_FP_HEX: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const MACHINE: &str = "00112233445566778899aabbccddeeff";
+
+struct NoTty;
+
+impl Prompter for NoTty {
+    fn interactive(&self) -> bool {
+        false
+    }
+    fn read_secret(&mut self, _p: &str) -> std::io::Result<Zeroizing<String>> {
+        Err(std::io::ErrorKind::UnexpectedEof.into())
+    }
+    fn read_line(&mut self, _p: &str) -> std::io::Result<String> {
+        Err(std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+fn b64(n: usize, seed: usize) -> String {
+    const A: &[u8] = b"./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    (0..n)
+        .map(|i| A[(i * 7 + seed) % A.len()] as char)
+        .collect()
+}
+
+/// A synthetic sha512crypt-shaped hash (no password behind it).
+fn sha(seed: usize) -> String {
+    format!("$6${}${}", b64(8, seed), b64(86, seed + 3))
+}
+
+struct Fx {
+    dir: tempfile::TempDir,
+    id: GeneratedIdentity,
+    key: PathBuf,
+}
+
+fn fx() -> Fx {
+    let dir = tempfile::Builder::new().prefix("re-").tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(dir.path().join("secrets")).unwrap();
+    let id = secrets::generate_identity();
+    let key = dir.path().join("id.txt");
+    crate::securefile::create_exclusive(&key, id.identity_file.expose(), 0o600).unwrap();
+    Fx { dir, id, key }
+}
+
+impl Fx {
+    fn put(&self, name: &str, plain: &[u8]) {
+        let ct = secrets::encrypt_to_recipients(plain, std::slice::from_ref(&self.id.recipient))
+            .unwrap();
+        std::fs::write(self.dir.path().join("secrets").join(name), ct).unwrap();
+    }
+
+    fn recipe(&self, body: &str) -> PathBuf {
+        let p = self.dir.path().join("r.yaml");
+        std::fs::write(&p, format!("version: 1\n{}", body)).unwrap();
+        p
+    }
+
+    fn secrets(&self) -> SharedSecrets {
+        let env = Env {
+            identity_env: Some(self.key.clone().into_os_string()),
+            xdg_config_home: None,
+            home: Some(self.dir.path().join("home")),
+            cwd: self.dir.path().to_path_buf(),
+            euid: unsafe { libc::geteuid() },
+        };
+        Rc::new(RefCell::new(ProcessSecrets::new(
+            env,
+            Box::new(NoTty),
+            Box::new(std::io::sink()),
+        )))
+    }
+}
+
+fn engine(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> Result<Engine, SinterError> {
+    let model = load_model(r)?;
+    let opts = RunOptions {
+        mode,
+        sudo: true,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t.clone()),
+    };
+    Ok(Engine::new(model, opts)?.with_secrets(fx.secrets()))
+}
+
+fn run(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> RunReport {
+    engine(fx, r, mode, t).unwrap().run().unwrap()
+}
+
+/// The run refused the resource before any change: plan stops with the
+/// error; apply reports the resource not run or failed with no change.
+fn refused(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget, needle: &str) -> Option<RunReport> {
+    match engine(fx, r, mode, t).and_then(|e| e.run()) {
+        Err(e) => {
+            assert!(e.message.contains(needle), "{}", e.message);
+            None
+        }
+        Ok(rep) => {
+            let x = rep
+                .resources
+                .iter()
+                .find(|x| x.reason.as_deref().unwrap_or("").contains(needle))
+                .unwrap_or_else(|| panic!("no refusal {:?}: {}", needle, text(&rep)));
+            assert_ne!(x.execution, Execution::Succeeded, "{}", text(&rep));
+            assert_eq!(x.change, Change::None, "{}", text(&rep));
+            Some(rep)
+        }
+    }
+}
+
+fn res<'a>(rep: &'a RunReport, id: &str) -> &'a crate::result::ResourceResult {
+    rep.resources.iter().find(|x| x.id == id).unwrap()
+}
+
+fn text(rep: &RunReport) -> String {
+    rep.resources
+        .iter()
+        .map(|r| format!("{} {:?} {:?} {:?}\n", r.id, r.reason, r.notes, r.diff))
+        .collect()
+}
+
+fn calls(t: &FakeTarget) -> Vec<String> {
+    t.accounts
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(p, a, _)| format!("{} {}", p, a.join(" ")).trim().to_string())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// on_conflict
+// ---------------------------------------------------------------------------
+
+fn file_res(content: &str, extra: &str) -> String {
+    format!(
+        "resources:\n  - id: f\n    type: file\n    with:\n      path: /etc/app.conf\n      content: \"{}\"\n      owner: root\n      group: root\n      mode: \"0644\"\n{}",
+        content, extra
+    )
+}
+
+#[test]
+fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
+    let fx = fx();
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_file("/etc/app.conf", "old\n");
+    let r = fx.recipe(&file_res("new\\n", "      on_conflict: refuse\n"));
+    for mode in [Mode::Plan, Mode::Apply] {
+        if let Some(rep) = refused(&fx, &r, mode, &t, "conflict") {
+            let fs = rep.fake_fs.as_ref().unwrap();
+            assert_eq!(fs.file_bytes("/etc/app.conf").unwrap(), b"old\n");
+        }
+    }
+    // Equal content and metadata: unchanged (re-application is idempotent).
+    let r = fx.recipe(&file_res("old\\n", "      on_conflict: refuse\n"));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(res(&rep, "f").change, Change::None, "{}", text(&rep));
+    assert_ne!(res(&rep, "f").execution, Execution::Failed);
+    // Absent: created.
+    let t2 = FakeTarget::rocky10().with_fake_fs().with_fs_dir("/etc");
+    let r = fx.recipe(&file_res("new\\n", "      on_conflict: refuse\n"));
+    let rep = run(&fx, &r, Mode::Apply, &t2);
+    assert_eq!(res(&rep, "f").change, Change::Changed, "{}", text(&rep));
+    // Default (replace): today's behaviour.
+    let r = fx.recipe(&file_res("new\\n", ""));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(res(&rep, "f").change, Change::Changed, "{}", text(&rep));
+    assert_eq!(
+        rep.fake_fs
+            .as_ref()
+            .unwrap()
+            .file_bytes("/etc/app.conf")
+            .unwrap(),
+        b"new\n"
+    );
+    // Audit reports drift, never a change.
+    let r = fx.recipe(&file_res("new\\n", "      on_conflict: refuse\n"));
+    let a = crate::audit::run_audit(engine(&fx, &r, Mode::Plan, &t).unwrap()).unwrap();
+    assert_eq!(a.resources[0].status, AuditResourceStatus::Drift);
+}
+
+#[test]
+fn on_conflict_refuse_on_directory_and_link() {
+    let fx = fx();
+    let mut t = FakeTarget::rocky10().with_fake_fs().with_fs_dir("/srv");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.mkdir_node("/srv/d", 0o700, 0, 0);
+        fs.put_symlink("/srv/l", "/elsewhere", 0, 0);
+    }
+    let r = fx.recipe(
+        "resources:\n  - id: d\n    type: directory\n    with:\n      path: /srv/d\n      owner: root\n      group: root\n      mode: \"0755\"\n      on_conflict: refuse\n",
+    );
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(&fx, &r, mode, &t, "d: conflict");
+    }
+    let r = fx.recipe(
+        "resources:\n  - id: l\n    type: link\n    with:\n      path: /srv/l\n      target: /srv/d\n      on_conflict: refuse\n",
+    );
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(&fx, &r, mode, &t, "l: conflict");
+    }
+    // A link that already points to the target is unchanged.
+    let r = fx.recipe(
+        "resources:\n  - id: l\n    type: link\n    with:\n      path: /srv/l\n      target: /elsewhere\n      on_conflict: refuse\n",
+    );
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(res(&rep, "l").change, Change::None, "{}", text(&rep));
+    assert_ne!(res(&rep, "l").execution, Execution::Failed);
+}
+
+#[test]
+fn on_conflict_accepts_only_the_literals() {
+    let fx = fx();
+    for v in ["maybe", "\"{{ vars.x }}\"", "true", "[refuse]"] {
+        let r = fx.recipe(&file_res("x", &format!("      on_conflict: {}\n", v)));
+        let Err(e) = load_model(&r) else {
+            panic!("accepted {}", v)
+        };
+        assert!(e.message.contains("on_conflict"), "{}", e.message);
+    }
+    let r = fx.recipe(
+        "resources:\n  - id: s\n    type: service\n    with:\n      name: x\n      on_conflict: refuse\n",
+    );
+    assert!(load_model(&r).is_err());
+}
+
+#[test]
+fn backup_over_a_secret_file_warns_at_validate_and_plan() {
+    let fx = fx();
+    fx.put("k.age", b"synthetic secret\n");
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+    );
+    let m = load_model(&r).unwrap();
+    assert!(
+        m.warnings
+            .iter()
+            .any(|w| w.contains(super::BACKUP_SECRET_WARNING)),
+        "{:?}",
+        m.warnings
+    );
+    // Not covered: no warning.
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/other]\nresources:\n  - id: k\n    type: file\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+    );
+    let m = load_model(&r).unwrap();
+    assert!(!m
+        .warnings
+        .iter()
+        .any(|w| w.contains(super::BACKUP_SECRET_WARNING)));
+}
+
+// ---------------------------------------------------------------------------
+// source_host
+// ---------------------------------------------------------------------------
+
+fn host_target(key: Option<&str>, machine: Option<&str>) -> FakeTarget {
+    let mut t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_dir("/etc/ssh");
+    if let Some(m) = machine {
+        t = t.with_fs_file("/etc/machine-id", m);
+    }
+    t.manager.net.host_key_sha256 = key.map(str::to_string);
+    t
+}
+
+fn host_recipe(fx: &Fx, machine_ref: &str) -> PathBuf {
+    fx.put("k.age", b"synthetic host key\n");
+    fx.put("source-machine-id.age", format!("{}\n", MACHINE).as_bytes());
+    let fp = crate::collect_format::ssh_fingerprint_from_hex(SRC_FP_HEX).unwrap();
+    fx.recipe(&format!(
+        "resources:\n  - id: hk\n    type: file\n    sensitive: true\n    with:\n      path: /etc/ssh/ssh_host_ed25519_key\n      content: {{ secret: secrets/k.age }}\n      owner: root\n      group: root\n      mode: \"0600\"\n      source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: {} }}\n      on_conflict: refuse\n",
+        fp, machine_ref
+    ))
+}
+
+#[test]
+fn source_host_binds_the_machine_id_without_showing_it() {
+    let fx = fx();
+    let r = host_recipe(&fx, "secrets/source-machine-id.age");
+    // Same key, same machine id: match.
+    let rep = run(
+        &fx,
+        &r,
+        Mode::Plan,
+        &host_target(Some(SRC_FP_HEX), Some(&format!("{}\n", MACHINE))),
+    );
+    let x = res(&rep, "hk");
+    assert_ne!(x.execution, Execution::Failed, "{}", text(&rep));
+    assert!(
+        x.notes.iter().any(|n| n.contains("machine_id: match")),
+        "{}",
+        text(&rep)
+    );
+    assert!(!text(&rep).contains(MACHINE));
+    // Same key, other machine id: refused before any change, in plan and apply.
+    let other = "ffeeddccbbaa99887766554433221100\n";
+    for mode in [Mode::Plan, Mode::Apply] {
+        let t = host_target(Some(SRC_FP_HEX), Some(other));
+        if let Some(rep) = refused(&fx, &r, mode, &t, "machine_id: mismatch") {
+            assert!(!text(&rep).contains(MACHINE) && !text(&rep).contains("ffeeddcc"));
+            assert!(rep
+                .fake_fs
+                .as_ref()
+                .unwrap()
+                .file_bytes("/etc/ssh/ssh_host_ed25519_key")
+                .is_none());
+        }
+    }
+    // Unreadable / malformed machine id: unavailable.
+    let rep = run(&fx, &r, Mode::Plan, &host_target(Some(SRC_FP_HEX), None));
+    assert!(res(&rep, "hk")
+        .notes
+        .iter()
+        .any(|n| n.contains("machine_id: unavailable")));
+    // Another host key (rebuilt host): not compared, noted.
+    let rep = run(
+        &fx,
+        &r,
+        Mode::Plan,
+        &host_target(Some(&"ab".repeat(32)), Some(other)),
+    );
+    assert!(res(&rep, "hk")
+        .notes
+        .iter()
+        .any(|n| n.contains("differs from the recorded source key")));
+    // No SSH host key (local target): refused.
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(
+            &fx,
+            &r,
+            mode,
+            &host_target(None, Some(other)),
+            "only over SSH",
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// user: password_locked / password_aging and the expiry fence
+// ---------------------------------------------------------------------------
+
+const AGING: &str = "{ last_change: 20000, min_days: 0, max_days: 99999, warn_days: 7, inactive_days: null, expire_date: null }";
+
+fn user_recipe(fx: &Fx, name: &str, extra: &str) -> PathBuf {
+    fx.recipe(&format!(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: {}\n      password_hash: {{ secret: secrets/pw.age }}\n{}",
+        name, extra
+    ))
+}
+
+fn app_target() -> FakeTarget {
+    FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_group("app", 990)
+        .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
+        .with_executable("/usr/bin/chage")
+        .with_executable("/usr/sbin/usermod")
+}
+
+#[test]
+fn the_fence_runs_in_order_and_never_leaves_a_loginable_state() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: false\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let t = app_target().with_shadow("app", &sha(2));
+    let plan = run(&fx, &r, Mode::Plan, &t);
+    let u = res(&plan, "u");
+    assert_eq!(u.change, Change::Changed, "{}", text(&plan));
+    assert!(text(&plan).contains("expiry fence"));
+    assert!(!text(&plan).contains("$6$"), "the hash is never shown");
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").execution,
+        Execution::Succeeded,
+        "{}",
+        text(&rep)
+    );
+    assert_eq!(
+        calls(&t),
+        [
+            "chage -E 1 -- app",
+            "chpasswd -e",
+            "chage -d 20000 -m 0 -M 99999 -W 7 -I -1 -- app",
+            "chage -E -1 -- app",
+        ]
+    );
+    // locked: true → usermod -L after chpasswd.
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").execution,
+        Execution::Succeeded,
+        "{}",
+        text(&rep)
+    );
+    let c = calls(&t);
+    assert_eq!(c[0], "chage -E 1 -- app");
+    assert_eq!(c[1], "chpasswd -e");
+    assert_eq!(c[2], "usermod -L -- app");
+    assert!(c[3].starts_with("chage -d"));
+    assert_eq!(c[4], "chage -E -1 -- app");
+    // A recorded expiry is restored last (an expired account stays expired).
+    let aging_exp = AGING.replace("expire_date: null", "expire_date: 5");
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: false\n      password_aging: {}\n",
+            aging_exp
+        ),
+    );
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").execution,
+        Execution::Succeeded,
+        "{}",
+        text(&rep)
+    );
+    assert_eq!(calls(&t).last().unwrap(), "chage -E 5 -- app");
+}
+
+#[test]
+fn a_failed_fence_step_leaves_the_account_expired_and_the_user_failed() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    for (prog, nth, step) in [
+        ("chage", 1, 1),
+        ("chpasswd", 1, 2),
+        ("usermod", 1, 3),
+        ("chage", 2, 4),
+        ("chage", 3, 5),
+    ] {
+        let mut t = app_target().with_shadow("app", &sha(2));
+        t.accounts.fail_nth.insert(prog.to_string(), nth);
+        let rep = run(&fx, &r, Mode::Apply, &t);
+        let u = res(&rep, "u");
+        assert_eq!(
+            u.execution,
+            Execution::Failed,
+            "step {}: {}",
+            step,
+            text(&rep)
+        );
+        let why = u.reason.as_deref().unwrap_or("");
+        assert!(why.contains(&format!("fence step {}", step)), "{}", why);
+        let c = calls(&t);
+        if step == 1 {
+            assert!(!c.iter().any(|x| x.starts_with("chpasswd")), "{:?}", c);
+            assert!(why.contains("were not changed"));
+        } else {
+            assert!(why.contains("left expired"), "{}", why);
+            // The fence was raised and never lowered by a successful step 5.
+            assert_eq!(c[0], "chage -E 1 -- app");
+            assert!(!c[1..]
+                .iter()
+                .any(|x| x.starts_with("chage -E ") && step < 5));
+        }
+    }
+}
+
+#[test]
+fn a_new_account_is_always_fenced() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = fx.recipe(&format!(
+        "resources:\n  - id: g\n    type: group\n    with:\n      name: newu\n      gid: 1500\n  - id: u\n    type: user\n    depends_on: [g]\n    with:\n      name: newu\n      uid: 1500\n      group: newu\n      password_hash: {{ secret: secrets/pw.age }}\n      password_locked: false\n      password_aging: {}\n",
+        AGING
+    ));
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_executable("/usr/bin/chage")
+        .with_executable("/usr/sbin/usermod");
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").execution,
+        Execution::Succeeded,
+        "{}",
+        text(&rep)
+    );
+    let c = calls(&t);
+    let ua = c.iter().position(|x| x.starts_with("useradd")).unwrap();
+    assert_eq!(c[ua + 1], "chage -E 1 -- newu");
+    assert_eq!(c[ua + 2], "chpasswd -e");
+    assert!(c[ua + 3].starts_with("chage -d"));
+    assert_eq!(c[ua + 4], "chage -E -1 -- newu");
+    // A failure right after creation leaves the account unusable (created
+    // without a password, fence not lowered).
+    let mut t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_executable("/usr/bin/chage")
+        .with_executable("/usr/sbin/usermod");
+    t.accounts.fail_nth.insert("chpasswd".into(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(res(&rep, "u").execution, Execution::Failed);
+    assert!(res(&rep, "u")
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("fence step 2"));
+}
+
+#[test]
+fn equal_values_run_no_fence_and_rl4_never_unlocks() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: false\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let mut t = app_target().with_shadow("app", &sha(1));
+    t.accounts
+        .shadow_tail
+        .insert("app".into(), "20000:0:99999:7:::".into());
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(res(&rep, "u").change, Change::None, "{}", text(&rep));
+    assert!(calls(&t).is_empty(), "{:?}", calls(&t));
+    // RL-4: locked target, same hash, desired false → no change, a note, and
+    // audit drift on password_locked.
+    let mut t = app_target().with_shadow("app", &format!("!{}", sha(1)));
+    t.accounts
+        .shadow_tail
+        .insert("app".into(), "20000:0:99999:7:::".into());
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.change, Change::None, "{}", text(&rep));
+    assert!(u.notes.iter().any(|n| n.contains("Sinter never unlocks")));
+    let a = crate::audit::run_audit(engine(&fx, &r, Mode::Plan, &t).unwrap()).unwrap();
+    assert_eq!(a.resources[0].status, AuditResourceStatus::Drift);
+    assert!(a.resources[0]
+        .details
+        .iter()
+        .any(|d| d.dimension == "password_locked"));
+    // A locked target with another hash and desired false is refused.
+    let t = app_target().with_shadow("app", &format!("!{}", sha(2)));
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(&fx, &r, mode, &t, "locked with a different password hash");
+    }
+    assert!(calls(&t).is_empty());
+}
+
+#[test]
+fn rh1_fence_refusals_have_no_override_and_change_nothing() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let extra = format!(
+        "      password_locked: false\n      password_aging: {}\n",
+        AGING
+    );
+    // (c) uid 0 by name, and a second uid 0 name.
+    let t = app_target()
+        .with_shadow("root", &sha(2))
+        .with_user("toor", 0, 0, "/root", "/bin/sh")
+        .with_shadow("toor", &sha(2));
+    for name in ["root", "toor"] {
+        let r = user_recipe(&fx, name, &extra);
+        for mode in [Mode::Plan, Mode::Apply] {
+            refused(&fx, &r, mode, &t, "expiry fence cannot be applied");
+        }
+    }
+    assert!(calls(&t).is_empty(), "{:?}", calls(&t));
+    // (a)/(b) the connection account (the scripted login uid, by uid).
+    let login = FakeTarget::rocky10().uid;
+    let t = app_target()
+        .with_user("ops", login, login, "/home/ops", "/bin/bash")
+        .with_user("ops2", login, login, "/home/ops2", "/bin/bash")
+        .with_shadow("ops", &sha(2))
+        .with_shadow("ops2", &sha(2));
+    for name in ["ops", "ops2"] {
+        let r = user_recipe(&fx, name, &extra);
+        for mode in [Mode::Plan, Mode::Apply] {
+            refused(&fx, &r, mode, &t, "connection account");
+        }
+    }
+    assert!(calls(&t).is_empty());
+    // A desired uid 0 is refused at load (never declared).
+    let r = user_recipe(&fx, "x0", &format!("      uid: 0\n{}", extra));
+    assert!(load_model(&r).is_err());
+}
+
+#[test]
+fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let t = FakeTarget::ubuntu2404()
+        .with_fake_fs()
+        .with_group("app", 990)
+        .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
+        .with_executable("/usr/bin/chage")
+        .with_executable("/usr/sbin/usermod")
+        .with_shadow("app", &sha(2));
+    refused(&fx, &r, Mode::Plan, &t, "not measured");
+    refused(&fx, &r, Mode::Apply, &t, "not measured");
+    assert!(calls(&t).is_empty());
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_group("app", 990)
+        .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
+        .with_executable("/usr/sbin/usermod")
+        .with_shadow("app", &sha(2));
+    refused(&fx, &r, Mode::Apply, &t, "/usr/bin/chage is not present");
+    assert!(calls(&t).is_empty());
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_group("app", 990)
+        .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
+        .with_executable("/usr/bin/chage")
+        .with_shadow("app", &sha(2));
+    refused(&fx, &r, Mode::Apply, &t, "/usr/sbin/usermod is not present");
+    assert!(calls(&t).is_empty());
+}
+
+#[test]
+fn password_fence_fields_are_validated_at_load() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let bad = [
+        "      password_locked: \"yes\"\n".to_string(),
+        "      password_locked: \"{{ vars.x }}\"\n".to_string(),
+        "      password_aging: { last_change: 1 }\n".to_string(),
+        format!(
+            "      password_aging: {}\n",
+            AGING.replace("min_days: 0", "min_days: x")
+        ),
+        format!(
+            "      password_aging: {}\n",
+            AGING.replace("min_days: 0", "min_days: -2")
+        ),
+        format!(
+            "      password_aging: {}\n",
+            AGING.replace("min_days: 0", "min_days: 4294967296")
+        ),
+        format!(
+            "      password_aging: {}\n",
+            AGING.replace(" }", ", extra: 1 }")
+        ),
+    ];
+    for b in &bad {
+        let r = user_recipe(&fx, "app", b);
+        assert!(load_model(&r).is_err(), "accepted {}", b);
+    }
+    // Without password_hash.
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: app\n      password_locked: true\n",
+    );
+    assert!(load_model(&r).is_err());
+    // A `!` secret is refused (the lock travels as password_locked).
+    fx.put("pw.age", format!("!{}", sha(1)).as_bytes());
+    let r = user_recipe(&fx, "app", "      password_locked: true\n");
+    let t = app_target().with_shadow("app", &sha(2));
+    refused(&fx, &r, Mode::Plan, &t, "not an accepted password hash");
+    assert!(calls(&t).is_empty());
+}

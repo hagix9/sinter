@@ -433,6 +433,9 @@ impl Engine {
             return self.file_absent(res, &path, stat, &input);
         }
 
+        // v1.18.0 MIG-E4 (design §8.4): a restored host identity file is
+        // bound to the recorded source host before anything else.
+        let host_notes = self.source_host_check(res)?;
         let content = self.resolve_content(res, &vals)?;
         let (validate, validate_sensitive) =
             match ev_validate(&vals, "validate", res.with.get("validate"))? {
@@ -442,7 +445,7 @@ impl Engine {
         let content_sensitive = content.sensitive || res.sensitive;
         let effective_content_sensitive = res.sensitive || content_sensitive || validate_sensitive;
         let meta = self.file_meta(res, &vals, stat.kind, effective_content_sensitive)?;
-        self.file_present(
+        let mut r = self.file_present(
             res,
             &path,
             stat,
@@ -452,7 +455,123 @@ impl Engine {
             &input,
             validate.as_ref(),
             None,
-        )
+        )?;
+        r.notes.extend(host_notes);
+        // v1.18.0 MIG-E4 (design §11.6, R1 L-4): a declared backup that
+        // covers a secret file copies the current target file in plaintext
+        // into the backup store before the secret is written.
+        if self.opts.mode == Mode::Plan
+            && r.change != Change::None
+            && (res.sensitive || res.secret.is_some())
+            && crate::restore_recipe::backup_covers(&self.model.backups, &path)
+        {
+            r.notes
+                .push(crate::restore_recipe::BACKUP_SECRET_WARNING.to_string());
+        }
+        Ok(r)
+    }
+
+    /// `source_host` of a restored file (v1.18.0 MIG-E4, design §8.4, R1
+    /// M-4, R2 RL-3). The target is reached through the executor's strict
+    /// host key check, so the label is bound to the key the operator
+    /// accepted. When that key equals the recorded source key (restore onto
+    /// the same machine) and a source `machine_id` was recorded, the
+    /// target's `/etc/machine-id` is read through the secret sink, compared
+    /// in memory with the recorded one and dropped: only `match`,
+    /// `mismatch` or `unavailable` is ever reported, and a mismatch refuses
+    /// the resource before any change. A local target (no SSH host key) is
+    /// refused: a host identity is restored only over SSH.
+    fn source_host_check(&mut self, res: &FrozenResource) -> Result<Vec<String>> {
+        let Some(Value::Map(m)) = res.with.get("source_host") else {
+            return Ok(Vec::new());
+        };
+        let recorded = match m.get("ssh_host_key_sha256") {
+            Some(Value::Str(s)) => s.clone(),
+            _ => {
+                return Err(SinterError::schema(format!(
+                    "{}: source_host.ssh_host_key_sha256 is required",
+                    res.id
+                )))
+            }
+        };
+        let current = self
+            .fs
+            .host_key_sha256()
+            .and_then(|h| crate::collect_format::ssh_fingerprint_from_hex(&h));
+        let Some(current) = current else {
+            return Err(SinterError::apply(format!(
+                "{}: a host identity file is restored only over SSH (the target has no verified \
+                 SSH host key to bind the recorded source host to); nothing was changed",
+                res.id
+            )));
+        };
+        if current != recorded {
+            return Ok(vec![
+                "source host: the target's SSH host key differs from the recorded source key \
+                 (a rebuilt host reached through the operator's known_hosts entry); \
+                 machine_id: not compared"
+                    .to_string(),
+            ]);
+        }
+        let reference = match m.get("machine_id") {
+            None | Some(Value::Null) => {
+                return Ok(vec![
+                    "source host: same host (SSH host key equal); machine_id: not recorded"
+                        .to_string(),
+                ])
+            }
+            Some(Value::Str(s)) => s.clone(),
+            Some(_) => {
+                return Err(SinterError::schema(format!(
+                    "{}: source_host.machine_id must be a secret file reference",
+                    res.id
+                )))
+            }
+        };
+        if self.snapshot_use == crate::engine::SnapshotUse::Reused {
+            return Err(redact_msg(
+                &res.id,
+                "source host",
+                "the machine_id binding cannot be checked on an approval path; nothing was changed",
+            ));
+        }
+        let sref = crate::secret_source::resolve_reference(&res.origin, &reference, &res.id, true)?;
+        let source = self.secrets.clone().ok_or_else(|| {
+            redact_msg(
+                &res.id,
+                "secret unavailable",
+                "no secret source is configured",
+            )
+        })?;
+        let recorded_id = source
+            .borrow_mut()
+            .open(&sref)
+            .map_err(|e| redact_msg(&res.id, "secret unavailable", &e.message))?;
+        let target_id = self.fs.read_machine_id_secret()?;
+        let verdict = match target_id {
+            None => "unavailable",
+            Some(t) => {
+                let rec = recorded_id.expose();
+                let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
+                if rec.len() == 32 && t.len() == 32 && crate::restore_recipe::ct_eq(rec, &t) {
+                    "match"
+                } else {
+                    "mismatch"
+                }
+            }
+        };
+        drop(recorded_id);
+        if verdict == "mismatch" {
+            return Err(SinterError::apply(format!(
+                "{}: source host: same SSH host key but machine_id: mismatch; a host identity is \
+                 not restored onto another machine (nothing was changed)",
+                res.id
+            )));
+        }
+        Ok(vec![format!(
+            "source host: same host (SSH host key equal); machine_id: {}",
+            verdict
+        )])
     }
 
     /// Observation for a resource that manages only part of a text file
@@ -1419,6 +1538,17 @@ impl Engine {
         }
 
         let need_mutation = content_changed || meta_changed || stat.kind == ObjKind::Absent;
+
+        // v1.18.0 MIG-E4 (design §11.3): `on_conflict: refuse` of a `file`
+        // leaves an existing object that differs untouched, in plan and in
+        // apply, before any change.
+        if res.type_ == "file"
+            && stat.kind == ObjKind::File
+            && need_mutation
+            && crate::model::on_conflict_refuses(&res.with)
+        {
+            return Err(conflict_error(res, path, sensitive));
+        }
 
         if self.opts.mode == Mode::Plan {
             if !need_mutation {
@@ -2571,6 +2701,9 @@ impl Engine {
                         "directory already matches desired state",
                     ));
                 }
+                if crate::model::on_conflict_refuses(&res.with) {
+                    return Err(conflict_error(res, &path, res.sensitive));
+                }
                 if self.opts.mode == Mode::Plan {
                     let note = self.plan_parent_check(res, &path)?;
                     let explicit = meta.manage_owner.then_some(meta.owner_uid).flatten();
@@ -2872,6 +3005,9 @@ impl Engine {
                         res,
                         "symlink already points to desired target",
                     ));
+                }
+                if crate::model::on_conflict_refuses(&res.with) {
+                    return Err(conflict_error(res, &path, link_sensitive));
                 }
                 if self.opts.mode == Mode::Plan {
                     let note = self.plan_parent_check(res, &path)?;
@@ -8645,6 +8781,20 @@ fn service_step_failure(
     };
     r.reason = Some(e.message);
     r
+}
+
+/// The refusal of `on_conflict: refuse` (v1.18.0 MIG-E4, design §11.3):
+/// the object exists and differs; nothing was changed. A stable leading
+/// word (`conflict`) lets plan output, apply results and scripts recognise
+/// it.
+fn conflict_error(res: &FrozenResource, path: &str, sensitive: bool) -> SinterError {
+    SinterError::apply(format!(
+        "{}: conflict: {} already exists and differs from the declared state; \
+         on_conflict: refuse leaves it unchanged (nothing was changed; use \
+         on_conflict: replace to overwrite it)",
+        res.id,
+        if sensitive { "the object" } else { path }
+    ))
 }
 
 fn metadata_failure(res: &FrozenResource, e: SinterError, mutated: bool) -> ResourceResult {
