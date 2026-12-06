@@ -1118,6 +1118,9 @@ impl Engine {
         }
         // v1.18.0 W1: how many results `resource_views` holds.
         let mut viewed = 0usize;
+        // v1.18.0 W1 (OD-W2): a `when` error recorded in plan; the stage then
+        // ends Failed although the plan went on.
+        let mut plan_error_recorded = false;
         for (pos, ridx) in order.iter().enumerate() {
             let res = self.model.resources[*ridx].clone();
             // Every iteration pushes exactly one result: record what the
@@ -1221,6 +1224,7 @@ impl Engine {
                     }
                     if self.opts.mode == Mode::Plan {
                         let r = failed_result_from_error(&res, &e);
+                        plan_error_recorded = true;
                         results.insert(res.id.clone(), out_results.len());
                         out_results.push(r);
                         continue;
@@ -1463,6 +1467,8 @@ impl Engine {
         }
         stage.end(if stopped {
             stop_outcome
+        } else if plan_error_recorded {
+            StageOutcome::Failed
         } else {
             StageOutcome::Completed
         });
