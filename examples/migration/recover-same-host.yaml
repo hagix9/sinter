@@ -15,8 +15,10 @@
 # recorded machine id (a secret reference) with the target's and refuses on a
 # mismatch, showing only match, mismatch or unavailable.
 #
-# Note: on the v1.18.0 development line the host-key path from collection to
-# restore is not verified on a real host yet. All values are placeholders;
+# Note: on the v1.18.0 development line, collection and same-host recovery of
+# an unchanged host key to its original path were verified on Rocky Linux 10
+# (aarch64); writing a host key with different content into /etc/ssh is not
+# verified. All values are placeholders;
 # the secrets/*.age files are written by restore-recipe and not shipped.
 version: 1
 targets:

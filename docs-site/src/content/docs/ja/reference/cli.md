@@ -232,7 +232,7 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 
 | オプション | 意味 |
 |---|---|
-| `--secrets exclude\|preview\|encrypt` | `exclude`（既定）: 秘密情報を収集せず、上記のとおりに動きます。`preview`: ホストに接続し、内容を読まずに選ばれるもの（パス、種類、サイズ、パスによるクラス）を一覧にします。`encrypt`: 成果物に収集します。下の他のオプションは `preview` か `encrypt` がなければエラーです。 |
+| `--secrets exclude\|preview\|encrypt` | `exclude`（既定）: 秘密情報を収集せず、上記のとおりに動きます。`preview`: ホストに接続し、内容を読まずに選ばれるものを、エントリごとに `preview: <kind> <size> <class> <decision> <path>` の 1 行で一覧にします（クラスはパスで判定。decision は `collect` か除外の理由）。記録の検査と確認は行わず、`--secrets-output`、`--snapshot`、`--procedure` とは併用できません。`encrypt`: 成果物に収集します。下の他のオプションは `preview` か `encrypt` がなければエラーです。 |
 | `--include-secret <abs path>` | ファイルまたはディレクトリ（再帰的に走査、深さ 16 まで）。繰り返し指定可、最大 128。UTF-8、空白と非 ASCII 可、glob は不可。 |
 | `--exclude-secret <glob>` | ルートからの相対（1 つの成分の中の `*`、`?`、`[…]`、成分全体としての `**`）。繰り返し指定可、最大 128。除外が優先。 |
 | `--include-password-hash <user>` | パスワードハッシュと有効期限の欄を収集するローカルユーザー（`getent -s files shadow` の 1 レコード）。繰り返し指定可、最大 64。 |

@@ -88,11 +88,27 @@ permitted.
   mitigated (core dumps off; on Linux the process is non-dumpable). Use
   encrypted swap and no hibernation on the controller.
 - The target writes nothing for the collection, but a recorder on the target
-  could keep a plaintext copy. Before the first secret read Sinter checks for
-  sudo I/O logging, I/O plugins in `/etc/sudo.conf`, `tlog` session recording
-  and SSSD session recording; when recording is detected **or cannot be
-  ruled out**, the run stops with exit 3 and nothing is read. (The exact
-  detection rules are still being refined on the v1.18.0 development line.)
+  could keep a plaintext copy. Before the first secret read
+  (`--secrets encrypt`) Sinter checks for session recording; when recording
+  is detected **or cannot be ruled out**, the run stops with exit 3 and
+  nothing is read:
+  - `tlog` as the login shell of the connecting account (and of root on a
+    root login) and SSSD session recording: checked on every connection.
+  - sudo I/O logging, with `--sudo` only. sudo-rs (Ubuntu 26.04) is refused
+    as not measured. `/etc/sudo.conf` may load only the
+    stock `sudoers_policy`, `sudoers_audit` and `sudoers_io` plugins (any other
+    plugin refuses). Whether `sudoers_io` records anything is decided from
+    the invoker's read-only `sudo -n -l`: any `log_input`, `log_output` or
+    `log_subcmds` Default (global, or for a user, host, runas user or
+    command) or a `LOG_INPUT:` / `LOG_OUTPUT:` tag refuses, and output that
+    cannot be parsed refuses as undeterminable.
+  - Without sudo (a root login, or a login without `--sudo`) `/etc/sudo.conf`
+    is not read: no sudo plugin runs for the collection's commands, so the
+    package default `Plugin sudoers_io` line does not refuse such a run.
+  - Known limitation: with `--sudo` and `log_output` enabled, the
+    sudo-wrapped fact observations that run before the check (no secret
+    content) are themselves recorded by sudo; the check still refuses before
+    any secret is read.
 
 ## Collect
 
@@ -117,8 +133,19 @@ sinter discover web1 --sudo \
   spaces and non-ASCII (for example Japanese) names are allowed; no globs.
 - `--exclude-secret PATTERN` is a glob relative to the roots (`*`, `?`,
   `[…]` within one component, `**` as a whole component); exclusion wins.
-- `--secrets preview` walks and lists what would be selected (path, kind,
-  size, class by path) without reading any content.
+- `--secrets preview` walks the selection without reading any content and
+  without the recording check or the terminal confirmation. It prints one
+  line per entry, `preview: <kind> <size> <class> <decision> <path>`
+  (`<decision>` is `collect` or the exclusion reason; the class is by path
+  only), then `preview: content checks run at collection; nothing was read
+  or written`. It cannot be combined with `--secrets-output`, `--snapshot`
+  or `--procedure`.
+- Excluded and failed entries are listed on stderr by path and reason,
+  followed by one summary line counting the exclusions by reason. Known
+  limitation: the path rule classifies `*.pem` as a private key, so a
+  directory of public CA certificates (for example under `/etc/pki`) lists
+  them as `permission_missing`; use `--exclude-secret` or
+  `--allow-private-keys`.
 - The run writes the artifact `FILE.age` (mode 0600, never over an existing
   file) and its plaintext sidecar `FILE.age.meta.json` (artifact id, format,
   version, time, recipients, ciphertext SHA-256 and size; **no host, path,
@@ -204,11 +231,18 @@ may be compromised.
 When the rebuilt machine has a new host key, update `known_hosts` for its
 label deliberately before `plan`; a recipe cannot do that for you.
 
-On the v1.18.0 development line the real-host path from host-key collection
-to restore is **not verified yet**: on a default Rocky Linux 10 host with
-SELinux the collection of an explicitly named host key was refused by an
-existing safety check of the parent directory. Treat host-key migration as
-not available until this is resolved and measured.
+Verified on a real host (Rocky Linux 10.2 aarch64 with SELinux enforcing,
+v1.18.0 development line): collection of an explicitly named host key, and
+same-host recovery to the original path (`plan`, `apply`, `audit` and a
+second `apply`, with the recorded fingerprint and a matching machine id);
+the key, its mode, owner and SELinux context were unchanged. On that host
+`/etc/ssh` carries `security.sehash` (the digest `restorecon` records);
+the parent-directory check trusts that attribute and the SELinux label by
+exact name only, and still refuses ACLs, `trusted.*` and every other
+`security.*` attribute. **Not verified:** writing a host key whose content
+differs from the one on the host into `/etc/ssh`, the machine-id mismatch
+display on a real host (unit tests only), and any other OS. A mapped path is
+always refused for host keys (`host_identity_remapped`).
 
 ## Password hashes
 
@@ -221,8 +255,12 @@ not available until this is resolved and measured.
   (`.rpmsave`, `.bak`, `~`, …), `/var/backups/*shadow*` and compressed copies
   are refused by name; the identities (device and inode) of the live files
   are refused wherever they appear; and file content in shadow or gshadow
-  format is refused before encryption. (The content rule is being tightened
-  on the v1.18.0 development line; it applies to text lines only.)
+  format is refused before encryption. The content rule matches real shadow
+  and gshadow lines, not configuration files that merely contain colons: a
+  shadow line has 3 to 9 fields, a name without blanks, a crypt string, a
+  lock form or (with 9 fields) an empty second field, and only numeric or
+  empty fields after that; a gshadow line has exactly 4 fields with
+  comma-separated member lists.
 - A missing user stops the run before any secret read (exit 4, nothing
   published).
 - Only `$y$` (yescrypt) and `$6$` (sha512crypt) hashes are carried, byte for
@@ -429,7 +467,8 @@ development line. Rocky Linux 9, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04
 (where `coreutils` and `sudo` are the Rust implementations), x86_64 and RHEL
 are **not measured** for encrypted collection and restore yet; a command
 form that was not measured on an OS makes the dependent feature refuse there
-rather than guess.
+rather than guess. The user-installed RPM package list is **not verified**
+and not collected on the Red Hat family (`unsupported profile packages`).
 
 ## See also
 

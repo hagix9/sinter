@@ -314,7 +314,7 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 
 | Option | Meaning |
 |---|---|
-| `--secrets exclude\|preview\|encrypt` | `exclude` (default): no secret is collected, discover behaves as above. `preview`: contact the host and list what would be selected (path, kind, size, class by path) without reading content. `encrypt`: collect into the artifact. The other options below are an error without `preview` or `encrypt`. |
+| `--secrets exclude\|preview\|encrypt` | `exclude` (default): no secret is collected, discover behaves as above. `preview`: contact the host and list what would be selected without reading content, one line `preview: <kind> <size> <class> <decision> <path>` per entry (class by path; decision `collect` or the exclusion reason); no recording check, no confirmation, and no `--secrets-output`, `--snapshot` or `--procedure`. `encrypt`: collect into the artifact. The other options below are an error without `preview` or `encrypt`. |
 | `--include-secret <abs path>` | A file or a directory (walked recursively, depth ≤ 16); repeatable, ≤ 128. UTF-8, spaces and non-ASCII allowed, no globs. |
 | `--exclude-secret <glob>` | Relative to the roots (`*`, `?`, `[…]` inside one component, `**` as a whole component); repeatable, ≤ 128; exclusion wins. |
 | `--include-password-hash <user>` | A local user whose password hash and aging fields are collected (one `getent -s files shadow` record); repeatable, ≤ 64. |
