@@ -84,6 +84,9 @@ pub struct RunReport {
     /// What each evaluated resource read of the facts (F4 §11.5), by
     /// resource id. A resource that was never evaluated has no entry.
     pub resource_inputs: BTreeMap<String, crate::facts::ResourceInputs>,
+    /// The record of each evaluated `when`, by resource id (v1.18.0 W1,
+    /// design §12.3).
+    pub conditions: BTreeMap<String, crate::result::ConditionRecord>,
     /// The re-plan of an approval path only ([`Engine::new_approval_replan`]):
     /// what its apply must reuse (SR1). `None` for every other run.
     pub approval_snapshot: Option<crate::approval_snapshot::ApprovalSnapshot>,
@@ -329,6 +332,12 @@ pub struct Engine {
     /// The model's Absent optional variables (v1.18.0 V2).
     pub(crate) absent_vars: BTreeSet<String>,
     pub(crate) registers: BTreeMap<String, EvalVal>,
+    /// What `resources.<id>.<field>` reads (v1.18.0 W1): the result of each
+    /// resource processed so far in this run.
+    pub(crate) resource_views: crate::expressions::ResourceViews,
+    /// The four-way result of each evaluated `when` (v1.18.0 W1, design
+    /// §12.3), by resource id.
+    pub(crate) conditions: BTreeMap<String, crate::result::ConditionRecord>,
     pub(crate) opts: RunOptions,
     /// Backup run id shared across one invocation's targets; generated on
     /// demand when unset.
@@ -593,11 +602,14 @@ impl Engine {
         // re-plan and the apply of an approval path refuse a recipe that
         // declares probes before anything is contacted (the callers refuse it
         // earlier still; this keeps every caller equally safe).
+        // v1.18.0 W1: and the same for what reads resource results or lists
+        // an allow_skipped dependency (`facts::binding_refusals`).
         if !matches!(collect, Collect::Fresh) {
-            if let Some(why) = crate::probes::approval_refusal(&model) {
+            let refused = crate::facts::binding_refusals(&model);
+            if !refused.is_empty() {
                 return Err(SinterError::schema(format!(
                     "{}; nothing was contacted or changed",
-                    why
+                    refused.join("; ")
                 )));
             }
         }
@@ -760,6 +772,8 @@ impl Engine {
             absent_vars,
             vars,
             registers: BTreeMap::new(),
+            resource_views: BTreeMap::new(),
+            conditions: BTreeMap::new(),
             opts,
             backup_run_id: None,
             backup_store: None,
@@ -999,9 +1013,15 @@ impl Engine {
         // v1.18.0 F3: a run that writes or checks an approval binding (a plan
         // writing an approval request, an approval path) never uses probes
         // (design §11.7, option B). Before any resource.
-        if self.binding.is_some() || self.risk.ctx.as_ref().is_some_and(|c| c.approval.is_some()) {
-            if let Some(why) = crate::probes::approval_refusal(&self.model) {
-                return Err(SinterError::schema(format!("{}; nothing was changed", why)));
+        // v1.18.0 W1: and resource results / allow_skipped
+        // (`facts::binding_refusals`, the same rule).
+        if self.approval_path() {
+            let refused = crate::facts::binding_refusals(&self.model);
+            if !refused.is_empty() {
+                return Err(SinterError::schema(format!(
+                    "{}; nothing was changed",
+                    refused.join("; ")
+                )));
             }
         }
         // plan and apply: a plugin resource that could need a mutate operation
@@ -1096,6 +1116,8 @@ impl Engine {
         if self.opts.mode == Mode::Plan && !self.model.backups.is_empty() {
             self.record_backup_store_change();
         }
+        // v1.18.0 W1: how many results `resource_views` holds.
+        let mut viewed = 0usize;
         for (pos, ridx) in order.iter().enumerate() {
             let res = self.model.resources[*ridx].clone();
             // Every iteration pushes exactly one result: record what the
@@ -1105,6 +1127,18 @@ impl Engine {
                     let prev_res = &self.model.resources[order[pos - 1]];
                     self.planned.record(prev_res, prev);
                 }
+            }
+            // v1.18.0 W1 (design §12.2): what `resources.<id>` reads of the
+            // resources before this one (result `i` is of `order[i]`).
+            while viewed < out_results.len() {
+                let view = resource_view(
+                    &out_results[viewed],
+                    &self.model.resources[order[viewed]],
+                    self.opts.mode == Mode::Plan,
+                );
+                self.resource_views
+                    .insert(out_results[viewed].id.clone(), view);
+                viewed += 1;
             }
             if !stopped && self.opts.mode == Mode::Apply {
                 if let Some(st) = &self.stop {
@@ -1165,12 +1199,31 @@ impl Engine {
             // evaluated (after the invalidations of the resources before it).
             let inputs = self.facts.inputs(&res.fact_refs.all());
             self.resource_inputs.insert(res.id.clone(), inputs);
-            let (when_result, when_unknown) = match self.eval_condition_reason(&res, item.as_ref())
-            {
+            let (evaluated, record) = self.eval_condition_recorded(&res, item.as_ref());
+            if let Some(rec) = record {
+                self.conditions.insert(res.id.clone(), rec);
+            }
+            let (when_result, when_unknown) = match evaluated {
                 Ok(w) => w,
                 Err(e) => {
-                    if self.opts.mode == Mode::Plan {
+                    // v1.18.0 W1 (design §12.4, OD-W2): in plan, a `when`
+                    // that cannot be evaluated is this resource's error
+                    // (recorded, `condition.result = error`); the resources
+                    // that depend on it are blocked and the others are
+                    // still planned; the plan ends `plan_error` (exit 4).
+                    // No approval path accepts a plan with an error.
+                    // The run-wide evaluation budget (E0) is not one
+                    // expression's error: once it is used up the plan stops
+                    // as before.
+                    if self.opts.mode == Mode::Plan && crate::expressions::total_budget_exhausted()
+                    {
                         return Err(SinterError::plan(e.message));
+                    }
+                    if self.opts.mode == Mode::Plan {
+                        let r = failed_result_from_error(&res, &e);
+                        results.insert(res.id.clone(), out_results.len());
+                        out_results.push(r);
+                        continue;
                     }
                     let r = failed_result_from_error(&res, &e);
                     stopped = true;
@@ -1226,6 +1279,16 @@ impl Engine {
             for dep in &res.depends_on {
                 match results.get(dep).and_then(|i| out_results.get(*i)) {
                     Some(dr) if dr.satisfies_dependency() => {}
+                    // v1.18.0 W1 (design §12.2, §12.5, OD-W1): a skip by
+                    // the dependency's own `when` satisfies an allow_skipped
+                    // entry; nothing else does (failed, indeterminate,
+                    // blocked and unknown stay as they were).
+                    Some(dr)
+                        if res.allow_skipped.contains(dep)
+                            && dr.disposition == Disposition::SkippedByCondition =>
+                    {
+                        let _ = dr;
+                    }
                     Some(dr) if dr.is_unknown_dependency() => {
                         dep_unknown = true;
                         dep_failure = Some(format!(
@@ -1644,6 +1707,7 @@ impl Engine {
             facts: self.facts,
             fact_snapshot: self.fact_snapshot,
             resource_inputs: self.resource_inputs,
+            conditions: self.conditions,
             status,
             commands,
             backup,
@@ -1732,6 +1796,71 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<(Option<bool>, Option<crate::expressions::UnknownInfo>)> {
+        self.eval_condition_recorded(res, item).0
+    }
+
+    /// [`Self::eval_condition_reason`] and the record of the condition
+    /// (v1.18.0 W1, design §12.3; `None` without a `when`): its four-way
+    /// result, the reason code of an unknown or error result, and the names
+    /// it reads (withheld when the resource or a value it read is
+    /// sensitive).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn eval_condition_recorded(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+    ) -> (
+        Result<(Option<bool>, Option<crate::expressions::UnknownInfo>)>,
+        Option<crate::result::ConditionRecord>,
+    ) {
+        use crate::result::{ConditionRecord, ConditionResult};
+        let Some(w) = &res.when else {
+            return (Ok((Some(true), None)), None);
+        };
+        let mut sensitive = res.sensitive || res.derived_sensitive;
+        let mut inputs = BTreeSet::new();
+        if let Ok(e) = parse_expr(w) {
+            e.input_names(&mut inputs);
+        }
+        let mut value_sensitive = false;
+        let outcome = self.eval_condition_inner(res, item, &mut value_sensitive);
+        sensitive = sensitive || value_sensitive;
+        let (result, reason) = match &outcome {
+            Ok((Some(true), _)) => (ConditionResult::True, None),
+            Ok((Some(false), _)) => (ConditionResult::False, None),
+            Ok((None, info)) => (
+                ConditionResult::Unknown,
+                Some(
+                    info.as_ref()
+                        .map(|i| i.reason.code())
+                        .unwrap_or("unknown_value")
+                        .to_string(),
+                ),
+            ),
+            Err((_, code)) => (ConditionResult::Error, Some(code.clone())),
+        };
+        let record = ConditionRecord {
+            result,
+            reason,
+            inputs: inputs.into_iter().collect(),
+            sensitive,
+        };
+        (outcome.map_err(|(e, _)| e), Some(record))
+    }
+
+    /// The evaluation of a resource's `when`; an error carries its reason
+    /// code (the safe category of the expression error).
+    #[allow(clippy::type_complexity)]
+    fn eval_condition_inner(
+        &self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+        value_sensitive: &mut bool,
+    ) -> std::result::Result<
+        (Option<bool>, Option<crate::expressions::UnknownInfo>),
+        (SinterError, String),
+    > {
+        let code = |e: &crate::expressions::ExprError| e.category().replace(' ', "_");
         let scope = self.scope(item, None, None);
         match &res.when {
             None => Ok((Some(true), None)),
@@ -1740,37 +1869,60 @@ impl Engine {
                 // diagnostics: parser/eval errors reduce to safe categories.
                 let sensitive = res.sensitive || res.derived_sensitive;
                 let expr = parse_expr(w).map_err(|e| {
+                    let c = code(&e);
                     if sensitive {
-                        SinterError::plan(format!(
-                            "{}: invalid when expression (value redacted): {}",
-                            res.id,
-                            e.category()
-                        ))
+                        (
+                            SinterError::plan(format!(
+                                "{}: invalid when expression (value redacted): {}",
+                                res.id,
+                                e.category()
+                            )),
+                            c,
+                        )
                     } else {
-                        SinterError::plan(format!("{}: invalid when expression: {}", res.id, e))
+                        (
+                            SinterError::plan(format!(
+                                "{}: invalid when expression: {}",
+                                res.id, e
+                            )),
+                            c,
+                        )
                     }
                 })?;
                 match eval_boolean(&expr, &scope) {
-                    Ok(v) => match v.val {
-                        None => Ok((None, v.reason)),
-                        Some(Value::Bool(b)) => Ok((Some(b), None)),
-                        Some(_) => Err(SinterError::plan(format!(
-                            "{}: when did not produce a boolean",
-                            res.id
-                        ))),
-                    },
+                    Ok(v) => {
+                        *value_sensitive = v.sensitive;
+                        match v.val {
+                            None => Ok((None, v.reason)),
+                            Some(Value::Bool(b)) => Ok((Some(b), None)),
+                            Some(_) => Err((
+                                SinterError::plan(format!(
+                                    "{}: when did not produce a boolean",
+                                    res.id
+                                )),
+                                "type_error".to_string(),
+                            )),
+                        }
+                    }
                     Err(e) => {
+                        let c = code(&e);
                         if sensitive {
-                            Err(SinterError::plan(format!(
-                                "{}: when evaluation error (value redacted): {}",
-                                res.id,
-                                e.category()
-                            )))
+                            Err((
+                                SinterError::plan(format!(
+                                    "{}: when evaluation error (value redacted): {}",
+                                    res.id,
+                                    e.category()
+                                )),
+                                c,
+                            ))
                         } else {
-                            Err(SinterError::plan(format!(
-                                "{}: when evaluation error: {}",
-                                res.id, e
-                            )))
+                            Err((
+                                SinterError::plan(format!(
+                                    "{}: when evaluation error: {}",
+                                    res.id, e
+                                )),
+                                c,
+                            ))
                         }
                     }
                 }
@@ -1930,6 +2082,18 @@ impl Engine {
         }
     }
 
+    /// Whether this run writes or checks an approval binding: a plan that
+    /// writes an approval request, an approval path's re-plan, or its apply
+    /// (v1.18.0 F3, W1).
+    pub(crate) fn approval_path(&self) -> bool {
+        self.binding.is_some()
+            || self
+                .risk
+                .ctx
+                .as_ref()
+                .is_some_and(|c| c.approval.is_some() || c.expect_host_key.is_some())
+    }
+
     pub(crate) fn scope<'a>(
         &'a self,
         item: Option<&'a EvalVal>,
@@ -1941,6 +2105,9 @@ impl Engine {
             absent_vars: Some(&self.absent_vars),
             facts: Some(&self.facts),
             registers: Some(&self.registers),
+            // v1.18.0 W1: never on an approval path (refused before contact;
+            // a reference that got this far is an error, never a value).
+            resources: (!self.approval_path()).then_some(&self.resource_views),
             item,
             result,
             template,
@@ -2430,6 +2597,91 @@ fn failed_result_from_error(res: &FrozenResource, e: &SinterError) -> ResourceRe
         handler_notifications: Vec::new(),
         loop_index: res.loop_index,
     }
+}
+
+/// What `resources.<id>` reads of one processed resource (v1.18.0 W1,
+/// design §12.2): `status`, `changed` and `skipped_reason`. A result the run
+/// cannot know yet (an unknown plan result, a change only apply decides) is
+/// Unknown with the reason `apply_time_value` (known after the resource),
+/// never a guess. In plan, whether a resource that runs succeeds is only
+/// known after apply ran it, so its `status` is Unknown (a skip, a block and
+/// a satisfied guard are decided in plan); its `changed` is the plan's
+/// prediction where plan has one. Sensitive when the resource or its result
+/// is.
+pub(crate) fn resource_view(
+    r: &ResourceResult,
+    res: &FrozenResource,
+    plan: bool,
+) -> BTreeMap<String, EvalVal> {
+    let sensitive = r.sensitive || res.sensitive || res.derived_sensitive;
+    let unknown = || {
+        let v = EvalVal::unknown_because(
+            crate::expressions::UnknownReason::ApplyTimeValue,
+            Some(r.id.clone()),
+        );
+        if sensitive {
+            v.mark_sensitive()
+        } else {
+            v
+        }
+    };
+    let known = |v: Value| {
+        if sensitive {
+            EvalVal::known_sensitive(v)
+        } else {
+            EvalVal::known(v)
+        }
+    };
+    let mut m = BTreeMap::new();
+    if r.is_unknown_dependency() {
+        for f in crate::expressions::RESOURCE_FIELDS {
+            m.insert(f.to_string(), unknown());
+        }
+        return m;
+    }
+    let status = match r.disposition {
+        Disposition::SkippedByCondition => Some("skipped"),
+        Disposition::BlockedByDependency | Disposition::BlockedByFailFast => Some("blocked"),
+        Disposition::GuardSatisfied => Some("guard_satisfied"),
+        Disposition::Normal if plan => None,
+        Disposition::Normal => match r.execution {
+            Execution::Succeeded => Some("succeeded"),
+            Execution::Failed => Some("failed"),
+            Execution::Indeterminate => Some("indeterminate"),
+            Execution::NotRun => None,
+        },
+    };
+    m.insert(
+        "status".to_string(),
+        match status {
+            Some(s) => known(Value::Str(s.to_string())),
+            None => unknown(),
+        },
+    );
+    m.insert(
+        "changed".to_string(),
+        match r.change {
+            // A plan that could not plan the resource predicts nothing.
+            _ if plan
+                && r.disposition == Disposition::Normal
+                && r.execution != Execution::Succeeded =>
+            {
+                unknown()
+            }
+            Change::Changed => known(Value::Bool(true)),
+            Change::None => known(Value::Bool(false)),
+            Change::Possible => unknown(),
+        },
+    );
+    m.insert(
+        "skipped_reason".to_string(),
+        if r.disposition == Disposition::SkippedByCondition {
+            known(Value::Str("when_false".to_string()))
+        } else {
+            known(Value::Null)
+        },
+    );
+    m
 }
 
 /// Build a register result map for a command resource.

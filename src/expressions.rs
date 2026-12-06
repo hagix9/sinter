@@ -136,6 +136,16 @@ pub const MAX_EXPR_DEPTH: usize = 32;
 /// More is the runtime error `evaluation_limit`.
 pub const MAX_EVAL_STEPS: usize = 10_000;
 
+/// The fields of `resources.<id>` (v1.18.0 W1, design §12.2): `status`
+/// (`succeeded`, `failed`, `indeterminate`, `skipped`, `guard_satisfied`,
+/// `blocked`), `changed` (a boolean) and `skipped_reason` (a string, or null
+/// when the resource was not skipped). A value the run cannot know yet is
+/// Unknown (never false).
+pub const RESOURCE_FIELDS: &[&str] = &["status", "changed", "skipped_reason"];
+
+/// What `resources.<id>.<field>` reads: per resource id, per field.
+pub type ResourceViews = BTreeMap<String, BTreeMap<String, EvalVal>>;
+
 #[derive(Debug, Clone)]
 pub struct ExprError(pub String);
 
@@ -230,6 +240,10 @@ pub enum Expr {
     Fact(Vec<String>),
     /// `probes.<name>.<field>` (v1.18.0 F3).
     Probe(String, String),
+    /// `resources.<id>.<field>` (v1.18.0 W1, design §12.2): the result of
+    /// a resource listed directly in `depends_on`. The field is one of
+    /// [`RESOURCE_FIELDS`].
+    Resource(String, String),
     Register(String, String),
     Item,
     ResultField(String),
@@ -330,6 +344,7 @@ impl Expr {
             Expr::Var(_)
             | Expr::Fact(_)
             | Expr::Probe(..)
+            | Expr::Resource(..)
             | Expr::Register(_, _)
             | Expr::Item
             | Expr::ResultField(_)
@@ -364,6 +379,57 @@ impl Expr {
         }
     }
 
+    /// Every resource id this expression reads through
+    /// `resources.<id>.<field>` (v1.18.0 W1). The tree is at most
+    /// [`MAX_EXPR_DEPTH`] deep.
+    pub fn resource_refs(&self, out: &mut BTreeSet<String>) {
+        if let Expr::Resource(id, _) = self {
+            out.insert(id.clone());
+        }
+        for c in self.children() {
+            c.resource_refs(out);
+        }
+    }
+
+    /// The names this expression reads, for the record of a condition
+    /// (v1.18.0 W1, design §12.3): `vars.<name>`, `facts.<path>`,
+    /// `probes.<name>.<field>`, `registers.<name>.<field>`,
+    /// `resources.<id>.<field>`, `item`, `result.<field>`,
+    /// `template.<name>` — the root of each reference, never an accessor or
+    /// a value.
+    pub fn input_names(&self, out: &mut BTreeSet<String>) {
+        match self {
+            Expr::Var(n) => {
+                out.insert(format!("vars.{}", n));
+            }
+            Expr::Fact(p) => {
+                out.insert(format!("facts.{}", p.join(".")));
+            }
+            Expr::Probe(n, f) => {
+                out.insert(format!("probes.{}.{}", n, f));
+            }
+            Expr::Register(n, f) => {
+                out.insert(format!("registers.{}.{}", n, f));
+            }
+            Expr::Resource(id, f) => {
+                out.insert(format!("resources.{}.{}", id, f));
+            }
+            Expr::Item => {
+                out.insert("item".to_string());
+            }
+            Expr::ResultField(f) => {
+                out.insert(format!("result.{}", f));
+            }
+            Expr::TemplateVar(n) => {
+                out.insert(format!("template.{}", n));
+            }
+            _ => {}
+        }
+        for c in self.children() {
+            c.input_names(out);
+        }
+    }
+
     fn is_reference(&self) -> bool {
         matches!(
             self,
@@ -371,6 +437,7 @@ impl Expr {
                 | Expr::Var(_)
                 | Expr::Fact(_)
                 | Expr::Probe(..)
+                | Expr::Resource(..)
                 | Expr::Register(..)
                 | Expr::Item
                 | Expr::ResultField(_)
@@ -956,7 +1023,52 @@ impl P {
                     name
                 ))
             }
-            "outputs" | "resources" => {
+            // v1.18.0 W1 (design §12.2): `resources.<id>.<field>` or
+            // `resources.<id>["field"]`, a closed set of fields and nothing
+            // after the field (each is a scalar). Whether `<id>` is a direct
+            // dependency is checked when the model is loaded.
+            "resources" if parts.len() == 3 || parts.len() == 2 => {
+                let field = if parts.len() == 3 {
+                    parts[2].to_string()
+                } else {
+                    match (self.peek(), self.peek2()) {
+                        (Tok::LBracket, Tok::Str(field))
+                            if self.toks.get(self.pos + 2) == Some(&Tok::RBracket) =>
+                        {
+                            let field = field.clone();
+                            self.pos += 3;
+                            field
+                        }
+                        _ => {
+                            return err(format!(
+                                "invalid resource reference: {} (use resources.<id>.<field>)",
+                                name
+                            ))
+                        }
+                    }
+                };
+                if !RESOURCE_FIELDS.contains(&field.as_str()) {
+                    return err(format!(
+                        "unknown_field: resources.<id> has the fields {}, not {:?}",
+                        RESOURCE_FIELDS.join(", "),
+                        field
+                    ));
+                }
+                if matches!(self.peek(), Tok::LBracket | Tok::Dot) {
+                    return err(format!(
+                        "type_error: resources.<id>.{} is a scalar and has no fields or elements",
+                        field
+                    ));
+                }
+                return Ok(Expr::Resource(parts[1].to_string(), field));
+            }
+            "resources" => {
+                return err(format!(
+                    "invalid resource reference: {} (use resources.<id>.<field>)",
+                    name
+                ))
+            }
+            "outputs" => {
                 return err(format!(
                     "reserved_namespace: {}.* is reserved and not available in this version",
                     parts[0]
@@ -1043,6 +1155,9 @@ fn static_type(e: &Expr, var_type: &dyn Fn(&str) -> Option<&'static str>) -> Opt
         Expr::Bool(_) => Some("boolean"),
         Expr::Null => Some("null"),
         Expr::Var(name) => var_type(name),
+        // v1.18.0 W1: `skipped_reason` is a string or null.
+        Expr::Resource(_, f) if f == "status" => Some("string"),
+        Expr::Resource(_, f) if f == "changed" => Some("boolean"),
         Expr::Call(f, _) => match f {
             Func::Length => Some("integer"),
             Func::Lower | Func::Upper | Func::Trim => Some("string"),
@@ -1153,6 +1268,118 @@ fn unguarded_in(
     }
 }
 
+/// The type of a condition operand when the text shows it: [`static_type`],
+/// and `boolean` for the operators and functions that always give one.
+fn condition_type(
+    e: &Expr,
+    var_type: &dyn Fn(&str) -> Option<&'static str>,
+) -> Option<&'static str> {
+    match e {
+        Expr::Or(_) | Expr::And(_) | Expr::Not(_) | Expr::Cmp(..) | Expr::In(..) => Some("boolean"),
+        Expr::IsNull(..) => Some("boolean"),
+        Expr::Call(Func::Defined | Func::StartsWith | Func::EndsWith | Func::VersionCompare, _) => {
+            Some("boolean")
+        }
+        _ => static_type(e, var_type),
+    }
+}
+
+/// Whether `==` / `!=` between values of these two types is defined
+/// ([`Value::eq_value`]): null with null, booleans, strings, and numbers
+/// (integer and float). Anything else is a run-time error.
+fn eq_defined(a: &str, b: &str) -> bool {
+    let num = |t: &str| t == "integer" || t == "float";
+    (a == b && matches!(a, "null" | "boolean" | "string")) || (num(a) && num(b))
+}
+
+/// Whether `<`, `<=`, `>`, `>=` between these types is defined: numbers, or
+/// strings.
+fn ord_defined(a: &str, b: &str) -> bool {
+    let num = |t: &str| t == "integer" || t == "float";
+    (num(a) && num(b)) || (a == "string" && b == "string")
+}
+
+/// v1.18.0 W1 (design §12.4, OD-W3): the type errors of a `when` that are
+/// visible before evaluation, refused when the recipe is loaded instead of
+/// when the condition is evaluated: [`check_static_types`], and also
+///
+/// - a comparison whose two operands have known types it does not compare
+///   (`vars.port == "x"` with an integer `port`, `vars.list == 1`,
+///   `"a" < 1`, `vars.s == null` with a string `s`);
+/// - an operand of `&&`, `||` or `!` whose known type is not boolean
+///   (there is no truthiness, DESIGN §7.5);
+/// - a condition whose known type is not boolean (`when: vars.name`).
+///
+/// A type is known from literals, declared variable types, the results of
+/// functions and `resources.<id>.status` / `.changed`; anything else
+/// (facts, probes, registers, `item`, accessors into a value) is checked when
+/// it is evaluated, as before. Only `when` uses this check: every other
+/// place keeps the pre-W1 rules.
+pub fn check_condition_types(
+    e: &Expr,
+    var_type: &dyn Fn(&str) -> Option<&'static str>,
+) -> Result<(), ExprError> {
+    check_static_types(e, var_type)?;
+    if let Some(t) = condition_type(e, var_type) {
+        if t != "boolean" {
+            return err(format!(
+                "type_error: a condition must be a boolean, got {}",
+                t
+            ));
+        }
+    }
+    condition_operands(e, var_type)
+}
+
+fn condition_operands(
+    e: &Expr,
+    var_type: &dyn Fn(&str) -> Option<&'static str>,
+) -> Result<(), ExprError> {
+    let ty = |x: &Expr| condition_type(x, var_type);
+    match e {
+        Expr::Cmp(a, op, b) => {
+            if let (Some(l), Some(r)) = (ty(a), ty(b)) {
+                let ok = match op {
+                    CmpOp::Eq | CmpOp::Ne => eq_defined(l, r),
+                    _ => ord_defined(l, r),
+                };
+                if !ok {
+                    return err(match op {
+                        CmpOp::Eq | CmpOp::Ne => {
+                            format!("type_error: cannot compare {} and {}", l, r)
+                        }
+                        _ => format!("type_error: ordering is not defined for {} and {}", l, r),
+                    });
+                }
+            }
+        }
+        Expr::And(items) | Expr::Or(items) => {
+            for i in items {
+                if let Some(t) = ty(i) {
+                    if t != "boolean" {
+                        return err(format!(
+                            "type_error: an operand of && or || must be a boolean, got {}",
+                            t
+                        ));
+                    }
+                }
+            }
+        }
+        Expr::Not(a) => {
+            if let Some(t) = ty(a) {
+                if t != "boolean" {
+                    return err(format!("type_error: ! needs a boolean, got {}", t));
+                }
+            }
+        }
+        _ => {}
+    }
+    for c in e.children() {
+        condition_operands(c, var_type)?;
+    }
+    Ok(())
+}
+
 pub fn check_static_types(
     e: &Expr,
     var_type: &dyn Fn(&str) -> Option<&'static str>,
@@ -1228,6 +1455,10 @@ pub struct Scope<'a> {
     pub absent_vars: Option<&'a BTreeSet<String>>,
     pub facts: Option<&'a crate::facts::Facts>,
     pub registers: Option<&'a BTreeMap<String, EvalVal>>,
+    /// The results of the resources processed so far in this run, by id and
+    /// field (v1.18.0 W1). `None`: not available here (static contexts,
+    /// approval paths).
+    pub resources: Option<&'a ResourceViews>,
     pub item: Option<&'a EvalVal>,
     pub result: Option<&'a BTreeMap<String, EvalVal>>,
     pub template: Option<&'a BTreeMap<String, EvalVal>>,
@@ -1240,6 +1471,7 @@ impl<'a> Scope<'a> {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -1252,6 +1484,7 @@ impl<'a> Scope<'a> {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item,
             result: None,
             template: None,
@@ -1464,6 +1697,13 @@ fn value_work(v: &Value, cap: usize) -> usize {
     total
 }
 
+/// Whether the open total budget is used up (v1.18.0 W1): every later
+/// evaluation of the same load or run fails, so a plan stops instead of
+/// recording one error per resource (OD-W2 covers one expression's error).
+pub fn total_budget_exhausted() -> bool {
+    TOTAL_WORK.with(|t| t.get() == Some(0))
+}
+
 /// Work units left in the open budget (0 when none is open).
 fn remaining_work() -> usize {
     TOTAL_WORK.with(|t| t.get()).unwrap_or(0)
@@ -1620,6 +1860,26 @@ impl<'a> Ctx<'_, 'a> {
                         ),
                     };
                 IV::from_ev(facts.probes.lookup(name, field)?)
+            }
+            Expr::Resource(id, field) => {
+                let views = match self.scope.resources {
+                    Some(r) => r,
+                    None => {
+                        return err(format!(
+                            "resources are not available in this context (resources.{}.{})",
+                            id, field
+                        ))
+                    }
+                };
+                match views.get(id).and_then(|m| m.get(field)) {
+                    Some(v) => IV::borrow_ev(v),
+                    None => {
+                        return err(format!(
+                            "resources.{}.{} is not available: the resource has not been processed",
+                            id, field
+                        ))
+                    }
+                }
             }
             Expr::Register(name, field) => {
                 let regs = match self.scope.registers {
@@ -2416,6 +2676,7 @@ pub fn collect_register_refs(
         Expr::Item => {}
         Expr::Fact(_)
         | Expr::Probe(..)
+        | Expr::Resource(..)
         | Expr::Str(_)
         | Expr::Int(_)
         | Expr::Float(_)
@@ -2556,6 +2817,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -2627,6 +2889,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -2668,6 +2931,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -2698,6 +2962,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -2908,6 +3173,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: None,
+            resources: None,
             item: Some(&item),
             result: None,
             template: Some(&template),
@@ -3115,6 +3381,7 @@ mod tests {
             absent_vars: None,
             facts: None,
             registers: Some(&regs),
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -3386,13 +3653,35 @@ mod tests {
 
     #[test]
     fn reserved_and_bare_names_are_refused() {
-        for src in ["outputs.app.web.addr", "resources.web.status"] {
+        // v1.18.0 W1: `resources.<id>.<field>` is a reference now (below);
+        // `outputs` stays reserved.
+        let src = "outputs.app.web.addr";
+        let e = parse_expr(src).unwrap_err();
+        assert!(e.0.starts_with("reserved_namespace"), "{src}: {}", e.0);
+        assert_eq!(e.category(), "reserved namespace");
+        assert!(parse_expr(&format!("defined({src})")).is_err());
+        assert!(parse_expr(&format!("{src} ?? 1")).is_err());
+        // v1.18.0 W1: `resources.<id>.<field>` (closed fields) and the
+        // bracket form name the same reference; nothing follows the field.
+        let mut refs = BTreeSet::new();
+        parse_expr("resources.web.status == \"failed\" || resources.web[\"changed\"]")
+            .unwrap()
+            .resource_refs(&mut refs);
+        assert_eq!(refs.into_iter().collect::<Vec<_>>(), vec!["web"]);
+        for (src, want) in [
+            ("resources.web.outputs", "unknown_field"),
+            ("resources.web", "invalid resource reference"),
+            ("resources", "invalid resource reference"),
+            ("resources.web.status.x", "invalid resource reference"),
+            ("resources.web.status[0]", "type_error"),
+        ] {
             let e = parse_expr(src).unwrap_err();
-            assert!(e.0.starts_with("reserved_namespace"), "{src}: {}", e.0);
-            assert_eq!(e.category(), "reserved namespace");
-            assert!(parse_expr(&format!("defined({src})")).is_err());
-            assert!(parse_expr(&format!("{src} ?? 1")).is_err());
+            assert!(e.0.contains(want), "{src}: {}", e.0);
         }
+        // Without resource results in the scope (audit, approval paths): an
+        // error, never a value.
+        let e = parse_expr("resources.web.changed").unwrap();
+        assert!(eval_boolean(&e, &Scope::empty()).is_err());
         // v1.18.0 F3: `probes.<name>.<field>` is a reference now (the model
         // checks the name and field against the declarations); a bare
         // `probes` or `probes.<name>` is still not a value.
@@ -3968,6 +4257,7 @@ mod tests {
         rv.insert("r".to_string(), EvalVal::known(Value::Map(reg)));
         let sc = Scope {
             registers: Some(&rv),
+            resources: None,
             ..Scope::empty()
         };
         let v = eval_expr(&parse_expr("registers.r.stdout").unwrap(), &sc).unwrap();

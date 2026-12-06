@@ -64,6 +64,14 @@ pub struct FrozenResource {
     pub with: BTreeMap<String, Value>,
     pub when: Option<String>,
     pub depends_on: Vec<String>,
+    /// The dependencies a `when: false` skip satisfies (v1.18.0 W1, design
+    /// §12.2, `{ id, allow_skipped: true }`); each is also in `depends_on`.
+    pub allow_skipped: BTreeSet<String>,
+    /// The resource ids this resource reads through `resources.<id>.*`
+    /// anywhere an expression is written (`when`, a `with` value,
+    /// `changed_when`, a template body; v1.18.0 W1). Each is a direct
+    /// dependency (checked at load).
+    pub resource_refs: BTreeSet<String>,
     pub notify: Vec<String>,
     pub sensitive: bool,
     /// Conservative static sensitivity: true when `sensitive: true` is set, or
@@ -197,6 +205,8 @@ pub struct RawResource {
     pub with: BTreeMap<String, Value>,
     pub when: Option<String>,
     pub depends_on: Vec<String>,
+    /// See [`FrozenResource::allow_skipped`] (v1.18.0 W1).
+    pub allow_skipped: BTreeSet<String>,
     pub notify: Vec<String>,
     pub sensitive: bool,
     pub origin: String,
@@ -1037,6 +1047,8 @@ struct Declaration {
     /// Number of concrete resource instances this declaration produced.
     instances: usize,
     register_refs: BTreeSet<String>,
+    /// `resources.<id>` read by `when` and the `with` values (v1.18.0 W1).
+    resource_refs: BTreeSet<String>,
     sensitive: bool,
 }
 
@@ -1341,6 +1353,10 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
     for v in decl_with.values() {
         collect_value_register_refs(v, &mut register_refs, decl.sensitive, &sensitive_var_names)?;
     }
+    // v1.18.0 W1: the `resources.<id>` it reads, for the same direct
+    // dependency rule, also for an empty loop.
+    let resource_refs = declared_resource_refs(decl.when.as_deref(), decl_with);
+    let allow_skipped: BTreeSet<String> = decl.allow_skipped.iter().cloned().collect();
 
     match &decl.loop_values {
         None => {
@@ -1350,6 +1366,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 with: decl_with.clone(),
                 when: decl.when.clone(),
                 depends_on: decl.depends_on.clone(),
+                allow_skipped: allow_skipped.clone(),
                 notify: decl.notify.clone(),
                 sensitive: decl.sensitive,
                 origin: decl.origin.clone(),
@@ -1366,6 +1383,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 is_loop: false,
                 instances: 1,
                 register_refs,
+                resource_refs,
                 sensitive: decl.sensitive,
             });
         }
@@ -1378,6 +1396,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                     with: decl_with.clone(),
                     when: decl.when.clone(),
                     depends_on: decl.depends_on.clone(),
+                    allow_skipped: allow_skipped.clone(),
                     notify: decl.notify.clone(),
                     sensitive: decl.sensitive,
                     origin: decl.origin.clone(),
@@ -1395,6 +1414,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 is_loop: true,
                 instances: items.len(),
                 register_refs,
+                resource_refs,
                 sensitive: decl.sensitive,
             });
         }
@@ -1533,6 +1553,7 @@ fn expand_plugin_resource(
                 with: part.with.clone(),
                 when: decl.when.clone(),
                 depends_on: depends_on.clone(),
+                allow_skipped: decl.allow_skipped.iter().cloned().collect(),
                 notify: decl.notify.clone(),
                 sensitive: decl.sensitive,
                 origin: decl.origin.clone(),
@@ -1550,6 +1571,7 @@ fn expand_plugin_resource(
                     is_loop: false,
                     instances: 1,
                     register_refs: BTreeSet::new(),
+                    resource_refs: BTreeSet::new(),
                     sensitive: decl.sensitive,
                 });
             }
@@ -1575,6 +1597,7 @@ fn expand_plugin_resource(
         is_loop: decl.loop_values.is_some(),
         instances: instances.len(),
         register_refs: BTreeSet::new(),
+        resource_refs: declared_resource_refs(decl.when.as_deref(), &decl.with),
         sensitive: decl.sensitive,
     });
     state.declarations.extend(part_decls);
@@ -1703,9 +1726,71 @@ fn validate_declarations(
                 )));
             }
         }
+        // v1.18.0 W1 (design §12.2): `resources.<id>` reads only a direct
+        // dependency, also in an empty loop.
+        for id in &d.resource_refs {
+            if !d.depends_on.contains(id) {
+                return Err(resource_ref_not_direct(&d.id, id));
+            }
+        }
     }
 
     Ok(())
+}
+
+/// v1.18.0 W1: `resources.<id>` names a resource that is not listed
+/// directly in `depends_on` (the same rule as a register, design §12.2).
+fn resource_ref_not_direct(id: &str, target: &str) -> SinterError {
+    SinterError::schema(format!(
+        "{}: resources.{} reads a resource that must be listed directly in depends_on",
+        id,
+        crate::diff::sanitize_line(target)
+    ))
+}
+
+/// The `resources.<id>` read by a `when` and by the `{{ }}` of the `with`
+/// values, including a bare `changed_when` (v1.18.0 W1). Text that does not
+/// parse is reported by the checks that parse it; nothing here fails.
+fn declared_resource_refs(when: Option<&str>, with: &BTreeMap<String, Value>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Some(w) = when {
+        if let Ok(e) = parse_expr(w) {
+            e.resource_refs(&mut out);
+        }
+    }
+    for (k, v) in with {
+        match (k.as_str(), v) {
+            ("changed_when", Value::Str(cw)) => {
+                if let Ok(e) = parse_expr(cw) {
+                    e.resource_refs(&mut out);
+                }
+            }
+            _ => value_resource_refs(v, &mut out),
+        }
+    }
+    out
+}
+
+/// The `resources.<id>` of every `{{ }}` in a value (strings at any depth).
+fn value_resource_refs(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Str(s) => text_resource_refs(s, out),
+        Value::List(l) => l.iter().for_each(|x| value_resource_refs(x, out)),
+        Value::Map(m) => m.values().for_each(|x| value_resource_refs(x, out)),
+        _ => {}
+    }
+}
+
+/// The `resources.<id>` of every `{{ }}` in a text.
+fn text_resource_refs(s: &str, out: &mut BTreeSet<String>) {
+    if !s.contains("{{") {
+        return;
+    }
+    for tok in extract_interpolation_exprs(s) {
+        if let Ok(e) = parse_expr(&tok) {
+            e.resource_refs(out);
+        }
+    }
 }
 
 /// Validate a single declaration's field types and static identifiers without
@@ -2309,6 +2394,7 @@ fn collect_var_refs(e: &Expr, sensitive_vars: &BTreeSet<String>) -> bool {
         Expr::Var(name) => sensitive_vars.contains(name),
         Expr::Fact(_)
         | Expr::Probe(..)
+        | Expr::Resource(..)
         | Expr::Register(_, _)
         | Expr::Item
         | Expr::ResultField(_)
@@ -2352,6 +2438,9 @@ fn collect_dynamic_refs(
         }
         Expr::Probe(name, field) => {
             dynamic_names.insert(format!("probes.{}.{}", name, field));
+        }
+        Expr::Resource(id, field) => {
+            dynamic_names.insert(format!("resources.{}.{}", id, field));
         }
         Expr::ResultField(name) => {
             dynamic_names.insert(format!("result.{}", name));
@@ -2495,6 +2584,11 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         };
         for r in state.resources.iter_mut() {
             rewrite(&mut r.depends_on);
+            // v1.18.0 W1: an allow_skipped plugin resource is every part it
+            // expanded into (they share its `when`, so they skip together).
+            let mut allow: Vec<String> = r.allow_skipped.iter().cloned().collect();
+            rewrite(&mut allow);
+            r.allow_skipped = allow.into_iter().collect();
         }
         for ids in state.backup_resources.values_mut() {
             rewrite(ids);
@@ -2697,6 +2791,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             absent_vars: Some(&absent_vars),
             facts: None,
             registers: None,
+            resources: None,
             item: None,
             result: None,
             template: None,
@@ -2808,6 +2903,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 absent_vars: Some(&absent_vars),
                 facts: None,
                 registers: None,
+                resources: None,
                 item: item_eval.as_ref(),
                 result: None,
                 template: None,
@@ -2842,7 +2938,12 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             SinterError::schema(format!("{}: invalid when expression: {}", r.id, e))
                         }
                     })?;
-                    check_static_types(&expr, &|n| var_types.get(n).copied()).map_err(|e| {
+                    // v1.18.0 W1 (OD-W3): the type errors a `when` shows
+                    // before evaluation are refused here, at load.
+                    crate::expressions::check_condition_types(&expr, &|n| {
+                        var_types.get(n).copied()
+                    })
+                    .map_err(|e| {
                         if when_sensitive {
                             SinterError::schema(format!(
                                 "{}: invalid when expression (value redacted): {}",
@@ -2905,6 +3006,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 with: merge_recipe_env(&r.type_, &r.with, &recipe_env),
                 when: r.when.clone(),
                 depends_on: r.depends_on.clone(),
+                allow_skipped: r.allow_skipped.clone(),
+                resource_refs: BTreeSet::new(),
                 notify: r.notify.clone(),
                 sensitive: r.sensitive,
                 derived_sensitive: false,
@@ -4359,6 +4462,26 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 &fact_refs.probes_when,
                 &fact_refs.probes_bound,
             )?;
+            // v1.18.0 W1 (design §12.2): the `resources.<id>` it reads,
+            // wherever an expression is written: `when`, the `with` values
+            // and a bare `changed_when`, and the template body (syntax 2:
+            // every parsed expression, control tags included, the way the
+            // facts and probes above are taken; syntax 1: the `{{ }}`).
+            // Each must be listed directly in `depends_on`.
+            let mut resource_refs = declared_resource_refs(fr.when.as_deref(), &fr.with);
+            if let Some(exprs) = &syntax2_exprs {
+                for expr in exprs {
+                    expr.resource_refs(&mut resource_refs);
+                }
+            } else if let Some(file) = &template_file {
+                if let Ok(body) = controller_text(file) {
+                    text_resource_refs(body, &mut resource_refs);
+                }
+            }
+            if let Some(id) = resource_refs.iter().find(|id| !fr.depends_on.contains(id)) {
+                return Err(resource_ref_not_direct(&fr.id, id));
+            }
+            fr.resource_refs = resource_refs;
             fr.fact_refs = fact_refs;
             fr.derived_sensitive = derived;
             Ok(fr)
@@ -5300,6 +5423,13 @@ fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<
                 format!("{}: changed_when may not read result.{}", ctx, other)
             })),
         },
+        // v1.18.0 W1: like a register, a resource result is not read by
+        // changed_when (it decides the reported change of a command from
+        // that command's own result).
+        Expr::Resource(..) => Err(SinterError::schema(format!(
+            "{}: changed_when may not reference resources.*",
+            ctx
+        ))),
         Expr::Var(_)
         | Expr::Fact(_)
         | Expr::Probe(..)
@@ -6606,6 +6736,7 @@ mod vars_tests {
             ]),
             when: None,
             depends_on: vec![],
+            allow_skipped: Default::default(),
             notify: vec![],
             sensitive: false,
             origin: "r.yaml".into(),

@@ -71,7 +71,12 @@ fn limits_and_reserved_names_are_load_errors() {
         // v1.18.0 F3: `probes.<name>.<field>` is a reference now; an
         // undeclared probe is still a load error.
         ("probes.data.empty".to_string(), "is not a declared probe"),
-        ("resources.web.changed".to_string(), "reserved_namespace"),
+        // v1.18.0 W1: `resources.<id>.<field>` is a reference now; one that
+        // is not a direct dependency is still a load error.
+        (
+            "resources.web.changed".to_string(),
+            "must be listed directly in depends_on",
+        ),
         ("exec(\"id\") == 0".to_string(), "unknown_function"),
         (
             "vars.roles[vars.port] == 1".to_string(),

@@ -401,6 +401,8 @@ impl TimerSpec {
         f.type_ = "file".to_string();
         f.notify = Vec::new();
         f.depends_on = Vec::new();
+        f.allow_skipped.clear();
+        f.resource_refs.clear();
         f.when = None;
         f.register = None;
         f.service_name = None;
@@ -442,6 +444,8 @@ impl TimerSpec {
         s.type_ = "service".to_string();
         s.notify = Vec::new();
         s.depends_on = Vec::new();
+        s.allow_skipped.clear();
+        s.resource_refs.clear();
         s.when = None;
         s.register = None;
         s.path = None;

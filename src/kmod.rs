@@ -233,6 +233,8 @@ impl ModuleSpec {
         f.type_ = "file".to_string();
         f.notify = Vec::new();
         f.depends_on = Vec::new();
+        f.allow_skipped.clear();
+        f.resource_refs.clear();
         f.when = None;
         f.register = None;
         // As for sysctl and systemd_timer: the file part decides redaction by

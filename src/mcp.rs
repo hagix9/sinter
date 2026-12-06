@@ -747,7 +747,7 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
         .resources
         .iter()
         .map(|r| {
-            json!({
+            let mut v = json!({
                 "id": r.id,
                 "type": r.type_,
                 "execution": r.execution.label(),
@@ -769,7 +769,16 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
                     }),
                     crate::result::DiffBody::Redacted => json!({ "kind": "redacted" }),
                 }),
-            })
+            });
+            // v1.18.0 W1 (design §12.3): the condition record (result,
+            // reason code, names; never a value), only where a `when` was
+            // evaluated.
+            if let Some(c) = report.conditions.get(&r.id) {
+                let mut c = c.clone();
+                c.sensitive = c.sensitive || r.sensitive;
+                v["condition"] = c.to_json();
+            }
+            v
         })
         .collect();
     json!({
@@ -1953,6 +1962,7 @@ mod tests {
             loop_index: None,
         };
         let report = RunReport {
+            conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
             resources: vec![
@@ -2018,6 +2028,7 @@ mod tests {
             sensitive,
         };
         let report = RunReport {
+            conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
             resources: vec![],

@@ -270,6 +270,21 @@ All notable changes to Sinter are documented in this file.
   approved body, plan and apply use the same renderer, and templates stay refused through the
   tunnel and MCP. Templates without `syntax` (or with `syntax: 1`) behave as before, except below.
   Dynamic subscripts (`vars.m[vars.k]`) are still not available; loop over `items(vars.m)`.
+- **Conditions on dependency results, `allow_skipped`, condition records (v1.18.0 W1, DESIGN §9.1;
+  compatibility change).** `resources.<id>.status` / `.changed` / `.skipped_reason` read the result
+  of a resource listed directly in `depends_on` (in `when`, `with` values and template bodies; not
+  in `changed_when`); plan gives only what it can know (a predicted `changed`; `status` of a
+  resource that runs, and everything about an unknown plan, is Unknown). A dependency may be
+  written `{ id: x, allow_skipped: true }`: a skip by `x`'s own `when` then lets the dependent run
+  (failures and blocks still block). Plan and apply JSON and the MCP plan record each evaluated
+  `when` as `condition: { result: true|false|unknown|error, reason, inputs }` (inputs redacted when
+  sensitive). A `when` that fails at run time in plan is now that resource's error: its dependents
+  are blocked, the rest is planned and the plan exits 4 (it used to stop the plan); the run-wide
+  evaluation budget still stops it. A `when` comparing values of incompatible known types, or using
+  a non-boolean operand of `&&` / `||` / `!`, is now refused at load (exit 2) instead of failing
+  when evaluated. Every approval path refuses `resources.*` and `allow_skipped` before any contact
+  (`refused_until_approved_plan_binding`, also in `sinter approve`) and never approves a plan with
+  an error; the approval formats are unchanged.
 
 ### Changed
 

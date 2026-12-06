@@ -2027,6 +2027,142 @@ fn old_missing_and_malformed_variable_bindings_are_refused() {
     assert!(s.use_for_run(&[gid], &hosts).is_ok());
 }
 
+/// v1.18.0 W1 (Owner instruction 2026-12-06 #4 §3.5): `sinter approve`
+/// never sees the recipe, so the request writer lists a marker in the
+/// resource's `fact_refs` for each `resources.<id>` it reads and each
+/// `allow_skipped` dependency. A request with a marker is never written,
+/// and one written with a valid MAC (an older Sinter, a hand edit with the
+/// key) is not approved: the approver side refuses W1 values too (unlike
+/// F3, whose request carries no probe trace). No request format change.
+#[test]
+fn requests_with_w1_binding_markers_are_refused_by_write_and_approve() {
+    let (d, s) = store();
+    let key = s.key().unwrap();
+    for marker in ["unbound:resources.a", "unbound:allow_skipped.a"] {
+        let mut c = content("web01", &[("p", "R", "x")]);
+        c["resources"][0]["fact_refs"] = json!(["os.family", marker]);
+        let e = s
+            .write_request(
+                &d.path().join(format!("w-{}", marker.len())),
+                "web01",
+                c.clone(),
+                json!({}),
+            )
+            .unwrap_err();
+        assert!(
+            e.message.contains("refused_until_approved_plan_binding")
+                && e.message.contains("no request was written"),
+            "{}",
+            e.message
+        );
+        let dir = d.path().join(format!("raw-{}", marker.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut req = json!({
+            "schema": approval::REQUEST_SCHEMA,
+            "content": c,
+            "content_digest": approval::sha256_hex(approval::canonical(&c).as_bytes()),
+            "summary": {},
+            "created_at": approval::now_secs(),
+            "nonce": "00".repeat(16),
+        });
+        req["mac"] = json!(approval::keyed(&key, &req));
+        let p = dir.join("web01.request.json");
+        std::fs::write(&p, serde_json::to_string(&req).unwrap()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+        assert!(
+            e.message.contains("refused_until_approved_plan_binding")
+                && e.message.contains(marker.trim_start_matches("unbound:")),
+            "{}",
+            e.message
+        );
+    }
+    assert!(s.list().unwrap().is_empty(), "nothing approved");
+    // A marker is never a fact path, so it never names a fact either.
+    assert!(crate::facts::binding_marker_refusal("os.family").is_none());
+}
+
+/// v1.18.0 W1: the request content lists the markers for every resource of
+/// the run that reads `resources.<id>` or lists an `allow_skipped`
+/// dependency (a skipped one too), and nothing for the others, so the
+/// request check and `sinter approve` refuse it; a recipe without W1 values
+/// has the same content as before (no marker, no new key).
+#[test]
+fn the_request_content_marks_w1_values_of_every_resource() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let st = Store::at(&d.path().join("state"));
+    let key = st.key().unwrap();
+    let p = d.path().join("r.yml");
+    std::fs::write(
+        &p,
+        "version: 1
+resources:
+  - id: a
+    type: file
+    with: { path: /etc/app/a.conf, content: x }
+  - id: b
+    type: file
+    depends_on: [a]
+    when: resources.a.changed == false
+    with: { path: /etc/app/b.conf, content: y }
+  - id: c
+    type: file
+    depends_on: [{ id: b, allow_skipped: true }]
+    with: { path: /etc/app/c.conf, content: z }
+",
+    )
+    .unwrap();
+    let m = crate::model::load_model(&p).unwrap();
+    let opts = crate::engine::RunOptions {
+        mode: Mode::Plan,
+        sudo: false,
+        target: crate::engine::TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(
+            crate::executor::FakeTarget::rocky9()
+                .with_fake_fs()
+                .as_root()
+                .with_fs_dir("/etc")
+                .with_fs_dir("/etc/app"),
+        ),
+    };
+    let rep = crate::engine::Engine::new(m.clone(), opts)
+        .unwrap()
+        .run()
+        .unwrap();
+    // `b` is skipped in this plan (a changes); it is marked all the same.
+    let b = rep.resources.iter().find(|r| r.id == "b").unwrap();
+    assert_eq!(
+        b.disposition,
+        crate::result::Disposition::SkippedByCondition
+    );
+    let content = super::engine::content_object(
+        &st,
+        &key,
+        "web01",
+        &m,
+        &rep,
+        &super::engine::RiskLog::default(),
+    );
+    let refs = |id: &str| {
+        content["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()["fact_refs"]
+            .clone()
+    };
+    assert_eq!(refs("a"), json!([]));
+    assert_eq!(refs("b"), json!(["unbound:resources.a"]));
+    assert_eq!(refs("c"), json!(["unbound:allow_skipped.b"]));
+    let e = approval::check_inputs_binding(&content).unwrap_err();
+    assert!(e.contains("refused_until_approved_plan_binding"), "{e}");
+}
+
 /// v1.18.0 F1 + F4: a request and a record bind the facts each resource
 /// reads (`inputs_schema`, per resource `fact_refs` and `inputs_digest`).
 /// With a valid MAC (as an older Sinter, or a hand edit with the key, would

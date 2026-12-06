@@ -62,6 +62,11 @@ pub fn check_inputs_binding(content: &J) -> std::result::Result<(), String> {
             let Some(p) = p.as_str() else {
                 return Err("malformed (a fact reference is not a string)".into());
             };
+            // v1.18.0 W1: what an approval cannot bind (resource results,
+            // allow_skipped), marked by the request writer.
+            if let Some(why) = crate::facts::binding_marker_refusal(p) {
+                return Err(why);
+            }
             if crate::facts::path_refused(p, crate::facts::ApprovalPath::Local) {
                 return Err(format!(
                     "refused (refused_volatile_fact / refused_unknown_fact: a resource references facts.{}, which an approval cannot bind)",

@@ -38,10 +38,18 @@ pub struct ResourceDecl {
     pub when: Option<String>,
     pub loop_values: Option<Vec<Value>>,
     pub depends_on: Vec<String>,
+    /// The `depends_on` entries written `{ id: <id>, allow_skipped: true }`
+    /// (v1.18.0 W1, design §12.2, OD-W1): a dependency that was skipped by
+    /// its own `when` (`skipped_by_condition`, nothing else) counts as
+    /// satisfied. Every id here is also in `depends_on`.
+    pub allow_skipped: Vec<String>,
     pub notify: Vec<String>,
     pub sensitive: bool,
     pub origin: String,
 }
+
+/// The fields of a `depends_on` entry written as a map (v1.18.0 W1).
+pub const DEPENDS_ON_ENTRY_FIELDS: &[&str] = &["id", "allow_skipped"];
 
 #[derive(Debug, Clone)]
 pub struct HandlerDecl {

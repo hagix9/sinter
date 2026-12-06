@@ -150,7 +150,7 @@ pub(crate) fn frozen_part(r: &crate::model::FrozenResource) -> std::result::Resu
         Some(v) => typed(v)?,
         None => J::Null,
     };
-    Ok(json!({
+    let mut body = json!({
         "id": r.id,
         "type": r.type_,
         "declared_with": declared,
@@ -178,7 +178,17 @@ pub(crate) fn frozen_part(r: &crate::model::FrozenResource) -> std::result::Resu
         },
         "plugin_origin": r.plugin_origin.as_ref().map(|o| o.to_json()),
         "fact_refs": r.fact_refs.all(),
-    }))
+    });
+    // v1.18.0 W1: only when present, so the bodies (and model digests) of
+    // every other resource are unchanged. No approval path accepts it
+    // (`facts::binding_refusals`); this only keeps the declared part whole.
+    if !r.allow_skipped.is_empty() {
+        body["allow_skipped"] = json!(r.allow_skipped);
+    }
+    if !r.resource_refs.is_empty() {
+        body["resource_refs"] = json!(r.resource_refs);
+    }
+    Ok(body)
 }
 
 /// One resource of an approved plan.

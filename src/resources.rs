@@ -3510,6 +3510,7 @@ impl Engine {
             absent_vars: Some(&self.absent_vars),
             facts: Some(&self.facts),
             registers: Some(&self.registers),
+            resources: None,
             item: None,
             result: Some(&fields),
             template: None,
@@ -6256,6 +6257,11 @@ impl Engine {
     fn present_package_deps(&self, res: &FrozenResource) -> Result<Vec<String>> {
         let mut found = Vec::new();
         for dep in &res.depends_on {
+            // v1.18.0 W1: an allow_skipped dependency skipped in this run
+            // installs nothing.
+            if self.skipped_in_this_run(res, dep) {
+                continue;
+            }
             if let Some(d) = self.model.resources.iter().find(|r| &r.id == dep) {
                 if d.type_ == "package" {
                     if let Some(value) = d.with.get("state") {

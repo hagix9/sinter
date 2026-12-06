@@ -3069,6 +3069,13 @@ impl Env {
         // probes; a forged request is planned without its (unreferenced)
         // probes, so the approver and the runner are the ones that refuse.
         model.probes.clear();
+        // v1.18.0 W1: the same for resource results and allow_skipped (a
+        // forged plan of such a `when` records an error, OD-W2), so the
+        // approver and the runner are the ones that refuse.
+        for r in &mut model.resources {
+            r.resource_refs.clear();
+            r.allow_skipped.clear();
+        }
         let report = crate::engine::Engine::new(
             model.clone(),
             RunOptions {
@@ -5857,10 +5864,13 @@ fn h1_cli_still_applies_a_templated_path() {
 /// MCP the request is refused before any contact and nothing is stored.
 #[test]
 fn e0_reserved_namespaces_are_refused_before_contact() {
+    // v1.18.0 W1: `resources.<id>` is a reference now; `outputs` stays
+    // reserved. A `resources.<id>` that is not a direct dependency is a load
+    // error (below, and tests/when_w1.rs for the tunnel refusal of the
+    // allowed form).
     for when in [
-        "resources.web.changed",
         "outputs.app.web.addr == \"x\"",
-        "vars.v ?? resources.web.changed",
+        "vars.v ?? outputs.app.web.addr",
     ] {
         let recipe = format!(
             "version: 1\nvars:\n  v:\n    value: true\nresources:\n  - id: f\n    type: file\n    when: {when:?}\n    with:\n      path: /etc/app/a.conf\n      content: x\n"
@@ -5872,6 +5882,25 @@ fn e0_reserved_namespaces_are_refused_before_contact() {
         let e = env_with(true, "", &recipe);
         let m = request_err_in(&e, "app.yaml", None);
         assert!(m.contains("reserved_namespace"), "{when}: {m}");
+    }
+    for when in ["resources.web.changed", "vars.v ?? resources.web.changed"] {
+        let recipe = format!(
+            "version: 1\nvars:\n  v:\n    value: true\nresources:\n  - id: f\n    type: file\n    when: {when:?}\n    with:\n      path: /etc/app/a.conf\n      content: x\n"
+        );
+        match super::plan::load_for_host("a.yaml", &recipe, None, "web01") {
+            Err(er) => assert!(
+                er.message.contains("must be listed directly in depends_on"),
+                "{when}: {}",
+                er.message
+            ),
+            Ok(_) => panic!("{when}: a resources reference without depends_on loaded"),
+        }
+        let e = env_with(true, "", &recipe);
+        let m = request_err_in(&e, "app.yaml", None);
+        assert!(
+            m.contains("must be listed directly in depends_on"),
+            "{when}: {m}"
+        );
     }
     // Since v1.18.0 F3 `probes.<name>.<field>` is a reference, not a reserved
     // name: an undeclared probe is a load error, refused through the tunnel
@@ -6271,6 +6300,168 @@ fn f1f4_approver_cosign_and_runner_refuse_new_facts_before_contact() {
         let why = reason_of(&e, &d);
         assert!(why.contains(want), "{}", why);
     }
+}
+
+// ---------------------------------------------------------------------------
+// v1.18.0 W1 (design §12.4, §11.7; Owner instruction 2026-12-06 #4 §3.5):
+// a recipe that reads `resources.<id>.*` or lists an `allow_skipped`
+// dependency is refused at every tunnel point before any contact
+// (`refused_until_approved_plan_binding`), and a plan with an error (OD-W2)
+// is refused by the request tool, the approver and the runner.
+// ---------------------------------------------------------------------------
+
+const W1_CHANGED_RECIPE: &str = "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/app/base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    when: resources.base.changed\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+const W1_ALLOW_RECIPE: &str = "version: 1\nresources:\n  - id: base\n    type: file\n    when: facts.os.family == \"debian\"\n    with:\n      path: /etc/app/base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [{ id: base, allow_skipped: true }]\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n";
+/// A resource result in a `with` value.
+const W1_MODE_RECIPE: &str = "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/app/base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    with:\n      path: /etc/app/app.conf\n      content: \"{{ resources.base.status }}\\n\"\n";
+/// A `when` that fails at run time (OD-W2).
+const W1_PLAN_ERROR_RECIPE: &str = "version: 1\nvars:\n  l:\n    value: [1]\nresources:\n  - id: app-conf\n    type: file\n    when: vars.l[3] == 1\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n  - id: other\n    type: file\n    with:\n      path: /etc/app/other.conf\n      content: \"x\\n\"\n";
+
+fn w1_cases() -> [(&'static str, &'static str); 3] {
+    [
+        (
+            W1_CHANGED_RECIPE,
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*",
+        ),
+        (
+            W1_ALLOW_RECIPE,
+            "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped",
+        ),
+        (
+            W1_MODE_RECIPE,
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*",
+        ),
+    ]
+}
+
+#[test]
+fn w1_request_tool_refuses_resource_results_and_plan_errors() {
+    for (recipe, want) in w1_cases() {
+        let e = env_with(true, "", recipe);
+        let (st, contacts) = e.mcp_counting();
+        let v = e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": "app.yaml", "targets": ["web01"]}),
+        );
+        assert_eq!(v["_is_error"], true, "{}", v);
+        let m = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(m.contains(want), "{}", m);
+        assert_eq!(e.requests_stored(), 0, "no request stored");
+        assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+    }
+    // S-1: a resource result where a literal is required (`mode`) is
+    // refused by the literal rule before anything else.
+    let e = env_with(
+        true,
+        "",
+        &W1_MODE_RECIPE.replace(
+            "      content: \"{{ resources.base.status }}\\n\"\n",
+            "      content: x\n      mode: \"{{ resources.base.changed }}\"\n",
+        ),
+    );
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(
+        m.contains("mode must be a quoted four-digit octal string"),
+        "{m}"
+    );
+    // OD-W2: the plan records the error and returns; the request tool
+    // refuses it (the plan has to run to find it), and stores nothing.
+    let e = env_with(true, "", W1_PLAN_ERROR_RECIPE);
+    let (st, _) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    let m = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        m.contains("app-conf: its plan failed") || m.contains("the read-only plan did not succeed"),
+        "{}",
+        m
+    );
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    // The same recipe without the error is requested as before.
+    let e = env_with(
+        true,
+        "",
+        &W1_PLAN_ERROR_RECIPE.replace("vars.l[3]", "vars.l[0]"),
+    );
+    let (st, _) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    assert_eq!(e.requests_stored(), 1);
+}
+
+#[test]
+fn w1_approver_cosign_and_runner_refuse_resource_results_before_contact() {
+    // (A resource result in a `with` value cannot even be forged into a
+    // bound plan: the engine has no resource results on an approval path.)
+    for (recipe, want) in w1_cases().into_iter().filter(|(r, _)| *r != W1_MODE_RECIPE) {
+        let e = env_with(true, "", recipe);
+        let req = e.forge_request("app.yaml", None, None);
+        e.store_request(&req);
+        let ctx = e.approver(super::now());
+        let m = match approve::prepare(&ctx, &req.request_id, None) {
+            Ok(_) => panic!("prepare accepted {}", recipe),
+            Err(er) => er.message,
+        };
+        assert!(m.contains(want), "prepare: {}", m);
+        assert!(std::fs::read_dir(e.file("approvals"))
+            .unwrap()
+            .next()
+            .is_none());
+        let d = e.signed_snapshot(&req);
+        let m = approve::cosign(&ctx, &d, &e.key2, |_, _| Ok(true))
+            .err()
+            .map(|er| er.message)
+            .unwrap_or_default();
+        assert!(m.contains(want), "cosign: {}", m);
+        let replanned = Arc::new(Mutex::new(false));
+        let flag = replanned.clone();
+        let r = e.hooked_runner(Mode::Plan, Box::new(move || *flag.lock().unwrap() = true));
+        let out = r.process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+        assert!(!*replanned.lock().unwrap(), "no re-plan (no contact)");
+        assert_eq!(e.applies(), 0, "nothing applied");
+        let why = reason_of(&e, &d);
+        assert!(why.contains(want), "{}", why);
+    }
+}
+
+/// OD-W2 × the approver and the runner: a request whose plan holds an
+/// error (stored without the request tool's check) is not approved; a
+/// validly signed approval of it is refused by the runner's re-plan before
+/// anything is applied.
+#[test]
+fn w1_approver_and_runner_refuse_a_plan_with_an_error() {
+    let e = env_with(true, "", W1_PLAN_ERROR_RECIPE);
+    let req = e.forge_request("app.yaml", None, None);
+    e.store_request(&req);
+    let ctx = e.approver(super::now());
+    let m = match approve::prepare(&ctx, &req.request_id, None) {
+        Ok(_) => panic!("prepare accepted a plan with an error"),
+        Err(er) => er.message,
+    };
+    assert!(m.contains("app-conf: plan_failed"), "prepare: {}", m);
+    let d = e.signed_snapshot(&req);
+    let r = e.hooked_runner(Mode::Apply, Box::new(|| ()));
+    let out = r.process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "refused", "{:?}", out);
+    assert_eq!(e.applies(), 0, "nothing applied");
+    let why = reason_of(&e, &d);
+    assert!(
+        why.contains("its plan failed")
+            || why.contains("plan_failed")
+            || why.contains("did not succeed"),
+        "{}",
+        why
+    );
 }
 
 /// The same recipe gives the same refusal (code, resource, fact) at each

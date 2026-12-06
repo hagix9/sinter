@@ -1610,6 +1610,7 @@ impl Ctx<'_, '_> {
             absent_vars: self.base.absent_vars,
             facts: self.base.facts,
             registers: self.base.registers,
+            resources: self.base.resources,
             item: self.base.item,
             result: None,
             template: Some(&self.tmap),

@@ -749,7 +749,8 @@ fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl
         Some(Value::List(l)) => Some(l.clone()),
         Some(_) => return Err(SinterError::schema(format!("{}: loop must be a list", ctx))),
     };
-    let depends_on = string_list(map.get("depends_on"), &format!("{}: depends_on", ctx))?;
+    let (depends_on, allow_skipped) =
+        depends_list(map.get("depends_on"), &format!("{}: depends_on", ctx))?;
     let notify = string_list(map.get("notify"), &format!("{}: notify", ctx))?;
     let sensitive = match map.get("sensitive") {
         None => false,
@@ -769,6 +770,7 @@ fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl
         when,
         loop_values,
         depends_on,
+        allow_skipped,
         notify,
         sensitive,
         origin: origin.to_string(),
@@ -1030,6 +1032,78 @@ fn printable_token(s: &str) -> String {
     } else {
         "<invalid>".to_string()
     }
+}
+
+/// `depends_on`: a list whose entries are a resource id, or (v1.18.0 W1,
+/// design §12.2) a map `{ id: <id>, allow_skipped: <bool> }`. Returns the
+/// ids in order and the ids written with `allow_skipped: true`. An id listed
+/// more than once where one of the entries is a map is refused (it could
+/// otherwise be both plain and allow_skipped); plain duplicates keep their
+/// old meaning.
+fn depends_list(v: Option<&Value>, ctx: &str) -> Result<(Vec<String>, Vec<String>)> {
+    let Some(v) = v else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let Value::List(l) = v else {
+        return Err(SinterError::schema(format!("{}: must be a list", ctx)));
+    };
+    let mut ids = Vec::with_capacity(l.len());
+    let mut allow = Vec::new();
+    let mut mapped: Vec<String> = Vec::new();
+    for item in l {
+        let (id, allowed) = match item {
+            Value::Str(s) => (s.clone(), false),
+            Value::Map(m) => {
+                only_fields(m, crate::ir::DEPENDS_ON_ENTRY_FIELDS, ctx)?;
+                let id = match m.get("id") {
+                    Some(Value::Str(s)) => s.clone(),
+                    _ => {
+                        return Err(SinterError::schema(format!(
+                            "{}: an entry written as a map needs id, a string",
+                            ctx
+                        )))
+                    }
+                };
+                let allowed = match m.get("allow_skipped") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => {
+                        return Err(SinterError::schema(format!(
+                            "{}: allow_skipped must be a boolean",
+                            ctx
+                        )))
+                    }
+                };
+                if ids.contains(&id) {
+                    return Err(SinterError::schema(format!(
+                        "{}: {} is listed more than once",
+                        ctx,
+                        printable_token(&id)
+                    )));
+                }
+                mapped.push(id.clone());
+                (id, allowed)
+            }
+            _ => {
+                return Err(SinterError::schema(format!(
+                    "{}: entries must be strings or {{ id, allow_skipped }} maps",
+                    ctx
+                )))
+            }
+        };
+        if mapped.contains(&id) && ids.contains(&id) {
+            return Err(SinterError::schema(format!(
+                "{}: {} is listed more than once",
+                ctx,
+                printable_token(&id)
+            )));
+        }
+        if allowed {
+            allow.push(id.clone());
+        }
+        ids.push(id);
+    }
+    Ok((ids, allow))
 }
 
 fn string_list(v: Option<&Value>, ctx: &str) -> Result<Vec<String>> {

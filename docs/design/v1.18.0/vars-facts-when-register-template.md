@@ -1730,6 +1730,40 @@ unavailable)` のように理由を出す。sensitive なら名前も伏せる�
 - 工数 3.5〜4.5 人日（M-6 の 4 か所の拒否 0.5 を含む）。依存: E0、F1（例のため）、F3 / F4
   （probe の Unknown の理由）。
 
+### 12.9 実装の状況（v1.18.0 W1、branch work/v1.18.0-w1）
+
+状態（2026-12-06）: 実装とテストを完了（ローカルの commit のみ。未リリース、実機は未確認、独立監査は未実施）。
+OD-W1〜W3 は推奨どおり、承認の経路は Owner 指示 2026-12-06 #4 §3.5（F3 の案 B と同じ拒否。承認の形式は
+変えない）。DESIGN §9.1。実装の報告は
+`<PROJECT_ROOT>/audit-artifacts/v1.18.0-impl/w1/IMPLEMENTATION-REPORT.md`。この節の記述との差と補足:
+
+- `status` の値に `blocked`（依存先が blocked_by_dependency / fail-fast）を足した。when は依存の判定の前に
+  評価するので、blocked の依存先を読む式が値を持つ必要がある。§12.2 の `unknown` は文字列ではなく
+  三値の Unknown（理由 `apply_time_value`）にした（Unknown を値として比較できないようにするため）。
+- plan では、実行される資源の `status` を Unknown にした（成功するかは apply が実行して初めて分かる）。
+  `changed` は plan の予測（例: 内容の違う file は true）、skip・blocked・guard_satisfied は plan で決まる。
+  plan が unknown の資源（plan で実行しない command など）は全フィールドが Unknown。
+- `skipped_reason` は skip なら `"when_false"`、それ以外は null。null は文字列と比較できない（E0）ので、
+  `is null` か `?? ""` で読む。
+- `resources.<id>` は `changed_when` では拒否（register と同じ）。ループの実体（`x[0]`）と plugin が展開する
+  資源の id は読めない（直接 `depends_on` の規則のため）。
+- §12.3 の text の理由は既存の表示（`condition evaluated to false`、`condition is Unknown in plan (...)`）の
+  まま変えていない。condition の記録は plan / apply の JSON と MCP の plan に出し、audit の JSON と Tunnel の
+  host plan には入れない（承認の形式を変えないため。§16 の W1 行の「observed に条件の結果」は実施しない）。
+- OD-W2 は when の実行時エラーだけに適用した。E0 の実行全体の予算（20,000,000）を使い切ったときは、
+  一つの式の誤りではないので、今までどおり plan 全体を止める。plan のその他のエラー（資源の plan 自体の
+  失敗の扱い）は変えていない。
+- OD-W3 の型の検査は when に限った（両辺の型が静的に分かる比較の不一致、`&&` / `||` / `!` の
+  非 boolean の被演算子、非 boolean の条件）。変更記録は DESIGN §9.1 の末尾。
+- 承認の経路: `facts::binding_refusals`（`approval_path_refusals` の先頭でも呼ぶ）が、`resources.<id>` を
+  どこかで読む資源と `allow_skipped` を `refused_until_approved_plan_binding` で拒否する。ローカルの
+  `plan --approval-request` / `apply --approval`、Tunnel の依頼・承認者・co-sign・runner、engine の 2 か所の
+  ガード（承認の経路の run では `resources` を scope に入れない）。F3 と違い `sinter approve` でも拒否する:
+  依頼の既存の `fact_refs` に印（`unbound:resources.<id>`、`unbound:allow_skipped.<id>`）を入れ、
+  依頼の検査（書き込みと `sinter approve`）がこれを拒否する（古い Sinter は未知の fact として拒否）。
+  error を含む plan は、ローカルの依頼と `sinter approve` と Tunnel の承認者で `approved_plan::unusable`
+  （plan_failed）、Tunnel の依頼と runner で `policy::plan_refusals` により拒否する（§12.4 M-6）。
+
 ---
 
 ## 13. R1 register の拡張
@@ -1822,6 +1856,8 @@ plan で unknown になる資源を含む依頼は、この規則で承認でき
   参照するレシピは Tunnel とローカル承認で拒否する**（§11.7）。AB1 の後に許すかどうかは
   §18 OD-R2（推奨: AB1 の後に許す。`inputs_digest` に参照した `observed.*` を入れ、AB1 で
   資源ごとに比べる）。
+  **注（2026-12-06）: OD-R2 は Owner 指示 2026-12-06 #4 で取り消された**（§18 の表の後の注）。AB1 の後も
+  `registers.*` と `resources.<id>` は承認の経路で拒否する。`resources.<id>` の拒否は W1 で実装済み（§12.9）。
 - 承認の範囲は、上の「unknown の plan は承認できない」規則でも守られる。
 
 ### 13.8 テスト計画、工数、依存
@@ -2207,7 +2243,7 @@ resources:
 | V3 秘密の変数 | なし（Tunnel では拒否） | — |
 | F1 / F2 facts | 資源の記録の `inputs_digest` | 今は plan のし直しのホスト全体の比較だけ。SR1 の後は plan のし直しのスナップショットを apply で再利用（§11.8）。SR1 までは新しい facts を承認の経路で拒否、volatile な値は `with` などで常に拒否（§11.7）。AB1 の後は資源ごと |
 | F3 / F4 probes | 同上。`probes` の宣言はレシピの本文 | 同上（SR1 までは `probes.*` を承認の経路で拒否）。`read`・`digest`・範囲外のパスは MCP / Tunnel で拒否（§10.6）。`refresh: on_use` は AB1 まで拒否（§11.7） |
-| W1 when | 記録の `observed` に条件の結果 | 同上。`resources.<id>` と `allow_skipped` は AB1 まで拒否。OD-W2 を採るなら error を含む plan を 4 か所で拒否（§12.4） |
+| W1 when | 記録の `observed` に条件の結果（**実装では入れていない**。承認の形式を変えないため。§12.9） | 同上。`resources.<id>` と `allow_skipped` は承認の経路で拒否（**AB1 の後も拒否**。Owner 指示 2026-12-06 #4 §3.5、§12.9）。OD-W2 を採ったので error を含む plan を 4 か所で拒否（§12.4、実装済み） |
 | R1 register | `inputs_digest` に参照した `observed.*` | `registers.*` は AB1 まで拒否（§13.7） |
 | SR1 | なし（runner の中の受け渡し） | plan のし直しのスナップショットを apply の Engine に渡し、`boot.id` と `hostname` で同じホストを確認（§11.8） |
 | AB1 | 承認した plan の資源ごとの記録を apply の Engine に渡す | 資源ごとに変更の直前で照合（§11.6） |
@@ -2396,6 +2432,13 @@ P0（2〜3）と P1（6〜8）を含む。残りの P2〜P8 は **37〜51 人日
 | OD-P1 | `postgresql_cluster` の Tunnel での扱い | 拒否（`ALWAYS_REFUSED` に明示） / high で許可 | v1.18.0 では拒否 |
 | OD-P2 | 専用の資源を Core の型にする | Core / 将来の plugin | Core |
 | OD-P3 | initdb の「空でないディレクトリの拒否」を実機で確かめられない場合の PG1b（R1 で追加。L-7） | 残る窓を文書に書いて PG1b を出す / PG1b を出さず PG1a だけにする（案 B-min） | PG1a だけにする（確かめられない防御を前提にしない） |
+
+**OD-R2 の取り消し（Owner 指示 2026-12-06 #4）**: 上の表の OD-R2（「AB1 が独立監査を通った後に
+Tunnel で command 以外の register と `resources.<id>` を許す」）と §18.1 の OD-R2 の判断は**取り消された**。
+AB1 の後も、承認と apply の間で安全に拘束できると証明できない W1 / R1 の動的な値（`resources.<id>.*`、
+`allow_skipped`、`registers.*`）は、依頼・承認者・Tunnel の runner・ローカル承認の apply の 4 か所で拒否する
+（`sinter approve` の側でも拒否する）。承認の形式の変更、自動の緩和、Tunnel の権限の拡大はしない。
+W1 の実装は §12.9。
 
 plugin-platform §15.2 の暫定制約 2（展開する型の `{{ }}` の拒否）は、**この設計の判断事項に
 含めない**。この要望を理由に緩めないため。

@@ -309,6 +309,20 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
             );
         }
     }
+    // v1.18.0 W1: audit runs no resource, so every `resources.<id>.*` is
+    // Unknown (known only once apply runs), never a guessed status; its
+    // consumers are NOT_AUDITABLE, like those of a register.
+    for res in &engine.model.resources {
+        let v = EvalVal::unknown_because(
+            crate::expressions::UnknownReason::ApplyTimeValue,
+            Some(res.id.clone()),
+        );
+        let fields = crate::expressions::RESOURCE_FIELDS
+            .iter()
+            .map(|f| (f.to_string(), v.clone()))
+            .collect();
+        engine.resource_views.insert(res.id.clone(), fields);
+    }
     let mut results: Vec<AuditResourceResult> = Vec::new();
     // Dependency order is preserved for report ordering (§10) — the model is
     // already validated acyclic — but no dependency gates an observation:
@@ -394,6 +408,19 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
                 "when condition is unknown{}",
                 crate::engine::unknown_reason_text(Some(&info))
             ));
+            return r;
+        }
+        // v1.18.0 W1: a resource result (`resources.<id>.*`) exists only
+        // once apply runs that resource.
+        Ok((None, Some(info)))
+            if info.reason == crate::expressions::UnknownReason::ApplyTimeValue =>
+        {
+            let mut r =
+                AuditResourceResult::base(res, AuditResourceStatus::NotAuditable, sensitive);
+            r.reason = Some(
+                "when condition is unknown: it reads a resource result, which only apply produces"
+                    .to_string(),
+            );
             return r;
         }
         Ok((None, _)) => {

@@ -1378,6 +1378,8 @@ fn p3_res() -> crate::model::FrozenResource {
         with: Default::default(),
         when: None,
         depends_on: vec![],
+        allow_skipped: Default::default(),
+        resource_refs: Default::default(),
         notify: vec![],
         sensitive: false,
         derived_sensitive: false,

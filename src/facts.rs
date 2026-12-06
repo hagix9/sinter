@@ -720,8 +720,13 @@ pub enum ApprovalPath {
 /// * `refused_until_approved_plan_binding` (v1.18.0 F3, design §11.7,
 ///   Owner instruction 2026-12-06 #2 §4.3 option B): a recipe that declares
 ///   probes, on either path ([`crate::probes::approval_refusal`]). Probe
-///   values are not bound to an approval in this version. W1 / R1 would add
-///   further triggers.
+///   values are not bound to an approval in this version.
+/// * `refused_until_approved_plan_binding` (v1.18.0 W1, design §11.7,
+///   §12.4, Owner instruction 2026-12-06 #4 §3.5): a resource that reads
+///   `resources.<id>.*` anywhere, or a `depends_on` entry with
+///   `allow_skipped: true` ([`binding_refusals`]). A resource result exists
+///   only once the run reaches it, and how a skip lets the resources after
+///   it run is not bound to an approval in this version.
 ///
 /// The tunnel's interim `refused_until_snapshot_reuse` was lifted by
 /// v1.18.0 AB1 (both paths bind `inputs_digest` and reuse the snapshot).
@@ -729,12 +734,101 @@ pub enum ApprovalPath {
 /// The CLI apply without an approval, plan, audit and the MCP are not
 /// approval paths and refuse nothing here.
 pub fn approval_path_refusals(model: &crate::model::Model, path: ApprovalPath) -> Vec<String> {
-    let mut out = Vec::new();
-    out.extend(crate::probes::approval_refusal(model));
+    let mut out = binding_refusals(model);
     for r in &model.resources {
         out.extend(resource_refusals(&r.id, &r.fact_refs, path));
     }
     out
+}
+
+/// The reason code of what an approval cannot bind in this version (F3
+/// probes, W1 resource results and `allow_skipped`).
+pub const UNBOUND: &str = "refused_until_approved_plan_binding";
+
+/// What no approval path accepts because its value is not bound to an
+/// approval in this version, one message per cause, each starting with
+/// [`UNBOUND`] (empty: nothing). The one rule shared by every approval
+/// path: the local `plan --approval-request` and `apply --approval`
+/// ([`approval_path_refusals`]), the tunnel request tool, approver, co-sign
+/// and runner (`operate::policy::refusals`), and the engine of a plan that
+/// writes or checks an approval binding and of an approval path's re-plan
+/// and apply, before anything is contacted.
+///
+/// * v1.18.0 F3: a recipe that declares probes.
+/// * v1.18.0 W1: a resource that reads `resources.<id>.*` (where it is
+///   written does not matter: `when`, a `with` value, a template body), and
+///   a `depends_on` entry with `allow_skipped: true`.
+///
+/// `sinter approve` cannot see the recipe: a request for such a recipe is
+/// never written, and if one were, the markers [`binding_markers`] puts in
+/// its `fact_refs` refuse it there too ([`binding_marker_refusal`]).
+pub fn binding_refusals(model: &crate::model::Model) -> Vec<String> {
+    let mut out = Vec::new();
+    out.extend(crate::probes::approval_refusal(model));
+    for r in &model.resources {
+        if !r.resource_refs.is_empty() {
+            out.push(format!(
+                "{}: {}: it reads resources.{{{}}}.*; a resource result is known only when the run reaches it and is not bound to an approval in this version, so it cannot be used on an approval path (use plan and apply without an approval)",
+                UNBOUND,
+                crate::diff::sanitize_line(&r.id),
+                r.resource_refs
+                    .iter()
+                    .map(|x| crate::diff::sanitize_line(x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !r.allow_skipped.is_empty() {
+            out.push(format!(
+                "{}: {}: depends_on lists {} with allow_skipped; which resources run after a skip is not bound to an approval in this version, so it cannot be used on an approval path (use plan and apply without an approval)",
+                UNBOUND,
+                crate::diff::sanitize_line(&r.id),
+                r.allow_skipped
+                    .iter()
+                    .map(|x| crate::diff::sanitize_line(x))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    out
+}
+
+/// The prefix of a marker in a local approval request's `fact_refs`
+/// (v1.18.0 W1). It can never be a fact path (fact paths are names joined
+/// by `.`), so an approver that does not know it refuses it as an unknown
+/// fact, and one that does refuses it as [`UNBOUND`].
+pub const BINDING_MARKER: &str = "unbound:";
+
+/// The markers a local approval request lists in a resource's `fact_refs`
+/// for what [`binding_refusals`] refuses about it (v1.18.0 W1): one per
+/// `resources.<id>` it reads and per `allow_skipped` dependency. A request
+/// with a marker is never written (the request check refuses it), and
+/// `sinter approve` refuses one, so the approver side refuses W1 values
+/// although it never sees the recipe (no change of the request format).
+pub fn binding_markers(r: &crate::model::FrozenResource) -> Vec<String> {
+    let mut out: Vec<String> = r
+        .resource_refs
+        .iter()
+        .map(|x| format!("{}resources.{}", BINDING_MARKER, x))
+        .collect();
+    out.extend(
+        r.allow_skipped
+            .iter()
+            .map(|x| format!("{}allow_skipped.{}", BINDING_MARKER, x)),
+    );
+    out
+}
+
+/// The refusal of one `fact_refs` entry of a local approval request that is
+/// a [`binding_markers`] marker (`None`: not a marker).
+pub fn binding_marker_refusal(p: &str) -> Option<String> {
+    let rest = p.strip_prefix(BINDING_MARKER)?;
+    Some(format!(
+        "refused ({}: a resource reads {}, which is not bound to an approval in this version)",
+        UNBOUND,
+        crate::diff::sanitize_line(rest)
+    ))
 }
 
 /// [`approval_path_refusals`] for one resource.
