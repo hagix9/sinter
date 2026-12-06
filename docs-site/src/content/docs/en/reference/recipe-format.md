@@ -398,7 +398,7 @@ a path read-only (see [audit](/en/reference/cli/)).
 | `with` | yes | map | Type-specific parameters (see each resource page). |
 | `when` | no | string | Boolean expression gating this resource and dependents. |
 | `loop` | no | list | Expand once per item; `{{ item }}` in fields. |
-| `depends_on` | no | list | Resource ids that must complete first. |
+| `depends_on` | no | list | Resource ids that must complete first. From v1.18.0 an entry may also be `{ id: <id>, allow_skipped: true }` (see [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)). |
 | `notify` | no | list | Handler ids triggered on change. |
 | `sensitive` | no | bool | Redact all of this resource's values. |
 
@@ -444,7 +444,8 @@ Used in `when`, `changed_when`, and interpolation:
 - Inputs: `vars.<name>`, `facts.hostname`, `facts.os.name`,
   `facts.os.family`, `facts.os.version`, `facts.os.version_major`,
   `facts.arch`, `registers.<name>.<field>`, `item`, `result.<field>` (in
-  `changed_when`).
+  `changed_when`), and from v1.18.0 `resources.<id>.<field>` (see
+  [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)).
 - `facts.os.version_major` (v1.5.1) is an **integer**: the part of
   `VERSION_ID` before the first `.` (`8.10` → `8`, `24.04` → `24`). It exists
   only when `VERSION_ID` is a plain numeric version; otherwise using it is an
@@ -504,7 +505,7 @@ Used in `when`, `changed_when`, and interpolation:
   and apply are budgeted separately, so a run that planned successfully can
   stop in apply with `evaluation_limit` before the resource being evaluated
   changes (earlier resources stay applied).
-- `outputs` and `resources` are reserved names (*v1.18.0+*).
+- `outputs` is a reserved name (*v1.18.0+*).
 - `when`/`changed_when` must produce a boolean — no truthiness coercion.
 - Ordering comparisons apply only to numbers and strings; equality requires
   same-type operands (int/float may compare numerically).
@@ -519,7 +520,7 @@ v1.5.1; this section states it in one place):
 | Situation | Result |
 |-----------|--------|
 | `when` is false | The resource is `skipped_by_condition`. Its own condition is evaluated before its dependencies. |
-| A dependency was skipped by its `when` | The dependent is **blocked** (a skipped resource does not satisfy `depends_on`), unless the dependent's own `when` is false first. |
+| A dependency was skipped by its `when` | The dependent is **blocked** (a skipped resource does not satisfy `depends_on`), unless the dependent's own `when` is false first, or (from v1.18.0) the `depends_on` entry says `allow_skipped: true`. |
 | A `command` skipped by its `creates`/`removes` guard | Counts as **satisfied** for dependents; its `register` holds a not-executed result (`executed: false`, `exit_code: null`). |
 | A `when` reads `registers.<name>` of a producer skipped by its own `when` | **Error** (`undefined register`): apply fails that resource and stops; plan exits with a plan error. |
 | Plan | Commands do not run, so a `when` that reads a register is Unknown and the resource is reported unknown. |
@@ -539,6 +540,115 @@ Safe per-release branching (for example a step that exists only on EL8/EL9):
   fail-fast keep them in order, and a failure stops the run.
 - See [`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml) and [`epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml).
 
+### Resource results and `allow_skipped` (*v1.18.0+*)
+
+```yaml
+version: 1
+vars:
+  legacy: { type: bool, value: false }
+resources:
+  - id: legacy_conf
+    type: file
+    when: "vars.legacy"
+    with:
+      path: /etc/example/legacy.conf
+      content: "legacy = true\n"
+  - id: app_conf
+    type: file
+    depends_on:
+      - { id: legacy_conf, allow_skipped: true }
+    with:
+      path: /etc/example/app.conf
+      content: "legacy_conf = {{ resources.legacy_conf.status }}\n"
+  - id: reload_marker
+    type: file
+    when: "resources.app_conf.changed"
+    depends_on: [app_conf]
+    with:
+      path: /etc/example/reload-needed
+      content: "app.conf changed\n"
+```
+
+- `resources.<id>.<field>` (or `resources.<id>["field"]`) reads the result of
+  a resource that the run processed before this one. The fields are closed:
+  - `status`: `succeeded`, `failed`, `indeterminate`, `skipped`,
+    `guard_satisfied` or `blocked`;
+  - `changed`: a boolean;
+  - `skipped_reason`: `"when_false"` when the resource was skipped by its own
+    `when`, otherwise null.
+
+  Any other field is refused when the recipe loads (`unknown_field`), and so
+  is `resources` or `resources.<id>` used as a value.
+- **To test for a skip, write `resources.<id>.status == "skipped"`.** Do not
+  write `resources.<id>.skipped_reason == "when_false"`: when the resource was
+  not skipped the value is null, a null cannot be compared with a string, and
+  the condition fails with an error (plan reports that resource failed, apply
+  stops there). If you need the reason itself, write
+  `(resources.<id>.skipped_reason ?? "") == "when_false"` or
+  `resources.<id>.skipped_reason is null`.
+- The id must be listed directly in this resource's `depends_on` (the rule
+  for registers); otherwise the recipe is refused at load (exit 2). A loop
+  instance (`x[0]`) and a resource that a plugin expands cannot be named. A
+  condition never reads its own result or a later one.
+- A reference may be written in `when`, in a `with` value (`{{ }}`) and in a
+  template body (`{{ }}` with syntax 1, every expression with syntax 2;
+  `{% raw %}` and comments are text). `changed_when` may not read one
+  (`changed_when may not reference resources.*`): it reads only its own
+  `result`.
+- **Plan reads only what it can know.** A skip, a block and a satisfied guard
+  are decided in plan, and `changed` is the plan's prediction (a `file` whose
+  content differs: `true`). The `status` of a resource that will run is
+  Unknown in plan (`apply_time_value`): only apply knows whether it succeeds.
+  Every field of a resource whose plan is unknown (a `command` plan does not
+  run) or failed is Unknown as well. A condition that depends on such a value
+  makes the resource unknown (`?`) in plan; apply decides it with the real
+  result.
+- The values of a sensitive resource are sensitive. Audit has no resource
+  results: a `when` that reads one makes the resource `not_auditable`.
+- **`allow_skipped`.** A `depends_on` entry `{ id: <id>, allow_skipped: true }`
+  (only these two keys) treats only a skip of that dependency by its own
+  `when` (`skipped_by_condition`) as satisfied. A dependency that failed, is
+  indeterminate, blocked or unknown still blocks the dependent. A skipped
+  resource notifies no handler. A plain string entry keeps its meaning; an id
+  listed both as a map and again is refused.
+- **Condition records.** In the plan and apply JSON and in the MCP plan,
+  every resource whose `when` was evaluated has a
+  [`condition`](/en/reference/cli/#plan-and-apply) object. The text output is
+  unchanged.
+- **Type errors are found at load.** In a `when`, a comparison whose two
+  sides have known, incompatible types (`resources.a.changed == "yes"`), a
+  non-boolean operand of `&&`, `||` or `!`, and a non-boolean condition
+  (`when: "resources.a.status"`) are refused by `validate`, `plan` and
+  `apply` (exit 2). Before v1.18.0 such a recipe loaded and failed when the
+  condition was evaluated. Values whose type is known only when evaluated
+  (map values, facts, registers, `skipped_reason`) are checked then.
+- **A `when` error no longer stops the whole plan.** A `when` that cannot be
+  evaluated in plan (a missing key, an index past the end, a run-time type
+  error, the step limit) makes that resource `failed` with
+  `condition.result` `error`; the resources that depend on it are
+  `blocked_by_dependency`, every other resource is still planned, and the
+  plan ends `plan_error` (exit 4). Before v1.18.0 the plan stopped at that
+  resource. The run-wide `evaluation_limit` still stops the whole plan, and
+  apply is unchanged (the run stops at the failing resource).
+- **Not on an approval path.** A resource that reads `resources.<id>.*`, or a
+  `depends_on` entry with `allow_skipped`, is refused with
+  `refused_until_approved_plan_binding` before any host is contacted, on all
+  four approval paths:
+  - `plan --approval-request`: no request is written;
+  - `sinter approve`: it sees only the request, not the recipe, and refuses
+    the `unbound:resources.<id>` or `unbound:allow_skipped.<id>` marker the
+    request writer puts in it (an older Sinter refuses it as an unknown
+    fact); a request without the marker is still refused by `apply
+    --approval`;
+  - `apply --approval`: the approval stays unused;
+  - Tunnel apply: the request tool (no request is stored), the approver,
+    co-sign and the runner.
+
+  Use plain `plan` and `apply` for such a recipe. A plan with a `when` error
+  is never approved either (`approval_unusable` with `plan_failed`
+  locally; the tunnel refuses it after the plan, before a request is stored
+  and before anything is changed).
+
 ## Where each v1.18.0 feature can be used
 
 The plain CLI (`validate`, `plan`, `apply`, `audit`) supports everything on
@@ -556,6 +666,8 @@ changed, and a signed or local approval does not lift it.
 | `template` with `syntax: 2` | yes | yes; the syntax, template text and output are bound | refused (templates need `source:`) | refused (templates need `source:`) |
 | Resource Plugins (`nginx`, `apache`, `firewalld`) | yes | yes; each resource's applied content and its plugin origin are bound | refused (also for read-only plan and audit) | refused, including resources expanded from a plugin |
 | A resource whose plan is unknown (for example a `command` that would run, or one that reads `registers.*`) | yes | refused (`approval_unusable`): apply it without an approval | — | refused |
+| [Resource results](#resource-results-and-allow_skipped-v1180) (`resources.<id>.*`) and `allow_skipped` | yes | refused (`refused_until_approved_plan_binding`) before contact by `plan --approval-request` (no request written), `sinter approve` (through the `unbound:` marker in the request) and `apply --approval` (the approval stays unused) | yes; the plan records each `condition` | refused before contact (request tool, approver, co-sign, runner) |
+| A plan with a `when` error (the resource is `failed`, exit 4) | yes (exit 4) | refused (`approval_unusable`, `plan_failed`) | reported like the CLI | refused after the plan, before a request is stored or anything is changed |
 
 `when` and `register` keep the behaviour described in
 [Conditions, registers and dependencies](#conditions-registers-and-dependencies).

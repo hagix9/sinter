@@ -61,7 +61,7 @@ file.
 | `with` | yes | Type-specific; unknown fields are schema errors. |
 | `when` | no | Boolean expression (string). False: skipped. |
 | `loop` | no | List; one instance per item, `{{ item }}`; ids `id[0]`, `id[1]`, ... |
-| `depends_on` | no | Ids that must complete first. A loop instance is named `id[N]`. |
+| `depends_on` | no | Ids that must complete first. A loop instance is named `id[N]`. An entry may be `{ id: x, allow_skipped: true }` (v1.18.0+). |
 | `notify` | no | Handler ids, run once at the end of apply if this resource changed. |
 | `sensitive` | no | Redact this resource's values. |
 
@@ -74,7 +74,7 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 | Situation | Result |
 |---|---|
 | `when` is false | `skipped_by_condition`; evaluated before dependencies. |
-| A dependency was skipped by its `when` | The dependent is **blocked**, unless its own `when` is false first. |
+| A dependency was skipped by its `when` | The dependent is **blocked**, unless its own `when` is false first or the entry says `allow_skipped: true` (v1.18.0+). |
 | A `command` skipped by `creates` / `removes` | Satisfied for dependents; its register says `executed: false`. |
 | `when` reads the register of a producer that was skipped | Error (`undefined register`). |
 | In plan | Commands do not run, so a `when` reading a register is unknown. |
@@ -85,6 +85,32 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 - A resource that only needs release-specific steps to have run should be
   declared after them, not depend on them.
 
+Resource results (v1.18.0+):
+
+- `resources.<id>.status` (`succeeded`, `failed`, `indeterminate`,
+  `skipped`, `guard_satisfied`, `blocked`), `resources.<id>.changed`
+  (boolean) and `resources.<id>.skipped_reason` (`"when_false"` or null).
+  No other field. The id must be listed directly in `depends_on`; not a loop
+  instance or a plugin-expanded resource. Allowed in `when`, `with` values
+  and template bodies; refused in `changed_when`.
+- Test a skip with `resources.<id>.status == "skipped"`, never with
+  `skipped_reason == "when_false"` (null when not skipped; comparing null
+  with a string is an error). Use `(resources.<id>.skipped_reason ?? "")` if
+  the reason is needed.
+- In plan, skip / blocked / guard are known and `changed` is predicted; the
+  `status` of a resource that will run is Unknown (`apply_time_value`), so
+  a condition on it is unknown (`?`) in plan. Audit reports such a resource
+  `not_auditable`.
+- `allow_skipped: true` accepts only a `when` skip of that dependency;
+  failed, indeterminate, blocked and unknown still block.
+- In a `when`, known incompatible types (`resources.a.changed == "yes"`) and
+  non-boolean operands or conditions are load errors (exit 2). A `when` that
+  fails in plan makes only that resource `failed` (its dependents blocked,
+  the rest planned, exit 4).
+- Refused on every approval path (`refused_until_approved_plan_binding`,
+  before contact): `plan --approval-request`, `sinter approve`, `apply
+  --approval` and the tunnel. Use plain `plan` / `apply`.
+
 ## Expressions and interpolation
 
 - `{{ expression }}` inside strings. A field that is exactly one token keeps
@@ -92,7 +118,8 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 - Inputs: `vars.<name>`, `facts.hostname`, `facts.os.name`,
   `facts.os.family`, `facts.os.version`, `facts.os.version_major` (v1.5.1+,
   integer), `facts.arch`, `registers.<name>.<field>`, `item`,
-  `result.<field>` (in `changed_when`), `template.<name>` (templates).
+  `result.<field>` (in `changed_when`), `template.<name>` (templates),
+  `resources.<id>.<field>` (v1.18.0+, see above).
 - Facts added in v1.18.0: `facts.os.id`, `facts.os.id_like` (list),
   `facts.kernel.release`, `facts.kernel.version`, `facts.cpu.count`,
   `facts.memory.total_bytes`, `facts.swap.total_bytes`,
@@ -111,7 +138,10 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   `absent`; after a change that may affect it a probe is `probe_stale`
   ("known after apply") unless it says `refresh: on_use`.
 - Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
-  `&&` / `||` short-circuit. No functions, no bare identifiers.
+  `&&` / `||` short-circuit. v1.18.0+ adds `in` / `not in`, `??`,
+  `is null` / `is not null` and a closed set of functions (`defined`,
+  `length`, `lower`, `upper`, `trim`, `starts_with`, `ends_with`,
+  `version_compare`, `keys`, `values`, `items`). No bare identifiers.
 - `when` and `changed_when` must be strings that yield a boolean; there is no
   truthiness. A comparison with an unknown value is unknown, never guessed.
 

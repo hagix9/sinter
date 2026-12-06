@@ -53,7 +53,7 @@ handlers: []                     # 任意
 | `with` | はい | タイプ固有。未知のフィールドはスキーマエラー。 |
 | `when` | いいえ | 真偽式（文字列）。偽ならスキップ。 |
 | `loop` | いいえ | リスト。要素ごとに 1 インスタンス、`{{ item }}`。id は `id[0]`、`id[1]`…。 |
-| `depends_on` | いいえ | 先に完了すべき id。ループのインスタンスは `id[N]` で指定。 |
+| `depends_on` | いいえ | 先に完了すべき id。ループのインスタンスは `id[N]` で指定。`{ id: x, allow_skipped: true }` の要素も書ける（v1.18.0+）。 |
 | `notify` | いいえ | このリソースが変更されたとき apply の最後に一度実行するハンドラ id。 |
 | `sensitive` | いいえ | このリソースの値を伏せる。 |
 
@@ -65,7 +65,7 @@ handlers: []                     # 任意
 | 状況 | 結果 |
 |---|---|
 | `when` が偽 | `skipped_by_condition`。依存関係より先に評価される。 |
-| 依存先が自身の `when` でスキップされた | 依存するリソースは **blocked**（ただし自身の `when` が先に偽なら skip）。 |
+| 依存先が自身の `when` でスキップされた | 依存するリソースは **blocked**（ただし自身の `when` が先に偽なら skip、要素に `allow_skipped: true` があれば実行。v1.18.0+）。 |
 | `creates` / `removes` でスキップされた `command` | 依存側には満たされたものとして扱われ、register は `executed: false`。 |
 | スキップされた生成元の register を `when` が読む | エラー（`undefined register`）。 |
 | plan の場合 | コマンドは実行されないため、register を読む `when` は unknown。 |
@@ -75,6 +75,30 @@ handlers: []                     # 任意
   `when: "facts.os.version_major < 10 && registers.x.exit_code == 1"`。
 - リリース固有の手順が済んでいればよいだけのリソースは、依存させずにその後に
   宣言します。
+
+リソースの結果（v1.18.0+）:
+
+- `resources.<id>.status`（`succeeded`、`failed`、`indeterminate`、`skipped`、
+  `guard_satisfied`、`blocked`）、`resources.<id>.changed`（boolean）、
+  `resources.<id>.skipped_reason`（`"when_false"` か null）。ほかのフィールドは
+  ありません。id は `depends_on` に直接書く必要があります。ループの要素と
+  プラグインが展開したリソースは指定できません。`when`、`with` の値、テンプレートの
+  本文で使え、`changed_when` では拒否されます。
+- 飛ばされたかどうかは `resources.<id>.status == "skipped"` で確かめ、
+  `skipped_reason == "when_false"` とは書きません（飛ばされなかったときは null で、
+  null と文字列の比較はエラー）。理由が必要なら `(resources.<id>.skipped_reason ?? "")`。
+- plan では skip・blocked・guard は分かり、`changed` は予測です。実行される
+  リソースの `status` は Unknown（`apply_time_value`）なので、それに依る条件は
+  plan で unknown（`?`）です。audit ではそのリソースは `not_auditable` です。
+- `allow_skipped: true` が受け入れるのは、その依存先の `when` による skip だけです。
+  失敗、indeterminate、blocked、unknown は今までどおり止めます。
+- `when` の中で、型が分かっていて比較できないもの（`resources.a.changed == "yes"`）、
+  boolean でない被演算子や条件は読み込みのエラー（exit 2）です。plan で失敗した
+  `when` はそのリソースだけを `failed` にします（依存先は blocked、ほかは plan を続け、
+  exit 4）。
+- 承認のすべての経路で拒否されます（`refused_until_approved_plan_binding`、接続の前）:
+  `plan --approval-request`、`sinter approve`、`apply --approval`、tunnel。承認なしの
+  `plan` / `apply` を使います。
 
 ## 式と埋め込み
 
@@ -101,7 +125,9 @@ handlers: []                     # 任意
   影響しうる変更の後は、`refresh: on_use` でなければ `probe_stale`（apply の後に
   分かる）です。
 - 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。`&&` / `||` は
-  短絡評価。関数も裸の識別子もありません。
+  短絡評価。v1.18.0+ では `in` / `not in`、`??`、`is null` / `is not null` と、決まった
+  関数（`defined`、`length`、`lower`、`upper`、`trim`、`starts_with`、`ends_with`、
+  `version_compare`、`keys`、`values`、`items`）も使えます。裸の識別子はありません。
 - `when` と `changed_when` は真偽値を返す文字列でなければなりません。truthiness
   はありません。unknown な値との比較は unknown であり、推測しません。
 

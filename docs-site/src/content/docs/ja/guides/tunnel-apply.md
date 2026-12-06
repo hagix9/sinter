@@ -402,8 +402,10 @@ tunnel 経由で拒否するもの: `command` リソースと handler、`include
 の mode、特権グループとシェル、`root` アカウント、このページ冒頭の注意に
 挙げたカーネルパラメータも拒否します。v1.18.0 からは、`probes:` を宣言した
 レシピ（`refused_until_approved_plan_binding`）と、`uptime_seconds` か
-`swap.free_bytes` をどこかで（`when` も含めて）読むリソース（`refused_volatile_fact`）も
-拒否します。
+`swap.free_bytes` をどこかで（`when` も含めて）読むリソース（`refused_volatile_fact`）、
+`resources.<id>.*` を読むリソースと `allow_skipped` を書いた `depends_on` の要素
+（`refused_until_approved_plan_binding`。依頼ツール、承認者、co-sign、runner で、接続の前）、
+plan に `when` のエラーがある依頼（plan の後、依頼を保存する前）も拒否します。
 この一覧はすべてではありません。基準は operate policy です。通常の CLI、ローカルの
 承認、MCP、tunnel の機能ごとの違いは [レシピの形式](/ja/reference/recipe-format/#v1180-の機能を使える場所) の
 「v1.18.0 の機能を使える場所」にまとめています。

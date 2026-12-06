@@ -1567,7 +1567,7 @@ sensitive リソースは生の値を一切出力しません：drift の詳細�
 | 0 | 実行が完了（plan の差分があっても 0 で終了。audit は drift もエラーもなし） |
 | 2 | バリデーション/スキーマエラー |
 | 3 | ターゲット接続/capability/セキュリティエラー |
-| 4 | plan を安全に完了できなかった |
+| 4 | plan を安全に完了できなかった（v1.18.0 からは、あるリソースの `when` が失敗した plan も含む。そのリソースは `failed` になり、ほかは plan を続ける） |
 | 5 | apply が失敗 |
 | 6 | indeterminate — apply が indeterminate、または audit で 1 件以上の `ERROR` が記録された（エラーは drift より優先） |
 | 7 | audit が drift を検出（観測エラーなし） |
@@ -1637,6 +1637,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `reason` | string または null | 人が読むための説明。sensitive リソースでは `"<redacted>"` |
 | `diff` | object または null | `null`、または `type` が `"redacted"`、`"summary"`（`current`、`desired` を含む）、`"text"`（`removed`、`added` を含む）のオブジェクト |
 | `notes` | array of strings | 人が読むための注記。sensitive リソースでは各要素が `"<redacted>"` |
+| `condition` | object | v1.18.0 から。`when` を評価したリソースにだけ付く（追加のフィールド）。`result`（`true`、`false`、`unknown`、`error`）、`reason`（string または null。`apply_time_value` や `fact_unavailable` などの Unknown の理由コードか、エラーの分類。値は含まない）、`inputs`（条件が読む名前。リソースか読む値が sensitive なら `"<redacted>"`）。audit の JSON には付かない |
 
 リソースは `id` と `loop_index` の組で識別します。
 

@@ -111,6 +111,13 @@ plan は `command` を実行しないので、実行される command が何を�
   `approval_unusable`）。`creates` / `removes` の guard がすでに成り立つ
   （何もしない）`command` と、`when` が false の `command` は受け付けます。
 - tunnel はすべての `command` 資源を拒否します。
+- `resources.<id>.*` を読む資源と、`allow_skipped` を書いた `depends_on` の要素
+  （v1.18.0+）は、承認のすべての経路で、接続の前に
+  `refused_until_approved_plan_binding` で拒否されます。`plan --approval-request` は
+  依頼を書かず、`sinter approve` は依頼の中の `unbound:` の印を拒否し、
+  `apply --approval` は承認を未使用のまま残し、tunnel の依頼ツール・承認者・co-sign・
+  runner も拒否します。`when` のエラーを含む plan（exit 4）も承認されません
+  （`plan_failed`）。このようなレシピは承認なしの `sinter apply` で適用します。
 
 接続リスクのある資源（承認が必要）と command が混ざったレシピには、
 分割を提案します。承認する資源を持ち、実行される `command` を持たない

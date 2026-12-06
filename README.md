@@ -264,12 +264,13 @@ sinter apply nginx.yaml --inventory hosts.yaml
   [Resource Plugins](docs-site/src/content/docs/en/reference/resource-plugins.md).
 - From v1.18.0: typed recipe variables and environments, expressions with
   `in`, `??`, `is null` and a fixed set of functions, more facts, read-only
-  probes in `when`, template syntax 2 (`{% if %}`, `{% for %}`, `{% raw %}`),
+  probes in `when`, conditions on the results of earlier resources
+  (`resources.<id>.*`, `allow_skipped`), template syntax 2 (`{% if %}`, `{% for %}`, `{% raw %}`),
   approvals bound to the applied content, and the first-party nginx 0.1.0 and
   apache 0.2.0 plugins (plugin file format 2, set up by hand; `sinter plugin
   install` keeps to format 1). The plain CLI supports all of them; approved
-  execution, MCP and the tunnel refuse some (probes, templates, plugins,
-  volatile facts) before anything on a host is changed. See
+  execution, MCP and the tunnel refuse some (probes, resource results,
+  templates, plugins, volatile facts) before anything on a host is changed. See
   [where each v1.18.0 feature can be used](docs-site/src/content/docs/en/reference/recipe-format.md#where-each-v1180-feature-can-be-used).
   Not in v1.18.0: a PostgreSQL cluster resource, Samba, Squid, MariaDB and
   Caddy plugins, and AWS or KVM providers.

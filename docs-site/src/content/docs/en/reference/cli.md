@@ -1730,7 +1730,7 @@ Sensitive resources never print raw values: drift details render as
 | 0 | Invocation completed (plan differences still exit 0; audit found no drift and no errors) |
 | 2 | Validation/schema error |
 | 3 | Target connection/capability/security error |
-| 4 | Plan could not be completed safely |
+| 4 | Plan could not be completed safely (from v1.18.0 this includes a plan whose `when` failed for one resource: that resource is `failed`, the rest is still planned) |
 | 5 | Apply failed |
 | 6 | Indeterminate — apply became indeterminate, or audit recorded one or more `ERROR` results (errors dominate drift) |
 | 7 | Audit detected drift with no observation errors |
@@ -1801,6 +1801,7 @@ Resource object (`plan` and `apply`):
 | `reason` | string or null | Human-readable explanation; `"<redacted>"` for a sensitive resource. |
 | `diff` | object or null | `null`, or an object whose `type` is `"redacted"`, `"summary"` (with `current`, `desired`), or `"text"` (with `removed`, `added`). |
 | `notes` | array of strings | Human-readable notes; each is `"<redacted>"` for a sensitive resource. |
+| `condition` | object | From v1.18.0, only on a resource whose `when` was evaluated (additive): `result` (`true`, `false`, `unknown` or `error`), `reason` (string or null: the Unknown reason code such as `apply_time_value` or `fact_unavailable`, or the error category; never a value) and `inputs` (the names the condition reads, or `"<redacted>"` when the resource or a value read is sensitive). The audit JSON has no `condition`. |
 
 A resource is identified by `id` together with `loop_index`.
 

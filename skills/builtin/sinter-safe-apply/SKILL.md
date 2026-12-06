@@ -125,6 +125,14 @@ every plan, and an approval cannot bind it:
   whose `creates` / `removes` guard already holds (it does nothing) or whose
   `when` is false is accepted.
 - The tunnel refuses every `command` resource.
+- A resource that reads `resources.<id>.*`, or a `depends_on` entry with
+  `allow_skipped` (v1.18.0+), is refused on every approval path with
+  `refused_until_approved_plan_binding` before any contact:
+  `plan --approval-request` writes no request, `sinter approve` refuses the
+  `unbound:` marker the request carries, `apply --approval` leaves the
+  approval unused, and the tunnel request tool, approver, co-sign and runner
+  refuse it. A plan with a `when` error (exit 4) is never approved
+  (`plan_failed`). Such a recipe is applied with plain `sinter apply`.
 
 When a recipe mixes connection-risk resources (which need an approval) with
 commands, suggest splitting it: one recipe with the approved resources and no
