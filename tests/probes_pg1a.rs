@@ -770,7 +770,7 @@ resources: []
     assert!(seen >= 6, "{seen}");
 }
 
-/// The behaviour the v1.16.0 acceptance section (release/acceptance-harness,
+/// The behaviour the PostgreSQL acceptance section (release/acceptance-harness,
 /// v116-pg-*) and its stand-in sinter (release/tests/test_acceptance_v1160.py)
 /// expect of the bundle step `04_initdb.yaml` since PG1a, through the
 /// production loader, engine and audit: on a host without a cluster
