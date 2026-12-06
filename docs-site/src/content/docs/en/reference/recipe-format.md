@@ -1,6 +1,6 @@
 ---
 title: Recipe Format
-description: Complete recipe schema — top-level fields, expressions, probes, interpolation, and where each v1.18.0 feature can be used.
+description: Complete recipe schema — top-level fields, expressions, probes, interpolation, and which features each path accepts.
 ---
 
 Recipes may be written in YAML or TOML; both compile to the same semantic
