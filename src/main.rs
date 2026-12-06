@@ -130,19 +130,40 @@ enum Command {
     /// Show runs of the operate store, sign cancellations, export the
     /// ledger head (ADR 0005 §4.5, §6).
     Runs(RunsArgs),
-    /// Read one host's state into a candidate recipe (DESIGN §46). Read-only.
+    /// Read one host's state into a candidate recipe (DESIGN §46), and
+    /// optionally collect named secrets into an encrypted artifact. Read-only.
     ///
     /// Exactly one host (--host, or a selector naming one inventory host).
-    /// Collects manually installed packages (Debian family), enabled service
-    /// and timer unit files, local accounts in the login.defs UID/GID ranges
-    /// and the --include-path files, on a read-only connection, and writes
-    /// the candidate recipe and <OUTPUT>.discover.json (provenance), both
-    /// mode 0600, never over an existing file. Nothing is planned or applied;
-    /// review the candidate before use. File content is taken in only when a
-    /// heuristic classifies it as not secret; excluded items are listed with
-    /// path and reason only. Exit: 0 written, 2 invalid request, 3 connection,
-    /// 4 the candidate did not load back (nothing written), 5 a file could
-    /// not be written (the message says which exists).
+    /// Collects manually installed packages (Debian family; the RPM list is
+    /// not collected), enabled service and timer unit files, local accounts
+    /// in the login.defs UID/GID ranges and the --include-path files, on a
+    /// read-only connection, and writes the candidate recipe (--output) and
+    /// <OUTPUT>.discover.json (provenance), both mode 0600, never over an
+    /// existing file. Nothing is planned or applied; review the candidate
+    /// before use. File content is taken in only when a heuristic classifies
+    /// it as not secret; excluded items are listed with path and reason only.
+    ///
+    /// Secrets (--secrets preview|encrypt, --secret-purpose required): only
+    /// the --include-secret paths and --include-password-hash users are
+    /// read, streamed into an age artifact (--secrets-output, mode 0600, no
+    /// plaintext on disk) for recipients listed in the root-owned allow-list
+    /// /etc/sinter/discover-recipients. The shadow family is never collected;
+    /// private keys need --allow-private-keys; SSH host keys also need
+    /// --allow-host-keys, purpose restore and a specific inventory host. A
+    /// target-side session recording check runs first (with --sudo it
+    /// includes the sudo I/O policy). The run asks on the terminal for "yes"
+    /// and the last 8 characters of a recipient. Failed and excluded entries
+    /// are listed on stderr by path and reason, with a summary by reason;
+    /// `sinter secrets inspect` and `sinter secrets restore-recipe` read the
+    /// artifact. --snapshot and --procedure write a state snapshot and a
+    /// migration procedure.
+    ///
+    /// Exit: 0 written, 2 invalid or refused request, including a declined
+    /// confirmation (no secret is read), 3 connection, or recording on the
+    /// target, 4 a selection refused at preflight (nothing written), a
+    /// partial artifact (PARTIAL ARTIFACT on stderr), or a candidate that did
+    /// not load back, 5 a file could not be written (the message says which
+    /// exists).
     Discover(DiscoverArgs),
 }
 
@@ -6001,6 +6022,16 @@ fn discover_all_command(
                 "sinter: discover: excluded {}: {}",
                 sanitize_line(&n.what),
                 n.reason.as_str()
+            );
+        }
+        let counts = sinter::collect::excluded_counts(&o.notes);
+        if !counts.is_empty() {
+            let total: usize = counts.iter().map(|(_, c)| c).sum();
+            let parts: Vec<String> = counts.iter().map(|(r, c)| format!("{r} {c}")).collect();
+            eprintln!(
+                "sinter: discover: excluded {} entries in all ({})",
+                total,
+                parts.join(", ")
             );
         }
         for l in &o.preview {

@@ -101,6 +101,17 @@ pub struct Note {
     pub failed: bool,
 }
 
+/// R3 F-7: the per-reason counts of the excluded (not failed) notes, in
+/// reason order, for the summary line after the per-entry lines. Behaviour
+/// is unchanged: every entry is still listed.
+pub fn excluded_counts(notes: &[Note]) -> Vec<(&'static str, usize)> {
+    let mut m: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for n in notes.iter().filter(|n| !n.failed) {
+        *m.entry(n.reason.as_str()).or_default() += 1;
+    }
+    m.into_iter().collect()
+}
+
 /// One preview line (`--secrets preview`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewLine {
@@ -869,10 +880,19 @@ fn parse_shadow(name: &str, b: &[u8]) -> std::result::Result<ShadowRead, Reason>
 // Recording check helpers (design §5.5)
 // ---------------------------------------------------------------------------
 
-/// `sudo -n -l` output: `Ok(true)` when I/O logging is configured,
-/// `Err(())` when the output is not understood.
+/// `sudo -n -l` output (run as the connecting account, so it lists the
+/// Defaults and rules that apply to that invoker): `Ok(true)` when I/O
+/// logging is configured anywhere in it (a `log_input`, `log_output` or
+/// `log_subcmds` Default, global, user-, host-, runas- or command-specific,
+/// or a `LOG_INPUT:`/`LOG_OUTPUT:` tag), `Err(())` when the output is not in
+/// the measured form (R3 F-1: both the "Matching Defaults entries for" and
+/// the "may run the following commands" sections of sudo 1.9 in the C
+/// locale). A negated Default (`!log_output`) or a `NOLOG_*` tag is not
+/// recording; any other occurrence is (fail closed).
 fn sudo_policy_records(text: &str) -> std::result::Result<bool, ()> {
-    if !text.contains("may run the following commands") {
+    if !text.contains("Matching Defaults entries for ")
+        || !text.contains("may run the following commands")
+    {
         return Err(());
     }
     for tok in text.split(|c: char| c == ',' || c.is_whitespace()) {
@@ -892,8 +912,11 @@ fn sudo_policy_records(text: &str) -> std::result::Result<bool, ()> {
     Ok(false)
 }
 
-/// `/etc/sudo.conf`: the plugins other than the policy and audit plugins of
-/// sudoers (an I/O logging plugin above all).
+/// `/etc/sudo.conf`: the plugins other than the three plugins of sudoers
+/// (policy, I/O logging and audit). Read only for a `--sudo` connection (R3
+/// F-1): an unknown plugin refuses; `sudoers_io` is judged through the
+/// sudoers policy ([`sudo_policy_records`]), which decides whether it records
+/// anything for this invoker.
 fn sudo_conf_plugins(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -904,7 +927,10 @@ fn sudo_conf_plugins(text: &str) -> Vec<String> {
         let mut it = t.split_whitespace();
         if it.next() == Some("Plugin") {
             let name = it.next().unwrap_or("").to_string();
-            if name != "sudoers_policy" && name != "sudoers_audit" {
+            if !matches!(
+                name.as_str(),
+                "sudoers_policy" | "sudoers_audit" | "sudoers_io"
+            ) {
                 out.push(name);
             }
         }
@@ -916,18 +942,15 @@ fn sudo_conf_plugins(text: &str) -> Vec<String> {
 // The plan of one run
 // ---------------------------------------------------------------------------
 
-/// An attribute that grants access beyond the mode bits (POSIX or NFSv4
-/// ACLs): a directory carrying one gives its children no trust (design
-/// §5.2, DESIGN §23). Other `security.*` attributes (the SELinux label,
-/// `security.sehash` digests written by restorecon, IMA/EVM) grant no
-/// write access and do not change the trust; a `trusted.*` attribute is
-/// treated as access-affecting (fail closed: unknown meaning).
+/// An attribute that may grant access beyond the mode bits: a directory
+/// carrying one gives its children no trust (design §5.2, DESIGN §23, R3
+/// F-6). The judgement is the collection ancestor rule
+/// ([`crate::targetfs::Xattrs::collection_unsafe_attr`]): the SELinux label
+/// and the `security.sehash` digest written by restorecon are accepted;
+/// ACLs, `trusted.*` and every other `security.*` attribute are not (fail
+/// closed: unknown meaning). `user.*` attributes grant no access.
 fn access_attr(x: &crate::targetfs::Xattrs) -> bool {
-    x.attrs.keys().any(|k| {
-        k.starts_with("system.posix_acl")
-            || k.starts_with("system.nfs4_acl")
-            || k.starts_with("trusted.")
-    })
+    x.collection_unsafe_attr().is_some()
 }
 
 /// The trust of a directory for its children (design §5.2).
@@ -1092,7 +1115,7 @@ impl Engine {
 
     /// The trust of the root's parent from the DESIGN §23 ancestor walk.
     fn ancestor_trust(&mut self, root: &str) -> Result<Trust> {
-        let r = self.fs.check_trusted_parents(root);
+        let r = self.fs.check_trusted_parents_for_collection(root);
         let (shared, writable) = self.fs.collect_parent_flags();
         let tree = self.fs.tree_identity().cloned();
         self.fs.clear_identity();
@@ -1539,23 +1562,27 @@ impl Engine {
                 Ok(true) => return Err(recording("sudo I/O logging is configured")),
                 Err(()) => return Err(recording("the sudo policy output is not understood")),
             }
-        }
-        let o = self.observe(&Q::SudoConf, ReadAs::Connection)?;
-        match ok_stdout(&o) {
-            Some(t) => {
-                let p = sudo_conf_plugins(t);
-                if !p.is_empty() {
-                    return Err(recording(format!(
-                        "/etc/sudo.conf configures the plugin(s) {}",
-                        p.join(", ")
-                    )));
+            // R3 F-1: sudo.conf matters only when commands go through sudo.
+            // The sudoers I/O plugin (loaded by default and by the stock
+            // file) records nothing when the policy above enables neither
+            // log_input nor log_output; any other plugin refuses.
+            let o = self.observe(&Q::SudoConf, ReadAs::Connection)?;
+            match ok_stdout(&o) {
+                Some(t) => {
+                    let p = sudo_conf_plugins(t);
+                    if !p.is_empty() {
+                        return Err(recording(format!(
+                            "/etc/sudo.conf configures the plugin(s) {}",
+                            p.join(", ")
+                        )));
+                    }
                 }
-            }
-            None => {
-                let absent = o.completion == Completion::Exited(1)
-                    && String::from_utf8_lossy(&o.stderr).contains("No such file or directory");
-                if !absent {
-                    return Err(recording("/etc/sudo.conf could not be read"));
+                None => {
+                    let absent = o.completion == Completion::Exited(1)
+                        && String::from_utf8_lossy(&o.stderr).contains("No such file or directory");
+                    if !absent {
+                        return Err(recording("/etc/sudo.conf could not be read"));
+                    }
                 }
             }
         }

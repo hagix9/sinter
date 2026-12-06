@@ -267,7 +267,9 @@ v1.18.0 (§12.4); splitting into several artifacts does not help for one file.
 
 Before the first secret read (older design §11.5 step 3, kept): the sudo
 policy (`sudo -n -l` parsed for `log_output`/`log_input` without `!`) when
-`--sudo` is used; `Plugin` lines of `/etc/sudo.conf` (any I/O plugin); the
+`--sudo` is used; `Plugin` lines of `/etc/sudo.conf` when `--sudo` is used
+(any plugin other than the sudoers policy, I/O and audit plugins; R3 F-1,
+§21); the
 login shell of the connecting account (and of root on a root login) against
 known recorder programs (`tlog-rec-session`, `tlog-rec`); SSSD session
 recording (`grep -r -l -s -E '^[[:space:]]*\[session_recording\]' /etc/sssd`,
@@ -1367,3 +1369,20 @@ Nothing was weakened.
 | RL-6 new-account fence tests | new test row: `useradd` then steps 1–5 always, failure injection right after creation | §15.1 |
 | NV-R1 sudo PAM `account` stage after expiry | measurement item (sudo 1.9 in Lima; sudo-rs NOT VERIFIED) | §7.3, §17 |
 | NV-R2, NV-R3 | unchanged measurement items | §5.6, §17 |
+
+## 21. R3（E2E 所見、main session 判断）
+
+Source: Lima Rocky 10.2 aarch64 integration E2E of the merged MIG branch
+(`audit-artifacts/v1.18.0-impl/mig-impl/a/INTEGRATION-E2E-REPORT.md`,
+findings F-1, F-4, F-6, F-7 and the RPM measurement). The main session
+decided each finding. No safety condition was weakened: every change below
+either narrows a rule to what it was meant to detect, or replaces a blanket
+refusal with a measured check that still fails closed.
+
+| Finding | Decision | Change | Sections |
+|---|---|---|---|
+| F-1 the stock `/etc/sudo.conf` (package default `Plugin sudoers_io`) refused every collection, including a root login | refine, do not relax | Without sudo (a root login, or an unprivileged login without `--sudo`) sudo.conf is not read: no sudo plugin runs for the collection's commands. With `--sudo`: sudo.conf may load only `sudoers_policy`, `sudoers_audit` and `sudoers_io`; any other plugin refuses. Whether `sudoers_io` records anything is decided by the fixed read-only `sudo -n -l` of the invoker: any `log_input`, `log_output` or `log_subcmds` Default (global, user-, host-, runas- or command-specific) or `LOG_INPUT:`/`LOG_OUTPUT:` tag refuses; output that lacks the measured sudo 1.9 sections ("Matching Defaults entries for", "may run the following commands") refuses as undeterminable. tlog, SSSD session recording and the sudo-rs refusal are unchanged. | §5.5 |
+| F-4 the shadow content rule matched configuration lines (`openssl.cnf`, a bash completion script) | narrow without missing real shadow | A shadow line now has 3 to 9 fields, a non-empty name without blanks, a crypt string / lock form (`!` or `*` first, no blanks) / empty-with-9-fields second field, and only numeric (optional leading `-`) or empty fields from the third on; trailing blanks are ignored. A gshadow line has exactly 4 fields, a name without blanks, a crypt / lock / empty second field and comma-separated member lists. The file-level rules (any shadow line; any gshadow line with a crypt string, or all lines gshadow lines with a marker) are unchanged. Regression tests pin complete shadow, `shadow-`, commented backup and gshadow copies. | §6.1 |
+| F-6 host key collection was always refused: restorecon writes `security.sehash` on `/etc/ssh`, and the shared DESIGN §23 ancestor rule treats every `security.*` except the SELinux label as unsafe | collection read path only | The ancestor walk of encrypted collection (`check_trusted_parents_for_collection`) and the in-selection directory trust (`access_attr`) accept `security.selinux` and `security.sehash`; ACLs, `trusted.*` and every other `security.*` attribute still refuse (the in-selection rule became stricter: IMA/EVM attributes no longer pass). `user.*` grants no access, as before. The shared §23 judgement used by plan and apply (`Xattrs::unsafe_attr`) is unchanged; the collection flag is reset after every walk. | §5.2, DESIGN §23 (unchanged) |
+| F-7 179 public CA `*.pem` symlinks under `/etc/pki` were listed one by one as `permission_missing` (path rule `private_key`) | behaviour unchanged | After the per-entry lines, one stderr summary line counts the exclusions by reason. Known limitation: the path rule still classifies `*.pem` as a private key; listing a CA directory needs `--exclude-secret` or `--allow-private-keys`. | §9.5, §12.4 |
+| RPM user-installed packages: `dnf -C repoquery --userinstalled` changed `history.sqlite` and `/var/cache/dnf` timestamps and doubled newlines (dnf 4.20) | not registered (correct) | `RPM_FORM_MEASURED` stays empty; the RPM package list is NOT VERIFIED on Rocky 10 and is not collected. | §13, §17 |

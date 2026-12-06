@@ -279,8 +279,21 @@ impl Xattrs {
     /// ACL attributes remain disqualifying because they cannot be safely
     /// preserved through replacement.
     pub fn unsafe_attr(&self) -> Option<String> {
+        self.unsafe_attr_except(&["security.selinux"])
+    }
+
+    /// The same judgement for the ancestor walk of encrypted collection only
+    /// (migration design R3 F-6): besides the SELinux label, the
+    /// `security.sehash` digest that `restorecon` records on directories is
+    /// accepted. Neither grants access; every other attribute is judged as in
+    /// [`Self::unsafe_attr`], which apply keeps using unchanged.
+    pub fn collection_unsafe_attr(&self) -> Option<String> {
+        self.unsafe_attr_except(&["security.selinux", "security.sehash"])
+    }
+
+    fn unsafe_attr_except(&self, accepted: &[&str]) -> Option<String> {
         for name in self.attrs.keys() {
-            if name == "security.selinux" {
+            if accepted.contains(&name.as_str()) {
                 continue;
             }
             if name.starts_with("security.")
@@ -727,6 +740,10 @@ pub struct TargetFs {
     /// v1.18.0 F3: while probes are taken, the shorter timeout of each
     /// command ([`crate::probes::COMMAND_TIMEOUT_SECS`]); `None` otherwise.
     observation_timeout: Option<u64>,
+    /// Set only for the duration of
+    /// [`TargetFs::check_trusted_parents_for_collection`]: the ancestor
+    /// attribute judgement uses [`Xattrs::collection_unsafe_attr`].
+    collection_walk: bool,
 }
 
 /// v1.18.0 F3: the fixed observations a probe makes beyond the ones every
@@ -937,6 +954,7 @@ impl TargetFs {
             approval_gate: None,
             gate_tripped: std::sync::atomic::AtomicBool::new(false),
             observation_timeout: None,
+            collection_walk: false,
         }
     }
 
@@ -3932,6 +3950,18 @@ impl TargetFs {
         self.check_trusted_parents_with(path, true)
     }
 
+    /// The ancestor walk of encrypted collection (migration design R3 F-6):
+    /// exactly [`Self::check_trusted_parents`], except that an ancestor
+    /// carrying `security.sehash` (besides the SELinux label) is not refused.
+    /// The flag is reset whatever the outcome, so no later walk (apply,
+    /// plan, observation) sees it.
+    pub(crate) fn check_trusted_parents_for_collection(&mut self, path: &str) -> Result<()> {
+        self.collection_walk = true;
+        let r = self.check_trusted_parents_with(path, true);
+        self.collection_walk = false;
+        r
+    }
+
     /// The same walk, but a directory owned by another account is never
     /// accepted (no file operations as that account). For operations that
     /// cannot run inside another account's tree, such as the backup store.
@@ -4425,7 +4455,12 @@ impl TargetFs {
                 self.xattr_inspection_unavailable().unwrap_or_default()
             )));
         }
-        if x.unsafe_attr().is_some() {
+        let bad = if self.collection_walk {
+            x.collection_unsafe_attr()
+        } else {
+            x.unsafe_attr()
+        };
+        if bad.is_some() {
             return Err(SinterError::apply(format!(
                 "parent path {} carries extended access metadata; cannot prove it is non-writable \
                  (an ACL can grant write access that the mode does not show: remove it, \
@@ -7664,6 +7699,49 @@ mod tests {
             let mut fs = pc_fs(t);
             fs.check_trusted_parents(&pc_path(n))
                 .unwrap_or_else(|e| panic!("{name} must pass: {}", e.message));
+        }
+    }
+
+    #[test]
+    fn sehash_is_accepted_by_the_collection_walk_only() {
+        // Migration design R3 F-6: `security.sehash` on an ancestor does not
+        // refuse the collection walk; the shared walk (apply, plan) still
+        // refuses it, and so does the collection walk for every other
+        // access-affecting attribute.
+        let n = 3;
+        let dirs = pc_dirs(n);
+        let good = pc_good_stat(&dirs);
+        let fs_with = |name: &str| {
+            let body = format!(
+                "# file: /d1\n{name}=0sAAAA\nsecurity.selinux=0sYQ==\nuser.note=0sYQ==\n\n"
+            );
+            pc_fs(pc_getfattr_override(
+                pc_stat_override(pc_target(n), pc_out(0, good.as_bytes(), "")),
+                pc_out(0, body.as_bytes(), ""),
+            ))
+        };
+        let mut fs = fs_with("security.sehash");
+        fs.check_trusted_parents_for_collection(&pc_path(n))
+            .unwrap_or_else(|e| panic!("collection walk must pass: {}", e.message));
+        assert!(!fs.collection_walk, "the flag never outlives the walk");
+        let mut fs = fs_with("security.sehash");
+        let e = fs
+            .check_trusted_parents(&pc_path(n))
+            .expect_err("the shared walk still refuses sehash");
+        assert!(e.message.contains("extended access metadata"));
+        for name in [
+            "security.ima",
+            "security.capability",
+            "trusted.overlay.opaque",
+            "system.posix_acl_access",
+            "system.nfs4_acl",
+        ] {
+            let mut fs = fs_with(name);
+            let e = fs
+                .check_trusted_parents_for_collection(&pc_path(n))
+                .expect_err(&format!("{name}: the collection walk refuses"));
+            assert!(e.message.contains("extended access metadata"));
+            assert!(!fs.collection_walk, "reset after a refusal too");
         }
     }
 
