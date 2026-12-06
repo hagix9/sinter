@@ -2663,22 +2663,14 @@ fn mt_host_lock_dir_is_checked_fail_closed_at_runner_start() {
             &link.display().to_string(),
         )
     });
-    assert!(e
-        .try_runner()
-        .err()
-        .unwrap()
-        .message
-        .contains("symbolic link"));
+    let m = runner_error(&e);
+    assert!(m.contains("symbolic link"), "{m}");
     // Missing: refused with the setup hint.
     rewrite(&e, "executor.toml", |t| {
         t.replace(&link.display().to_string(), "/nonexistent/sinter-hostlocks")
     });
-    assert!(e
-        .try_runner()
-        .err()
-        .unwrap()
-        .message
-        .contains("host_lock_dir"));
+    let m = runner_error(&e);
+    assert!(m.contains("host_lock_dir"), "{m}");
     // Relative: a configuration error.
     rewrite(&e, "executor.toml", |t| {
         t.replace("/nonexistent/sinter-hostlocks", "rel")
