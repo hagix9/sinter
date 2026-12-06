@@ -269,18 +269,34 @@ pub struct Xattrs {
 
 impl Xattrs {
     /// Return the first access/label-affecting attribute that makes replacement
-    /// unsafe under DESIGN §24.4.
+    /// unsafe under DESIGN §24.4, and the attribute rule of the DESIGN §23
+    /// parent walk. One judgement for apply, plan and encrypted collection.
     ///
     /// `security.selinux` is deliberately NOT unsafe: a MAC label can only
     /// restrict access (never grant discretionary write, so it is irrelevant
     /// to the parent trust boundary), and the captured label is restored on
     /// the staged file before atomic publication via `preserved_attrs`.
+    ///
+    /// `security.sehash` (exact name only; migration design R3 F-6, main
+    /// session decision) is not unsafe either: it is the digest `restorecon`
+    /// / `setfiles -D` records on a directory of the specfile entries used to
+    /// label it, so a later run can skip an unchanged tree. Like every
+    /// `security.*` attribute it can be written only with CAP_SYS_ADMIN, and
+    /// it grants or changes no access and no labelling permission. It is not
+    /// carried over by `preserved_attrs` (a stale digest would only make a
+    /// later restorecon skip a relabel); a replaced object simply has none,
+    /// and restorecon recomputes it.
+    ///
     /// Every other `security.*`/`trusted.*` attribute and all POSIX/NFSv4
     /// ACL attributes remain disqualifying because they cannot be safely
-    /// preserved through replacement.
+    /// preserved through replacement. `user.*` attributes are preserved.
     pub fn unsafe_attr(&self) -> Option<String> {
+        self.unsafe_attr_except(&["security.selinux", "security.sehash"])
+    }
+
+    fn unsafe_attr_except(&self, accepted: &[&str]) -> Option<String> {
         for name in self.attrs.keys() {
-            if name == "security.selinux" {
+            if accepted.contains(&name.as_str()) {
                 continue;
             }
             if name.starts_with("security.")
@@ -2414,8 +2430,18 @@ impl TargetFs {
         if !self.ex.wraps_sudo() {
             return Ok(None);
         }
-        let req = self.argv_request("/usr/bin/sudo", &["-n".into(), "-l".into()], false);
+        let req = self.sudo_list_request();
         self.ex.run_without_sudo(&req).map(Some)
+    }
+
+    /// The `sudo -n -l` request of the recording check. It runs as the
+    /// connecting (unprivileged) account, so it must not start in root's
+    /// working directory: `env -C /root` fails there before sudo runs (seen on
+    /// Rocky 10, R3 E2E). `/` is readable by every account.
+    fn sudo_list_request(&self) -> ExecRequest {
+        let mut req = self.argv_request("/usr/bin/sudo", &["-n".into(), "-l".into()], false);
+        req.cwd = Some("/".to_string());
+        req
     }
 
     /// The parent-walk verdicts of the last [`Self::check_trusted_parents`]
@@ -7665,6 +7691,95 @@ mod tests {
             fs.check_trusted_parents(&pc_path(n))
                 .unwrap_or_else(|e| panic!("{name} must pass: {}", e.message));
         }
+    }
+
+    #[test]
+    fn the_sudo_listing_runs_outside_roots_home() {
+        // R3 E2E: with --sudo the default working directory is /root, which
+        // the unprivileged invoker cannot enter; the unwrapped `sudo -n -l`
+        // starts in / instead.
+        let fs = pc_fs(pc_target(1));
+        let req = fs.sudo_list_request();
+        assert_eq!(req.cwd.as_deref(), Some("/"));
+        let line = crate::executor::build_remote_command_with(&req, true, false, "/root");
+        assert!(!line.contains("/root"), "{line}");
+        assert!(line.contains("/usr/bin/sudo"), "{line}");
+    }
+
+    #[test]
+    fn sehash_alone_is_trusted_by_the_shared_walk() {
+        // Migration design R3 F-6 (main session decision): `security.sehash`
+        // is judged exactly like `security.selinux` by the one shared rule
+        // (apply, plan and collection). Exact name only: other security.*,
+        // trusted.* and ACL attributes still refuse; user.* passes as
+        // before; the owner and mode checks are unchanged.
+        let n = 3;
+        let dirs = pc_dirs(n);
+        let good = pc_good_stat(&dirs);
+        let fs_with = |stat: &str, attrs: &str| {
+            let body = format!("# file: /d1\n{attrs}\n");
+            pc_fs(pc_getfattr_override(
+                pc_stat_override(pc_target(n), pc_out(0, stat.as_bytes(), "")),
+                pc_out(0, body.as_bytes(), ""),
+            ))
+        };
+        for attrs in [
+            "security.sehash=0sAAAA\n",
+            "security.sehash=0sAAAA\nsecurity.selinux=0sYQ==\nuser.note=0sYQ==\n",
+        ] {
+            fs_with(&good, attrs)
+                .check_trusted_parents(&pc_path(n))
+                .unwrap_or_else(|e| panic!("{attrs}: must pass: {}", e.message));
+        }
+        for name in [
+            "security.sehash2",
+            "security.sehas",
+            "security.ima",
+            "security.evm",
+            "security.capability",
+            "trusted.overlay.opaque",
+            "system.posix_acl_access",
+            "system.nfs4_acl",
+        ] {
+            let e = fs_with(&good, &format!("security.sehash=0sAAAA\n{name}=0sAAAA\n"))
+                .check_trusted_parents(&pc_path(n))
+                .expect_err(&format!("{name}: refused"));
+            assert!(
+                e.message.contains("extended access metadata"),
+                "{}",
+                e.message
+            );
+        }
+        // The mode rule is unchanged: a world-writable ancestor carrying only
+        // sehash is still refused, and not for its attributes.
+        let bad: String = dirs
+            .iter()
+            .map(|d| pc_rec("directory", if d == "/d1" { "777" } else { "755" }, "0", d))
+            .collect();
+        let e = fs_with(&bad, "security.sehash=0sAAAA\n")
+            .check_trusted_parents(&pc_path(n))
+            .expect_err("a world-writable ancestor is refused");
+        assert!(
+            !e.message.contains("extended access metadata"),
+            "{}",
+            e.message
+        );
+        // Not carried over to a replacement object.
+        let x = Xattrs {
+            attrs: [
+                ("security.sehash".to_string(), "0sAAAA".to_string()),
+                ("security.selinux".to_string(), "0sYQ==".to_string()),
+            ]
+            .into(),
+            inspected: true,
+        };
+        assert_eq!(x.unsafe_attr(), None);
+        assert_eq!(
+            x.preserved_attrs()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["security.selinux"]
+        );
     }
 
     #[test]

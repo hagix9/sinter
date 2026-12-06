@@ -190,6 +190,14 @@ paths = ["src/locale.rs", "src/main.rs", "src/mcp.rs", "src/mcp_boundary_tests.r
 owner = "known"
 note = "sources: comments and messages that name the release a behaviour came with; reviewed at step 3 (a new file fails the inventory)"
 
+[[point]]
+id = "H-mig"
+paths = ["src/collect.rs", "src/collect_class.rs", "src/collect_format.rs", "src/collect_format_tests.rs", "src/collect_tests.rs",
+  "src/discover_e5_tests.rs", "src/restore_engine_tests.rs", "src/restore_recipe.rs", "src/restore_recipe_tests.rs",
+  "tests/restore_recipe_cli.rs"]
+owner = "known"
+note = "v1.18.0 MIG collect/restore sources: comments naming the release a rule came with and container fixtures carrying a sinter_version value; reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",

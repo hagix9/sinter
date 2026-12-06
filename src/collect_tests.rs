@@ -1083,6 +1083,55 @@ fn directory_trust_follows_access_attributes_only() {
 }
 
 #[test]
+fn ancestor_labels_are_accepted_by_collection_and_other_security_attrs_are_not() {
+    // R3 F-6 (real host: /etc/ssh carries security.sehash): the ancestor of
+    // the root may carry the SELinux label and security.sehash; any other
+    // security.* attribute still refuses the root at preflight and still
+    // makes a directory inside the selection give its children no trust.
+    let (g, r, _d, out) = setup();
+    let labels = || -> std::collections::BTreeMap<String, String> {
+        [
+            ("security.sehash".to_string(), "0sAAAA".to_string()),
+            ("security.selinux".to_string(), "0sYQ==".to_string()),
+            ("user.note".to_string(), "0sYQ==".to_string()),
+        ]
+        .into()
+    };
+    let mut t = host().with_fs_dir("/srv/app/ima");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file("/srv/app/ima/c", b"c", 0o600, 0, 0);
+        fs.xattrs.insert("/srv".into(), labels());
+        fs.xattrs.insert(
+            "/srv/app/ima".into(),
+            [("security.ima".to_string(), "0sAAAA".to_string())].into(),
+        );
+    }
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t.clone(), &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert!(!a.data.is_empty());
+    assert_eq!(reason_of(&a, "/srv/app/ima/c"), Some(Reason::IdentityMixed));
+    // The same attribute on an ancestor refuses the root at preflight.
+    t.fs.as_mut().unwrap().xattrs.insert(
+        "/srv".into(),
+        [("security.ima".to_string(), "0sAAAA".to_string())].into(),
+    );
+    let out2 = out.with_file_name("ima.age");
+    let cfg = config(&["/srv/app"], &[], &out2, &r);
+    let res = run(t, &cfg);
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Plan);
+    assert!(
+        e.message.contains("not safe to read through"),
+        "{}",
+        e.message
+    );
+    assert!(!out2.exists());
+}
+
+#[test]
 fn links_are_never_dereferenced_for_attributes() {
     // Real host: getfattr without -h followed the link (a dangling link
     // failed; a live link got its target's attributes).
@@ -1216,16 +1265,68 @@ fn the_recording_check_refuses() {
     // `!log_output` and NOLOG_OUTPUT are not recording.
     assert_eq!(
         sudo_policy_records(
-            "User u may run the following commands on h:\n !log_output, (ALL) NOLOG_OUTPUT: ALL\n"
+            "Matching Defaults entries for u on h:\n !log_output\n\n\
+             User u may run the following commands on h:\n (ALL) NOLOG_OUTPUT: ALL\n"
         ),
         Ok(false)
     );
-    // sudo.conf I/O plugin.
-    let t4 = host().with_fs_file(
-        "/etc/sudo.conf",
-        "# x\nPlugin sudoers_policy sudoers.so\nPlugin sudoers_io sudoers.so\n",
+    // R3 F-1: runas- and command-specific Defaults count; an output without
+    // the measured Defaults section is not understood.
+    assert_eq!(
+        sudo_policy_records(
+            "Matching Defaults entries for u on h:\n env_reset\n\n\
+             Runas and Command-specific defaults for u:\n Defaults!/usr/bin/cat log_output\n\n\
+             User u may run the following commands on h:\n (ALL) NOPASSWD: ALL\n"
+        ),
+        Ok(true)
     );
-    assert_eq!(run(t4, &cfg).result.unwrap_err().kind, ErrorKind::Connect);
+    assert_eq!(
+        sudo_policy_records("User u may run the following commands on h:\n (ALL) ALL\n"),
+        Err(())
+    );
+    assert_eq!(
+        sudo_conf_plugins(
+            "Plugin sudoers_policy sudoers.so\nPlugin sudoers_io sudoers.so\n\
+             #Plugin x x.so\nPlugin sudoers_audit sudoers.so\nPlugin approval_x a.so\n"
+        ),
+        ["approval_x"]
+    );
+    // R3 F-1: a root login does not go through sudo, so the stock sudo.conf
+    // (which loads sudoers_io) does not refuse it, nor does any plugin.
+    let stock = "# x\nPlugin sudoers_policy sudoers.so\nPlugin sudoers_io sudoers.so\n";
+    let t4 = host().with_fs_file("/etc/sudo.conf", stock);
+    let res = run(t4, &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    assert!(
+        !res.log
+            .iter()
+            .any(|c| c.args.iter().any(|a| a == "/etc/sudo.conf")),
+        "sudo.conf is not read without sudo"
+    );
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // With --sudo: the stock sudo.conf passes when the policy enables no I/O
+    // logging for the invoker; an unknown plugin refuses.
+    let t4s = t.clone().with_fs_file("/etc/sudo.conf", stock);
+    let res = run_with(t4s, true, &cfg, &no_allow_list(), Answers::yes(&r));
+    assert_eq!(res.result.unwrap().exit, 0);
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == "/etc/sudo.conf")));
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    let t4u = t.clone().with_fs_file(
+        "/etc/sudo.conf",
+        "Plugin sudoers_policy sudoers.so\nPlugin approval_x approval.so\n",
+    );
+    assert_eq!(
+        run_with(t4u, true, &cfg, &no_allow_list(), Answers::yes(&r))
+            .result
+            .unwrap_err()
+            .kind,
+        ErrorKind::Connect
+    );
     let t4b = host().with_fs_file(
         "/etc/sudo.conf",
         "#Plugin sudoers_io sudoers.so\nSet disable_coredump true\n",
@@ -1467,4 +1568,26 @@ fn collection_is_not_reachable_from_mcp_serve_or_the_tunnel() {
             }
         }
     }
+}
+
+#[test]
+fn excluded_entries_are_summarised_by_reason() {
+    // R3 F-7: the per-entry lines stay; a summary counts them by reason.
+    let note = |what: &str, reason: Reason, failed: bool| Note {
+        what: what.into(),
+        reason,
+        class: None,
+        failed,
+    };
+    let notes = [
+        note("/etc/pki/a.pem", Reason::ForbiddenObject, false),
+        note("/etc/pki/b.pem", Reason::ForbiddenObject, false),
+        note("/srv/app/x", Reason::IdentityMixed, false),
+        note("/srv/app/big", Reason::OverLimit, true),
+    ];
+    let c = excluded_counts(&notes);
+    assert_eq!(c.iter().map(|(_, n)| n).sum::<usize>(), 3, "{c:?}");
+    assert!(c.contains(&(Reason::ForbiddenObject.as_str(), 2)));
+    assert!(c.contains(&(Reason::IdentityMixed.as_str(), 1)));
+    assert!(excluded_counts(&[]).is_empty());
 }

@@ -277,28 +277,82 @@ fn text_line(l: &[u8]) -> bool {
     std::str::from_utf8(l).is_ok() && l.iter().all(|&c| c == b'\t' || (c >= 0x20 && c != 0x7f))
 }
 
-/// Shadow format (design §6.1): a text line of at least 3 colon-separated fields
-/// whose second field is a crypt string, or starts with `!` or `*`, or is
-/// empty while the line has 9 fields.
-pub fn shadow_content(b: &[u8]) -> bool {
-    lines(b).filter(|l| text_line(l)).any(|line| {
-        let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
-        if f.len() < 3 {
-            return false;
-        }
-        let pw = f[1];
-        is_crypt_string(pw)
-            || pw.starts_with(b"!")
-            || pw.starts_with(b"*")
-            || (pw.is_empty() && f.len() == 9)
-    })
+/// The name field of a shadow or gshadow line: non-empty, without blanks.
+fn db_name(f: &[u8]) -> bool {
+    !f.is_empty() && !f.iter().any(|c| c.is_ascii_whitespace())
 }
 
-/// gshadow format (design §6.1): every non-empty line has exactly 4 fields
-/// and at least one second field starts with `$`, `!` or `*`; or any 4-field
-/// line whose second field is a crypt string.
+/// A lock form of the password field: `!` or `*` first (`!`, `!!`, `*`,
+/// `!*`, `!$6$…`), without blanks.
+fn lock_form(f: &[u8]) -> bool {
+    (f.starts_with(b"!") || f.starts_with(b"*")) && !f.iter().any(|c| c.is_ascii_whitespace())
+}
+
+/// A numeric shadow field (fields 3 to 9: dates, ages, the reserved field):
+/// empty, or decimal digits with an optional leading `-` (`-1` as written by
+/// some tools for "never").
+fn numeric_field(f: &[u8]) -> bool {
+    let d = f.strip_prefix(b"-").unwrap_or(f);
+    f.is_empty() || (!d.is_empty() && d.iter().all(u8::is_ascii_digit))
+}
+
+/// A gshadow member list (fields 3 and 4): empty, or comma-separated names
+/// without blanks.
+fn name_list(f: &[u8]) -> bool {
+    f.is_empty() || f.split(|c| *c == b',').all(db_name)
+}
+
+/// One shadow line (design §6.1, R3 F-4): a text line of 3 to 9
+/// colon-separated fields; the name is non-empty without blanks; the second
+/// field is a crypt string, a lock form, or empty while the line has 9
+/// fields; every field from the third on is numeric or empty.
+fn shadow_line(line: &[u8]) -> bool {
+    if !text_line(line) {
+        return false;
+    }
+    // Trailing blanks (a hand-edited copy) do not hide a shadow line.
+    let end = line
+        .iter()
+        .rposition(|c| *c != b' ' && *c != b'\t')
+        .map_or(0, |i| i + 1);
+    let line = &line[..end];
+    let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
+    if !(3..=9).contains(&f.len()) || !db_name(f[0]) {
+        return false;
+    }
+    let pw = f[1];
+    (is_crypt_string(pw) || lock_form(pw) || (pw.is_empty() && f.len() == 9))
+        && f[2..].iter().all(|x| numeric_field(x))
+}
+
+/// Shadow format (design §6.1, R3 F-4): any shadow line ([`shadow_line`]).
+/// A real `/etc/shadow`, its `shadow-` backup or any copy keeps matching:
+/// every line of such a file is a shadow line.
+pub fn shadow_content(b: &[u8]) -> bool {
+    lines(b).any(shadow_line)
+}
+
+/// One gshadow line (R3 F-4): exactly 4 fields; the name is non-empty
+/// without blanks; the second field is a crypt string, a lock form or
+/// empty; fields 3 and 4 are member lists.
+fn gshadow_line(line: &[u8]) -> Option<&[u8]> {
+    if !text_line(line) {
+        return None;
+    }
+    let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
+    let ok = f.len() == 4
+        && db_name(f[0])
+        && (f[1].is_empty() || is_crypt_string(f[1]) || lock_form(f[1]))
+        && name_list(f[2])
+        && name_list(f[3]);
+    ok.then(|| f[1])
+}
+
+/// gshadow format (design §6.1, R3 F-4): any gshadow line whose second field
+/// is a crypt string; or every non-empty line is a gshadow line and at least
+/// one second field starts with `$`, `!` or `*`.
 pub fn gshadow_content(b: &[u8]) -> bool {
-    let mut all_four = true;
+    let mut all = true;
     let mut marker = false;
     let mut any = false;
     for line in lines(b) {
@@ -306,23 +360,19 @@ pub fn gshadow_content(b: &[u8]) -> bool {
             continue;
         }
         any = true;
-        if !text_line(line) {
-            all_four = false;
-            continue;
-        }
-        let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
-        if f.len() == 4 {
-            if is_crypt_string(f[1]) {
-                return true;
+        match gshadow_line(line) {
+            Some(pw) => {
+                if is_crypt_string(pw) {
+                    return true;
+                }
+                if pw.starts_with(b"$") || pw.starts_with(b"!") || pw.starts_with(b"*") {
+                    marker = true;
+                }
             }
-            if f[1].starts_with(b"$") || f[1].starts_with(b"!") || f[1].starts_with(b"*") {
-                marker = true;
-            }
-        } else {
-            all_four = false;
+            None => all = false,
         }
     }
-    any && all_four && marker
+    any && all && marker
 }
 
 /// Forbidden content (shadow or gshadow format).
@@ -617,8 +667,57 @@ mod tests {
         tarlike.extend_from_slice(b"\nroot:$6$salt$abc:19000:0:99999:7:::\n\x00\x00");
         assert!(shadow_content(&tarlike));
         assert!(shadow_content(b"daemon:*:19000:0:99999:7:::\r\n"));
-        assert!(shadow_content(b"daemon:*:19000\t:0\n"));
+        assert!(shadow_content(b"daemon:*:19000:0:99999:7:::  \t\n"));
+        assert!(
+            !shadow_content(b"daemon:*:19000\t:0\n"),
+            "a blank inside a numeric field is not the shadow form (R3 F-4)"
+        );
         assert!(gshadow_content(b"wheel:!::root\r\nusers:*::\r\n"));
+    }
+
+    #[test]
+    fn real_shadow_forms_still_match_and_config_lines_do_not() {
+        // R3 F-4. Synthetic copies of the real file layouts (Rocky 10 /
+        // Ubuntu): every form of /etc/shadow, shadow- and a backup copy.
+        let shadow: &[u8] = b"root:$6$c2FsdHNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:20000:0:99999:7:::\n\
+bin:*:19820:0:99999:7:::\n\
+daemon:*:19820:0:99999:7:::\n\
+sshd:!!:20000::::::\n\
+alice:$y$j9T$c2FsdA$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB:20001:0:99999:7:::\n\
+bob:!$6$s$h:20001:0:99999:7:-1:20500:\n\
+nopw::20002:0:99999:7:::\n";
+        assert!(shadow_content(shadow));
+        for line in shadow.split(|c| *c == b'\n').filter(|l| !l.is_empty()) {
+            assert!(shadow_content(line), "{}", String::from_utf8_lossy(line));
+        }
+        let mut backup = b"# saved by hand\n".to_vec();
+        backup.extend_from_slice(shadow);
+        assert!(shadow_content(&backup), "a commented backup copy");
+        let gshadow: &[u8] = b"root:::\nwheel:::alice,bob\nusers:!::\n\
+adm:!:root:root,daemon\nsecret:$6$s$h:alice:bob\nlocked:!!::\n";
+        assert!(gshadow_content(gshadow));
+        assert!(
+            gshadow_content(b"root:::\nwheel:!::alice,bob\n"),
+            "gshadow-"
+        );
+        assert!(gshadow_content(b"secret:$6$s$h:alice:bob\n# note\n"));
+        // Configuration lines of the kinds refused on the real host
+        // (openssl.cnf, bash completion scripts): no longer the form.
+        let config: &[&[u8]] = &[
+            b"authorityKeyIdentifier=keyid:always,issuer:always\n",
+            b"authorityKeyIdentifier = keyid:always,issuer\n",
+            b"subjectKeyIdentifier=hash\nissuerAltName=issuer:copy\n",
+            b"        *:*:*)\n            COMPREPLY=( $(compgen -W \"$words\" -- ${cur}) )\n",
+            b"    !:*:x) ;;\n",
+            b"a:*:b c:d\n",
+            b"  *:!:*\n",
+            b"key:!value:with words\n",
+            b"x:*:-:-:\n",
+        ];
+        for c in config {
+            assert!(!shadow_content(c), "{}", String::from_utf8_lossy(c));
+            assert!(!gshadow_content(c), "{}", String::from_utf8_lossy(c));
+        }
     }
 
     #[test]
