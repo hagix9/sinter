@@ -2103,6 +2103,45 @@ impl TargetFs {
         self.ex.ssh_user()
     }
 
+    /// The target's `/etc/machine-id` (v1.18.0 MIG-E4, design §8.4, R2
+    /// RL-3), read through the executor's secret sink (`sensitive`, no
+    /// observer, no recorded output) with the fixed `dd` form discover
+    /// already uses. `Some` only for exactly 32 lowercase hex digits and a
+    /// newline; anything else (absent, unreadable, a local or scripted
+    /// target outside unit tests, another shape) is `None` = unavailable.
+    /// The value is compared in memory by the caller and never shown.
+    pub(crate) fn read_machine_id_secret(&mut self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+        let mut req = ExecRequest::new("/usr/bin/dd");
+        req.args = vec![
+            "if=/etc/machine-id".to_string(),
+            "iflag=nofollow,nonblock".to_string(),
+            "bs=65".to_string(),
+            "count=1".to_string(),
+            "status=none".to_string(),
+        ];
+        req.sensitive = true;
+        req.timeout_secs = 60;
+        let mut sink = crate::executor::SecretSink::new(33, 64)?;
+        let run = match self.ex.run_secret(&req, &mut sink) {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        };
+        if !run.is_success() || run.overflow || sink.len() != 33 {
+            return Ok(None);
+        }
+        let b = sink.bytes();
+        if b[32] != b'\n'
+            || !b[..32]
+                .iter()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Ok(None);
+        }
+        let mut v = sink.into_zeroizing();
+        v.truncate(32);
+        Ok(Some(v))
+    }
+
     /// A read-only observation of the management path (DESIGN §43.3). Only
     /// the programs of that check are accepted (`ss`, `ip`, `firewall-cmd`);
     /// the arguments are fixed by the caller or values Sinter checked (IP

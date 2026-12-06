@@ -7041,3 +7041,60 @@ fn r0_a_referenced_boot_id_still_binds_the_host_and_the_boot() {
         assert!(!t.contains("11111111-2222"), "{name}: {t}");
     }
 }
+
+/// v1.18.0 MIG-E3/E4: the restore-only fields are classified explicitly in
+/// the tunnel policy, never passed as unknown keys. `on_conflict` is
+/// accepted only as the literal `replace`/`refuse`; `password_locked`,
+/// `password_aging` and `source_host` are always refused (and a restore
+/// recipe's secret references are refused by the existing rule anyway).
+#[test]
+fn mig_restore_fields_are_classified_by_the_tunnel_policy() {
+    let e = env();
+    let dir = e.base.join("cli-mig");
+    std::fs::create_dir(&dir).unwrap();
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    // A literal on_conflict on an allowed file is not refused for it.
+    let model = cli_model(
+        &dir,
+        "a.yaml",
+        "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"x\\n\"\n      on_conflict: refuse\n",
+    );
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(!r.iter().any(|x| x.contains("on_conflict")), "{:?}", r);
+    // The user fence fields are refused.
+    std::fs::create_dir(dir.join("secrets")).unwrap();
+    let id = crate::secrets::generate_identity();
+    let ct = crate::secrets::encrypt_to_recipients(b"synthetic", &[id.recipient]).unwrap();
+    std::fs::write(dir.join("secrets/pw.age"), ct).unwrap();
+    let model = cli_model(
+        &dir,
+        "u.yaml",
+        "version: 1\nresources:\n  - id: u\n    type: user\n    with:\n      name: app\n      password_hash: { secret: secrets/pw.age }\n      password_locked: true\n      password_aging: { last_change: 1, min_days: 0, max_days: 9, warn_days: 7, inactive_days: null, expire_date: null }\n",
+    );
+    let r = super::policy::refusals(&model, "web01", tp);
+    for k in ["password_locked", "password_aging"] {
+        assert!(
+            r.iter().any(|x| x.starts_with("u: ") && x.contains(k)),
+            "{} {:?}",
+            k,
+            r
+        );
+    }
+    // source_host is refused.
+    let model = cli_model(
+        &dir,
+        "h.yaml",
+        &format!(
+            "version: 1\nresources:\n  - id: hk\n    type: file\n    with:\n      path: /etc/app/k\n      content: {{ secret: secrets/pw.age }}\n      source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: null }}\n",
+            crate::collect_format::ssh_fingerprint_from_hex(&"ab".repeat(32)).unwrap()
+        ),
+    );
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter()
+            .any(|x| x.starts_with("hk: ") && x.contains("source_host")),
+        "{:?}",
+        r
+    );
+}
