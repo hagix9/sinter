@@ -1207,6 +1207,13 @@ strings, test users with synthetic hashes; no real credentials.
 | S-18 | password_hash path (audit M-2) | unit + VM | the hash read goes through `CaptureSecret` with `sensitive` true regardless of the resource flag; no `Output` holds it |
 | S-19 | Confirmation (audit H-4) | controller | with (a): stdin not a terminal → refused; wrong recipient characters → refused; with (b): unsigned, expired, reused or digest-mismatched approval → refused |
 
+> **2026-12-06, superseded by Owner #5 (S-07):** the S-07 expectations that
+> SSH user and host keys and `--secret-class`-less paths are refused no longer
+> hold for encrypted collection. Keys are collected with `--allow-private-keys`
+> (host keys also `--allow-host-keys` and purpose `restore`); classes are
+> detected, not declared. Deny-list paths (`/etc/shadow` family) stay refused.
+> The replacement tests are `migration-collect-restore.md` §15.1 (13.2, 13.3).
+
 Acceptance harness: extend `discover-readonly` with V-06's wider
 directory set and a secret run (S-01 subset + S-12 canary) as new check ids
 (`discover-rpm-manual`, `discover-secret-encrypt`); the acceptance-impact
@@ -1223,6 +1230,11 @@ map must list the new areas.
 | **D5** | `snapshot diff` (text JA/EN, JSON, exit 0/7/2), versions excluded | **S4**: encrypted comparison with `--identity` | D2 | 4–6 (+1–2) | L–M |
 | **D4** | multi-host collection, commonality report, grouping file, common/host/vars/bundle output, `--against` report | **S3**: per-host secret storage, carry rules per purpose C | D2 | 7–10 (+2–3) | M |
 | **D3** | `[[type.discover]]` data, Chrony via data table (no plugin), Nginx/Apache/Samba/MariaDB/Squid pointers | **S2**: plugin `secret_refs` pointers (selection still explicit) | plugin platform P1–P3 (Nginx) and later P4–P7 per product | 6–9 (Nginx first) + 2–3 per product | M–H |
+
+> **2026-12-06, superseded by Owner #5 (§14.1 D2 row):** "no SSH private
+> keys" in the S1 cell no longer holds; S1 moved to v1.18.0 in revised form
+> (explicit key permissions, whole-artifact encryption, restore). See
+> `migration-collect-restore.md` §6, §14.
 
 ### 14.2 Recommended order
 
@@ -1347,6 +1359,11 @@ the two existing entries. The register is Japanese; the lead translates.
    the Owner's identities are not readable unprotected by that account
    (§11.10). If either precondition fails, (a) gives no real protection
    and (b) must be chosen.
+   > **2026-12-06, superseded by Owner #5 (risk 5):** OD-DSC-11 is decided as
+   > (a) TTY confirmation plus a mandatory root-owned allow-list for key and hash
+   > selections; signed approval (b) is deferred. The two preconditions above are
+   > documented operator responsibilities, not a trigger that forces (b)
+   > (`migration-collect-restore.md` §9.4, §17 R-4).
 11. **Classic PEM SSH keys** (audit N-4): an SSH private key in the old PEM
     format stored outside `.ssh` and outside the `ssh_host_*` names cannot
     be told apart from a TLS key by content. S1 limits the damage by
@@ -1355,6 +1372,11 @@ the two existing entries. The register is Japanese; the lead translates.
     collected as `tls_private_key`. This is the remaining gap against
     FR-025's "SSH private keys are not collected"; the preview names the
     class so the operator can see it.
+    > **2026-12-06, superseded by Owner #5 (risk 11):** FR-025 no longer says
+    > "SSH private keys are not collected"; it allows them with explicit
+    > permission (`migration-collect-restore.md` §16.2). The new design detects
+    > keys by path and content and gates them with `--allow-private-keys`; a
+    > key in an unknown format is still encrypted (§17 R-5).
 12. **Reading as the file owner** (audit N-1): for files under
     user-owned directories, the owner can make Sinter read another file
     the owner can read; this gains no privilege but can put unexpected
