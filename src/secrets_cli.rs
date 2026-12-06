@@ -1935,3 +1935,210 @@ mod tests {
         )));
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.18.0 MIG-E2: helpers of `sinter discover --secrets` (design §9.3, §9.4)
+// ---------------------------------------------------------------------------
+
+/// The root-owned recipient allow-list of encrypted collection
+/// (`/etc/sinter/discover-recipients`; on macOS the effective path
+/// `/private/etc/sinter/discover-recipients`). Production always uses
+/// [`AllowList::system`]; there is no option or environment variable to move
+/// it. Tests inject another place through a crate-private constructor.
+#[derive(Debug, Clone)]
+pub struct AllowList {
+    path: PathBuf,
+    /// The account that may own the components besides root.
+    trusted_uid: u32,
+    /// The first directory whose components are checked (`/` in production).
+    from: PathBuf,
+}
+
+/// The fixed allow-list path.
+#[cfg(target_os = "macos")]
+pub const DISCOVER_ALLOWLIST: &str = "/private/etc/sinter/discover-recipients";
+#[cfg(not(target_os = "macos"))]
+pub const DISCOVER_ALLOWLIST: &str = "/etc/sinter/discover-recipients";
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn acl_get_link_np(path: *const libc::c_char, ty: libc::c_int) -> *mut libc::c_void;
+    fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+}
+
+/// Whether `path` (not followed) carries an access ACL; `Err` when that
+/// cannot be determined.
+fn has_acl(path: &Path) -> std::result::Result<bool, ()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| ())?;
+    #[cfg(target_os = "macos")]
+    {
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;
+        // SAFETY: a valid NUL-terminated path; the returned object is freed.
+        let acl = unsafe { acl_get_link_np(c.as_ptr(), ACL_TYPE_EXTENDED) };
+        if acl.is_null() {
+            let e = std::io::Error::last_os_error().raw_os_error();
+            return if e == Some(libc::ENOENT) {
+                Ok(false)
+            } else {
+                Err(())
+            };
+        }
+        // SAFETY: `acl` came from acl_get_link_np.
+        unsafe { acl_free(acl) };
+        Ok(true)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for name in ["system.posix_acl_access", "system.posix_acl_default"] {
+            let n = std::ffi::CString::new(name).map_err(|_| ())?;
+            // SAFETY: valid NUL-terminated strings; a size query only.
+            let r = unsafe { libc::lgetxattr(c.as_ptr(), n.as_ptr(), std::ptr::null_mut(), 0) };
+            if r >= 0 {
+                return Ok(true);
+            }
+            let e = std::io::Error::last_os_error().raw_os_error();
+            if e != Some(libc::ENODATA) && e != Some(libc::ENOTSUP) {
+                return Err(());
+            }
+        }
+        Ok(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = c;
+        Err(())
+    }
+}
+
+impl AllowList {
+    /// The fixed system allow-list (owner root, checked from `/`).
+    pub fn system() -> Self {
+        AllowList {
+            path: PathBuf::from(DISCOVER_ALLOWLIST),
+            trusted_uid: 0,
+            from: PathBuf::from("/"),
+        }
+    }
+
+    /// A test allow-list: components from `from` down may belong to root or
+    /// `trusted_uid`. Unit tests of this crate only.
+    #[cfg(test)]
+    pub(crate) fn at(path: &Path, from: &Path, trusted_uid: u32) -> Self {
+        AllowList {
+            path: path.to_path_buf(),
+            trusted_uid,
+            from: from.to_path_buf(),
+        }
+    }
+
+    fn refuse(&self, why: &str) -> SinterError {
+        usage(format!(
+            "the recipient allow-list {} cannot be used: {}",
+            show(&self.path),
+            why
+        ))
+    }
+
+    /// Check that every recipient is listed. `mandatory`: the selection
+    /// includes private keys, host keys or password hashes, so a missing
+    /// allow-list refuses; otherwise a missing one is accepted and a present
+    /// one is enforced.
+    pub fn check(&self, recipients: &[String], mandatory: bool) -> Result<()> {
+        match std::fs::symlink_metadata(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if mandatory {
+                    return Err(usage(format!(
+                        "the recipient allow-list {} is required when private keys, host keys or \
+                         password hashes are selected (a root-owned file listing the allowed age \
+                         recipients)",
+                        show(&self.path)
+                    )));
+                }
+                return Ok(());
+            }
+            Err(_) => return Err(self.refuse("it cannot be examined")),
+            Ok(_) => {}
+        }
+        let rel = self
+            .path
+            .strip_prefix(&self.from)
+            .map_err(|_| self.refuse("it is outside the checked tree"))?;
+        let mut cur = self.from.clone();
+        let mut chain = vec![cur.clone()];
+        for c in rel.components() {
+            cur.push(c);
+            chain.push(cur.clone());
+        }
+        let last = chain.len() - 1;
+        let mut final_meta = None;
+        for (i, p) in chain.iter().enumerate() {
+            let m =
+                std::fs::symlink_metadata(p).map_err(|_| self.refuse("a component is missing"))?;
+            if m.file_type().is_symlink() {
+                return Err(self.refuse("a component is a symbolic link"));
+            }
+            if m.uid() != 0 && m.uid() != self.trusted_uid {
+                return Err(self.refuse("a component is not owned by root"));
+            }
+            if m.mode() & 0o022 != 0 {
+                return Err(self.refuse("a component is writable by group or others"));
+            }
+            match has_acl(p) {
+                Ok(false) => {}
+                Ok(true) => return Err(self.refuse("a component carries an ACL")),
+                Err(()) => return Err(self.refuse("the ACL of a component cannot be determined")),
+            }
+            if i == last {
+                if !m.file_type().is_file() {
+                    return Err(self.refuse("it is not a regular file"));
+                }
+                final_meta = Some(m);
+            } else if !m.file_type().is_dir() {
+                return Err(self.refuse("a component is not a directory"));
+            }
+        }
+        let (bytes, meta) = read_regular(&self.path, Follow::No, MAX_KEY_FILE_BYTES)
+            .map_err(|_| self.refuse("it cannot be read"))?;
+        let before = final_meta.ok_or_else(|| self.refuse("it cannot be examined"))?;
+        if meta.dev() != before.dev() || meta.ino() != before.ino() {
+            return Err(self.refuse("it changed while it was checked"));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| self.refuse("it is not UTF-8"))?;
+        let allowed: BTreeSet<String> = secrets::parse_recipients(text)
+            .map_err(|_| self.refuse("it is not a list of native age recipients"))?
+            .iter()
+            .map(|r| r.to_text())
+            .collect();
+        for (i, r) in recipients.iter().enumerate() {
+            if !allowed.contains(r) {
+                return Err(usage(format!(
+                    "recipient #{} is not in the recipient allow-list {}",
+                    i + 1,
+                    show(&self.path)
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The recipients of encrypted collection: `--recipient` values and the
+/// lines of `--recipients-file` (read without following a link), in that
+/// order. Never searched for; the texts are validated by the collector.
+pub fn collection_recipients(cli: &[String], file: Option<&Path>) -> Result<Vec<String>> {
+    let mut out: Vec<String> = cli.to_vec();
+    if let Some(f) = file {
+        let (bytes, _) = read_regular(f, Follow::No, MAX_KEY_FILE_BYTES)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| usage(format!("{}: not valid UTF-8", show(f))))?;
+        for line in text.lines() {
+            let t = line.trim();
+            if t.is_empty() || t.starts_with('#') {
+                continue;
+            }
+            out.push(t.to_string());
+        }
+    }
+    Ok(out)
+}

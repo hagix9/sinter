@@ -4696,6 +4696,18 @@ impl FakeExecutor {
             return o;
         }
         match prog.as_str() {
+            // v1.18.0 MIG-E2: the recording check's `sudo -n -l` (run without
+            // the wrapper): a policy without I/O logging. A test scripts
+            // another answer through `observation_overrides["sudo"]`.
+            "sudo" if req.args == ["-n", "-l"] => Self::exited(
+                0,
+                format!(
+                    "Matching Defaults entries for u on {h}:\n    !visiblepw, always_set_home, \
+                     env_reset\n\nUser u may run the following commands on {h}:\n    (ALL) ALL\n",
+                    h = self.target.hostname
+                ),
+                String::new(),
+            ),
             "test" => self.run_test(&req.args),
             "hostname" => Self::exited(0, format!("{}\n", self.target.hostname), String::new()),
             "cat" => self.run_cat(&req.args),

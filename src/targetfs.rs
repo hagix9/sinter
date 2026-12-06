@@ -47,6 +47,206 @@ pub(crate) enum DiscoverQuery {
     /// At most `MAX_FILE + 1` bytes of a regular file, never through a
     /// symbolic link (`dd iflag=nofollow`).
     Read(String),
+    /// v1.18.0 MIG-E5: `dnf -C -q repoquery --userinstalled --qf
+    /// '%{name}\n'` (cache only), used only on measured OS versions.
+    DnfUserinstalled,
+}
+
+impl DiscoverQuery {
+    /// The fixed argv of a query without a path operand (for provenance).
+    pub(crate) fn argv(&self) -> Vec<String> {
+        match self {
+            DiscoverQuery::DnfUserinstalled => [
+                "/usr/bin/dnf",
+                "-C",
+                "-q",
+                "repoquery",
+                "--userinstalled",
+                "--qf",
+                "%{name}\\n",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The fixed observations of encrypted collection (v1.18.0 MIG-E2, design
+/// §5.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CollectQuery {
+    /// `find -P <root> -xdev -maxdepth 17 -printf <12 NUL-terminated fields>`.
+    Walk(String),
+    /// One `stat --printf=<format with %h>\0 -- <paths…>`.
+    Stat(Vec<String>),
+    /// `readlink -n -- <path>`.
+    Readlink(String),
+    /// `getfattr -d -m - -e base64 --absolute-names -- <path>`.
+    Getfattr(String),
+    /// `getfacl -p -c -- <path>` (only for an entry with an ACL attribute).
+    Getfacl(String),
+    /// `getfacl -p -c -d -- <path>` (default ACL of a directory).
+    GetfaclDefault(String),
+    /// `getent -s files passwd <name or uid>`.
+    GetentPasswd(String),
+    /// `getent -s files group`.
+    GetentGroup,
+    /// `find -P /var/backups -maxdepth 1 -name '*shadow*' -printf '%p\0'`.
+    ListShadowBackups,
+    /// `find -P /etc/ssh -maxdepth 1 -name 'ssh_host_*_key' -printf '%p\0'`.
+    ListHostKeys,
+    /// `cat -- /etc/sudo.conf`.
+    SudoConf,
+    /// `grep -r -l -s -E '^[[:space:]]*\[session_recording\]' /etc/sssd`.
+    SssdRecording,
+}
+
+/// The secret reads of encrypted collection (design §5.1, §7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CollectSecret {
+    /// `dd if=<path> iflag=nofollow,nonblock bs=<size+1> count=1 status=none`.
+    Read { path: String, size: u64 },
+    /// `getent -s files shadow <name>`.
+    Shadow(String),
+}
+
+/// The reading identity of one collection command (design §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadAs {
+    /// The connection (root on a root login or with `--sudo`).
+    Connection,
+    /// An unprivileged account, through `setpriv`.
+    Account { uid: u32, gid: u32 },
+}
+
+/// The `stat` format of collection: the nine fields of the existing batched
+/// form plus `%h` (link count), then the name, NUL-terminated.
+pub(crate) const COLLECT_STAT_FORMAT: &str = "--printf=%F|%a|%u|%g|%s|%d|%i|%y|%z|%h|%n\\0";
+
+/// The `find -printf` format of the walk (12 NUL-terminated fields).
+pub(crate) const COLLECT_WALK_FORMAT: &str =
+    "%y\\0%m\\0%U\\0%G\\0%s\\0%D\\0%i\\0%n\\0%T@\\0%C@\\0%d\\0%p\\0";
+
+fn collect_argv(q: &CollectQuery) -> Result<(&'static str, Vec<String>)> {
+    let path_ok = |p: &str| {
+        if crate::collect_format::valid_path(p) {
+            Ok(())
+        } else {
+            Err(SinterError::apply("internal error: not a collection path"))
+        }
+    };
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    Ok(match q {
+        CollectQuery::Walk(root) => {
+            path_ok(root)?;
+            let mut a = v(&["-P"]);
+            a.push(root.clone());
+            a.extend(v(&[
+                "-xdev",
+                "-maxdepth",
+                "17",
+                "-printf",
+                COLLECT_WALK_FORMAT,
+            ]));
+            ("/usr/bin/find", a)
+        }
+        CollectQuery::Stat(paths) => {
+            if paths.is_empty() {
+                return Err(SinterError::apply("internal error: empty stat"));
+            }
+            let mut a = v(&[COLLECT_STAT_FORMAT, "--"]);
+            for p in paths {
+                path_ok(p)?;
+                a.push(p.clone());
+            }
+            ("/usr/bin/stat", a)
+        }
+        CollectQuery::Readlink(p) => {
+            path_ok(p)?;
+            (
+                "/usr/bin/readlink",
+                vec!["-n".into(), "--".into(), p.clone()],
+            )
+        }
+        CollectQuery::Getfattr(p) => {
+            path_ok(p)?;
+            let mut a = v(&["-d", "-m", "-", "-e", "base64", "--absolute-names", "--"]);
+            a.push(p.clone());
+            ("/usr/bin/getfattr", a)
+        }
+        CollectQuery::Getfacl(p) => {
+            path_ok(p)?;
+            (
+                "/usr/bin/getfacl",
+                vec!["-p".into(), "-c".into(), "--".into(), p.clone()],
+            )
+        }
+        CollectQuery::GetfaclDefault(p) => {
+            path_ok(p)?;
+            (
+                "/usr/bin/getfacl",
+                vec![
+                    "-p".into(),
+                    "-c".into(),
+                    "-d".into(),
+                    "--".into(),
+                    p.clone(),
+                ],
+            )
+        }
+        CollectQuery::GetentPasswd(key) => {
+            let ok = crate::collect_format::valid_account_name(key)
+                || (!key.is_empty() && key.len() <= 10 && key.bytes().all(|b| b.is_ascii_digit()));
+            if !ok {
+                return Err(SinterError::apply("internal error: not an account key"));
+            }
+            (
+                "/usr/bin/getent",
+                vec!["-s".into(), "files".into(), "passwd".into(), key.clone()],
+            )
+        }
+        CollectQuery::GetentGroup => ("/usr/bin/getent", v(&["-s", "files", "group"])),
+        CollectQuery::ListShadowBackups => (
+            "/usr/bin/find",
+            v(&[
+                "-P",
+                "/var/backups",
+                "-maxdepth",
+                "1",
+                "-name",
+                "*shadow*",
+                "-printf",
+                "%p\\0",
+            ]),
+        ),
+        CollectQuery::ListHostKeys => (
+            "/usr/bin/find",
+            v(&[
+                "-P",
+                "/etc/ssh",
+                "-maxdepth",
+                "1",
+                "-name",
+                "ssh_host_*_key",
+                "-printf",
+                "%p\\0",
+            ]),
+        ),
+        CollectQuery::SudoConf => ("/usr/bin/cat", v(&["--", "/etc/sudo.conf"])),
+        CollectQuery::SssdRecording => (
+            "/usr/bin/grep",
+            v(&[
+                "-r",
+                "-l",
+                "-s",
+                "-E",
+                "^[[:space:]]*\\[session_recording\\]",
+                "/etc/sssd",
+            ]),
+        ),
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -177,6 +377,17 @@ fn interpret_getfattr_capture(out: &Output) -> Xattrs {
         }
     };
     parse_getfattr_text(text)
+}
+
+/// A single-operand `getfattr -d -m - -e base64` capture of encrypted
+/// collection: `None` unless the enumeration is complete and authoritative.
+pub(crate) fn parse_getfattr_output(out: &Output) -> Option<Xattrs> {
+    let x = interpret_getfattr_capture(out);
+    if x.inspected && out.stderr.is_empty() {
+        Some(x)
+    } else {
+        None
+    }
 }
 
 /// Parse the attribute lines of one object's `getfattr -e base64` output.
@@ -2045,6 +2256,10 @@ impl TargetFs {
                 "/usr/bin/getent",
                 vec!["-s".into(), "files".into(), "group".into()],
             ),
+            DiscoverQuery::DnfUserinstalled => {
+                let a = q.argv();
+                ("/usr/bin/dnf", a[1..].to_vec())
+            }
             DiscoverQuery::Read(path) => {
                 if !crate::discover::valid_include_path(path) {
                     return Err(SinterError::apply("internal error: not a discover path"));
@@ -2062,6 +2277,118 @@ impl TargetFs {
             }
         };
         self.run_argv(program, &args)
+    }
+
+    /// A read-only observation of encrypted collection (v1.18.0 MIG-E2,
+    /// design §5.1). Only these fixed argv forms exist; paths are checked by
+    /// the caller with [`crate::collect_format::valid_path`] and are always
+    /// passed after `--` or as `if=`. `as_` selects the reading identity:
+    /// the connection's, or an unprivileged account through `setpriv`. No
+    /// mutation permit is taken, and only [`crate::collect`] calls this.
+    pub(crate) fn collect_observe(&mut self, q: &CollectQuery, as_: ReadAs) -> Result<Output> {
+        let (program, args) = collect_argv(q)?;
+        let ident = match as_ {
+            ReadAs::Connection => None,
+            ReadAs::Account { uid, gid } => Some(TreeIdentity {
+                uid,
+                gid,
+                root: String::new(),
+                in_shared: false,
+            }),
+        };
+        let saved = std::mem::replace(&mut self.identity, ident);
+        let r = self.run_argv_sensitivity(program, &args, false);
+        self.identity = saved;
+        r
+    }
+
+    /// A secret read of encrypted collection (design §5.3): the command's
+    /// standard output goes into `sink` only. Always `sensitive`, never with
+    /// standard input; the per-read timeout is 120 s.
+    pub(crate) fn collect_secret(
+        &mut self,
+        q: &CollectSecret,
+        as_: ReadAs,
+        sink: &mut crate::executor::SecretSink,
+    ) -> Result<crate::executor::SecretRun> {
+        let (program, args): (&str, Vec<String>) = match q {
+            CollectSecret::Read { path, size } => {
+                if !crate::collect_format::valid_path(path)
+                    || *size > crate::collect_format::MAX_FILE_BYTES
+                {
+                    return Err(SinterError::apply("internal error: not a collection read"));
+                }
+                (
+                    "/usr/bin/dd",
+                    vec![
+                        format!("if={}", path),
+                        "iflag=nofollow,nonblock".into(),
+                        format!("bs={}", size + 1),
+                        "count=1".into(),
+                        "status=none".into(),
+                    ],
+                )
+            }
+            CollectSecret::Shadow(name) => {
+                if !crate::collect_format::valid_account_name(name) {
+                    return Err(SinterError::apply("internal error: not an account name"));
+                }
+                (
+                    "/usr/bin/getent",
+                    vec!["-s".into(), "files".into(), "shadow".into(), name.clone()],
+                )
+            }
+        };
+        let ident = match as_ {
+            ReadAs::Connection => None,
+            ReadAs::Account { uid, gid } => Some(TreeIdentity {
+                uid,
+                gid,
+                root: String::new(),
+                in_shared: false,
+            }),
+        };
+        let saved = std::mem::replace(&mut self.identity, ident);
+        let mut req = self.argv_request(program, &args, true);
+        self.identity = saved;
+        req.timeout_secs = req
+            .timeout_secs
+            .min(crate::collect_format::READ_TIMEOUT_SECS);
+        self.ex.run_secret(&req, sink)
+    }
+
+    /// `sudo -n -l` of the connecting account, run without the sudo wrapper
+    /// (the recording check of design §5.5). `None` when the run does not
+    /// go through sudo.
+    pub(crate) fn collect_sudo_policy(&mut self) -> Result<Option<Output>> {
+        if !self.ex.wraps_sudo() {
+            return Ok(None);
+        }
+        let req = self.argv_request("/usr/bin/sudo", &["-n".into(), "-l".into()], false);
+        self.ex.run_without_sudo(&req).map(Some)
+    }
+
+    /// The parent-walk verdicts of the last [`Self::check_trusted_parents`]
+    /// for encrypted collection: whether the direct parent is a shared
+    /// directory or a directory others can write to.
+    pub(crate) fn collect_parent_flags(&self) -> (bool, bool) {
+        (self.shared_parent, self.writable_parent.is_some())
+    }
+
+    /// Whether commands go through the `sudo -n` wrapper (a non-root login
+    /// with `--sudo`).
+    pub(crate) fn collect_wraps_sudo(&self) -> bool {
+        self.ex.wraps_sudo()
+    }
+
+    /// Whether `getfattr` is available (a hard requirement of collection).
+    pub(crate) fn collect_has_getfattr(&self) -> bool {
+        self.has_getfattr
+    }
+
+    /// The verified SSH host key type of the connection.
+    pub(crate) fn host_key_algorithm(&self) -> Option<String> {
+        self.ex.host_key_algorithm()
     }
 
     /// One read-only fact query of F1 ([`crate::facts::FactQuery`]): only

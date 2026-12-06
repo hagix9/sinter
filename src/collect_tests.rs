@@ -1,0 +1,1390 @@
+//! Encrypted collection against the scripted target (v1.18.0 MIG-E2/E3).
+//! Synthetic data only: keys, identities and hashes are generated or made up
+//! at test time and carry the marker `sinter-synthetic-test`.
+
+use super::*;
+use crate::collect_format::{ContainerReader, Record, Status};
+use crate::engine::{Engine, Mode, RunOptions, TargetSpec};
+use crate::executor::{CommandRecord, FakeTarget, FsEventAction};
+use crate::secrets::{GeneratedIdentity, Keys};
+use std::collections::VecDeque;
+
+/// A synthetic canary that must never leave the encrypted artifact.
+const CANARY: &str = "SINTERCANARY-collect-9d1e";
+
+fn hash6() -> String {
+    format!("$6$synthsalt${}", "A1./".repeat(21) + "zz")
+}
+
+fn hashy() -> String {
+    format!("$y$j9T$synthsalt${}", "B2./".repeat(10) + "abc")
+}
+
+fn ident() -> GeneratedIdentity {
+    crate::secrets::generate_identity()
+}
+
+fn keys(g: &GeneratedIdentity) -> Keys {
+    let mut k = Keys::new();
+    k.add_identity_file(g.identity_file.expose()).unwrap();
+    k
+}
+
+/// The scripted prompter (the crate-private seam of design §15.3).
+struct Answers {
+    interactive: bool,
+    lines: VecDeque<String>,
+    prompts: Vec<String>,
+}
+
+impl Answers {
+    fn yes(recipients: &[String]) -> Self {
+        let mut lines: VecDeque<String> = VecDeque::new();
+        lines.push_back("yes".into());
+        for r in recipients {
+            lines.push_back(r[r.len() - 8..].to_string());
+        }
+        Answers {
+            interactive: true,
+            lines,
+            prompts: Vec::new(),
+        }
+    }
+}
+
+impl Prompter for Answers {
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn read_secret(&mut self, _prompt: &str) -> std::io::Result<Zeroizing<String>> {
+        Err(std::io::Error::other("no secrets are asked"))
+    }
+    fn read_line(&mut self, prompt: &str) -> std::io::Result<String> {
+        self.prompts.push(prompt.to_string());
+        self.lines
+            .pop_front()
+            .ok_or_else(|| std::io::Error::other("no more answers"))
+    }
+}
+
+const HOST_KEY_HEX: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Rocky 10 as root with the shadow family, a host key and an application
+/// tree (all synthetic).
+fn host() -> FakeTarget {
+    let mut t = FakeTarget::rocky10()
+        .as_root()
+        .with_fake_fs()
+        .with_fs_dir("/srv")
+        .with_fs_dir("/srv/app")
+        .with_fs_dir("/srv/app/conf")
+        .with_fs_dir("/srv/app/empty")
+        .with_fs_dir("/etc/ssh")
+        .with_fs_dir("/etc/security")
+        .with_fs_dir("/home")
+        .with_group("app", 1001)
+        .with_user("alice", 1001, 1001, "/home/alice", "/bin/bash")
+        .with_shadow("alice", &format!("!{}", hash6()));
+    t.manager.net.host_key_sha256 = Some(HOST_KEY_HEX.to_string());
+    let fs = t.fs.as_mut().unwrap();
+    fs.put_file("/etc/shadow", b"root:!*:19000::::::\n", 0o000, 0, 0);
+    fs.put_file("/etc/gshadow", b"root:::\n", 0o000, 0, 0);
+    fs.put_file("/etc/security/opasswd", b"", 0o600, 0, 0);
+    fs.put_file(
+        "/etc/ssh/ssh_host_ed25519_key",
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n-----END OPENSSH PRIVATE KEY-----\n",
+        0o600,
+        0,
+        0,
+    );
+    fs.put_file(
+        "/etc/ssh/ssh_host_ed25519_key.pub",
+        b"ssh-ed25519 AAAA sinter-synthetic-test\n",
+        0o644,
+        0,
+        0,
+    );
+    fs.put_file(
+        "/etc/machine-id",
+        b"00112233445566778899aabbccddeeff\n",
+        0o444,
+        0,
+        0,
+    );
+    fs.put_file(
+        "/srv/app/conf/app.conf",
+        format!("token = {}\n", CANARY).as_bytes(),
+        0o640,
+        0,
+        1001,
+    );
+    fs.put_file(
+        "/srv/app/日本語 ファイル.txt",
+        "こんにちは\n".as_bytes(),
+        0o644,
+        0,
+        0,
+    );
+    fs.put_file(
+        "/srv/app/binary.bin",
+        &(0..=255u8).collect::<Vec<u8>>(),
+        0o600,
+        0,
+        0,
+    );
+    fs.put_file("/srv/app/empty.txt", b"", 0o644, 0, 0);
+    fs.put_symlink("/srv/app/rel", "conf/app.conf", 0, 0);
+    fs.put_symlink("/srv/app/abs", "/etc/hostname", 0, 0);
+    fs.put_symlink("/srv/app/dangling", "nowhere", 0, 0);
+    fs.put_symlink("/srv/app/loop", "loop", 0, 0);
+    fs.put_symlink("/srv/app/out", "../../etc/shadow", 0, 0);
+    t
+}
+
+fn config(roots: &[&str], users: &[&str], out: &Path, r: &[String]) -> CollectConfig {
+    CollectConfig {
+        mode: SecretsMode::Encrypt,
+        roots: roots.iter().map(|s| s.to_string()).collect(),
+        excludes: vec![],
+        users: users.iter().map(|s| s.to_string()).collect(),
+        allow_private_keys: false,
+        allow_host_keys: false,
+        purpose: Purpose::Restore,
+        recipients: r.to_vec(),
+        output: Some(out.to_path_buf()),
+        host_label: "web01".into(),
+        host_label_generic: false,
+        created_at: "2026-12-06T00:00:00Z".into(),
+    }
+}
+
+fn opts(t: FakeTarget, sudo: bool) -> RunOptions {
+    RunOptions {
+        mode: Mode::Plan,
+        sudo,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t),
+    }
+}
+
+/// A temporary directory with an allow-list listing `r`.
+fn allow_list(r: &[String]) -> (tempfile::TempDir, AllowList) {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("discover-recipients");
+    std::fs::write(&p, format!("# synthetic\n{}\n", r.join("\n"))).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let uid = unsafe { libc::geteuid() };
+    let a = AllowList::at(&p, d.path(), uid);
+    (d, a)
+}
+
+fn no_allow_list() -> AllowList {
+    AllowList::at(
+        Path::new("/nonexistent-sinter-test/discover-recipients"),
+        Path::new("/"),
+        0,
+    )
+}
+
+struct Run {
+    result: Result<CollectOutcome>,
+    log: Vec<CommandRecord>,
+    prompts: Vec<String>,
+}
+
+fn run_with(t: FakeTarget, sudo: bool, cfg: &CollectConfig, allow: &AllowList, a: Answers) -> Run {
+    let v = validate(cfg, allow).expect("valid configuration");
+    let mut e = Engine::new(crate::discover::empty_model(), opts(t, sudo)).unwrap();
+    let mut a = a;
+    let result = e.collect_secrets(cfg, &v, &mut a);
+    Run {
+        result,
+        log: e.fs.log(),
+        prompts: a.prompts,
+    }
+}
+
+fn run(t: FakeTarget, cfg: &CollectConfig) -> Run {
+    run_with(
+        t,
+        false,
+        cfg,
+        &no_allow_list(),
+        Answers::yes(&cfg.recipients),
+    )
+}
+
+/// Everything the artifact holds, decrypted with `g`.
+struct Opened {
+    header: Header,
+    entries: Vec<Entry>,
+    data: BTreeMap<String, Vec<u8>>,
+    accounts: Vec<Account>,
+    hashes: Vec<Vec<u8>>,
+    exclusions: Vec<Exclusion>,
+    trailer: Trailer,
+}
+
+fn open(path: &Path, g: &GeneratedIdentity) -> Opened {
+    let ct = std::fs::read(path).unwrap();
+    let dec = crate::secrets::decrypt_stream(&ct[..], &keys(g), cf::max_plaintext_bytes()).unwrap();
+    let mut r = ContainerReader::new(dec);
+    let mut o = Opened {
+        header: r.header().cloned().unwrap_or_else(|| {
+            // The header is read with the first record.
+            Header {
+                schema: String::new(),
+                artifact_id: String::new(),
+                created_at: String::new(),
+                sinter_version: String::new(),
+                source: Source {
+                    host_label: String::new(),
+                    host_label_generic: false,
+                    ssh_host_key_sha256: None,
+                    ssh_host_key_algorithm: None,
+                    machine_id: None,
+                    os_id: None,
+                    os_version: None,
+                    arch: None,
+                    connected_as_root: false,
+                    sudo: false,
+                },
+                purpose: Purpose::Restore,
+                permissions: Permissions {
+                    private_keys: false,
+                    host_keys: false,
+                },
+                selections: Selections {
+                    roots: vec![],
+                    excludes: vec![],
+                    users: vec![],
+                },
+                recipients: vec![],
+                limits: Limits::v1(),
+            }
+        }),
+        entries: vec![],
+        data: BTreeMap::new(),
+        accounts: vec![],
+        hashes: vec![],
+        exclusions: vec![],
+        trailer: Trailer {
+            status: Status::Complete,
+            failed_count: 0,
+            excluded_count: 0,
+            counts: Default::default(),
+            data_bytes: 0,
+            sha256: String::new(),
+        },
+    };
+    let mut last_file = None;
+    while let Some(rec) = r.next_record().unwrap() {
+        match rec {
+            Record::Header(h) => o.header = *h,
+            Record::Entry(e) => {
+                last_file = Some(e.path.clone());
+                o.entries.push(*e);
+            }
+            Record::Data(d) => {
+                o.data.insert(last_file.clone().unwrap(), d.to_vec());
+            }
+            Record::Account(a) => o.accounts.push(*a),
+            Record::Hash(h) => o.hashes.push(h.to_vec()),
+            Record::Exclusion(x) => o.exclusions.push(*x),
+            Record::Trailer(_) => {}
+        }
+    }
+    o.trailer = r.finish().unwrap();
+    o
+}
+
+fn reason_of(o: &Opened, path: &str) -> Option<Reason> {
+    o.exclusions
+        .iter()
+        .find(|x| x.path.as_deref() == Some(path))
+        .map(|x| x.reason)
+}
+
+/// Only the artifact and its sidecar are in `dir` (no temporary file).
+fn only_artifact(dir: &Path, out: &Path) {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut want = vec![
+        out.file_name().unwrap().to_string_lossy().into_owned(),
+        cf::sidecar_path(out)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    want.sort();
+    assert_eq!(names, want);
+}
+
+fn empty_dir(dir: &Path) {
+    let n = std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(n, 0, "nothing may be left in the output directory");
+}
+
+/// No canary in anything the run shows or records outside the artifact.
+fn no_leak(r: &Run) {
+    let text = format!(
+        "{:?} {:?} {:?}",
+        r.result.as_ref().map(|o| (&o.notes, &o.preview)),
+        r.log,
+        r.prompts
+    );
+    assert!(!text.contains(CANARY), "canary leaked");
+    assert!(!text.contains("$6$synthsalt"), "hash leaked");
+    assert!(
+        !text.contains("sinter-synthetic-test\n-----END"),
+        "key leaked"
+    );
+    for c in &r.log {
+        if c.program.contains("dd") || c.args.iter().any(|a| a == "shadow") {
+            panic!("a secret read was recorded unredacted: {:?}", c);
+        }
+    }
+}
+
+fn setup() -> (GeneratedIdentity, Vec<String>, tempfile::TempDir, PathBuf) {
+    let g = ident();
+    let r = vec![g.recipient.to_text()];
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("web01.age");
+    (g, r, d, out)
+}
+
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_tree_and_a_user_round_trip_through_the_artifact() {
+    let (g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    no_leak(&res);
+    let o = res.result.as_ref().unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let info = o.artifact.as_ref().unwrap();
+    assert_eq!(info.trailer.status, Status::Complete);
+    only_artifact(d.path(), &out);
+    // The sidecar matches the ciphertext and names no path.
+    let side = std::fs::read(info.sidecar.as_ref().unwrap()).unwrap();
+    let sc = Sidecar::parse(&side).unwrap();
+    let ct = std::fs::read(&out).unwrap();
+    assert_eq!(cf::sha256_reader(&ct[..]).unwrap().0, sc.ciphertext_sha256);
+    assert!(!String::from_utf8_lossy(&side).contains("/srv"));
+    assert!(!ct.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()));
+    let a = open(&out, &g);
+    assert_eq!(a.header.source.host_label, "web01");
+    assert_eq!(
+        a.header.source.ssh_host_key_sha256.as_deref(),
+        Some("SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU")
+    );
+    assert_eq!(
+        a.header.source.machine_id.as_deref(),
+        Some("00112233445566778899aabbccddeeff")
+    );
+    assert_eq!(a.header.source.os_id.as_deref(), Some("rocky"));
+    assert_eq!(
+        a.data["/srv/app/conf/app.conf"],
+        format!("token = {}\n", CANARY).into_bytes()
+    );
+    assert_eq!(
+        a.data["/srv/app/日本語 ファイル.txt"],
+        "こんにちは\n".as_bytes()
+    );
+    assert_eq!(
+        a.data["/srv/app/binary.bin"],
+        (0..=255u8).collect::<Vec<u8>>()
+    );
+    assert!(a.data["/srv/app/empty.txt"].is_empty());
+    let e = |p: &str| {
+        a.entries
+            .iter()
+            .find(|e| e.path == p)
+            .unwrap_or_else(|| panic!("{p}"))
+    };
+    assert_eq!(e("/srv/app/empty").kind, Kind::Dir);
+    assert_eq!(e("/srv/app/conf/app.conf").mode, "0640");
+    assert_eq!(e("/srv/app/conf/app.conf").group.as_deref(), Some("app"));
+    for (p, t) in [
+        ("/srv/app/rel", "conf/app.conf"),
+        ("/srv/app/abs", "/etc/hostname"),
+        ("/srv/app/dangling", "nowhere"),
+        ("/srv/app/loop", "loop"),
+        ("/srv/app/out", "../../etc/shadow"),
+    ] {
+        assert_eq!(e(p).kind, Kind::Symlink);
+        assert_eq!(e(p).link_target.as_deref(), Some(t));
+    }
+    // The locked user: the hash without the prefix, `locked: true`.
+    assert_eq!(a.accounts.len(), 1);
+    assert_eq!(a.accounts[0].state, AccountState::Hash);
+    assert!(a.accounts[0].locked);
+    assert_eq!(a.accounts[0].format.as_deref(), Some("sha512crypt"));
+    assert_eq!(a.accounts[0].shadow_aging.last_change, Some(19000));
+    assert_eq!(a.accounts[0].shadow_aging.max_days, Some(99999));
+    assert_eq!(a.hashes, vec![hash6().into_bytes()]);
+    // The confirmation showed the recipients and the host key.
+    assert!(res.prompts[0].contains(&r[0]));
+    assert!(res.prompts[0].contains("SHA256:47DEQ"));
+    // Every content read went through the sink as a sensitive request.
+    assert!(res.log.iter().any(|c| c.sensitive));
+    // A wrong identity cannot open it.
+    let other = ident();
+    assert!(
+        crate::secrets::decrypt_stream(&ct[..], &keys(&other), cf::max_plaintext_bytes()).is_err()
+    );
+}
+
+#[test]
+fn shadow_family_is_excluded_by_path_inode_and_content() {
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_fs_dir("/srv/app/backup")
+        .with_fs_dir("/var")
+        .with_fs_dir("/var/backups");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file("/srv/app/backup/shadow.rpmsave", b"x", 0o600, 0, 0);
+        fs.put_file("/srv/app/backup/nshadow", b"x", 0o600, 0, 0);
+        fs.put_file("/srv/app/backup/opasswd.1", b"x", 0o600, 0, 0);
+        fs.put_file("/var/backups/gshadow.bak", b"x", 0o600, 0, 0);
+        fs.put_hardlink("/etc/shadow", "/srv/app/backup/hard");
+        fs.put_hardlink("/var/backups/gshadow.bak", "/srv/app/backup/hard2");
+        fs.put_file(
+            "/srv/app/backup/renamed",
+            format!("alice:{}:19000:0:99999:7:::\n", hash6()).as_bytes(),
+            0o600,
+            0,
+            0,
+        );
+        fs.put_file(
+            "/srv/app/backup/renamed-g",
+            b"wheel:!::root\nusers:*::\n",
+            0o600,
+            0,
+            0,
+        );
+        fs.put_file(
+            "/srv/app/htpasswd",
+            format!("web:{}\n", hash6()).as_bytes(),
+            0o600,
+            0,
+            0,
+        );
+    }
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    no_leak(&res);
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 4, "forbidden content is a failure");
+    let a = open(&out, &g);
+    assert_eq!(a.trailer.status, Status::Partial);
+    for (p, why) in [
+        ("/srv/app/backup/shadow.rpmsave", Reason::ForbiddenShadow),
+        ("/srv/app/backup/nshadow", Reason::ForbiddenShadow),
+        ("/srv/app/backup/opasswd.1", Reason::ForbiddenShadow),
+        ("/srv/app/backup/hard", Reason::ForbiddenInode),
+        ("/srv/app/backup/hard2", Reason::ForbiddenInode),
+        ("/srv/app/backup/renamed", Reason::ForbiddenContent),
+        ("/srv/app/backup/renamed-g", Reason::ForbiddenContent),
+    ] {
+        assert_eq!(reason_of(&a, p), Some(why), "{p}");
+        assert!(!a.data.contains_key(p));
+    }
+    // htpasswd (two fields) is not shadow format.
+    assert!(a.data.contains_key("/srv/app/htpasswd"));
+}
+
+#[test]
+fn explicit_forbidden_and_pseudo_roots_refuse_before_contact() {
+    let (_g, r, _d, out) = setup();
+    for root in [
+        "/etc/shadow",
+        "/etc/gshadow-",
+        "/etc/nshadow",
+        "/etc/shadow.rpmsave",
+        "/etc/security/opasswd",
+        "/var/backups/shadow.bak",
+        "/proc/1/environ",
+        "/run/secrets",
+        "/var/lib/samba/private/passdb.tdb",
+    ] {
+        let cfg = config(&[root], &[], &out, &r);
+        let e = validate(&cfg, &no_allow_list()).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Schema, "{root}");
+    }
+}
+
+#[test]
+fn validation_refusals() {
+    let (_g, r, _d, out) = setup();
+    let base = config(&["/srv/app"], &[], &out, &r);
+    let bad = |f: &dyn Fn(&mut CollectConfig)| {
+        let mut c = base.clone();
+        f(&mut c);
+        validate(&c, &no_allow_list()).map(|_| ()).unwrap_err().kind
+    };
+    assert_eq!(
+        bad(&|c| c.roots = vec!["relative".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/a/../b".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/a\u{7}".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/a".into(), "/a/b".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/a".into(), "/a".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/home/u/.ssh/id_ed25519".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.roots = vec!["/etc/ssh/ssh_host_rsa_key".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.excludes = vec!["/abs".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(bad(&|c| c.users = vec!["-x".into()]), ErrorKind::Schema);
+    assert_eq!(bad(&|c| c.recipients = vec![]), ErrorKind::Schema);
+    assert_eq!(
+        bad(&|c| c.recipients = vec![c.recipients[0].to_uppercase()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.recipients = vec!["age1nope".into()]),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| c.recipients = vec![c.recipients[0].clone(); 2]),
+        ErrorKind::Schema
+    );
+    assert_eq!(bad(&|c| c.output = None), ErrorKind::Schema);
+    assert_eq!(
+        bad(&|c| c.output = Some(c.output.clone().unwrap().with_extension("bin"))),
+        ErrorKind::Schema
+    );
+    // Host keys need private keys, purpose restore and a specific label.
+    assert_eq!(bad(&|c| c.allow_host_keys = true), ErrorKind::Schema);
+    assert_eq!(
+        bad(&|c| {
+            c.allow_host_keys = true;
+            c.allow_private_keys = true;
+            c.purpose = Purpose::Deploy;
+        }),
+        ErrorKind::Schema
+    );
+    assert_eq!(
+        bad(&|c| {
+            c.allow_host_keys = true;
+            c.allow_private_keys = true;
+            c.host_label_generic = true;
+        }),
+        ErrorKind::Schema
+    );
+    // Keys or hashes need the allow-list.
+    assert_eq!(bad(&|c| c.allow_private_keys = true), ErrorKind::Schema);
+    assert_eq!(bad(&|c| c.users = vec!["alice".into()]), ErrorKind::Schema);
+    // An existing output is never replaced.
+    std::fs::write(&out, b"x").unwrap();
+    assert_eq!(
+        validate(&base, &no_allow_list()).unwrap_err().kind,
+        ErrorKind::Schema
+    );
+}
+
+#[test]
+fn the_allow_list_is_enforced_and_checked() {
+    let (_g, r, _d, out) = setup();
+    let other = ident().recipient.to_text();
+    let mut cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_a1, ok) = allow_list(&r);
+    assert!(validate(&cfg, &ok).is_ok());
+    let (_a2, wrong) = allow_list(std::slice::from_ref(&other));
+    assert!(validate(&cfg, &wrong).is_err());
+    // Present: enforced also for plain collection.
+    cfg.users.clear();
+    assert!(validate(&cfg, &wrong).is_err());
+    // Group-writable, symbolic link: refused.
+    let (d3, _) = allow_list(&r);
+    use std::os::unix::fs::PermissionsExt;
+    let p = d3.path().join("discover-recipients");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o664)).unwrap();
+    let uid = unsafe { libc::geteuid() };
+    assert!(AllowList::at(&p, d3.path(), uid).check(&r, true).is_err());
+    let (d4, _) = allow_list(&r);
+    let l = d4.path().join("link");
+    std::os::unix::fs::symlink(d4.path().join("discover-recipients"), &l).unwrap();
+    assert!(AllowList::at(&l, d4.path(), uid).check(&r, true).is_err());
+    // Another owner (here: a uid that is neither root nor trusted).
+    let (d5, _) = allow_list(&r);
+    let p5 = d5.path().join("discover-recipients");
+    assert!(
+        AllowList::at(&p5, d5.path(), uid.wrapping_add(1))
+            .check(&r, true)
+            .is_err()
+            || uid == 0
+    );
+    // The production allow-list is the fixed path.
+    assert!(format!("{:?}", AllowList::system()).contains("etc/sinter/discover-recipients"));
+}
+
+#[test]
+fn private_keys_need_their_permission() {
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_fs_dir("/home/alice")
+        .with_fs_dir("/home/alice/.ssh");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        for p in ["/home/alice", "/home/alice/.ssh"] {
+            let n = fs.nodes.get_mut(p).unwrap();
+            n.uid = 1001;
+            n.gid = 1001;
+            n.mode = 0o700;
+        }
+        fs.put_file(
+            "/home/alice/.ssh/id_ed25519",
+            b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n",
+            0o600,
+            1001,
+            1001,
+        );
+        fs.put_file(
+            "/home/alice/.ssh/authorized_keys",
+            b"ssh-ed25519 AAAA sinter-synthetic-test\n",
+            0o600,
+            1001,
+            1001,
+        );
+        fs.put_file(
+            "/home/alice/notes.txt",
+            b"AGE-SECRET-KEY-1SYNTHETICSINTERTEST\n",
+            0o600,
+            1001,
+            1001,
+        );
+    }
+    // Without --allow-private-keys: keys are excluded (exit stays 0).
+    let cfg = config(&["/home/alice"], &[], &out, &r);
+    let res = run(t.clone(), &cfg);
+    no_leak(&res);
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    assert_eq!(
+        reason_of(&a, "/home/alice/.ssh/id_ed25519"),
+        Some(Reason::PermissionMissing)
+    );
+    assert_eq!(
+        reason_of(&a, "/home/alice/notes.txt"),
+        Some(Reason::PermissionMissing)
+    );
+    assert!(a.data.contains_key("/home/alice/.ssh/authorized_keys"));
+    // The tree of alice is read as alice (setpriv).
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program.ends_with("setpriv") || c.args.iter().any(|a| a == "--reuid")));
+    // With the permission (and the allow-list): collected, class private_key.
+    let out2 = out.with_file_name("web01-keys.age");
+    let mut cfg = config(&["/home/alice"], &[], &out2, &r);
+    cfg.allow_private_keys = true;
+    let (_al, allow) = allow_list(&r);
+    let res = run_with(t.clone(), false, &cfg, &allow, Answers::yes(&r));
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out2, &g);
+    let e = a
+        .entries
+        .iter()
+        .find(|e| e.path == "/home/alice/notes.txt")
+        .unwrap();
+    assert_eq!(e.class, Class::PrivateKey);
+    assert!(res.prompts[0].contains("/home/alice/.ssh/id_ed25519"));
+    // An explicit plain-named file with key content and no permission: a
+    // failure of that selection (exit 4).
+    let out3 = out.with_file_name("web01-one.age");
+    let cfg = config(&["/home/alice/notes.txt"], &[], &out3, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 4);
+}
+
+#[test]
+fn host_keys_need_every_condition() {
+    let (g, r, _d, out) = setup();
+    let mut cfg = config(&["/etc/ssh"], &[], &out, &r);
+    // Without the permissions the key is excluded, the public key kept.
+    let res = run(host(), &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert_eq!(
+        reason_of(&a, "/etc/ssh/ssh_host_ed25519_key"),
+        Some(Reason::PermissionMissing)
+    );
+    assert!(a.data.contains_key("/etc/ssh/ssh_host_ed25519_key.pub"));
+    // With every condition: class host_identity, and a hard link elsewhere
+    // is a host identity too (by inode).
+    let mut t = host().with_fs_dir("/srv/keys");
+    t.fs.as_mut()
+        .unwrap()
+        .put_hardlink("/etc/ssh/ssh_host_ed25519_key", "/srv/keys/copy");
+    let out2 = out.with_file_name("web01-hk.age");
+    cfg = config(&["/etc/ssh", "/srv/keys"], &[], &out2, &r);
+    cfg.allow_private_keys = true;
+    cfg.allow_host_keys = true;
+    let (_al, allow) = allow_list(&r);
+    let res = run_with(t, false, &cfg, &allow, Answers::yes(&r));
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    assert!(res.prompts[0].contains("WARNING: restoring SSH host private keys"));
+    let a = open(&out2, &g);
+    let class = |p: &str| a.entries.iter().find(|e| e.path == p).map(|e| e.class);
+    assert_eq!(
+        class("/etc/ssh/ssh_host_ed25519_key"),
+        Some(Class::HostIdentity)
+    );
+    assert_eq!(class("/srv/keys/copy"), Some(Class::HostIdentity));
+    assert!(a.header.permissions.host_keys);
+}
+
+#[test]
+fn changes_during_the_read_discard_the_entry() {
+    let (g, r, _d, out) = setup();
+    let p = "/srv/app/conf/app.conf";
+    // Rewritten in place while it is read: the after-check differs.
+    let t = host().with_fs_event(
+        "dd",
+        &format!("if={}", p),
+        0,
+        vec![FsEventAction::WriteInPlace {
+            path: p.into(),
+            data: format!("token = {}x\n", CANARY).into_bytes(),
+        }],
+    );
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    no_leak(&res);
+    assert_eq!(res.result.unwrap().exit, 4);
+    let a = open(&out, &g);
+    assert_eq!(reason_of(&a, p), Some(Reason::GrewDuringRead));
+    assert!(!a.data.contains_key(p));
+    // Same size, other content: changed (mtime/ctime).
+    let out2 = out.with_file_name("b.age");
+    let t = host().with_fs_event(
+        "dd",
+        &format!("if={}", p),
+        0,
+        vec![FsEventAction::WriteInPlace {
+            path: p.into(),
+            data: format!("token = {}\n", CANARY.to_lowercase()).into_bytes(),
+        }],
+    );
+    let cfg = config(&["/srv/app"], &[], &out2, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 4);
+    let a = open(&out2, &g);
+    assert_eq!(reason_of(&a, p), Some(Reason::ChangedDuringRead));
+}
+
+#[test]
+fn a_forbidden_object_renamed_over_an_entry_is_refused() {
+    let (g, r, _d, out) = setup();
+    let p = "/srv/app/conf/app.conf";
+    // Before the second entry check (after the read), the synthetic shadow
+    // file is hard-linked over the entry's name.
+    let t = host().with_fs_event(
+        "stat",
+        p,
+        1,
+        vec![FsEventAction::PutHardlink {
+            src: "/etc/shadow".into(),
+            dst: p.into(),
+        }],
+    );
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    no_leak(&res);
+    // Excluded (a policy exclusion: the swapped-in object is never taken).
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert_eq!(reason_of(&a, p), Some(Reason::ForbiddenInode));
+    assert!(!a.data.contains_key(p));
+}
+
+#[test]
+fn size_limits() {
+    let (g, r, _d, out) = setup();
+    let big = vec![b'a'; cf::MAX_FILE_BYTES as usize + 1];
+    let exact = vec![b'b'; cf::MAX_FILE_BYTES as usize];
+    let mut t = host();
+    t.fs.as_mut()
+        .unwrap()
+        .put_file("/srv/app/big", &big, 0o644, 0, 0);
+    t.fs.as_mut()
+        .unwrap()
+        .put_file("/srv/app/exact", &exact, 0o644, 0, 0);
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t.clone(), &cfg);
+    assert_eq!(res.result.unwrap().exit, 4);
+    // The big file was never read.
+    assert!(!res
+        .log
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == "if=/srv/app/big")));
+    let a = open(&out, &g);
+    assert_eq!(reason_of(&a, "/srv/app/big"), Some(Reason::OverLimit));
+    assert_eq!(a.data["/srv/app/exact"].len(), exact.len());
+    // Explicitly named: refused at preflight, nothing published.
+    let out2 = out.with_file_name("c.age");
+    let cfg = config(&["/srv/app/big"], &[], &out2, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Plan);
+    assert!(!out2.exists());
+}
+
+#[test]
+fn depth_sixteen_is_accepted_and_seventeen_refuses_the_root() {
+    let (g, r, d, out) = setup();
+    let mut t = host();
+    let mut p = String::from("/srv/deep");
+    t.fs.as_mut().unwrap().mkdir_node(&p, 0o755, 0, 0);
+    for i in 1..=16 {
+        p.push_str(&format!("/d{}", i));
+        t.fs.as_mut().unwrap().mkdir_node(&p, 0o755, 0, 0);
+    }
+    let cfg = config(&["/srv/deep"], &[], &out, &r);
+    let res = run(t.clone(), &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    assert_eq!(open(&out, &g).trailer.counts.entries, 17);
+    p.push_str("/f17");
+    t.fs.as_mut().unwrap().put_file(&p, b"x", 0o644, 0, 0);
+    let out2 = d.path().join("e.age");
+    let cfg = config(&["/srv/deep"], &[], &out2, &r);
+    let res = run(t, &cfg);
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Plan);
+    assert!(e.message.contains("depth_exceeded"));
+    assert!(!out2.exists());
+}
+
+#[test]
+fn an_incomplete_walk_refuses_the_root() {
+    let (_g, r, d, out) = setup();
+    // A tree read as alice with a child directory she cannot enter.
+    let mut t = host()
+        .with_fs_dir("/home/alice")
+        .with_fs_dir("/home/alice/locked");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        for (p, m) in [("/home/alice", 0o700), ("/home/alice/locked", 0o000)] {
+            let n = fs.nodes.get_mut(p).unwrap();
+            n.uid = 1001;
+            n.gid = 1001;
+            n.mode = m;
+        }
+        fs.put_file("/home/alice/locked/x", b"x", 0o600, 1001, 1001);
+    }
+    let cfg = config(&["/home/alice"], &[], &out, &r);
+    let res = run(t, &cfg);
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Plan);
+    assert!(e.message.contains("walk_incomplete"), "{}", e.message);
+    empty_dir(d.path());
+    // A find that exits non-zero or writes on stderr: refused too.
+    let mut t = host();
+    t.observation_overrides.insert(
+        "find".into(),
+        vec![
+            Output {
+                completion: Completion::Exited(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+            Output {
+                completion: Completion::Exited(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+            Output {
+                completion: Completion::Exited(1),
+                stdout: b"d\x00".to_vec(),
+                stderr: b"find: oops\n".to_vec(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        ]
+        .into(),
+    );
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Plan);
+}
+
+#[test]
+fn special_files_other_filesystems_and_globs() {
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_fs_dir("/srv/app/mnt")
+        .with_fs_dir("/srv/app/cache");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.specials.insert("/srv/app/fifo".into(), 'p');
+        fs.specials.insert("/srv/app/sock".into(), 's');
+        fs.devices.insert("/srv/app/mnt".into(), 77);
+        fs.put_file("/srv/app/mnt/inner", b"x", 0o644, 0, 0);
+        fs.put_file("/srv/app/cache/x.tmp", b"x", 0o644, 0, 0);
+        fs.put_file("/srv/app/a.log", b"x", 0o644, 0, 0);
+        fs.put_file("/srv/app/conf/b.log", b"x", 0o644, 0, 0);
+    }
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.excludes = vec!["cache".into(), "**/*.log".into()];
+    let res = run(t.clone(), &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert_eq!(reason_of(&a, "/srv/app/fifo"), Some(Reason::SpecialFile));
+    assert_eq!(reason_of(&a, "/srv/app/sock"), Some(Reason::SpecialFile));
+    assert_eq!(reason_of(&a, "/srv/app/mnt"), Some(Reason::OtherFilesystem));
+    assert_eq!(
+        reason_of(&a, "/srv/app/cache"),
+        Some(Reason::ExcludedByPattern)
+    );
+    assert_eq!(
+        reason_of(&a, "/srv/app/a.log"),
+        Some(Reason::ExcludedByPattern)
+    );
+    assert_eq!(
+        reason_of(&a, "/srv/app/conf/b.log"),
+        Some(Reason::ExcludedByPattern)
+    );
+    assert!(!a
+        .entries
+        .iter()
+        .any(|e| e.path.starts_with("/srv/app/mnt/")));
+    assert!(!a
+        .entries
+        .iter()
+        .any(|e| e.path.starts_with("/srv/app/cache/")));
+    // An explicit special file refuses the run (preflight).
+    let out2 = out.with_file_name("f.age");
+    let cfg = config(&["/srv/app/fifo"], &[], &out2, &r);
+    assert_eq!(run(t, &cfg).result.unwrap_err().kind, ErrorKind::Plan);
+}
+
+#[test]
+fn reading_identity_refuses_mixed_trees() {
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_user("bob", 1002, 1002, "/home/bob", "/bin/sh")
+        .with_fs_dir("/home/alice")
+        .with_fs_dir("/home/alice/shared")
+        .with_fs_dir("/srv/app/open");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        for (p, m) in [("/home/alice", 0o755), ("/home/alice/shared", 0o777)] {
+            let n = fs.nodes.get_mut(p).unwrap();
+            n.uid = 1001;
+            n.gid = 1001;
+            n.mode = m;
+        }
+        fs.put_file("/home/alice/own", b"x", 0o600, 1001, 1001);
+        fs.put_file("/home/alice/bobs", b"x", 0o600, 1002, 1002);
+        fs.put_file("/home/alice/shared/x", b"x", 0o600, 1001, 1001);
+        fs.nodes.get_mut("/srv/app/open").unwrap().mode = 0o1777;
+        fs.put_file("/srv/app/open/x", b"x", 0o600, 0, 0);
+    }
+    let cfg = config(&["/home/alice", "/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert!(a.data.contains_key("/home/alice/own"));
+    assert_eq!(
+        reason_of(&a, "/home/alice/bobs"),
+        Some(Reason::IdentityMixed)
+    );
+    assert_eq!(
+        reason_of(&a, "/home/alice/shared/x"),
+        Some(Reason::IdentityMixed)
+    );
+    assert_eq!(
+        reason_of(&a, "/srv/app/open/x"),
+        Some(Reason::IdentityMixed)
+    );
+    // alice's own file was read as alice.
+    let as_alice = res
+        .log
+        .iter()
+        .any(|c| c.sensitive && (c.program.contains("redacted") || c.program.ends_with("setpriv")));
+    assert!(as_alice || res.log.iter().any(|c| c.args.iter().any(|a| a == "1001")));
+}
+
+#[test]
+fn hard_links_inside_and_outside_the_selection() {
+    let (g, r, _d, out) = setup();
+    let mut t = host().with_fs_dir("/srv/other");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file("/srv/app/h1", b"linked", 0o644, 0, 0);
+        fs.put_hardlink("/srv/app/h1", "/srv/app/conf/h2");
+        fs.put_file("/srv/app/o1", b"outside", 0o644, 0, 0);
+        fs.put_hardlink("/srv/app/o1", "/srv/other/o2");
+    }
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    let h1 = a.entries.iter().find(|e| e.path == "/srv/app/h1").unwrap();
+    let h2 = a
+        .entries
+        .iter()
+        .find(|e| e.path == "/srv/app/conf/h2")
+        .unwrap();
+    assert!(h1.hardlink_of.is_none() ^ h2.hardlink_of.is_none());
+    assert_eq!(a.data.len() as u64, a.trailer.counts.data);
+    assert_eq!(
+        reason_of(&a, "/srv/app/o1"),
+        Some(Reason::HardlinkOutsideSelection)
+    );
+}
+
+#[test]
+fn the_recording_check_refuses() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let sudo_out = |s: &str| Output {
+        completion: Completion::Exited(0),
+        stdout: s.as_bytes().to_vec(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    // sudo I/O logging (a non-root login with --sudo).
+    let mut t = host();
+    t.uid = 1000;
+    t.gid = 1000;
+    t.home = "/home/u".into();
+    let mut t1 = t.clone();
+    t1.observation_overrides.insert(
+        "sudo".into(),
+        vec![
+            sudo_out(
+                "Matching Defaults entries for u on h:\n    env_reset, log_output\n\nUser u may run the following commands on h:\n    (ALL) ALL\n",
+            );
+            4
+        ]
+        .into(),
+    );
+    let res = run_with(t1, true, &cfg, &no_allow_list(), Answers::yes(&r));
+    assert!(
+        matches!(&res.result, Err(e) if e.kind == ErrorKind::Connect),
+        "{:?} {:?}",
+        res.result.as_ref().err(),
+        res.log
+            .iter()
+            .map(|c| (c.program.clone(), c.args.clone(), c.sudo))
+            .collect::<Vec<_>>()
+    );
+    let mut t2 = t.clone();
+    t2.observation_overrides.insert(
+        "sudo".into(),
+        vec![
+            sudo_out("User u may run the following commands on h:\n    (ALL) LOG_INPUT: ALL\n");
+            4
+        ]
+        .into(),
+    );
+    assert_eq!(
+        run_with(t2, true, &cfg, &no_allow_list(), Answers::yes(&r))
+            .result
+            .unwrap_err()
+            .kind,
+        ErrorKind::Connect
+    );
+    let mut t3 = t.clone();
+    t3.observation_overrides
+        .insert("sudo".into(), vec![sudo_out("something else\n"); 4].into());
+    assert_eq!(
+        run_with(t3, true, &cfg, &no_allow_list(), Answers::yes(&r))
+            .result
+            .unwrap_err()
+            .kind,
+        ErrorKind::Connect
+    );
+    // `!log_output` and NOLOG_OUTPUT are not recording.
+    assert_eq!(
+        sudo_policy_records(
+            "User u may run the following commands on h:\n !log_output, (ALL) NOLOG_OUTPUT: ALL\n"
+        ),
+        Ok(false)
+    );
+    // sudo.conf I/O plugin.
+    let t4 = host().with_fs_file(
+        "/etc/sudo.conf",
+        "# x\nPlugin sudoers_policy sudoers.so\nPlugin sudoers_io sudoers.so\n",
+    );
+    assert_eq!(run(t4, &cfg).result.unwrap_err().kind, ErrorKind::Connect);
+    let t4b = host().with_fs_file(
+        "/etc/sudo.conf",
+        "#Plugin sudoers_io sudoers.so\nSet disable_coredump true\n",
+    );
+    assert!(run(t4b, &cfg).result.is_ok());
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // A tlog login shell of the connecting account.
+    let mut t5 = host().with_user("tlogged", 0, 0, "/root", "/usr/bin/tlog-rec-session");
+    t5.manager.net.ssh_user = Some("tlogged".into());
+    assert_eq!(run(t5, &cfg).result.unwrap_err().kind, ErrorKind::Connect);
+    // SSSD session recording.
+    let t6 = host().with_fs_dir("/etc/sssd").with_fs_file(
+        "/etc/sssd/sssd.conf",
+        "[sssd]\n  [session_recording]\nscope = all\n",
+    );
+    assert_eq!(run(t6, &cfg).result.unwrap_err().kind, ErrorKind::Connect);
+    empty_dir(d.path());
+    // Ubuntu 26.04 with --sudo (sudo-rs, unmeasured): refused.
+    let mut t7 = FakeTarget::ubuntu2604()
+        .with_fake_fs()
+        .with_fs_dir("/srv")
+        .with_fs_dir("/srv/app");
+    t7.uid = 1000;
+    let res = run_with(t7, true, &cfg, &no_allow_list(), Answers::yes(&r));
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Connect);
+}
+
+#[test]
+fn the_confirmation_is_required() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let mut no_tty = Answers::yes(&r);
+    no_tty.interactive = false;
+    let res = run_with(host(), false, &cfg, &no_allow_list(), no_tty);
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Schema);
+    let mut wrong = Answers::yes(&r);
+    wrong.lines[0] = "y".into();
+    assert_eq!(
+        run_with(host(), false, &cfg, &no_allow_list(), wrong)
+            .result
+            .unwrap_err()
+            .kind,
+        ErrorKind::Schema
+    );
+    let mut wrong = Answers::yes(&r);
+    wrong.lines[1] = "00000000".into();
+    let res = run_with(host(), false, &cfg, &no_allow_list(), wrong);
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Schema);
+    // Nothing was read and nothing written.
+    assert!(!res.log.iter().any(|c| c.sensitive));
+    empty_dir(d.path());
+}
+
+#[test]
+fn disk_full_timeout_and_interrupt_publish_nothing() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    TEST_WRITE_LIMIT.with(|c| c.set(Some(300)));
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    TEST_WRITE_LIMIT.with(|c| c.set(None));
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Apply);
+    empty_dir(d.path());
+    // A read that does not complete (connection loss or timeout).
+    let mut t = host();
+    t.observation_overrides.insert(
+        "dd".into(),
+        vec![
+            // machine-id
+            Output {
+                completion: Completion::Exited(0),
+                stdout: b"00112233445566778899aabbccddeeff\n".to_vec(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+            Output {
+                completion: Completion::Indeterminate {
+                    started: true,
+                    reason: "timed out".into(),
+                },
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        ]
+        .into(),
+    );
+    let res = run_with(t, false, &cfg, &allow, Answers::yes(&r));
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Apply);
+    empty_dir(d.path());
+    TEST_STOP_AFTER.with(|c| c.set(Some(2)));
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    TEST_STOP_AFTER.with(|c| c.set(None));
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Apply);
+    assert!(!e.message.contains(CANARY));
+    empty_dir(d.path());
+}
+
+#[test]
+fn account_states_and_failures() {
+    let (g, r, _d, out) = setup();
+    let t = host()
+        .with_user("b", 1101, 1001, "/home/b", "/bin/sh")
+        .with_shadow("b", &format!("!!{}", hashy()))
+        .with_user("c", 1102, 1001, "/home/c", "/bin/sh")
+        .with_shadow("c", "*")
+        .with_user("d", 1103, 1001, "/home/d", "/bin/sh")
+        .with_shadow("d", "")
+        .with_user("e", 1104, 1001, "/home/e", "/bin/sh")
+        .with_shadow("e", "$1$synth$abcdefghijklmnopqrstuv")
+        .with_user("f", 1105, 1001, "/home/f", "/bin/sh")
+        .with_shadow("f", &hash6());
+    let cfg = config(&[], &["alice", "b", "c", "d", "e", "f"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    let res = run_with(t.clone(), false, &cfg, &allow, Answers::yes(&r));
+    no_leak(&res);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    let acc = |n: &str| a.accounts.iter().find(|x| x.name == n).unwrap().clone();
+    assert_eq!(
+        (acc("b").state, acc("b").locked),
+        (AccountState::Hash, true)
+    );
+    assert_eq!(acc("b").format.as_deref(), Some("yescrypt"));
+    assert_eq!(acc("c").state, AccountState::NoPassword);
+    assert_eq!(acc("d").state, AccountState::Empty);
+    assert_eq!(acc("e").state, AccountState::UnsupportedFormat);
+    assert_eq!(acc("e").format.as_deref(), Some("md5crypt"));
+    assert_eq!(
+        (acc("f").state, acc("f").locked),
+        (AccountState::Hash, false)
+    );
+    assert_eq!(a.hashes.len(), 3);
+    assert!(a.hashes.contains(&hashy().into_bytes()));
+    assert!(a.hashes.iter().all(|h| h[0] != b'!'));
+    // A missing account refuses before any secret read.
+    let out2 = out.with_file_name("g.age");
+    let cfg = config(&[], &["nobody-here"], &out2, &r);
+    let res = run_with(t.clone(), false, &cfg, &allow, Answers::yes(&r));
+    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Plan);
+    assert!(!res.log.iter().any(|c| c.sensitive));
+    // Unparsable aging and a record of another name: the user fails.
+    let mut t2 = host();
+    t2.accounts.forced_shadow = Some(Output {
+        completion: Completion::Exited(0),
+        stdout: format!("alice:{}:x::::::\n", hash6()).into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    });
+    let out3 = out.with_file_name("h.age");
+    let cfg = config(&[], &["alice"], &out3, &r);
+    let res = run_with(t2, false, &cfg, &allow, Answers::yes(&r));
+    no_leak(&res);
+    assert_eq!(res.result.unwrap().exit, 4);
+    let a = open(&out3, &g);
+    assert!(a.accounts.is_empty() && a.hashes.is_empty());
+    assert_eq!(a.exclusions[0].reason, Reason::AgingUnparsable);
+    assert_eq!(
+        parse_shadow("alice", b"bob:*:1:::::::\n").err(),
+        Some(Reason::RecordMismatch)
+    );
+    let s = parse_shadow("alice", b"alice:*:0::::::5\n").unwrap();
+    assert_eq!((s.aging.last_change, s.aging.reserved), (Some(0), Some(5)));
+    assert_eq!(
+        parse_shadow("alice", b"alice:*:1::::::x\n").err(),
+        Some(Reason::AgingUnparsable)
+    );
+    assert_eq!(
+        parse_shadow("alice", b"alice:*:99999999999::::::\n").err(),
+        Some(Reason::AgingUnparsable)
+    );
+}
+
+#[test]
+fn preview_reads_no_content() {
+    let (_g, r, d, out) = setup();
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.mode = SecretsMode::Preview;
+    cfg.output = None;
+    cfg.recipients.clear();
+    let res = run_with(host(), false, &cfg, &no_allow_list(), Answers::yes(&[]));
+    let o = res.result.unwrap();
+    assert!(o.artifact.is_none());
+    assert!(o
+        .preview
+        .iter()
+        .any(|l| l.path == "/srv/app/conf/app.conf" && l.decision == "collect"));
+    assert!(!res
+        .log
+        .iter()
+        .any(|c| c.sensitive || c.program.ends_with("dd")));
+    empty_dir(d.path());
+}
+
+#[test]
+fn collection_is_not_reachable_from_mcp_serve_or_the_tunnel() {
+    for t in crate::mcp::tool_names() {
+        assert!(
+            !t.contains("discover") && !t.contains("collect") && !t.contains("secret"),
+            "{t}"
+        );
+    }
+    // Only the CLI path and this module reach the collector.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&p).unwrap();
+            if text.contains("collect_secrets(")
+                || text.contains("collect::validate(")
+                || text.contains("SecretsRequest")
+                || text.contains("run_all(")
+            {
+                assert!(
+                    matches!(
+                        name.as_str(),
+                        "collect.rs"
+                            | "collect_tests.rs"
+                            | "discover.rs"
+                            | "discover_e5_tests.rs"
+                            | "main.rs"
+                    ),
+                    "{name} reaches the collector"
+                );
+            }
+        }
+    }
+}

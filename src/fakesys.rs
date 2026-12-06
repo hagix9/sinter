@@ -416,6 +416,16 @@ pub struct FakeFs {
     /// v1.18.0 F3: the `stat -f -c %a|%S|%b|%T -- <path>` answer per path (a
     /// path that exists but is not listed answers `1000|4096|2000|xfs`).
     pub statfs: BTreeMap<String, String>,
+    /// v1.18.0 MIG-E2: special files (path → `find %y` letter: `p` FIFO,
+    /// `s` socket, `c` character device, `b` block device). They are not
+    /// nodes; the walk and `stat` report them.
+    pub specials: BTreeMap<String, char>,
+    /// v1.18.0 MIG-E2: mount points (path → device number of the file
+    /// system mounted there; everything below has that device).
+    pub devices: BTreeMap<String, u64>,
+    /// v1.18.0 MIG-E2: extended attributes per path (name → `0s<base64>`),
+    /// printed by `getfattr -d -e base64`.
+    pub xattrs: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for FakeFs {
@@ -435,6 +445,9 @@ impl Default for FakeFs {
             vtree_puts: Vec::new(),
             mountinfo: None,
             statfs: BTreeMap::new(),
+            specials: BTreeMap::new(),
+            devices: BTreeMap::new(),
+            xattrs: BTreeMap::new(),
         };
         for d in [
             "/",
@@ -1013,6 +1026,16 @@ impl FakeFs {
     /// The nine `%F|%a|%u|%g|%s|%d|%i|%y|%z` fields of one object (no
     /// terminator), or `None` when it does not exist.
     fn stat_record(&self, path: &str) -> Option<String> {
+        if let Some(c) = self.specials.get(path) {
+            return Some(format!(
+                "{}|644|0|0|0|{}|{}|{}|{}",
+                Self::special_name(*c),
+                self.dev_of(path),
+                900_000 + path.len(),
+                Self::stat_time(1),
+                Self::stat_time(1)
+            ));
+        }
         let n = self.nodes.get(path)?;
         let (kind, size) = match &n.kind {
             FakeKind::Dir => ("directory", 4096),
@@ -1027,16 +1050,243 @@ impl FakeFs {
             (Self::stat_time(n.mtime), Self::stat_time(n.ctime))
         };
         Some(format!(
-            "{}|{:o}|{}|{}|{}|2049|{}|{}|{}",
+            "{}|{:o}|{}|{}|{}|{}|{}|{}|{}",
             kind,
             n.mode & 0o7777,
             n.uid,
             n.gid,
             size,
+            self.dev_of(path),
             n.ino,
             mtime,
             ctime
         ))
+    }
+
+    fn special_name(c: char) -> &'static str {
+        match c {
+            'p' => "fifo",
+            's' => "socket",
+            'c' => "character special file",
+            _ => "block special file",
+        }
+    }
+
+    /// The device of `path`: the innermost mount point at or above it.
+    fn dev_of(&self, path: &str) -> u64 {
+        self.devices
+            .iter()
+            .filter(|(m, _)| path == m.as_str() || path.starts_with(&format!("{}/", m)))
+            .max_by_key(|(m, _)| m.len())
+            .map(|(_, d)| *d)
+            .unwrap_or(FAKE_DEV)
+    }
+
+    /// Whether `uid` may list and enter the directory `n` (owner or other
+    /// bits; root always).
+    fn may_walk(uid: u32, n: &FakeNode) -> bool {
+        uid == 0
+            || if n.uid == uid {
+                n.mode & 0o500 == 0o500
+            } else {
+                n.mode & 0o005 == 0o005
+            }
+    }
+
+    /// v1.18.0 MIG-E2: the walk of encrypted collection,
+    /// `find -P <root> -xdev -maxdepth 17 -printf <12 NUL-terminated fields>`.
+    /// Pre-order, parent before children; a mount point is listed but not
+    /// entered; a directory `uid` may not enter gives GNU's diagnostic and
+    /// exit 1 (the rest is still listed).
+    fn collect_walk(&self, root: &str, uid: u32) -> Output {
+        let root_dev = self.dev_of(root);
+        if !self.nodes.contains_key(root) && !self.specials.contains_key(root) {
+            return exited(
+                1,
+                String::new(),
+                format!("find: '{}': No such file or directory\n", root),
+            );
+        }
+        let mut paths: Vec<&String> = self
+            .nodes
+            .keys()
+            .chain(self.specials.keys())
+            .filter(|k| k.as_str() == root || k.starts_with(&format!("{}/", root)))
+            .collect();
+        // Pre-order by components (a parent sorts before its children).
+        paths.sort_by(|a, b| {
+            let ca: Vec<&str> = a.split('/').collect();
+            let cb: Vec<&str> = b.split('/').collect();
+            ca.cmp(&cb)
+        });
+        let mut stdout = Vec::new();
+        let mut stderr = String::new();
+        let mut blocked: Vec<String> = Vec::new();
+        for p in paths {
+            let depth = if p == root {
+                0
+            } else {
+                p[root.len()..].matches('/').count()
+            };
+            if depth > 17 {
+                continue;
+            }
+            if blocked.iter().any(|b| p.starts_with(&format!("{}/", b))) {
+                continue;
+            }
+            // Not entered: below another file system (-xdev).
+            let parent = parent_of(p);
+            if p != root && self.dev_of(&parent) != root_dev {
+                continue;
+            }
+            let (y, mode, puid, pgid, size, ino, mtime, ctime, nlink) =
+                if let Some(c) = self.specials.get(p.as_str()) {
+                    (*c, 0o644, 0, 0, 0usize, 900_000 + p.len() as u64, 1, 1, 1)
+                } else {
+                    let n = &self.nodes[p.as_str()];
+                    let (y, size) = match &n.kind {
+                        FakeKind::Dir => ('d', 4096),
+                        FakeKind::File(b) => ('f', b.len()),
+                        FakeKind::Symlink(t) => ('l', t.len()),
+                    };
+                    let (mt, ct) = if self.freeze_mtime && y == 'f' {
+                        (1, 1)
+                    } else {
+                        (n.mtime, n.ctime)
+                    };
+                    (
+                        y,
+                        n.mode,
+                        n.uid,
+                        n.gid,
+                        size,
+                        n.ino,
+                        mt,
+                        ct,
+                        self.nlink(p).unwrap_or(1),
+                    )
+                };
+            let fields = [
+                y.to_string(),
+                format!("{:o}", mode & 0o7777),
+                puid.to_string(),
+                pgid.to_string(),
+                size.to_string(),
+                self.dev_of(p).to_string(),
+                ino.to_string(),
+                nlink.to_string(),
+                format!("{}.0000000000", mtime),
+                format!("{}.0000000000", ctime),
+                depth.to_string(),
+                p.clone(),
+            ];
+            for f in fields {
+                stdout.extend_from_slice(f.as_bytes());
+                stdout.push(0);
+            }
+            if y == 'd' && depth < 17 {
+                let n = &self.nodes[p.as_str()];
+                if !Self::may_walk(uid, n) {
+                    stderr.push_str(&format!("find: '{}': Permission denied\n", p));
+                    blocked.push(p.clone());
+                }
+            }
+        }
+        Output {
+            completion: Completion::Exited(if stderr.is_empty() { 0 } else { 1 }),
+            stdout,
+            stderr: stderr.into_bytes(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
+    /// `stat --printf=<nine fields>|%h|%n\0 -- <operands...>` (collection).
+    fn collect_stat(&self, paths: &[&str]) -> Output {
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr = String::new();
+        let mut code = 0;
+        for p in paths {
+            match self.stat_record(p) {
+                Some(rec) => {
+                    let n = if self.specials.contains_key(*p) {
+                        1
+                    } else {
+                        self.nlink(p).unwrap_or(1)
+                    };
+                    stdout.extend_from_slice(format!("{}|{}|{}", rec, n, p).as_bytes());
+                    stdout.push(0);
+                }
+                None => {
+                    code = 1;
+                    stderr.push_str(&Self::stat_missing(p));
+                }
+            }
+        }
+        Output {
+            completion: Completion::Exited(code),
+            stdout,
+            stderr: stderr.into_bytes(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
+    /// `find -P <dir> -maxdepth 1 -name <pattern> -printf '%p\0'`.
+    fn collect_list(&self, dir: &str, pattern: &str) -> Output {
+        if !matches!(
+            self.nodes.get(dir),
+            Some(FakeNode {
+                kind: FakeKind::Dir,
+                ..
+            })
+        ) {
+            return exited(
+                1,
+                String::new(),
+                format!("find: '{}': No such file or directory\n", dir),
+            );
+        }
+        let Ok(g) = crate::collect_class::Glob::parse(pattern) else {
+            return exited(1, String::new(), "find: bad pattern\n".into());
+        };
+        let prefix = format!("{}/", dir);
+        let mut stdout = Vec::new();
+        for k in self.nodes.keys() {
+            if let Some(rest) = k.strip_prefix(&prefix) {
+                if !rest.contains('/') && g.matches(rest) {
+                    stdout.extend_from_slice(k.as_bytes());
+                    stdout.push(0);
+                }
+            }
+        }
+        Output {
+            completion: Completion::Exited(0),
+            stdout,
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
+    /// `grep -r -l -s -E '^[[:space:]]*\[session_recording\]' /etc/sssd`.
+    fn collect_sssd_grep(&self) -> Output {
+        if !self.nodes.contains_key("/etc/sssd") {
+            return exited(2, String::new(), String::new());
+        }
+        let mut names = String::new();
+        for (k, n) in &self.nodes {
+            if let (true, FakeKind::File(b)) = (k.starts_with("/etc/sssd/"), &n.kind) {
+                let hit = String::from_utf8_lossy(b)
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("[session_recording]"));
+                if hit {
+                    names.push_str(k);
+                    names.push('\n');
+                }
+            }
+        }
+        exited(if names.is_empty() { 1 } else { 0 }, names, String::new())
     }
 
     fn stat_missing(path: &str) -> String {
@@ -1161,6 +1411,27 @@ impl FakeFs {
             {
                 self.stat_batch(paths)
             }
+            ("stat", [fmt, "--", paths @ ..])
+                if *fmt == crate::targetfs::COLLECT_STAT_FORMAT && !paths.is_empty() =>
+            {
+                self.collect_stat(paths)
+            }
+            ("find", ["-P", root, "-xdev", "-maxdepth", "17", "-printf", fmt])
+                if *fmt == crate::targetfs::COLLECT_WALK_FORMAT =>
+            {
+                self.collect_walk(root, uid)
+            }
+            ("find", ["-P", dir, "-maxdepth", "1", "-name", pat, "-printf", "%p\\0"]) => {
+                self.collect_list(dir, pat)
+            }
+            ("grep", ["-r", "-l", "-s", "-E", _, "/etc/sssd"]) => self.collect_sssd_grep(),
+            ("getfacl", ["-p", "-c", "-d", "--", p]) => {
+                if self.nodes.contains_key(*p) {
+                    exited(0, String::new(), String::new())
+                } else {
+                    Self::fail(&format!("getfacl: {}: No such file or directory", p))
+                }
+            }
             ("stat", ["-c", "%F|%a|%u|%g|%s|%d|%i|%y|%z|%h", "--", p]) => {
                 match (self.stat_record(p), self.nlink(p)) {
                     (Some(rec), Some(n)) => exited(0, format!("{}|{}\n", rec, n), String::new()),
@@ -1248,15 +1519,22 @@ impl FakeFs {
                 // object without attributes); a missing one is a diagnostic and
                 // a non-zero exit, with the other operands still answered.
                 let mut stderr = String::new();
+                let mut stdout = String::new();
                 for p in paths {
                     if !self.nodes.contains_key(*p) {
                         stderr.push_str(&format!("getfattr: {}: No such file or directory\n", p));
+                    } else if let Some(attrs) = self.xattrs.get(*p) {
+                        stdout.push_str(&format!("# file: {}\n", p));
+                        for (k, v) in attrs {
+                            stdout.push_str(&format!("{}={}\n", k, v));
+                        }
+                        stdout.push('\n');
                     }
                 }
                 if stderr.is_empty() {
-                    ok()
+                    exited(0, stdout, String::new())
                 } else {
-                    exited(1, String::new(), stderr)
+                    exited(1, stdout, stderr)
                 }
             }
             // v1.18.0 F3 probes: mountinfo and the file system of a path.
