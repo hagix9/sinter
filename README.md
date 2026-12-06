@@ -331,6 +331,22 @@ units, local accounts and explicitly named files, with secret-looking file
 content excluded (a heuristic: review the candidate before use). It never
 plans, applies or overwrites anything.
 
+Migration and recovery (v1.18.0 development line, not released):
+`sinter discover --secrets encrypt` collects the files, directories and
+local users' password hashes you name from an existing server into one
+age-encrypted artifact, encrypted on the controller (the managed host needs
+no age and never receives a key; no plaintext temporary files).
+`sinter secrets inspect` and `sinter secrets restore-recipe` read it offline
+and write a candidate restore recipe (`on_conflict: refuse` by default) for
+`plan`, `apply` and `audit`. Nothing secret is collected by default; SSH
+private keys need `--allow-private-keys`, SSH host keys additionally
+`--allow-host-keys` and are for same-server recovery only; `/etc/shadow` is
+never collected as a file. Local CLI only: not available through MCP,
+WebMCP, `sinter serve` or the tunnel. It is not a backup or a
+point-in-time snapshot; only Rocky Linux 10 (aarch64) is measured on a real
+host so far. See `examples/migration/` and the "Migration and recovery"
+guide.
+
 Also since v1.2.0: `sinter secrets encrypt | decrypt | list`
 encrypts secret files in the standard age format (recipients or a terminal-only
 passphrase; identities outside the repository by default). `sinter secrets

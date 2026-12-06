@@ -23,6 +23,7 @@ absent.
 | `path` | yes | string (absolute path) | — | Symlink path. |
 | `target` | when `present` | string | — | Link target. Required when `state` is `present`. |
 | `state` | no | string | `present` | `present` or `absent`. |
+| `on_conflict` | no | string (literal) | `replace` | *v1.18.0+ (not released).* `refuse`: when the object exists and differs, `plan` reports a conflict and `apply` fails this resource before any change. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 
 ## Expected behavior
 

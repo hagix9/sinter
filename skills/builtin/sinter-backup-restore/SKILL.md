@@ -18,6 +18,12 @@ Japanese: [references/ja.md](references/ja.md).
   state you want back, then validate, plan and apply it with the CLI, and
   audit afterwards.
 - MCP tools never take, list or restore backups.
+- Encrypted collection and restore for migration (v1.18.0+:
+  `sinter discover --secrets encrypt`, `sinter secrets restore-recipe`) is a
+  separate, local-CLI-only feature: it is not a backup, not a
+  database-consistent backup and not a point-in-time snapshot, and its
+  restore is also a reviewed candidate recipe that a human plans and applies.
+  It is not available through MCP, WebMCP or the tunnel.
 
 ## Declaring backups
 

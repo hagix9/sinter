@@ -107,6 +107,7 @@ export default defineConfig({
             { slug: 'guides/mcp-clients' },
             { slug: 'guides/skills' },
             { slug: 'guides/tunnel-apply' },
+            { slug: 'guides/migration' },
           ],
         },
         {

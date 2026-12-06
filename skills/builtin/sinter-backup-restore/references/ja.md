@@ -10,6 +10,10 @@
 - 復旧は人間の判断です: 戻したい状態を表すレシピを書くか調整し、CLI で
   validate・plan・apply し、その後 audit します。
 - MCP ツールがバックアップを取得・一覧・復元することはありません。
+- 移行のための暗号化収集と復元（v1.18.0+: `sinter discover --secrets encrypt`、
+  `sinter secrets restore-recipe`）は別の機能で、ローカル CLI 専用です。バックアップでも、
+  データベースの整合性のあるバックアップでも、時点スナップショットでもありません。その
+  復元も、人が確認して plan・apply するレシピ候補です。MCP、WebMCP、トンネルからは使えません。
 
 ## バックアップの宣言
 

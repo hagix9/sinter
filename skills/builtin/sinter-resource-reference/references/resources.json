@@ -12,7 +12,9 @@
         { "name": "owner", "required": false, "type": "string", "default": null, "description": "File owner name." },
         { "name": "group", "required": false, "type": "string", "default": null, "description": "File group name." },
         { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string, e.g. \"0644\"." },
-        { "name": "validate", "required": false, "type": "map", "default": null, "description": "Command run against the staged file before publication: program (absolute path), args (list; {{ staged }} places the staged path inside an argument — since v1.5.1 — otherwise it is appended last), timeout_seconds (1–86400, default 300). Publishes only on exit 0; never sees the production path." }
+        { "name": "validate", "required": false, "type": "map", "default": null, "description": "Command run against the staged file before publication: program (absolute path), args (list; {{ staged }} places the staged path inside an argument — since v1.5.1 — otherwise it is appended last), timeout_seconds (1–86400, default 300). Publishes only on exit 0; never sees the production path." },
+        { "name": "on_conflict", "required": false, "type": "string (literal)", "default": "replace", "description": "replace or refuse (v1.18.0+, not released). refuse: when the object exists and differs, plan reports a conflict and apply fails the resource before any change; an equal object is unchanged. Emitted as refuse by sinter secrets restore-recipe." },
+        { "name": "source_host", "required": false, "type": "map", "default": null, "description": "v1.18.0+, not released. Only on a file whose content is a secret reference; written by sinter secrets restore-recipe for SSH host keys: { ssh_host_key_sha256, machine_id (null or a secret reference) }. Plan refuses on a machine id mismatch and shows only match, mismatch or unavailable." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: motd\n    type: file\n    with:\n      path: /etc/motd\n      content: \"managed by sinter\\n\"\n      mode: \"0644\"\n      owner: root\n      group: root"
@@ -27,7 +29,8 @@
         { "name": "owner", "required": false, "type": "string", "default": null, "description": "Directory owner name." },
         { "name": "group", "required": false, "type": "string", "default": null, "description": "Directory group name." },
         { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal string, e.g. \"0755\"." },
-        { "name": "parents", "required": false, "type": "boolean (literal)", "default": "false", "description": "Also create the missing parent directories (mode 0755, owned by the account the change runs as); existing directories are never changed. Since v1.16.0." }
+        { "name": "parents", "required": false, "type": "boolean (literal)", "default": "false", "description": "Also create the missing parent directories (mode 0755, owned by the account the change runs as); existing directories are never changed. Since v1.16.0." },
+        { "name": "on_conflict", "required": false, "type": "string (literal)", "default": "replace", "description": "replace or refuse (v1.18.0+, not released). refuse: when the object exists and differs, plan reports a conflict and apply fails the resource before any change; an equal object is unchanged. Emitted as refuse by sinter secrets restore-recipe." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: appdir\n    type: directory\n    with:\n      path: /opt/myapp\n      mode: \"0755\"\n      owner: root\n      group: root"
@@ -39,7 +42,8 @@
       "parameters": [
         { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "Absolute path of the symlink." },
         { "name": "target", "required": false, "type": "string", "default": null, "description": "Symlink target. Required when state is present." },
-        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." }
+        { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
+        { "name": "on_conflict", "required": false, "type": "string (literal)", "default": "replace", "description": "replace or refuse (v1.18.0+, not released). refuse: when the object exists and differs, plan reports a conflict and apply fails the resource before any change; an equal object is unchanged. Emitted as refuse by sinter secrets restore-recipe." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: vimrc\n    type: link\n    with:\n      path: /etc/vim/vimrc.local\n      target: /opt/myapp/vimrc.local"
@@ -155,7 +159,9 @@
         { "name": "home", "required": false, "type": "string (absolute path)", "default": null, "description": "Home directory record. Nothing is created or moved." },
         { "name": "create_home", "required": false, "type": "boolean", "default": "false", "description": "Create the home directory (useradd -m). Create-time only." },
         { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system user. Create-time only." },
-        { "name": "password_hash", "required": false, "type": "{ secret: <path> }", "default": null, "description": "Password hash (not the password) kept as an encrypted secret; one $y$ or $6$ hash. Needs --sudo. Always sensitive; set with chpasswd -e on stdin." }
+        { "name": "password_hash", "required": false, "type": "{ secret: <path> }", "default": null, "description": "Password hash (not the password) kept as an encrypted secret; one $y$ or $6$ hash. Needs --sudo. Always sensitive; set with chpasswd -e on stdin." },
+        { "name": "password_locked", "required": false, "type": "boolean (literal)", "default": null, "description": "v1.18.0+, not released. Requires password_hash. true: the account ends locked (usermod -L); Sinter never unlocks an account. Applied under the expiry fence; Rocky Linux 10 only so far; refused for the connection account, the --sudo invoker and uid 0." },
+        { "name": "password_aging", "required": false, "type": "map", "default": null, "description": "v1.18.0+, not released. Requires password_hash. Exactly last_change, min_days, max_days, warn_days, inactive_days, expire_date (shadow fields 3-8), each an integer 0-2147483647 or -1/null for empty. Applied under the expiry fence (chage -E 1 first, recorded expiry last); Rocky Linux 10 only so far." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: app_group\n    type: group\n    with:\n      name: app\n      gid: 990\n      system: true\n  - id: app_user\n    type: user\n    depends_on: [app_group]\n    with:\n      name: app\n      uid: 990\n      group: app\n      shell: /usr/sbin/nologin\n      home: /var/lib/app\n      system: true"

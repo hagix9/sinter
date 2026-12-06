@@ -729,6 +729,67 @@ resources:
 
 `when` と `register` の動作は「条件、register、依存」の節のとおりです。
 
+## 復元用のフィールド（*v1.18.0 から*）
+
+*未公開（v1.18.0 の開発ライン）。* `sinter secrets restore-recipe` が書くレシピ候補は
+これらのフィールドを使います（[移行と復旧](/ja/guides/migration/) を参照）。手で書くことも
+できます。どれもリテラルだけを受け付け（`{{ }}` は不可）、書いた値がそのまま使われます。
+
+| フィールド | 対象 | 値 | 意味 |
+|---|---|---|---|
+| `on_conflict` | `file`、`directory`、`link` | `replace`（既定）または `refuse` | 対象が既に存在し、内容が異なるときの動作。`replace` は従来の動作です（既存のレシピは変わりません）。`refuse` では、管理する次元（内容、所有者、グループ、モード、リンク先、対象の種類の違い）のどれかが異なると、`plan` は競合を報告し、`apply` はそのリソースを **何も変更する前に** 失敗させます。既に同じ対象は unchanged なので、復元が成功した後の再適用では何も変わりません。 |
+| `source_host` | `content` が秘密参照の `file` | `{ ssh_host_key_sha256: "SHA256:…", machine_id: null \| <秘密のパス> }`（キーはこの 2 つだけ） | restore-recipe が SSH ホスト鍵にだけ書きます。ファイルを収集元のマシンに結び付けます。`plan` は記録した machine id とターゲットのものを比較し、一致しなければ拒否します。表示するのは `match`、`mismatch`、`unavailable` だけです。 |
+| `password_locked` | `user`（`password_hash` が必要） | `true` または `false` | `true`: アカウントを最終的にロック状態にします（`usermod -L`）。`false`: Sinter が設定するハッシュを使える状態にします。**Sinter は既存のロックを解除しません**。別のハッシュでロックされたアカウントに `false` を求めると拒否し、同じハッシュでロックされている場合は `plan` が何も適用しないことを示し、`audit` は `password_locked` の差分を報告します。 |
+| `password_aging` | `user`（`password_hash` が必要） | `last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date` をちょうど持つマップ。各値は 0–2147483647 の整数、または空欄を表す `-1` / `null` | shadow の有効期限と失効の欄 3–8（`last_change` と `expire_date` は 1970-01-01 からの日数）。欄ごとに比較し、名前と値を表示します（秘密ではありません）。 |
+
+```yaml
+version: 1
+resources:
+  - id: app_config
+    type: file
+    sensitive: true
+    with:
+      path: /opt/myapp/config.toml
+      content: { secret: secrets/app-config.age }
+      owner: root
+      group: root
+      mode: "0600"
+      on_conflict: refuse
+  - id: alice
+    type: user
+    with:
+      name: alice
+      password_hash: { secret: secrets/alice-hash.age }
+      password_locked: false
+      password_aging: { last_change: 20400, min_days: 0, max_days: 99999, warn_days: 7, inactive_days: null, expire_date: null }
+```
+
+`password_locked` または `password_aging` を持つ `user` の適用方法:
+
+- **失効の柵。** ハッシュ、ロック、有効期限のどれかが異なると、apply は `chage -E 1`
+  （アカウントを失効させ、どの方法でもログイン不可）、`chpasswd -e`（ハッシュが異なる
+  場合だけ）、`usermod -L`（ロックする場合）、`chage -d -m -M -W -I`、最後に
+  `chage -E <expire_date>` の順に実行します。途中の状態でパスワードログインできることは
+  ありません。最初の手順の後で失敗すると、アカウントは失効したまま残り、そのユーザーは
+  失敗になります。原因を直して `apply` を再実行してください（`chage -E -1` で手作業で
+  柵を外さないでください）。すべての次元が既に同じなら何も実行しません。新しい
+  アカウントは先に（パスワードなし、つまりロック状態で）作ってから、すべての手順を
+  通します。
+- **拒否するアカウント（上書き不可）。** Sinter が接続に使うアカウント（名前または uid）、
+  `--sudo` の呼び出し元、uid 0 のすべてのアカウント、接続アカウントを判定できない場合に
+  ついて、`plan` は柵が必要な変更をすべて拒否します。柵によって Sinter が締め出される
+  ためです。これらのパスワード、ロック、有効期限は Sinter では復元できません。別の
+  管理用アカウントかコンソールを使ってください。
+- **実測したプラットフォームだけ。** この 2 つのフィールドを適用するのは、`chage` と
+  `usermod -L` の形を実測した環境だけで、現時点では Rocky Linux 10 です。それ以外の環境、
+  および `/usr/bin/chage`（`password_locked: true` の場合は `/usr/sbin/usermod` も）が
+  ない場合、`plan` はそのユーザーを拒否し、ハッシュも適用しません。
+- 手で書く `user` では、従来どおり `password_hash` だけを使うこともできます。動作は
+  [user](/ja/reference/resources/user/) のとおりです。
+
+復元レシピは秘密参照を含むため、MCP とトンネルは、秘密を含む他のレシピと同様に拒否します。
+`on_conflict: refuse` は動作を減らすだけです（`replace` でしない変更を起こすことはありません）。
+
 ## 厳格性
 
 - YAML フロントエンドはエイリアス/アンカー、マージキー、重複キー、

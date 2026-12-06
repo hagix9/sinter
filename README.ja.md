@@ -322,6 +322,18 @@ v1.17.0 から、`package` は `timeout_seconds`（パッケージのコマン�
 また指定したrecipeのどれからも参照されていない一覧上のシークレットを示します。
 `sinter secrets`リファレンスを参照してください。
 
+移行と復旧（v1.18.0 の開発ライン、未公開）: `sinter discover --secrets encrypt` は、既存
+サーバーから指定したファイル、ディレクトリ、ローカルユーザーのパスワードハッシュを、
+コントローラ上で 1 つの age 暗号化成果物に収集します（管理対象ホストに age は不要で、鍵も
+渡さず、平文の一時ファイルも作りません）。`sinter secrets inspect` と
+`sinter secrets restore-recipe` はそれをオフラインで読み、`plan`・`apply`・`audit` 用の
+復元レシピ候補（既定は `on_conflict: refuse`）を書きます。既定では秘密情報を収集せず、
+SSH 秘密鍵には `--allow-private-keys`、SSH ホスト鍵にはさらに `--allow-host-keys` が必要で、
+ホスト鍵は同じサーバーの復旧専用です。`/etc/shadow` をファイルとして収集することは
+ありません。ローカル CLI 専用で、MCP、WebMCP、`sinter serve`、トンネルからは使えません。
+バックアップや時点スナップショットではなく、実機で実測したのは現時点では Rocky Linux 10
+（aarch64）だけです。`examples/migration/` とガイド「移行と復旧」を参照してください。
+
 最小構成のrecipe例:
 
 ```yaml

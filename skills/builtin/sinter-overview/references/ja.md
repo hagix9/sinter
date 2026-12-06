@@ -93,7 +93,7 @@ MCP が意図的にできないこと:
 
 | サーフェス | 用途 | できないこと |
 |---|---|---|
-| CLI `sinter` | `validate`、`plan`、`apply`、`audit`、`approve`、`approvals list`、`discover`（v1.15.0+）、`secrets`、`plugin`、`mcp`、`serve`（v1.14.0+） | `known_hosts` に鍵が登録されていないホストへの接続 |
+| CLI `sinter` | `validate`、`plan`、`apply`、`audit`、`approve`、`approvals list`、`discover`（v1.15.0+。暗号化収集 `--secrets` は v1.18.0+）、`secrets`（`inspect`、`restore-recipe` は v1.18.0+）、`plugin`、`mcp`、`serve`（v1.14.0+） | `known_hosts` に鍵が登録されていないホストへの接続 |
 | ドキュメント WebMCP | ブラウザでのドキュメント検索（`sinter_search_docs`、`sinter_list_resources`、`sinter_get_resource`、`sinter_get_compatibility`、`sinter_get_installation`） | Sinter の実行、ホストへの接触 |
 | `sinter serve`（v1.14.0+、Linux） | OpenAI 公式の `tunnel-client` を起動し、それが ChatGPT 向けに `sinter mcp` を動かす | それ自体はツールを追加しない: `sinter mcp` と同じツール（`operate` プロファイルを有効にしない限り 8 つの読み取り専用ツール） |
 

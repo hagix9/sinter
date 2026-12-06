@@ -214,6 +214,48 @@ compliant または drift です。そこにあるシンボリックリンクや
 - MCP のツールではありません。実機での形式（apt-mark、systemctl、getent、
   login.defs、dd）はまだ測定していません。
 
+### 暗号化収集（*v1.18.0 から*）
+
+*未公開（v1.18.0 の開発ライン）。* `--secrets encrypt` を付けると、discover は指定した
+ファイル、ディレクトリ、パスワードハッシュも、移行と復旧のための 1 つの age 暗号化成果物に
+収集します。手順、安全上の規則、復元側は [移行と復旧](/ja/guides/migration/) にあります。
+
+```sh
+sinter discover (--host H | <selector>) --secrets encrypt|preview \
+  --secret-purpose restore|deploy \
+  [--include-secret <abs path>]… [--exclude-secret <glob>]… \
+  [--include-password-hash <user>]… [--allow-private-keys] [--allow-host-keys] \
+  (--recipient <age1…>… | --recipients-file <file>) \
+  --secrets-output <file.age> [--output <file.yaml>] \
+  [--snapshot <file.json>] [--procedure <file.txt>] [--sudo] [接続オプション]
+```
+
+| オプション | 意味 |
+|---|---|
+| `--secrets exclude\|preview\|encrypt` | `exclude`（既定）: 秘密情報を収集せず、上記のとおりに動きます。`preview`: ホストに接続し、内容を読まずに選ばれるものを、エントリごとに `preview: <kind> <size> <class> <decision> <path>` の 1 行で一覧にします（クラスはパスで判定。decision は `collect` か除外の理由）。記録の検査と確認は行わず、`--secrets-output`、`--snapshot`、`--procedure` とは併用できません。`encrypt`: 成果物に収集します。下の他のオプションは `preview` か `encrypt` がなければエラーです。 |
+| `--include-secret <abs path>` | ファイルまたはディレクトリ（再帰的に走査、深さ 16 まで）。繰り返し指定可、最大 128。UTF-8、空白と非 ASCII 可、glob は不可。 |
+| `--exclude-secret <glob>` | ルートからの相対（1 つの成分の中の `*`、`?`、`[…]`、成分全体としての `**`）。繰り返し指定可、最大 128。除外が優先。 |
+| `--include-password-hash <user>` | パスワードハッシュと有効期限の欄を収集するローカルユーザー（`getent -s files shadow` の 1 レコード）。繰り返し指定可、最大 64。 |
+| `--allow-private-keys` | 秘密鍵（SSH のユーザー鍵とその他の秘密鍵ファイル）を許可します。ないと、明示した鍵は実行を拒否し、ディレクトリ内の鍵は除外します。 |
+| `--allow-host-keys` | SSH ホスト秘密鍵を許可します。`--allow-private-keys`、`--secret-purpose restore`、インベントリのホスト名（`--host` は不可）も必要です。同じサーバーの移行・復旧専用。 |
+| `--secret-purpose restore\|deploy` | `preview` と `encrypt` で必須。`restore`: 同じサーバー（移行・復旧）。`deploy`: 別の新しいサーバー。その成果物から復元時にホスト鍵やユーザーのパスワードのエントリが出ることはありません。 |
+| `--recipient <age1…>`、`--recipients-file <file>` | 明示した age recipient だけ（1–16。`recipients.txt` は探しません）。秘密鍵、ホスト鍵、パスワードハッシュを選ぶ場合、すべての recipient が root 所有の `/etc/sinter/discover-recipients`（macOS は `/private/etc/sinter/discover-recipients`）に載っている必要があります。 |
+| `--secrets-output <file.age>` | 成果物（存在してはならない。モード 0600）と sidecar `<file.age>.meta.json`。`encrypt` で必須。 |
+| `--output <file.yaml>` | 上記の平文のレシピ候補。`--secrets-output` か `preview` の場合は省略可。 |
+| `--snapshot <file>` | 1 つの `sinter-discover-snapshot/1` JSON ファイル（モード 0600、存在してはならない）。 |
+| `--procedure <file>` | 固定のテンプレートから作る移行・復旧の手順書（英語と日本語。モード 0600、存在してはならない）。 |
+
+- `encrypt` は必ず `/dev/tty` で確認します（`yes` と各 recipient の末尾 8 文字を入力）。
+  `--yes` はありません。端末がなければ exit 2 です。
+- 終了コード: 0 収集した。2 使い方の誤りまたは選択の拒否（接続前）。3 接続、ホスト鍵、
+  またはターゲットの記録機能を検出・判定不能。4 (a) 指定したルートやユーザーがホストに
+  ない、または禁止されている（何も公開しない）、(b) 収集中に一部のエントリが失敗した
+  （成果物は `partial` として公開し、stderr の先頭に `PARTIAL ARTIFACT: <n> entries failed`）。
+  5 操作の失敗（何も公開しない）。
+- 成果物の暗号文の SHA-256 を表示します。`restore-recipe --expect-sha256` のために、
+  成果物のディレクトリとは別の場所に記録してください。
+- MCP のツールではなく、`sinter serve`、トンネル、Tunnel apply からも使えません。
+
 ## secrets
 
 ```sh
@@ -222,6 +264,14 @@ sinter secrets decrypt [-i, --identity <PATH>] <FILE>
 sinter secrets list    [--format text|json] [--recipe <FILE>...] [<PATH>...]
 sinter secrets keygen  -o, --output <OUT> [--passphrase]
 sinter secrets keygen  -y <IDENTITY | ->
+sinter secrets inspect <ARTIFACT.age> [--identity <PATH>] [--format text|json]
+sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LABEL> --output-dir <DIR>
+               (--recipient <age1…>… | --recipients-file <FILE>)
+               (--expect-sha256 <HEX> | --expect-artifact-id <HEX>)
+               [--secret-purpose restore|deploy] [--allow-private-keys] [--allow-host-keys]
+               [--confirm-source-host-key <SHA256:…>] [--allow-overwrite] [--allow-setid]
+               [--map-path <SRC=DST>]… [--map-owner <SRC=DST>]… [--map-group <SRC=DST>]…
+               [--owner-by-id] [--users existing-only] [--select <PATH>]… [--selinux-relabel]
 ```
 
 これらのフラグがインターフェースのすべてで、ほかの別名はありません。`secrets` は
@@ -230,6 +280,17 @@ sinter secrets keygen  -y <IDENTITY | ->
 作り（`-o` 必須。標準出力には書かず、既存ファイルは置き換えない）、`keygen -y` は
 その受信者を表示します。動作、identity の探索、`list` の出力契約、
 終了コードは [sinter secrets](/ja/reference/secrets/) に記載しています。
+
+`inspect` と `restore-recipe`（*v1.18.0 から、未公開*）は、[暗号化収集](#暗号化収集v1180-から)
+で書いた成果物を読みます。どちらもオフラインで、ホストには接続しません。`inspect` は
+`--identity` なしでは sidecar、age ヘッダ、暗号文の SHA-256 を表示し、ありではメモリ上で
+復号・検証してエントリとアカウントの表を表示します（内容とハッシュは出しません）。
+`restore-recipe` は新しいディレクトリにレシピ候補 `restore.yaml`、`restore-report.json`、
+再暗号化した `secrets/*.age` を書きます。pin（`--expect-sha256` または
+`--expect-artifact-id`）が 1 つ必須で、ホスト鍵のエントリには `--confirm-source-host-key`
+が必要です。終了コード: 0 書いた。2 使い方の誤り、不正または一致しない成果物、pin が
+ない、許可が拒否された。5 操作の失敗。エラーのときは何も公開しません。
+[移行と復旧](/ja/guides/migration/#復元) を参照してください。
 
 上記のコマンドとの関係が 2 点あります。
 

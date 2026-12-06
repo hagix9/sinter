@@ -23,6 +23,8 @@ sinter secrets decrypt [-i, --identity IDENTITY] <FILE>
 sinter secrets list [--format text|json] [--recipe FILE ...] [PATH ...]
 sinter secrets keygen -o, --output OUT [--passphrase]
 sinter secrets keygen -y IDENTITY
+sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          （v1.18.0 から、未公開）
+sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    （v1.18.0 から、未公開）
 ```
 
 これらがフラグのすべてで、ここに示した短い形と長い形以外の別名はありません。
@@ -362,6 +364,21 @@ recipient`、`no valid age identity was found`）。元の大文字・小文字�
   新しいパスワード、新しいトークン）。
 - `list` は、受信者が 1 つのファイルとパスフレーズのファイル（忘れたパス
   フレーズは復旧できません）について警告します。
+
+## 暗号化収集の成果物（*v1.18.0 から*）
+
+*未公開（v1.18.0 の開発ライン）。* `sinter discover --secrets encrypt` は、平文が Sinter の
+コンテナ（`sinter-collect/1`）である標準の age ファイル（X25519 の recipient）を 1 つと、
+平文の sidecar `<file>.age.meta.json`（成果物 ID、recipient、暗号文の SHA-256。ホスト、
+パス、ユーザー名、平文の digest は含まない）を書きます。緊急時には成果物を
+`sinter secrets decrypt` や参照実装の `age -d` で開けます。通常は `sinter secrets inspect`
+で内容を確認し、`sinter secrets restore-recipe` で復元用のレシピ候補にします。その際、
+ファイルとハッシュは指定した recipient 宛てに秘密ごとに 1 つの `.age` ファイルとして
+再暗号化されます。どちらのコマンドもオフラインで、age の identity は `--identity` だけから
+受け取り、ホストに接続せず、平文をディスクに書きません。ローカル CLI 専用で、MCP の
+ツールではなく、`sinter serve`、トンネル、Tunnel apply からも使えません。詳しい説明、
+フラグ、安全上の規則は [移行と復旧](/ja/guides/migration/) と
+[CLI リファレンス](/ja/reference/cli/#secrets) にあります。
 
 ## 制限
 

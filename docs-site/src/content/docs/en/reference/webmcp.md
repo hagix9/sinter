@@ -45,3 +45,12 @@ the tools fall back to the English data rather than failing.
 This is a **documentation-site feature only**. Sinter's own read-only MCP
 server (`sinter mcp`) is a separate, explicitly documented feature: see
 [Core MCP](/en/reference/mcp/).
+
+**Not supported through WebMCP:** the tools only read this documentation.
+They cannot run `sinter discover`, collect, decrypt or restore secrets, or
+read an encrypted collection artifact. Encrypted collection and restore
+(`sinter discover --secrets`, `sinter secrets inspect` and `restore-recipe`,
+v1.18.0+, not released) are local CLI commands run by an administrator on the
+controller; they are not available through Documentation WebMCP, Core MCP,
+`sinter serve` or the tunnel (see
+[Migration and recovery](/en/guides/migration/)).

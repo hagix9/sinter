@@ -31,6 +31,8 @@ and mode — or is absent.
 | `group` | no | string | — | Group name. |
 | `mode` | no | string | — | Quoted four-digit octal, e.g. `"0644"`. |
 | `validate` | no | map | — | Command run against the staged file before publication (`program`, `args`, `timeout_seconds`). (`{{ staged }}` places the staged path inside an argument; since v1.5.1) |
+| `on_conflict` | no | string (literal) | `replace` | *v1.18.0+ (not released).* `refuse`: when the object exists and differs, `plan` reports a conflict and `apply` fails this resource before any change. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `source_host` | no | map | — | *v1.18.0+ (not released).* Only on a `file` whose `content` is a secret reference; written by `sinter secrets restore-recipe` for SSH host keys. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 
 ## Expected behavior
 

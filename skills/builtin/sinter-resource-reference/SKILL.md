@@ -57,15 +57,15 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 
 | Type | Since | Purpose | Key fields | Systems | MCP |
 |---|---|---|---|---|---|
-| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate` | all | yes (no `source`, no secret) |
-| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+) | all | yes |
-| `link` | v1.0.0 | Symbolic link | `path`, `target`, `state` | all | yes |
+| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate`, `on_conflict` (v1.18.0+) | all | yes (no `source`, no secret) |
+| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+), `on_conflict` (v1.18.0+) | all | yes |
+| `link` | v1.0.0 | Symbolic link | `path`, `target`, `state`, `on_conflict` (v1.18.0+) | all | yes |
 | `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `syntax` (v1.18.0+), `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
 | `command` | v1.0.0 | Program with exact argv | `program`, `args`, `cwd`, `env`, `timeout_seconds`, `success_codes`, `creates` / `removes`, `changed_when`, `register` | all | yes (never executed) |
 | `package` | v1.0.0 | Install / remove (apt, dnf) | `name`, `state` (required), `env`, `creates_accounts` (v1.16.0+) | all | yes |
 | `service` | v1.0.0 | systemd run state and enablement | `name`, `state`, `enabled` | all | yes |
 | `group` | v1.2.0 | Local group | `name`, `state`, `gid`, `system` | all | yes |
-| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash` | all | yes (no secret) |
+| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+) | all | yes (no secret) |
 | `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
 | `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | yes (v1.17.0+, read-only) |

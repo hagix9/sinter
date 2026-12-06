@@ -100,7 +100,7 @@ refused features are planned, applied and audited with the CLI by a human.
 
 | Surface | Purpose | Cannot |
 |---|---|---|
-| CLI `sinter` | `validate`, `plan`, `apply`, `audit`, `approve`, `approvals list`, `discover` (v1.15.0+), `secrets`, `plugin`, `mcp`, `serve` (v1.14.0+) | Reach a host whose key is not already in `known_hosts` |
+| CLI `sinter` | `validate`, `plan`, `apply`, `audit`, `approve`, `approvals list`, `discover` (v1.15.0+; encrypted collection `--secrets` v1.18.0+), `secrets` (`inspect`, `restore-recipe` v1.18.0+), `plugin`, `mcp`, `serve` (v1.14.0+) | Reach a host whose key is not already in `known_hosts` |
 | Documentation WebMCP | Docs lookup in a browser (`sinter_search_docs`, `sinter_list_resources`, `sinter_get_resource`, `sinter_get_compatibility`, `sinter_get_installation`) | Run Sinter or touch any host |
 | `sinter serve` (v1.14.0+, Linux) | Starts the official OpenAI `tunnel-client`, which runs `sinter mcp` for ChatGPT | Add any tool by itself: the same tools as `sinter mcp` (eight read-only tools unless the `operate` profile is enabled) |
 

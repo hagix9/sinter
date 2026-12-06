@@ -1,0 +1,102 @@
+# Migration to a NEW server (no SSH host keys).
+#
+# This is the shape `sinter secrets restore-recipe` writes (v1.18.0+, not
+# released) for an artifact collected with
+#   sinter discover web1 --secrets encrypt --secret-purpose restore \
+#     --include-secret /etc/myapp --include-secret /home/alice/.ssh \
+#     --allow-private-keys --include-password-hash alice ...
+# and restored with --target-host web2 --allow-private-keys
+# --expect-sha256 <ciphertext digest recorded at collection>. Normally you
+# do not write this file by hand: generate it, review it (NEW PRIVILEGED
+# PATHS first), then `sinter plan`, `apply`, `audit` and `apply` again (no
+# change). See the guide "Migration and recovery".
+#
+# Every secrets/*.age file is a re-encrypted entry written by restore-recipe;
+# none is shipped here. All names, ids and values below are placeholders.
+#
+# on_conflict: refuse — an existing, different object on the target is a
+# conflict in plan and is never overwritten by apply. Re-generate with
+# --allow-overwrite to get `replace`.
+version: 1
+targets:
+  hosts: ["web2"]
+resources:
+  - id: group_0
+    type: group
+    with:
+      name: "alice"
+      gid: 1001
+  - id: user_0
+    type: user
+    depends_on: [group_0]
+    with:
+      name: "alice"
+      uid: 1001
+      group: "alice"
+      home: "/home/alice"
+      shell: "/bin/bash"
+      # The hash is never written here: only a reference to its age file.
+      password_hash: { secret: secrets/user-0.age }
+      # Lock state and aging are not secret and are restored as recorded;
+      # Sinter never unlocks an account (applied on Rocky Linux 10 only so far).
+      password_locked: false
+      password_aging: { last_change: 20400, min_days: 0, max_days: 99999, warn_days: 7, inactive_days: null, expire_date: null }
+  - id: e0
+    type: directory
+    with:
+      path: "/etc/myapp"
+      owner: "root"
+      group: "root"
+      mode: "0755"
+      on_conflict: refuse
+  - id: e1
+    type: file
+    sensitive: true
+    depends_on: [e0]
+    with:
+      path: "/etc/myapp/config.toml"
+      content: { secret: secrets/1.age }
+      owner: "root"
+      group: "root"
+      mode: "0600"
+      on_conflict: refuse
+  - id: e2
+    type: link
+    depends_on: [e0]
+    with:
+      path: "/etc/myapp/current.toml"
+      target: "config.toml"
+      on_conflict: refuse
+  - id: e3
+    type: directory
+    depends_on: [user_0, group_0]
+    with:
+      path: "/home/alice/.ssh"
+      owner: "alice"
+      group: "alice"
+      mode: "0700"
+      on_conflict: refuse
+  - id: e4
+    type: file
+    sensitive: true
+    depends_on: [e3, user_0, group_0]
+    with:
+      path: "/home/alice/.ssh/authorized_keys"
+      content: { secret: secrets/4.age }
+      owner: "alice"
+      group: "alice"
+      mode: "0600"
+      on_conflict: refuse
+  - id: e5
+    type: file
+    sensitive: true
+    depends_on: [e3, user_0, group_0]
+    with:
+      # A private key: emitted only with --allow-private-keys at collection
+      # AND at restore-recipe.
+      path: "/home/alice/.ssh/id_ed25519"
+      content: { secret: secrets/5.age }
+      owner: "alice"
+      group: "alice"
+      mode: "0600"
+      on_conflict: refuse

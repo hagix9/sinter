@@ -1,0 +1,478 @@
+---
+title: Migration and recovery (encrypted collection and restore)
+description: Collect selected files, directories and password hashes from an existing server into one age-encrypted artifact with sinter discover, and restore them onto the same or another server with sinter secrets restore-recipe, plan, apply and audit.
+---
+
+*New in v1.18.0 (not released yet; the v1.18.0 development line).* Encrypted
+collection and restore take an existing server under Sinter's management and
+move what it needs — configuration, application secrets, SSH user keys,
+selected password hashes and, for the same server only, its SSH host keys —
+to a new or rebuilt server. Everything is collected into **one age-encrypted
+artifact**; restore turns the artifact into a **candidate recipe** that you
+review and run with the ordinary `plan`, `apply` and `audit`.
+
+:::caution[Local CLI only]
+Secret collection and restore are run **only by an administrator on the
+controller, with the local CLI** (`sinter discover --secrets …` and
+`sinter secrets inspect` / `restore-recipe`). They are **not available through
+MCP, Documentation WebMCP, `sinter serve`, the ChatGPT tunnel or Tunnel
+apply**, and a restore recipe (it holds secret references) is refused by MCP
+and by the tunnel. Nothing in this feature widens what those interfaces may do.
+:::
+
+## What it is and what it is not
+
+- It is a **generic** collector for files and directories you name, plus the
+  password hashes of local users you name. There is no product-specific
+  collector; `/etc/nginx/`, `/etc/letsencrypt/…`, `/opt/myapp/config.toml`
+  and `~/.ssh/` all go through the same options.
+- It is **not a backup product**, **not a database-consistent backup** and
+  **not a point-in-time snapshot** of a running server. Files are read one
+  after the other; files created or removed during the run may or may not
+  appear, and live databases are not made consistent. It is also not a disk
+  image or bare-metal recovery. Move databases and large archives with tools
+  made for them.
+- Generated recipes are **candidates**: nothing is applied automatically and
+  the source host is never changed (discover runs on a read-only connection).
+
+## Default: no secret is collected
+
+`sinter discover` without `--secrets` behaves exactly as before: plaintext
+discover never emits secret content (see
+[discover](/en/reference/cli/#discover-since-v1150)). Encrypted collection is a
+separate, explicit mode (`--secrets encrypt`), and even then:
+
+- only the files, directories and local accounts you name are read
+  (`--include-secret`, `--include-password-hash`);
+- **SSH private keys** (and any other private key Sinter recognises) are
+  collected only with **`--allow-private-keys`** — for an individual file
+  (`/home/alice/.ssh/id_ed25519`) and for a whole directory
+  (`/home/alice/.ssh/`) alike. Without it, an explicitly named key refuses the
+  run before contact, and a key found inside a directory is left out and
+  listed;
+- **SSH host private keys** (`/etc/ssh/ssh_host_*_key`) need an **additional**
+  permission, `--allow-host-keys`, together with `--allow-private-keys` and
+  `--secret-purpose restore` (see [SSH host keys](#ssh-host-keys-same-server-only));
+- every encrypted collection asks for a **confirmation on the terminal**
+  (`/dev/tty`, never standard input): the host label, the SSH host key
+  fingerprint, purpose, permissions, the private-key and host-key paths found,
+  every user, the recipients in full and the output path. You type `yes` and
+  the last 8 characters of each recipient. There is no `--yes` and no
+  non-interactive mode.
+
+**Collection permission and restore permission are separate.** An artifact
+collected with `--allow-private-keys` still yields no private-key entry at
+restore unless `restore-recipe` is given `--allow-private-keys` again (the
+same for `--allow-host-keys`), and restore can never widen what collection
+permitted.
+
+## How plaintext is handled
+
+- **Encryption happens on the controller**, in memory, with the standard
+  `age` format to the recipients you name. The managed host needs **no age
+  installation** and receives **no key**: the age identity (private key) is
+  never sent to any host. The host is read over the existing SSH connection
+  (strict host-key check) with fixed read-only commands; symbolic links are
+  never followed.
+- **No plaintext temporary file** is written anywhere (not on the host, not on
+  the controller, not under `TMPDIR`) and there is **no plaintext fallback**
+  when something fails. On the controller only ciphertext reaches the disk: a
+  `.sinter-tmp-<pid>-<nanos>` file in the output directory that is published
+  under the final name without replacing anything, or removed on failure.
+- Plaintext is never written to stdout, logs, JSON, diffs, errors or records.
+  Paths of failed or excluded entries are printed only to the terminal
+  (stderr) and stored inside the encryption; they are not written to any
+  plaintext file.
+- One entry at a time (at most 16 MiB) is held in a zeroized buffer on the
+  controller. Memory is not disk: swap, hibernation and crash dumps are only
+  mitigated (core dumps off; on Linux the process is non-dumpable). Use
+  encrypted swap and no hibernation on the controller.
+- The target writes nothing for the collection, but a recorder on the target
+  could keep a plaintext copy. Before the first secret read
+  (`--secrets encrypt`) Sinter checks for session recording; when recording
+  is detected **or cannot be ruled out**, the run stops with exit 3 and
+  nothing is read:
+  - `tlog` as the login shell of the connecting account (and of root on a
+    root login) and SSSD session recording: checked on every connection.
+  - sudo I/O logging, with `--sudo` only. sudo-rs (Ubuntu 26.04) is refused
+    as not measured. `/etc/sudo.conf` may load only the
+    stock `sudoers_policy`, `sudoers_audit` and `sudoers_io` plugins (any other
+    plugin refuses). Whether `sudoers_io` records anything is decided from
+    the invoker's read-only `sudo -n -l`: any `log_input`, `log_output` or
+    `log_subcmds` Default (global, or for a user, host, runas user or
+    command) or a `LOG_INPUT:` / `LOG_OUTPUT:` tag refuses, and output that
+    cannot be parsed refuses as undeterminable.
+  - Without sudo (a root login, or a login without `--sudo`) `/etc/sudo.conf`
+    is not read: no sudo plugin runs for the collection's commands, so the
+    package default `Plugin sudoers_io` line does not refuse such a run.
+  - Known limitation: with `--sudo` and `log_output` enabled, the
+    sudo-wrapped fact observations that run before the check (no secret
+    content) are themselves recorded by sudo; the check still refuses before
+    any secret is read.
+
+## Collect
+
+```sh
+# a migration of one server: configuration, an application secret, one
+# user's .ssh, and two users' password hashes
+sinter discover web1 --sudo \
+  --secrets encrypt --secret-purpose restore \
+  --include-secret /etc/nginx \
+  --include-secret /opt/myapp/config.toml \
+  --include-secret /home/alice/.ssh --allow-private-keys \
+  --exclude-secret '**/*.bak' \
+  --include-password-hash alice --include-password-hash deploy \
+  --recipient age1<your-recipient> \
+  --secrets-output ./web1-2026-12-06.age \
+  --output ./web1-base.yaml --snapshot ./web1.snapshot.json \
+  --procedure ./web1-procedure.txt
+```
+
+- `--include-secret PATH` names a file **or a directory** (walked
+  recursively, at most 16 levels below it); repeatable. Absolute paths;
+  spaces and non-ASCII (for example Japanese) names are allowed; no globs.
+- `--exclude-secret PATTERN` is a glob relative to the roots (`*`, `?`,
+  `[…]` within one component, `**` as a whole component); exclusion wins.
+- `--secrets preview` walks the selection without reading any content and
+  without the recording check or the terminal confirmation. It prints one
+  line per entry, `preview: <kind> <size> <class> <decision> <path>`
+  (`<decision>` is `collect` or the exclusion reason; the class is by path
+  only), then `preview: content checks run at collection; nothing was read
+  or written`. It cannot be combined with `--secrets-output`, `--snapshot`
+  or `--procedure`.
+- Excluded and failed entries are listed on stderr by path and reason,
+  followed by one summary line counting the exclusions by reason. Known
+  limitation: the path rule classifies `*.pem` as a private key, so a
+  directory of public CA certificates (for example under `/etc/pki`) lists
+  them as `permission_missing`; use `--exclude-secret` or
+  `--allow-private-keys`.
+- The run writes the artifact `FILE.age` (mode 0600, never over an existing
+  file) and its plaintext sidecar `FILE.age.meta.json` (artifact id, format,
+  version, time, recipients, ciphertext SHA-256 and size; **no host, path,
+  user name or plaintext digest**). It **prints the ciphertext SHA-256**:
+  record it somewhere other than the artifact's directory (see
+  [Authenticity](#authenticity-and-mix-ups)).
+- `--output` (the plaintext candidate recipe of ordinary discover) is optional
+  when `--secrets-output` is given. `--snapshot FILE` writes one
+  `sinter-discover-snapshot/1` JSON file (the ordinary discover result plus
+  the artifact's id, file name and ciphertext digest). `--procedure FILE`
+  writes a migration and recovery procedure text (English and Japanese) from
+  fixed templates. Neither contains a secret, a path of an encrypted entry or
+  a user name of an encrypted selection.
+- **Recipient allow-list.** When the selection includes
+  `--allow-private-keys`, `--allow-host-keys` or `--include-password-hash`,
+  the root-owned file `/etc/sinter/discover-recipients` on the controller
+  (macOS: `/private/etc/sinter/discover-recipients`) must exist and list every
+  recipient (one `age1…` per line); without it the run is refused (exit 2).
+  When the file exists it is enforced for every encrypted collection. There
+  is no option or variable to move it.
+
+### Exit codes of an encrypted collection
+
+| Code | Meaning |
+|---|---|
+| 0 | Every selected entry was collected (policy exclusions, such as a private key without permission inside a directory, are allowed and listed). |
+| 2 | Usage or refused selection (for example a forbidden path, a key without permission, a missing allow-list), before contact. |
+| 3 | Connection or host key failure, or recording detected / undeterminable on the target. Nothing was read. |
+| 4 | (a) A selected root or user is missing or forbidden on the host: nothing was read and nothing published. (b) One or more entries failed while collecting (changed during the read, unreadable, over a limit, content needing a missing permission): the artifact **is** published, marked `partial` inside the encryption, and stderr starts with `PARTIAL ARTIFACT: <n> entries failed`. |
+| 5 | Operation failed (encryption, disk, SSH loss, interruption, run limit): **nothing published**. |
+
+A `partial` artifact is never presented as complete: `inspect`,
+`restore-recipe`, the recipe header and the restore report all start with the
+partial banner. Re-run the collection after fixing the cause; there is no
+automatic retry.
+
+## SSH user keys (`.ssh`)
+
+- Individual files (`id_ed25519`, `authorized_keys`, `config`,
+  `known_hosts`, `*.pub`, certificates) and the whole `.ssh` directory are
+  collected with the same options. Public files need no permission; private
+  keys need `--allow-private-keys` (classification fails closed: any file
+  below `.ssh` or `.gnupg` that is not a known public name, `id_*`, `*.key`,
+  `*.pem` and similar, and content that looks like a private key anywhere).
+- Files inside another account's home are read **as that account**, so a
+  user cannot make Sinter read something that user could not read already.
+- At restore, `.ssh` rules are checked: the `.ssh` directory owned by the
+  account and not group/other-writable, private keys not group/other-readable,
+  `authorized_keys` and `config` not group/other-writable, and the owner
+  matching the home directory's owner after mapping. A violation refuses
+  that entry.
+- Out of scope: SSH agent sockets, live sessions, keys in memory and keys
+  inside hardware tokens.
+
+## SSH host keys (same server only)
+
+Host private keys identify the **server** to every client. Sinter treats them
+separately from user keys:
+
+- **Collection** needs `--allow-private-keys` **and** `--allow-host-keys`
+  **and** `--secret-purpose restore`, and a host addressed by a specific
+  inventory name (refused under `--host`, whose label is the generic
+  `cli-host`, and under `inventory-host`). The SSH host key fingerprint and
+  `/etc/machine-id` of the source are recorded inside the encryption.
+- **Restore** needs `--allow-private-keys --allow-host-keys` again, purpose
+  `restore`, `--target-host` equal to the source's label **and**
+  `--confirm-source-host-key SHA256:…` equal to the recorded fingerprint
+  (shown by the confirmation and by `inspect`). `plan` compares the recorded
+  machine id with the target's and refuses on a mismatch (only `match`,
+  `mismatch` or `unavailable` is shown, never the value).
+- Host keys are for **same-server migration or recovery only**. They are
+  **never restored for a clone, an additional server or purpose `deploy`**.
+
+:::danger[Shared host keys]
+Restoring SSH host private keys makes the new server indistinguishable from
+the old one to every client. Use it only when the old server is retired or
+being replaced; **never run both with the same keys** (clients cannot tell
+them apart, so an attacker holding either copy can impersonate the other);
+never for clones or additional servers; rotate the keys when the old machine
+may be compromised.
+:::
+
+When the rebuilt machine has a new host key, update `known_hosts` for its
+label deliberately before `plan`; a recipe cannot do that for you.
+
+Verified on a real host (Rocky Linux 10.2 aarch64 with SELinux enforcing,
+v1.18.0 development line): collection of an explicitly named host key, and
+same-host recovery to the original path (`plan`, `apply`, `audit` and a
+second `apply`, with the recorded fingerprint and a matching machine id);
+the key, its mode, owner and SELinux context were unchanged. On that host
+`/etc/ssh` carries `security.sehash` (the digest `restorecon` records);
+the parent-directory check trusts that attribute and the SELinux label by
+exact name only, and still refuses ACLs, `trusted.*` and every other
+`security.*` attribute. **Not verified:** writing a host key whose content
+differs from the one on the host into `/etc/ssh`, the machine-id mismatch
+display on a real host (unit tests only), and any other OS. A mapped path is
+always refused for host keys (`host_identity_remapped`).
+
+## Password hashes
+
+- Only for **local users you name**: `--include-password-hash NAME`
+  (repeatable, at most 64). Sinter reads one `getent -s files shadow NAME`
+  record per user. **`/etc/shadow` is never collected as a file**, also not
+  through a parent directory (`--include-secret /etc`), a symbolic link, a
+  hard link, a bind mount or a backup copy: `shadow`, `gshadow`, `shadow-`,
+  `gshadow-`, `nshadow`, `opasswd`, package and editor backups
+  (`.rpmsave`, `.bak`, `~`, …), `/var/backups/*shadow*` and compressed copies
+  are refused by name; the identities (device and inode) of the live files
+  are refused wherever they appear; and file content in shadow or gshadow
+  format is refused before encryption. The content rule matches real shadow
+  and gshadow lines, not configuration files that merely contain colons: a
+  shadow line has 3 to 9 fields, a name without blanks, a crypt string, a
+  lock form or (with 9 fields) an empty second field, and only numeric or
+  empty fields after that; a gshadow line has exactly 4 fields with
+  comma-separated member lists.
+- A missing user stops the run before any secret read (exit 4, nothing
+  published).
+- Only `$y$` (yescrypt) and `$6$` (sha512crypt) hashes are carried, byte for
+  byte. Sinter never analyses, guesses or converts a hash.
+
+| Source password field | Carried? | After restore |
+|---|---|---|
+| `$y$…` / `$6$…` | yes (encrypted) | the hash is set; `password_locked: false` |
+| `!$6$…`, `!!$y$…` (locked) | yes, the hash **without** the `!`; the lock is a separate field | the hash is set and the account is **locked** (`usermod -L` writes a single `!`) |
+| other formats (`$1$`, `$5$`, bcrypt, DES) | no | not restored; the report says to reset the password |
+| `!`, `!!`, `*` (no password) | no | a new account is created without a password (locked); an existing account's field is not touched |
+| empty | no | not restored; the account will **not** allow password-less login (authentication change, reported) |
+
+- **Aging and expiry** (shadow fields 3–8: last change, minimum, maximum,
+  warning, inactive, expiry) are carried and restored with
+  `password_aging`. An **expired account stays expired** and a
+  password-expired account stays password-expired.
+- **Sinter never unlocks an account.** A target account locked with a
+  different hash and a desired `password_locked: false` is refused.
+- **The expiry fence.** Changing the hash, lock or aging runs, in this order:
+  `chage -E 1` (the account is expired, no login of any kind), `chpasswd -e`,
+  `usermod -L` when locked, `chage -d -m -M -W -I`, and `chage -E <recorded>`
+  last. No intermediate state is password-loginable. A failure leaves the
+  account **expired**; fix the cause and **re-run `apply`** to lift the fence.
+  Do not lift it by hand with `chage -E -1`: that could leave a new hash
+  unlocked.
+- **Refused accounts (known limitation).** The password, lock and aging of
+  **root (any uid 0 account)**, of **the account Sinter connects as**, and of
+  **the `--sudo` invoker** cannot be restored by Sinter — the fence would
+  lock Sinter out of the host in the middle of the change. Plan refuses them
+  without an override (also when the connection account cannot be
+  determined) and changes nothing. Restore those passwords by connecting with
+  another administrative account, or at the console with `chpasswd -e`,
+  `usermod -L` and `chage`.
+- `password_locked` and `password_aging` are applied only on operating
+  systems where the `chage` / `usermod -L` forms were measured — so far
+  **Rocky Linux 10**. Elsewhere the user is refused and the hash is not
+  applied either (a restore that dropped the lock or expiry would widen
+  login).
+- `/etc/shadow` is never written directly; restore goes through the `user`
+  resource and the OS tools.
+
+## Inspect the artifact
+
+```sh
+sinter secrets inspect ./web1-2026-12-06.age                       # no key needed
+sinter secrets inspect ./web1-2026-12-06.age --identity ~/.config/sinter/identity
+```
+
+Without `--identity`: the sidecar, the age header and the ciphertext SHA-256.
+With `--identity`: a full streaming decryption and validation in memory, then
+the table of entries (path, kind, mode, owner, size, class) and accounts
+(state, lock, format) — **never file content or hashes**. `--format json`
+gives counts and reason codes. Exit 2 for a wrong identity, a damaged or
+truncated artifact.
+
+## Restore
+
+```sh
+sinter secrets restore-recipe ./web1-2026-12-06.age \
+  --identity ~/.config/sinter/identity \
+  --expect-sha256 <ciphertext digest recorded at collection> \
+  --target-host web1-new \
+  --recipient age1<your-recipient> \
+  --allow-private-keys \
+  --output-dir ./restore-web1
+sinter plan  --inventory hosts.yaml ./restore-web1/restore.yaml --sudo
+sinter apply --inventory hosts.yaml ./restore-web1/restore.yaml --sudo
+sinter audit --inventory hosts.yaml ./restore-web1/restore.yaml --sudo
+sinter apply --inventory hosts.yaml ./restore-web1/restore.yaml --sudo   # again: no change
+```
+
+`restore-recipe` is **offline**: it never contacts a host and never extracts
+anything. It decrypts in a stream, validates the whole artifact, re-encrypts
+every carried file and hash to the explicit `--recipient`s into
+`secrets/*.age`, and writes into a new `--output-dir` (must not exist; mode
+0700/0600) the candidate recipe `restore.yaml` and `restore-report.json`.
+Nothing is published before the artifact was read to its end and validated.
+
+- The candidate recipe has `targets` set to `--target-host`, and uses
+  `directory`, `file` (`content: { secret: … }`, `sensitive: true`), `link`,
+  `group` and `user` resources. Its header comment starts with the partial
+  banner (if any) and **NEW PRIVILEGED PATHS** (paths below `/root`,
+  `/etc/sudoers*`, `authorized_keys*`, `/etc/ssh`, `/etc/pam.d`,
+  `/etc/systemd`, cron, `/etc/profile.d`, `/etc/ld.so.*` and uid 0 users);
+  review those first.
+- **Existing data is protected.** Every file, directory and link is emitted
+  with `on_conflict: refuse`: when the target object exists and differs,
+  `plan` reports a conflict and `apply` changes nothing for it. Give
+  `--allow-overwrite` to emit `on_conflict: replace`; the report then lists
+  what may be replaced. Nothing is deleted, no directory is replaced as a
+  whole, and there is no recursive `chmod` or `chown`.
+- **Mapping.** `--map-path SRC=DST` (whole path components), `--map-owner`,
+  `--map-group`, `--owner-by-id` (numeric ids instead of names),
+  `--select PATH` (only entries at or below a source path), `--users
+  existing-only` (no `user`/`group` resources).
+- **Refused by default:** setuid/setgid bits (`--allow-setid` emits them),
+  file capabilities (never restored), paths that leave their root after
+  mapping (`..`, absolute escapes), duplicates, type clashes, `/proc`,
+  `/sys`, `/dev`, `/run`, forbidden shadow paths. A crafted or damaged
+  artifact is refused as a whole (exit 2).
+- `--secret-purpose deploy` narrows a `restore` artifact for a new,
+  different server: host keys and user password entries are dropped and
+  listed. A `deploy` artifact can never be widened to `restore`.
+- `--selinux-relabel` adds one `restorecon -R` command resource per restored
+  root.
+- `restore-recipe` exit codes: 0 written; 2 usage, invalid or mismatched
+  artifact, missing pin, refused permission; 5 operation failed. Nothing is
+  published in either error case.
+
+### Authenticity and mix-ups
+
+age gives confidentiality and integrity against anyone without a
+recipient's private key, but **no sender authenticity**: anyone who knows a
+recipient's public key can create a valid artifact. Therefore
+`restore-recipe` requires a pin, `--expect-sha256` or `--expect-artifact-id`:
+
+- **`--expect-sha256 HEX`** with the **ciphertext digest** you recorded
+  elsewhere at collection time is the defence against a forged or
+  substituted artifact.
+- **`--expect-artifact-id HEX`** only prevents mix-ups between your own
+  artifacts. The id is in the plaintext sidecar, so a forger can copy it;
+  with this pin alone Sinter prints "artifact authenticity is not checked
+  (mix-up check only)". The same holds for a digest taken from a sidecar next
+  to the artifact.
+
+The digests Sinter prints and records are **ciphertext** digests (of the
+`.age` files). Plaintext digests of secrets are never published; the
+integrity check over the plaintext stays inside the encryption.
+
+### What the restore output contains
+
+The output directory holds ciphertext (`secrets/*.age`) and **plaintext
+metadata** — paths, owners, modes, user names, uids, lock and aging values —
+but never secret content or hashes. Keep it private. A `restore-recipe`
+killed with SIGKILL (or a crash) can leave a `.sinter-restore-staging-…`
+directory, and a killed collection a `.sinter-tmp-…` file; both hold only
+ciphertext and such metadata, and Sinter never deletes them automatically:
+remove them yourself.
+
+### Backups
+
+A restore recipe has no `backup`. If you add `backup.paths` that cover a
+secret file, `validate` and `plan` warn that the backup copies the current
+target file in plaintext into the backup store on that host before the
+secret is written.
+
+## Attributes
+
+| Attribute | Collected | Restored | Notes |
+|---|---|---|---|
+| name, directory structure, kind (file, directory, symlink) | yes | yes | `file`, `directory`, `link` |
+| owner and group (names and numeric ids) | yes | yes | names by default; mapping options; a name the target lacks fails in plan |
+| mode (incl. sticky) | yes | yes | setuid/setgid refused by default |
+| symlink target (relative, absolute, dangling, cyclic, out of the root) | yes | yes | kept as text, never followed; absolute and out-of-root targets are flagged |
+| modification time | yes | **no** | reported as not preserved |
+| hard links | yes (groups) | **no** | restored as independent copies; reported |
+| POSIX ACL | yes | **no** | reported |
+| extended attributes | yes | **no** | reported |
+| SELinux label | yes | **no** | policy default / inheritance; optional `--selinux-relabel`; reported |
+| file capabilities | yes (presence) | **never** | the entry is restored without them and flagged |
+
+Attributes that were not restored are listed per entry in
+`restore-report.json`; Sinter never reports them as preserved. Device files,
+FIFOs, sockets and anything below `/proc`, `/sys`, `/dev`, `/run` are never
+collected; a walk stays on one filesystem.
+
+## Atomicity and partial failure
+
+- Each file is published atomically on the target.
+- There is **no multi-file transaction**. A failed `apply` leaves the
+  resources before the failure applied; the apply result names every
+  resource with its outcome, and a partial restore is never reported as
+  complete. Re-run `apply` after fixing the cause: objects that are already
+  equal are unchanged.
+- At collection, a file that changes while it is read is discarded and
+  listed (`changed_during_read`, exit 4 (b)).
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| one file | 16 MiB (a larger file cannot be collected; explicitly named: refused before it is read; inside a directory: excluded as over the limit) |
+| plaintext per artifact | 256 MiB |
+| entries (files, directories, links) | 10 000 |
+| depth below a root | 16 (a deeper tree refuses that root) |
+| roots / exclusions / users | 128 / 128 / 64 |
+| path / path component | 4096 / 255 bytes |
+| recipients | 1–16 |
+| one read | 120 s |
+| whole collection | 4 h, then abort (nothing published) |
+| free space at the output | planned bytes + 1 % + 64 MiB, checked before reading |
+
+No option raises a limit. Splitting by root into several artifacts helps the
+totals, never a single file over 16 MiB.
+
+## Supported platforms
+
+The supported targets stay those of
+[Supported Platforms](/en/compatibility/platforms/); the controller may also be
+macOS. For this feature, only **Rocky Linux 10 (aarch64, native
+virtualization)** has been measured on a real host so far, on the v1.18.0
+development line. Rocky Linux 9, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04
+(where `coreutils` and `sudo` are the Rust implementations), x86_64 and RHEL
+are **not measured** for encrypted collection and restore yet; a command
+form that was not measured on an OS makes the dependent feature refuse there
+rather than guess. The user-installed RPM package list is **not verified**
+and not collected on the Red Hat family (`unsupported profile packages`).
+
+## See also
+
+- [CLI reference: discover](/en/reference/cli/#discover-since-v1150) and
+  [secrets](/en/reference/cli/#secrets)
+- [Encrypted secrets](/en/reference/secrets/)
+- [`on_conflict`, `password_locked` and `password_aging`](/en/reference/recipe-format/#restore-fields-v1180)

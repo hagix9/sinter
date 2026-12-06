@@ -24,6 +24,8 @@ sinter secrets decrypt [-i, --identity IDENTITY] <FILE>
 sinter secrets list [--format text|json] [--recipe FILE ...] [PATH ...]
 sinter secrets keygen -o, --output OUT [--passphrase]
 sinter secrets keygen -y IDENTITY
+sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          (v1.18.0+, not released)
+sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    (v1.18.0+, not released)
 ```
 
 These are the complete flag sets; the short and long forms shown are the only
@@ -379,6 +381,24 @@ keys or full recipients.
   source** (new SSH key, new password, new token).
 - `list` warns about files with a single recipient and about passphrase files
   (a forgotten passphrase cannot be recovered).
+
+## Encrypted collection artifacts (*v1.18.0+*)
+
+*Not released yet (v1.18.0 development line).* `sinter discover --secrets
+encrypt` writes one standard age file (X25519 recipients) whose plaintext is a
+Sinter container (`sinter-collect/1`), plus a plaintext sidecar
+`<file>.age.meta.json` (artifact id, recipients, ciphertext SHA-256; no host,
+path, user name or plaintext digest). In an emergency the artifact can be
+opened with `sinter secrets decrypt` or the reference `age -d`; normally
+`sinter secrets inspect` describes it and `sinter secrets restore-recipe`
+turns it into a candidate restore recipe whose files and hashes are
+re-encrypted to the recipients you name, one `.age` file per secret. Both
+commands are offline, take the age identity only from `--identity`, never
+contact a host and never write plaintext to disk. They are local CLI
+commands only: not MCP tools, and not reachable through `sinter serve`, the
+tunnel or Tunnel apply. Full description, flags and safety rules:
+[Migration and recovery](/en/guides/migration/) and the
+[CLI reference](/en/reference/cli/#secrets).
 
 ## Limits
 
