@@ -44,3 +44,10 @@ description: このサイトが WebMCP 経由で公開する読み取り専用�
 これは**ドキュメントサイトの機能**です。Sinter 本体の読み取り専用 MCP
 サーバ（`sinter mcp`）は、別の明示的にドキュメント化された機能です。
 [Core MCP](/ja/reference/mcp/)を参照してください。
+
+**WebMCP では扱わないもの:** ツールはこのドキュメントを読むだけです。`sinter discover` の
+実行、秘密情報の収集・復号・復元、暗号化収集の成果物の読み取りはできません。暗号化収集と
+復元（`sinter discover --secrets`、`sinter secrets inspect` と `restore-recipe`。
+v1.18.0 から、未公開）は、管理者がコントローラ上で実行するローカル CLI のコマンドで、
+ドキュメント WebMCP、Core MCP、`sinter serve`、トンネルからは使えません
+（[移行と復旧](/ja/guides/migration/) を参照）。

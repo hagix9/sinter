@@ -788,6 +788,72 @@ changed, and a signed or local approval does not lift it.
 `when` and `register` keep the behaviour described in
 [Conditions, registers and dependencies](#conditions-registers-and-dependencies).
 
+## Restore fields (*v1.18.0+*)
+
+*Not released yet (v1.18.0 development line).* `sinter secrets
+restore-recipe` writes candidate recipes that use these fields (see
+[Migration and recovery](/en/guides/migration/)); they can also be written by
+hand. Each accepts only a literal (no `{{ }}`), so the value that runs is the
+value written.
+
+| Field | On | Values | Meaning |
+|---|---|---|---|
+| `on_conflict` | `file`, `directory`, `link` | `replace` (default) or `refuse` | What happens when the object already exists and differs. `replace` is the behaviour of earlier versions (existing recipes are unchanged). With `refuse`, if any managed dimension differs (content, owner, group, mode, link target, or a different object type), `plan` reports a conflict and `apply` fails that resource **before any change**; an object that is already equal is unchanged, so re-applying after a successful restore changes nothing. |
+| `source_host` | `file` whose `content` is a secret reference | `{ ssh_host_key_sha256: "SHA256:…", machine_id: null \| <secret path> }` (exactly these two keys) | Written by restore-recipe for SSH host keys only: binds the file to the source machine. `plan` compares the recorded machine id with the target's and refuses on a mismatch; it shows only `match`, `mismatch` or `unavailable`. |
+| `password_locked` | `user` (requires `password_hash`) | `true` or `false` | `true`: the account ends locked (`usermod -L`). `false`: the hash Sinter sets is usable. **Sinter never removes an existing lock**: a desired `false` on an account locked with a different hash is refused; on one locked with the same hash, `plan` notes that nothing is applied and `audit` reports drift on `password_locked`. |
+| `password_aging` | `user` (requires `password_hash`) | a map of exactly `last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`, each an integer 0–2147483647, or `-1` / `null` for an empty field | The shadow aging and expiry fields 3–8 (days since 1970-01-01 for `last_change` and `expire_date`). Compared per field; shown by name and value (they are not secret). |
+
+```yaml
+version: 1
+resources:
+  - id: app_config
+    type: file
+    sensitive: true
+    with:
+      path: /opt/myapp/config.toml
+      content: { secret: secrets/app-config.age }
+      owner: root
+      group: root
+      mode: "0600"
+      on_conflict: refuse
+  - id: alice
+    type: user
+    with:
+      name: alice
+      password_hash: { secret: secrets/alice-hash.age }
+      password_locked: false
+      password_aging: { last_change: 20400, min_days: 0, max_days: 99999, warn_days: 7, inactive_days: null, expire_date: null }
+```
+
+How a `user` with `password_locked` or `password_aging` is applied:
+
+- **Expiry fence.** When the hash, lock or aging differs, apply runs
+  `chage -E 1` (the account is expired: no login of any kind), then
+  `chpasswd -e` (only when the hash differs), `usermod -L` (when locked),
+  `chage -d -m -M -W -I` and finally `chage -E <expire_date>`. No intermediate
+  state is password-loginable. A failure after the first step leaves the
+  account expired and the user failed; fix the cause and run `apply` again
+  (do not lift the fence by hand with `chage -E -1`). Nothing runs when every
+  dimension is already equal. A new account is created first (without a
+  password, so locked) and then goes through all the steps.
+- **Refused accounts (no override).** `plan` refuses any change that needs
+  the fence for the account Sinter connects as (by name or uid), the `--sudo`
+  invoker, any uid 0 account, and when the connection account cannot be
+  determined: the fence would lock Sinter out. Their password, lock and aging
+  cannot be restored by Sinter; use another administrative account or the
+  console.
+- **Measured platforms only.** These two fields are applied only where the
+  `chage` and `usermod -L` forms were measured, so far Rocky Linux 10;
+  elsewhere, and when `/usr/bin/chage` (or, for `password_locked: true`,
+  `/usr/sbin/usermod`) is missing, `plan` refuses the user and the hash is
+  not applied either.
+- A hand-written `user` may still use `password_hash` alone, with the
+  behaviour described in [user](/en/reference/resources/user/#password-hash).
+
+Restore recipes hold secret references, so MCP and the tunnel refuse them as
+they refuse any recipe with secrets. `on_conflict: refuse` only removes
+behaviour (it can never cause a change that `replace` would not make).
+
 ## Strictness
 
 - YAML front end rejects aliases/anchors, merge keys, duplicate keys, and

@@ -41,7 +41,8 @@ below. Use clearly marked placeholders (`<path-to-secret.age>`).
 - In a recipe, only three fields accept a reference `{ secret: <relative
   path> }`: `file.content`, `user.password_hash` (one `$y$` or `$6$` hash, not
   a password) and `postgresql_role.password_verifier` (v1.5.1+, a
-  SCRAM-SHA-256 verifier, never a plaintext password). Nothing else does; do
+  SCRAM-SHA-256 verifier, never a plaintext password); restore recipes
+  (v1.18.0+) also write `file.source_host.machine_id`. Nothing else does; do
   not invent other secret syntax, vaults or integrations.
 - A secret-holding resource is always sensitive. `validate` checks the
   reference without decrypting; `plan`, `apply` and `audit` decrypt on the
@@ -61,6 +62,38 @@ below. Use clearly marked placeholders (`<path-to-secret.age>`).
   rotate the underlying secret at its source.
 - MCP refuses every manifest with a secret reference; recipes with secrets
   are run with the CLI.
+
+## Migration: encrypted collection and restore (v1.18.0+)
+
+- `sinter discover --secrets encrypt` collects named files, directories and
+  local users' password hashes into one age-encrypted artifact;
+  `sinter secrets inspect` and `sinter secrets restore-recipe` read it
+  offline and write a candidate restore recipe for plan, apply and audit.
+- **Local CLI only.** These run only when an administrator types them on the
+  controller (with a `/dev/tty` confirmation; no `--yes`). They are not MCP
+  tools, not WebMCP tools, and not reachable through `sinter serve`, the
+  tunnel or Tunnel apply; MCP and the tunnel refuse restore recipes (they
+  hold secret references). An AI must not claim it can collect or restore
+  secrets, and must not ask anyone to paste an artifact, an identity, a
+  decrypted entry or a hash into the conversation.
+- Default: nothing secret is collected. SSH private keys need
+  `--allow-private-keys`; SSH host keys additionally `--allow-host-keys` and
+  purpose `restore`, and are for same-server migration or recovery only,
+  never for clones or additional servers (two servers with the same host
+  keys cannot be told apart by clients). Collection and restore permissions
+  are separate.
+- Password hashes only for named users (`--include-password-hash`);
+  `/etc/shadow` is never collected as a file. Sinter never unlocks an
+  account; the password of root (uid 0), of the connection account and of
+  the `--sudo` invoker cannot be restored by Sinter.
+- Encryption is on the controller; the managed host needs no age and never
+  receives an identity; no plaintext temporary files. Printed digests are
+  ciphertext digests; `restore-recipe --expect-sha256` with a digest
+  recorded elsewhere is the defence against a forged artifact,
+  `--expect-artifact-id` only prevents mix-ups.
+- Restore output holds plaintext metadata (paths, owners, user names) and
+  ciphertext; keep it private. It is not a database-consistent backup or a
+  point-in-time snapshot.
 
 ## Sensitive values
 

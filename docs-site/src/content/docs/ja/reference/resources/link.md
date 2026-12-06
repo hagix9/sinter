@@ -23,6 +23,7 @@ description: シンボリックリンクを管理する。
 | `path` | はい | string（絶対パス） | — | シンボリックリンクのパス。 |
 | `target` | `present` のとき | string | — | リンク先。`state` が `present` の場合に必須。 |
 | `state` | いいえ | string | `present` | `present` または `absent`。 |
+| `on_conflict` | いいえ | string（リテラル） | `replace` | *v1.18.0 から（未公開）。* `refuse`: 対象が既に存在して異なると、`plan` が競合を報告し、`apply` は何も変更する前にこのリソースを失敗させます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
 
 ## 期待される動作
 

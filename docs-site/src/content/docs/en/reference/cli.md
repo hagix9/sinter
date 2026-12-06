@@ -294,6 +294,54 @@ candidate is not applied anywhere. Review it, then run `validate`, `plan` and
 - Not an MCP tool. Real-host forms (apt-mark, systemctl, getent, login.defs,
   dd) are not measured yet.
 
+### Encrypted collection (*v1.18.0+*)
+
+*Not released yet (v1.18.0 development line).* With `--secrets encrypt`,
+discover also collects the files, directories and password hashes you name
+into one age-encrypted artifact for migration and recovery. The procedure,
+the safety rules and the restore side are described in
+[Migration and recovery](/en/guides/migration/).
+
+```sh
+sinter discover (--host H | <selector>) --secrets encrypt|preview \
+  --secret-purpose restore|deploy \
+  [--include-secret <abs path>]… [--exclude-secret <glob>]… \
+  [--include-password-hash <user>]… [--allow-private-keys] [--allow-host-keys] \
+  (--recipient <age1…>… | --recipients-file <file>) \
+  --secrets-output <file.age> [--output <file.yaml>] \
+  [--snapshot <file.json>] [--procedure <file.txt>] [--sudo] [connection options]
+```
+
+| Option | Meaning |
+|---|---|
+| `--secrets exclude\|preview\|encrypt` | `exclude` (default): no secret is collected, discover behaves as above. `preview`: contact the host and list what would be selected (path, kind, size, class by path) without reading content. `encrypt`: collect into the artifact. The other options below are an error without `preview` or `encrypt`. |
+| `--include-secret <abs path>` | A file or a directory (walked recursively, depth ≤ 16); repeatable, ≤ 128. UTF-8, spaces and non-ASCII allowed, no globs. |
+| `--exclude-secret <glob>` | Relative to the roots (`*`, `?`, `[…]` inside one component, `**` as a whole component); repeatable, ≤ 128; exclusion wins. |
+| `--include-password-hash <user>` | A local user whose password hash and aging fields are collected (one `getent -s files shadow` record); repeatable, ≤ 64. |
+| `--allow-private-keys` | Permit private keys (SSH user keys and other private-key files). Without it a named key refuses the run and a key inside a directory is excluded. |
+| `--allow-host-keys` | Permit SSH host private keys; also needs `--allow-private-keys`, `--secret-purpose restore` and an inventory host name (not `--host`). Same-server migration or recovery only. |
+| `--secret-purpose restore\|deploy` | Required with `preview` and `encrypt`. `restore`: the same server (migration or recovery). `deploy`: a new, different server; its artifact never yields host-key or user password entries at restore. |
+| `--recipient <age1…>`, `--recipients-file <file>` | Explicit age recipients only, 1–16 (no `recipients.txt` search). With a private-key, host-key or password-hash selection every recipient must be listed in the root-owned `/etc/sinter/discover-recipients` (macOS `/private/etc/sinter/discover-recipients`). |
+| `--secrets-output <file.age>` | The artifact (must not exist; mode 0600) and its sidecar `<file.age>.meta.json`. Required with `encrypt`. |
+| `--output <file.yaml>` | The plaintext candidate recipe as above; optional with `--secrets-output` or `preview`. |
+| `--snapshot <file>` | One `sinter-discover-snapshot/1` JSON file (mode 0600, must not exist). |
+| `--procedure <file>` | A migration and recovery procedure text from fixed templates (English and Japanese; mode 0600, must not exist). |
+
+- `encrypt` always asks for a confirmation on `/dev/tty` (type `yes` and the
+  last 8 characters of each recipient); there is no `--yes`. Without a
+  terminal it is exit 2.
+- Exit codes: 0 collected; 2 usage or refused selection, before contact; 3
+  connection, host key, or recording on the target detected or not
+  determinable; 4 (a) a selected root or user missing or forbidden on the
+  host, nothing published, or (b) some entries failed while collecting, the
+  artifact is published marked `partial` and stderr starts with
+  `PARTIAL ARTIFACT: <n> entries failed`; 5 operation failed, nothing
+  published.
+- The ciphertext SHA-256 of the artifact is printed; record it outside the
+  artifact's directory for `restore-recipe --expect-sha256`.
+- Not an MCP tool, not reachable through `sinter serve`, the tunnel or Tunnel
+  apply.
+
 ## secrets
 
 ```sh
@@ -302,6 +350,14 @@ sinter secrets decrypt [-i, --identity <PATH>] <FILE>
 sinter secrets list    [--format text|json] [--recipe <FILE>...] [<PATH>...]
 sinter secrets keygen  -o, --output <OUT> [--passphrase]
 sinter secrets keygen  -y <IDENTITY | ->
+sinter secrets inspect <ARTIFACT.age> [--identity <PATH>] [--format text|json]
+sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LABEL> --output-dir <DIR>
+               (--recipient <age1…>… | --recipients-file <FILE>)
+               (--expect-sha256 <HEX> | --expect-artifact-id <HEX>)
+               [--secret-purpose restore|deploy] [--allow-private-keys] [--allow-host-keys]
+               [--confirm-source-host-key <SHA256:…>] [--allow-overwrite] [--allow-setid]
+               [--map-path <SRC=DST>]… [--map-owner <SRC=DST>]… [--map-group <SRC=DST>]…
+               [--owner-by-id] [--users existing-only] [--select <PATH>]… [--selinux-relabel]
 ```
 
 These flags are the whole interface; there are no other aliases. `secrets`
@@ -317,6 +373,19 @@ Two interactions with the commands above:
 - On `plan`, `apply` and `audit`, `--identity` is an **SSH** private key and is
   never used for secrets; secrets use `SINTER_IDENTITY`, the default identity
   file, or a repository `identity.age`.
+- `inspect` and `restore-recipe` (*v1.18.0+, not released*) read an
+  artifact written by [encrypted collection](#encrypted-collection-v1180).
+  Both are offline (no host is contacted). `inspect` without `--identity`
+  shows the sidecar, the age header and the ciphertext SHA-256; with it, the
+  artifact is decrypted and validated in memory and the entry and account
+  table is shown, never content or hashes. `restore-recipe` writes a new
+  directory with the candidate `restore.yaml`, `restore-report.json` and the
+  re-encrypted `secrets/*.age`; one pin (`--expect-sha256` or
+  `--expect-artifact-id`) is mandatory; `--confirm-source-host-key` is
+  required for host-key entries. Exit codes: 0 written; 2 usage, invalid or
+  mismatched artifact, missing pin, refused permission; 5 operation failed;
+  nothing is published on an error. See
+  [Migration and recovery](/en/guides/migration/#restore).
 - A `user` resource with `password_hash` needs root: a root login, or `--sudo`
   (`/etc/shadow` is readable only by root). The same holds for
   `postgresql_role` (since v1.5.1), whose `psql` runs as the

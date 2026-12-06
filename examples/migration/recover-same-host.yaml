@@ -1,0 +1,45 @@
+# Recovery of the SAME server (rebuilt machine, same inventory name),
+# including its SSH host keys.
+#
+# This is the shape `sinter secrets restore-recipe` writes (v1.18.0+, not
+# released) with --secret-purpose restore --target-host web1 (the source's
+# own label) --allow-private-keys --allow-host-keys
+# --confirm-source-host-key SHA256:<recorded fingerprint>. Host keys are for
+# same-server migration or recovery only, never for a clone or an additional
+# server: restoring them makes this machine indistinguishable from the old
+# one to every client, so never run both with the same keys, and rotate them
+# if the old machine may be compromised. Update known_hosts for "web1"
+# deliberately before plan when the rebuilt machine has a new host key.
+#
+# `source_host` binds each host key to the source machine: plan compares the
+# recorded machine id (a secret reference) with the target's and refuses on a
+# mismatch, showing only match, mismatch or unavailable.
+#
+# Note: on the v1.18.0 development line the host-key path from collection to
+# restore is not verified on a real host yet. All values are placeholders;
+# the secrets/*.age files are written by restore-recipe and not shipped.
+version: 1
+targets:
+  hosts: ["web1"]
+resources:
+  - id: e0
+    type: file
+    sensitive: true
+    with:
+      path: "/etc/ssh/ssh_host_ed25519_key"
+      content: { secret: secrets/0.age }
+      owner: "root"
+      group: "root"
+      mode: "0600"
+      source_host: { ssh_host_key_sha256: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", machine_id: "secrets/source-machine-id.age" }
+      on_conflict: refuse
+  - id: e1
+    type: file
+    sensitive: true
+    with:
+      path: "/etc/nginx/nginx.conf"
+      content: { secret: secrets/1.age }
+      owner: "root"
+      group: "root"
+      mode: "0644"
+      on_conflict: refuse

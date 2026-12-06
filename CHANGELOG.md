@@ -308,6 +308,44 @@ All notable changes to Sinter are documented in this file.
   refuses a resource that reads `registers.*` before any contact
   (`refused_until_approved_plan_binding`; `sinter approve` refuses the `unbound:registers.<name>`
   marker of the request); the approval formats and the tunnel's privileges are unchanged.
+- **Existing-server migration: encrypted collection and safe restore (v1.18.0 MIG-E, design
+  `docs/design/v1.18.0/migration-collect-restore.md`).** `sinter discover --secrets encrypt`
+  collects the files and directories (walked recursively) named with `--include-secret`
+  (`--exclude-secret` globs) and the password hashes and shadow aging fields of the local users
+  named with `--include-password-hash` into one standard age file (`--secrets-output FILE.age`,
+  `sinter-collect/1` inside, plus a plaintext sidecar with the ciphertext SHA-256 and no host,
+  path or user name). Encryption runs on the controller to explicit recipients (1–16; a
+  root-owned allow-list `/etc/sinter/discover-recipients` is mandatory for keys and hashes);
+  the managed host needs no age and never receives an identity; no plaintext temporary file,
+  no plaintext fallback; every run asks for a `/dev/tty` confirmation. The default is unchanged
+  (`--secrets exclude`, nothing secret collected). SSH private keys need `--allow-private-keys`
+  (individual files and whole `.ssh` directories); SSH host keys additionally need
+  `--allow-host-keys`, `--secret-purpose restore` and an inventory host name, and are restored
+  only onto the same host (`--confirm-source-host-key`, machine-id check), never for clones or
+  purpose `deploy`. `/etc/shadow`, `/etc/gshadow`, their backups and `opasswd` are refused by
+  name, by inode (also through hard links and bind mounts) and by content. Exit 4 marks a
+  `partial` artifact. `--secrets preview` lists without reading content; `--snapshot` and
+  `--procedure` write a snapshot JSON and a migration procedure. Red Hat family manual
+  packages stay unsupported until the cache-only query is measured read-only.
+- **`sinter secrets inspect` and `sinter secrets restore-recipe` (v1.18.0 MIG-E4).** Offline:
+  `inspect` describes an artifact (with `--identity`: entry and account tables, never content or
+  hashes); `restore-recipe` validates the whole artifact in a stream and writes a new directory
+  with a candidate `restore.yaml`, `restore-report.json` and every carried secret re-encrypted to
+  explicit recipients. A pin is mandatory (`--expect-sha256`, the defence against a forged
+  artifact, or `--expect-artifact-id`, a mix-up check only); path, owner and group mapping,
+  `--select`, `--users existing-only`, `--selinux-relabel`; setuid/setgid refused unless
+  `--allow-setid`; privileged paths listed first. Attributes collected but not restored (mtime,
+  hard links, ACLs, xattrs, SELinux labels, capabilities) are reported per entry.
+- **`on_conflict` on `file`, `directory` and `link`, and `password_locked` / `password_aging` on
+  `user` (v1.18.0 MIG-E3/E4).** `on_conflict: refuse` makes an existing, different object a plan
+  conflict that apply never changes (default `replace`, existing recipes unchanged).
+  `password_locked` and `password_aging` restore the lock state and shadow fields 3–8 under an
+  expiry fence (`chage -E 1` first, the recorded expiry last); Sinter never unlocks an account;
+  plan refuses the fence for the connection account, the `--sudo` invoker and uid 0 (their
+  passwords cannot be restored by Sinter); applied only where measured (Rocky Linux 10). A
+  `backup.paths` covering a secret file gives a validate/plan warning. Secret collection and
+  restore are local CLI only: not MCP or WebMCP tools and not reachable through `sinter serve`,
+  the tunnel or Tunnel apply. Real-host measurement so far: Rocky Linux 10 aarch64 only.
 
 ### Changed
 
