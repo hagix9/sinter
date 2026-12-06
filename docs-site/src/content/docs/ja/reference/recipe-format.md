@@ -379,7 +379,7 @@ allow_writable_parents = ["/opt/myapp/drop"]
 | `with` | はい | map | タイプ固有のパラメータ（各リソースページを参照）。 |
 | `when` | いいえ | string | このリソースと依存先をゲートする boolean 式。 |
 | `loop` | いいえ | list | アイテムごとに 1 回展開。フィールド内で `{{ item }}`。 |
-| `depends_on` | いいえ | list | 先に完了している必要があるリソース id。 |
+| `depends_on` | いいえ | list | 先に完了している必要があるリソース id。v1.18.0 からは `{ id: <id>, allow_skipped: true }` の形も書ける（[リソースの結果と `allow_skipped`](#リソースの結果と-allow_skippedv1180-から)）。 |
 | `notify` | いいえ | list | 変更時に起動されるハンドラ id。 |
 | `sensitive` | いいえ | bool | このリソースのすべての値をマスクする。 |
 
@@ -428,7 +428,9 @@ content: "listen = {{ vars.port }}"
 - 入力: `vars.<name>`、`facts.hostname`、`facts.os.name`、
   `facts.os.family`、`facts.os.version`、`facts.os.version_major`、
   `facts.arch`、`registers.<name>.<field>`、`item`、`result.<field>`
-  （`changed_when` 内）。
+  （`changed_when` 内）、すべての種類の `registers.<name>.observed.<field>` / `.result.<field>`
+  （[v1.18.0 から](#すべてのリソースの-registerv1180-から)）、v1.18.0 からは `resources.<id>.<field>`
+  （[リソースの結果と `allow_skipped`](#リソースの結果と-allow_skippedv1180-から)）。
 - `facts.os.version_major`（v1.5.1）は**整数**です。`VERSION_ID` の最初の `.` より
   前の部分です（`8.10` → `8`、`24.04` → `24`）。`VERSION_ID` が数字だけの版の
   ときにだけ存在し、そうでなければ使うとエラーになります（推測した数値には
@@ -477,7 +479,7 @@ content: "listen = {{ vars.port }}"
   （`evaluation_limit`）。plan と apply は別々に数えるので、plan が成功した実行でも
   apply が `evaluation_limit` で止まることがあります（評価中のリソースを変更する前に
   止まり、それより前のリソースは適用されたままです）。
-- `outputs` と `resources` は予約名です（*v1.18.0 から*）。
+- `outputs` は予約名です（*v1.18.0 から*）。
 - `when`/`changed_when` は boolean を生成する必要があります。
   truthiness による型変換はありません。
 - 順序比較は数値と文字列にのみ適用されます。等値比較は同じ型の
@@ -493,9 +495,9 @@ content: "listen = {{ vars.port }}"
 | 状況 | 結果 |
 |------|------|
 | `when` が false | リソースは `skipped_by_condition`。自分の条件は依存より先に評価します。 |
-| 依存先が自分の `when` で飛ばされた | 依存するリソースは **blocked** になります（飛ばされたリソースは `depends_on` を満たしません）。ただし、依存するリソース自身の `when` が先に false になる場合は除きます。 |
+| 依存先が自分の `when` で飛ばされた | 依存するリソースは **blocked** になります（飛ばされたリソースは `depends_on` を満たしません）。ただし、依存するリソース自身の `when` が先に false になる場合と、（v1.18.0 から）その `depends_on` の要素に `allow_skipped: true` がある場合は除きます。 |
 | `creates` / `removes` の guard で実行されなかった `command` | 依存先からは**満たした**ものとして扱います。`register` には未実行の結果（`executed: false`、`exit_code: null`）が入ります。 |
-| 自分の `when` で飛ばされたリソースの `registers.<name>` を `when` で読む | **エラー**（`undefined register`）。apply ではそのリソースが失敗して止まり、plan はプランのエラーで終わります。 |
+| 自分の `when` で飛ばされたリソースの `registers.<name>` を `when` で読む | v1.18.0 からは **エラーになりません**。register があり（`status` は `skipped`、`skipped` が true、`command` の `executed` は false。`observed` / `result` と `command` の `exit_code` は null）、`when` は普通に評価されます。読む側のリソースは、飛ばされたリソースへの普通の `depends_on` によって **blocked** になります（`dependency_blocked`）。`allow_skipped: true` なら実行されます。null と文字列や数の比較はエラーなので、先に `registers.<name>.skipped` を確かめます。v1.18.0 より前は **エラー**（`undefined register`）。apply ではそのリソースが失敗して止まり、plan はプランのエラーで終わっていました。 |
 | plan | command は実行しないので、register を読む `when` は Unknown になり、リソースは unknown と報告されます。 |
 
 リリースごとの安全な分岐（例: EL8 / EL9 にだけある手順）:
@@ -511,6 +513,192 @@ content: "listen = {{ vars.port }}"
   代わりに、その手順より**後**に宣言してください。宣言順と fail-fast で順序が
   保たれ、失敗すれば実行が止まります。
 - [`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml) と [`epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml) を参照してください。
+
+### リソースの結果と `allow_skipped`（*v1.18.0 から*）
+
+```yaml
+version: 1
+vars:
+  legacy: { type: bool, value: false }
+resources:
+  - id: legacy_conf
+    type: file
+    when: "vars.legacy"
+    with:
+      path: /etc/example/legacy.conf
+      content: "legacy = true\n"
+  - id: app_conf
+    type: file
+    depends_on:
+      - { id: legacy_conf, allow_skipped: true }
+    with:
+      path: /etc/example/app.conf
+      content: "legacy_conf = {{ resources.legacy_conf.status }}\n"
+  - id: reload_marker
+    type: file
+    when: "resources.app_conf.changed"
+    depends_on: [app_conf]
+    with:
+      path: /etc/example/reload-needed
+      content: "app.conf changed\n"
+```
+
+- `resources.<id>.<field>`（または `resources.<id>["field"]`）は、同じ実行でこの
+  リソースより前に処理したリソースの結果を読みます。フィールドは次の 3 つだけです。
+  - `status`: `succeeded`、`failed`、`indeterminate`、`skipped`、
+    `guard_satisfied`、`blocked` のどれか
+  - `changed`: boolean
+  - `skipped_reason`: 自分の `when` で飛ばされたときは `"when_false"`、それ以外は null
+
+  ほかのフィールドは、レシピの読み込み時に拒否されます（`unknown_field`）。
+  `resources` や `resources.<id>` を値として使うことも拒否されます。
+- **飛ばされたかどうかは `resources.<id>.status == "skipped"` で確かめてください。**
+  `resources.<id>.skipped_reason == "when_false"` とは書かないでください。
+  飛ばされなかったときは値が null で、null は文字列と比較できないので、条件が
+  エラーになります（plan ではそのリソースが失敗し、apply はそこで止まります）。
+  理由そのものが必要なら `(resources.<id>.skipped_reason ?? "") == "when_false"`
+  か `resources.<id>.skipped_reason is null` と書きます。
+- id は、このリソースの `depends_on` に直接書く必要があります（register と同じ
+  規則）。書いていなければ読み込み時に拒否されます（exit 2）。ループの各要素
+  （`x[0]`）と、プラグインが展開するリソースは指定できません。条件が自分自身や
+  後のリソースの結果を読むことはありません。
+- 参照を書ける場所は、`when`、`with` の値（`{{ }}`）、テンプレートの本文（syntax 1 の
+  `{{ }}`、syntax 2 のすべての式。`{% raw %}` とコメントは本文の文字）です。
+  `changed_when` では読めません（`changed_when may not reference resources.*`）。
+  `changed_when` が読むのは自分の `result` だけです。
+- **plan は、plan で分かることだけを読みます。** skip、blocked、満たされた guard は
+  plan で決まり、`changed` は plan の予測です（内容が違う `file` なら `true`）。
+  実行されるリソースの `status` は plan では Unknown（`apply_time_value`）です。
+  成功するかは apply が実行して初めて分かるからです。plan が unknown のリソース
+  （plan で実行しない `command`）や plan が失敗したリソースは、すべてのフィールドが
+  Unknown です。そのような値に依存する条件のリソースは plan で unknown（`?`）になり、
+  apply が実際の結果で決めます。
+- sensitive なリソースの値は sensitive です。audit にはリソースの結果がないので、
+  それを読む `when` のリソースは `not_auditable` になります。
+- **`allow_skipped`。** `depends_on` の要素 `{ id: <id>, allow_skipped: true }`
+  （書けるキーはこの 2 つだけ）は、その依存先が自分の `when` で飛ばされた場合
+  （`skipped_by_condition`）だけを満たしたものとみなします。失敗、indeterminate、
+  blocked、unknown の依存先は、今までどおり依存するリソースを止めます。飛ばされた
+  リソースは handler に通知しません。文字列の要素は今までどおりです。同じ id を
+  マップと別の要素の両方に書くと拒否されます。
+- **条件の記録。** plan と apply の JSON、MCP の plan では、`when` を評価したリソースに
+  [`condition`](/ja/reference/cli/#plan-と-apply) が付きます。テキストの出力は
+  変わりません。
+- **型の誤りは読み込み時に見つかります。** `when` の中で、両辺の型が分かっていて
+  比較できない比較（`resources.a.changed == "yes"`）、`&&`・`||`・`!` の boolean で
+  ない被演算子、boolean でない条件（`when: "resources.a.status"`）は、`validate`、
+  `plan`、`apply` が拒否します（exit 2）。v1.18.0 より前は、そのようなレシピは
+  読み込めて、条件を評価したときに失敗していました。評価するまで型が分からない値
+  （マップの値、facts、register、`skipped_reason`）は、評価のときに確かめます。
+- **`when` のエラーで plan 全体が止まることはなくなりました。** plan で評価できない
+  `when`（存在しないキー、範囲外の添字、実行時の型の誤り、手数の上限）は、そのリソースを
+  `failed`（`condition.result` が `error`）にします。依存するリソースは
+  `blocked_by_dependency` になり、ほかのリソースは plan を続け、plan は `plan_error`
+  （exit 4）で終わります。v1.18.0 より前は、そのリソースで plan が止まっていました。
+  実行全体の `evaluation_limit` は今までどおり plan 全体を止めます。apply は変わりません
+  （失敗したリソースで実行が止まります）。
+- **承認の経路では使えません。** `resources.<id>.*` を読むリソースと、
+  `allow_skipped` を書いた `depends_on` の要素は、承認の 4 つの経路のすべてで、
+  どのホストにも接続する前に `refused_until_approved_plan_binding` で拒否されます。
+  - `plan --approval-request`: 依頼は書かれません。
+  - `sinter approve`: レシピではなく依頼だけを見ます。依頼を書く側が入れる
+    `unbound:resources.<id>` / `unbound:allow_skipped.<id>` の印で拒否します（古い
+    Sinter は未知の fact として拒否します）。この拒否はレシピではなく印によるものです。
+    印のない依頼（controller の鍵で手作りしたもの）も、次の段で止まります:
+    `apply --approval` の接続前の静的な検査（承認は未使用のまま）、engine 自身の防御、
+    content の digest（再 plan の content には印が入るので、印のない承認と一致しない）、
+    tunnel では依頼の中のレシピを読み直す承認者・co-sign・runner。
+  - `apply --approval`: 承認は未使用のまま残ります。
+  - Tunnel apply: 依頼ツール（依頼は保存されません）、承認者、co-sign、runner。
+
+  このようなレシピは承認なしの `plan` と `apply` で使ってください。`when` のエラーを
+  含む plan も承認されません（ローカルでは `approval_unusable` の `plan_failed`。
+  tunnel は plan の後、依頼を保存する前、何かを変更する前に拒否します）。
+
+### すべてのリソースの register（*v1.18.0 から*）
+
+```yaml
+version: 1
+resources:
+  - id: app_conf
+    type: file
+    with:
+      path: /etc/example/app.conf
+      content: "mode = production\n"
+      register: app_conf
+  - id: first_install_note
+    type: file
+    depends_on: [app_conf]
+    when: "registers.app_conf.observed.kind == 'absent'"
+    with:
+      path: /etc/example/first-install
+      content: "app.conf was created by this run\n"
+```
+
+- `with.register: <name>` は、`command` だけでなく、すべての組み込みのリソースの種類に
+  書けます。プラグインの種類と handler では拒否されます（未知のフィールド）。既存の規則は
+  すべての種類に適用されます。名前は種類をまたいで一意、ループの中には書けず、register を
+  読むリソースは生成元を `depends_on` に直接書きます。
+- `registers.<name>` のフィールドは決まっています。
+  - すべての種類: `status`（`succeeded`、`failed`、`indeterminate`、`skipped`、
+    `guard_satisfied`、`blocked`）、`changed`（boolean）、`skipped`（生成元が自分の
+    `when` で飛ばされたときだけ true）、`reason`（null か、`when_false`、
+    `dependency_blocked`、`guard_satisfied`、`execution_failed`、
+    `execution_indeterminate`、`verification_failed` のどれかのコード）
+  - 種類ごとの `observed.<field>`（生成元の直前に観測）と `result.<field>`（直後に観測）:
+
+    | 生成元の種類 | `observed` / `result` のフィールド |
+    |--------------|------------------------------------|
+    | `file`、`template` | `kind`（`file`、`directory`、`symlink`、`absent`、`other`）、`sha256`（通常のファイルでなければ null） |
+    | `directory` | `kind` |
+    | `link` | `kind`、`target`（シンボリックリンクでなければ null） |
+    | `package` | `installed` |
+    | `service` | `active_state` |
+    | ほかの種類 | なし |
+
+  - `command` は `executed`、`exit_code`、`stdout`、`stderr`、`stdout_complete`、
+    `stderr_complete`、`execution` をそのまま持ち、共通のフィールドも持ちます。
+
+  生成元の種類にないフィールドは、どこに書いてもレシピの読み込み時に拒否されます
+  （exit 2、`unknown_field`）。`registers.<name>.observed` だけでは値になりません。
+- 飛ばされたかどうかは `registers.<name>.skipped` で確かめてください。`reason` と
+  `observed` / `result` のフィールドは null になることがあり、null は文字列や数と比較
+  できません。必要なら `(registers.<name>.reason ?? "")` か `is null` と書きます。
+- 生成元を観測するのは、その register を読むリソースがあるときだけで、Sinter が既に
+  使っている読み取り専用の観測だけを使います（そのためにコマンドは実行しません）。
+  取れない値、4 KiB を超える文字列、1,024 要素を超えるリストは取得できないもの
+  （Unknown、`register_field_unavailable`）になり、切り詰めはしません。実行されなかった
+  生成元（skip、blocked、満たされた guard）の `observed` / `result` は null です。
+  `command` は未実行の結果を持ちます（skip か blocked なら `execution` は `not_run`）。
+- **plan** は `observed.*` を知っています。ただし、同じ実行の前のリソースがそれを変える
+  予定のとき、unknown のとき、失敗したとき（生成元のパスと同じ・上・下の `file`、
+  `directory`、`link`、`template`、ほかの種類、`package` と `service` では前のどの変更でも）は
+  Unknown（`apply_time_value`）です。plan は `changed` の予測と、skip、blocked、満たされた
+  guard も知っています。`result.*`、実行されるリソースの `status`、コマンドの出力は
+  Unknown（`apply_time_value`、`register_not_run`）です。Unknown の値が必要なリソースは
+  plan で unknown（`?`）になります。テンプレートの本文の描画が Unknown のときも、plan の
+  失敗ではなくリソースの unknown になりました。**audit** が知っているのは `observed.*` だけで、
+  ほかのフィールドが必要なリソースは `not_auditable` です。plan と audit が register の
+  ためにコマンドを実行することはありません。
+- sensitive な生成元の register は sensitive で、そこから計算した値もすべて sensitive です。
+- **`register_limit_bytes`**（`command` だけ、`register` が必要）: 1024 から 1048576 の
+  整数のリテラルで、既定は 65536（64 KiB）。register が保持する stdout と stderr の
+  それぞれのバイト数です。長い出力は null になり、`*_complete` は false で、使うとエラー
+  です。v1.18.0 より前は 1 MiB の取り込みの上限まで保持していました。同じにするには
+  `register_limit_bytes: 1048576` と書きます。`changed_when` の `result.stdout` は変わりません。
+- **承認の経路では使えません。** `registers.<name>.*` を読むリソース（どの生成元の種類、
+  どのフィールド、どこに書いても）は、リソースの結果と同じ 4 つの経路で、どのホストにも
+  接続する前に `refused_until_approved_plan_binding` で拒否されます。
+  `plan --approval-request`（依頼は書かれない）、`sinter approve`（依頼の中の
+  `unbound:registers.<name>` の印で）、`apply --approval`（承認は未使用のまま）、
+  Tunnel apply（依頼ツール、承認者、co-sign、runner）です。AB1 の後も tunnel で register を
+  受け付ける予定はありません。だれも読まない register の生成元は拒否されません。
+- 互換性（v1.18.0）: `command` の register の存在しないフィールドは、評価時の失敗ではなく
+  読み込みのエラー（exit 2）になりました。register の上限の既定は 1 MiB ではなく 64 KiB です。
+  plan でテンプレートの本文が Unknown のときは、plan の失敗ではなくリソースの unknown です。
+  自分の `when` で飛ばされたリソースの register を読んでも、`undefined register` のエラーには
+  なりません。読む側のリソースは失敗ではなく、飛ばされたリソースへの依存によって blocked に
+  なります（`allow_skipped: true` なら実行されます）。
 
 ## v1.18.0 の機能を使える場所
 
@@ -528,7 +716,10 @@ content: "listen = {{ vars.port }}"
 | probes（`postgresql_data_dir` を含む。上の probes の節） | 対応 | 依頼の作成時と `apply --approval` で拒否（`refused_until_approved_plan_binding`）。`sinter approve` 自体は probe を検査しない | `sinter_plan_host` / `sinter_audit_host` で、対象の `probe_paths` の内側、パスを持つ種類だけ（`package` と `service` は拒否）、`when` の中だけ、`read` / `digest` なし、値は返さない。`sinter_plan` は拒否 | 拒否（依頼ツール、承認者、runner） |
 | `syntax: 2` の `template` | 対応 | 対応。syntax、テンプレート本文、出力を拘束 | 拒否（テンプレートは `source:` が必要） | 拒否（テンプレートは `source:` が必要） |
 | Resource Plugins（`nginx`、`apache`、`firewalld`） | 対応 | 対応。各リソースの適用する内容とプラグインの由来を拘束 | 拒否（読み取り専用の plan と audit でも） | 拒否（プラグインから展開したリソースも） |
-| plan が unknown になるリソース（実行される `command`、`registers.*` を読むものなど） | 対応 | 拒否（`approval_unusable`）。承認なしで apply する | — | 拒否 |
+| plan が unknown になるリソース（実行される `command` など） | 対応 | 拒否（`approval_unusable`）。承認なしで apply する | — | 拒否 |
+| [register](#すべてのリソースの-registerv1180-から)（`registers.<name>.*`、どの生成元の種類でも） | 対応 | 接続の前に拒否（`refused_until_approved_plan_binding`）。`plan --approval-request`、`sinter approve`（`unbound:registers.<name>` の印で）、`apply --approval` | 対応（plan はコマンドを実行しない。コマンドのフィールドは Unknown） | 接続の前に拒否（依頼ツール、承認者、co-sign、runner）。AB1 の後も変える予定はない |
+| [リソースの結果](#リソースの結果と-allow_skippedv1180-から)（`resources.<id>.*`）と `allow_skipped` | 対応 | 接続の前に拒否（`refused_until_approved_plan_binding`）。`plan --approval-request`（依頼は書かれない）、`sinter approve`（依頼の中の `unbound:` の印で）、`apply --approval`（承認は未使用のまま） | 対応。plan は各リソースの `condition` を記録 | 接続の前に拒否（依頼ツール、承認者、co-sign、runner） |
+| `when` のエラーを含む plan（そのリソースは `failed`、exit 4） | 対応（exit 4） | 拒否（`approval_unusable`、`plan_failed`） | CLI と同じく報告 | plan の後、依頼の保存や変更の前に拒否 |
 
 `when` と `register` の動作は「条件、register、依存」の節のとおりです。
 

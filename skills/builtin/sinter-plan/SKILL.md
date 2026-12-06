@@ -80,6 +80,7 @@ Resource object fields:
 | `disposition` | `normal`, `skipped_by_condition`, `guard_satisfied`, `blocked_by_dependency`, `blocked_by_fail_fast` |
 | `unknown` | `true` when state was not fully observed (`?`) |
 | `sensitive`, `reason`, `diff`, `notes`, `origin`, `type` | `reason` / `notes` are `"<redacted>"` for sensitive resources |
+| `condition` (v1.18.0+) | Only when a `when` was evaluated: `result` (`true`, `false`, `unknown`, `error`), `reason` (Unknown code or error category, never a value), `inputs` (names read, or `"<redacted>"`) |
 
 Value sets are closed; ignore unknown extra fields.
 
@@ -109,7 +110,7 @@ one request per host for the approval flow (see `sinter-safe-apply`).
 | 0 | Plan completed. Differences (`CHANGED`) still exit 0. |
 | 2 | Validation / usage error before contact. |
 | 3 | Connection, capability or security error. |
-| 4 | Plan could not be completed safely (`plan_error`). |
+| 4 | Plan could not be completed safely (`plan_error`). From v1.18.0 a `when` that fails in plan makes only that resource `FAILED` (`condition.result` `error`): its dependents are blocked and the rest is still planned. |
 
 ## Presenting a plan to the person who will apply
 

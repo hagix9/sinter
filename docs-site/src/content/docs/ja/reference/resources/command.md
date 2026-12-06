@@ -31,7 +31,8 @@ description: 正確な argv と固定された環境でターゲット上のプ�
 | `creates` | いいえ | string（絶対パス） | — | ガード: このパスが存在する場合スキップ。`removes` とは排他。 |
 | `removes` | いいえ | string（絶対パス） | — | ガード: このパスが存在**しない**場合スキップ。 |
 | `changed_when` | いいえ | string（式） | — | 正常実行後に `result.<field>` から変更かどうかを決定する。 |
-| `register` | いいえ | string（識別子） | — | 構造化された結果を `registers.<name>` に格納する。 |
+| `register` | いいえ | string（識別子） | — | 構造化された結果を `registers.<name>` に格納する。v1.18.0 からはすべての種類のリソースが持てる（[すべてのリソースの register](/ja/reference/recipe-format/#すべてのリソースの-registerv1180-から)）。 |
+| `register_limit_bytes` | いいえ | integer 1024..1048576 | `65536` | v1.18.0 から。`register` があるときだけ。register が保持する stdout と stderr のそれぞれのバイト数。長い出力は null になり、`*_complete` は false。v1.18.0 より前は 1 MiB の取り込みの上限まで保持していた。同じにするには `1048576` と書く。 |
 
 ## 期待される動作
 
@@ -44,7 +45,11 @@ description: 正確な argv と固定された環境でターゲット上のプ�
   コマンドが開始しなかったと証明できない限り、変更は保守的に
   `possible` と分類されます。
 - `register` は `result` のフィールド（`exit_code`、stdout/stderr
-  など）を捕捉し、後続の `when`/`changed_when` 式で利用できます。
+  など）を捕捉し、後続の式（`when`、`with` の値、テンプレートの本文。`changed_when` は
+  自分の `result` だけを読む）で利用できます。v1.18.0 からは共通のフィールド `status`、
+  `changed`、`skipped`、`reason` も持ち、command の register にないフィールドは、評価時の
+  失敗ではなくレシピの読み込み時に拒否されます（exit 2）。plan と audit はコマンドを
+  実行しないので、そこではフィールドは Unknown です。
 
 ## ガード
 
@@ -68,9 +73,10 @@ description: 正確な argv と固定された環境でターゲット上のプ�
 （v1.18.0）ため、このような command は承認できません。
 
 - **ローカルの承認**（`plan --approval-request`、`sinter approve`、
-  `apply --approval`）: 実行される `command` や `registers.*` を読む資源は、
-  依頼を書く前、`sinter approve`、承認の読み込みの時点で
-  `approval_unusable` として拒否します。承認し直しても通りません。
+  `apply --approval`）: 実行される `command` は、依頼を書く前、`sinter approve`、
+  承認の読み込みの時点で `approval_unusable` として拒否します。`registers.*` を読む
+  資源は、それより前、どこにも接続する前に拒否します（`refused_until_approved_plan_binding`、
+  v1.18.0 から）。承認し直しても通りません。
   **レシピの変更が必要です。** 依頼の時点で `creates` / `removes` の guard
   がすでに成り立つ（何もしない、`guard_satisfied`）`command` と、`when`
   が false の `command` は受け付けます。

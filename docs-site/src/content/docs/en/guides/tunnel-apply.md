@@ -412,7 +412,12 @@ the kernel parameters listed in the caution at the top of this page. From
 v1.18.0 also every recipe that declares `probes:`
 (`refused_until_approved_plan_binding`) and every resource that reads
 `uptime_seconds` or `swap.free_bytes` anywhere, a `when` included
-(`refused_volatile_fact`). The list is
+(`refused_volatile_fact`), every resource that reads `resources.<id>.*` or `registers.*` (any producer
+type; this does not change after AB1) and every `depends_on` entry with
+`allow_skipped`
+(`refused_until_approved_plan_binding`, at the request tool, the approver,
+co-sign and the runner, before any contact), and a request whose plan has a
+`when` error (refused after the plan, before the request is stored). The list is
 not complete; the operate policy is the reference. The
 [recipe format](/en/reference/recipe-format/#where-each-v1180-feature-can-be-used)
 compares the plain CLI, local approvals, MCP and the tunnel feature by

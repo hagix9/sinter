@@ -255,10 +255,12 @@ sinter apply nginx.yaml --inventory hosts.yaml
   observe だけの trust エントリでは、`plan` と `apply` はターゲットに接続する前に拒否され、`audit` は使えます。
   [Resource Plugins](docs-site/src/content/docs/ja/reference/resource-plugins.md) を参照してください。
 - v1.18.0 から: 型つきのレシピ変数と environment、`in`・`??`・`is null` と決まった関数を使える式、
-  追加の facts、`when` で使える読み取り専用の probe、テンプレート構文 2（`{% if %}`、`{% for %}`、
+  追加の facts、`when` で使える読み取り専用の probe、前のリソースの結果による条件
+  （`resources.<id>.*`、`allow_skipped`）、すべての種類のリソースの register
+  （`observed` / `result`。command の register の既定の上限は 64 KiB）、テンプレート構文 2（`{% if %}`、`{% for %}`、
   `{% raw %}`）、適用内容に結びついた承認、公式の nginx 0.1.0 と apache 0.2.0 plugin
   （plugin ファイル形式 2、手作業で設定。`sinter plugin install` は形式 1 だけ）。通常の CLI はすべてに
-  対応します。承認つきの実行、MCP、tunnel は一部（probe、テンプレート、plugin、変動する facts）を、
+  対応します。承認つきの実行、MCP、tunnel は一部（probe、リソースの結果、register、テンプレート、plugin、変動する facts）を、
   ホスト上で何かを変更する前に拒否します。
   [v1.18.0 の機能を使える場所](docs-site/src/content/docs/ja/reference/recipe-format.md#v1180-の機能を使える場所)を参照してください。
   v1.18.0 に含まれないもの: PostgreSQL クラスタの resource、Samba・Squid・MariaDB・Caddy の plugin、

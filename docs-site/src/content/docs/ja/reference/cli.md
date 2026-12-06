@@ -155,7 +155,7 @@ compliant または drift です。そこにあるシンボリックリンクや
 - `sinter apply <recipe> --approval <id>`（ホストごとに 1 つ）は、どのホストにも接続する前に承認を検査して使用済みにし、読み取り専用で plan をやり直し、承認した内容と違えば何も変えずに止まります。
 - *v1.18.0 から*、すべての承認は、plan のオプションに関係なく、環境とホストのすべての変数（レシピの既定値、bundle の `vars`、環境ファイルと変数ファイル、`--var`。使われない変数も含む。鍵付きの digest だけ）と、読んだ変数ファイルを拘束します。違う値・層・ファイル（コメントだけの編集も）・環境での `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は使われずに残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。レシピの既定値と同じ値の `--var` も由来が違うので、plan と承認のやり直しが必要です。古い Sinter の承認と要求は拒否します。
 - *v1.18.0（AB1）から*、承認は資源ごとに、適用する内容（評価後の値と型、パスや名前、template の描画結果、`source` と秘密のバイト、読んだ facts）と変更の有無も拘束します。`apply --approval` は各資源の変更の直前に照合し、違えば値を示さずに exit 5 `approved_plan_mismatch: <id>: <分類>` で止まります（その資源には何も変更しません）。承認時に不明だった資源は実行せず、変更なしで承認された資源は変更せず、承認されていない handler は動きません。標準エラーと承認の ledger の `approved_plan_mismatch` は変更済み（`changed`）と未実行（`not_run`）を分けて示し、未実行を成功とは示しません（JSON では拒否された資源が失敗、後の資源が未実行として出ます）。
-- どの承認でも実行できない資源は、依頼を書く前、`sinter approve`、承認の読み込みの時点で拒否します（`approval_unusable`。承認し直しても通りません）。plan は `command` を実行しないので、実行される `command` や `registers.*` を読む資源は `--approval` で適用できません。`creates` / `removes` の guard がすでに成り立つ（何もしない）`command` と、`when` が false の `command` は受け付けます。それ以外の command は承認を使わないレシピで実行してください（[command](/ja/reference/resources/command/#承認と-tunnel) を参照）。
+- どの承認でも実行できない資源は、依頼を書く前、`sinter approve`、承認の読み込みの時点で拒否します（`approval_unusable`。承認し直しても通りません）。plan は `command` を実行しないので、実行される `command` や `registers.*` を読む資源は `--approval` で適用できません（v1.18.0 からは、`registers.*` を読む資源は接続の前に `refused_until_approved_plan_binding` で拒否します）。`creates` / `removes` の guard がすでに成り立つ（何もしない）`command` と、`when` が false の `command` は受け付けます。それ以外の command は承認を使わないレシピで実行してください（[command](/ja/reference/resources/command/#承認と-tunnel) を参照）。
 - *拒否が求めること（v1.18.0）。* 拒否のメッセージは、新しい plan と承認で足りるのか、レシピの変更が必要なのかを示します。`not_in_plan`、`disposition_differs`、`content_differs`、`inputs_changed_since_plan`、`no_change_approved`、`handler_not_approved` は、承認の後にターゲットかレシピが変わったことを示します。plan と承認をやり直してください。`unknown_at_approval` と `approval_unusable` は、承認し直しても通らないことを示します。レシピの変更が必要です。`undeterminable` は、承認の時点では資源が何を適用するか決まっていたのに今は決まらないことを示します。多くの場合、承認の後にホストで値が読めなくなっています（どの値かは reason に出ます）。それを直してから plan と承認をやり直してください。承認経路が束縛できない値を読む資源の場合に限り、レシピの変更が必要です。`plan_failed` は、まず plan が失敗した理由を直し、それから新しい plan と承認を作ります。`approval_vars_mismatch` は、使う値で新しい plan と承認を作ります。
 - `sinter approvals list` は、各承認が未使用・使用済み・期限切れのどれかを表示します。結果の記録が無い使用済みの承認は中断として、古い形式の承認は `unsupported (older format)` として表示します。
 - `--management-path loopback`（`--host` と一緒に）、またはインベントリのホストの `management_path: loopback` は、ループバック interface による直接のローカル接続であることを宣言します。宣言が無ければ、ループバックの接続は不明として扱います。
@@ -1567,7 +1567,7 @@ sensitive リソースは生の値を一切出力しません：drift の詳細�
 | 0 | 実行が完了（plan の差分があっても 0 で終了。audit は drift もエラーもなし） |
 | 2 | バリデーション/スキーマエラー |
 | 3 | ターゲット接続/capability/セキュリティエラー |
-| 4 | plan を安全に完了できなかった |
+| 4 | plan を安全に完了できなかった（v1.18.0 からは、あるリソースの `when` が失敗した plan も含む。そのリソースは `failed` になり、ほかは plan を続ける） |
 | 5 | apply が失敗 |
 | 6 | indeterminate — apply が indeterminate、または audit で 1 件以上の `ERROR` が記録された（エラーは drift より優先） |
 | 7 | audit が drift を検出（観測エラーなし） |
@@ -1637,6 +1637,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `reason` | string または null | 人が読むための説明。sensitive リソースでは `"<redacted>"` |
 | `diff` | object または null | `null`、または `type` が `"redacted"`、`"summary"`（`current`、`desired` を含む）、`"text"`（`removed`、`added` を含む）のオブジェクト |
 | `notes` | array of strings | 人が読むための注記。sensitive リソースでは各要素が `"<redacted>"` |
+| `condition` | object | v1.18.0 から。`when` を評価したリソースにだけ付く（追加のフィールド）。`result`（`true`、`false`、`unknown`、`error`）、`reason`（string または null。`apply_time_value` や `fact_unavailable` などの Unknown の理由コードか、エラーの分類。値は含まない）、`inputs`（条件が読む名前。リソースか読む値が sensitive なら `"<redacted>"`）。audit の JSON には付かない |
 
 リソースは `id` と `loop_index` の組で識別します。
 

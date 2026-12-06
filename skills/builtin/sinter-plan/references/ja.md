@@ -73,6 +73,7 @@ stdout に 1 つのオブジェクト: `mode: "plan"`、`status`（`success` 終
 | `disposition` | `normal`、`skipped_by_condition`、`guard_satisfied`、`blocked_by_dependency`、`blocked_by_fail_fast` |
 | `unknown` | 状態を完全に観測できなかったとき `true`（`?`） |
 | `sensitive`、`reason`、`diff`、`notes`、`origin`、`type` | sensitive なリソースでは `reason` / `notes` は `"<redacted>"` |
+| `condition`（v1.18.0+） | `when` を評価したときだけ: `result`（`true`、`false`、`unknown`、`error`）、`reason`（Unknown の理由コードかエラーの分類。値は含まない）、`inputs`（読んだ名前、または `"<redacted>"`） |
 
 値の集合は閉じています。未知の追加フィールドは無視します。
 
@@ -101,7 +102,7 @@ SSH 接続を切る可能性のあるリソース（firewalld 0.3.0、`nm_connec
 | 0 | plan 完了。差分（`CHANGED`）があっても 0。 |
 | 2 | 接続前の検証・使用法のエラー。 |
 | 3 | 接続・能力・セキュリティのエラー。 |
-| 4 | plan を安全に完了できなかった（`plan_error`）。 |
+| 4 | plan を安全に完了できなかった（`plan_error`）。v1.18.0 からは、plan で失敗した `when` はそのリソースだけを `FAILED`（`condition.result` が `error`）にし、依存先は blocked、ほかは plan を続けます。 |
 
 ## apply する人への plan の示し方
 

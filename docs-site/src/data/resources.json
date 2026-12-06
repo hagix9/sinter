@@ -77,7 +77,8 @@
         { "name": "creates", "required": false, "type": "string (absolute path)", "default": null, "description": "Guard: skip execution when this path exists. Mutually exclusive with removes." },
         { "name": "removes", "required": false, "type": "string (absolute path)", "default": null, "description": "Guard: skip execution when this path does not exist. Mutually exclusive with creates." },
         { "name": "changed_when", "required": false, "type": "string (expression)", "default": null, "description": "Expression over result.<field> deciding whether the run counts as changed." },
-        { "name": "register", "required": false, "type": "string (identifier)", "default": null, "description": "Name under which the structured result is stored for later expressions." }
+        { "name": "register", "required": false, "type": "string (identifier)", "default": null, "description": "Name under which the structured result is stored for later expressions." },
+        { "name": "register_limit_bytes", "required": false, "type": "integer 1024..1048576", "default": "65536", "description": "Since v1.18.0, only with register: the bytes of stdout and of stderr the register keeps; longer output is null and incomplete." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: update_index\n    type: command\n    with:\n      program: /usr/bin/touch\n      args: [\"/var/lib/myapp/indexed\"]\n      creates: /var/lib/myapp/indexed"
