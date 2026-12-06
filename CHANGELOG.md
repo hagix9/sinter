@@ -300,7 +300,10 @@ All notable changes to Sinter are documented in this file.
   (exit 2), also for `command` (it used to fail only when evaluated in apply). `command` gains
   `register_limit_bytes` (1024..1048576, default 65536): output longer than the limit is null and
   incomplete in the register (it used to be kept up to the 1 MiB capture limit; set
-  `register_limit_bytes: 1048576` for the old limit). A template body whose rendering is Unknown
+  `register_limit_bytes: 1048576` for the old limit). The register of a producer its own `when`
+  skipped is now defined (`status` `skipped`, for `command` `executed` false): reading it used to be
+  an `undefined register` error that failed the reader in apply; now a reader with a plain
+  `depends_on` is blocked by the skipped dependency and one with `allow_skipped` runs. A template body whose rendering is Unknown
   in plan now shows the resource as unknown instead of failing the plan. Every approval path
   refuses a resource that reads `registers.*` before any contact
   (`refused_until_approved_plan_binding`; `sinter approve` refuses the `unbound:registers.<name>`

@@ -1151,3 +1151,36 @@ fn a_range_can_be_made_present_but_never_absent() {
         assert!(f.ensure_op("absent").is_none());
     }
 }
+
+/// v1.18.0 R1 (design §13.1): `with.register` is lifted only for Core types;
+/// on a plugin type it stays an unknown field of the plugin. The same recipe
+/// without `register` loads, so the refusal is the one asserted (audit R1 L-3).
+#[test]
+fn r1_a_register_on_a_plugin_type_is_refused() {
+    let s = Setup::new();
+    s.model(&recipe(&r(
+        "p",
+        "firewalld.port",
+        "zone: public, port: 8080/tcp, state: present",
+    )))
+    .expect("the control without register loads");
+    let e = s
+        .model(&recipe(&r(
+            "p",
+            "firewalld.port",
+            "zone: public, port: 8080/tcp, state: present, register: x",
+        )))
+        .expect_err("register on a plugin type is refused")
+        .to_string();
+    assert!(e.contains("p: unknown field register"), "{e}");
+    // A Core resource reading a plugin resource's register cannot name one:
+    // no plugin resource produces a register.
+    let e = s
+        .model(&recipe(&format!(
+            "{}  - id: c\n    type: file\n    depends_on: [p]\n    when: 'registers.x.status == \"succeeded\"'\n    with: {{ path: /etc/c, content: c }}\n",
+            r("p", "firewalld.port", "zone: public, port: 8080/tcp, state: present")
+        )))
+        .expect_err("an unknown register is refused")
+        .to_string();
+    assert!(e.contains("references unknown register x"), "{e}");
+}

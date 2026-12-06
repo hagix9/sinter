@@ -474,6 +474,34 @@ resources:
             r.conditions["c"]
         );
     }
+    // Compatibility (audit R1 L-1): with a plain depends_on the reader of a
+    // skipped producer is blocked, never an `undefined register` failure.
+    let plain = "version: 1
+resources:
+  - id: g
+    type: command
+    when: \"false\"
+    with: { program: /opt/app/gen, register: out }
+  - id: c
+    type: file
+    depends_on: [g]
+    when: registers.out.executed == false
+    with: { path: /etc/app/c.conf, content: y }
+";
+    for mode in [Mode::Plan, Mode::Apply] {
+        let r = run(plain, mode, host());
+        assert_eq!(
+            find(&r, "c").disposition,
+            Disposition::BlockedByDependency,
+            "{mode:?}"
+        );
+        // The when is evaluated before the dependency check (W1) and reads a
+        // known value: no error.
+        assert_eq!(cond(&r, "c"), ConditionResult::True, "{mode:?}");
+        if mode == Mode::Apply {
+            assert_eq!(r.status, AggregateStatus::Success);
+        }
+    }
 }
 
 #[test]
@@ -939,18 +967,8 @@ resources:
     assert_eq!(cond(&r, "check"), ConditionResult::True);
 }
 
-#[test]
-fn a_register_on_a_plugin_type_is_refused() {
-    let e = load_err(
-        "version: 1
-resources:
-  - id: f
-    type: firewalld.port
-    with: { zone: public, port: 8080/tcp, state: present, register: x }
-",
-    );
-    assert!(!e.is_empty());
-}
+// A register on a plugin type: `plugin::firewalld_020_tests::
+// r1_a_register_on_a_plugin_type_is_refused` (it needs a real plugin root).
 
 #[test]
 fn a_value_known_only_after_apply_makes_the_plan_unknown_not_an_error() {

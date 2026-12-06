@@ -1894,7 +1894,12 @@ OD-R1 は推奨どおり（既定 64 KiB）。OD-R2 は Owner 指示 2026-12-06 
 - `with.register` は Core の全 22 型で書ける（command 以外は検証の時に `with` から取り出す）。plugin の型と
   handler では今までどおり未知のフィールドとして拒否する。
 - フィールドの名前はロードの時に型ごとに検査する（`unknown_field: registers.N.F: ...`）。command の
-  register にもこの検査が新しく掛かる（互換の変化。存在しないフィールドを読む式は今まで null だった）。
+  register にもこの検査が新しく掛かる（互換の変化。存在しないフィールドを読む式は、今までは評価の時点のエラー
+  `unknown command result field` だった。監査 R1 L-2 で訂正）。
+- 自分の `when` で skip された生成元の register は、既知の値（`status == "skipped"`、command なら
+  `executed == false` など）で読める（互換の変化。今までは skip された command の register は作られず、
+  読むと `undefined register` のエラーで、apply ではその資源が失敗した。今は普通の `depends_on` を持つ側は
+  blocked、`allow_skipped` を持つ側は実行される。監査 R1 L-1）。
 - `observed` / `result` のフィールド: file・template は `kind`・`sha256`、directory は `kind`、link は
   `kind`・`target`、package は `installed`（§13.2 の版の一覧は入れていない。版の取得は既存の観測 API に
   無いため）、service は `active_state`。その他の型は共通のフィールドだけ。観測は既存の読み取り専用の
