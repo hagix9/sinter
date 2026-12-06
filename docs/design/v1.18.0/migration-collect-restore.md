@@ -1386,3 +1386,26 @@ refusal with a measured check that still fails closed.
 | F-6 host key collection was always refused: restorecon writes `security.sehash` on `/etc/ssh`, and the shared DESIGN §23 ancestor rule treats every `security.*` except the SELinux label as unsafe | collection read path only | The ancestor walk of encrypted collection (`check_trusted_parents_for_collection`) and the in-selection directory trust (`access_attr`) accept `security.selinux` and `security.sehash`; ACLs, `trusted.*` and every other `security.*` attribute still refuse (the in-selection rule became stricter: IMA/EVM attributes no longer pass). `user.*` grants no access, as before. The shared §23 judgement used by plan and apply (`Xattrs::unsafe_attr`) is unchanged; the collection flag is reset after every walk. | §5.2, DESIGN §23 (unchanged) |
 | F-7 179 public CA `*.pem` symlinks under `/etc/pki` were listed one by one as `permission_missing` (path rule `private_key`) | behaviour unchanged | After the per-entry lines, one stderr summary line counts the exclusions by reason. Known limitation: the path rule still classifies `*.pem` as a private key; listing a CA directory needs `--exclude-secret` or `--allow-private-keys`. | §9.5, §12.4 |
 | RPM user-installed packages: `dnf -C repoquery --userinstalled` changed `history.sqlite` and `/var/cache/dnf` timestamps and doubled newlines (dnf 4.20) | not registered (correct) | `RPM_FORM_MEASURED` stays empty; the RPM package list is NOT VERIFIED on Rocky 10 and is not collected. | §13, §17 |
+
+R3 E2E outcome (Lima Rocky 10.2 aarch64, after the changes above):
+
+- F-1: a root login with the stock sudo.conf collects (exit 0). `--sudo` with
+  `Defaults:<user> log_output` refuses (exit 3, nothing read); without it the
+  collection passes (exit 0). The run found that the unwrapped `sudo -n -l`
+  started in root's working directory, which the invoker cannot enter, so
+  every `--sudo` collection was refused as undeterminable; the listing now
+  starts in `/`. Known limitation: the sudo-wrapped fact observations that run
+  before the recording check (no secret content) are themselves I/O-logged
+  when log_output is on; the check still refuses before any secret read.
+- F-4: `/etc` collection has no `forbidden_content` exclusion; the shadow
+  family is still excluded and an explicit shadow root still refuses.
+- F-6: host key collection with a specific inventory label and purpose
+  restore passes. Restore of that key is NOT VERIFIED on Rocky 10: a mapped
+  path is refused by design (`host_identity_remapped`), and the original
+  path `/etc/ssh` is refused by the unchanged shared DESIGN §23 apply rule
+  (it carries `security.sehash`), so plan stops before the source-host and
+  machine_id check. Missing or wrong `--confirm-source-host-key` refuses
+  (exit 2) and purpose deploy leaves the entry out. The machine_id
+  match/mismatch display remains covered by unit tests only. Whether the
+  apply side should accept `security.sehash` is a main-session decision; it
+  was not changed.
