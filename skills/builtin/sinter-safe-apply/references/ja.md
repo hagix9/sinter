@@ -106,12 +106,14 @@ sinter approvals list                                         # 未使用、使�
 plan は `command` を実行しないので、実行される command が何をするかは
 どの plan でも不明で、承認はそれを束縛できません。
 
-- ローカルの承認は、実行される `command` や `registers.*` を読む資源を
-  拒否します（依頼を書く前、`sinter approve`、承認の読み込みの時点で
-  `approval_unusable`）。`creates` / `removes` の guard がすでに成り立つ
+- ローカルの承認は、実行される `command` を拒否します（依頼を書く前、
+  `sinter approve`、承認の読み込みの時点で `approval_unusable`）。`registers.*` を
+  読む資源（どの生成元の種類でも、v1.18.0+）は、tunnel を含む承認のすべての経路で、
+  接続の前に拒否されます（`refused_until_approved_plan_binding`。`sinter approve` は
+  `unbound:registers.<name>` の印を拒否）。`creates` / `removes` の guard がすでに成り立つ
   （何もしない）`command` と、`when` が false の `command` は受け付けます。
 - tunnel はすべての `command` 資源を拒否します。
-- `resources.<id>.*` を読む資源と、`allow_skipped` を書いた `depends_on` の要素
+- `resources.<id>.*` か `registers.*` を読む資源と、`allow_skipped` を書いた `depends_on` の要素
   （v1.18.0+）は、承認のすべての経路で、接続の前に
   `refused_until_approved_plan_binding` で拒否されます。`plan --approval-request` は
   依頼を書かず、`sinter approve` は依頼の中の `unbound:` の印を拒否し、
@@ -205,7 +207,8 @@ sensitive な変数は名前を出さずに報告します。変数を変えた�
 未実行の資源を分けて示し、未実行を成功とは示しません（JSON では拒否された資源が失敗、
 後の資源が未実行として出ます）。どの承認でも実行できない資源は依頼を書く前に拒否します
 （`approval_unusable`。承認し直しても通りません）。plan は `command` を実行しないので、
-実行される `command` や `registers.*` を読む資源は `--approval` で適用できません。
+実行される `command` や `registers.*` を読む資源は `--approval` で適用できません（`registers.*` は
+v1.18.0 から接続の前に `refused_until_approved_plan_binding` で拒否）。
 `creates` / `removes` の guard がすでに成り立つ（何もしない）`command` と、`when` が false の `command` は受け付けます。
 それ以外は承認を使わない別のレシピで実行してください。レシピの既定値と同じ値の `--var` も由来が違うので、plan と
 承認をやり直してください。

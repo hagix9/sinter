@@ -67,7 +67,7 @@ handlers: []                     # 任意
 | `when` が偽 | `skipped_by_condition`。依存関係より先に評価される。 |
 | 依存先が自身の `when` でスキップされた | 依存するリソースは **blocked**（ただし自身の `when` が先に偽なら skip、要素に `allow_skipped: true` があれば実行。v1.18.0+）。 |
 | `creates` / `removes` でスキップされた `command` | 依存側には満たされたものとして扱われ、register は `executed: false`。 |
-| スキップされた生成元の register を `when` が読む | エラー（`undefined register`）。 |
+| スキップされた生成元の register を `when` が読む | v1.18.0+: register はあり、`skipped: true` でフィールドは null（null の比較はエラー）。以前: エラー（`undefined register`）。 |
 | plan の場合 | コマンドは実行されないため、register を読む `when` は unknown。 |
 
 - `registers.<x>` を読むリソースは `x` を `depends_on` に列挙する必要があります
@@ -75,6 +75,25 @@ handlers: []                     # 任意
   `when: "facts.os.version_major < 10 && registers.x.exit_code == 1"`。
 - リリース固有の手順が済んでいればよいだけのリソースは、依存させずにその後に
   宣言します。
+
+すべての種類の register（v1.18.0+）:
+
+- `with.register` は組み込みの 22 種類すべてに書けます（プラグインの種類と handler は不可）。
+  フィールド: `status`、`changed`、`skipped`、`reason`（null かコード）と、種類ごとの
+  `observed.<f>`（直前）/ `result.<f>`（直後）: `file` / `template` は `kind`、`sha256`、
+  `directory` は `kind`、`link` は `kind`、`target`、`package` は `installed`、`service` は
+  `active_state`。`command` は今のフィールドを持ちます。未知のフィールドは読み込みの
+  エラー（exit 2）で、`command` も同じです。
+- plan は `observed.*`（前の変更の予定で変わりうるときは Unknown）、`changed` の予測、skip を
+  知っています。`result.*`、実行されるリソースの `status`、コマンドの出力は Unknown です。
+  audit が知っているのは `observed.*` だけです。plan と audit が register のためにコマンドを
+  実行することはありません。
+- 飛ばされた生成元は `skipped: true` で、`observed` / `result` は null です。null になりうる
+  フィールドを比べる前に `registers.<n>.skipped` を確かめます。
+- `register_limit_bytes`（command）: 1024..1048576、既定 65536（以前は 1 MiB の取り込みの
+  上限）。長い出力は null で incomplete です。
+- tunnel を含む承認のすべての経路で拒否されます（`refused_until_approved_plan_binding`、
+  接続の前）。
 
 リソースの結果（v1.18.0+）:
 

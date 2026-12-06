@@ -59,7 +59,8 @@
         "creates": "ガード: このパスが存在する場合は実行をスキップ。removes とは排他。",
         "removes": "ガード: このパスが存在しない場合は実行をスキップ。creates とは排他。",
         "changed_when": "result.<field> に対する式で、実行を changed とみなすかを決定する。",
-        "register": "構造化された結果を後続の式で参照するための名前。"
+        "register": "構造化された結果を後続の式で参照するための名前。",
+        "register_limit_bytes": "v1.18.0 から。register があるときだけ。register が保持する stdout と stderr のそれぞれのバイト数。長い出力は null で incomplete。"
       }
     },
     "package": {

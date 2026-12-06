@@ -200,7 +200,9 @@ types are unchanged.
   by `sinter approve` and when an approval is loaded (`approval_unusable`;
   approving again will not help). Plan never runs a `command`, so a `command`
   that would run, or a resource that reads `registers.*`, cannot be applied
-  with `--approval`; a `command` whose `creates` / `removes` guard already
+  with `--approval` (from v1.18.0 a resource that reads `registers.*` is
+  refused before any contact with `refused_until_approved_plan_binding`); a
+  `command` whose `creates` / `removes` guard already
   holds (it does nothing) or whose `when` is false is accepted. Run other commands in a recipe applied
   without an approval (see [command](/en/reference/resources/command/#approvals-and-the-tunnel)).
 - *What a refusal asks for (v1.18.0).* Each refusal says whether a new plan

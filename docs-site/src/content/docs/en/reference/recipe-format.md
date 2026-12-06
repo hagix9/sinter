@@ -444,7 +444,8 @@ Used in `when`, `changed_when`, and interpolation:
 - Inputs: `vars.<name>`, `facts.hostname`, `facts.os.name`,
   `facts.os.family`, `facts.os.version`, `facts.os.version_major`,
   `facts.arch`, `registers.<name>.<field>`, `item`, `result.<field>` (in
-  `changed_when`), and from v1.18.0 `resources.<id>.<field>` (see
+  `changed_when`), `registers.<name>.observed.<field>` / `.result.<field>` for
+  every resource type ([from v1.18.0](#registers-on-every-resource-type-v1180)), and from v1.18.0 `resources.<id>.<field>` (see
   [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)).
 - `facts.os.version_major` (v1.5.1) is an **integer**: the part of
   `VERSION_ID` before the first `.` (`8.10` → `8`, `24.04` → `24`). It exists
@@ -522,7 +523,7 @@ v1.5.1; this section states it in one place):
 | `when` is false | The resource is `skipped_by_condition`. Its own condition is evaluated before its dependencies. |
 | A dependency was skipped by its `when` | The dependent is **blocked** (a skipped resource does not satisfy `depends_on`), unless the dependent's own `when` is false first, or (from v1.18.0) the `depends_on` entry says `allow_skipped: true`. |
 | A `command` skipped by its `creates`/`removes` guard | Counts as **satisfied** for dependents; its `register` holds a not-executed result (`executed: false`, `exit_code: null`). |
-| A `when` reads `registers.<name>` of a producer skipped by its own `when` | **Error** (`undefined register`): apply fails that resource and stops; plan exits with a plan error. |
+| A `when` reads `registers.<name>` of a producer skipped by its own `when` | From v1.18.0 the register exists (`skipped` is true, `observed` / `result` are null, a `command`'s `exit_code` is null): comparing a null value with a string or number is an error, so test `registers.<name>.skipped` first. Before v1.18.0: **error** (`undefined register`): apply fails that resource and stops; plan exits with a plan error. |
 | Plan | Commands do not run, so a `when` that reads a register is Unknown and the resource is reported unknown. |
 
 Safe per-release branching (for example a step that exists only on EL8/EL9):
@@ -638,8 +639,13 @@ resources:
   - `sinter approve`: it sees only the request, not the recipe, and refuses
     the `unbound:resources.<id>` or `unbound:allow_skipped.<id>` marker the
     request writer puts in it (an older Sinter refuses it as an unknown
-    fact); a request without the marker is still refused by `apply
-    --approval`;
+    fact). This refusal rests on the marker, not on the recipe. A request
+    without the marker (hand-made with the controller key) is still stopped:
+    by the static check of `apply --approval` before any contact (the
+    approval stays unused), by the engine's own guards, by the content
+    digest (the re-plan's content carries the marker, so it differs from
+    the unmarked approval) and, on the tunnel, by the approver, co-sign and
+    runner, which read the request's recipe again;
   - `apply --approval`: the approval stays unused;
   - Tunnel apply: the request tool (no request is stored), the approver,
     co-sign and the runner.
@@ -648,6 +654,103 @@ resources:
   is never approved either (`approval_unusable` with `plan_failed`
   locally; the tunnel refuses it after the plan, before a request is stored
   and before anything is changed).
+
+### Registers on every resource type (*v1.18.0+*)
+
+```yaml
+version: 1
+resources:
+  - id: app_conf
+    type: file
+    with:
+      path: /etc/example/app.conf
+      content: "mode = production\n"
+      register: app_conf
+  - id: first_install_note
+    type: file
+    depends_on: [app_conf]
+    when: "registers.app_conf.observed.kind == 'absent'"
+    with:
+      path: /etc/example/first-install
+      content: "app.conf was created by this run\n"
+```
+
+- `with.register: <name>` may be written on every built-in resource type,
+  not only `command`. It is refused on plugin types and handlers (unknown
+  field). The existing rules hold for every type: names are unique across
+  types, no register inside a loop, and a resource that reads a register
+  lists its producer directly in `depends_on`.
+- `registers.<name>` has a closed set of fields:
+  - for every type: `status` (`succeeded`, `failed`, `indeterminate`,
+    `skipped`, `guard_satisfied`, `blocked`), `changed` (a boolean),
+    `skipped` (true only for a skip by the producer's own `when`) and
+    `reason` (null, or one of the codes `when_false`, `dependency_blocked`,
+    `guard_satisfied`, `execution_failed`, `execution_indeterminate`,
+    `verification_failed`);
+  - per type, `observed.<field>` (taken right before the producer) and
+    `result.<field>` (right after it):
+
+    | Producer type | `observed` / `result` fields |
+    |---------------|------------------------------|
+    | `file`, `template` | `kind` (`file`, `directory`, `symlink`, `absent`, `other`), `sha256` (null when not a regular file) |
+    | `directory` | `kind` |
+    | `link` | `kind`, `target` (null when not a symbolic link) |
+    | `package` | `installed` |
+    | `service` | `active_state` |
+    | every other type | none |
+
+  - `command` keeps `executed`, `exit_code`, `stdout`, `stderr`,
+    `stdout_complete`, `stderr_complete` and `execution`, and gains the
+    common fields.
+
+  A field the producer's type does not have is refused when the recipe loads
+  (exit 2, `unknown_field`), wherever it is written. `registers.<name>.observed`
+  alone is not a value.
+- Test a skip with `registers.<name>.skipped`. `reason` and the
+  `observed` / `result` fields can be null, and a null cannot be compared
+  with a string or a number; write `(registers.<name>.reason ?? "")` or
+  `is null` when you need them.
+- A producer is observed only when some resource reads its register, with
+  the read-only observations Sinter already uses (no command is run for
+  it). A value that cannot be taken, or a string over 4 KiB or a list over
+  1,024 elements, is unavailable (Unknown, `register_field_unavailable`),
+  never truncated. A producer that did not run (skipped, blocked, a
+  satisfied guard) has null `observed` / `result`; a `command` has its
+  not-executed result (`execution` `not_run` when skipped or blocked).
+- **Plan** knows `observed.*`, unless an earlier resource of the run is
+  planned to change it, is unknown or failed (a `file`, `directory`, `link`
+  or `template` on, above or below the producer's path; any other type; for
+  `package` and `service`, any earlier change): then it is Unknown
+  (`apply_time_value`). Plan also knows a predicted `changed` and a skip, a
+  block or a satisfied guard. `result.*`, the `status` of a resource that
+  runs and command output are Unknown (`apply_time_value`,
+  `register_not_run`). A resource that needs an Unknown value is unknown
+  (`?`) in plan; a template body whose rendering is Unknown now makes the
+  resource unknown instead of failing the plan. **Audit** knows only
+  `observed.*`; a resource that needs another field is `not_auditable`.
+  Plan and audit never run a command for a register.
+- The register of a sensitive producer is sensitive, and so is every value
+  computed from it.
+- **`register_limit_bytes`** (`command` only, with `register`): a literal
+  integer from 1024 to 1048576, default 65536 (64 KiB), the bytes of stdout
+  and of stderr the register keeps. Longer output is null with its
+  `*_complete` flag false, and using it is an error. Before v1.18.0 a
+  register kept up to the 1 MiB capture limit; write
+  `register_limit_bytes: 1048576` for that. `result.stdout` in `changed_when`
+  is unchanged.
+- **Not on an approval path.** A resource that reads `registers.<name>.*`
+  (any producer type, any field, anywhere) is refused with
+  `refused_until_approved_plan_binding` before any host is contacted, on
+  the same four paths as resource results: `plan --approval-request` (no
+  request is written), `sinter approve` (through the
+  `unbound:registers.<name>` marker in the request), `apply --approval` (the
+  approval stays unused) and Tunnel apply (request tool, approver, co-sign,
+  runner). Registers will not be accepted through the tunnel after AB1
+  either. A producer whose register nobody reads is not refused.
+- Compatibility (v1.18.0): an unknown field of a `command` register is now a
+  load error (exit 2) instead of failing when evaluated; the default register
+  limit is 64 KiB instead of 1 MiB; a template body that is Unknown in plan
+  makes the resource unknown instead of failing the plan.
 
 ## Where each v1.18.0 feature can be used
 
@@ -665,7 +768,8 @@ changed, and a signed or local approval does not lift it.
 | [probes](#probes-v1180), including `postgresql_data_dir` | yes | refused (`refused_until_approved_plan_binding`) when the request is made and by `apply --approval`; `sinter approve` does not check probes itself | `sinter_plan_host` / `sinter_audit_host` only inside the target's `probe_paths`, path types only (`package` and `service` refused), only in a `when`, no `read` / `digest`, no value returned; `sinter_plan` refuses them | refused (request tool, approver, runner) |
 | `template` with `syntax: 2` | yes | yes; the syntax, template text and output are bound | refused (templates need `source:`) | refused (templates need `source:`) |
 | Resource Plugins (`nginx`, `apache`, `firewalld`) | yes | yes; each resource's applied content and its plugin origin are bound | refused (also for read-only plan and audit) | refused, including resources expanded from a plugin |
-| A resource whose plan is unknown (for example a `command` that would run, or one that reads `registers.*`) | yes | refused (`approval_unusable`): apply it without an approval | — | refused |
+| A resource whose plan is unknown (for example a `command` that would run) | yes | refused (`approval_unusable`): apply it without an approval | — | refused |
+| [Registers](#registers-on-every-resource-type-v1180) (`registers.<name>.*`, any producer type) | yes | refused (`refused_until_approved_plan_binding`) before contact by `plan --approval-request`, `sinter approve` (through the `unbound:registers.<name>` marker) and `apply --approval` | yes (plan never runs a command; command fields are Unknown) | refused before contact (request tool, approver, co-sign, runner); not planned to change after AB1 |
 | [Resource results](#resource-results-and-allow_skipped-v1180) (`resources.<id>.*`) and `allow_skipped` | yes | refused (`refused_until_approved_plan_binding`) before contact by `plan --approval-request` (no request written), `sinter approve` (through the `unbound:` marker in the request) and `apply --approval` (the approval stays unused) | yes; the plan records each `condition` | refused before contact (request tool, approver, co-sign, runner) |
 | A plan with a `when` error (the resource is `failed`, exit 4) | yes (exit 4) | refused (`approval_unusable`, `plan_failed`) | reported like the CLI | refused after the plan, before a request is stored or anything is changed |
 

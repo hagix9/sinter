@@ -76,7 +76,7 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 | `when` is false | `skipped_by_condition`; evaluated before dependencies. |
 | A dependency was skipped by its `when` | The dependent is **blocked**, unless its own `when` is false first or the entry says `allow_skipped: true` (v1.18.0+). |
 | A `command` skipped by `creates` / `removes` | Satisfied for dependents; its register says `executed: false`. |
-| `when` reads the register of a producer that was skipped | Error (`undefined register`). |
+| `when` reads the register of a producer that was skipped | v1.18.0+: the register exists with `skipped: true` and null fields (comparing null is an error); before: error (`undefined register`). |
 | In plan | Commands do not run, so a `when` reading a register is unknown. |
 
 - A resource reading `registers.<x>` must list `x` in `depends_on`
@@ -84,6 +84,25 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
   first: `when: "facts.os.version_major < 10 && registers.x.exit_code == 1"`.
 - A resource that only needs release-specific steps to have run should be
   declared after them, not depend on them.
+
+Registers on every type (v1.18.0+):
+
+- `with.register` on all 22 built-in types (not plugin types or handlers).
+  Fields: `status`, `changed`, `skipped`, `reason` (null or a code), and per
+  type `observed.<f>` (before) / `result.<f>` (after): `file` / `template`
+  `kind`, `sha256`; `directory` `kind`; `link` `kind`, `target`; `package`
+  `installed`; `service` `active_state`. `command` keeps its fields. An
+  unknown field is a load error (exit 2), also for `command`.
+- Plan knows `observed.*` (Unknown when an earlier planned change may alter
+  it), predicted `changed` and skips; `result.*`, a running resource's
+  `status` and command output are Unknown. Audit knows only `observed.*`.
+  Plan and audit never run a command for a register.
+- A skipped producer has `skipped: true` and null `observed` / `result`;
+  test `registers.<n>.skipped` before comparing nullable fields.
+- `register_limit_bytes` (command): 1024..1048576, default 65536 (was the
+  1 MiB capture limit); longer output is null and incomplete.
+- Refused on every approval path, the tunnel included
+  (`refused_until_approved_plan_binding`, before contact).
 
 Resource results (v1.18.0+):
 

@@ -119,13 +119,16 @@ sinter approvals list                                         # unused, used, ex
 Plan never runs a `command`, so what one that would run does is unknown in
 every plan, and an approval cannot bind it:
 
-- A local approval refuses a `command` that would run, or a resource that
-  reads `registers.*` (`approval_unusable` before the request is written,
-  and at `sinter approve` and when the approval is loaded). A `command`
+- A local approval refuses a `command` that would run (`approval_unusable`
+  before the request is written, and at `sinter approve` and when the
+  approval is loaded). A resource that reads `registers.*` (any producer
+  type, v1.18.0+) is refused before any contact on every approval path,
+  the tunnel included (`refused_until_approved_plan_binding`; `sinter
+  approve` refuses the `unbound:registers.<name>` marker). A `command`
   whose `creates` / `removes` guard already holds (it does nothing) or whose
   `when` is false is accepted.
 - The tunnel refuses every `command` resource.
-- A resource that reads `resources.<id>.*`, or a `depends_on` entry with
+- A resource that reads `resources.<id>.*` or `registers.*`, or a `depends_on` entry with
   `allow_skipped` (v1.18.0+), is refused on every approval path with
   `refused_until_approved_plan_binding` before any contact:
   `plan --approval-request` writes no request, `sinter approve` refuses the
@@ -231,7 +234,8 @@ recipe default is another source: make a new plan and approval. A resource no
 approval can let run is refused before the request is written
 (`approval_unusable`; approving again will not help): plan never runs a
 `command`, so a `command` that would run, or a resource that reads
-`registers.*`, cannot be applied with `--approval`. A `command` whose `creates`
+`registers.*` (refused earlier, before contact, with
+`refused_until_approved_plan_binding` since v1.18.0), cannot be applied with `--approval`. A `command` whose `creates`
 or `removes` guard already holds (it does nothing) or whose `when` is false is accepted; otherwise run it
 in a separate recipe applied without an approval. Since SR1, `apply --approval` uses the facts and controller files of its
 re-plan (nothing is read again between the re-plan and the change) and stops

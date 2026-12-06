@@ -403,7 +403,8 @@ tunnel 経由で拒否するもの: `command` リソースと handler、`include
 挙げたカーネルパラメータも拒否します。v1.18.0 からは、`probes:` を宣言した
 レシピ（`refused_until_approved_plan_binding`）と、`uptime_seconds` か
 `swap.free_bytes` をどこかで（`when` も含めて）読むリソース（`refused_volatile_fact`）、
-`resources.<id>.*` を読むリソースと `allow_skipped` を書いた `depends_on` の要素
+`resources.<id>.*` か `registers.*`（どの生成元の種類でも。AB1 の後も変わらない）を読むリソースと、
+`allow_skipped` を書いた `depends_on` の要素
 （`refused_until_approved_plan_binding`。依頼ツール、承認者、co-sign、runner で、接続の前）、
 plan に `when` のエラーがある依頼（plan の後、依頼を保存する前）も拒否します。
 この一覧はすべてではありません。基準は operate policy です。通常の CLI、ローカルの

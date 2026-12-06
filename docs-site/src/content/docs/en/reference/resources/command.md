@@ -30,7 +30,8 @@ description: Execute a program on the target with exact argv and a fixed environ
 | `creates` | no | string (absolute path) | — | Guard: skip when this path exists. Mutually exclusive with `removes`. |
 | `removes` | no | string (absolute path) | — | Guard: skip when this path does **not** exist. |
 | `changed_when` | no | string (expression) | — | Decides change from `result.<field>` after successful execution. |
-| `register` | no | string (identifier) | — | Stores the structured result as `registers.<name>`. |
+| `register` | no | string (identifier) | — | Stores the structured result as `registers.<name>`. From v1.18.0 every resource type can have one (see [Registers on every resource type](/en/reference/recipe-format/#registers-on-every-resource-type-v1180)). |
+| `register_limit_bytes` | no | integer 1024..1048576 | `65536` | From v1.18.0, only with `register`: the bytes of stdout and of stderr the register keeps. Longer output is null with its `*_complete` flag false. Before v1.18.0 the register kept up to the 1 MiB capture limit; write `1048576` for that. |
 
 ## Expected behavior
 
@@ -43,7 +44,12 @@ description: Execute a program on the target with exact argv and a fixed environ
   conservatively as `possible` change unless Sinter can prove the command
   never began.
 - `register` captures `result` fields (e.g. `exit_code`, stdout/stderr) for
-  later `when`/`changed_when` expressions.
+  later expressions (`when`, `with` values, template bodies; `changed_when`
+  reads only its own `result`). From v1.18.0 it also has the common fields
+  `status`, `changed`, `skipped` and `reason`, and a field a command register
+  does not have is refused when the recipe loads (exit 2) instead of failing
+  when evaluated. Plan and audit never run the command, so its fields are
+  Unknown there.
 
 ## Guards
 
@@ -67,9 +73,11 @@ unknown in every plan. Approvals bind what each resource will do (v1.18.0),
 so such a command cannot be approved:
 
 - **Local approvals** (`plan --approval-request`, `sinter approve`,
-  `apply --approval`): a `command` that would run, or any resource that reads
-  `registers.*`, is refused as `approval_unusable` before a request is
-  written, by `sinter approve` and when an approval is loaded. Approving it
+  `apply --approval`): a `command` that would run is refused as
+  `approval_unusable` before a request is written, by `sinter approve` and
+  when an approval is loaded. A resource that reads `registers.*` is refused
+  earlier, before any contact (`refused_until_approved_plan_binding`, from
+  v1.18.0). Approving it
   again will not help; **the recipe has to change**. A `command` whose
   `creates` / `removes` guard already holds when the request is made (it does
   nothing, `guard_satisfied`) or whose `when` is false is accepted.
