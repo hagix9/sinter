@@ -327,6 +327,15 @@ All notable changes to Sinter are documented in this file.
   `partial` artifact. `--secrets preview` lists without reading content; `--snapshot` and
   `--procedure` write a snapshot JSON and a migration procedure. Red Hat family manual
   packages stay unsupported until the cache-only query is measured read-only.
+  Decrypted metadata per artifact is bounded to 64 MiB (writer and reader); the shadow name
+  rule also covers rotated and date-stamped copies; armour-less DER private keys (PKCS#1,
+  PKCS#8 incl. PBES2/PKCS#12 PBE, SEC1) are detected by content (PBES1-encrypted PKCS#8 is a
+  known limitation). A write error during collection is fatal (exit 5, nothing published).
+- **`security.sehash` is trusted like `security.selinux` in the ancestor check (v1.18.0
+  MIG-E R3).** By exact name only, for apply, plan and encrypted collection: the
+  `security.*` namespace needs CAP_SYS_ADMIN to write, and the attribute (written by
+  `restorecon`) does not change labelling rights. Other `security.*`, `trusted.*` and ACL
+  attributes are still refused (DESIGN §24.4).
 - **`sinter secrets inspect` and `sinter secrets restore-recipe` (v1.18.0 MIG-E4).** Offline:
   `inspect` describes an artifact (with `--identity`: entry and account tables, never content or
   hashes); `restore-recipe` validates the whole artifact in a stream and writes a new directory

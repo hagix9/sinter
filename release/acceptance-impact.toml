@@ -265,6 +265,17 @@ areas = ["plugin"]
 globs = ["src/discover.rs"]
 areas = ["discover"]
 
+# v1.18.0 MIG: encrypted collection reads hosts over SSH (secret sink) and
+# restore-recipe generates file/directory/link/user recipes; both handle
+# secrets. Classified broadly on purpose (AUDIT-FINAL-INTEGRATION-V1180-MIG B-1).
+[[path]]
+globs = ["src/collect.rs", "src/collect_class.rs", "src/collect_format.rs"]
+areas = ["discover", "core", "ssh-exec", "file-safety"]
+
+[[path]]
+globs = ["src/restore_recipe.rs"]
+areas = ["core", "file-safety"]
+
 [[path]]
 globs = ["src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
   "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs",

@@ -1442,3 +1442,11 @@ Known limitations added to §12.4 by this audit:
   keytab and the DER shapes above. Other containers (PKCS#12 / PFX, JKS,
   proprietary formats) are not detected by content. A host key outside
   `/etc/ssh` is classified `private_key`, not `host_identity`.
+- Encrypted PKCS#8 DER keys that use a PBES1 scheme (for example
+  `pbeWithMD5AndDES-CBC`) are not detected by content (P0 RECHECK R-2);
+  PBES2 and PKCS#12 PBE are. Explicit includes and the path rules still
+  apply.
+- When EXCLUSION or ACCOUNT records reach the 64 MiB metadata total late in
+  a run, the whole collection ends with exit 5 and a write-failure message;
+  nothing is published, but a long run is lost (P0 RECHECK R-1). Splitting
+  roots into several runs avoids it.

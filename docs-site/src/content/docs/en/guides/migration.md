@@ -446,6 +446,7 @@ collected; a walk stays on one filesystem.
 | one file | 16 MiB (a larger file cannot be collected; explicitly named: refused before it is read; inside a directory: excluded as over the limit) |
 | plaintext per artifact | 256 MiB |
 | entries (files, directories, links) | 10 000 |
+| metadata per artifact (names, attributes, exclusions, accounts) | 64 MiB |
 | depth below a root | 16 (a deeper tree refuses that root) |
 | roots / exclusions / users | 128 / 128 / 64 |
 | path / path component | 4096 / 255 bytes |
