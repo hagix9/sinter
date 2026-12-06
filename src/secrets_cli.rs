@@ -65,6 +65,9 @@ const MAX_ASCENT: usize = 64;
 /// Largest identity / recipients text file read.
 const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
 
+/// Largest recipient allow-list.
+const MAX_ALLOWLIST_BYTES: usize = 64 * 1024;
+
 /// A path (or any operator-supplied text) for display: control characters are
 /// escaped by [`sanitize_line`] and Unicode bidirectional / invisible format
 /// characters, which could make a name look like another, are replaced.
@@ -2021,7 +2024,7 @@ impl AllowList {
         }
     }
 
-    /// A test allow-list: components from `from` down may belong to root or
+    /// A test allow-list: components from `from` down must belong to
     /// `trusted_uid`. Unit tests of this crate only.
     #[cfg(test)]
     pub(crate) fn at(path: &Path, from: &Path, trusted_uid: u32) -> Self {
@@ -2040,23 +2043,18 @@ impl AllowList {
         ))
     }
 
-    /// Check that every recipient is listed. `mandatory`: the selection
-    /// includes private keys, host keys or password hashes, so a missing
-    /// allow-list refuses; otherwise a missing one is accepted and a present
-    /// one is enforced.
-    pub fn check(&self, recipients: &[String], mandatory: bool) -> Result<()> {
+    /// Load the allow-list: `None` when it does not exist; refused (exit 2)
+    /// when present but unusable. The one loader of collection and of
+    /// restore-recipe re-encryption (design §9.3, §9.4, older §11.7):
+    /// the literal path (never canonicalized, so a symbolic link anywhere
+    /// from `from` down refuses), every component owned by the expected
+    /// owner, not group/other-writable and without ACL, a regular file of
+    /// at most 64 KiB with one link, the opened file the checked one
+    /// (device, inode, owner, mode), and one native age recipient per
+    /// non-comment line.
+    pub fn load(&self) -> Result<Option<BTreeSet<String>>> {
         match std::fs::symlink_metadata(&self.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if mandatory {
-                    return Err(usage(format!(
-                        "the recipient allow-list {} is required when private keys, host keys or \
-                         password hashes are selected (a root-owned file listing the allowed age \
-                         recipients)",
-                        show(&self.path)
-                    )));
-                }
-                return Ok(());
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(self.refuse("it cannot be examined")),
             Ok(_) => {}
         }
@@ -2067,6 +2065,10 @@ impl AllowList {
         let mut cur = self.from.clone();
         let mut chain = vec![cur.clone()];
         for c in rel.components() {
+            match c {
+                std::path::Component::Normal(_) => {}
+                _ => return Err(self.refuse("the path is not normalized")),
+            }
             cur.push(c);
             chain.push(cur.clone());
         }
@@ -2078,7 +2080,7 @@ impl AllowList {
             if m.file_type().is_symlink() {
                 return Err(self.refuse("a component is a symbolic link"));
             }
-            if m.uid() != 0 && m.uid() != self.trusted_uid {
+            if m.uid() != self.trusted_uid {
                 return Err(self.refuse("a component is not owned by root"));
             }
             if m.mode() & 0o022 != 0 {
@@ -2098,18 +2100,52 @@ impl AllowList {
                 return Err(self.refuse("a component is not a directory"));
             }
         }
-        let (bytes, meta) = read_regular(&self.path, Follow::No, MAX_KEY_FILE_BYTES)
-            .map_err(|_| self.refuse("it cannot be read"))?;
+        let (bytes, meta) = read_regular(&self.path, Follow::No, MAX_ALLOWLIST_BYTES)
+            .map_err(|_| self.refuse("it cannot be read (or exceeds 64 KiB)"))?;
         let before = final_meta.ok_or_else(|| self.refuse("it cannot be examined"))?;
-        if meta.dev() != before.dev() || meta.ino() != before.ino() {
+        if meta.dev() != before.dev()
+            || meta.ino() != before.ino()
+            || meta.uid() != self.trusted_uid
+            || meta.mode() & 0o022 != 0
+        {
             return Err(self.refuse("it changed while it was checked"));
         }
+        if meta.nlink() != 1 {
+            return Err(self.refuse("it has more than one hard link"));
+        }
         let text = std::str::from_utf8(&bytes).map_err(|_| self.refuse("it is not UTF-8"))?;
-        let allowed: BTreeSet<String> = secrets::parse_recipients(text)
-            .map_err(|_| self.refuse("it is not a list of native age recipients"))?
-            .iter()
-            .map(|r| r.to_text())
-            .collect();
+        let mut allowed = BTreeSet::new();
+        for l in text.lines() {
+            let l = l.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            let r = secrets::parse_recipients(l)
+                .map_err(|_| self.refuse("a line is not a native age recipient"))?;
+            let [one] = r.as_slice() else {
+                return Err(self.refuse("a line is not a single age recipient"));
+            };
+            allowed.insert(one.to_text());
+        }
+        Ok(Some(allowed))
+    }
+
+    /// Check that every recipient is listed. `mandatory`: the selection
+    /// includes private keys, host keys or password hashes, so a missing
+    /// allow-list refuses; otherwise a missing one is accepted and a present
+    /// one is enforced.
+    pub fn check(&self, recipients: &[String], mandatory: bool) -> Result<()> {
+        let Some(allowed) = self.load()? else {
+            if mandatory {
+                return Err(usage(format!(
+                    "the recipient allow-list {} is required when private keys, host keys or \
+                     password hashes are selected (a root-owned file listing the allowed age \
+                     recipients)",
+                    show(&self.path)
+                )));
+            }
+            return Ok(());
+        };
         for (i, r) in recipients.iter().enumerate() {
             if !allowed.contains(r) {
                 return Err(usage(format!(

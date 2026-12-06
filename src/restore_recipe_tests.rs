@@ -796,7 +796,7 @@ fn an_unsafe_allow_list_is_refused() {
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o622)).unwrap();
     let r = run_with(&fx, &args(&fx, &a, Some(&sha)), &allow);
     assert_eq!(exit(&r), 2);
-    assert!(err_msg(&r).contains("allow-list is refused"));
+    assert!(err_msg(&r).contains("allow-list") && err_msg(&r).contains("cannot be used"));
     // Wrong owner (the seam asks for another uid).
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     let wrong = AllowListSource::at(&p, fx.env.euid + 1, fx.dir.path());
@@ -806,12 +806,33 @@ fn an_unsafe_allow_list_is_refused() {
     let l = fx.dir.path().join("allow-link");
     std::os::unix::fs::symlink(&p, &l).unwrap();
     let viae = AllowListSource::at(&l, fx.env.euid, fx.dir.path());
-    // canonicalize resolves the link; the resolved file is checked and is
-    // fine, so the check is on the resolved path: the link's own component is
-    // never trusted.
+    // Integration (unified loader, stricter rule): the literal path is
+    // checked and a symbolic link component refuses.
     let r = run_with(&fx, &args(&fx, &a, Some(&sha)), &viae);
+    assert_eq!(exit(&r), 2, "{}", err_msg(&r));
+    assert!(err_msg(&r).contains("symbolic link"), "{}", err_msg(&r));
+    // Integration (stricter rules of both loaders): a second hard link
+    // and an oversized file refuse.
+    std::fs::remove_file(&l).unwrap();
+    let h = fx.dir.path().join("allow-hard");
+    std::fs::hard_link(&p, &h).unwrap();
+    let r = run_with(&fx, &args(&fx, &a, Some(&sha)), &allow);
+    assert_eq!(exit(&r), 2, "{}", err_msg(&r));
+    assert!(err_msg(&r).contains("hard link"), "{}", err_msg(&r));
+    std::fs::remove_file(&h).unwrap();
+    let big = fx.dir.path().join("allow-big");
+    crate::securefile::create_exclusive(&big, &vec![b'#'; 64 * 1024 + 1], 0o600).unwrap();
+    let r = run_with(
+        &fx,
+        &args(&fx, &a, Some(&sha)),
+        &AllowListSource::at(&big, fx.env.euid, fx.dir.path()),
+    );
+    assert_eq!(exit(&r), 2, "{}", err_msg(&r));
+    // A plain artifact with an allow-list present that lists the recipient
+    // (through its literal path).
+    let ok = AllowListSource::at(&p, fx.env.euid, fx.dir.path());
+    let r = run_with(&fx, &args(&fx, &a, Some(&sha)), &ok);
     assert_eq!(exit(&r), 0, "{}", err_msg(&r));
-    // A plain artifact with an allow-list present that lists the recipient.
     assert!(recipe(&fx).contains("conf"));
 }
 

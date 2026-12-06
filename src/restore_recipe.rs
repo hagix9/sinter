@@ -192,45 +192,28 @@ fn is_hex(s: &str, len: usize) -> bool {
 // Recipient allow-list (design §9.3, §9.4; minimal local implementation)
 // ---------------------------------------------------------------------------
 
-/// The fixed path of the root-owned recipient allow-list. There is no option,
+/// The fixed path of the root-owned recipient allow-list (the same file as
+/// collection, [`secrets_cli::DISCOVER_ALLOWLIST`]). There is no option,
 /// environment variable, MCP tool or serve profile that moves it; tests use
 /// the crate-private seam [`AllowListSource::at`].
-#[cfg(target_os = "macos")]
-pub const ALLOW_LIST_PATH: &str = "/private/etc/sinter/discover-recipients";
-#[cfg(not(target_os = "macos"))]
-pub const ALLOW_LIST_PATH: &str = "/etc/sinter/discover-recipients";
+pub const ALLOW_LIST_PATH: &str = secrets_cli::DISCOVER_ALLOWLIST;
 
-const MAX_ALLOW_LIST_BYTES: usize = 64 * 1024;
-
-/// Where the allow-list is read and which owner it must have. Production:
-/// the fixed path, every component owned by root.
+/// Where the allow-list is read: a thin wrapper of the one loader,
+/// [`secrets_cli::AllowList`] (integration: B's local loader unified with
+/// collection's, on the stricter rules of both).
 #[derive(Debug, Clone)]
-pub(crate) struct AllowListSource {
-    path: PathBuf,
-    owner: u32,
-    /// Components strictly above this directory are not checked (only the
-    /// test seam sets it; production checks from `/`).
-    trust_from: Option<PathBuf>,
-}
+pub(crate) struct AllowListSource(secrets_cli::AllowList);
 
 impl AllowListSource {
     pub(crate) fn production() -> Self {
-        AllowListSource {
-            path: PathBuf::from(ALLOW_LIST_PATH),
-            owner: 0,
-            trust_from: None,
-        }
+        AllowListSource(secrets_cli::AllowList::system())
     }
 
     /// Test seam: an injected path owned by `owner`, checked from
     /// `trust_from` downwards.
     #[cfg(test)]
     pub(crate) fn at(path: &Path, owner: u32, trust_from: &Path) -> Self {
-        AllowListSource {
-            path: path.to_path_buf(),
-            owner,
-            trust_from: Some(trust_from.to_path_buf()),
-        }
+        AllowListSource(secrets_cli::AllowList::at(path, trust_from, owner))
     }
 }
 
@@ -241,173 +224,25 @@ pub(crate) enum AllowList {
     Present(BTreeSet<String>),
 }
 
-fn dir_fd(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
-    Ok(f.into())
-}
-
-/// Load the allow-list (older design §11.7 checks): canonicalized once,
-/// every component from the trust root down owned by the expected owner and
-/// not group/other-writable, no ACL, a regular file of at most 64 KiB whose
-/// non-comment lines are age recipients. Absent → [`AllowList::Absent`];
-/// present but unusable → refused.
+/// Load the allow-list through the shared loader. Absent →
+/// [`AllowList::Absent`]; present but unusable → refused (exit 2).
 pub(crate) fn load_allow_list(src: &AllowListSource) -> Result<AllowList> {
-    match std::fs::symlink_metadata(&src.path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AllowList::Absent),
-        Err(_) => {
-            return Err(usage(
-                "the recipient allow-list cannot be inspected; refusing (fail closed)",
-            ))
-        }
-        Ok(_) => {}
-    }
-    let bad = |what: &str| usage(format!("the recipient allow-list is refused: {}", what));
-    let canon = std::fs::canonicalize(&src.path).map_err(|_| bad("cannot be resolved"))?;
-    let start = match &src.trust_from {
-        Some(t) => std::fs::canonicalize(t).map_err(|_| bad("cannot be resolved"))?,
-        None => PathBuf::from("/"),
-    };
-    if !canon.starts_with(&start) {
-        return Err(bad("outside the trusted directory"));
-    }
-    // Components from the trust root down to the file itself.
-    let mut chain: Vec<PathBuf> = canon
-        .ancestors()
-        .filter(|a| a.starts_with(&start))
-        .map(Path::to_path_buf)
-        .collect();
-    chain.reverse();
-    for (i, comp) in chain.iter().enumerate() {
-        let md =
-            std::fs::symlink_metadata(comp).map_err(|_| bad("a component cannot be inspected"))?;
-        let last = i + 1 == chain.len();
-        if md.file_type().is_symlink() {
-            return Err(bad("a component is a symbolic link"));
-        }
-        if last && !md.file_type().is_file() {
-            return Err(bad("not a regular file"));
-        }
-        if !last && !md.file_type().is_dir() {
-            return Err(bad("a component is not a directory"));
-        }
-        if md.uid() != src.owner {
-            return Err(bad("a component is not owned by the expected owner"));
-        }
-        if md.mode() & 0o022 != 0 {
-            return Err(bad("a component is writable by group or others"));
-        }
-        // ACL: checked on the descriptor of the parent (or of `/`).
-        let acl = match comp.parent() {
-            Some(parent) if comp != Path::new("/") => {
-                let name = comp
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| bad("a component name is not UTF-8"))?;
-                let fd = dir_fd(parent).map_err(|_| bad("a component cannot be opened"))?;
-                let d = crate::operate::fsx::Dir::from_fd(fd, shown(parent));
-                crate::operate::fsx::has_acl(&d, Some(name))
-            }
-            _ => {
-                let fd = dir_fd(comp).map_err(|_| bad("a component cannot be opened"))?;
-                let d = crate::operate::fsx::Dir::from_fd(fd, shown(comp));
-                crate::operate::fsx::has_acl(&d, None)
-            }
-        };
-        match acl {
-            Ok(false) => {}
-            Ok(true) => return Err(bad("a component carries an ACL")),
-            Err(_) => return Err(bad("the ACL of a component cannot be read")),
-        }
-    }
-    let (bytes, md) =
-        secrets_cli::read_regular(&canon, secrets_cli::Follow::No, MAX_ALLOW_LIST_BYTES)
-            .map_err(|_| bad("cannot be read"))?;
-    if md.uid() != src.owner || md.mode() & 0o022 != 0 || md.nlink() != 1 {
-        return Err(bad("the opened file is not the checked one"));
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|_| bad("not UTF-8"))?;
-    let mut set = BTreeSet::new();
-    for l in text.lines() {
-        let l = l.trim();
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        let mut r =
-            secrets::parse_recipients(l).map_err(|_| bad("a line is not an age recipient"))?;
-        if r.len() != 1 {
-            return Err(bad("a line is not a single age recipient"));
-        }
-        set.insert(r.remove(0).to_text());
-    }
-    Ok(AllowList::Present(set))
+    Ok(match src.0.load()? {
+        None => AllowList::Absent,
+        Some(set) => AllowList::Present(set),
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Target path rules
 // ---------------------------------------------------------------------------
 
-const SHADOW_BASES: &[&str] = &["shadow", "gshadow", "nshadow", "ngshadow"];
-const SHADOW_SUFFIXES: &[&str] = &[
-    "-",
-    "~",
-    ".bak",
-    ".old",
-    ".orig",
-    ".save",
-    ".sav",
-    ".tmp",
-    ".lock",
-    ".rpmsave",
-    ".rpmnew",
-    ".rpmorig",
-    ".dpkg-old",
-    ".dpkg-new",
-    ".dpkg-dist",
-    ".dpkg-bak",
-    ".cfsaved",
-    ".ucf-old",
-    ".ucf-dist",
-];
-
-fn shadow_suffix_ok(rest: &str) -> bool {
-    if rest.is_empty() || SHADOW_SUFFIXES.contains(&rest) {
-        return true;
-    }
-    if let Some(d) = rest.strip_prefix('.') {
-        if !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) {
-            return true;
-        }
-    }
-    false
-}
-
-/// A shadow-family name (design §6.1 path rule): restore never writes one,
-/// under any name mapping (minimal local copy of the collection rule; to be
-/// merged with the collection's class module).
+/// A shadow-family name or a Samba password database (design §6.1 path
+/// rule): restore never writes one, under any name mapping. The collection
+/// class rules are the single source ([`crate::collect_class`]).
 pub(crate) fn forbidden_shadow_path(path: &str) -> bool {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    if base == "opasswd" || base.starts_with("opasswd.") {
-        return true;
-    }
-    if cf::is_at_or_below(path, "/var/backups") && base.contains("shadow") {
-        return true;
-    }
-    if matches!(base, "passdb.tdb" | "secrets.tdb") {
-        return true;
-    }
-    let mut b = base;
-    for z in [".gz", ".xz", ".bz2", ".zst"] {
-        if let Some(s) = b.strip_suffix(z) {
-            b = s;
-            break;
-        }
-    }
-    SHADOW_BASES
-        .iter()
-        .any(|s| b.strip_prefix(s).is_some_and(shadow_suffix_ok))
+    crate::collect_class::forbidden_shadow_path(path)
+        || crate::collect_class::password_database_path(path)
 }
 
 /// Pseudo filesystems a restored path may never land in.
