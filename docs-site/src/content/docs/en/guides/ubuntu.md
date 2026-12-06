@@ -9,15 +9,15 @@ support policy covers both version lines; both are acceptance-tested.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.17.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.17.1 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.17.0 release artifact passed the full-scope acceptance (every
+The Sinter v1.17.1 release artifact passed the full-scope acceptance (every
 check) on Ubuntu 24.04, Ubuntu 26.04, Rocky Linux 9.9, Rocky Linux 10.3,
 AlmaLinux 9.9 and AlmaLinux 10.3 — all x86_64, on local virtual machines.
-RHEL 9 and RHEL 10 were not run for v1.17.0 (Owner exception until
+RHEL 9 and RHEL 10 were not run for v1.17.1 (Owner exception until
 2027-01-31); see [Supported Platforms](/en/compatibility/platforms/).
 Other and future point releases have not each been independently validated.
 Historical v0.2.1 retains its distro-specific assets; see

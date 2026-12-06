@@ -12,7 +12,7 @@ file、service、command リソースについて検証済みです。
 AlmaLinux 9/10 は対応するversion lineであり、9.8 と 10.2 が検証済みの
 基準環境です。他の各マイナーリリースを個別に検証した意味ではありません。
 
-**v1.17.0:** AlmaLinux 9.9 と AlmaLinux 10.3 では full のリリース受入（すべての
+**v1.17.0 と v1.17.1:** AlmaLinux 9.9 と AlmaLinux 10.3 では full のリリース受入（すべての
 チェック）を実行しました。これは AlmaLinux の結果で、RHEL の結果ではありません。[対応プラットフォーム](/ja/compatibility/platforms/)を参照してください。
 
 ## 要件
