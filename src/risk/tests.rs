@@ -2163,6 +2163,110 @@ resources:
     assert!(e.contains("refused_until_approved_plan_binding"), "{e}");
 }
 
+/// v1.18.0 W1 OD-W2 (audit W1 L-4): the content of a real plan whose
+/// `when` fails at run time (the error is recorded, the plan continues)
+/// is not written as a request, and a request of it written by other means
+/// (valid MAC) is not approved by `sinter approve`: the failed entry is
+/// `plan_failed` (`approved_plan::first_unusable`). Nothing is approved.
+#[test]
+fn a_request_of_a_plan_with_a_when_error_is_not_approved() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let st = Store::at(&d.path().join("state"));
+    let key = st.key().unwrap();
+    let p = d.path().join("r.yml");
+    std::fs::write(
+        &p,
+        "version: 1
+vars:
+  l: { value: [1] }
+resources:
+  - id: f
+    type: file
+    when: vars.l[3] == 1
+    with: { path: /etc/app/f.conf, content: x }
+  - id: g
+    type: file
+    with: { path: /etc/app/g.conf, content: y }
+",
+    )
+    .unwrap();
+    let m = crate::model::load_model(&p).unwrap();
+    let opts = crate::engine::RunOptions {
+        mode: Mode::Plan,
+        sudo: false,
+        target: crate::engine::TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(
+            crate::executor::FakeTarget::rocky9()
+                .with_fake_fs()
+                .as_root()
+                .with_fs_dir("/etc")
+                .with_fs_dir("/etc/app"),
+        ),
+    };
+    let rep = crate::engine::Engine::new(m.clone(), opts)
+        .unwrap()
+        .run()
+        .unwrap();
+    // OD-W2: f's error is recorded, g is planned all the same.
+    let f = rep.resources.iter().find(|r| r.id == "f").unwrap();
+    let g = rep.resources.iter().find(|r| r.id == "g").unwrap();
+    assert_eq!(f.execution, crate::result::Execution::Failed, "{:?}", f);
+    assert_ne!(g.execution, crate::result::Execution::Failed, "{:?}", g);
+    let mut c = super::engine::content_object(
+        &st,
+        &key,
+        "web01",
+        &m,
+        &rep,
+        &super::engine::RiskLog::default(),
+    );
+    // The variables binding, as the request writer adds it.
+    c["vars"] = crate::varsresolve::approval_binding(
+        &key,
+        None,
+        "web01",
+        &m.vars,
+        &m.var_schemas,
+        &m.absent_vars,
+        &m.var_files,
+    )
+    .unwrap();
+    let e = st
+        .write_request(&d.path().join("w"), "web01", c.clone(), json!({}))
+        .unwrap_err();
+    assert!(
+        e.message.contains("approval_unusable: f: plan_failed")
+            && e.message.contains("no approval request was written"),
+        "{}",
+        e.message
+    );
+    let dir = d.path().join("raw");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut req = json!({
+        "schema": approval::REQUEST_SCHEMA,
+        "content": c,
+        "content_digest": approval::sha256_hex(approval::canonical(&c).as_bytes()),
+        "summary": {},
+        "created_at": approval::now_secs(),
+        "nonce": "00".repeat(16),
+    });
+    req["mac"] = json!(approval::keyed(&key, &req));
+    let rp = dir.join("web01.request.json");
+    std::fs::write(&rp, serde_json::to_string(&req).unwrap()).unwrap();
+    std::fs::set_permissions(&rp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = st.approve(&rp, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(
+        e.message.contains("approval_unusable: f: plan_failed"),
+        "{}",
+        e.message
+    );
+    assert!(st.list().unwrap().is_empty(), "nothing approved");
+}
+
 /// v1.18.0 F1 + F4: a request and a record bind the facts each resource
 /// reads (`inputs_schema`, per resource `fact_refs` and `inputs_digest`).
 /// With a valid MAC (as an older Sinter, or a hand edit with the key, would

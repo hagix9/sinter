@@ -10783,7 +10783,9 @@ resources:
         // reads a resource result: apply --approval refuses before using it.
         let r = fx.write("r.yaml", F1_LEGACY);
         let (id, _) = fx.plan_and_approve(&[&r]);
-        for body in [W1_CHANGED, W1_ALLOW] {
+        // W1_TEMPLATE: a resource result in a template body (`t.tmpl`,
+        // audit W1 L-4).
+        for body in [W1_CHANGED, W1_ALLOW, W1_TEMPLATE] {
             fx.write("r.yaml", body);
             let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
             let e = run.result.expect_err("apply --approval with W1 values");

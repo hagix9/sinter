@@ -6392,11 +6392,29 @@ fn w1_request_tool_refuses_resource_results_and_plan_errors() {
 
 #[test]
 fn w1_approver_cosign_and_runner_refuse_resource_results_before_contact() {
-    // (A resource result in a `with` value cannot even be forged into a
-    // bound plan: the engine has no resource results on an approval path.)
-    for (recipe, want) in w1_cases().into_iter().filter(|(r, _)| *r != W1_MODE_RECIPE) {
-        let e = env_with(true, "", recipe);
-        let req = e.forge_request("app.yaml", None, None);
+    for (recipe, want) in w1_cases() {
+        let (e, req) = if recipe == W1_MODE_RECIPE {
+            // A resource result in a `with` value cannot be forged into a
+            // bound plan (the engine has no resource results on an approval
+            // path): plan a stand-in with a literal value, then put the W1
+            // recipe text into the request, as a request writer that skips
+            // every check could (audit W1 L-4).
+            let stand_in = W1_MODE_RECIPE.replace("{{ resources.base.status }}", "x");
+            assert_ne!(stand_in, W1_MODE_RECIPE);
+            let e = env_with(true, "", &stand_in);
+            let mut req = e.forge_request("app.yaml", None, None);
+            req.recipe = TextFile {
+                name: req.recipe.name.clone(),
+                sha256: super::sha256_hex(W1_MODE_RECIPE.as_bytes()),
+                text: W1_MODE_RECIPE.to_string(),
+            };
+            e.publish_recipe("app.yaml", W1_MODE_RECIPE);
+            (e, req)
+        } else {
+            let e = env_with(true, "", recipe);
+            let req = e.forge_request("app.yaml", None, None);
+            (e, req)
+        };
         e.store_request(&req);
         let ctx = e.approver(super::now());
         let m = match approve::prepare(&ctx, &req.request_id, None) {
