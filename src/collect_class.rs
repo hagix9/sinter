@@ -267,11 +267,21 @@ fn lines(b: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
 }
 
-/// Shadow format (design §6.1): a line of at least 3 colon-separated fields
+/// A text line (design §6.1 "a text line"): valid UTF-8 without C0 control
+/// characters other than tab and without DEL. A shadow or gshadow line is
+/// always one; a line of binary data (random bytes, compiled databases)
+/// practically never is, so binary files are not refused by the format
+/// rules. A shadow line embedded in an uncompressed archive is still a text
+/// line of its own and still matches.
+fn text_line(l: &[u8]) -> bool {
+    std::str::from_utf8(l).is_ok() && l.iter().all(|&c| c == b'\t' || (c >= 0x20 && c != 0x7f))
+}
+
+/// Shadow format (design §6.1): a text line of at least 3 colon-separated fields
 /// whose second field is a crypt string, or starts with `!` or `*`, or is
 /// empty while the line has 9 fields.
 pub fn shadow_content(b: &[u8]) -> bool {
-    lines(b).any(|line| {
+    lines(b).filter(|l| text_line(l)).any(|line| {
         let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
         if f.len() < 3 {
             return false;
@@ -296,6 +306,10 @@ pub fn gshadow_content(b: &[u8]) -> bool {
             continue;
         }
         any = true;
+        if !text_line(line) {
+            all_four = false;
+            continue;
+        }
         let f: Vec<&[u8]> = line.split(|c| *c == b':').collect();
         if f.len() == 4 {
             if is_crypt_string(f[1]) {
@@ -586,6 +600,25 @@ mod tests {
         assert!(!gshadow_content(b"a:b:c:d\n"));
         assert!(!gshadow_content(b"a:!:c:d\nother line\n"));
         assert!(forbidden_content(b"g:!::\n"));
+    }
+
+    #[test]
+    fn content_rules_apply_to_text_lines_only() {
+        // Binary data with a colon pattern inside a line of control bytes
+        // (seen on a real host: random data, hwdb.bin, policy files).
+        let bin = b"\x00\x01x:!y:z\x02\xff\n\x10a:*:b\x00\n";
+        assert!(!shadow_content(bin));
+        assert!(!gshadow_content(bin));
+        // Invalid UTF-8 in the line.
+        assert!(!shadow_content(b"u:!\xff:1:2\n"));
+        // A shadow line embedded in an uncompressed archive is its own text
+        // line and still matches; CRLF and tabs are text.
+        let mut tarlike = vec![0u8; 512];
+        tarlike.extend_from_slice(b"\nroot:$6$salt$abc:19000:0:99999:7:::\n\x00\x00");
+        assert!(shadow_content(&tarlike));
+        assert!(shadow_content(b"daemon:*:19000:0:99999:7:::\r\n"));
+        assert!(shadow_content(b"daemon:*:19000\t:0\n"));
+        assert!(gshadow_content(b"wheel:!::root\r\nusers:*::\r\n"));
     }
 
     #[test]

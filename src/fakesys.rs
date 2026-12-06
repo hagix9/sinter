@@ -1512,7 +1512,8 @@ impl FakeFs {
             },
             (
                 "getfattr",
-                ["-d", "-m", "-", "-e", "base64", "--absolute-names", "--", paths @ ..],
+                ["-d", "-m", "-", "-e", "base64", "--absolute-names", "--", paths @ ..]
+                | ["-h", "-d", "-m", "-", "-e", "base64", "--absolute-names", "--", paths @ ..],
             ) if !paths.is_empty() => {
                 // The modeled filesystem carries no extended attributes, so an
                 // existing operand prints nothing (as real getfattr does for an

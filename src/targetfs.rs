@@ -83,7 +83,7 @@ pub(crate) enum CollectQuery {
     Stat(Vec<String>),
     /// `readlink -n -- <path>`.
     Readlink(String),
-    /// `getfattr -d -m - -e base64 --absolute-names -- <path>`.
+    /// `getfattr -h -d -m - -e base64 --absolute-names -- <path>`.
     Getfattr(String),
     /// `getfacl -p -c -- <path>` (only for an entry with an ACL attribute).
     Getfacl(String),
@@ -172,7 +172,18 @@ fn collect_argv(q: &CollectQuery) -> Result<(&'static str, Vec<String>)> {
         }
         CollectQuery::Getfattr(p) => {
             path_ok(p)?;
-            let mut a = v(&["-d", "-m", "-", "-e", "base64", "--absolute-names", "--"]);
+            // `-h`: never through a symbolic link (the link's own
+            // attributes; a dangling link is still answered).
+            let mut a = v(&[
+                "-h",
+                "-d",
+                "-m",
+                "-",
+                "-e",
+                "base64",
+                "--absolute-names",
+                "--",
+            ]);
             a.push(p.clone());
             ("/usr/bin/getfattr", a)
         }

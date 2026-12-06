@@ -1042,6 +1042,86 @@ fn reading_identity_refuses_mixed_trees() {
 }
 
 #[test]
+fn directory_trust_follows_access_attributes_only() {
+    // Real host (Rocky 10): restorecon writes `security.sehash` on
+    // directories such as /etc/ssh; it grants no access and must not make
+    // the children identity_mixed. An ACL still does.
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_fs_dir("/srv/app/hashed")
+        .with_fs_dir("/srv/app/acl");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file("/srv/app/hashed/a", b"a", 0o600, 0, 0);
+        fs.put_file("/srv/app/acl/b", b"b", 0o600, 0, 0);
+        fs.xattrs.insert(
+            "/srv/app/hashed".into(),
+            [
+                ("security.sehash".to_string(), "0sAAAA".to_string()),
+                (
+                    "security.selinux".to_string(),
+                    "0sc3lzdGVtX3U6b2JqZWN0X3I6ZXRjX3Q6czAA".to_string(),
+                ),
+            ]
+            .into(),
+        );
+        fs.xattrs.insert(
+            "/srv/app/acl".into(),
+            [(
+                "system.posix_acl_access".to_string(),
+                "0sAgAAAA==".to_string(),
+            )]
+            .into(),
+        );
+    }
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    assert!(a.data.contains_key("/srv/app/hashed/a"));
+    assert_eq!(reason_of(&a, "/srv/app/acl/b"), Some(Reason::IdentityMixed));
+}
+
+#[test]
+fn links_are_never_dereferenced_for_attributes() {
+    // Real host: getfattr without -h followed the link (a dangling link
+    // failed; a live link got its target's attributes).
+    let (g, r, _d, out) = setup();
+    let mut t = host();
+    t.fs.as_mut().unwrap().xattrs.insert(
+        "/etc/hostname".into(),
+        [("user.target".to_string(), "0sdA==".to_string())].into(),
+    );
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out, &g);
+    for l in ["/srv/app/dangling", "/srv/app/abs", "/srv/app/loop"] {
+        let e = a
+            .entries
+            .iter()
+            .find(|e| e.path == l)
+            .unwrap_or_else(|| panic!("{l}"));
+        assert!(e.xattrs.is_empty(), "{l}");
+    }
+    let gf: Vec<_> = res
+        .log
+        .iter()
+        .filter(|c| {
+            // Attribute reads of collected entries (below the root).
+            c.program.ends_with("getfattr")
+                && c.args.last().is_some_and(|a| a.starts_with("/srv/app/"))
+        })
+        .collect();
+    assert!(!gf.is_empty());
+    assert!(
+        gf.iter()
+            .all(|c| c.args.first().map(String::as_str) == Some("-h")),
+        "{gf:?}"
+    );
+}
+
+#[test]
 fn hard_links_inside_and_outside_the_selection() {
     let (g, r, _d, out) = setup();
     let mut t = host().with_fs_dir("/srv/other");

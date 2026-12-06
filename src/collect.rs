@@ -916,6 +916,20 @@ fn sudo_conf_plugins(text: &str) -> Vec<String> {
 // The plan of one run
 // ---------------------------------------------------------------------------
 
+/// An attribute that grants access beyond the mode bits (POSIX or NFSv4
+/// ACLs): a directory carrying one gives its children no trust (design
+/// §5.2, DESIGN §23). Other `security.*` attributes (the SELinux label,
+/// `security.sehash` digests written by restorecon, IMA/EVM) grant no
+/// write access and do not change the trust; a `trusted.*` attribute is
+/// treated as access-affecting (fail closed: unknown meaning).
+fn access_attr(x: &crate::targetfs::Xattrs) -> bool {
+    x.attrs.keys().any(|k| {
+        k.starts_with("system.posix_acl")
+            || k.starts_with("system.nfs4_acl")
+            || k.starts_with("trusted.")
+    })
+}
+
 /// The trust of a directory for its children (design §5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trust {
@@ -1063,7 +1077,7 @@ impl Engine {
     /// attributes that could not be read) gives its children no trust.
     fn dir_unsafe(item: Option<&Item>) -> bool {
         item.and_then(|i| i.dir_xattrs.as_ref())
-            .map(|x| !x.inspected || x.unsafe_attr().is_some())
+            .map(|x| !x.inspected || access_attr(x))
             .unwrap_or(true)
     }
 
@@ -1291,7 +1305,7 @@ impl Engine {
             // The walk lists the root's children: it runs as the identity the
             // root directory gives them (design §5.2).
             let rx = self.xattrs_as(root, as_)?;
-            let root_unsafe = rx.map(|x| x.unsafe_attr().is_some()).unwrap_or(true);
+            let root_unsafe = rx.map(|x| !x.inspected || access_attr(&x)).unwrap_or(true);
             let root_trust = self.child_trust(parent, &rec, root_unsafe, &mut gids);
             let walk_as = self.read_as(root_trust).unwrap_or(ReadAs::Connection);
             let o = self.observe(&Q::Walk(root.clone()), walk_as)?;
