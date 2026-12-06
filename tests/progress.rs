@@ -647,7 +647,9 @@ fn failure_of_the_first_resource_counts_it() {
 fn plan_error_ends_the_stage_failed_before_the_error_is_returned() {
     // In plan, an unobservable resource aborts the run with an error (exit 4)
     // and no report. The stage must still end, counting the failing item.
-    let bad = "  - id: bad\n    type: file\n    with:\n      path: /etc/perf/b\n      content: x\n    when: facts.os.family\n";
+    // (v1.18.0 W1 OD-W2: a `when` that fails at run time no longer aborts
+    // the plan, so an owner that does not exist is the abort used here.)
+    let bad = "  - id: bad\n    type: file\n    with:\n      path: /etc/perf/b\n      content: x\n      owner: nosuchuser\n";
     let s = Scenario::new(
         "pg-plan-error",
         doc(&[file("a", "/etc/perf/a", "x"), bad.into()]),
@@ -667,6 +669,38 @@ fn plan_error_ends_the_stage_failed_before_the_error_is_returned() {
     );
     validate_stream(&o.events).unwrap();
     // The error is the one the legacy path returns.
+    assert_eq!(o.fingerprint, observe(&s, Via::Legacy).fingerprint);
+}
+
+#[test]
+fn a_when_error_in_plan_is_recorded_and_the_plan_continues() {
+    // v1.18.0 W1 OD-W2: the resource is failed (`condition.result = error`),
+    // the next resource is still planned, the report is returned as
+    // PlanError (exit 4) and the stage ends Failed after every item.
+    let bad = "  - id: bad\n    type: file\n    with:\n      path: /etc/perf/b\n      content: x\n    when: facts.os.family\n";
+    let s = Scenario::new(
+        "pg-when-error",
+        doc(&[bad.into(), file("a", "/etc/perf/a", "x")]),
+        Some(Mode::Plan),
+        base(),
+    );
+    let o = observe(&s, Via::Recording);
+    assert!(
+        o.fingerprint.starts_with("PlanError\n"),
+        "{}",
+        o.fingerprint
+    );
+    assert!(
+        o.fingerprint.contains("\"result\":\"error\""),
+        "{}",
+        o.fingerprint
+    );
+    let ends: Vec<String> = shape(&o.events)
+        .into_iter()
+        .filter(|e| e.starts_with("resources end"))
+        .collect();
+    assert_eq!(ends, vec!["resources end Failed done=2".to_string()]);
+    validate_stream(&o.events).unwrap();
     assert_eq!(o.fingerprint, observe(&s, Via::Legacy).fingerprint);
 }
 

@@ -1050,6 +1050,19 @@ impl Engine {
     /// `when` is true, or (for [`ProducerReach::Possible`]) cannot be decided
     /// in plan, and it is not certainly blocked by a dependency of its own. A condition or state that cannot be evaluated leaves it out:
     /// that resource reports its own error.
+    /// v1.18.0 W1: whether `dep`, an allow_skipped dependency of `res`, was
+    /// skipped by its `when` in this run (it then produced nothing).
+    pub(crate) fn skipped_in_this_run(&self, res: &FrozenResource, dep: &str) -> bool {
+        res.allow_skipped.contains(dep)
+            && self
+                .resource_views
+                .get(dep)
+                .and_then(|m| m.get("status"))
+                .is_some_and(
+                    |v| matches!(&v.val, Some(crate::value::Value::Str(s)) if s == "skipped"),
+                )
+    }
+
     pub(crate) fn account_producers(
         &self,
         res: &FrozenResource,
@@ -1062,6 +1075,11 @@ impl Engine {
                 continue;
             };
             if d.type_ != type_ {
+                continue;
+            }
+            // v1.18.0 W1: an allow_skipped dependency that was skipped in
+            // this run created nothing.
+            if self.skipped_in_this_run(res, dep) {
                 continue;
             }
             let Some(name) = &d.account_name else {
@@ -1120,6 +1138,12 @@ impl Engine {
         let mut stack = vec![d];
         while let Some(cur) = stack.pop() {
             for dep in &cur.depends_on {
+                // v1.18.0 W1: a skip of an allow_skipped dependency does not
+                // block `cur` (and what blocks that dependency only skips or
+                // blocks it, which decides nothing certain about `cur`).
+                if cur.allow_skipped.contains(dep) {
+                    continue;
+                }
                 if !seen.insert(dep.as_str()) {
                     continue;
                 }

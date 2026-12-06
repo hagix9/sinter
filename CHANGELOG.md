@@ -270,6 +270,44 @@ All notable changes to Sinter are documented in this file.
   approved body, plan and apply use the same renderer, and templates stay refused through the
   tunnel and MCP. Templates without `syntax` (or with `syntax: 1`) behave as before, except below.
   Dynamic subscripts (`vars.m[vars.k]`) are still not available; loop over `items(vars.m)`.
+- **Conditions on dependency results, `allow_skipped`, condition records (v1.18.0 W1, DESIGN §9.1;
+  compatibility change).** `resources.<id>.status` / `.changed` / `.skipped_reason` read the result
+  of a resource listed directly in `depends_on` (in `when`, `with` values and template bodies; not
+  in `changed_when`); plan gives only what it can know (a predicted `changed`; `status` of a
+  resource that runs, and everything about an unknown plan, is Unknown). A dependency may be
+  written `{ id: x, allow_skipped: true }`: a skip by `x`'s own `when` then lets the dependent run
+  (failures and blocks still block). Plan and apply JSON and the MCP plan record each evaluated
+  `when` as `condition: { result: true|false|unknown|error, reason, inputs }` (inputs redacted when
+  sensitive). A `when` that fails at run time in plan is now that resource's error: its dependents
+  are blocked, the rest is planned and the plan exits 4 (it used to stop the plan); the run-wide
+  evaluation budget still stops it. A `when` comparing values of incompatible known types, or using
+  a non-boolean operand of `&&` / `||` / `!`, is now refused at load (exit 2) instead of failing
+  when evaluated. Every approval path refuses `resources.*` and `allow_skipped` before any contact
+  (`refused_until_approved_plan_binding`, also in `sinter approve`) and never approves a plan with
+  an error; the approval formats are unchanged.
+- **Registers on every Core resource type (v1.18.0 R1, DESIGN §10.5; compatibility change).**
+  `with.register` may be written on every built-in type (not on plugin types or handlers; still
+  not inside a loop, names unique, consumers list the producer directly in `depends_on`).
+  `registers.<name>` has the closed fields `status`, `changed`, `skipped`, `reason`, and per type
+  `observed.<field>` (taken right before the resource) and `result.<field>` (right after it):
+  `file`/`template` `kind`, `sha256`; `directory` `kind`; `link` `kind`, `target`; `package`
+  `installed`; `service` `active_state`; other types none. `command` keeps its fields and gains
+  the common ones. Plan knows `observed.*` (Unknown when an earlier planned change may alter it),
+  a predicted `changed` and a skip; `result.*`, the status of a resource that runs and command
+  output are Unknown; audit knows only `observed.*`. A producer is observed only when some
+  resource reads its register, with the read-only observations Core already uses; plan and audit
+  never run a command for it. A field the producer's type does not have is now refused at load
+  (exit 2), also for `command` (it used to fail only when evaluated in apply). `command` gains
+  `register_limit_bytes` (1024..1048576, default 65536): output longer than the limit is null and
+  incomplete in the register (it used to be kept up to the 1 MiB capture limit; set
+  `register_limit_bytes: 1048576` for the old limit). The register of a producer its own `when`
+  skipped is now defined (`status` `skipped`, for `command` `executed` false): reading it used to be
+  an `undefined register` error that failed the reader in apply; now a reader with a plain
+  `depends_on` is blocked by the skipped dependency and one with `allow_skipped` runs. A template body whose rendering is Unknown
+  in plan now shows the resource as unknown instead of failing the plan. Every approval path
+  refuses a resource that reads `registers.*` before any contact
+  (`refused_until_approved_plan_binding`; `sinter approve` refuses the `unbound:registers.<name>`
+  marker of the request); the approval formats and the tunnel's privileges are unchanged.
 
 ### Changed
 

@@ -298,16 +298,29 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
     // uses for a command it did not run — so `registers.x.*` expressions
     // evaluate to Unknown rather than "undefined register" errors. Audit then
     // classifies those consumers truthfully as NOT_AUDITABLE (§10 register).
+    // v1.18.0 R1 (design §13.3): every field is Unknown except
+    // `observed.*`, which is filled in when the producer is visited (audit
+    // observes; it runs nothing).
     for res in &engine.model.resources {
         if let Some(reg) = &res.register {
-            engine.registers.insert(
-                reg.clone(),
-                EvalVal::unknown_because(
-                    crate::expressions::UnknownReason::RegisterNotRun,
-                    Some(res.id.clone()),
-                ),
-            );
+            engine
+                .registers
+                .insert(reg.clone(), crate::registers::audit_view(res, None));
         }
+    }
+    // v1.18.0 W1: audit runs no resource, so every `resources.<id>.*` is
+    // Unknown (known only once apply runs), never a guessed status; its
+    // consumers are NOT_AUDITABLE, like those of a register.
+    for res in &engine.model.resources {
+        let v = EvalVal::unknown_because(
+            crate::expressions::UnknownReason::ApplyTimeValue,
+            Some(res.id.clone()),
+        );
+        let fields = crate::expressions::RESOURCE_FIELDS
+            .iter()
+            .map(|f| (f.to_string(), v.clone()))
+            .collect();
+        engine.resource_views.insert(res.id.clone(), fields);
     }
     let mut results: Vec<AuditResourceResult> = Vec::new();
     // Dependency order is preserved for report ordering (§10) — the model is
@@ -329,6 +342,17 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         engine
             .fs
             .set_stats_scope(crate::engine::scope_label(&res.type_));
+        // v1.18.0 R1: a producer some resource reads is observed (the
+        // read-only observation of plan and apply), so `observed.*` is
+        // known to the resources after it.
+        if engine.observes_register(&res) {
+            let o = engine.register_observe(&res);
+            if let Some(reg) = &res.register {
+                engine
+                    .registers
+                    .insert(reg.clone(), crate::registers::audit_view(&res, Some(&o)));
+            }
+        }
         engine.fs.clear_identity();
         let _ = engine.fs.take_writable_used();
         let r = audit_resource(&mut engine, &res);
@@ -394,6 +418,19 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
                 "when condition is unknown{}",
                 crate::engine::unknown_reason_text(Some(&info))
             ));
+            return r;
+        }
+        // v1.18.0 W1: a resource result (`resources.<id>.*`) exists only
+        // once apply runs that resource.
+        Ok((None, Some(info)))
+            if info.reason == crate::expressions::UnknownReason::ApplyTimeValue =>
+        {
+            let mut r =
+                AuditResourceResult::base(res, AuditResourceStatus::NotAuditable, sensitive);
+            r.reason = Some(
+                "when condition is unknown: it reads a resource result, which only apply produces"
+                    .to_string(),
+            );
             return r;
         }
         Ok((None, _)) => {

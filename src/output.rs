@@ -464,7 +464,7 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
                     },
                 }
             };
-            json!({
+            let mut v = json!({
                 "id": r.id,
                 "type": r.type_,
                 "origin": r.origin,
@@ -478,7 +478,15 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
                 "loop_index": r.loop_index,
                 "diff": diff,
                 "notes": if r.sensitive { serde_json::json!(r.notes.iter().map(|_| "<redacted>").collect::<Vec<_>>()) } else { serde_json::json!(r.notes) },
-            })
+            });
+            // v1.18.0 W1 (design §12.3): only for a resource whose `when`
+            // was evaluated, so other results keep their shape.
+            if let Some(c) = report.conditions.get(&r.id) {
+                let mut c = c.clone();
+                c.sensitive = c.sensitive || r.sensitive;
+                v["condition"] = c.to_json();
+            }
+            v
         })
         .collect();
     let handlers: Vec<serde_json::Value> = report

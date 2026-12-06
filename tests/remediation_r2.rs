@@ -319,12 +319,23 @@ fn r2_01_case3_runtime_when_derived_sensitivity_redacts_token() {
         fake_target: Some(FakeTarget::rocky9()),
     };
     let engine = sinter::engine::Engine::new(model, opts).unwrap();
-    let err = match engine.run() {
-        Ok(_) => panic!("plan must fail on an unresolvable sensitive when"),
-        Err(e) => e,
-    };
+    // v1.18.0 W1 (OD-W2): the plan records the error as the resource's
+    // failed result (plan_error, exit 4) instead of returning an error; the
+    // recorded reason and condition must stay redacted.
+    let rep = engine
+        .run()
+        .unwrap_or_else(|e| panic!("plan returned an error: {}", e.message));
+    assert_eq!(rep.status, sinter::engine::AggregateStatus::PlanError);
+    let c = &rep.resources[0];
+    assert_eq!(c.execution, sinter::result::Execution::Failed);
+    let reason = c.reason.clone().unwrap_or_default();
+    let json = sinter::output::run_report_json(&rep, "plan").to_string();
+    assert_eq!(
+        rep.conditions["c"].result,
+        sinter::result::ConditionResult::Error
+    );
     assert_no_sentinel(
-        &[("engine reason", &err.message)],
+        &[("engine reason", &reason), ("plan json", &json)],
         sentinel,
         "runtime when evaluation",
     );

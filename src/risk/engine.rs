@@ -1261,11 +1261,18 @@ pub fn content_object(
             // F4 §11.5: the facts this resource references (names only) and
             // the keyed digest of what it read of them when it was
             // evaluated (`null`: never evaluated).
+            // v1.18.0 W1: and a marker for each value an approval cannot
+            // bind, so that `sinter approve`, which never sees the recipe,
+            // refuses it too (`facts::binding_markers`).
             let fact_refs: Vec<String> = model
                 .resources
                 .iter()
                 .find(|m| m.id == r.id)
-                .map(|m| m.fact_refs.all().into_iter().collect())
+                .map(|m| {
+                    let mut v: Vec<String> = m.fact_refs.all().into_iter().collect();
+                    v.extend(crate::facts::binding_markers(m));
+                    v
+                })
                 .unwrap_or_default();
             let inputs_digest = report
                 .resource_inputs

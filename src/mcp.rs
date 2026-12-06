@@ -747,7 +747,7 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
         .resources
         .iter()
         .map(|r| {
-            json!({
+            let mut v = json!({
                 "id": r.id,
                 "type": r.type_,
                 "execution": r.execution.label(),
@@ -769,7 +769,16 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
                     }),
                     crate::result::DiffBody::Redacted => json!({ "kind": "redacted" }),
                 }),
-            })
+            });
+            // v1.18.0 W1 (design §12.3): the condition record (result,
+            // reason code, names; never a value), only where a `when` was
+            // evaluated.
+            if let Some(c) = report.conditions.get(&r.id) {
+                let mut c = c.clone();
+                c.sensitive = c.sensitive || r.sensitive;
+                v["condition"] = c.to_json();
+            }
+            v
         })
         .collect();
     json!({
@@ -1656,6 +1665,26 @@ mod tests {
         );
     }
 
+    /// v1.18.0 W1: the read-only MCP plan records each evaluated `when`
+    /// (`condition`), reads resource results like the CLI plan, and records
+    /// a run-time `when` error per resource (OD-W2) instead of failing.
+    #[test]
+    fn the_mcp_plan_records_conditions_and_resource_results() {
+        let m = "version: 1\nvars:\n  l:\n    value: [1]\nresources:\n  - id: a\n    type: package\n    with: { name: pa, state: present }\n  - id: b\n    type: package\n    depends_on: [a]\n    when: resources.a.changed\n    with: { name: pb, state: present }\n  - id: c\n    type: package\n    when: vars.l[3] == 1\n    with: { name: pc, state: present }\n";
+        let out = tool_plan(&json!({ "manifest": m, "target": "rocky9" })).unwrap();
+        let res = out["resources"].as_array().unwrap();
+        let by = |id: &str| res.iter().find(|r| r["id"] == id).unwrap().clone();
+        assert!(by("a").get("condition").is_none(), "{out}");
+        assert_eq!(by("b")["condition"]["result"], json!("true"), "{out}");
+        assert_eq!(
+            by("b")["condition"]["inputs"],
+            json!(["resources.a.changed"]),
+            "{out}"
+        );
+        assert_eq!(by("c")["condition"]["result"], json!("error"), "{out}");
+        assert_eq!(out["status"], json!("plan_error"), "{out}");
+    }
+
     #[test]
     fn many_when_references_to_a_large_value_stay_cheap_in_plan() {
         let items = vec!["0"; 200_000].join(",");
@@ -1953,6 +1982,7 @@ mod tests {
             loop_index: None,
         };
         let report = RunReport {
+            conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
             resources: vec![
@@ -2018,6 +2048,7 @@ mod tests {
             sensitive,
         };
         let report = RunReport {
+            conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
             resources: vec![],

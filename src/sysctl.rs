@@ -591,6 +591,8 @@ impl SysctlSpec {
         f.type_ = "file".to_string();
         f.notify = Vec::new();
         f.depends_on = Vec::new();
+        f.allow_skipped.clear();
+        f.resource_refs.clear();
         f.when = None;
         f.register = None;
         // The rendered content is a literal: whether it came from a sensitive

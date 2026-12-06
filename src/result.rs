@@ -94,6 +94,58 @@ pub struct Diff {
     pub body: DiffBody,
 }
 
+/// The four-way result of a resource's `when` (v1.18.0 W1, design §4.5,
+/// §12.3): what plan and apply did with it, recorded next to the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionResult {
+    True,
+    False,
+    /// A value the run could not know (a fact or probe that was not given,
+    /// a resource result only apply produces). Never false.
+    Unknown,
+    /// The condition could not be evaluated (a type error, a missing key,
+    /// a limit).
+    Error,
+}
+
+impl ConditionResult {
+    pub fn label(self) -> &'static str {
+        match self {
+            ConditionResult::True => "true",
+            ConditionResult::False => "false",
+            ConditionResult::Unknown => "unknown",
+            ConditionResult::Error => "error",
+        }
+    }
+}
+
+/// The record of one evaluated `when` (v1.18.0 W1): the result, a reason
+/// code for `unknown` and `error` (never a value), and the names the
+/// condition reads. `sensitive`: the names are withheld.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConditionRecord {
+    pub result: ConditionResult,
+    pub reason: Option<String>,
+    pub inputs: Vec<String>,
+    pub sensitive: bool,
+}
+
+impl ConditionRecord {
+    /// `{ result, reason, inputs }`; the inputs of a sensitive condition are
+    /// `"<redacted>"`.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "result": self.result.label(),
+            "reason": self.reason,
+            "inputs": if self.sensitive {
+                serde_json::Value::String("<redacted>".to_string())
+            } else {
+                serde_json::json!(self.inputs)
+            },
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ResourceResult {
     pub id: String,
