@@ -95,8 +95,8 @@ server {{ name }}:{{ template.port }};{% if !loop.last %} # {{ loop.index }}/{{ 
 | `{% if c %}` / `{% elif c %}` / `{% else %}` / `{% endif %}` | `c` must be a boolean. |
 | `{% for x in list %}` ... `{% else %}` ... `{% endfor %}` | Iterates a list; the `else` part renders when it is empty. `{% for k, v in items(map) %}` iterates key/value pairs in key order. |
 | `loop.index`, `loop.index0`, `loop.first`, `loop.last`, `loop.length` | Inside a `for`. |
-| `{# comment #}` | Removed from the output. |
-| `{% raw %}` ... `{% endraw %}` | Copied as written. `\{{` is a literal `{{`. |
+| `{# comment #}` | Removed from the output. Not parsed: a `{{ ... }}` inside is not a reference (not checked, never evaluated). |
+| `{% raw %}` ... `{% endraw %}` | Copied as written. `\{{` is a literal `{{`. Not parsed: a `{{ ... }}` inside is literal text, not a reference to a variable, fact, register or probe (not checked, never evaluated). |
 | `{%-`, `-%}`, `{{-`, `-}}`, `{#-`, `-#}` | Remove whitespace (including newlines) before or after the tag. |
 
 Filters: `default(v)`, `join(sep)`, `length`, `lower`, `upper`, `trim`,

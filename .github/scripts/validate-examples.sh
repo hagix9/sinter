@@ -25,10 +25,14 @@
 # * A file this script itself creates as a `source:` placeholder is not a
 #   recipe: it is recorded and never validated on its own (it exists only so
 #   that the recipe naming it passes the source check).
+# * Recipes with `plugins:` are validated against a temporary plugin root that
+#   holds this repository's first-party plugin and catalog files, pinned by
+#   sha256 and attesting nothing (see the comment where it is built).
 # --self-test also proves, against synthetic inputs, that an invalid example, a
-# docs recipe without `version`, and an example with a missing source each make
-# this script fail, and that a handler fragment, a `<placeholder>` sample and a
-# generated source placeholder do not.
+# docs recipe without `version`, an example with a missing source, a plugin
+# example with an unknown field and one naming a plugin version the root does
+# not hold each make this script fail, and that a handler fragment, a
+# `<placeholder>` sample and a generated source placeholder do not.
 set -euo pipefail
 SINTER=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 ROOT=$(git rev-parse --show-toplevel)
@@ -124,6 +128,10 @@ MD
     || { echo "::error::self-test: expected exactly 2 synthetic docs recipes to be extracted"; exit 1; }
   printf 'version: 1\nresources:\n  - id: bad\n    type: file\n    with:\n      path: relative/path\n      no_such_field: 1\n' > "$WORK/examples/zz-self-test-invalid.yaml"
   printf 'version: 1\nresources:\n  - id: bad_source\n    type: file\n    with:\n      path: /etc/zz-self-test.conf\n      source: ""\n' > "$WORK/examples/zz-self-test-empty-source.yaml"
+  # Plugin examples are checked against the first-party plugin root: an unknown
+  # field of a plugin type and a plugin version the root does not hold must fail.
+  printf 'version: 1\nplugins:\n  - { id: nginx, version: 0.1.0 }\nhandlers:\n  - { id: reload-nginx, type: plugin, plugin: nginx, op: reload }\nresources:\n  - id: st_site\n    type: nginx.site\n    with:\n      name: st\n      listen: [80]\n      server_name: [st.example.org]\n      root: /var/www/st\n      no_such_field: 1\n    notify: [reload-nginx]\n' > "$WORK/examples/zz-self-test-plugin-field.yaml"
+  printf 'version: 1\nplugins:\n  - { id: nginx, version: 9.9.9 }\nresources:\n  - id: st_install\n    type: nginx.install\n    with: {}\n' > "$WORK/examples/zz-self-test-plugin-version.yaml"
 fi
 
 # Template sources named by docs samples (relative to the recipe) get a
@@ -152,6 +160,43 @@ while IFS= read -r f; do
     [ -e "$dir/$ref" ] || cp "$PLACEHOLDER" "$dir/$ref"
   done
 done < <(find "$WORK" -name '*.yaml' -type f)
+
+# Complete recipes that enable first-party plugins (`plugins:`) are validated
+# against a plugin root holding this repository's first-party plugin and catalog
+# files, copied byte for byte (validate loads the plugin types from the root; it
+# runs no operation and contacts nothing). trust.toml pins each file's sha256
+# and attests nothing: no observe or validator operation is attested and no
+# mutate operation is allowed (plan and apply are never run here).
+# This is not a relaxation: without a plugin root `validate` stops at "cannot
+# resolve the plugin root" and checks none of the recipe, so a plugin example
+# was never schema-checked. With the root the plugin's field kinds, required
+# fields, handler rules and expansion are all checked; only this repository's
+# first-party files are offered, an unknown plugin id or version still fails,
+# and the --self-test proves that a broken plugin example still fails. Format-2
+# plugins (nginx 0.1.0, apache 0.2.0) cannot be installed by `sinter plugin
+# install`, so the root is built here the way the plugin guides describe.
+PLUGIN_ROOT="$WORK/plugin-root"
+mkdir -m 700 "$PLUGIN_ROOT" "$PLUGIN_ROOT/catalogs" "$PLUGIN_ROOT/plugins"
+for kind in catalogs plugins; do
+  for src in "$ROOT/plugins/first-party/$kind"/*.toml; do
+    install -m 600 "$src" "$PLUGIN_ROOT/$kind/$(basename "$src")"
+  done
+done
+python3 - "$PLUGIN_ROOT" > "$PLUGIN_ROOT/trust.toml" <<'PY2'
+import hashlib, os, re, sys
+root = sys.argv[1]
+print("format = 1")
+for kind, table, suffix in (("catalogs", "catalog", ".catalog.toml"), ("plugins", "plugin", ".plugin.toml")):
+    for f in sorted(os.listdir(os.path.join(root, kind))):
+        m = re.fullmatch(r"([a-z0-9_]+)-([0-9][0-9.]*)" + re.escape(suffix), f)
+        if not m:
+            sys.exit(f"unexpected first-party file name: {kind}/{f}")
+        digest = hashlib.sha256(open(os.path.join(root, kind, f), "rb").read()).hexdigest()
+        print(f'\n[[{table}]]\nid = "{m.group(1)}"\nversion = "{m.group(2)}"\nsha256 = "{digest}"')
+        if table == "catalog":
+            print("attested_observe = []\nallowed_mutate = []")
+PY2
+chmod 600 "$PLUGIN_ROOT/trust.toml"
 
 # Files another example includes are fragments: they are validated as part of
 # the recipe that includes them, not on their own. An included file that git
@@ -209,7 +254,7 @@ while IFS= read -r f; do
   if grep -qxF "$rel" "$FRAGMENTS"; then
     echo "skip (included by another example): $rel"; continue
   fi
-  if out=$("$SINTER" validate "$f" 2>&1); then
+  if out=$("$SINTER" validate --plugin-root "$PLUGIN_ROOT" "$f" 2>&1); then
     checked=$((checked + 1))
   else
     failed=$((failed + 1)); failed_list="$failed_list$rel"$'\n'; echo "::error::$rel: $out"
@@ -220,9 +265,9 @@ echo "validated $checked recipe(s); $failed failed; $skipped_ph generated placeh
 if [ "${2:-}" = --self-test ]; then
   # Exactly these, no more and no less: a broken extraction or a missing
   # rejection must not hide behind a matching count.
-  expected=$'docs/zz-self-test__1.yaml\nexamples/zz-self-test-empty-source.yaml\nexamples/zz-self-test-invalid.yaml'
+  expected=$'docs/zz-self-test__1.yaml\nexamples/zz-self-test-empty-source.yaml\nexamples/zz-self-test-invalid.yaml\nexamples/zz-self-test-plugin-field.yaml\nexamples/zz-self-test-plugin-version.yaml'
   if [ "$(printf '%s' "$failed_list" | sort)" = "$expected" ]; then
-    echo "self-test: the 3 invalid synthetic recipes were rejected; the valid, fragment and placeholder inputs were not"; exit 0
+    echo "self-test: the 5 invalid synthetic recipes were rejected; the valid, fragment and placeholder inputs were not"; exit 0
   fi
   echo "::error::self-test: expected exactly the failures [$(echo "$expected" | tr '\n' ' ')], got [$(printf '%s' "$failed_list" | tr '\n' ' ')]"; exit 1
 fi

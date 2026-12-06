@@ -25,7 +25,8 @@ Commands:
 See [Core MCP](/en/reference/mcp/) for the `mcp` subcommand and `--targets-file`,
 [sinter secrets](/en/reference/secrets/) for the `secrets`
 subcommand, and [Resource Plugins](/en/reference/resource-plugins/#install-a-plugin) for
-`sinter plugin list`, `verify`, `install` and `remove` (from v1.12.0).
+`sinter plugin list`, `verify`, `install` and `remove` (from v1.12.0) and `describe`
+(from v1.18.0).
 `sinter serve` (from v1.14.0) is described in
 [ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/), and its named
 profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
@@ -1040,7 +1041,8 @@ output is empty.
 *From v1.18.0.* A project file may declare environments; each one is a
 variables file and is bound to its inventory:
 
-```yaml
+```text
+# sinter.yaml
 version: 1
 recipe_paths: [./recipes]
 environments:

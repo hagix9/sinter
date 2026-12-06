@@ -3,7 +3,7 @@ title: Apache Plugin
 description: The first-party Apache plugin (format 2) installs httpd and manages Sinter-owned virtual-host files in conf.d. Each file is validated with httpd -t on a staged copy, published atomically and reloaded gracefully only when it changed, and the reload is confirmed by an effect probe.
 ---
 
-*New in v1.18.0 (not released yet).*
+*New in v1.18.0.*
 
 The first-party `apache` plugin 0.2.0 adds two resource types:
 
@@ -75,7 +75,8 @@ validator in `trust.toml`, so you set it up by hand:
    into the plugin root without changing a byte (mode 0600, owned by you):
    `catalogs/apache-0.2.0.catalog.toml` and `plugins/apache-0.2.0.plugin.toml`.
    The OS profiles are compiled into Sinter and do not go in the plugin root.
-2. Add the entries to `trust.toml`:
+2. Add the entries to `trust.toml` (a new `trust.toml` starts with the line
+   `format = 1`):
 
    ```toml
    [[catalog]]

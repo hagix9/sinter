@@ -1,5 +1,7 @@
 # v1.18.0 design candidate P4b: first-party Caddy plugin
 
+**Not in v1.18.0 (Owner instruction 2026-12-06 #4 §2):** nothing in this design is implemented or part of the v1.18.0 release; the design is kept for a later minor release.
+
 Status: **DESIGN ONLY, 2026-12-05.** Research, design, effort estimate and
 test plan for work item **P4b** (`SINTER_VERSION_DEVELOPMENT_PLAN.md` §2.2:
 new candidate, Owner approval covers research/design/estimate only). No

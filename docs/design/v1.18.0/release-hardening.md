@@ -1,6 +1,8 @@
 # v1.18.0 design: release hardening — version consistency, CI/local contract, shard coverage, the ETXTBSY test race and the next RC procedure
 
-Status: **DESIGN, 2026-12-02. Nothing implemented.** Base: main `729164f`
+Status: **DESIGN, 2026-12-02.** Implementation status (2026-12-06): implemented
+on the v1.18.0 development line, see `CHANGELOG.md` [Unreleased], "Release
+engineering"; the text below is the design as written. Base: main `729164f`
 (v1.17.0 + post-release fix F). Scope: register items V117-L26, L27, L28,
 L29 (`SINTER_FUTURE_FEATURE_REGISTER.md` §18.2) and the procedural items
 V117-L20, L21, L24 (§18.1); the RUSTSEC-2026-0374 exception is re-checked,

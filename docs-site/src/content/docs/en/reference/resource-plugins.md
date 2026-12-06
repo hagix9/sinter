@@ -1,6 +1,6 @@
 ---
 title: Resource Plugins
-description: Data-only Resource Plugins, the plugin root, the sinter plugin commands and the first-party firewalld plugin.
+description: Data-only Resource Plugins, the plugin root, the sinter plugin commands and the first-party firewalld, nginx and apache plugins.
 ---
 
 *Available from v1.9.0. The `sinter plugin` commands, firewalld 0.2.0 and partial
@@ -18,14 +18,20 @@ Sinter v1.17.0 carries three first-party plugins, each with its catalog:
 | `firewalld` 0.1.0 | `firewalld.service` (present only) | v1.9.0 and later |
 | `firewalld` 0.2.0 | `firewalld.service`, `firewalld.port`, `firewalld.port_range`, `firewalld.protocol` | v1.12.0 and later |
 | `firewalld` 0.3.0 | the 0.2.0 types and `firewalld.interface`, `firewalld.source`, `firewalld.zone`; handler operation `reload` | v1.15.0 and later |
+| `nginx` 0.1.0 (file format 2) | `nginx.install`, `nginx.site`; handler operation `reload` (Rocky Linux 10 aarch64 only) | v1.18.0 and later |
+| `apache` 0.2.0 (file format 2) | `apache.install`, `apache.vhost`; handler operation `reload` | v1.18.0 and later |
 
-v1.18.0 (not released yet) adds `nginx` 0.1.0, the first plugin in file format 2:
+v1.18.0 adds `nginx` 0.1.0, the first plugin in file format 2:
 `nginx.install` and `nginx.site`, with a validator and a reload handler. Its
 setup, recipe and limits are in the [Nginx plugin guide](/en/guides/nginx-plugin/).
 `sinter plugin install` refuses it, since only you can attest its validator.
 
 v1.18.0 also adds `apache` 0.2.0 (`apache.install` and `apache.vhost`; Rocky Linux and
 AlmaLinux 9 and 10 x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 and 26.04 x86_64), set up the same way; see the [Apache plugin guide](/en/guides/apache-plugin/).
+
+No other plugin is part of v1.18.0. Plugins for Samba, MariaDB, Squid or Caddy,
+the generic `config.directive` editor, third-party catalogs and separately
+distributed plugins are designed or proposed only and are not available.
 
 Catalogs from anyone else are not supported: a catalog is used only when it is one
 of the reviewed first-party catalogs compiled into this Sinter, and any other
@@ -104,6 +110,16 @@ there is nothing to verify (no root, no trust file, or nothing pinned), when a
 file differs from its pin, or when the loader refuses the plugin. None of the
 `sinter plugin` commands reads a recipe or contacts a target, and MCP has no
 plugin tool.
+
+*From v1.18.0.* `sinter plugin describe ID@VERSION [TYPE] [--lang en|ja] [--json]`
+shows a first-party plugin of this Sinter from its embedded files: its types,
+fields and their documentation, OS profiles, operations, examples, and the MCP
+and tunnel position. It opens no plugin root. `sinter plugin install` writes
+file-format-1 plugins only (firewalld) and refuses the format-2 plugins
+(`nginx` 0.1.0, `apache` 0.2.0): they have a validator, which only you can
+attest in `trust.toml` (`attested_validator`), so you set them up by hand as
+their guides describe and check the result with `sinter plugin verify`.
+`install` never adds an `attested_validator` entry and keeps an existing one.
 
 A plugin root set up by hand, as before v1.12.0, keeps working: copy the files
 from [`plugins/first-party/`](https://github.com/hagix9/sinter/tree/main/plugins/first-party)

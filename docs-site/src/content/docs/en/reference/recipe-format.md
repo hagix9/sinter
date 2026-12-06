@@ -1,6 +1,6 @@
 ---
 title: Recipe Format
-description: Complete recipe schema — top-level fields, expressions, interpolation.
+description: Complete recipe schema — top-level fields, expressions, probes, interpolation, and which features each path accepts.
 ---
 
 Recipes may be written in YAML or TOML; both compile to the same semantic
@@ -272,7 +272,8 @@ resources:
   fails on a new host; with it apply reads the directory again right before
   that resource (still a separate observation, not one step with it). A directory at the top of a mount
   point is `not_empty_unrecognized` because of `lost+found`: put the data
-  directory below the mount point.
+  directory below the mount point. A dedicated PostgreSQL cluster resource
+  (`postgresql_cluster`) is not available in v1.18.0.
 - Probes are taken once with the facts, before any resource (the snapshot
   plan and apply share). A resource that changes or may change something
   makes the probes it may affect **stale** (`probe_stale`, "known after
@@ -482,8 +483,28 @@ Used in `when`, `changed_when`, and interpolation:
   apply checks them right before each change (`approved_plan_mismatch`).
 - `&&` and `||` short-circuit: the right operand is not evaluated when the
   left one decides the result.
-- Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses.
-- No user-defined functions; no bare identifiers.
+- Operators: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` and parentheses; from
+  v1.18.0 also `in` / `not in` (a list element, a map key or a substring),
+  `??` (a default for a missing key, a list index past the end, or null) and
+  `is null` / `is not null`.
+- References may read into structured values (*v1.18.0+*):
+  `vars.cfg.vhosts[0].server_name`, `vars.limits["nofile"]`, `item.name`,
+  `template.backends[1].addr`. A missing key or index is an error
+  (`missing_key`, `index_out_of_range`) unless it is read through
+  `defined(...)` or `??`. Subscripts are literal: `vars.m[vars.k]` is not
+  available.
+- Functions (*v1.18.0+*, a closed list): `defined`, `length`, `lower`,
+  `upper`, `trim`, `starts_with`, `ends_with`, `version_compare`, `keys`,
+  `values`, `items`. No user-defined functions; no bare identifiers; no
+  arithmetic and no implicit type conversion.
+- Limits (*v1.18.0+*): one expression is at most 4 KiB with at most 32 levels
+  of parentheses and `!` (`expression_too_deep`, `expression_too_long`); one
+  evaluation at most 10,000 steps, and all evaluation of one load, or of one
+  run on one host, at most 20,000,000 work units (`evaluation_limit`). Plan
+  and apply are budgeted separately, so a run that planned successfully can
+  stop in apply with `evaluation_limit` before the resource being evaluated
+  changes (earlier resources stay applied).
+- `outputs` and `resources` are reserved names (*v1.18.0+*).
 - `when`/`changed_when` must produce a boolean — no truthiness coercion.
 - Ordering comparisons apply only to numbers and strings; equality requires
   same-type operands (int/float may compare numerically).
@@ -517,6 +538,27 @@ Safe per-release branching (for example a step that exists only on EL8/EL9):
   it. Declare it **after** those steps instead: declaration order and
   fail-fast keep them in order, and a failure stops the run.
 - See [`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml) and [`epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml).
+
+## Where each v1.18.0 feature can be used
+
+The plain CLI (`validate`, `plan`, `apply`, `audit`) supports everything on
+this page. The approval paths, the read-only MCP tools and Tunnel apply
+accept less. Every refusal below happens before anything on a host is
+changed, and a signed or local approval does not lift it.
+
+| Feature | Plain CLI | Local approval (`plan --approval-request`, `sinter approve`, `apply --approval`) | MCP (`sinter mcp`, read-only) | Tunnel apply (request tool, approver, runner) |
+|---------|-----------|------------------------------------------------------------------------------------|-------------------------------|-----------------------------------------------|
+| Environments, `--var`, bundle `vars` | yes | yes; the environment and every resolved variable are bound (`approval_vars_mismatch`) | no project file, variables file or `--var` (a manifest only) | the environment comes from the operate policy; no `--var`; a published variables file passes a static gate (`vars_refused`) |
+| Typed variables | yes | yes; each schema and value is bound | yes (recipe defaults) | yes; checked in the static gate |
+| Expressions (`in`, `??`, functions, structured references) | yes | yes; what each resource will apply is bound (AB1) | yes | yes, but the values the tunnel's rules judge (`state`, `mode`, account names, groups and shells, a kernel parameter name, a `link` `target`, a `user` `home`) must be written without `{{ }}`; a `path` built from variables is judged by its applied value |
+| Facts added in v1.18.0 | yes | yes, except `uptime_seconds` and `swap.free_bytes` (`refused_volatile_fact`) | `sinter_plan_host` / `sinter_audit_host` read them; the value of `boot.id` is withheld | as local approval |
+| [probes](#probes-v1180), including `postgresql_data_dir` | yes | refused (`refused_until_approved_plan_binding`) when the request is made and by `apply --approval`; `sinter approve` does not check probes itself | `sinter_plan_host` / `sinter_audit_host` only inside the target's `probe_paths`, path types only (`package` and `service` refused), only in a `when`, no `read` / `digest`, no value returned; `sinter_plan` refuses them | refused (request tool, approver, runner) |
+| `template` with `syntax: 2` | yes | yes; the syntax, template text and output are bound | refused (templates need `source:`) | refused (templates need `source:`) |
+| Resource Plugins (`nginx`, `apache`, `firewalld`) | yes | yes; each resource's applied content and its plugin origin are bound | refused (also for read-only plan and audit) | refused, including resources expanded from a plugin |
+| A resource whose plan is unknown (for example a `command` that would run, or one that reads `registers.*`) | yes | refused (`approval_unusable`): apply it without an approval | — | refused |
+
+`when` and `register` keep the behaviour described in
+[Conditions, registers and dependencies](#conditions-registers-and-dependencies).
 
 ## Strictness
 

@@ -26,8 +26,8 @@
 - 各ターゲットには systemd、OpenSSH サーバ、`/bin/sh`、そして `--sudo` を使う
   場合はパスワード不要の `sudo -n` が必要です。
 - 組み込みリソースタイプは 22 種類（`sinter-resource-reference` 参照）。さらに
-  データのみの Resource Plugins（ファーストパーティの `firewalld` のみ。
-  `sinter-plugin-development` 参照）があります。
+  データのみの Resource Plugins（ファーストパーティのみ。`firewalld`、v1.18.0 から
+  `nginx` と `apache`。`sinter-plugin-development` 参照）があります。
 
 ## 4 つのフェーズ
 

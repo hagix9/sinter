@@ -93,14 +93,16 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 
 ## プラグインのタイプ
 
-レシピの `plugins:` で有効化します。ファーストパーティの `firewalld` のみです
-（`sinter-plugin-development` 参照）。MCP では受け付けられません。
+レシピの `plugins:` で有効化します。ファーストパーティのプラグインだけです
+（`sinter-plugin-development` 参照）。MCP と tunnel では受け付けられません。
 
 | プラグイン | タイプ |
 |---|---|
 | `firewalld` 0.1.0 | `firewalld.service`（present のみ） |
 | `firewalld` 0.2.0 | `firewalld.service`、`firewalld.port`、`firewalld.port_range`、`firewalld.protocol` |
 | `firewalld` 0.3.0（v1.15.0+） | 0.2.0 のタイプ、`firewalld.interface`、`firewalld.source`、`firewalld.zone`、ハンドラ操作 `reload` |
+| `nginx` 0.1.0（v1.18.0+、ファイル形式 2） | `nginx.install`、`nginx.site`、ハンドラ操作 `reload`（Rocky Linux 10 aarch64 のみ） |
+| `apache` 0.2.0（v1.18.0+、ファイル形式 2） | `apache.install`、`apache.vhost`、ハンドラ操作 `reload` |
 
 ## 共通の約束事
 

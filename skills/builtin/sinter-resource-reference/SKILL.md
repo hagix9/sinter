@@ -103,14 +103,16 @@ Not provided: kernel command-line arguments and boot-loader (GRUB) settings.
 
 ## Plugin types
 
-Enabled with `plugins:` in the recipe; first-party `firewalld` only (see
-`sinter-plugin-development`). Never accepted over MCP.
+Enabled with `plugins:` in the recipe; first-party plugins only (see
+`sinter-plugin-development`). Never accepted over MCP or the tunnel.
 
 | Plugin | Types |
 |---|---|
 | `firewalld` 0.1.0 | `firewalld.service` (present only) |
 | `firewalld` 0.2.0 | `firewalld.service`, `firewalld.port`, `firewalld.port_range`, `firewalld.protocol` |
 | `firewalld` 0.3.0 (v1.15.0+) | the 0.2.0 types, `firewalld.interface`, `firewalld.source`, `firewalld.zone`; handler operation `reload` |
+| `nginx` 0.1.0 (v1.18.0+, file format 2) | `nginx.install`, `nginx.site`; handler operation `reload` (Rocky Linux 10 aarch64 only) |
+| `apache` 0.2.0 (v1.18.0+, file format 2) | `apache.install`, `apache.vhost`; handler operation `reload` |
 
 ## Shared conventions
 
