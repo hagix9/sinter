@@ -5,6 +5,7 @@ pub mod audit;
 pub mod backup;
 pub mod bundle;
 pub mod canonical;
+pub mod collect_format;
 pub mod cryptopol;
 pub(crate) mod cryptopol_engine;
 pub mod ctlfile;

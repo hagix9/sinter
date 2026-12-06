@@ -650,6 +650,147 @@ fn decrypt_with_cap(ciphertext: &[u8], keys: &Keys, cap: usize) -> Result<Secret
     Ok(Secret(out))
 }
 
+// ---------------------------------------------------------------------------
+// Streaming wrappers (v1.18.0 MIG-E1, design `migration-collect-restore.md`
+// §4, §8). Same `Encryptor` / `Decryptor` as above, no new cryptography: the
+// encrypting side hands the library's `StreamWriter` out behind a small type
+// with fixed errors; the decrypting side bounds the header exactly like
+// `decrypt` before the library parses it and returns the library's
+// `StreamReader`. Only X25519 recipient files are produced or accepted here
+// (no passphrase, no armor): an encrypted collection artifact is a binary age
+// v1 file that `age -d` can open.
+// ---------------------------------------------------------------------------
+
+/// An age encryption in progress, writing ciphertext to `W`. The library's
+/// stream writer keeps the current plaintext chunk (64 KiB) in a zeroizing
+/// buffer and encrypts it in place. Dropping it without [`finish`] leaves an
+/// incomplete (undecryptable) stream in `W`; the caller must then discard `W`.
+///
+/// [`finish`]: StreamEncryptor::finish
+pub struct StreamEncryptor<W: Write> {
+    inner: age::stream::StreamWriter<W>,
+}
+
+impl<W: Write> fmt::Debug for StreamEncryptor<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StreamEncryptor(..)")
+    }
+}
+
+impl<W: Write> StreamEncryptor<W> {
+    /// Write the final chunk and return the ciphertext sink.
+    pub fn finish(self) -> Result<W, SecretError> {
+        self.inner.finish().map_err(|_| SecretError::Internal)
+    }
+}
+
+impl<W: Write> Write for StreamEncryptor<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Start a streaming encryption to `recipients` (1..=[`MAX_RECIPIENTS`]),
+/// writing the binary age header to `out` at once.
+pub fn encrypt_stream_to_recipients<W: Write>(
+    recipients: &[Recipient],
+    out: W,
+) -> Result<StreamEncryptor<W>, SecretError> {
+    if recipients.is_empty() {
+        return Err(SecretError::NoRecipients);
+    }
+    if recipients.len() > MAX_RECIPIENTS {
+        return Err(SecretError::TooManyRecipients);
+    }
+    let encryptor =
+        Encryptor::with_recipients(recipients.iter().map(|r| &r.0 as &dyn age::Recipient))
+            .map_err(|_| SecretError::Internal)?;
+    let inner = encryptor
+        .wrap_output(out)
+        .map_err(|_| SecretError::Internal)?;
+    Ok(StreamEncryptor { inner })
+}
+
+type AgeStreamReader<R> =
+    age::stream::StreamReader<std::io::BufReader<std::io::Chain<std::io::Cursor<Vec<u8>>, R>>>;
+
+/// The plaintext of a streaming decryption. A modified or truncated
+/// ciphertext makes a later `read` fail (truncation is seen only at the end
+/// of the stream, so a caller must not act on the plaintext before the
+/// stream reported its end). Reads past `cap` plaintext bytes fail.
+pub struct StreamDecryptor<R: Read> {
+    inner: std::io::Take<AgeStreamReader<R>>,
+    cap_hit: bool,
+}
+
+impl<R: Read> fmt::Debug for StreamDecryptor<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StreamDecryptor(..)")
+    }
+}
+
+impl<R: Read> Read for StreamDecryptor<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cap_hit {
+            return Err(std::io::Error::other("plaintext limit exceeded"));
+        }
+        let n = self.inner.read(buf)?;
+        if n == 0 && !buf.is_empty() && self.inner.limit() == 0 {
+            // The bound was reached exactly: anything more is over the cap.
+            let mut probe = [0u8; 1];
+            let more = self.inner.get_mut().read(&mut probe);
+            zeroize::Zeroize::zeroize(&mut probe);
+            if !matches!(more, Ok(0)) {
+                self.cap_hit = true;
+                return Err(std::io::Error::other("plaintext limit exceeded"));
+            }
+        }
+        Ok(n)
+    }
+}
+
+/// Open a binary X25519 age file for streaming decryption with the
+/// identities in `keys`, allowing at most `cap` plaintext bytes. The header
+/// is read into memory (at most the header bound) and checked by the same
+/// pre-scan as [`decrypt`] before the library parses it. Armored input and
+/// passphrase files are refused.
+pub fn decrypt_stream<R: Read>(
+    mut input: R,
+    keys: &Keys,
+    cap: u64,
+) -> Result<StreamDecryptor<R>, SecretError> {
+    // The header with its MAC line and the 16-byte nonce fit in the header
+    // bound; read that much (or up to the end) so the pre-scan sees it whole.
+    let mut prefix = Vec::with_capacity(MAX_HEADER_BYTES + 64);
+    (&mut input)
+        .take(MAX_HEADER_BYTES as u64 + 64)
+        .read_to_end(&mut prefix)
+        .map_err(|_| SecretError::Corrupt)?;
+    if prefix.starts_with(ARMOR_BEGIN) {
+        return Err(SecretError::UnsupportedFormat);
+    }
+    scan_header(&prefix)?;
+    let chained = std::io::BufReader::new(std::io::Cursor::new(prefix).chain(input));
+    let decryptor = Decryptor::new_buffered(chained).map_err(map_decrypt)?;
+    if decryptor.is_scrypt() {
+        return Err(SecretError::UnsupportedFormat);
+    }
+    if keys.identities.is_empty() {
+        return Err(SecretError::NeedsIdentity);
+    }
+    let reader = decryptor
+        .decrypt(keys.identities.iter().map(|i| i as &dyn age::Identity))
+        .map_err(map_decrypt)?;
+    Ok(StreamDecryptor {
+        inner: reader.take(cap),
+        cap_hit: false,
+    })
+}
+
 /// Process-level hardening to call before decrypting: no core dumps, and on
 /// Linux the process is made non-dumpable (no same-user ptrace or
 /// `/proc/<pid>/mem` read of decrypted buffers). Returns `true` only if every

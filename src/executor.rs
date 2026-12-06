@@ -194,6 +194,127 @@ impl Output {
     }
 }
 
+/// The destination of a secret read (v1.18.0 MIG-E1, design §5.3): a
+/// zeroizing buffer pre-allocated for `expected + 1` bytes that never
+/// reallocates. Reading more than `expected` bytes is detected
+/// ([`SecretSink::grew`]); bytes beyond the capacity are counted
+/// ([`SecretRun::overflow`]) and discarded. Not `Clone`; `Debug` shows
+/// lengths only.
+pub struct SecretSink {
+    buf: zeroize::Zeroizing<Vec<u8>>,
+    expected: usize,
+}
+
+impl std::fmt::Debug for SecretSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SecretSink({} of {} expected bytes)",
+            self.buf.len(),
+            self.expected
+        )
+    }
+}
+
+impl SecretSink {
+    /// A sink for a read of `expected` bytes; refused above `cap`.
+    pub fn new(expected: usize, cap: usize) -> Result<Self> {
+        if expected > cap {
+            return Err(SinterError::apply(
+                "internal error: a secret read larger than its limit",
+            ));
+        }
+        Ok(SecretSink {
+            buf: zeroize::Zeroizing::new(Vec::with_capacity(expected + 1)),
+            expected,
+        })
+    }
+
+    /// The bytes read so far.
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// More than the expected number of bytes arrived.
+    pub fn grew(&self) -> bool {
+        self.buf.len() > self.expected
+    }
+
+    /// The expected size this sink was made for.
+    pub fn expected(&self) -> usize {
+        self.expected
+    }
+
+    /// Zeroize and forget the content (keeps the allocation).
+    pub fn clear(&mut self) {
+        zeroize::Zeroize::zeroize(&mut *self.buf);
+        self.buf.clear();
+    }
+
+    /// Hand the bytes to another zeroizing owner without a copy.
+    pub fn into_zeroizing(self) -> zeroize::Zeroizing<Vec<u8>> {
+        self.buf
+    }
+
+    /// Append without ever reallocating: what does not fit is dropped and
+    /// reported by the return value (`true` = something was dropped).
+    fn push(&mut self, chunk: &[u8]) -> bool {
+        let room = self.buf.capacity() - self.buf.len();
+        let take = chunk.len().min(room);
+        self.buf.extend_from_slice(&chunk[..take]);
+        take < chunk.len()
+    }
+}
+
+/// How a secret read ended. Not `Clone`; holds no content.
+pub struct SecretRun {
+    pub completion: Completion,
+    /// Bytes arrived beyond the sink's capacity (discarded).
+    pub overflow: bool,
+    /// Bytes written on standard error (never shown).
+    pub stderr_len: usize,
+}
+
+impl std::fmt::Debug for SecretRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SecretRun(exit {:?}, overflow {}, stderr {} bytes)",
+            self.completion, self.overflow, self.stderr_len
+        )
+    }
+}
+
+impl SecretRun {
+    pub fn is_success(&self) -> bool {
+        matches!(self.completion, Completion::Exited(0)) && self.stderr_len == 0
+    }
+}
+
+/// Largest standard error kept (and never shown) of a secret read.
+const SECRET_STDERR_CAP: usize = 4096;
+
+/// The name of an SSH host key type.
+fn host_key_type_name(t: ssh2::HostKeyType) -> &'static str {
+    match t {
+        ssh2::HostKeyType::Rsa => "ssh-rsa",
+        ssh2::HostKeyType::Dss => "ssh-dss",
+        ssh2::HostKeyType::Ecdsa256 => "ecdsa-sha2-nistp256",
+        ssh2::HostKeyType::Ecdsa384 => "ecdsa-sha2-nistp384",
+        ssh2::HostKeyType::Ecdsa521 => "ecdsa-sha2-nistp521",
+        ssh2::HostKeyType::Ed25519 => "ssh-ed25519",
+        ssh2::HostKeyType::Unknown => "unknown",
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CommandRecord {
     pub program: String,
@@ -604,6 +725,73 @@ impl Executor {
             Executor::Local(_) => None,
             Executor::Ssh(s) => Some(s.user.clone()),
             Executor::Fake(f) => f.target.manager.net.ssh_user.clone(),
+        }
+    }
+
+    /// The type of the verified SSH host key (`ssh-ed25519`, ...); `None`
+    /// for a local target or when unknown.
+    pub fn host_key_algorithm(&self) -> Option<String> {
+        match self {
+            Executor::Local(_) => None,
+            Executor::Ssh(s) => s.host_key_algorithm.clone(),
+            Executor::Fake(f) => f
+                .target
+                .manager
+                .net
+                .host_key_sha256
+                .as_ref()
+                .map(|_| "ssh-ed25519".to_string()),
+        }
+    }
+
+    /// Run a secret read (v1.18.0 MIG-E1, design §5.3): the command's
+    /// standard output goes into `sink` and nowhere else (no observer, no
+    /// [`Output`], no copy), its standard error into a bounded zeroizing
+    /// buffer that is never shown. The request must be `sensitive` (so the
+    /// command record and the statistics are redacted) and carry no standard
+    /// input. Only an SSH target serves it: a local target refuses, and the
+    /// scripted target refuses it except in this crate's own unit tests.
+    pub fn run_secret(&mut self, req: &ExecRequest, sink: &mut SecretSink) -> Result<SecretRun> {
+        if !req.sensitive || req.stdin.is_some() {
+            return Err(SinterError::apply(
+                "internal error: a secret read must be a sensitive request without input",
+            ));
+        }
+        sink.clear();
+        match self {
+            Executor::Local(_) => Err(SinterError::apply(
+                "secret collection reads only over SSH; a local target is refused",
+            )),
+            Executor::Ssh(_) => {
+                self.record(req);
+                let Executor::Ssh(s) = self else {
+                    unreachable!("matched above")
+                };
+                let wrap = s.wraps_sudo();
+                let started = Instant::now();
+                let r = s.exec_ssh_secret(req, wrap, sink);
+                let shadow = r.as_ref().ok().map(|run| Output {
+                    completion: run.completion.clone(),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                });
+                s.stats.note(req, wrap, started.elapsed(), shadow.as_ref());
+                r
+            }
+            #[cfg(test)]
+            Executor::Fake(_) => {
+                self.record(req);
+                let Executor::Fake(f) = self else {
+                    unreachable!("matched above")
+                };
+                Ok(f.run_secret(req, sink))
+            }
+            #[cfg(not(test))]
+            Executor::Fake(_) => Err(SinterError::apply(
+                "secret collection reads only over SSH; the scripted target is refused",
+            )),
         }
     }
 
@@ -1203,6 +1391,8 @@ pub struct SshExecutor {
     stats: ExecStatsHandle,
     /// SHA-256 (hex) of the verified host key blob (DESIGN §43.4).
     host_key_sha256: String,
+    /// The type of the verified host key (`ssh-ed25519`, ...), if known.
+    host_key_algorithm: Option<String>,
     user: String,
     /// The configuration this connection was made with, for the new
     /// connection of the runtime-first probe (DESIGN §43.6).
@@ -1317,6 +1507,9 @@ impl SshExecutor {
             false
         };
 
+        let host_key_algorithm = session
+            .host_key()
+            .map(|(_, t)| host_key_type_name(t).to_string());
         let host_key_sha256 = session
             .host_key()
             .map(|(k, _)| {
@@ -1335,6 +1528,7 @@ impl SshExecutor {
             log: Vec::new(),
             stats,
             host_key_sha256,
+            host_key_algorithm,
             user: cfg.user.clone(),
             cfg: Box::new(cfg.clone()),
         })
@@ -1713,6 +1907,170 @@ impl SshExecutor {
     }
 }
 
+impl SshExecutor {
+    /// The secret-read variant of `exec_ssh` (design §5.3): the same channel
+    /// handling, deadline and completion rules; standard output goes only
+    /// into `sink`, standard error only into a bounded zeroizing buffer that
+    /// is dropped. No observer, no standard input (EOF is sent at once).
+    fn exec_ssh_secret(
+        &mut self,
+        req: &ExecRequest,
+        wrap: bool,
+        sink: &mut SecretSink,
+    ) -> Result<SecretRun> {
+        let deadline = Instant::now() + Duration::from_secs(req.timeout_secs.max(1));
+        let line = build_remote_command_with(req, self.sudo, wrap, &self.home);
+        self.session.set_blocking(false);
+        let mut channel = match channel_session_until(&mut self.session, deadline) {
+            Ok(ch) => ch,
+            Err(e) => {
+                self.session.set_blocking(true);
+                return Err(e);
+            }
+        };
+        channel
+            .handle_extended_data(ssh2::ExtendedData::Normal)
+            .ok();
+        if let Err(e) = exec_until(&mut channel, &line, deadline) {
+            let residual = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or(Duration::from_millis(100))
+                .min(Duration::from_millis(500));
+            self.session
+                .set_timeout(residual.as_millis().clamp(1, u32::MAX as u128) as u32);
+            let _ = channel.close();
+            drop(channel);
+            return Err(e);
+        }
+        let mut err = zeroize::Zeroizing::new(Vec::with_capacity(SECRET_STDERR_CAP));
+        let mut err_len = 0usize;
+        let mut overflow = false;
+        let mut stdout_eof = false;
+        let mut stderr_eof = false;
+        let mut stdin_eof_sent = false;
+        let result: Result<()> = (|| {
+            while !(stdout_eof && stderr_eof) {
+                if Instant::now() >= deadline {
+                    return Err(SinterError::indeterminate(format!(
+                        "remote command timed out after {}s after dispatch",
+                        req.timeout_secs
+                    )));
+                }
+                bound_session_timeout(&self.session, deadline);
+                let mut progressed = false;
+                if !stdout_eof {
+                    match drain_secret(
+                        &mut channel,
+                        Some(&mut *sink),
+                        None,
+                        &mut overflow,
+                        deadline,
+                    ) {
+                        Ok(0) => {
+                            stdout_eof = true;
+                            progressed = true;
+                        }
+                        Ok(_) => progressed = true,
+                        Err(StreamErr::WouldBlock) => {}
+                        Err(StreamErr::Other(_)) => {
+                            return Err(SinterError::indeterminate(
+                                "SSH read failed after dispatch",
+                            ));
+                        }
+                    }
+                }
+                if !stderr_eof {
+                    let mut st = channel.stderr();
+                    let mut dummy = false;
+                    match drain_secret(&mut st, None, Some(&mut err), &mut dummy, deadline) {
+                        Ok(0) => {
+                            stderr_eof = true;
+                            progressed = true;
+                        }
+                        Ok(n) => {
+                            err_len += n;
+                            progressed = true;
+                        }
+                        Err(StreamErr::WouldBlock) => {}
+                        Err(StreamErr::Other(_)) => {
+                            return Err(SinterError::indeterminate(
+                                "SSH read failed after dispatch",
+                            ));
+                        }
+                    }
+                }
+                if !stdin_eof_sent {
+                    send_stdin_eof(&mut channel, deadline).map_err(|_| {
+                        SinterError::indeterminate("SSH stdin EOF failed after dispatch")
+                    })?;
+                    stdin_eof_sent = true;
+                    progressed = true;
+                }
+                if stdout_eof && stderr_eof {
+                    break;
+                }
+                if !progressed {
+                    wait_readable_until(self.session.as_raw_fd(), deadline);
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = channel.close();
+            if e.kind == crate::error::ErrorKind::Indeterminate {
+                return Ok(SecretRun {
+                    completion: Completion::Indeterminate {
+                        started: true,
+                        reason: e.message,
+                    },
+                    overflow,
+                    stderr_len: err_len,
+                });
+            }
+            self.session.set_blocking(true);
+            return Err(e);
+        }
+        self.session.set_blocking(false);
+        let mut close_confirmed = false;
+        while Instant::now() < deadline {
+            match channel.wait_close() {
+                Ok(()) => {
+                    close_confirmed = true;
+                    break;
+                }
+                Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => {
+                    wait_readable_until(self.session.as_raw_fd(), deadline);
+                }
+                Err(_) => break,
+            }
+        }
+        let completion = if !close_confirmed {
+            Completion::Indeterminate {
+                started: true,
+                reason: format!(
+                    "SSH channel close was not confirmed within {}s after dispatch",
+                    req.timeout_secs
+                ),
+            }
+        } else {
+            remote_completion_until(&mut channel, self.session.as_raw_fd(), deadline)
+        };
+        let residual = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or(Duration::from_millis(100))
+            .min(Duration::from_millis(500));
+        self.session
+            .set_timeout(residual.as_millis().clamp(1, u32::MAX as u128) as u32);
+        self.session.set_blocking(true);
+        drop(channel);
+        Ok(SecretRun {
+            completion,
+            overflow,
+            stderr_len: err_len,
+        })
+    }
+}
+
 fn setup_remaining(deadline: Instant) -> Result<Duration> {
     deadline
         .checked_duration_since(Instant::now())
@@ -1997,6 +2355,51 @@ fn drain_stream<R: Read>(
                     return Ok(total);
                 }
                 return Err(StreamErr::Other(e.to_string()));
+            }
+        }
+    }
+}
+
+/// [`drain_stream`] for a secret read: into the sink (or a bounded discarded
+/// buffer for standard error) through a zeroizing staging buffer, with no
+/// observer. The staging buffer is zeroized on every exit (its `Drop`).
+fn drain_secret<R: Read>(
+    r: &mut R,
+    sink: Option<&mut SecretSink>,
+    stderr: Option<&mut zeroize::Zeroizing<Vec<u8>>>,
+    overflow: &mut bool,
+    deadline: Instant,
+) -> std::result::Result<usize, StreamErr> {
+    let mut total = 0;
+    let mut tmp = zeroize::Zeroizing::new([0u8; 8192]);
+    let mut sink = sink;
+    let mut stderr = stderr;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(StreamErr::Other("SSH operation deadline exceeded".into()));
+        }
+        match r.read(&mut tmp[..]) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                total += n;
+                if let Some(s) = sink.as_deref_mut() {
+                    if s.push(&tmp[..n]) {
+                        *overflow = true;
+                    }
+                } else if let Some(e) = stderr.as_deref_mut() {
+                    let room = SECRET_STDERR_CAP.saturating_sub(e.len());
+                    let take = n.min(room).min(e.capacity() - e.len());
+                    e.extend_from_slice(&tmp[..take]);
+                }
+            }
+            Err(e) => {
+                if e.kind() == std::io::ErrorKind::WouldBlock {
+                    if total == 0 {
+                        return Err(StreamErr::WouldBlock);
+                    }
+                    return Ok(total);
+                }
+                return Err(StreamErr::Other("SSH read failed".into()));
             }
         }
     }
@@ -4027,6 +4430,23 @@ impl FakeExecutor {
 
     fn run(&mut self, req: &ExecRequest) -> Output {
         self.run_with(req, true)
+    }
+
+    /// The scripted secret read (unit tests of this crate only): served like
+    /// any command, then the standard output is moved into the sink and the
+    /// scripted output buffers are zeroized.
+    #[cfg(test)]
+    fn run_secret(&mut self, req: &ExecRequest, sink: &mut SecretSink) -> SecretRun {
+        let mut out = self.run_with(req, true);
+        let overflow = sink.push(&out.stdout);
+        let stderr_len = out.stderr.len();
+        zeroize::Zeroize::zeroize(&mut out.stdout);
+        zeroize::Zeroize::zeroize(&mut out.stderr);
+        SecretRun {
+            completion: out.completion.clone(),
+            overflow: overflow || out.stdout_truncated,
+            stderr_len,
+        }
     }
 
     /// `allow_wrapper` false: run as the plain target user (diagnostics).
