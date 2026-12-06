@@ -345,6 +345,7 @@ fn content_is_private_key(data: &[u8]) -> bool {
         || find(data, b"AGE-SECRET-KEY-1")
         || find(data, b"AGE-PLUGIN-")
         || data.starts_with(&[0x05, 0x02])
+        || crate::collect_class::der_private_key(data)
 }
 
 fn stricter(a: Class, b: Class) -> Class {
@@ -1484,6 +1485,15 @@ pub(crate) fn restore_recipe_with(
                 drop(d);
             }
             Record::Account(a) => {
+                // The recipe is a template (P0 audit LOW-3): an account field
+                // with template braces would inject an expression, as a path
+                // would. Real homes and shells never carry them.
+                if has_braces(&a.home) || has_braces(&a.shell) {
+                    return Err(usage(format!(
+                        "the artifact is invalid: the home or shell of account #{} contains template braces",
+                        users.len()
+                    )));
+                }
                 users.push(PlannedUser {
                     account: *a,
                     secret: None,

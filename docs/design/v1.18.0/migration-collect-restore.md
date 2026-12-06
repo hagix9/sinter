@@ -1012,13 +1012,14 @@ back up configuration files later managed as secrets.
 | roots / excludes / users | 128 / 128 / 64 | older design §10 (≤128 explicit selections) |
 | path / component | 4096 / 255 bytes | DESIGN §4.10, `valid_include_path`, Linux limits |
 | metadata per entry / header | 64 KiB / 64 KiB | xattr values (Linux ≤ 64 KiB) and ACL text fit |
+| metadata total per artifact (ENTRY + ACCOUNT + EXCLUSION payloads) | 64 MiB | P0 audit LOW-4: without it a crafted artifact within every per-record limit could make inspect / restore-recipe hold ≈ 1 GB of decrypted metadata (10 000 × 64 KiB entries + 50 000 exclusions). Enforced by the writer (shape check before writing, `over_limit`) and by the reader (refusal). Real collections use a few hundred bytes per entry (≈ 3 MiB at 10 000 entries) |
 | recipients | 1–16 | OD-DSC-6 |
 | controller memory | ≈ 16 MiB entry buffer + 8 MiB walk capture + metadata index (≈ 300 B per entry) | streaming across entries; no full tree in memory |
 | per read command timeout | 120 s; other shapes 300 s (`src/executor.rs:98`) | a 16 MiB read over a slow link |
 | whole run | 4 h, then abort (exit 5, nothing published) | bounded supervision policy |
 | SSH connection/setup timeouts | existing executor bounds | unchanged |
 | free space at output | planned bytes + 1 % + 64 MiB | §8.5 |
-| restore-recipe: decrypted max | same caps, enforced while streaming; peak plaintext one entry ≤ 16 MiB | §11.1 |
+| restore-recipe / inspect: decrypted max | same caps, enforced while streaming; peak file plaintext one entry ≤ 16 MiB; decrypted metadata kept for the table ≤ 64 MiB (row above) | §11.1; inspect drops DATA and HASH records unread |
 
 No option raises a limit in v1.18.0 (fail closed). A collection whose
 total or entry count exceeds the per-artifact limits can be split into
@@ -1410,3 +1411,34 @@ R3 E2E outcome (Lima Rocky 10.2 aarch64, after the changes above):
   match/mismatch display remains covered by unit tests only. Whether the
   apply side should accept `security.sehash` is a main-session decision; it
   was not changed.
+
+## 22. P0 security audit remediation
+
+Source: `audit-artifacts/v1.18.0-impl/independent-audit/AUDIT-MIG-P0-SECURITY.md`
+(CONDITIONAL GO, MEDIUM 1 / LOW 8). No safety condition was weakened.
+
+| Finding | Change | Sections |
+|---|---|---|
+| MEDIUM-1 a write error inside an ENTRY record was classified as `over_limit` and an undecryptable artifact was published as partial | `ContainerWriter::entry_fits` checks shape and limits before anything is written; only that check gives `over_limit`. Every write error (ENOSPC and the like) of ENTRY, DATA, ACCOUNT, HASH, EXCLUSION, the trailer, the age stream end and the flush is fatal: exit 5, the staging file is removed, nothing is published. A regression test injects one ENOSPC at every ciphertext write of a run whose metadata spans several age chunks. | §8.5, §12.1 |
+| LOW-1 shadow name rule gaps | The name rule also covers a rotated suffixed copy (`shadow.bak.1`) and date-stamped copies (`shadow-20261206`, `shadow-2026-12-06`, optionally rotated or compressed). Remaining limits are in §12.4. | §6.1, §12.4 |
+| LOW-2 armour-less DER private keys were plain | A buffer that is exactly one DER SEQUENCE shaped like PKCS#1 RSA, PKCS#8 (v1/v2), SEC1 EC or encrypted PKCS#8 (PBES2, PKCS#12 PBE) is a private key at collection and at restore. Certificates, public keys and other binaries do not match (checked against generated test keys and 17 777 system files, 0 matches). | §6.2, §12.4 |
+| LOW-3 template braces in an account's home or shell | restore-recipe refuses the artifact (exit 2, nothing written), as for paths. | §11.1 |
+| LOW-4 decrypted metadata of a crafted artifact could reach ≈ 1 GB | New per-artifact metadata total of 64 MiB (§12.1), enforced by writer and reader. `secrets inspect` keeps no pin: it is optional by §9.2 (`inspect ARTIFACT [--identity I]`), inspect writes nothing restorable, and with the bound its memory is ≤ 64 MiB metadata + one 16 MiB record. The pin of restore-recipe defends the recipe against a substituted artifact. | §9.2, §12.1 |
+| LOW-5 no run limit or signal check during the recording check and the confirmation | recorded only: both fail closed (nothing is published); the 4 h limit and the signal check run from the first write. | §12.4 |
+| LOW-6 the restore-recipe / inspect callers were not pinned by a test | The boundary test now also requires that only `src/main.rs` (and the module and its tests) reach `restore_recipe::inspect` / `restore_recipe::restore_recipe`, and that no MCP tool name contains `restore` or `recipe`. | §15 |
+| LOW-7 `sudoers_io` allowed by symbol name, not by `.so` path | recorded only: replacing the plugin needs root write access to sudo.conf, which is outside the threat model. | §5.5 |
+| LOW-8 lib API can be misused (non-TTY prompter, cfg/Validated mismatch) | recorded only: not reachable from `main.rs`, MCP, serve or the Tunnel; the collector API is internal. | §15 |
+| NV-6 RH-1 (d) had no unit test | The RH-1 decision is a pure function (`accounts::fence_decision`) with a unit test of every branch, including an SSH login name that does not resolve and no login identity at all. | §7.3 |
+
+Known limitations added to §12.4 by this audit:
+
+- The shadow content rule is line based. A copy inside an archive whose first
+  record shares a line with the archive header, a compressed copy, and a
+  UTF-16 copy are not detected by content; a gshadow copy without a crypt
+  string inside an archive likewise. The name rule is case-sensitive
+  (`Shadow` is not matched). Explicit includes, the path rules and the
+  inode rule still apply.
+- Private key detection covers PEM/OpenSSH, PGP, PuTTY, age, WireGuard,
+  keytab and the DER shapes above. Other containers (PKCS#12 / PFX, JKS,
+  proprietary formats) are not detected by content. A host key outside
+  `/etc/ssh` is classified `private_key`, not `host_identity`.

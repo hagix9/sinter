@@ -99,6 +99,11 @@ pub const MAX_ACCOUNT_JSON: usize = 4 * 1024;
 pub const MAX_HASH_BYTES: usize = 257;
 pub const MAX_EXCLUSION_JSON: usize = 8 * 1024;
 pub const MAX_TRAILER_JSON: usize = 4 * 1024;
+/// Total ENTRY, ACCOUNT and EXCLUSION payload bytes of one artifact (design
+/// §12.1, P0 audit LOW-4): bounds the metadata that inspect and
+/// restore-recipe hold, whatever an artifact claims. The writer refuses an
+/// entry that would cross it before anything is written (`over_limit`).
+pub const MAX_METADATA_TOTAL: usize = 64 * 1024 * 1024;
 /// Recipients of an artifact (OD-DSC-6).
 pub const MIN_RECIPIENTS: usize = 1;
 pub const MAX_RECIPIENTS: usize = 16;
@@ -1125,6 +1130,8 @@ pub struct ContainerWriter<W: Write> {
     /// path → (kind, size) of every entry written so far (metadata only).
     seen: BTreeMap<String, (Kind, Option<u64>)>,
     file_sizes: BTreeMap<u64, u64>,
+    /// ENTRY, ACCOUNT and EXCLUSION payload bytes written so far.
+    meta_bytes: usize,
 }
 
 impl<W: Write> fmt::Debug for ContainerWriter<W> {
@@ -1149,6 +1156,7 @@ impl<W: Write> ContainerWriter<W> {
             next_index: 0,
             seen: BTreeMap::new(),
             file_sizes: BTreeMap::new(),
+            meta_bytes: 0,
         };
         w.raw(MAGIC)?;
         let p = json_payload(header, MAX_HEADER_JSON)?;
@@ -1196,17 +1204,9 @@ impl<W: Write> ContainerWriter<W> {
     /// by [`Self::data`].
     pub fn entry(&mut self, e: &Entry) -> Result<(), FormatError> {
         self.in_body()?;
-        check_entry_shape(e).map_err(FormatError::new)?;
-        if e.index != self.next_index {
-            return Err(FormatError::new("entry index out of sequence"));
-        }
-        if self.counts.entries as usize >= MAX_ENTRIES {
-            return Err(FormatError::new("too many entries"));
-        }
-        check_entry_place(e, &self.roots, &self.seen, &self.file_sizes)
-            .map_err(FormatError::new)?;
-        let p = json_payload(e, MAX_ENTRY_JSON)?;
+        let p = self.entry_payload(e)?;
         self.record(REC_ENTRY, &p)?;
+        self.meta_bytes += p.len();
         self.seen.insert(e.path.clone(), (e.kind, e.size));
         if e.kind == Kind::File {
             self.file_sizes.insert(e.index, e.size.unwrap_or(0));
@@ -1217,6 +1217,36 @@ impl<W: Write> ContainerWriter<W> {
             self.state = WState::NeedData {
                 size: e.size.unwrap_or(0),
             };
+        }
+        Ok(())
+    }
+
+    /// Every shape and limit check of [`Self::entry`], with nothing written
+    /// (P0 audit MEDIUM-1): a refusal here is an `over_limit` exclusion; an
+    /// error of [`Self::entry`] after this passed is a write failure, which
+    /// the collection treats as fatal (nothing is published).
+    pub fn entry_fits(&self, e: &Entry) -> Result<(), FormatError> {
+        self.entry_payload(e).map(drop)
+    }
+
+    fn entry_payload(&self, e: &Entry) -> Result<Zeroizing<Vec<u8>>, FormatError> {
+        check_entry_shape(e).map_err(FormatError::new)?;
+        if e.index != self.next_index {
+            return Err(FormatError::new("entry index out of sequence"));
+        }
+        if self.counts.entries as usize >= MAX_ENTRIES {
+            return Err(FormatError::new("too many entries"));
+        }
+        check_entry_place(e, &self.roots, &self.seen, &self.file_sizes)
+            .map_err(FormatError::new)?;
+        let p = json_payload(e, MAX_ENTRY_JSON)?;
+        self.meta_room(p.len())?;
+        Ok(p)
+    }
+
+    fn meta_room(&self, n: usize) -> Result<(), FormatError> {
+        if self.meta_bytes + n > MAX_METADATA_TOTAL {
+            return Err(FormatError::new("metadata over the artifact limit"));
         }
         Ok(())
     }
@@ -1247,7 +1277,9 @@ impl<W: Write> ContainerWriter<W> {
             return Err(FormatError::new("too many accounts"));
         }
         let p = json_payload(a, MAX_ACCOUNT_JSON)?;
+        self.meta_room(p.len())?;
         self.record(REC_ACCOUNT, &p)?;
+        self.meta_bytes += p.len();
         self.counts.accounts += 1;
         if a.state == AccountState::Hash {
             self.state = WState::NeedHash;
@@ -1275,7 +1307,9 @@ impl<W: Write> ContainerWriter<W> {
             return Err(FormatError::new("too many exclusions"));
         }
         let p = json_payload(x, MAX_EXCLUSION_JSON)?;
+        self.meta_room(p.len())?;
         self.record(REC_EXCLUSION, &p)?;
+        self.meta_bytes += p.len();
         self.counts.exclusions += 1;
         if x.failed {
             self.failed += 1;
@@ -1412,6 +1446,8 @@ pub struct ContainerReader<R: Read> {
     file_sizes: BTreeMap<u64, u64>,
     header: Option<Header>,
     trailer: Option<Trailer>,
+    /// ENTRY, ACCOUNT and EXCLUSION payload bytes read so far.
+    meta_bytes: usize,
 }
 
 impl<R: Read> fmt::Debug for ContainerReader<R> {
@@ -1437,6 +1473,7 @@ impl<R: Read> ContainerReader<R> {
             file_sizes: BTreeMap::new(),
             header: None,
             trailer: None,
+            meta_bytes: 0,
         }
     }
 
@@ -1520,6 +1557,12 @@ impl<R: Read> ContainerReader<R> {
         }
         if t == REC_DATA && self.data_bytes + len as u64 > MAX_TOTAL_BYTES {
             return Err(self.fail("total data over the artifact limit"));
+        }
+        if matches!(t, REC_ENTRY | REC_ACCOUNT | REC_EXCLUSION) {
+            if self.meta_bytes + len > MAX_METADATA_TOTAL {
+                return Err(self.fail("metadata over the artifact limit"));
+            }
+            self.meta_bytes += len;
         }
         let mut payload = Zeroizing::new(vec![0u8; len]);
         self.read_exact_hashed(&mut payload)?;

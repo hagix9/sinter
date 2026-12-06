@@ -58,13 +58,33 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+fn digits(d: &str) -> bool {
+    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn shadow_suffix_ok(rest: &str) -> bool {
     if SHADOW_SUFFIXES.contains(&rest) {
         return true;
     }
     // `.<digits>` rotations.
-    rest.strip_prefix('.')
-        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    if rest.strip_prefix('.').is_some_and(digits) {
+        return true;
+    }
+    // P0 audit LOW-1: a rotation of a suffixed copy (`shadow.bak.1`,
+    // `shadow-.2`) and a date-stamped copy (`shadow-20261206`,
+    // `shadow-2026-12-06`, `shadow.20261206`, optionally rotated).
+    if let Some((head, tail)) = rest.rsplit_once('.') {
+        if digits(tail) && !head.is_empty() && SHADOW_SUFFIXES.contains(&head) {
+            return true;
+        }
+    }
+    let stamp = |d: &str| {
+        d.bytes().next().is_some_and(|b| b.is_ascii_digit()) && d.split(['-', '_']).all(digits)
+    };
+    match rest.split_once('.') {
+        Some((h, t)) if h.starts_with('-') => stamp(&h[1..]) && (t.is_empty() || digits(t)),
+        _ => rest.strip_prefix('-').is_some_and(stamp),
+    }
 }
 
 /// A shadow-family file by path (design §6.1, first row): a basename of the
@@ -215,6 +235,65 @@ fn wireguard_private_key(b: &[u8]) -> bool {
     })
 }
 
+/// One DER TLV with a definite length: (tag, value, rest).
+fn der_tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, b) = b.split_first()?;
+    let (&l0, b) = b.split_first()?;
+    let (len, b) = if l0 < 0x80 {
+        (l0 as usize, b)
+    } else {
+        let n = (l0 & 0x7f) as usize;
+        if n == 0 || n > 4 || b.len() < n {
+            return None;
+        }
+        let len = b[..n].iter().fold(0usize, |a, x| (a << 8) | *x as usize);
+        // Minimal length encoding only (DER).
+        if len < 0x80 || b[0] == 0 {
+            return None;
+        }
+        (len, &b[n..])
+    };
+    (b.len() >= len).then(|| (tag, &b[..len], &b[len..]))
+}
+
+/// A DER private key without PEM armour (P0 audit LOW-2): the whole buffer
+/// is exactly one SEQUENCE whose inner structure is that of PKCS#1 RSA
+/// (`INTEGER 0, INTEGER …`), PKCS#8 (`INTEGER 0|1, SEQUENCE { OID … }`),
+/// SEC1 EC (`INTEGER 1, OCTET STRING`) or PKCS#8 encrypted
+/// (`SEQUENCE { OID PBES2 | PKCS#12 PBE }, OCTET STRING`). An X.509
+/// certificate (`SEQUENCE { SEQUENCE …`) or a public key does not match;
+/// the exact-length and nested-shape conditions keep other binary formats
+/// out.
+pub fn der_private_key(b: &[u8]) -> bool {
+    let Some((0x30, body, rest)) = der_tlv(b) else {
+        return false;
+    };
+    if !rest.is_empty() || body.len() < 8 {
+        return false;
+    }
+    let Some((t1, v1, r1)) = der_tlv(body) else {
+        return false;
+    };
+    let Some((t2, v2, _)) = der_tlv(r1) else {
+        return false;
+    };
+    match (t1, v1, t2) {
+        // PKCS#1 RSAPrivateKey: version 0 then the modulus.
+        (0x02, [0], 0x02) => r1.len() > 64,
+        // PKCS#8 PrivateKeyInfo / OneAsymmetricKey: version, AlgorithmIdentifier.
+        (0x02, [0] | [1], 0x30) => v2.first() == Some(&0x06),
+        // SEC1 ECPrivateKey: version 1 then the private key octets.
+        (0x02, [1], 0x04) => !v2.is_empty(),
+        // EncryptedPrivateKeyInfo: { algorithm { OID … }, OCTET STRING }.
+        (0x30, _, 0x04) => matches!(
+            der_tlv(v1),
+            Some((0x06, oid, _)) if oid == [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]
+                || oid.starts_with(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01])
+        ),
+        _ => false,
+    }
+}
+
 /// Private key material by content (design §6.2): PEM/OpenSSH private keys,
 /// PGP private key blocks, PuTTY key files, age identities and plugin
 /// identities (any case), a WireGuard private key line, keytab magic.
@@ -226,6 +305,7 @@ pub fn private_key_content(b: &[u8]) -> bool {
         || find_ci(b, b"AGE-PLUGIN-")
         || wireguard_private_key(b)
         || b.starts_with(&[0x05, 0x02])
+        || der_private_key(b)
 }
 
 /// The class of a read entry: its path class, raised by its content (and an
@@ -326,8 +406,12 @@ fn shadow_line(line: &[u8]) -> bool {
 }
 
 /// Shadow format (design §6.1, R3 F-4): any shadow line ([`shadow_line`]).
-/// A real `/etc/shadow`, its `shadow-` backup or any copy keeps matching:
-/// every line of such a file is a shadow line.
+/// A plain-text copy of `/etc/shadow` (or its `shadow-` backup) matches,
+/// LF or CRLF: every line of such a file is a shadow line. The rule is line
+/// based and does not decode containers or encodings (P0 audit LOW-1, design
+/// §12.4): a copy inside an archive whose first record shares its line with
+/// the archive header, a compressed copy, or a UTF-16 copy is not detected
+/// by content; the path rules and the explicit include list still apply.
 pub fn shadow_content(b: &[u8]) -> bool {
     lines(b).any(shadow_line)
 }
@@ -540,6 +624,71 @@ pub fn relative_to<'a>(path: &'a str, root: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
 
+    /// DER TLV with a definite length (test helper, synthetic structure).
+    fn tlv(tag: u8, v: &[u8]) -> Vec<u8> {
+        let mut o = vec![tag];
+        match v.len() {
+            n if n < 0x80 => o.push(n as u8),
+            n if n < 0x100 => o.extend_from_slice(&[0x81, n as u8]),
+            n => o.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]),
+        }
+        o.extend_from_slice(v);
+        o
+    }
+
+    /// P0 audit LOW-2: armour-less DER private keys by structure. All bytes
+    /// are synthetic shapes (no key material).
+    #[test]
+    fn der_private_keys_by_structure() {
+        let int0 = tlv(0x02, &[0]);
+        let int1 = tlv(0x02, &[1]);
+        let big = tlv(0x02, &[0x5a; 129]);
+        let oid = tlv(0x06, &[0x2b, 0x65, 0x70]);
+        let alg = tlv(0x30, &oid);
+        let pbes2 = tlv(
+            0x30,
+            &tlv(
+                0x06,
+                &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d],
+            ),
+        );
+        let oct = tlv(0x04, &[0x11; 34]);
+        let seq = |parts: &[&[u8]]| tlv(0x30, &parts.concat());
+        // PKCS#1, PKCS#8, PKCS#8 v2, SEC1, encrypted PKCS#8.
+        for k in [
+            seq(&[&int0, &big, &big, &int1]),
+            seq(&[&int0, &alg, &oct]),
+            seq(&[&int1, &alg, &oct]),
+            seq(&[&int1, &oct]),
+            seq(&[&pbes2, &oct]),
+        ] {
+            assert!(der_private_key(&k), "{k:02x?}");
+            assert_eq!(content_class("/srv/app/k", &k), Class::PrivateKey);
+        }
+        // Not keys: a certificate shape, a SubjectPublicKeyInfo, a trailing
+        // byte, a truncated buffer, a non-minimal length, a short RSA-like
+        // sequence, random bytes and an empty buffer.
+        let cert = seq(&[&seq(&[&int0, &big]), &alg, &tlv(0x03, &[0; 9])]);
+        let spki = seq(&[&alg, &tlv(0x03, &[0; 33])]);
+        let mut trailing = seq(&[&int0, &alg, &oct]);
+        trailing.push(0);
+        let full = seq(&[&int0, &alg, &oct]);
+        let mut nonmin = vec![0x30, 0x81, 0x05];
+        nonmin.extend_from_slice(&[0x02, 0x01, 0x00, 0x02, 0x00]);
+        for b in [
+            cert,
+            spki,
+            trailing,
+            full[..full.len() - 1].to_vec(),
+            nonmin,
+            seq(&[&int0, &tlv(0x02, &[7])]),
+            (0..200u8).collect::<Vec<u8>>(),
+            Vec::new(),
+        ] {
+            assert!(!der_private_key(&b), "{b:02x?}");
+        }
+    }
+
     #[test]
     fn shadow_family_paths() {
         for p in [
@@ -560,6 +709,14 @@ mod tests {
             "/var/backups/gshadow.bak",
             "/var/backups/x-shadow-y",
             "/var/backups/sub/my.shadowcopy",
+            // P0 audit LOW-1.
+            "/srv/copy/shadow.bak.1",
+            "/srv/copy/gshadow.old.12.gz",
+            "/etc/shadow-.2",
+            "/srv/copy/shadow-20261206",
+            "/srv/copy/shadow-2026-12-06",
+            "/srv/copy/shadow-20261206.1",
+            "/srv/copy/nshadow-20261206.gz",
         ] {
             assert!(forbidden_shadow_path(p), "{}", p);
         }
@@ -569,6 +726,13 @@ mod tests {
             "/etc/shadow.conf",
             "/etc/shadow.1a",
             "/srv/backups/shadowy",
+            "/etc/shadow.bak.x",
+            "/etc/shadow.conf.1",
+            "/etc/shadow-utils",
+            "/etc/shadow-1a",
+            "/etc/shadow-2026-",
+            "/etc/shadow-.conf",
+            "/etc/shadow.d",
             "/etc/passwd",
         ] {
             assert!(!forbidden_shadow_path(p), "{}", p);

@@ -981,3 +981,55 @@ fn secret_sink_never_reallocates_and_detects_growth() {
         assert!(local.run_secret(&req, &mut s).is_err());
     }
 }
+
+/// An entry whose JSON is close to the 64 KiB record limit.
+fn wide_entry(index: u64) -> Entry {
+    let mut e = entry(index, &format!("/etc/app/d{index:05}"), Kind::Dir, None);
+    e.xattrs
+        .insert("user.pad".to_string(), "A".repeat(MAX_ENTRY_JSON - 1024));
+    e
+}
+
+/// P0 audit LOW-4: the ENTRY / ACCOUNT / EXCLUSION payloads of one artifact
+/// share a 64 MiB budget (design §12.1), so the decrypted metadata a reader
+/// keeps is bounded well below the old ~1 GB worst case.
+#[test]
+fn metadata_total_is_bounded_in_the_writer_and_the_reader() {
+    let g = ident();
+    let h = header(&["/etc/app"], &[], &g.recipient.to_text());
+    let mut w = ContainerWriter::new(Vec::new(), &h).unwrap();
+    w.entry(&entry(0, "/etc/app", Kind::Dir, None)).unwrap();
+    let per = js(&wide_entry(1)).len();
+    assert!(per <= MAX_ENTRY_JSON && per > MAX_ENTRY_JSON - 2048);
+    let fit = (MAX_METADATA_TOTAL - 1024) / per;
+    assert!(
+        fit < MAX_ENTRIES,
+        "the budget must bind before the entry count"
+    );
+    for i in 1..=fit as u64 {
+        w.entry(&wide_entry(i)).unwrap();
+    }
+    let next = wide_entry(fit as u64 + 1);
+    let e = w.entry_fits(&next).unwrap_err();
+    assert!(e.what.contains("metadata over the artifact limit"), "{e}");
+    assert!(w.entry(&next).is_err());
+    // A small record still fits; the refused one left nothing behind.
+    w.entry(&entry(fit as u64 + 1, "/etc/app/s", Kind::Dir, None))
+        .unwrap();
+
+    // The reader refuses a crafted container over the budget even though
+    // every record is within its own limit and the trailer matches.
+    let mut recs = vec![
+        (REC_HEADER, js(&h)),
+        (REC_ENTRY, js(&entry(0, "/etc/app", Kind::Dir, None))),
+    ];
+    for i in 1..=fit as u64 + 2 {
+        recs.push((REC_ENTRY, js(&wide_entry(i))));
+    }
+    let bytes = crafted(&recs);
+    let e = read(&bytes).unwrap_err();
+    assert!(e.what.contains("metadata over the artifact limit"), "{e}");
+    // ... and accepts the same shape inside the budget.
+    recs.truncate(fit + 1);
+    read(&crafted(&recs)).unwrap();
+}

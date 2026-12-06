@@ -328,8 +328,14 @@ fn only_artifact(dir: &Path, out: &Path) {
 }
 
 fn empty_dir(dir: &Path) {
-    let n = std::fs::read_dir(dir).unwrap().count();
-    assert_eq!(n, 0, "nothing may be left in the output directory");
+    let names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        names.is_empty(),
+        "nothing may be left in the output directory: {names:?}"
+    );
 }
 
 /// No canary in anything the run shows or records outside the artifact.
@@ -1381,6 +1387,73 @@ fn the_confirmation_is_required() {
     empty_dir(d.path());
 }
 
+/// A host whose metadata alone spans several 64 KiB age chunks, so a
+/// ciphertext write also happens while an ENTRY record is being written.
+fn wide_host() -> FakeTarget {
+    let mut t = host();
+    let fs = t.fs.as_mut().unwrap();
+    for i in 0..600 {
+        let d = format!("/srv/app/wide-directory-{:04}-with-a-long-name", i);
+        fs.mkdir_node(&d, 0o755, 0, 0);
+        fs.put_symlink(&format!("{}/link-{:04}", d, i), "../conf/app.conf", 0, 0);
+        fs.put_file(&format!("{}/f.txt", d), b"x\n", 0o644, 0, 0);
+    }
+    t
+}
+
+/// P0 audit MEDIUM-1: a write error (ENOSPC) at any point of the run,
+/// including inside an ENTRY / DATA / ACCOUNT record, is fatal. It is never
+/// classified as over_limit and nothing is published: no artifact, no
+/// staging file, no plaintext in the output directory or the error.
+#[test]
+fn a_write_error_at_any_point_publishes_nothing() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    // Count the ciphertext writes of a complete run.
+    TEST_WRITE_CALLS.with(|c| c.set(0));
+    let res = run_with(wide_host(), false, &cfg, &allow, Answers::yes(&r));
+    let o = res.result.as_ref().unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let calls = TEST_WRITE_CALLS.with(|c| c.get());
+    assert!(calls >= 4, "the run must span several chunks ({calls})");
+    for f in std::fs::read_dir(d.path()).unwrap() {
+        std::fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    // The number of ciphertext writes can differ slightly between runs
+    // (record sizes carry the run time), so a point beyond the end of a
+    // shorter run is simply not reached: that run must then be complete.
+    let mut fired = 0;
+    for k in 1..=calls + 4 {
+        TEST_WRITE_CALLS.with(|c| c.set(0));
+        TEST_WRITE_FAIL_CALL.with(|c| c.set(Some(k)));
+        let res = run_with(wide_host(), false, &cfg, &allow, Answers::yes(&r));
+        TEST_WRITE_FAIL_CALL.with(|c| c.set(None));
+        let seen = TEST_WRITE_CALLS.with(|c| c.get());
+        match res.result {
+            Ok(o) => {
+                assert!(seen < k, "write {k}/{seen}: published with exit {}", o.exit);
+                assert_eq!(o.exit, 0);
+                for f in std::fs::read_dir(d.path()).unwrap() {
+                    std::fs::remove_file(f.unwrap().path()).unwrap();
+                }
+            }
+            Err(e) => {
+                assert!(seen >= k, "write {k}/{seen}");
+                fired += 1;
+                assert_eq!(e.kind, ErrorKind::Apply, "write {k}/{seen}");
+                assert!(!e.message.contains(CANARY), "write {k}/{seen}");
+                assert!(!e.message.contains("over_limit"), "write {k}/{seen}");
+                empty_dir(d.path());
+            }
+        }
+    }
+    assert!(
+        fired + 4 >= calls,
+        "most injection points must be reached ({fired}/{calls})"
+    );
+}
+
 #[test]
 fn disk_full_timeout_and_interrupt_publish_nothing() {
     let (_g, r, d, out) = setup();
@@ -1527,10 +1600,14 @@ fn preview_reads_no_content() {
 }
 
 #[test]
-fn collection_is_not_reachable_from_mcp_serve_or_the_tunnel() {
+fn collection_and_restore_are_not_reachable_from_mcp_serve_or_the_tunnel() {
     for t in crate::mcp::tool_names() {
         assert!(
-            !t.contains("discover") && !t.contains("collect") && !t.contains("secret"),
+            !t.contains("discover")
+                && !t.contains("collect")
+                && !t.contains("secret")
+                && !t.contains("restore")
+                && !t.contains("recipe"),
             "{t}"
         );
     }
@@ -1564,6 +1641,30 @@ fn collection_is_not_reachable_from_mcp_serve_or_the_tunnel() {
                             | "main.rs"
                     ),
                     "{name} reaches the collector"
+                );
+            }
+            // P0 audit LOW-6: the restore-recipe writer and inspect (both
+            // decrypt with an identity) are reached only from the CLI
+            // (`sinter secrets inspect` / `restore-recipe`) and their tests;
+            // never from MCP, serve, operate or the Tunnel.
+            // (Patterns are split so that this file does not match itself.)
+            let rr = concat!("restore_", "recipe::");
+            if [
+                format!("{rr}inspect"),
+                format!("{rr}restore_recipe"),
+                format!("{rr}{{"),
+                concat!("Inspect", "Args").to_string(),
+                concat!("Restore", "Args").to_string(),
+            ]
+            .iter()
+            .any(|n| text.contains(n.as_str()))
+            {
+                assert!(
+                    matches!(
+                        name.as_str(),
+                        "restore_recipe.rs" | "restore_recipe_tests.rs" | "main.rs"
+                    ),
+                    "{name} reaches restore-recipe or inspect"
                 );
             }
         }

@@ -2124,31 +2124,20 @@ impl Engine {
         uid: Option<u32>,
         sensitive: bool,
     ) -> Option<&'static str> {
-        if name == "root" || uid == Some(0) {
-            return Some("uid 0");
-        }
-        if uid.is_some() && uid == Some(self.fs.target_uid()) {
-            return Some("the account this run executes as");
-        }
+        let target_uid = self.fs.target_uid();
         let (login_uid, login_name) = self.login_identity();
-        if login_name.as_deref() == Some(name) {
-            return Some("the connection account");
-        }
-        let login_uid = match (login_uid, &login_name) {
-            (Some(u), _) => Some(u),
-            (None, Some(n)) => match lookup_user(&mut self.fs, n, sensitive) {
+        let fs = &mut self.fs;
+        fence_decision(
+            name,
+            uid,
+            target_uid,
+            login_uid,
+            login_name.as_deref(),
+            &mut |n| match lookup_user(fs, n, sensitive) {
                 Ok(Lookup::Local(r)) => Some(r.uid),
                 _ => None,
             },
-            (None, None) => None,
-        };
-        let Some(login_uid) = login_uid else {
-            return Some("the connection account cannot be determined");
-        };
-        if uid == Some(login_uid) {
-            return Some("the uid of the connection account");
-        }
-        None
+        )
     }
 
     /// Design §7.3 plan-time refusals besides RH-1: an operating system on
@@ -2501,8 +2490,105 @@ fn reobserve_failed(r: &mut ResourceResult, e: &SinterError) {
     ));
 }
 
+/// The RH-1 decision of `fence_account_refusal` (design §7.3), separated
+/// from the target so that every branch, including (d), is unit-tested.
+/// `lookup` resolves the connection account's name to a local uid; it runs
+/// only when the login uid is unknown and the name did not match.
+fn fence_decision(
+    name: &str,
+    uid: Option<u32>,
+    target_uid: u32,
+    login_uid: Option<u32>,
+    login_name: Option<&str>,
+    lookup: &mut dyn FnMut(&str) -> Option<u32>,
+) -> Option<&'static str> {
+    if name == "root" || uid == Some(0) {
+        return Some("uid 0");
+    }
+    if uid.is_some() && uid == Some(target_uid) {
+        return Some("the account this run executes as");
+    }
+    if login_name == Some(name) {
+        return Some("the connection account");
+    }
+    let login_uid = match (login_uid, login_name) {
+        (Some(u), _) => Some(u),
+        (None, Some(n)) => lookup(n),
+        (None, None) => None,
+    };
+    let Some(login_uid) = login_uid else {
+        return Some("the connection account cannot be determined");
+    };
+    if uid == Some(login_uid) {
+        return Some("the uid of the connection account");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    /// R2 RH-1 (P0 audit NV-6): every refusal of the expiry fence,
+    /// including (d) a connection account whose uid cannot be determined.
+    #[test]
+    fn rh1_fence_decision_refuses_an_undeterminable_connection_account() {
+        let none = &mut |_: &str| -> Option<u32> { None };
+        let ops = &mut |n: &str| (n == "ops").then_some(1500u32);
+        let d = "the connection account cannot be determined";
+        // (d) SSH login name that does not resolve to a local account.
+        assert_eq!(
+            fence_decision("app", Some(990), 1000, None, Some("ghost"), none),
+            Some(d)
+        );
+        // (d) no login uid and no login name at all.
+        assert_eq!(
+            fence_decision("app", Some(990), 1000, None, None, none),
+            Some(d)
+        );
+        // (d) also when the desired uid is unknown.
+        assert_eq!(
+            fence_decision("app", None, 1000, None, Some("ghost"), none),
+            Some(d)
+        );
+        // Resolved: another uid passes, the same uid refuses.
+        assert_eq!(
+            fence_decision("app", Some(990), 1000, None, Some("ops"), ops),
+            None
+        );
+        assert_eq!(
+            fence_decision("app", Some(1500), 1000, None, Some("ops"), ops),
+            Some("the uid of the connection account")
+        );
+        // (a)/(b) by name, before any lookup.
+        let mut called = false;
+        let mut spy = |_: &str| {
+            called = true;
+            None
+        };
+        assert_eq!(
+            fence_decision("ops", Some(990), 1000, None, Some("ops"), &mut spy),
+            Some("the connection account")
+        );
+        assert!(!called);
+        // (c) uid 0 and the executing account.
+        assert_eq!(
+            fence_decision("root", Some(5), 1000, Some(7), None, none),
+            Some("uid 0")
+        );
+        assert_eq!(
+            fence_decision("x", Some(0), 1000, Some(7), None, none),
+            Some("uid 0")
+        );
+        assert_eq!(
+            fence_decision("x", Some(1000), 1000, Some(7), None, none),
+            Some("the account this run executes as")
+        );
+        // A known login uid needs no lookup.
+        assert_eq!(
+            fence_decision("x", Some(8), 1000, Some(7), None, none),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]

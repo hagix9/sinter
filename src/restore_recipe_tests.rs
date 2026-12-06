@@ -1377,3 +1377,31 @@ fn restore_commands_are_not_reachable_through_mcp() {
     let src = include_str!("operate/policy.rs");
     assert!(!src.contains("restore_recipe::"));
 }
+
+/// P0 audit LOW-3: a forged account whose home or shell carries template
+/// braces is refused like a path with braces; nothing is written.
+#[test]
+fn template_braces_in_an_account_home_or_shell_are_refused() {
+    for (home, shell) in [
+        ("/home/{{ facts.x }}", "/bin/bash"),
+        ("/home/alice", "/bin/{% x %}"),
+        ("/home/alice}}", "/bin/bash"),
+    ] {
+        let build = |w: &mut ContainerWriter<Vec<u8>>| {
+            w.entry(&entry(0, "/srv/u", Kind::Dir, None)).unwrap();
+            let mut a = account("alice", 1001, AccountState::NoPassword);
+            a.home = home.to_string();
+            a.shell = shell.to_string();
+            w.account(&a).unwrap();
+        };
+        let fx = fx();
+        let mut h = header(&fx, &["/srv/u"]);
+        h.selections.users = vec!["alice".into()];
+        let (a, sha) = artifact(&fx, "u.age", &h, build);
+        let r = run(&fx, &args(&fx, &a, Some(&sha)));
+        assert_ne!(exit(&r), 0, "{home} {shell}");
+        assert!(err_msg(&r).contains("template braces"), "{}", err_msg(&r));
+        assert!(!fx.dir.path().join("out").join(RECIPE_FILE).exists());
+        assert!(staging_left(&fx).is_empty());
+    }
+}

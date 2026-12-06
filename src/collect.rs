@@ -211,6 +211,11 @@ thread_local! {
     pub(crate) static TEST_STOP_AFTER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     // A scripted write limit of the ciphertext file (disk full, unit tests only).
     pub(crate) static TEST_WRITE_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    // A scripted transient write failure (P0 audit MEDIUM-1): the n-th
+    // write call of the ciphertext file (1-based) fails once with ENOSPC,
+    // later calls succeed. TEST_WRITE_CALLS counts the calls of a run.
+    pub(crate) static TEST_WRITE_FAIL_CALL: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_WRITE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct Clock {
@@ -249,6 +254,16 @@ impl Write for FileOut<'_> {
         #[cfg(test)]
         if let Some(limit) = TEST_WRITE_LIMIT.with(|c| c.get()) {
             if self.written + buf.len() as u64 > limit {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+        }
+        #[cfg(test)]
+        {
+            let n = TEST_WRITE_CALLS.with(|c| {
+                c.set(c.get() + 1);
+                c.get()
+            });
+            if TEST_WRITE_FAIL_CALL.with(|c| c.get()) == Some(n) {
                 return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
             }
         }
@@ -2126,9 +2141,10 @@ impl Engine {
                 if let Err(r) = self.fill_attrs(&mut e, &x, item.as_) {
                     return Ok(Some((r, None, true)));
                 }
-                if w.entry(&e).is_err() {
+                if w.entry_fits(&e).is_err() {
                     return Ok(Some((Reason::OverLimit, None, true)));
                 }
+                w.entry(&e).map_err(write_err)?;
                 Ok(None)
             }
             'l' => {
@@ -2155,9 +2171,10 @@ impl Engine {
                     }
                     None => return Ok(Some((Reason::Unreadable, None, true))),
                 }
-                if w.entry(&e).is_err() {
+                if w.entry_fits(&e).is_err() {
                     return Ok(Some((Reason::OverLimit, None, true)));
                 }
+                w.entry(&e).map_err(write_err)?;
                 Ok(None)
             }
             _ => {
@@ -2303,9 +2320,13 @@ impl Engine {
         if let Err(r) = self.fill_attrs(e, &x, item.as_) {
             return Ok(Some((r, Some(class), true)));
         }
-        if w.entry(e).is_err() {
+        // Shape and limits only, before anything is written (P0 audit
+        // MEDIUM-1): a write failure after this is fatal, never over_limit.
+        if w.entry_fits(e).is_err() {
             return Ok(Some((Reason::OverLimit, Some(class), true)));
         }
+        w.entry(e)
+            .map_err(|e| failed(format!("the artifact could not be written ({})", e.what)))?;
         w.data(&bytes)
             .map_err(|e| failed(format!("the artifact could not be written ({})", e.what)))?;
         Ok(None)
