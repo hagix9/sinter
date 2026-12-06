@@ -699,6 +699,12 @@ resources:
   自分の `when` で飛ばされたリソースの register を読んでも、`undefined register` のエラーには
   なりません。読む側のリソースは失敗ではなく、飛ばされたリソースへの依存によって blocked に
   なります（`allow_skipped: true` なら実行されます）。
+- 既知の制限（v1.18.0）: レシピ全体の `env:` に書いた `registers.*` の参照は、後で
+  `with.env` に合成されるため、読み込み時に生成元への直接の `depends_on` を検査しません。
+  順序によっては実行時に `undefined register` のエラーになるので、生成元を `depends_on` に
+  書いてください。bundle の plan では、同じホストで先に plan したレシピの変更を
+  `observed.*` の古さの判定に含めません（probes と facts と同じ制限）。そのため plan が
+  apply の観測と違う値を既知として表示することがあります。apply は常に自分で観測します。
 
 ## v1.18.0 の機能を使える場所
 

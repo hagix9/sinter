@@ -754,6 +754,15 @@ resources:
   of a producer skipped by its own `when` is no longer an `undefined register`
   error: the reading resource is blocked by its dependency on the skipped
   producer instead of failing (it runs with `allow_skipped: true`).
+- Known limitations (v1.18.0): a `registers.*` reference in the recipe-level
+  `env:` is not checked for a direct `depends_on` on its producer when the
+  recipe loads (it is merged into `with.env` later), so such a resource can
+  fail at run time with `undefined register` depending on order; declare
+  `depends_on` on the producer. In a bundle plan, the staleness of
+  `observed.*` does not take into account changes planned by an earlier
+  recipe of the bundle on the same host (the same limit as probes and
+  facts), so a plan may show a known value that apply will observe
+  differently; apply always observes for itself.
 
 ## Where each v1.18.0 feature can be used
 
