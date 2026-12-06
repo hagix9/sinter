@@ -1,0 +1,190 @@
+{
+  "schema": "sinter-tunnel-smoke-cases/1",
+  "note": "LOW-TEST-1 (remaining plan section 12.1 L15): one entry per recipe. expect is accepted, refused, succeeded (runner only) or skip; reason_any lists substrings of which one must occur in the refusal reason (case-insensitive). To add a case (for example a W1 or R1 refusal), add an entry: the smoke publishes the recipe, requests it through MCP, forges a request for the approver and a test-signed snapshot for the runner, and checks each stage against this table.",
+  "cases": [
+    {
+      "id": "plain",
+      "title": "a plain file recipe: accepted on every stage, applied by the runner",
+      "design": "ADR 0005 section 4; the control case of the smoke",
+      "recipe": "version: 1\nresources:\n  - id: plain-conf\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/plain.conf\n      content: \"tunnel smoke plain\\n\"\n      owner: root\n      group: root\n      mode: \"0644\"\n",
+      "target_file": "/etc/sinter-smoke/target/plain.conf",
+      "target_content": "tunnel smoke plain\n",
+      "stages": {
+        "request": {
+          "expect": "accepted"
+        },
+        "approver": {
+          "expect": "accepted"
+        },
+        "runner": {
+          "expect": "succeeded"
+        },
+        "local_request": {
+          "expect": "accepted"
+        }
+      }
+    },
+    {
+      "id": "probe-f3",
+      "title": "a recipe that declares a probe (F3 option B)",
+      "design": "vars-facts-when-register-template.md section 10 (F3); Owner decision 2026-12-06 #4 section 3.4",
+      "recipe": "version: 1\nprobes:\n  data:\n    type: postgresql_data_dir\n    path: /var/lib/pgsql/17/data\n    major_version: 17\nresources:\n  - id: probe-conf\n    type: file\n    when: probes.data.state == \"absent\"\n    with:\n      path: /etc/sinter-smoke/target/probe-f3.conf\n      content: \"x\\n\"\n      owner: root\n      group: root\n      mode: \"0644\"\n",
+      "target_file": "/etc/sinter-smoke/target/probe-f3.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: probes"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: probes"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: probes"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: probes"
+          ]
+        }
+      }
+    },
+    {
+      "id": "command",
+      "title": "a command resource",
+      "design": "ADR 0003 section 5.3; remaining plan section 12.1 L13",
+      "recipe": "version: 1\nresources:\n  - id: cmd\n    type: command\n    with:\n      program: /usr/bin/touch\n      args: [\"/etc/sinter-smoke/target/command.conf\"]\n",
+      "target_file": "/etc/sinter-smoke/target/command.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "command resources are never run through the tunnel"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "command resources are never run through the tunnel"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "command resources are never run through the tunnel"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "approval_unusable"
+          ]
+        }
+      }
+    },
+    {
+      "id": "plugin",
+      "title": "a Resource Plugin recipe",
+      "design": "ADR 0005 section 11 M-8; plugin-platform.md (MCP/Tunnel plugin-operation refusal)",
+      "recipe": "version: 1\nplugins:\n  - { id: firewalld, version: 0.3.0 }\nresources:\n  - id: fw-http\n    type: firewalld.service\n    with: { zone: public, service: http, state: present }\n",
+      "target_file": null,
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"plugins:\""
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"plugins:\""
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"plugins:\""
+          ]
+        },
+        "local_request": {
+          "expect": "skip",
+          "why": "a local approval may bind a plugin recipe (fw03 risk-approved-apply); not a refusal on that path"
+        }
+      }
+    },
+    {
+      "id": "template-syntax2",
+      "title": "a syntax 2 template ({{ }} and {% %} body from a source file)",
+      "design": "vars-facts-when-register-template.md section 14 (T1): refused through the tunnel by its source",
+      "recipe": "version: 1\nresources:\n  - id: t2\n    type: template\n    with:\n      path: /etc/sinter-smoke/target/template-syntax2.conf\n      source: template-syntax2.conf.tmpl\n      syntax: 2\n      vars: { l: [a] }\n",
+      "target_file": "/etc/sinter-smoke/target/template-syntax2.conf",
+      "files": {
+        "template-syntax2.conf.tmpl": "{% for x in template.l %}{{ x }}{% endfor %}\n"
+      },
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"source:\""
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"source:\""
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "may not use \"source:\""
+          ]
+        },
+        "local_request": {
+          "expect": "skip",
+          "why": "a local approval binds controller files (SR1); not a refusal on that path"
+        }
+      }
+    },
+    {
+      "id": "interpolated-mode",
+      "title": "a {{ }} interpolation in a value the tunnel needs as a literal",
+      "design": "ADR 0005 P0-R2 S-1; E0 keeps the literal requirements (operate tests e0_new_syntax_keeps_the_literal_requirements)",
+      "recipe": "version: 1\nvars:\n  m:\n    value: \"0644\"\nresources:\n  - id: interp-conf\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/interpolated-mode.conf\n      content: \"x\\n\"\n      mode: \"{{ vars.m }}\"\n",
+      "target_file": "/etc/sinter-smoke/target/interpolated-mode.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "mode must be a quoted four-digit octal string"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "mode must be a quoted four-digit octal string"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "mode must be a quoted four-digit octal string"
+          ]
+        },
+        "local_request": {
+          "expect": "skip",
+          "why": "the literal requirement is a tunnel policy rule"
+        }
+      }
+    }
+  ]
+}
