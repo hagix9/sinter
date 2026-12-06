@@ -1797,6 +1797,8 @@ If Sinter cannot perform the required inspection, it also refuses content replac
 
 It must not silently treat inspection failure as absence or silently discard security-relevant metadata.
 
+Attribute rule (one judgement for content replacement, the §23 parent walk and encrypted collection, `Xattrs::unsafe_attr`): ACLs, `trusted.*` and `security.*` attributes are refused, except, by exact name, the SELinux label `security.selinux` (preserved on replacement) and `security.sehash` (v1.18.0 migration design R3 F-6). `security.sehash` is the digest `restorecon`/`setfiles -D` records on a directory of the specfile entries used to label its tree; it needs CAP_SYS_ADMIN to write, grants or changes no access and no labelling permission, and is not security-relevant metadata in the sense above. It is not copied to a replacement object (a stale digest would only make a later `restorecon -D` skip a relabel); restorecon recomputes it. `user.*` attributes are preserved.
+
 24.5 Atomic publication
 
 Regular-file content replacement requires same-filesystem atomic rename semantics.

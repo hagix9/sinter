@@ -943,14 +943,13 @@ fn sudo_conf_plugins(text: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// An attribute that may grant access beyond the mode bits: a directory
-/// carrying one gives its children no trust (design §5.2, DESIGN §23, R3
-/// F-6). The judgement is the collection ancestor rule
-/// ([`crate::targetfs::Xattrs::collection_unsafe_attr`]): the SELinux label
-/// and the `security.sehash` digest written by restorecon are accepted;
-/// ACLs, `trusted.*` and every other `security.*` attribute are not (fail
-/// closed: unknown meaning). `user.*` attributes grant no access.
+/// carrying one gives its children no trust (design §5.2, DESIGN §23). The
+/// judgement is the shared one of apply and the parent walk
+/// ([`crate::targetfs::Xattrs::unsafe_attr`]): the SELinux label and the
+/// `security.sehash` digest are accepted (R3 F-6); ACLs, `trusted.*` and
+/// every other `security.*` attribute are not. `user.*` grants no access.
 fn access_attr(x: &crate::targetfs::Xattrs) -> bool {
-    x.collection_unsafe_attr().is_some()
+    x.unsafe_attr().is_some()
 }
 
 /// The trust of a directory for its children (design §5.2).
@@ -1115,7 +1114,7 @@ impl Engine {
 
     /// The trust of the root's parent from the DESIGN §23 ancestor walk.
     fn ancestor_trust(&mut self, root: &str) -> Result<Trust> {
-        let r = self.fs.check_trusted_parents_for_collection(root);
+        let r = self.fs.check_trusted_parents(root);
         let (shared, writable) = self.fs.collect_parent_flags();
         let tree = self.fs.tree_identity().cloned();
         self.fs.clear_identity();
