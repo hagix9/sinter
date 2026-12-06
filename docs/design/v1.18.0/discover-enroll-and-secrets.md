@@ -4,6 +4,15 @@ Status: **DESIGN ONLY, 2026-12-03, revision R2 (after the independent audit
 `AUDIT-DISCOVER-DESIGN.md`, CONDITIONAL GO, and its re-check
 `RECHECK-DISCOVER-DESIGN.md`, GO; every finding is answered in §19).
 Nothing implemented, nothing scheduled.**
+
+> **Superseded in part by Owner #5 (2026-12-06, Owner instruction
+> 2026-12-06 #5).** The migration scope (encrypted file/directory
+> collection including SSH private keys with explicit permission, selective
+> password hashes, safe restore, enroll-equivalent additions) moves into
+> v1.18.0 and is designed in `migration-collect-restore.md` (MIG-E0). Where
+> this document conflicts with it, that document wins; the conflicting
+> passages below carry dated notes. The old text is kept for the record.
+
 Base: worktree HEAD `1c11eb4` (v1.17.0 line + v1.18.0 P0 work). It extends
 DESIGN §46 (`sinter discover`) and proposes updates to FR-025 and FR-067
 (§15); the ledgers are updated by the lead, not by this document. It does
@@ -318,6 +327,15 @@ recorded as `suggested` with the evidence and never generate a handler.
   `--include-password-hash`, which reads one shadow record through `getent`,
   never the file.
 
+> **2026-12-06, superseded by Owner #5 for encrypted collection:** the deny
+> list above still governs plaintext discover and `files-auto`. Encrypted
+> collection (`--secrets encrypt`) instead uses the forbidden set and the
+> permission-gated classes of `migration-collect-restore.md` §6: shadow,
+> gshadow, their backups and `opasswd` stay never collected (also by inode);
+> SSH keys, other private keys, `/etc/ssl/private`, `/etc/pki/tls/private` and
+> `/etc/letsencrypt` become collectable with the explicit permissions defined
+> there.
+
 ## 6. B. Separating collection from recipe generation
 
 ### 6.1 Snapshot (versioned intermediate data)
@@ -365,6 +383,12 @@ Rules:
   the snapshot is no more sensitive than today's recipe plus provenance,
   and whole-snapshot encryption would make `verify`/`render` need an
   identity.
+
+> **2026-12-06, superseded in part by Owner #5:** for v1.18.0 the snapshot
+> is one JSON file written by `--snapshot FILE`, which links encrypted
+> artifacts by id and ciphertext digest instead of holding `secrets/*.age`
+> (`migration-collect-restore.md` §13). The directory layout, `MANIFEST.sha256`
+> and the offline commands of §6.2 remain deferred (D2 partial).
 
 ### 6.2 Offline generation and checks
 
@@ -612,6 +636,18 @@ Whether a later stage may collect them for purpose A is Owner decision
 OD-DSC-10 (§17); changing it would change FR-025's condition and §46.3,
 and this document does not propose that.
 
+> **2026-12-06, superseded by Owner #5 (OD-DSC-10 decided):** the SSH key
+> ban above no longer holds. Default stays "not collected". User SSH private
+> keys (single files or a whole `~/.ssh`) are collected only with
+> `--allow-private-keys`; SSH host private keys additionally need
+> `--allow-host-keys` and purpose `restore`, are for same-server migration
+> or recovery only, and are never restored for purpose `deploy` or to a host
+> with another label. Collection and restore permissions are separate. FR-025's
+> condition and DESIGN §46.3 are updated consistently with the texts drafted
+> in `migration-collect-restore.md` §16 (applied in MIG-E6). The per-item
+> confirmation steps (2)–(3) above are replaced by whole-artifact encryption
+> with permission-gated classes (that document §6, §9).
+
 ### 11.2 Secret classes
 
 "Retrievable" and "restorable" are separate columns. Privilege: what the
@@ -631,6 +667,16 @@ read needs on the target. The class list is closed and owned by Core.
 | `kerberos_keytab`, `wireguard_key`, other machine-bound keys | keytabs, interface keys | — | — | — | **never collected** |
 | `age_identity` | age/Sinter identities, age plugin identities | — | — | — | **never collected** |
 | plugin-declared | a plugin's `secret_refs` (§9.1) | file read | as above | the plugin's `secret` field or `file` | must map to one Core class; Core's disposition is the upper bound (§9.1) |
+
+> **2026-12-06, superseded by Owner #5 (rows `ssh_user_key`, `ssh_host_key`,
+> and for encrypted collection also `kerberos_keytab`, `wireguard_key`,
+> `age_identity`):** these are no longer "never collected". In
+> `migration-collect-restore.md` §6.2 they map to `private_key` (needs
+> `--allow-private-keys`) or `host_identity` (SSH host keys and
+> `/etc/krb5.keytab`: needs `--allow-private-keys --allow-host-keys` and
+> purpose `restore`), restored through `file` + `{secret}`. `samba_credentials`
+> stays never collected; `password_hash` keeps its row with the states of that
+> document §7. The per-class `--secret-class` declaration is dropped.
 
 ### 11.3 Purpose and disposition
 
@@ -655,6 +701,13 @@ what to set), `never` (収集しない).
 A selection whose class has `regenerate`, `reconfigure` or `never` for the
 chosen purpose is refused before contact (exit 2) with the disposition and
 what to do instead.
+
+> **2026-12-06, superseded by Owner #5:** the row `ssh_user_key`,
+> `ssh_host_key`, … "never / never / never" no longer applies to SSH keys.
+> For encrypted collection: user SSH keys = carry for `restore` and `deploy`
+> with `--allow-private-keys`; SSH host keys = carry for `restore` only, with
+> both permissions and an equal target label, never for `deploy`; purpose
+> `common` is deferred with D4 (`migration-collect-restore.md` §6.2, §9.1).
 
 ### 11.4 Class determination (fail closed; audit H-2)
 
@@ -716,6 +769,15 @@ the confirmed selection cannot be completed: the run ends non-zero. With
 OD-DSC-11 (a) the operator runs the collection again and confirms the
 corrected selection; with (b) a new preview and a new signature are
 needed (audit N-2).
+
+> **2026-12-06, superseded by Owner #5:** step 1's refusal of every deny-list
+> path by `--include-secret` and step 2's mandatory `--secret-class` no
+> longer apply to encrypted collection. `--include-secret` accepts files and
+> directories; classes are detected (path rules before contact, content rules
+> after the read) and fail closed to the stricter class; only the forbidden
+> set is refused unconditionally (`migration-collect-restore.md` §6). The
+> content table of step 3 survives as the detection table of that document
+> §6.2, where a match requires a permission instead of refusing.
 
 ### 11.5 Reading and encrypting without a plaintext file
 
@@ -938,6 +1000,14 @@ Publication on the controller (one order; audit L-3):
    (as today's partial-publish report); nothing is removed silently, and
    no plaintext exists anywhere to clean up.
 
+> **2026-12-06, superseded by Owner #5:** collection no longer writes one
+> `.age` per secret plus a recipe. It writes one streaming age artifact with a
+> strict container and a non-secret sidecar; per-entry `.age` files and the
+> `{ secret: … }` references are produced later, offline, by
+> `sinter secrets restore-recipe` (`migration-collect-restore.md` §8, §11).
+> The publication rules (exclusive, no plaintext anywhere, partial failures
+> named) are kept.
+
 ### 11.9 Selection and preview
 
 - `--include-secret PATH` (exact absolute path, repeatable, no globs),
@@ -980,6 +1050,12 @@ Publication on the controller (one order; audit L-3):
     means: new preview, new signature.
 - In default exclude mode the report lists each excluded secret with its
   class and the `--include-secret` line that would select it (path only).
+
+> **2026-12-06, superseded by Owner #5:** `--include-secret` takes files and
+> directories (recursive), `--exclude-secret` globs are added, and
+> `--secret-class` is dropped. OD-DSC-11 is decided as (a): `--secrets
+> encrypt` performs its own preview and TTY confirmation in the same run;
+> option (b) is deferred (`migration-collect-restore.md` §9.1, §9.4).
 
 ### 11.10 Confirmation and who can trigger collection (audit H-4)
 
@@ -1027,6 +1103,14 @@ with the allow-list protects only if both hold on the controller:
 **If these preconditions cannot be met, choose (b)**, with the signing key
 outside the operating account (hardware token or another account).
 
+> **2026-12-06, decided under Owner #5** ("explicit local CLI operation by an
+> authorised administrator"): (a) TTY confirmation for every encrypted
+> collection; the root-owned recipient allow-list is mandatory when private
+> keys, host keys or password hashes are selected, and enforced when present
+> otherwise (OD-DSC-13). (b) is deferred, so non-interactive collection is not
+> offered. The preconditions above stay documented operator duties
+> (`migration-collect-restore.md` §9.4).
+
 ### 11.11 Not allowed
 
 - No route from MCP, `sinter serve`, the tunnel, tunnel apply or an AI
@@ -1067,6 +1151,15 @@ outside the operating account (hardware token or another account).
 | confirmation | per OD-DSC-11: (a) TTY confirmation only (recommended; no option), or (b) `--secrets-approval FILE` with an Owner-signed selection; a non-interactive `--secrets-confirm DIGEST` alone is **not** offered |
 | `--identity FILE` (render, diff) | in-memory comparison of encrypted secrets (§7.2, §8) |
 | `sinter snapshot verify\|explain\|render\|diff` | offline discover-snapshot commands; never contact a host |
+
+> **2026-12-06, superseded in part by Owner #5:** the v1.18.0 CLI for the
+> migration scope is in `migration-collect-restore.md` §9: `--include-secret`
+> (files and directories), `--exclude-secret`, `--allow-private-keys`,
+> `--allow-host-keys`, `--secret-purpose restore|deploy`, `--secrets-output`,
+> `--snapshot FILE`, `--procedure FILE`; no `--secret-class`; restore through
+> `sinter secrets inspect` and `sinter secrets restore-recipe`. The rows for
+> `files-auto`, globs on `--include-path`, `--exclude-path`, `--snapshot-dir`,
+> `--identity` on render/diff and `sinter snapshot …` remain deferred.
 
 ## 13. Verification plan (plan only; no VM started for this design)
 
@@ -1158,6 +1251,15 @@ map must list the new areas.
 - **later**: D4 + S3; D3 + S2 following the plugin platform stages; KVM and
   AWS discover belong to the provider designs (ADR 0006).
 
+> **2026-12-06, superseded by Owner #5 (OD-DSC-1 partly superseded):**
+> v1.18.0 now implements the MIG-E series: S1 in revised form (encrypted
+> file/directory collection with explicit key permissions, selective password
+> hashes) plus restore (new), D2 partially (single snapshot file), D1
+> partially (RPM manual packages on measured OS versions only), S0 partially.
+> D3 + S2, D4 + S3, D5 + S4 and the rest of D1/D2 stay in the v1.19.0 candidate
+> or later. Item-level status: `migration-collect-restore.md` §14.2. None of
+> D1–D5/S0–S4 is complete as a whole.
+
 ## 15. FR-025 and FR-067: proposed ledger update (for the lead)
 
 No new FR number is proposed; the comparison and secret items stay inside
@@ -1183,6 +1285,11 @@ the two existing entries. The register is Japanese; the lead translates.
   If the Owner later decides OD-DSC-10 in favour of SSH keys for restore,
   that condition and DESIGN §46.3 must be changed explicitly in the same
   change; this proposal does not do it.
+
+  > **2026-12-06, superseded by Owner #5:** OD-DSC-10 is decided in favour
+  > of explicit permission. The replacement condition for FR-025 and the
+  > replacement DESIGN §46.3 are drafted in `migration-collect-restore.md`
+  > §16 and applied together in MIG-E6.
 - **FR-067 (recipe candidates)** — status text proposal: "PARTIAL
   (`sinter discover --output`). Designed extension (same document): offline
   render from snapshots with untrusted re-validation (D2), generated
@@ -1285,6 +1392,22 @@ the two existing entries. The register is Japanese; the lead translates.
 | OD-DSC-13 | Recipient allow-list optional or mandatory | mandatory when (a) of OD-DSC-11 is chosen |
 | OD-DSC-14 | sudo output logging or session recording that cannot be ruled out (also for a root login) | refuse (safer); alternative: warn in the confirmation |
 | OD-DSC-15 | (D3) may TLS keys at paths named by a first-party plugin's `secret_refs` (outside the two TLS key directories) become collectable? (audit N-7) | not in S1; decide with D3, with the same path-component and format checks |
+
+> **Status update 2026-12-06 (Owner #5; details in
+> `migration-collect-restore.md`):**
+>
+> | Id | New status |
+> |---|---|
+> | OD-DSC-1 | **partly superseded**: the MIG-E scope (S1 revised, restore, D1/D2/S0 partial) is in v1.18.0; the rest stays v1.19.0 candidate or later (§14.2 there) |
+> | OD-DSC-6 | applied: 1–16 recipients |
+> | OD-DSC-8 | applied: `harden_process` failure stops collection and restore-recipe |
+> | OD-DSC-10 | **superseded**: SSH private keys collectable and restorable with explicit permission; host keys need an additional permission, purpose `restore`, an equal target label, and are never restored for `deploy`; default stays not collected |
+> | OD-DSC-11 | **decided**: explicit local CLI by an authorised administrator; (a) TTY confirmation for every encrypted collection; (b) deferred |
+> | OD-DSC-12 | adopted as proposed for the RPM query (measured log appends acceptable) |
+> | OD-DSC-13 | adopted: allow-list mandatory when keys or password hashes are selected, enforced when present otherwise |
+> | OD-DSC-14 | adopted as proposed: refuse when recording is detected or cannot be ruled out |
+> | OD-DSC-2, -3, -4, -5, -7, -15 | unchanged (belong to deferred stages) |
+> | OD-DSC-9 | unchanged in spirit: the MIG-E series has an independent design audit and a P0 security audit (Owner #5 §12, §14) |
 
 ## 18. NOT VERIFIED (design time)
 
