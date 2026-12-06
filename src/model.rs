@@ -1905,6 +1905,8 @@ fn validate_declaration_shape_inner(
     match d.type_.as_str() {
         "file" => {
             validate_with_fields(&d.with, FILE_FIELDS, ctx)?;
+            validate_on_conflict(&d.with, ctx)?;
+            crate::restore_recipe::validate_source_host(&d.with, ctx)?;
             validate_path_state(&d.with, "file", ctx)?;
             require_static_string_field(&d.with, "path", ctx, field_sensitive("path"))?;
             require_optional_static_string(&d.with, "source", ctx, field_sensitive("source"))?;
@@ -1923,6 +1925,7 @@ fn validate_declaration_shape_inner(
         }
         "directory" => {
             validate_with_fields(&d.with, DIR_FIELDS, ctx)?;
+            validate_on_conflict(&d.with, ctx)?;
             validate_path_state(&d.with, "directory", ctx)?;
             // A literal: whether missing parents may be created is decided
             // by the recipe text, never by a value computed at run time.
@@ -1947,6 +1950,7 @@ fn validate_declaration_shape_inner(
         }
         "link" => {
             validate_with_fields(&d.with, LINK_FIELDS, ctx)?;
+            validate_on_conflict(&d.with, ctx)?;
             require_static_string_field(&d.with, "path", ctx, field_sensitive("path"))?;
             require_optional_static_string(&d.with, "target", ctx, field_sensitive("target"))?;
             validate_path_state(&d.with, "link", ctx)?;
@@ -3161,6 +3165,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 "file" => {
                     staged(&mut stage, Stage::ValueFree, || {
                         validate_with_fields(&r.with, FILE_FIELDS, &resource_ctx)?;
+                        validate_on_conflict(&r.with, &resource_ctx)?;
+                        crate::restore_recipe::validate_source_host(&r.with, &resource_ctx)?;
                         if let Some(v) = r.with.get("validate") {
                             validate_validate_spec(v, &resource_ctx)?;
                         }
@@ -3230,7 +3236,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 }
                 "directory" => {
                     staged(&mut stage, Stage::ValueFree, || {
-                        validate_with_fields(&r.with, DIR_FIELDS, &resource_ctx)
+                        validate_with_fields(&r.with, DIR_FIELDS, &resource_ctx)?;
+                        validate_on_conflict(&r.with, &resource_ctx)
                     })?;
                     let path = staged_field(&mut stage, &tol, "path", || {
                         let path = static_string(
@@ -3250,7 +3257,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 }
                 "link" => {
                     staged(&mut stage, Stage::ValueFree, || {
-                        validate_with_fields(&r.with, LINK_FIELDS, &resource_ctx)
+                        validate_with_fields(&r.with, LINK_FIELDS, &resource_ctx)?;
+                        validate_on_conflict(&r.with, &resource_ctx)
                     })?;
                     let path = staged_field(&mut stage, &tol, "path", || {
                         let path = static_string(
@@ -4687,6 +4695,26 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             d
         ));
     }
+    // v1.18.0 MIG-E4 (design §11.6, R1 L-4): a declared backup that covers
+    // a secret `file` copies the current target file in plaintext into the
+    // backup store before the secret is written. A warning, not a refusal.
+    {
+        let declared: Vec<String> = state.backups.iter().map(|(p, _)| p.clone()).collect();
+        for fr in &frozen {
+            if fr.type_ != "file" || !(fr.sensitive || fr.secret.is_some()) {
+                continue;
+            }
+            if let Some(p) = &fr.path {
+                if crate::restore_recipe::backup_covers(&declared, p) {
+                    warnings.push(format!(
+                        "{}: {}",
+                        fr.id,
+                        crate::restore_recipe::BACKUP_SECRET_WARNING
+                    ));
+                }
+            }
+        }
+    }
     for fr in &frozen {
         // T1: `syntax: 2` evaluates `with.vars` (OD-T2).
         if fr.type_ != "template" || crate::resources::template_syntax(&fr.with) == Ok(2) {
@@ -5675,10 +5703,53 @@ fn validate_with_fields(with: &BTreeMap<String, Value>, allowed: &[&str], ctx: &
 }
 
 pub const FILE_FIELDS: &[&str] = &[
-    "path", "state", "content", "source", "owner", "group", "mode", "validate",
+    "path",
+    "state",
+    "content",
+    "source",
+    "owner",
+    "group",
+    "mode",
+    "validate",
+    // v1.18.0 MIG-E4 (design `migration-collect-restore.md` §11.3, §8.4).
+    "on_conflict",
+    "source_host",
 ];
-pub const DIR_FIELDS: &[&str] = &["path", "state", "owner", "group", "mode", "parents"];
-pub const LINK_FIELDS: &[&str] = &["path", "target", "state"];
+pub const DIR_FIELDS: &[&str] = &[
+    "path",
+    "state",
+    "owner",
+    "group",
+    "mode",
+    "parents",
+    "on_conflict",
+];
+pub const LINK_FIELDS: &[&str] = &["path", "target", "state", "on_conflict"];
+
+/// `on_conflict` of `file`, `directory` and `link` (v1.18.0 MIG-E4, design
+/// `migration-collect-restore.md` §11.3): what apply does when the object
+/// already exists and differs from the declared state. `replace` (the
+/// default, today's behaviour) or `refuse` (plan reports the conflict and
+/// apply fails the resource before any change). Only a literal is accepted,
+/// so the value that runs is the value written.
+pub const ON_CONFLICT_KEY: &str = "on_conflict";
+
+/// Validate `on_conflict` (absent, or the literal `replace` / `refuse`).
+pub(crate) fn validate_on_conflict(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+    match with.get(ON_CONFLICT_KEY) {
+        None => Ok(()),
+        Some(Value::Str(s)) if s == "replace" || s == "refuse" => Ok(()),
+        Some(_) => Err(SinterError::schema(format!(
+            "{}: on_conflict must be the literal replace or refuse",
+            ctx
+        ))),
+    }
+}
+
+/// Whether a resource declares `on_conflict: refuse` (validated at load).
+pub(crate) fn on_conflict_refuses(with: &BTreeMap<String, Value>) -> bool {
+    matches!(with.get(ON_CONFLICT_KEY), Some(Value::Str(s)) if s == "refuse")
+}
 pub const TEMPLATE_FIELDS: &[&str] = &[
     "path", "state", "source", "owner", "group", "mode", "vars", "validate", "syntax",
 ];
@@ -5765,6 +5836,9 @@ pub const USER_FIELDS: &[&str] = &[
     "create_home",
     "system",
     "password_hash",
+    // v1.18.0 MIG-E3 (design `migration-collect-restore.md` §7.3).
+    "password_locked",
+    "password_aging",
 ];
 
 #[cfg(test)]

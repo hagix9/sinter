@@ -135,6 +135,108 @@ pub(crate) fn classify(field: &str) -> Stored<'_> {
     }
 }
 
+/// The format class of a hash text (without any lock prefix), for reports
+/// and the collection's ACCOUNT record (v1.18.0 MIG-E3, design
+/// `migration-collect-restore.md` §7.1). Only the method identifier is
+/// looked at; the result is a fixed name and never contains any part of
+/// the value. Sinter never analyses, guesses or converts a hash (O§6).
+pub fn format_class(hash: &str) -> &'static str {
+    if format_of(hash) == Some(Format::Yescrypt) {
+        return "yescrypt";
+    }
+    if format_of(hash) == Some(Format::Sha512) {
+        return "sha512crypt";
+    }
+    let id = hash
+        .strip_prefix('$')
+        .and_then(|r| r.split('$').next())
+        .unwrap_or("");
+    match id {
+        "y" => "yescrypt_malformed",
+        "6" => "sha512crypt_malformed",
+        "5" => "sha256crypt",
+        "1" => "md5crypt",
+        "2a" | "2b" | "2x" | "2y" => "bcrypt",
+        "gy" => "gost_yescrypt",
+        "7" => "scrypt",
+        "sha1" => "sha1crypt",
+        "md5" => "sunmd5",
+        _ if !hash.starts_with('$') && hash.len() == 13 && all_b64(hash) => "descrypt",
+        _ if hash.starts_with('_') && hash.len() == 20 && all_b64(&hash[1..]) => "bsdicrypt",
+        _ => "unknown",
+    }
+}
+
+/// A stored shadow password field (field 2) as the encrypted collection
+/// records it (design §7.1). The lock prefix is split off: a carried hash
+/// never contains `!`, and the lock is a separate, non-secret flag.
+// Consumed by the collection side (MIG-E2); restore uses `stored_lock`.
+#[allow(dead_code)]
+#[derive(PartialEq, Eq)]
+pub(crate) enum Collected<'a> {
+    /// `$y$`/`$6$` accepted by [`parse_secret`], possibly locked (`!`/`!!`).
+    Hash {
+        locked: bool,
+        format: Format,
+        value: &'a str,
+    },
+    /// Another crypt format (never carried); `class` is [`format_class`].
+    Unsupported { locked: bool, class: &'static str },
+    /// `!`, `!!`, `*`, `!*`, `*LK*`, ...: no usable password.
+    NoPassword,
+    /// An empty field.
+    Empty,
+}
+
+impl std::fmt::Debug for Collected<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Collected::Hash { locked, format, .. } => write!(
+                f,
+                "Hash {{ locked: {}, format: {:?}, value: [redacted] }}",
+                locked, format
+            ),
+            Collected::Unsupported { locked, class } => {
+                write!(f, "Unsupported {{ locked: {}, class: {} }}", locked, class)
+            }
+            Collected::NoPassword => f.write_str("NoPassword"),
+            Collected::Empty => f.write_str("Empty"),
+        }
+    }
+}
+
+/// Classify a stored field 2 for collection (design §7.1 table).
+#[allow(dead_code)]
+pub(crate) fn classify_for_collection(field: &str) -> Collected<'_> {
+    if field.is_empty() {
+        return Collected::Empty;
+    }
+    match classify(field) {
+        Stored::NoPassword => Collected::NoPassword,
+        Stored::Hash { locked, value } => match format_of(value) {
+            Some(format) => Collected::Hash {
+                locked,
+                format,
+                value,
+            },
+            None => Collected::Unsupported {
+                locked,
+                class: format_class(value),
+            },
+        },
+    }
+}
+
+/// The lock state of a stored field: `Some(true)` when it starts with `!`
+/// (`usermod -L`, `!!` of shadow-utils), `Some(false)` for a usable hash,
+/// `None` when the field holds no password at all (empty, `!`, `*`, ...).
+pub(crate) fn stored_lock(field: &str) -> Option<bool> {
+    match classify(field) {
+        Stored::Hash { locked, .. } => Some(locked),
+        Stored::NoPassword => None,
+    }
+}
+
 /// How the stored field relates to the desired hash.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Relation {
@@ -266,6 +368,65 @@ mod tests {
             relate(&format!("!{}", sha("other")), &h),
             Relation::DiffersLocked
         );
+    }
+
+    #[test]
+    fn collection_split_keeps_the_hash_without_the_lock_prefix() {
+        let h = sha("salt");
+        let y = yes();
+        assert_eq!(
+            classify_for_collection(&h),
+            Collected::Hash {
+                locked: false,
+                format: Format::Sha512,
+                value: &h
+            }
+        );
+        for locked in [format!("!{}", y), format!("!!{}", y)] {
+            match classify_for_collection(&locked) {
+                Collected::Hash {
+                    locked: true,
+                    format: Format::Yescrypt,
+                    value,
+                } => {
+                    assert_eq!(value, y);
+                    assert!(!value.starts_with('!'));
+                    assert!(parse_secret(value.as_bytes()).is_ok());
+                }
+                other => panic!("{:?}", other),
+            }
+        }
+        assert_eq!(classify_for_collection(""), Collected::Empty);
+        for none in ["!", "!!", "*", "!*", "*LK*"] {
+            assert_eq!(classify_for_collection(none), Collected::NoPassword);
+        }
+        let md5 = format!("$1$salt${}", b(22));
+        assert_eq!(
+            classify_for_collection(&format!("!{}", md5)),
+            Collected::Unsupported {
+                locked: true,
+                class: "md5crypt"
+            }
+        );
+        assert_eq!(
+            classify_for_collection(&format!("$5$s${}", b(43))),
+            Collected::Unsupported {
+                locked: false,
+                class: "sha256crypt"
+            }
+        );
+        assert_eq!(format_class("abcdefghijklm"), "descrypt");
+        assert_eq!(format_class(&format!("$2b$12${}", b(53))), "bcrypt");
+        assert_eq!(format_class("$6$short"), "sha512crypt_malformed");
+        assert_eq!(format_class(&y), "yescrypt");
+        assert_eq!(format_class("plain text"), "unknown");
+        // Debug never shows the value.
+        let dbg = format!("{:?}", classify_for_collection(&h));
+        assert!(!dbg.contains(&h[3..]), "{}", dbg);
+        assert_eq!(stored_lock(&h), Some(false));
+        assert_eq!(stored_lock(&format!("!{}", h)), Some(true));
+        assert_eq!(stored_lock("!"), None);
+        assert_eq!(stored_lock(""), None);
     }
 
     #[test]

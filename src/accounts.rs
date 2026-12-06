@@ -29,6 +29,7 @@ use crate::targetfs::TargetFs;
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
+const CHAGE: &str = "/usr/bin/chage";
 const CHPASSWD: &str = "/usr/sbin/chpasswd";
 const GROUPADD: &str = "/usr/sbin/groupadd";
 const GROUPDEL: &str = "/usr/sbin/groupdel";
@@ -147,6 +148,7 @@ pub(crate) fn validate_account_literals(
                 )));
             }
         }
+        validate_password_fence_literals(with, ctx)?;
         if let Some(v) = with.get("group") {
             if !matches!(v, Value::Null) {
                 match v {
@@ -249,6 +251,192 @@ pub(crate) fn validate_account_literals(
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// password lock and aging (v1.18.0 MIG-E3, design
+// `migration-collect-restore.md` §7.3)
+// ---------------------------------------------------------------------------
+
+/// The shadow aging fields 3–8 a `user` may declare in `password_aging`, in
+/// record order. Field 9 (reserved) is never restored.
+pub(crate) const AGING_FIELDS: [&str; 6] = [
+    "last_change",
+    "min_days",
+    "max_days",
+    "warn_days",
+    "inactive_days",
+    "expire_date",
+];
+
+/// The plan dimension names of [`AGING_FIELDS`].
+const AGING_DIMS: [&str; 6] = [
+    "password_aging.last_change",
+    "password_aging.min_days",
+    "password_aging.max_days",
+    "password_aging.warn_days",
+    "password_aging.inactive_days",
+    "password_aging.expire_date",
+];
+
+/// Largest value of an aging field (2^31 - 1).
+const MAX_AGING: i64 = i32::MAX as i64;
+
+/// Shadow fields 3–8: integers, `None` = empty field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Aging(pub [Option<i64>; 6]);
+
+impl Aging {
+    pub(crate) fn expire_date(&self) -> Option<i64> {
+        self.0[5]
+    }
+
+    /// Parse fields 3–8 of a shadow record (each empty or decimal digits).
+    fn from_fields(f: &[&str]) -> Option<Aging> {
+        if f.len() != 6 {
+            return None;
+        }
+        let mut a = [None; 6];
+        for (i, v) in f.iter().enumerate() {
+            if v.is_empty() {
+                continue;
+            }
+            if v.len() > 10 || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let n: i64 = v.parse().ok()?;
+            if n > MAX_AGING {
+                return None;
+            }
+            a[i] = Some(n);
+        }
+        Some(Aging(a))
+    }
+}
+
+/// How a value is written to `chage` (`-1` = empty field).
+fn chage_value(v: Option<i64>) -> String {
+    v.map(|n| n.to_string()).unwrap_or_else(|| "-1".to_string())
+}
+
+fn show_aging_value(v: Option<i64>) -> String {
+    v.map(|n| n.to_string())
+        .unwrap_or_else(|| "empty".to_string())
+}
+
+fn is_password_dim(d: &str) -> bool {
+    d == "password_hash" || d == "password_locked" || d.starts_with("password_aging.")
+}
+
+/// The literal `password_locked` (validated at load).
+fn literal_lock(with: &BTreeMap<String, crate::value::Value>) -> Option<bool> {
+    match with.get("password_locked") {
+        Some(crate::value::Value::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// The literal `password_aging` (validated at load).
+fn literal_aging(with: &BTreeMap<String, crate::value::Value>) -> Option<Aging> {
+    use crate::value::Value;
+    let Some(Value::Map(m)) = with.get("password_aging") else {
+        return None;
+    };
+    let mut a = [None; 6];
+    for (i, k) in AGING_FIELDS.iter().enumerate() {
+        a[i] = match m.get(*k) {
+            Some(Value::Int(n)) if *n >= 0 => Some(*n),
+            _ => None,
+        };
+    }
+    Some(Aging(a))
+}
+
+/// `password_locked` and `password_aging` (design §7.3): optional, both need
+/// `password_hash`, and only literals are accepted (the value that runs is
+/// the value written). `password_aging` is a map of exactly the six fields
+/// of [`AGING_FIELDS`], each an integer 0..=2^31-1, or `-1`/`null` for an
+/// empty field.
+fn validate_password_fence_literals(
+    with: &BTreeMap<String, crate::value::Value>,
+    ctx: &str,
+) -> std::result::Result<(), SinterError> {
+    use crate::value::Value;
+    for key in ["password_locked", "password_aging"] {
+        if with.contains_key(key) && !with.contains_key("password_hash") {
+            return Err(SinterError::schema(format!(
+                "{}: {} requires password_hash",
+                ctx, key
+            )));
+        }
+    }
+    if let Some(v) = with.get("password_locked") {
+        if !matches!(v, Value::Bool(_)) {
+            return Err(SinterError::schema(format!(
+                "{}: password_locked must be the literal true or false",
+                ctx
+            )));
+        }
+    }
+    if let Some(v) = with.get("password_aging") {
+        let Value::Map(m) = v else {
+            return Err(SinterError::schema(format!(
+                "{}: password_aging must be a map of {}",
+                ctx,
+                AGING_FIELDS.join(", ")
+            )));
+        };
+        if m.len() != AGING_FIELDS.len() || !AGING_FIELDS.iter().all(|k| m.contains_key(*k)) {
+            return Err(SinterError::schema(format!(
+                "{}: password_aging must name exactly {}",
+                ctx,
+                AGING_FIELDS.join(", ")
+            )));
+        }
+        for (k, v) in m {
+            match v {
+                Value::Null => {}
+                Value::Int(n) if *n == -1 || (0..=MAX_AGING).contains(n) => {}
+                _ => {
+                    return Err(SinterError::schema(format!(
+                    "{}: password_aging.{} must be an integer 0..{} or -1/null for an empty field",
+                    ctx, k, MAX_AGING
+                )))
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Operating systems on which the `chage` / `usermod -L` forms of the expiry
+/// fence were measured (design §5.6, §7.3, NV-R2): `(os.id, major version)`.
+/// Elsewhere `password_locked` / `password_aging` refuse the user and the
+/// hash is not applied either (a restore that dropped expiry or lock would
+/// widen login). Rocky Linux 10.2 aarch64 (shadow-utils 4.15.0, sudo 1.9.17)
+/// was measured on 2026-12-06: `chpasswd -e` rewrites a locked field as
+/// unlocked and resets the last-change day (hence steps 3 and 4), and
+/// `chage -E 1` denies publickey SSH and NOPASSWD sudo at the PAM account
+/// stage.
+pub(crate) const FENCE_MEASURED_OS: &[(&str, &str)] = &[("rocky", "10")];
+
+/// The fixed refusal of the expiry fence for the connection account, the
+/// `--sudo` invoker, uid 0 or an undeterminable connection account (design
+/// §7.3, R2 RH-1). No option relaxes it.
+pub(crate) const FENCE_ACCOUNT_REFUSAL: &str = "the expiry fence cannot be applied to the account \
+     used to connect or to uid 0; nothing was changed. Connect with another administrative account \
+     and run plan/apply again, or set the password, lock and aging at the console with \
+     chpasswd -e, usermod -L and chage";
+
+/// The plan/audit note for a locked account whose hash already matches while
+/// `password_locked: false` is declared (design §7.3, R2 RL-4).
+pub(crate) const NEVER_UNLOCKS_NOTE: &str =
+    "password_locked: not applied: account is locked; Sinter never unlocks";
+
+/// The note of a failed fence step (design §7.3).
+const FENCE_LEFT_EXPIRED: &str = "the account was left expired (expiry fence up) and cannot log \
+     in; fix the cause and run apply again, which repeats the fence and ends with the recorded \
+     lock and expiry. Do not lift the fence by hand with chage -E -1: the new hash might be left \
+     unlocked";
 
 // ---------------------------------------------------------------------------
 // desired state
@@ -403,6 +591,19 @@ pub(crate) fn user_desired(
 #[derive(Clone)]
 pub(crate) struct PasswordSpec {
     pub hash: Zeroizing<String>,
+    /// `password_locked` (design §7.3); `None` when not declared.
+    pub locked: Option<bool>,
+    /// `password_aging` (design §7.3); `None` when not declared.
+    pub aging: Option<Aging>,
+}
+
+impl PasswordSpec {
+    /// Whether changes to this password go through the expiry fence: only
+    /// when `password_locked` or `password_aging` is declared (a recipe with
+    /// `password_hash` alone keeps the existing behaviour).
+    pub(crate) fn fenced(&self) -> bool {
+        self.locked.is_some() || self.aging.is_some()
+    }
 }
 
 impl std::fmt::Debug for PasswordSpec {
@@ -702,6 +903,16 @@ pub(crate) struct Compare {
     pub refusals: Vec<String>,
     /// Groups the desired state names that do not exist locally.
     pub missing_groups: Vec<String>,
+    /// Drift that `audit` reports but plan and apply never act on (a locked
+    /// account whose hash matches while `password_locked: false` is
+    /// declared: Sinter never unlocks, design §7.3 R2 RL-4).
+    pub audit_dims: Vec<Dim>,
+    /// Notes for the plan, apply and audit results (fixed texts).
+    pub notes: Vec<String>,
+    /// The observed aging fields 3–8 (when `password_aging` or the fence
+    /// needed them) and whether the stored field was locked.
+    pub observed_aging: Option<Aging>,
+    pub observed_locked: bool,
 }
 
 pub(crate) fn compare_group(d: &GroupDesired, o: &Lookup<GroupRec>) -> Result<Compare> {
@@ -1458,7 +1669,14 @@ impl Engine {
                 res.id
             )));
         }
-        Ok((d, Some(PasswordSpec { hash })))
+        Ok((
+            d,
+            Some(PasswordSpec {
+                hash,
+                locked: literal_lock(&res.with),
+                aging: literal_aging(&res.with),
+            }),
+        ))
     }
 
     /// RHEL-family major version 9 (Rocky, Alma, RHEL): shadow-utils and
@@ -1470,7 +1688,11 @@ impl Engine {
     /// The stored password field of a local user: `getent -s files shadow`
     /// under sudo, in memory only. A failed or denied read is an error, never
     /// "no change".
-    fn observe_password(&mut self, name: &str, sensitive: bool) -> Result<Zeroizing<String>> {
+    fn observe_password(
+        &mut self,
+        name: &str,
+        sensitive: bool,
+    ) -> Result<(Zeroizing<String>, Option<Aging>)> {
         let what = shown(name, sensitive);
         let mut out = self
             .fs
@@ -1478,9 +1700,18 @@ impl Engine {
         let field = match out.completion {
             Completion::Exited(0) => {
                 single_record(&out, "the password database").and_then(|line| {
-                    let mut f = line.split(':');
-                    match (f.next(), f.next()) {
-                        (Some(n), Some(h)) if n == name => Ok(Zeroizing::new(h.to_string())),
+                    let f: Vec<&str> = line.split(':').collect();
+                    match (f.first(), f.get(1)) {
+                        (Some(n), Some(h)) if *n == name => {
+                            // Fields 3–8 (aging, expiry), when the record has
+                            // the nine fields of shadow(5).
+                            let aging = if f.len() == 9 {
+                                Aging::from_fields(&f[2..8])
+                            } else {
+                                None
+                            };
+                            Ok((Zeroizing::new(h.to_string()), aging))
+                        }
                         _ => Err(SinterError::apply(format!(
                             "the password database returned a malformed record for {}",
                             what
@@ -1513,8 +1744,13 @@ impl Engine {
         let (Some(pw), Lookup::Local(_), true) = (pw, &o.user, d.present) else {
             return Ok(());
         };
-        let field = self.observe_password(&d.name, sensitive)?;
-        match crate::passwd_hash::relate(&field, &pw.hash) {
+        let (field, aging) = self.observe_password(&d.name, sensitive)?;
+        let relation = crate::passwd_hash::relate(&field, &pw.hash);
+        let locked_now = crate::passwd_hash::stored_lock(&field) == Some(true);
+        drop(field);
+        c.observed_locked = locked_now;
+        c.observed_aging = aging;
+        match &relation {
             crate::passwd_hash::Relation::Same => {}
             crate::passwd_hash::Relation::Differs => {
                 c.dims
@@ -1523,7 +1759,40 @@ impl Engine {
             crate::passwd_hash::Relation::DiffersLocked => {
                 c.dims
                     .push(dim("password_hash", "(redacted)", "(redacted)"));
-                c.refusals.push(LOCKED_REFUSAL.to_string());
+                // Design §7.3: with `password_locked: true` the hash is set
+                // under the fence and the account stays locked (step 3
+                // re-locks); otherwise setting it would unlock the account.
+                if pw.locked != Some(true) {
+                    c.refusals.push(LOCKED_REFUSAL.to_string());
+                }
+            }
+        }
+        match pw.locked {
+            Some(true) if !locked_now => c.dims.push(dim("password_locked", "false", "true")),
+            Some(false) if locked_now && relation == crate::passwd_hash::Relation::Same => {
+                // R2 RL-4: no change, no fence; audit reports the drift on
+                // every run, so it is never shown as in sync.
+                c.audit_dims.push(dim("password_locked", "true", "false"));
+                c.notes.push(NEVER_UNLOCKS_NOTE.to_string());
+            }
+            _ => {}
+        }
+        if let Some(want) = pw.aging {
+            let Some(cur) = aging else {
+                return Err(SinterError::apply(format!(
+                    "the aging fields of the password database record of {} cannot be read \
+                     (not the nine fields of shadow(5), or not numeric)",
+                    shown(&d.name, sensitive)
+                )));
+            };
+            for (i, name) in AGING_DIMS.iter().enumerate() {
+                if cur.0[i] != want.0[i] {
+                    c.dims.push(dim(
+                        name,
+                        show_aging_value(cur.0[i]),
+                        show_aging_value(want.0[i]),
+                    ));
+                }
             }
         }
         Ok(())
@@ -1539,6 +1808,9 @@ impl Engine {
         mut c: Compare,
     ) -> Result<Compare> {
         self.password_compare(d, o, pw, sensitive, &mut c)?;
+        // Audit reports what plan and apply never act on (R2 RL-4).
+        let extra = std::mem::take(&mut c.audit_dims);
+        c.dims.extend(extra);
         Ok(c)
     }
 
@@ -1604,9 +1876,44 @@ impl Engine {
             )));
         }
         if c.dims.is_empty() {
-            return Ok(unchanged_account(res, "user already matches desired state"));
+            let mut r = unchanged_account(res, "user already matches desired state");
+            r.notes.extend(c.notes.iter().cloned());
+            return Ok(r);
         }
         let created = matches!(obs.user, Lookup::Absent);
+        // Design §7.3: a change of the hash, lock or aging dimension of a
+        // user that declares `password_locked`/`password_aging` runs under
+        // the expiry fence; a new account always does.
+        let fence = match &pw {
+            Some(p) if p.fenced() && d.present => {
+                created || c.dims.iter().any(|x| is_password_dim(x.dimension))
+            }
+            _ => false,
+        };
+        if fence {
+            let target_uid = match &obs.user {
+                Lookup::Local(u) => Some(u.uid),
+                _ => d.uid,
+            };
+            if let Some(why) = self.fence_account_refusal(&d.name, target_uid, sensitive) {
+                return Err(self.account_err(format!(
+                    "{}: refusing to change the password of user {} ({}): {}",
+                    res.id,
+                    shown(&d.name, sensitive),
+                    why,
+                    FENCE_ACCOUNT_REFUSAL
+                )));
+            }
+            if let Some(why) = self.fence_precondition_refusal(pw.as_ref(), sensitive)? {
+                return Err(self.account_err(format!(
+                    "{}: refusing to change the password of user {}: {} (the hash is not applied \
+                     either: a restore that dropped the expiry or the lock would widen login)",
+                    res.id,
+                    shown(&d.name, sensitive),
+                    why
+                )));
+            }
+        }
         let primary_gid_before = match &obs.user {
             Lookup::Local(u) => Some(u.gid),
             _ => None,
@@ -1667,6 +1974,22 @@ impl Engine {
                 r.notes
                     .push("home directory and mail spool are kept".to_string());
             }
+            r.notes.extend(c.notes.iter().cloned());
+            if fence {
+                // The lock and aging dimensions are not secret (design §7.3):
+                // shown by name and value; the hash stays redacted.
+                for x in c.dims.iter().filter(|x| {
+                    x.dimension == "password_locked" || x.dimension.starts_with("password_aging.")
+                }) {
+                    r.notes
+                        .push(format!("{}: {} -> {}", x.dimension, x.observed, x.desired));
+                }
+                r.notes.push(
+                    "the password, lock and aging are set under an expiry fence (chage -E 1, \
+                     chpasswd -e, usermod -L, chage, final chage -E)"
+                        .to_string(),
+                );
+            }
             return Ok(r);
         }
 
@@ -1685,7 +2008,7 @@ impl Engine {
 
         // Account attributes first (useradd/usermod/userdel), then the
         // password. A password-only drift runs chpasswd alone.
-        let base_dims = c.dims.iter().any(|x| x.dimension != "password_hash");
+        let base_dims = c.dims.iter().any(|x| !is_password_dim(x.dimension));
         let set_password = d.present
             && pw.is_some()
             && (created || c.dims.iter().any(|x| x.dimension == "password_hash"));
@@ -1700,7 +2023,12 @@ impl Engine {
                 return Ok(*r);
             }
         }
-        if let (true, Some(pw)) = (set_password, &pw) {
+        if let (true, Some(pw)) = (fence, &pw) {
+            if let Err(r) = self.run_fence(res, &d, pw, set_password, c.observed_locked, base_dims)
+            {
+                return Ok(*r);
+            }
+        } else if let (true, Some(pw)) = (set_password, &pw) {
             let input = crate::passwd_hash::chpasswd_input(&d.name, &pw.hash);
             if let Err(mut r) =
                 self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
@@ -1721,6 +2049,7 @@ impl Engine {
             }
         }
         let mut r = changed_account(res, sensitive);
+        r.notes.extend(c.notes.iter().cloned());
         let after = self.observe_user(&d, sensitive).and_then(|after| {
             let mut c = compare_user(&d, &after)?;
             self.password_compare(&d, &after, &pw, sensitive, &mut c)?;
@@ -1782,6 +2111,200 @@ impl Engine {
             }
         }
         Ok(r)
+    }
+
+    /// Design §7.3 (R2 RH-1): the accounts the expiry fence must never
+    /// touch. A static decision before any change, with no override: (a)
+    /// the connection account (by name or by uid), (b) the `--sudo` invoker
+    /// (the connection account), (c) uid 0 or the account this run executes
+    /// as, (d) a connection account that cannot be determined.
+    fn fence_account_refusal(
+        &mut self,
+        name: &str,
+        uid: Option<u32>,
+        sensitive: bool,
+    ) -> Option<&'static str> {
+        if name == "root" || uid == Some(0) {
+            return Some("uid 0");
+        }
+        if uid.is_some() && uid == Some(self.fs.target_uid()) {
+            return Some("the account this run executes as");
+        }
+        let (login_uid, login_name) = self.login_identity();
+        if login_name.as_deref() == Some(name) {
+            return Some("the connection account");
+        }
+        let login_uid = match (login_uid, &login_name) {
+            (Some(u), _) => Some(u),
+            (None, Some(n)) => match lookup_user(&mut self.fs, n, sensitive) {
+                Ok(Lookup::Local(r)) => Some(r.uid),
+                _ => None,
+            },
+            (None, None) => None,
+        };
+        let Some(login_uid) = login_uid else {
+            return Some("the connection account cannot be determined");
+        };
+        if uid == Some(login_uid) {
+            return Some("the uid of the connection account");
+        }
+        None
+    }
+
+    /// Design §7.3 plan-time refusals besides RH-1: an operating system on
+    /// which the fence forms were not measured, `chage` absent, or
+    /// `usermod` absent when `password_locked: true`.
+    fn fence_precondition_refusal(
+        &mut self,
+        pw: Option<&PasswordSpec>,
+        sensitive: bool,
+    ) -> Result<Option<String>> {
+        let major = self
+            .facts
+            .os_version
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        if !FENCE_MEASURED_OS
+            .iter()
+            .any(|(id, v)| *id == self.facts.os_id && *v == major)
+        {
+            return Ok(Some(
+                "password_locked/password_aging are supported only where the chage and \
+                 usermod -L forms were measured (Rocky Linux 10); this platform is not measured"
+                    .to_string(),
+            ));
+        }
+        if !self.fs.executable_present(CHAGE, sensitive)? {
+            return Ok(Some(format!("{} is not present on the target", CHAGE)));
+        }
+        if pw.and_then(|p| p.locked) == Some(true)
+            && !self.fs.executable_present(USERMOD, sensitive)?
+        {
+            return Ok(Some(format!("{} is not present on the target", USERMOD)));
+        }
+        Ok(None)
+    }
+
+    /// The expiry fence (design §7.3), after `useradd`/`usermod`:
+    ///
+    /// 1. `chage -E 1 -- NAME` — expired: no login by any method;
+    /// 2. `chpasswd -e` — only when the hash dimension differs (or the
+    ///    account was just created);
+    /// 3. `usermod -L -- NAME` — when `password_locked: true` and the
+    ///    account is not locked, or after step 2;
+    /// 4. `chage -d -m -M -W -I -- NAME` — the declared aging (`-1` empty);
+    /// 5. `chage -E EXPIRE -- NAME` — the declared expiry, or the expiry
+    ///    observed just before step 1 when no aging is declared.
+    ///
+    /// A failure at step 1 aborts before the hash is set; a failure at steps
+    /// 2–5 leaves the account expired and the resource failed with the step.
+    fn run_fence(
+        &mut self,
+        res: &FrozenResource,
+        d: &UserDesired,
+        pw: &PasswordSpec,
+        set_hash: bool,
+        locked_before: bool,
+        base_done: bool,
+    ) -> std::result::Result<(), Box<ResourceResult>> {
+        let name = d.name.clone();
+        let fail = |mut r: Box<ResourceResult>, step: u8, verb: &str, before_hash: bool| {
+            r.change = Change::Changed;
+            if step == 1 && !base_done {
+                r.change = Change::Possible;
+            }
+            r.reason = Some(if before_hash {
+                format!(
+                    "fence step 1 ({}) failed: the expiry fence could not be set; the password, \
+                     lock and aging were not changed{}",
+                    verb,
+                    if base_done {
+                        " (the account itself was created or changed)"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!(
+                    "fence step {} ({}) failed: {}",
+                    step, verb, FENCE_LEFT_EXPIRED
+                )
+            });
+            r
+        };
+        // The expiry to restore when no aging is declared: observed now,
+        // before the fence goes up (a created account included).
+        let final_expire = match pw.aging {
+            Some(a) => a.expire_date(),
+            None => match self.observe_password(&name, true) {
+                Ok((_, Some(a))) => a.expire_date(),
+                _ => {
+                    let mut r = changed_account(res, true);
+                    r.execution = Execution::Failed;
+                    r.change = if base_done {
+                        Change::Changed
+                    } else {
+                        Change::None
+                    };
+                    r.verification = Verification::Unknown;
+                    r.reason = Some(
+                        "the current expiry of the account cannot be read; the expiry fence was \
+                         not started and the password was not changed"
+                            .to_string(),
+                    );
+                    return Err(Box::new(r));
+                }
+            },
+        };
+        let arg = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // 1. fence up
+        if let Err(r) = self.account_exec(res, true, CHAGE, arg(&["-E", "1", "--", &name]), None) {
+            return Err(fail(r, 1, "chage -E 1", true));
+        }
+        // 2. hash
+        if set_hash {
+            let input = crate::passwd_hash::chpasswd_input(&name, &pw.hash);
+            if let Err(r) =
+                self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
+            {
+                return Err(fail(r, 2, "chpasswd -e", false));
+            }
+        }
+        // 3. lock (chpasswd writes an unlocked field)
+        if pw.locked == Some(true) && (set_hash || !locked_before) {
+            if let Err(r) = self.account_exec(res, true, USERMOD, arg(&["-L", "--", &name]), None) {
+                return Err(fail(r, 3, "usermod -L", false));
+            }
+        }
+        // 4. aging
+        if let Some(a) = pw.aging {
+            let v: Vec<String> = (0..5).map(|i| chage_value(a.0[i])).collect();
+            let args = vec![
+                "-d".to_string(),
+                v[0].clone(),
+                "-m".to_string(),
+                v[1].clone(),
+                "-M".to_string(),
+                v[2].clone(),
+                "-W".to_string(),
+                v[3].clone(),
+                "-I".to_string(),
+                v[4].clone(),
+                "--".to_string(),
+                name.clone(),
+            ];
+            if let Err(r) = self.account_exec(res, true, CHAGE, args, None) {
+                return Err(fail(r, 4, "chage -d -m -M -W -I", false));
+            }
+        }
+        // 5. fence down to the recorded expiry
+        let e = chage_value(final_expire);
+        if let Err(r) = self.account_exec(res, true, CHAGE, arg(&["-E", &e, "--", &name]), None) {
+            return Err(fail(r, 5, "chage -E", false));
+        }
+        Ok(())
     }
 
     /// Dispatch one account-management command. `Err` carries the finished
@@ -1986,6 +2509,8 @@ mod tests {
     fn a_password_spec_never_prints_its_hash() {
         let spec = PasswordSpec {
             hash: Zeroizing::new("$6$salt$CANARY-HASH-BODY".to_string()),
+            locked: None,
+            aging: None,
         };
         for text in [
             format!("{:?}", spec),

@@ -68,6 +68,7 @@ pub mod project;
 pub mod recipe_search;
 pub mod registers;
 pub mod resources;
+pub mod restore_recipe;
 pub mod result;
 pub mod risk;
 pub mod secret_source;

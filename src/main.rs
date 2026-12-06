@@ -494,6 +494,96 @@ enum SecretsCommand {
     /// on the terminal. With -y, print the public key (recipient) of each
     /// identity in an existing identity file instead.
     Keygen(SecretsKeygenArgs),
+    /// Describe an encrypted collection artifact (offline). Without
+    /// --identity: the sidecar, the age header and the ciphertext digest.
+    /// With --identity: a full streaming decryption and validation in memory,
+    /// then the entry and account table (never content or hashes).
+    Inspect(SecretsInspectArgs),
+    /// Write a candidate restore recipe from an encrypted collection artifact
+    /// (offline; never contacts a host, never extracts anything). Every
+    /// carried file and hash is re-encrypted to the explicit recipients; the
+    /// recipe is then restored with `sinter plan` / `apply` / `audit`.
+    RestoreRecipe(Box<SecretsRestoreRecipeArgs>),
+}
+
+#[derive(Args, Debug)]
+struct SecretsInspectArgs {
+    /// The artifact (`.age`).
+    file: PathBuf,
+    /// Identity file; given, the artifact is decrypted and validated in memory.
+    #[arg(long, value_name = "PATH")]
+    identity: Option<PathBuf>,
+    /// Output format: text or json.
+    #[arg(long, default_value = "text")]
+    format: String,
+}
+
+#[derive(Args, Debug)]
+struct SecretsRestoreRecipeArgs {
+    /// The artifact (`.age`).
+    file: PathBuf,
+    /// Identity file that opens the artifact.
+    #[arg(long, value_name = "PATH")]
+    identity: PathBuf,
+    /// Inventory label of the target host (written as the recipe's targets).
+    #[arg(long, value_name = "LABEL")]
+    target_host: String,
+    /// New directory for the recipe, the report and the re-encrypted secrets
+    /// (must not exist).
+    #[arg(long, value_name = "DIR")]
+    output_dir: PathBuf,
+    /// Re-encryption recipient (age1...); repeatable.
+    #[arg(long = "recipient", value_name = "RECIPIENT")]
+    recipient: Vec<String>,
+    /// File of re-encryption recipients.
+    #[arg(long, value_name = "FILE")]
+    recipients_file: Option<PathBuf>,
+    /// restore or deploy (default: the artifact's purpose; may only narrow).
+    #[arg(long, value_name = "PURPOSE")]
+    secret_purpose: Option<String>,
+    /// Emit private key entries.
+    #[arg(long)]
+    allow_private_keys: bool,
+    /// Emit host identity entries (with --allow-private-keys).
+    #[arg(long)]
+    allow_host_keys: bool,
+    /// Emit `on_conflict: replace` instead of `refuse`.
+    #[arg(long)]
+    allow_overwrite: bool,
+    /// Emit setuid/setgid modes as collected.
+    #[arg(long)]
+    allow_setid: bool,
+    /// SRC=DST whole-component path prefix mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_path: Vec<String>,
+    /// SRC=DST owner name mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_owner: Vec<String>,
+    /// SRC=DST group name mapping; repeatable.
+    #[arg(long, value_name = "SRC=DST")]
+    map_group: Vec<String>,
+    /// Use numeric uid/gid instead of names.
+    #[arg(long)]
+    owner_by_id: bool,
+    /// existing-only: emit no user/group resources.
+    #[arg(long, value_name = "MODE")]
+    users: Option<String>,
+    /// Keep only entries at or below this source path; repeatable.
+    #[arg(long, value_name = "PATH")]
+    select: Vec<String>,
+    /// Emit a restorecon command resource per restored root.
+    #[arg(long)]
+    selinux_relabel: bool,
+    /// Ciphertext SHA-256 recorded at collection (defends against a forged
+    /// or substituted artifact when recorded outside its directory).
+    #[arg(long, value_name = "HEX")]
+    expect_sha256: Option<String>,
+    /// Artifact id (mix-up check only; does not check authenticity).
+    #[arg(long, value_name = "HEX")]
+    expect_artifact_id: Option<String>,
+    /// Recorded source SSH host key (required for host identity entries).
+    #[arg(long, value_name = "SHA256:...")]
+    confirm_source_host_key: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -2490,6 +2580,46 @@ fn secrets_command(a: SecretsArgs) -> Result<u8, SinterError> {
             },
             &mut io,
         ),
+        SecretsCommand::Inspect(i) => {
+            let json = matches!(parse_format(&i.format)?, OutputFormat::Json);
+            sinter::restore_recipe::inspect(
+                &sinter::restore_recipe::InspectArgs {
+                    file: i.file,
+                    identity: i.identity,
+                    json,
+                },
+                &mut io,
+            )
+        }
+        SecretsCommand::RestoreRecipe(r) => {
+            let r = *r;
+            sinter::restore_recipe::restore_recipe(
+                &sinter::restore_recipe::RestoreArgs {
+                    file: r.file,
+                    identity: r.identity,
+                    target_host: r.target_host,
+                    output_dir: r.output_dir,
+                    recipients: r.recipient,
+                    recipients_file: r.recipients_file,
+                    secret_purpose: r.secret_purpose,
+                    allow_private_keys: r.allow_private_keys,
+                    allow_host_keys: r.allow_host_keys,
+                    allow_overwrite: r.allow_overwrite,
+                    allow_setid: r.allow_setid,
+                    map_path: r.map_path,
+                    map_owner: r.map_owner,
+                    map_group: r.map_group,
+                    owner_by_id: r.owner_by_id,
+                    users: r.users,
+                    select: r.select,
+                    selinux_relabel: r.selinux_relabel,
+                    expect_sha256: r.expect_sha256,
+                    expect_artifact_id: r.expect_artifact_id,
+                    confirm_source_host_key: r.confirm_source_host_key,
+                },
+                &mut io,
+            )
+        }
         SecretsCommand::List(l) => {
             let json = matches!(parse_format(&l.format)?, OutputFormat::Json);
             sc::list_for_recipes(

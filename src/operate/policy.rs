@@ -1067,6 +1067,31 @@ fn value_refusals(r: &FrozenResource) -> Vec<String> {
             )),
         }
     }
+    // v1.18.0 MIG-E4 (design §11.3): `on_conflict` only removes behaviour
+    // (`refuse` fails a resource before any change), but it is classified
+    // explicitly rather than passing as an unknown key: only the literal
+    // `replace` or `refuse` is accepted through the tunnel.
+    if r.with.contains_key(crate::model::ON_CONFLICT_KEY) {
+        match literal_str(r, crate::model::ON_CONFLICT_KEY) {
+            Ok(Some("replace")) | Ok(Some("refuse")) => {}
+            _ => out.push(format!(
+                "{}: on_conflict must be the literal replace or refuse through the tunnel",
+                id
+            )),
+        }
+    }
+    // v1.18.0 MIG-E3/E4: the restore-only fields of a migration restore
+    // recipe (password lock and aging of a `user`, the source host binding
+    // of a restored host identity `file`) are never accepted through the
+    // tunnel, independent of the secret-reference refusal below.
+    for k in ["password_locked", "password_aging", "source_host"] {
+        if r.with.contains_key(k) {
+            out.push(format!(
+                "{}: {} belongs to a migration restore and is refused through the tunnel (apply it on the terminal)",
+                id, k
+            ));
+        }
+    }
     if r.type_ == "user" || r.type_ == "group" {
         match literal_str(r, "name") {
             Ok(Some("root")) => out.push(format!(

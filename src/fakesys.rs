@@ -1609,6 +1609,13 @@ pub struct FakeAccounts {
     pub no_shadow_users: BTreeSet<String>,
     /// Forced answer to the shadow lookup (an unreadable database, ...).
     pub forced_shadow: Option<Output>,
+    /// Shadow fields 3–9 by user name, joined by `:` (v1.18.0 MIG-E3). A
+    /// user without an entry has `19000:0:99999:7:::`. `chpasswd` sets field
+    /// 3 to [`FAKE_TODAY`]; `chage` edits fields 3–8.
+    pub shadow_tail: BTreeMap<String, String>,
+    /// Fail the n-th call (1-based) of a program (basename) without its
+    /// effect, e.g. the second `chage` of an expiry fence.
+    pub fail_nth: BTreeMap<String, usize>,
     /// Every modeled account command that reached the target, in order:
     /// program basename, argv and standard input. Clones of the target share
     /// it, so a test can read it after the run.
@@ -1637,10 +1644,17 @@ impl Default for FakeAccounts {
             initial_shadow: "!".to_string(),
             no_shadow_users: BTreeSet::new(),
             forced_shadow: None,
+            shadow_tail: BTreeMap::new(),
+            fail_nth: BTreeMap::new(),
             calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 }
+
+/// Shadow fields 3–9 of a modeled account without its own entry.
+pub const DEFAULT_SHADOW_TAIL: &str = "19000:0:99999:7:::";
+/// The day `chpasswd` writes into field 3 of the model.
+pub const FAKE_TODAY: &str = "20430";
 
 fn out(code: i32, stdout: String, stderr: String) -> Output {
     Output {
@@ -1814,11 +1828,85 @@ impl FakeAccounts {
             .get(name)
             .map(String::as_str)
             .unwrap_or(&self.initial_shadow);
-        out(
-            0,
-            format!("{}:{}:19000:0:99999:7:::\n", name, field),
-            String::new(),
-        )
+        let tail = self
+            .shadow_tail
+            .get(name)
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_SHADOW_TAIL);
+        out(0, format!("{}:{}:{}\n", name, field, tail), String::new())
+    }
+
+    /// `chage [-E|-d|-m|-M|-W|-I VALUE]... -- NAME` (v1.18.0 MIG-E3): only
+    /// root; every value an integer >= -1 (`-1` empties the field); edits
+    /// fields 3–8 of the modeled shadow record.
+    fn chage(&mut self, args: &[String], root: bool, lu: &FakeUser) -> Output {
+        if !root {
+            return out(1, String::new(), "chage: Permission denied.".into());
+        }
+        let mut edits: Vec<(usize, String)> = Vec::new();
+        let mut i = 0;
+        let mut name = None;
+        while i < args.len() {
+            let a = args[i].as_str();
+            let idx = match a {
+                "-d" => Some(0),
+                "-m" => Some(1),
+                "-M" => Some(2),
+                "-W" => Some(3),
+                "-I" => Some(4),
+                "-E" => Some(5),
+                "--" => {
+                    name = args.get(i + 1).cloned();
+                    if args.len() != i + 2 {
+                        return out(2, String::new(), "chage: bad arguments".into());
+                    }
+                    break;
+                }
+                _ => return out(2, String::new(), format!("chage: invalid option {}", a)),
+            };
+            let Some(v) = args.get(i + 1) else {
+                return out(2, String::new(), "chage: missing value".into());
+            };
+            let Ok(n) = v.parse::<i64>() else {
+                return out(2, String::new(), "chage: invalid value".into());
+            };
+            if n < -1 {
+                return out(2, String::new(), "chage: invalid value".into());
+            }
+            edits.push((
+                idx.unwrap(),
+                if n == -1 {
+                    String::new()
+                } else {
+                    n.to_string()
+                },
+            ));
+            i += 2;
+        }
+        let Some(name) = name else {
+            return out(2, String::new(), "chage: missing user name".into());
+        };
+        if !self.all_users(lu).iter().any(|u| u.name == name) {
+            return out(
+                1,
+                String::new(),
+                format!("chage: user '{}' does not exist", name),
+            );
+        }
+        let mut f: Vec<String> = self
+            .shadow_tail
+            .get(&name)
+            .map(String::as_str)
+            .unwrap_or(DEFAULT_SHADOW_TAIL)
+            .split(':')
+            .map(String::from)
+            .collect();
+        f.resize(7, String::new());
+        for (idx, v) in edits {
+            f[idx] = v;
+        }
+        self.shadow_tail.insert(name, f.join(":"));
+        out(0, String::new(), String::new())
     }
 
     /// `chpasswd -e` reading `name:hash` lines on standard input: no PAM, no
@@ -1867,6 +1955,18 @@ impl FakeAccounts {
             updates.push((name.to_string(), hash.to_string()));
         }
         for (name, hash) in updates {
+            // chpasswd updates the last password change (field 3).
+            let mut f: Vec<String> = self
+                .shadow_tail
+                .get(&name)
+                .map(String::as_str)
+                .unwrap_or(DEFAULT_SHADOW_TAIL)
+                .split(':')
+                .map(String::from)
+                .collect();
+            f.resize(7, String::new());
+            f[0] = FAKE_TODAY.to_string();
+            self.shadow_tail.insert(name.clone(), f.join(":"));
             self.shadows.insert(name, hash);
         }
         out(0, String::new(), String::new())
@@ -1883,15 +1983,21 @@ impl FakeAccounts {
     ) -> Option<Output> {
         if !matches!(
             prog,
-            "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd"
+            "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd" | "chage"
         ) {
             return None;
         }
-        if let Ok(mut log) = self.calls.lock() {
+        let nth = if let Ok(mut log) = self.calls.lock() {
             log.push((prog.to_string(), args.to_vec(), stdin.map(|b| b.to_vec())));
-        }
+            log.iter().filter(|(p, _, _)| p == prog).count()
+        } else {
+            0
+        };
         if let Some(o) = self.forced.get(prog) {
             return Some(o.clone());
+        }
+        if self.fail_nth.get(prog) == Some(&nth) {
+            return Some(out(1, String::new(), format!("{}: injected failure", prog)));
         }
         let (lu, lg) = Self::login(target.0, target.1, target.2);
         let result = match prog {
@@ -1900,6 +2006,7 @@ impl FakeAccounts {
             "useradd" => self.useradd(args, &lu, &lg),
             "usermod" => self.usermod(args),
             "chpasswd" => self.chpasswd(args, stdin, root, &lu),
+            "chage" => self.chage(args, root, &lu),
             _ => self.userdel(args),
         };
         if self.fail_after_effect.contains(prog) && result.is_success() {
@@ -2127,6 +2234,7 @@ impl FakeAccounts {
             None::<String>,
         );
         let (mut append, mut name) = (false, None::<String>);
+        let mut lock = false;
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -2135,6 +2243,11 @@ impl FakeAccounts {
                 args.get(*i).cloned()
             };
             match a {
+                "-L" => lock = true,
+                "--" => {
+                    name = args.get(i + 1).cloned();
+                    break;
+                }
                 "-a" => append = true,
                 "-g" => group = val(&mut i),
                 "-s" => shell = val(&mut i),
@@ -2157,6 +2270,26 @@ impl FakeAccounts {
                 format!("usermod: user '{}' does not exist", name),
             );
         };
+        if lock {
+            // usermod -L puts `!` in front of the password field unless it is
+            // there already (shadow-utils).
+            if group.is_some() || shell.is_some() || home.is_some() || groups.is_some() {
+                return out(
+                    2,
+                    String::new(),
+                    "usermod: this fake models -L alone".into(),
+                );
+            }
+            let field = self
+                .shadows
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| self.initial_shadow.clone());
+            if !field.starts_with('!') {
+                self.shadows.insert(name, format!("!{}", field));
+            }
+            return out(0, String::new(), String::new());
+        }
         if groups.is_some() && !append {
             return out(
                 2,
