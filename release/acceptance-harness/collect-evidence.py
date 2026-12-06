@@ -85,6 +85,8 @@ NEWER = ["ubuntu2604", "rocky10", "rhel10", "alma10"]
 # (the same matrix as check_acceptance_manifest.py REPRESENTATIVE_LEVELS).
 COMPAT_PROFILE_OF = {"alma9": "compat-alma", "alma10": "compat-alma", "rhel9": "compat-rhel", "rhel10": "compat-rhel"}
 OWNER_EXCEPTIONS_SCHEMA = "sinter-acceptance-owner-exceptions/1"
+# check_acceptance_manifest.py refuses a not_run_targets reason longer than this.
+OWNER_EXCEPTION_REASON_MAX = 300
 OWNER_EXCEPTIONS_STATEMENT = (
     "The listed required targets were not run for this candidate. They are recorded NOT-RUN, never PASS, "
     "and I accept the publication of this candidate without them.")
@@ -131,6 +133,12 @@ def load_owner_exceptions(path, rc, art, scope, labels):
         reason = e.get("reason") if isinstance(e, dict) else None
         if lb not in labels or lb in out or not isinstance(reason, str) or not reason.strip():
             return None, "owner exceptions: each entry names a distinct required label with a reason"
+        # The same limit as check_acceptance_manifest.py (len() of the str,
+        # Unicode code points): a longer reason would pass here and only be
+        # refused at the manifest check, so it stops here (fail closed).
+        if len(reason) > OWNER_EXCEPTION_REASON_MAX:
+            return None, ("owner exceptions: the reason for %s is %d characters; at most %d are allowed"
+                          % (lb, len(reason), OWNER_EXCEPTION_REASON_MAX))
         out[lb] = reason
     return hashlib.sha256(raw).hexdigest(), out
 

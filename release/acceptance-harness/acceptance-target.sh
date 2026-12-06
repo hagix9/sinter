@@ -2246,17 +2246,22 @@ if [ "$V6RH" = yes ]; then
     v6t 300 "$EXE" plan "$PG/bundle.yaml" --sudo --format json > "$V6/pg1.json" 2> "$V6/pg1.err"; G1=$?; echo "plan bundle.yaml rc=$G1" > "$V6/pg1.rc"
     GD=$(v6j "$V6/pg1.json" '[(r["id"], r["unknown"]) for r in R(d) if r["id"] in ("pgdg_key", "pgdg_common", "pg_pkg", "pg_confd", "pg_conf", "pg_hba", "pg_service")]')
     GM=$(v6j "$V6/pg1.json" '(by(d, "pg_module_off").get("change"), by(d, "pg_module_off").get("disposition"))')
+    # NB-1: pg_initdb on the fresh system is planned (its condition is true:
+    # the data directory is absent), deferred to apply and never run by plan
+    GI=$(v6j "$V6/pg1.json" '(by(d, "pg_initdb").get("unknown"), by(d, "pg_initdb").get("execution"), by(d, "pg_initdb").get("disposition"))')
     v6t 300 "$EXE" audit "$PG/bundle.yaml" --sudo --format json > "$V6/pg2.json" 2> "$V6/pg2.err"; G2=$?; echo "audit bundle.yaml rc=$G2" > "$V6/pg2.rc"
+    # plan and audit wrote no cluster: /var/lib/pgsql was absent before them
+    GPA=$(v6ex /var/lib/pgsql && echo present || echo absent)
     case "$V6MAJ" in 9) GMW="('changed', 'normal')" ;; *) GMW="('none', 'skipped_by_condition')" ;; esac
-    GS1="plan=$G1 deferred=$GD module=$GM audit_fresh=$G2"
+    GS1="plan=$G1 deferred=$GD module=$GM initdb=$GI audit_fresh=$G2 datadir_after_plan=$GPA"
     echo "V116_PG_PLAN $GS1"
     # unknown: the postgres account (owner and group of conf.d, the config and
     # pg_hba) is deferred while it is missing (creates_accounts, §49.2); when it
     # exists already only their parent path check waits for the package (a
     # note, not unknown, §29 / §49.1; RC 3); the unit waits for the package
     GDA=False; [ "$PGU0" = absent ] || [ "$PGG0" = absent ] && GDA=True
-    if [ "$GS1" = "plan=0 deferred=[('pgdg_key', False), ('pgdg_common', False), ('pg_pkg', False), ('pg_confd', $GDA), ('pg_conf', $GDA), ('pg_hba', $GDA), ('pg_service', True)] module=$GMW audit_fresh=7" ]; then
-      check v116-pg-plan ok "on a fresh system plan exits 0 with the account, cluster and unit deferred to apply; audit drift (7)"
+    if [ "$GS1" = "plan=0 deferred=[('pgdg_key', False), ('pgdg_common', False), ('pg_pkg', False), ('pg_confd', $GDA), ('pg_conf', $GDA), ('pg_hba', $GDA), ('pg_service', True)] module=$GMW initdb=(True, 'not_run', 'normal') audit_fresh=7 datadir_after_plan=absent" ]; then
+      check v116-pg-plan ok "on a fresh system plan exits 0 with the account, cluster and unit deferred to apply (initdb planned, not run); audit drift (7)"
     else check v116-pg-plan FAIL "$GS1 accounts_absent=$GDA $(v6e pg1)"; v6diag pg1 pg2; fi
     v6t 900 "$EXE" apply "$PG/bundle.yaml" --sudo --format json > "$V6/pg3.json" 2> "$V6/pg3.err"; G3=$?
     # v1.18.0 PG1a: 04_initdb runs initdb only when the postgresql_data_dir

@@ -580,6 +580,77 @@ class Collector(unittest.TestCase):
         self.assertEqual(self.verdict(text), "NO-GO")
         self.assertIn("rhel9: has a run but is listed in the Owner exceptions", text)
 
+    # LOW-TOOL-1: the collector refuses a reason the manifest checker would
+    # refuse (at most 300 characters = Python len(), Unicode code points).
+    REASONS = {
+        "ascii 300": ("r" * 300, True),
+        "ascii 301": ("r" * 301, False),
+        "multi-byte 300": ("\u7406" * 300, True),      # 900 UTF-8 bytes, 300 characters
+        "multi-byte 301": ("\u7406" * 301, False),
+        "astral 300": ("\U0001F512" * 300, True),      # 1200 UTF-8 bytes, 600 UTF-16 units
+        "astral 301": ("\U0001F512" * 301, False),
+        "padded 300": (" " + "r" * 298 + " ", True),    # the length counts the whole string, as the checker does
+        "padded 301": (" " + "r" * 299 + " ", False),
+        "empty": ("", False),
+        "blank": ("   ", False),
+    }
+
+    def reasons_decision(self, reason, other="no approved RHEL subscription path"):
+        p = self.decision()
+        d = json.loads(rd(p))
+        d["not_run_targets"] = [{"label": "rhel9", "reason": reason}, {"label": "rhel10", "reason": other}]
+        wr(p, json.dumps(d))
+        return p
+
+    def test_reason_length_boundaries_end_to_end(self):
+        self.matrix(skip=("rhel9", "rhel10"))
+        for name, (reason, ok) in self.REASONS.items():
+            with self.subTest(name):
+                text = self.collect("--owner-exceptions", self.reasons_decision(reason))
+                if ok:
+                    self.assertEqual(self.verdict(text), "PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS", text)
+                else:
+                    self.assertEqual(self.verdict(text), "NO-GO", text)
+                    self.assertNotIn("owner exceptions: rhel10, rhel9", text)
+        text = self.collect("--owner-exceptions", self.reasons_decision("r" * 301))
+        self.assertIn("owner exceptions: the reason for rhel9 is 301 characters; at most 300 are allowed", text)
+        text = self.collect("--owner-exceptions", self.reasons_decision("\u7406" * 301))
+        self.assertIn("owner exceptions: the reason for rhel9 is 301 characters; at most 300 are allowed", text)
+
+    def test_reason_that_is_not_a_string(self):
+        self.matrix(skip=("rhel9", "rhel10"))
+        for name, reason in {"number": 300, "null": None, "list": ["r"], "object": {"r": 1}, "bool": True}.items():
+            with self.subTest(name):
+                text = self.collect("--owner-exceptions", self.reasons_decision(reason))
+                self.assertEqual(self.verdict(text), "NO-GO", text)
+                self.assertIn("owner exceptions: each entry names a distinct required label with a reason", text)
+
+    def test_reason_limit_matches_the_manifest_checker(self):
+        """The collector and check_acceptance_manifest.py give the same answer
+        for every reason above (both are run in-process on the same value)."""
+        col = v115.load_collector()
+        spec = importlib.util.spec_from_file_location("checker_tierr_reason", CHECKER)
+        chk = importlib.util.module_from_spec(spec)
+        old = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(chk)
+        finally:
+            sys.dont_write_bytecode = old
+        self.assertEqual(col.OWNER_EXCEPTION_REASON_MAX, 300)
+        for name, (reason, ok) in self.REASONS.items():
+            with self.subTest(name):
+                sha, got = col.load_owner_exceptions(self.reasons_decision(reason), RC, ART, "representative", LABELS)
+                errors = []
+                doc = {"not_run_targets": [{"label": "rhel9", "reason": reason},
+                                           {"label": "rhel10", "reason": "no approved RHEL subscription path"}],
+                       "owner_exceptions": {"path": chk.OWNER_EXCEPTIONS_PATH, "sha256": "a" * 64}}
+                facts = {"scope": "representative"}
+                nr = chk.check_not_run_targets(doc, True, set(LABELS), set(LABELS) - {"rhel9", "rhel10"}, False,
+                                               errors, {}, facts)
+                self.assertEqual(sha is not None, ok, got)
+                self.assertEqual(errors == [] and nr == {"rhel9", "rhel10"}, ok, errors)
+
 
 # ---------------------------------------------------------------------------
 # tier_assess.py

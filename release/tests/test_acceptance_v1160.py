@@ -814,17 +814,23 @@ def t_command(r, w, mode_, carry, run):
         return "guard"
     if mode_ == "plan":
         carry["opaque"] = carry["opaque"] or carry["me"]
+        if DEFECT == "plan-runs-initdb":
+            make_cluster(w["creates"])
         raise Unknown("the command may run")
     if run:
-        # what postgresql-17-setup initdb leaves: a 0700 cluster of postgres
-        # with PG_VERSION and global/pg_control
-        dd = os.path.dirname(w["creates"])
-        os.makedirs(hp(dd + "/global"), exist_ok=True)
-        open(hp(w["creates"]), "w").write("17\n")
-        open(hp(dd + "/global/pg_control"), "w").write("control")
-        os.chmod(hp(dd), 0o700)
-        set_owner(dd, "postgres", "postgres")
+        make_cluster(w["creates"])
     return [("ran", "", "")]
+
+
+def make_cluster(creates):
+    """What postgresql-17-setup initdb leaves: a 0700 cluster of postgres with
+    PG_VERSION and global/pg_control."""
+    dd = os.path.dirname(creates)
+    os.makedirs(hp(dd + "/global"), exist_ok=True)
+    open(hp(creates), "w").write("17\n")
+    open(hp(dd + "/global/pg_control"), "w").write("control")
+    os.chmod(hp(dd), 0o700)
+    set_owner(dd, "postgres", "postgres")
 
 
 # ---------------------------------------------------------------- probes (v1.18.0 F3 / PG1a)
@@ -832,6 +838,8 @@ def pg_data_dir_state(spec):
     """The postgresql_data_dir classification (DESIGN §11, design §15.3), in its
     order, over the fake host: nothing followed."""
     p = spec["path"]
+    if DEFECT == "probe-says-initialized":
+        return "initialized"
     if os.path.islink(hp(p)):
         return "symlink"
     if exists(p) and not os.path.isdir(hp(p)):
@@ -845,12 +853,36 @@ def pg_data_dir_state(spec):
         return "running"
     if not os.listdir(hp(p)):
         return "empty"
-    pv = read(p + "/PG_VERSION")
-    if pv is not None and pv.strip() != str(spec["major_version"]):
+    pv = parse_pg_version(p + "/PG_VERSION")
+    if pv is not None and pv != str(spec["major_version"]):
         return "version_mismatch"
     if pv is not None and os.path.isfile(hp(p + "/global/pg_control")):
         return "initialized"
     return "not_empty_unrecognized"
+
+
+def parse_pg_version(p):
+    """NB-2: the content of PG_VERSION as the probe reads it (src/probes.rs
+    parse_pg_version, PG_VERSION_MAX_BYTES): a file of at most 16 bytes, UTF-8,
+    one optional trailing newline, dot-separated non-empty runs of ASCII digits.
+    Anything else (absent, longer, malformed) is no version: the directory is
+    then not_empty_unrecognized, never version_mismatch. A link is never
+    followed (the probe reads it without following)."""
+    if os.path.islink(hp(p)) or not os.path.isfile(hp(p)):
+        return None
+    with open(hp(p), "rb") as f:
+        b = f.read()
+    if len(b) > 16:
+        return None
+    try:
+        line = b.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if line.endswith("\n"):
+        line = line[:-1]
+    if not line or not all(part and all("0" <= c <= "9" for c in part) for part in line.split(".")):
+        return None
+    return line
 
 
 def probe_value(doc, name, field):
@@ -1615,6 +1647,71 @@ class PassAndNotApplicable(unittest.TestCase):
         self.assertIn("== observe v116-kmod loaded=no modprobe_n_rc=0", r.out)
 
 
+class FakePgVersion(unittest.TestCase):
+    """NB-2: the stand-in classifies PG_VERSION as the probe does
+    (src/probes.rs parse_pg_version and its tests in src/probes/tests.rs):
+    a malformed or oversized PG_VERSION is not_empty_unrecognized, never
+    version_mismatch or initialized."""
+    DD = "/var/lib/pgsql/17/data"
+    SPEC = {"type": "postgresql_data_dir", "path": DD, "major_version": 17}
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory(prefix="v116-fakepg-")
+        self.root = os.path.join(self._t.name, "root")
+        self.state = os.path.join(self._t.name, "state.json")
+        os.makedirs(self.root + self.DD + "/global")
+        os.chmod(self.root + self.DD, 0o700)
+        with open(self.root + self.DD + "/global/pg_control", "w") as f:
+            f.write("control")
+        with open(self.state, "w") as f:
+            json.dump({"owners": {self.DD: "postgres:postgres"}}, f)
+        old = {k: os.environ.get(k) for k in ("FAKE_ROOT", "FAKE_STATE", "FAKE_DEFECT")}
+        os.environ.update(FAKE_ROOT=self.root, FAKE_STATE=self.state)
+        os.environ.pop("FAKE_DEFECT", None)
+        try:
+            self.ns = {"__name__": "fake_sinter_pg"}
+            exec(compile(FAKE_SINTER, "fake-sinter", "exec"), self.ns)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def state_of(self, content):
+        with open(self.root + self.DD + "/PG_VERSION", "wb") as f:
+            f.write(content)
+        return self.ns["pg_data_dir_state"](self.SPEC)
+
+    def test_well_formed_versions(self):
+        self.assertEqual(self.state_of(b"17\n"), "initialized")
+        self.assertEqual(self.state_of(b"17"), "initialized")
+        self.assertEqual(self.state_of(b"16\n"), "version_mismatch")
+        self.assertEqual(self.state_of(b"9.6\n"), "version_mismatch")
+        self.assertEqual(self.state_of(b"1" * 15 + b"\n"), "version_mismatch")   # 16 bytes: read
+        self.assertEqual(self.state_of(b"1" * 16), "version_mismatch")
+
+    def test_malformed_versions_are_unrecognized(self):
+        # the bad inputs of src/probes/tests.rs, and a file over 16 bytes
+        for bad in (b"", b"\n", b"17\n\n", b" 17\n", b"17 \n", b"v17\n", b"1..7\n", b"17.\n", b"\xff\n",
+                    b"1" * 16 + b"\n", b"\xd9\xa1\xd9\xa7\n"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.state_of(bad), "not_empty_unrecognized")
+
+    def test_a_pg_version_that_is_not_a_file(self):
+        os.makedirs(self.root + self.DD + "/PG_VERSION")
+        self.assertEqual(self.ns["pg_data_dir_state"](self.SPEC), "not_empty_unrecognized")
+
+    def test_a_pg_version_link_is_not_followed(self):
+        with open(self.root + self.DD + "/real", "w") as f:
+            f.write("17\n")
+        os.symlink("real", self.root + self.DD + "/PG_VERSION")
+        self.assertEqual(self.ns["pg_data_dir_state"](self.SPEC), "not_empty_unrecognized")
+
+
 class EachDefectFailsItsCheck(unittest.TestCase):
     CASES = {
         # defect: (label, checks that must fail)
@@ -1653,6 +1750,11 @@ class EachDefectFailsItsCheck(unittest.TestCase):
         # v1.18.0 PG1a: initdb decided by its creates guard alone, not the data
         # directory probe (guard_satisfied on reapply, not_auditable in audit)
         "initdb-ignores-probe": ("rocky9", ["v116-pg-reapply", "v116-pg-audit"]),
+        # NB-1 (audit ACCEPTANCE-FOLLOWUP M1): the probe misreads the absent data
+        # directory as initialized, so initdb is never planned or run; and a
+        # plan that writes the cluster although it reports it deferred
+        "probe-says-initialized": ("rocky9", ["v116-pg-plan", "v116-pg-apply", "v116-pg-reapply", "v116-pg-audit"]),
+        "plan-runs-initdb": ("rocky10", ["v116-pg-plan"]),
         "sysctl-sticky": ("rocky9", ["v116-no-residue"]),
         # M3 of audit G: another refusal sentence is not the documented refusal
         "refusal-other-text": ("ubuntu2404", ["v116-dnf-repository", "v116-dnf-module", "v116-crypto-policy"]),

@@ -203,6 +203,8 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   # release/local-gate, step-4 gate only (the gate runs on every release; these scripts do not build the binary)
   "release/local-gate/gate-record.py", "release/local-gate/vm/gate-checkout.sh", "release/local-gate/vm/gate-host-prepare.sh",
   "release/local-gate/vm/gate-host-postreboot-check.sh", "release/local-gate/vm/linux-gate.sh", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
+  # the Tunnel Apply refusal smoke (LOW-TEST-1): a test of the shipped binary on a disposable guest, no build input
+  "release/tunnel-smoke/tunnel_smoke.py", "release/tunnel-smoke/cases.json",
   "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**"]
 areas = ["local"]
 
