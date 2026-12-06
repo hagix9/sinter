@@ -1,6 +1,6 @@
 ---
 title: レシピフォーマット
-description: 完全なレシピスキーマ — トップレベルフィールド、式、補間。
+description: 完全なレシピスキーマ — トップレベルフィールド、式、probe、補間、v1.18.0 の機能を使える場所。
 ---
 
 レシピは YAML または TOML で書けます。どちらも同じ意味モデルに
@@ -263,7 +263,8 @@ resources:
   ホストでは守ったリソースが失敗します。付けると apply はそのリソースの直前にディレクトリを
   読み直します（それでも別の観測で、リソースと一体ではありません）。マウントポイントの最上位のディレクトリは `lost+found` のため
   `not_empty_unrecognized` になります。データディレクトリはマウントポイントの下に置いて
-  ください。
+  ください。PostgreSQL のクラスタ専用のリソース（`postgresql_cluster`）は v1.18.0 には
+  ありません。
 - probe は facts といっしょに、どのリソースよりも前に 1 回取ります（plan と apply が
   共有するスナップショット）。何かを変えた、または変えたかもしれないリソースは、影響し
   うる probe を **stale**（`probe_stale`、「apply の後に分かる」）にします。`file`、
@@ -459,8 +460,24 @@ content: "listen = {{ vars.port }}"
   `sinter-operate-request/3`、承認 `sinter-approval/4`）。承認は各資源の適用する内容と
   読んだ facts も拘束し、apply は各変更の直前に照合します（`approved_plan_mismatch`）。
 - `&&` と `||` は短絡評価です。左のオペランドで結果が決まるとき、右は評価しません。
-- 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。
-- ユーザ定義関数なし。裸の識別子なし。
+- 演算子: `==` `!=` `<` `<=` `>` `>=` `&&` `||` `!` と括弧。v1.18.0 からは
+  `in` / `not in`（リストの要素、map のキー、部分文字列）、`??`（存在しないキー、
+  リストの範囲外の添字、null のときの既定値）、`is null` / `is not null` も使えます。
+- 参照は構造化された値の中を読めます（*v1.18.0 から*）: `vars.cfg.vhosts[0].server_name`、
+  `vars.limits["nofile"]`、`item.name`、`template.backends[1].addr`。存在しないキーや
+  添字はエラー（`missing_key`、`index_out_of_range`）です。`defined(...)` か `??` を
+  通して読む場合だけエラーになりません。添字はリテラルだけで、`vars.m[vars.k]` は
+  使えません。
+- 関数（*v1.18.0 から*、閉じた一覧）: `defined`、`length`、`lower`、`upper`、`trim`、
+  `starts_with`、`ends_with`、`version_compare`、`keys`、`values`、`items`。
+  ユーザ定義関数なし。裸の識別子なし。算術と暗黙の型変換もありません。
+- 上限（*v1.18.0 から*）: 1 つの式は 4 KiB まで、括弧と `!` の入れ子は 32 段まで
+  （`expression_too_deep`、`expression_too_long`）。1 回の評価は 10,000 ステップまで、
+  1 回の読み込み、または 1 ホストでの 1 回の実行の評価全体は 20,000,000 単位まで
+  （`evaluation_limit`）。plan と apply は別々に数えるので、plan が成功した実行でも
+  apply が `evaluation_limit` で止まることがあります（評価中のリソースを変更する前に
+  止まり、それより前のリソースは適用されたままです）。
+- `outputs` と `resources` は予約名です（*v1.18.0 から*）。
 - `when`/`changed_when` は boolean を生成する必要があります。
   truthiness による型変換はありません。
 - 順序比較は数値と文字列にのみ適用されます。等値比較は同じ型の
@@ -494,6 +511,26 @@ content: "listen = {{ vars.port }}"
   代わりに、その手順より**後**に宣言してください。宣言順と fail-fast で順序が
   保たれ、失敗すれば実行が止まります。
 - [`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml) と [`epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml) を参照してください。
+
+## v1.18.0 の機能を使える場所
+
+通常の CLI（`validate`、`plan`、`apply`、`audit`）は、このページのすべてに対応します。
+承認付きの経路、読み取り専用の MCP ツール、Tunnel apply が受け付けるものはそれより
+少なくなります。下の拒否は、どれもホスト上の何かを変える前に起こり、署名済みの承認や
+ローカルの承認で解除されることはありません。
+
+| 機能 | 通常の CLI | ローカルの承認（`plan --approval-request`、`sinter approve`、`apply --approval`） | MCP（`sinter mcp`、読み取り専用） | Tunnel apply（依頼ツール、承認者、runner） |
+|------|------------|------------------------------------------------------------------------------|-----------------------------------|------------------------------------------|
+| 環境、`--var`、bundle の `vars` | 対応 | 対応。環境と解決したすべての変数を拘束（`approval_vars_mismatch`） | project file、変数ファイル、`--var` はない（マニフェストだけ） | 環境は operate policy が決める。`--var` はない。公開した変数ファイルは静的な検査を通る（`vars_refused`） |
+| 型付きの変数 | 対応 | 対応。スキーマと値を拘束 | 対応（レシピの既定値） | 対応。静的な検査で確認 |
+| 式（`in`、`??`、関数、構造化された参照） | 対応 | 対応。各リソースが適用する内容を拘束（AB1） | 対応 | 対応。ただし tunnel の規則が判定する値（`state`、`mode`、アカウント名、グループとシェル、カーネルパラメータ名、`link` の `target`、`user` の `home`）は `{{ }}` を使わずに書く必要がある。変数で組み立てた `path` は適用される値で判定 |
+| v1.18.0 で追加した facts | 対応 | 対応。ただし `uptime_seconds` と `swap.free_bytes` は拒否（`refused_volatile_fact`） | `sinter_plan_host` / `sinter_audit_host` が読む。`boot.id` の値は出力に出さない | ローカルの承認と同じ |
+| probes（`postgresql_data_dir` を含む。上の probes の節） | 対応 | 依頼の作成時と `apply --approval` で拒否（`refused_until_approved_plan_binding`）。`sinter approve` 自体は probe を検査しない | `sinter_plan_host` / `sinter_audit_host` で、対象の `probe_paths` の内側、パスを持つ種類だけ（`package` と `service` は拒否）、`when` の中だけ、`read` / `digest` なし、値は返さない。`sinter_plan` は拒否 | 拒否（依頼ツール、承認者、runner） |
+| `syntax: 2` の `template` | 対応 | 対応。syntax、テンプレート本文、出力を拘束 | 拒否（テンプレートは `source:` が必要） | 拒否（テンプレートは `source:` が必要） |
+| Resource Plugins（`nginx`、`apache`、`firewalld`） | 対応 | 対応。各リソースの適用する内容とプラグインの由来を拘束 | 拒否（読み取り専用の plan と audit でも） | 拒否（プラグインから展開したリソースも） |
+| plan が unknown になるリソース（実行される `command`、`registers.*` を読むものなど） | 対応 | 拒否（`approval_unusable`）。承認なしで apply する | — | 拒否 |
+
+`when` と `register` の動作は「条件、register、依存」の節のとおりです。
 
 ## 厳格性
 

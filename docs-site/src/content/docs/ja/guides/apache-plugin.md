@@ -3,7 +3,7 @@ title: Apache プラグイン
 description: 公式 Apache プラグイン (format 2)。httpd をインストールし、Sinter 管理の仮想ホスト ファイルを管理します。ファイルは複製した設定上の httpd -t で検証し、原子的に公開し、変更したときだけ graceful reload します。reload は効果 probe で確認します。
 ---
 
-*v1.18.0 の新機能です (未リリース)。*
+*v1.18.0 の新機能です。*
 
 公式の `apache` プラグイン 0.2.0 は、次の 2 つのリソースタイプを追加します。
 
@@ -73,7 +73,8 @@ Sinter のほかの対象ホストと同じく、`attr` パッケージ (`/usr/b
    所有者はあなた)。`catalogs/apache-0.2.0.catalog.toml` と
    `plugins/apache-0.2.0.plugin.toml` です。OS プロファイルは Sinter に組み込まれて
    いるので、プラグインルートには置きません。
-2. `trust.toml` にエントリを追加します。
+2. `trust.toml` にエントリを追加します (新しく作る `trust.toml` は、1 行目に
+   `format = 1` を書きます)。
 
    ```toml
    [[catalog]]

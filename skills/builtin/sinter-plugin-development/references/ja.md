@@ -6,12 +6,16 @@
 されることはありません。プラグインが実行できるプログラムはすべて、固定された
 プログラム、検査されたオペランドを持つ argv テンプレート、閉じた終了コード対応表
 から成るケイパビリティカタログに由来します。**受け付けるのは Sinter に組み込まれた
-レビュー済みのファーストパーティカタログだけ**で、サードパーティのカタログは
-固定（pin）されていても拒否されます。現在それは `firewalld` だけです。したがって
-独自のカタログを書いても、リリース版の Sinter では使えません。format 2 の
-「プラグイン基盤」（設定エディタ、validate フック、SQL チャネル、サードパーティの
-信頼、`sinter plugin test`）は**計画中の設計にすぎず**
-（`docs/design/v1.17.0/resource-plugin-foundation.md`）、利用できません。
+レビュー済みのファーストパーティのカタログとプラグインだけ**で、サードパーティの
+カタログは固定（pin）されていても拒否されます。ファーストパーティのプラグインは
+`firewalld`（ファイル形式 1）と、v1.18.0 からの `nginx` 0.1.0 と `apache` 0.2.0
+（ファイル形式 2）です。したがって独自のカタログやプラグインを書いても Sinter では
+使えません。プラグインのファイル形式 2 はファーストパーティのプラグインに限って
+実装されています（v1.18.0+）。OS プロファイル、追加のフィールド種別、組み込み
+リソースへの展開、検証つきの手順で Sinter 所有の設定ファイルを公開する config
+タイプを持ちます。サードパーティのプラグイン、`sinter plugin test`、型付きの SQL
+チャネル、汎用の設定エディタ（`config.ini`、`config.directive`、`config.block`）は
+**利用できません**。
 
 ## 層
 
@@ -22,8 +26,9 @@
 | プラグイン定義 | タイプ `<plugin>.<name>`: フィールド、事前チェック、カタログ操作を指すファセット | データ |
 | `trust.toml` | SHA-256 による固定。証明済みの observe 操作と許可した mutate 操作 | コントローラの所有者 |
 | レシピ | `plugins: [{ id, version }]` とプラグインのタイプ | レシピ作成者 |
+| OS プロファイル（形式 2） | OS ファミリごと: os-release の `ID` の許可リスト、メジャーバージョンの範囲、アーキテクチャ、パッケージ名とユニット名、操作の variant | Sinter に組み込まれたファーストパーティのレジストリのデータ |
 
-## ファイル（すべて TOML、`format = 1`。未知のキーは拒否）
+## ファイル（すべて TOML。未知のキーは拒否）
 
 ```text
 <plugin-root>/
@@ -32,15 +37,29 @@
   plugins/<id>-<version>.plugin.toml
 ```
 
-- `trust.toml`: `[[catalog]]` に `id`、`version`、`sha256`、`attested_observe`、
-  `allowed_mutate`。`[[plugin]]` に `id`、`version`、`sha256`。
-- カタログ: `id`、`version`、`[[op]]` に `id`、`class`、`program`、`argv`、
+- `trust.toml`（`format = 1`）: `[[catalog]]` に `id`、`version`、`sha256`、
+  `attested_observe`、`allowed_mutate`、v1.18.0 からは省略可能な
+  `attested_validator`。`[[plugin]]` に `id`、`version`、`sha256`。
+- カタログ（`format = 1`）: `id`、`version`、`[[op]]` に `id`、`class`
+  （`observe`、`mutate`、v1.18.0 から `validator`）、`program`、`argv`、
   `timeout_secs`、`slots`、`exit`（コード -> 状態）、observe のみ `stdout_map`。
-- プラグイン: `id`、`version`、`catalog = { id, version }`、`[[type]]` に
+- プラグイン（ファイル形式 1）: `id`、`version`、`catalog = { id, version }`、`[[type]]` に
   `name`、`fields`（`ident`、`port_spec`、`port_single`、`enum`）、`precheck`、
   任意の `deny`、`[[type.facet]]` に `name`、`observe`、`want`、`ensure`。
   プラグインファイルにはプログラム、argv、環境変数、作業ディレクトリ、標準入力の
   キーがありません。ファイルにシークレットを含めてはいけません。
+- プラグイン（ファイル形式 2。ファーストパーティのみ、v1.18.0+）: `format = 2`、
+  `requires_core`（この Sinter が提供すべき機能。なければ接続前に拒否）、説明つきの
+  タイプとフィールド（`doc = { en, ja }`）、検証済みの例、フィールド種別 `name`、
+  `int`、`bool`、`size`、`path_under`、`list`、`secret`、`default` つきの
+  `optional`。タイプは、カタログのファセットを使うか、`[[type.expand]]` で組み込みの
+  `package` / `service` リソース（`<id>/<part>`。レシピが書けない Core の由来記録
+  つき）に展開するか、`[type.config]` で Sinter 所有のファイルを 1 つ扱います。
+  config は Core のレンダラ（`render.nginx@1`、`render.apache@1`）で生成し、
+  staging したツリーで `validator` の操作が検査し、ポリシーの SELinux ラベルで
+  アトミックに公開し、`plugin` ハンドラで reload して、その効果をプローブで確認
+  します。reload に失敗すると元のファイルに戻します。どの OS プロファイルにも
+  合わないターゲットは `os_unsupported` で、そのリソースについては何も実行しません。
 
 ## Core で固定された規則（データは厳しくできるが緩められない）
 
@@ -68,16 +87,22 @@
 と root 所有のファイルだけを受け付けます。問題があれば何かが実行される前に終了
 コード 2 です。Unix 以外のコントローラではプラグインは拒否されます。
 
-## コマンド（v1.12.0+）
+## コマンド（v1.12.0+。`describe` は v1.18.0+）
 
 ```sh
 sinter plugin list                               # 組み込みのファーストパーティファイルとルートの内容
+sinter plugin describe apache@0.2.0 --lang ja    # タイプ、フィールド、OS プロファイル、操作、例
 sinter plugin install firewalld@0.3.0 --dry-run  # 計画を表示し、何も変更しない
 sinter plugin install firewalld@0.3.0            # 端末で "yes" を入力（なければ --yes）
 sinter plugin verify firewalld@0.3.0             # 固定値、レジストリ、ローダに対する読み取り専用の検査
 sinter plugin remove firewalld@0.3.0
 ```
 
+- install が書くのはファイル形式 1 のプラグインだけです。`nginx@0.1.0` と
+  `apache@0.2.0` は拒否します。これらの validator はコントローラ所有者が attest する
+  必要があるため、各ガイドの手順でファイルを手作業でコピーして固定し、
+  `sinter plugin verify` で確認します。install は `attested_validator` を追加せず、
+  既存のものはそのまま残します。
 - install は組み込みのバイト列を書き込み（何もダウンロードしない）、ファイルは
   0600、ディレクトリは 0700 で、既存ファイルを置き換えず、既存の信頼エントリを
   広げも狭めもしません。書き込みは一度に 1 つ（`<root>/.lock`）。
@@ -89,7 +114,9 @@ sinter plugin remove firewalld@0.3.0
 - 終了コード 0: 完了・対象なし・dry run、2: 拒否（変更なし）、5: 変更開始後の失敗。
   `--json` で JSON を 1 つ出力します。
 - どの `sinter plugin` コマンドもレシピを読まず、ターゲットに接続しません。MCP には
-  プラグインのツールがなく、`plugins` を含むマニフェストを拒否します。
+  プラグインのツールがなく、`plugins`、プラグインのタイプ、プラグインから展開した
+  リソースを含むマニフェストを拒否します。tunnel も（読み取り専用の plan と audit
+  でも）拒否します。
 
 プラグインのインストールと mutate 操作の許可はコントローラ所有者の判断です。AI
 クライアントは計画と選択肢を説明しますが、権限を選びません。
@@ -106,6 +133,20 @@ sinter plugin remove firewalld@0.3.0
 - mutate 操作の未登録の終了コードは変更の可能性がある失敗、送信後のタイムアウトや
   接続喪失は不確定です。
 
+## ファーストパーティの nginx と apache（v1.18.0+、ファイル形式 2）
+
+| プラグイン | タイプ | 対応するターゲット（実測済み） |
+|---|---|---|
+| `nginx` 0.1.0 | `nginx.install`、`nginx.site`（`conf.d/sinter-<name>.conf`）、`plugin` ハンドラ `reload` | Rocky Linux 10 aarch64 のみ |
+| `apache` 0.2.0 | `apache.install`、`apache.vhost`（`sinter-<name>.conf`）、`plugin` ハンドラ `reload` | Rocky Linux / AlmaLinux 9、10 の x86_64、Rocky Linux 10 aarch64、Ubuntu 24.04 / 26.04 の x86_64 |
+
+それ以外の OS、バージョン、アーキテクチャは、何かを実行する前に
+`os_unsupported` になります。RHEL 9 / 10 は EL のプロファイルに合いますが未検証です。
+site と vhost は `reload` の `plugin` ハンドラを notify する必要があります。自由
+記述のディレクティブはありません。validator（`nginx -t`、`httpd -t -f`、
+`apache2 -t -f`）はターゲット上で root として実行され、`attested_validator` に
+列挙したときだけ使われます。
+
 ## ファーストパーティの firewalld
 
 | バージョン | タイプ | 補足 |
@@ -120,14 +161,16 @@ sinter plugin remove firewalld@0.3.0
 
 ## 計画中（利用不可）
 
-設計文書（`docs/design/v1.17.0/`）より（提案段階、未実装、未リリース）:
+設計または提案の段階（`docs/design/v1.17.0/`、`docs/design/v1.18.0/`）で、この
+Sinter には実装されていません:
 
-- Core のエディタ（`config.ini`、`config.directive`、`config.block`）、staging
-  ファイルへの validate フック、include を考慮した読み取り、型付きの SQL チャネル、
-  OS プロファイル、意味付きスロット型を備えたプラグイン format 2。
-- サードパーティの信頼フローと `sinter plugin test`。
-- 実証用プラグイン（Samba、Apache、Nginx、MariaDB。Squid はデータのみ）。
-- MCP でのプラグインタイプの公開は、後のメジャー設計に先送りされています。
+- Samba、MariaDB、Squid、Caddy のプラグイン、汎用の Core エディタ（`config.ini`、
+  `config.directive`、`config.block`）。
+- 型付きの SQL チャネル。
+- サードパーティのプラグイン（サードパーティの信頼フロー）、本体と別に配布する
+  プラグイン、`sinter plugin test`。
+- MCP や tunnel でのプラグインタイプの公開。
 
-これらを使えるものとして説明してはいけません。組み込みタイプにも firewalld
-プラグインにもない製品については、Sinter はまだサポートしていないと伝えます。
+これらを使えるものとして説明してはいけません。組み込みタイプにも firewalld、nginx、
+apache のプラグイン（対応するターゲット上）にもない製品については、Sinter はまだ
+サポートしていないと伝えます。

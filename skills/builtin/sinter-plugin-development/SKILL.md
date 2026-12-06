@@ -1,6 +1,6 @@
 ---
 name: sinter-plugin-development
-description: "Sinter Resource Plugins as implemented and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions, trust.toml, the plugin root, Core-fixed verification rules, first-party-only catalogs (firewalld 0.1.0 / 0.2.0 / 0.3.0), partial mutate permission, the sinter plugin list / verify / install / remove commands, how plugin resources run, and what is not available (third-party catalogs, plugin format 2, MCP). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
+description: "Sinter Resource Plugins as implemented and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions (file format 1 and the first-party-only format 2), trust.toml with attested validators, the plugin root, Core-fixed verification rules, the first-party plugins (firewalld 0.1.0 / 0.2.0 / 0.3.0, nginx 0.1.0, apache 0.2.0), OS profiles, partial mutate permission, the sinter plugin list / verify / install / remove / describe commands, how plugin resources run, and what is not available (third-party catalogs and plugins, Samba / MariaDB / Squid / Caddy plugins, MCP and tunnel use). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
 license: Apache-2.0 OR MIT
 ---
 
@@ -13,13 +13,17 @@ Japanese: [references/ja.md](references/ja.md).
 Plugins are **data only** (v1.9.0+): no code from a plugin runs in Sinter.
 Every program a plugin can run comes from a capability catalog of fixed
 programs, argv templates with checked operands and closed exit-code maps.
-**Only reviewed first-party catalogs compiled into Sinter are accepted**; a
-third-party catalog is refused even when pinned. Today that means `firewalld`
-only. Writing your own catalog therefore cannot be used with a released
-Sinter. The format-2 "plugin foundation" (config editors, validate hook,
-SQL channel, third-party trust, `sinter plugin test`) is **planned design
-only** (`docs/design/v1.17.0/resource-plugin-foundation.md`) and not
-available.
+**Only reviewed first-party catalogs and plugins compiled into Sinter are
+accepted**; a third-party catalog is refused even when pinned. The
+first-party plugins are `firewalld` (file format 1) and, from v1.18.0,
+`nginx` 0.1.0 and `apache` 0.2.0 (file format 2). A catalog or plugin you
+write yourself therefore cannot be used with Sinter. Plugin file format 2 is
+implemented for first-party plugins only (v1.18.0+): OS profiles, more field
+kinds, expansion into built-in resources, and config types that publish a
+Sinter-owned configuration file through a validated pipeline. Third-party
+plugins, `sinter plugin test`, a typed SQL channel and the generic config
+editors (`config.ini`, `config.directive`, `config.block`) are **not
+available**.
 
 ## Layers
 
@@ -30,8 +34,9 @@ available.
 | Plugin definition | Types `<plugin>.<name>`: fields, prechecks, facets naming catalog operations | Data |
 | `trust.toml` | Pins by SHA-256; attested observe and allowed mutate operations | Controller owner |
 | Recipe | `plugins: [{ id, version }]` and the plugin types | Recipe author |
+| OS profiles (format 2) | Per OS family: os-release `ID` allow list, major version range, architecture, package and unit names, operation variants | First-party registry data compiled into Sinter |
 
-## Files (all TOML, `format = 1`; unknown keys refused)
+## Files (all TOML; unknown keys refused)
 
 ```text
 <plugin-root>/
@@ -40,17 +45,31 @@ available.
   plugins/<id>-<version>.plugin.toml
 ```
 
-- `trust.toml`: `[[catalog]]` with `id`, `version`, `sha256`,
-  `attested_observe`, `allowed_mutate`; `[[plugin]]` with `id`, `version`,
-  `sha256`.
-- Catalog: `id`, `version`, `[[op]]` with `id`, `class`, `program`, `argv`,
+- `trust.toml` (`format = 1`): `[[catalog]]` with `id`, `version`, `sha256`,
+  `attested_observe`, `allowed_mutate` and, from v1.18.0, the optional
+  `attested_validator`; `[[plugin]]` with `id`, `version`, `sha256`.
+- Catalog (`format = 1`): `id`, `version`, `[[op]]` with `id`, `class`
+  (`observe`, `mutate`, and from v1.18.0 `validator`), `program`, `argv`,
   `timeout_secs`, `slots`, `exit` (code -> state) and, observe only,
   `stdout_map`.
-- Plugin: `id`, `version`, `catalog = { id, version }`, `[[type]]` with
+- Plugin, file format 1: `id`, `version`, `catalog = { id, version }`, `[[type]]` with
   `name`, `fields` (`ident`, `port_spec`, `port_single`, `enum`), `precheck`,
   optional `deny`, and `[[type.facet]]` with `name`, `observe`, `want`,
   `ensure`. A plugin file has no key for a program, argv, environment, working
   directory or standard input. Files must not contain secrets.
+- Plugin, file format 2 (first-party only, v1.18.0+): `format = 2`,
+  `requires_core` (capabilities this Sinter must provide, else the plugin is
+  refused before contact), documented types and fields (`doc = { en, ja }`),
+  validated examples, field kinds `name`, `int`, `bool`, `size`,
+  `path_under`, `list`, `secret`, `optional` with `default`. A type either
+  uses facets over its catalog, or `[[type.expand]]` into built-in
+  `package` / `service` resources (`<id>/<part>`, with a Core-set origin
+  record a recipe cannot write), or `[type.config]`: one Sinter-owned file
+  rendered by a Core renderer (`render.nginx@1`, `render.apache@1`), checked
+  by a `validator` operation on a staged tree, published atomically with the
+  policy SELinux label, and reloaded by a `plugin` handler whose effect a
+  probe confirms; a failed reload restores the previous files. A target no OS
+  profile matches is `os_unsupported`, with nothing run for the resource.
 
 ## Core-fixed rules (data can tighten, never loosen)
 
@@ -78,16 +97,22 @@ links refused; files at most 64 KiB; a file changed while read is refused.
 Running as root accepts only root-owned files. Any problem is exit 2 before
 anything runs. Plugins are refused on non-Unix controllers.
 
-## Commands (v1.12.0+)
+## Commands (v1.12.0+; `describe` v1.18.0+)
 
 ```sh
 sinter plugin list                               # embedded first-party files and the root's content
+sinter plugin describe apache@0.2.0 --lang en    # types, fields, OS profiles, operations, examples
 sinter plugin install firewalld@0.3.0 --dry-run  # show the plan, change nothing
 sinter plugin install firewalld@0.3.0            # type "yes" on a terminal (--yes otherwise)
 sinter plugin verify firewalld@0.3.0             # read-only check against pins, registry, loader
 sinter plugin remove firewalld@0.3.0
 ```
 
+- Install writes format-1 plugins only. It refuses `nginx@0.1.0` and
+  `apache@0.2.0`: their validators must be attested by the controller owner,
+  so their files are copied and pinned by hand as their guides describe and
+  checked with `sinter plugin verify`. Install never adds an
+  `attested_validator` entry and keeps an existing one.
 - Install writes the embedded bytes (nothing is downloaded), mode 0600 files,
   0700 directories, never replaces a file, never widens or narrows an
   existing trust entry. One writer at a time (`<root>/.lock`).
@@ -100,7 +125,9 @@ sinter plugin remove firewalld@0.3.0
 - Exit 0 done / nothing to do / dry run; 2 refused, no change; 5 failure after
   a change began. `--json` prints one document.
 - No `sinter plugin` command reads a recipe or contacts a target. MCP has no
-  plugin tool and refuses manifests with `plugins`.
+  plugin tool and refuses manifests with `plugins`, plugin types or resources
+  expanded from a plugin; the tunnel refuses them too (also for read-only
+  plan and audit).
 
 Installing a plugin and allowing mutate operations are decisions of the
 controller owner. An AI client explains the plan and options; it does not
@@ -119,6 +146,19 @@ choose permissions.
 - An unlisted exit code of a mutate operation is a failure with possible
   change; a timeout or lost connection after dispatch is indeterminate.
 
+## First-party nginx and apache (v1.18.0+, file format 2)
+
+| Plugin | Types | Supported targets (measured) |
+|---|---|---|
+| `nginx` 0.1.0 | `nginx.install`, `nginx.site` (`conf.d/sinter-<name>.conf`); `plugin` handler `reload` | Rocky Linux 10 aarch64 only |
+| `apache` 0.2.0 | `apache.install`, `apache.vhost` (`sinter-<name>.conf`); `plugin` handler `reload` | Rocky Linux / AlmaLinux 9 and 10 x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 / 26.04 x86_64 |
+
+Every other OS, version or architecture is `os_unsupported` before anything
+runs; RHEL 9 / 10 match the EL profiles but are not verified. A site or
+vhost must notify a `plugin` handler of `reload`. There is no free-form
+directive. The validators (`nginx -t`, `httpd -t -f`, `apache2 -t -f`) run as
+root on the target, and only when `attested_validator` lists them.
+
 ## First-party firewalld
 
 | Version | Types | Notes |
@@ -133,14 +173,16 @@ codes); other versions are not verified and Sinter does not check the version.
 
 ## Planned, not available
 
-From the design documents under `docs/design/v1.17.0/` (proposed, not implemented, not released):
+Designed or proposed only (`docs/design/v1.17.0/`, `docs/design/v1.18.0/`),
+not implemented in this Sinter:
 
-- Plugin format 2 with Core editors (`config.ini`, `config.directive`,
-  `config.block`), a validate hook on staged files, include-aware reads, a
-  typed SQL channel, OS profiles, semantic slot types.
-- A third-party trust flow and `sinter plugin test`.
-- Proof plugins (Samba, Apache, Nginx, MariaDB; Squid as data only).
-- Exposing plugin types through MCP is deferred to a later major design.
+- Plugins for Samba, MariaDB, Squid and Caddy, and the generic Core editors
+  (`config.ini`, `config.directive`, `config.block`).
+- A typed SQL channel.
+- Third-party plugins (a third-party trust flow), separately distributed
+  plugins and `sinter plugin test`.
+- Exposing plugin types through MCP or the tunnel.
 
 Do not describe any of these as usable. If a product is not covered by a
-built-in type or the firewalld plugin, say Sinter does not support it yet.
+built-in type or by the firewalld, nginx or apache plugin (on its supported
+targets), say Sinter does not support it yet.

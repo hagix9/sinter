@@ -19,17 +19,38 @@ and a new registry entry.
 | `plugins/firewalld-0.2.0.plugin.toml` | `e5819cfe0e2c017648f628a27d0ed6e4a18ed402f3ff6de072e61a724f0aa99a` |
 | `catalogs/firewalld-0.3.0.catalog.toml` | `1ef3c8a18d99ef7f1bf8899f18d243095a03ab52868a43d45aa8e1d1d874989d` |
 | `plugins/firewalld-0.3.0.plugin.toml` | `df3a558edef094e7d4ca8200cc6f7d1b03d392e81b06bde12a1324f8c74ff215` |
+| `catalogs/nginx-0.1.0.catalog.toml` | `88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b` |
+| `plugins/nginx-0.1.0.plugin.toml` | `6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee` |
+| `catalogs/apache-0.2.0.catalog.toml` | `c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96` |
+| `plugins/apache-0.2.0.plugin.toml` | `661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9` |
 
-The registry has three entries, firewalld 0.1.0, 0.2.0 and 0.3.0. They can
-be pinned in the same trust file; a recipe enables one of them (each plugin
-id at most once per run). firewalld 0.1.0 is registered in the source tree for
-v1.9.0 and available from that release (published 2026-11-04). firewalld
-0.2.0 is available from Sinter v1.12.0 (published 2026-11-12). firewalld
-0.3.0 is registered in the source tree for v1.15.0 (not released yet).
+The registry has five entries: firewalld 0.1.0, 0.2.0 and 0.3.0 (plugin
+file format 1), and, from v1.18.0, nginx 0.1.0 and apache 0.2.0 (plugin file
+format 2). The firewalld versions can be pinned in the same trust file; a
+recipe enables one of them (each plugin id at most once per run). firewalld
+0.1.0 is available from Sinter v1.9.0 (published 2026-11-04), firewalld 0.2.0
+from v1.12.0 (published 2026-11-12) and firewalld 0.3.0 from v1.15.0.
 These files are kept in the source repository. Their exact bytes are also
 embedded in the `sinter` executable, which `sinter plugin list` and
 `sinter plugin verify` compare with a plugin root; they are not separate
 files in the release archive. Embedding trusts or enables nothing.
+
+## nginx 0.1.0 and apache 0.2.0 (plugin file format 2)
+
+From v1.18.0. The OS profiles under `profiles/` are compiled into Sinter and
+are not copied into a plugin root. Both plugins have a validator operation
+(class `validator`), which only the controller owner can attest in
+`trust.toml` (`attested_validator`); `sinter plugin install` therefore refuses
+them, and they are set up by hand. Setup, recipes, supported systems and
+limits: the Nginx and Apache plugin guides of the documentation
+(`docs-site/src/content/docs/en/guides/nginx-plugin.md`,
+`docs-site/src/content/docs/en/guides/apache-plugin.md`), and
+`sinter plugin describe nginx@0.1.0` / `apache@0.2.0`. Plugin types are
+refused through MCP and the tunnel, also for read-only plan and audit.
+
+No other plugin is registered. Plugins for Samba, MariaDB, Squid or Caddy and
+the generic `config.directive` editor are designed or proposed only and are
+not part of v1.18.0.
 
 ## firewalld 0.2.0
 

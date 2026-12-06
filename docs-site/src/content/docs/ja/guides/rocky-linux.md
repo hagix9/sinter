@@ -133,7 +133,9 @@ Sinter 自体は EL8 では動きません（Linux 版は glibc 2.34 が必要�
   ときだけ `initdb` を実行します（空でない、版が違う、所有者が違う、リンクのディレクトリは
   skip し、観測できなければ失敗します）。probe は `refresh: on_use` で、`initdb` の
   直前に取り直します（前のパッケージの導入で最初の値が古くなるため）。この汎用の形は専用のリソースより弱いことに
-  注意してください（[レシピの形式](/ja/reference/recipe-format/)）。
+  注意してください（[レシピの形式](/ja/reference/recipe-format/)）。probe を使う
+  レシピは承認付きの経路（ローカルの承認、Tunnel apply）では使えません。PostgreSQL の
+  クラスタ専用のリソースは v1.18.0 にはありません。
 - **EPEL と CRB / PowerTools:** [`examples/recipes/epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml)。dnf は初回の
   利用時に、リポジトリの `gpgkey` のファイルから鍵を取り込みます。信頼の起点は
   その鍵のファイルなので、サードパーティのリポジトリでは鍵を固定して（ファイル

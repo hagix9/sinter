@@ -32,8 +32,8 @@ version in use. A Japanese version is in [references/ja.md](references/ja.md).
 - Each target needs systemd, an OpenSSH server, `/bin/sh`, and passwordless
   `sudo -n` when `--sudo` is used.
 - 22 built-in resource types (see `sinter-resource-reference`), plus
-  data-only Resource Plugins (first-party `firewalld` only; see
-  `sinter-plugin-development`).
+  data-only Resource Plugins (first-party only: `firewalld`, and from v1.18.0
+  `nginx` and `apache`; see `sinter-plugin-development`).
 
 ## The four phases
 

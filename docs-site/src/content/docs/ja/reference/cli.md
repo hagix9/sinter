@@ -24,7 +24,7 @@ Commands:
 
 `mcp`サブコマンドと`--targets-file`については[Core MCP](/ja/reference/mcp/)を、
 `secrets`サブコマンドについては[sinter secrets](/ja/reference/secrets/)を、
-`sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）については
+`sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）、`describe`（v1.18.0 から）については
 [Resource Plugins](/ja/reference/resource-plugins/#プラグインをインストールする)を参照してください。
 `sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
 `approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（v1.17.0 から）は
@@ -926,7 +926,8 @@ listen_port = 8081
 *v1.18.0 から。* プロジェクトファイルに環境を書けます。環境ごとに 1 つの変数
 ファイルを持ち、inventory に結び付けます:
 
-```yaml
+```text
+# sinter.yaml
 version: 1
 recipe_paths: [./recipes]
 environments:

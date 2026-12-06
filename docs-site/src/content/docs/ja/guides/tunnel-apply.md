@@ -18,19 +18,68 @@ systemd         ──► sinter runner          （アカウント sinter-runne
                       署名を検証 → 1 回だけ claim → 読み取り専用で再 plan → 承認どおりの変更だけ適用
 ```
 
-:::caution[F-1 と A-1 の修正版が公開されるまで：公開するレシピに `validate` と `env` を書かない]
-Sinter v1.17.0 は、次の 2 つのフィールドを tunnel 経由で拒否しません。どちらも、
-あなたが署名すると、公開レシピからターゲット上で root としてコードを実行
-させることができます。
+:::caution[Tunnel apply を使う前に v1.17.1 へ更新する]
+Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しません。あなたが
+署名すると、公開レシピからターゲット上で root としてコードを実行させたり、
+ローカルのアカウントやカーネルに root への道を残したりできます。v1.17.1 は
+これらを拒否します（指摘 F-1 と A-1、再確認 S-1〜S-5）。
 
-- `file` リソースの `validate` ブロック（指摘 F-1）：任意のプログラムを指定
-  でき、runner がそれを書き込み用の identity（sudo あり）で実行します。
-- `package` と `dnf_module` リソースの `env`、およびそこに合流するレシピ全体
-  の `env:`（指摘 A-1）：`LD_PRELOAD`、`PYTHONPATH`、`APT_CONFIG` などの名前
-  が、runner が root で実行するパッケージマネージャに渡ります。
+- `file` と `template` リソースの `validate` ブロック（F-1）：任意のプログラム
+  を指定でき、runner がそれを書き込み用の identity（sudo あり）で実行します。
+- `package`、`dnf_module`、`command` リソースの空でない `env`、およびそこに
+  合流するレシピ全体の `env:`（A-1）：`LD_PRELOAD`、`PYTHONPATH`、
+  `APT_CONFIG` などの名前が、runner が root で実行するパッケージマネージャに
+  渡ります。
+- `file`、`template`、`directory` の `mode` で setuid か setgid のビットがある
+  もの（4 桁の先頭が `2` から `7`。例：`"4755"`、`"2775"`、`"3775"`）。
+  `content` がなくても既存のファイルを変更します。
+- `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
+  `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
+  `systemd-journal`、`tty`、`input`、`kmem`、`video`、`staff`、`sys` を指定
+  するもの、通常と違うログインシェル、`root` という名前の `user`/`group`
+- `kernel.core_pattern`、`kernel.modprobe`、`kernel.hotplug`、
+  `kernel.poweroff_cmd`、`kernel.usermodehelper.*`、`fs.suid_dumpable`、
+  `fs.protected_*`、`kernel.yama.ptrace_scope`、
+  `kernel.unprivileged_bpf_disabled`、`fs.binfmt_misc.*`、
+  `vm.unprivileged_userfaultfd` など、保護を弱めるカーネルパラメータの
+  `sysctl`
+- `dnf_repository` の type（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` で
+  パッケージマネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
+  スクリプトを実行します）
+- 変数で組み立てた `path` で、変数を適用した後の値が常に拒否されるパス
+  （`.ssh` ディレクトリなど）や、パスの allow-list の外になるもの。v1.17.0 は
+  パスを `{{ … }}` を含む書かれたままの文字列で判定していたため、レシピの既定値
+  や公開された変数ファイルでそこへ向けることができ、この方法で組み立てた高
+  リスクのパスはクラス `low` でした。v1.17.1 は実際に適用される値で判定し、
+  `sinter approve` はその値をレシピの記述の横に表示します（`applies to:
+  path = …`）。`link` の `target`、`user` の `home`、すべての `state` は
+  `{{ … }}` を使わずに書く必要があり、`user` の `home` もパスの allow-list に
+  含まれ、常に拒否されるパスでないことが必要です（独立監査 H-1、L-5）。
 
-どちらもクラスは `low` と表示されます。修正は v1.18.0 で予定しており、まだ
-公開していません。修正を含む版を使うまでは、次を守ってください。
+v1.17.0 はこれらの多くをクラス `low` と表示していました。v1.17.1 では
+`sinter_request_apply`、`sinter approve`、runner のいずれも、ホストに接続する
+前に、次のような理由でこれらを拒否します。
+
+- `<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+  （意味：「`validate` はターゲット上でプログラムを実行するため、`command`
+  リソースと同じく tunnel 経由では拒否します（ADR 0003 §5.3）」）
+- `<id>: env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+  （意味：「`env` は、ターゲット上で書き込み用の identity で実行するプログラム
+  （パッケージマネージャなど）の環境変数を設定するため、`command` リソースと
+  同じく tunnel 経由では拒否します（ADR 0003 §5.3）」）
+- `<id>: a setuid or setgid mode (04000/02000) is refused through the tunnel: …`
+  （意味：「setuid や setgid の mode は tunnel 経由では拒否します」）
+
+Sinter のエラーメッセージは英語だけで表示されます。署名済みの承認があっても
+拒否は解除されません。空の `env: {}` は受け付けます。v1.17.1 は、他人が書き
+込める mode、root が実行・読み込みする設定の追加分、および高リスクのツリーの
+最上位のディレクトリそのもの（例：`/etc/systemd`、`/root`、`/etc/pam.d`、
+`/usr/local/bin`、`/etc/yum.repos.d`）もクラス high にします。そこへの変更には
+高リスク用の署名の規則が必要です。v1.17.0 で署名した承認は更新後に拒否される
+ので、依頼し直してください。端末での `sinter apply` の動作は変わりません。
+
+**v1.17.0 のまま `operate` プロファイルを使っている場合**は、更新するまで次を
+守ってください。
 
 - `validate` または `env` という語を含むレシピ（およびそのレシピと一緒に使う
   変数ファイル）を公開しない。レシピは YAML でも TOML でもよく、キーは引用符
@@ -43,69 +92,15 @@ Sinter v1.17.0 は、次の 2 つのフィールドを tunnel 経由で拒否し
 
   （`recipe_roots` のすべてのディレクトリを確認する。一致したものは確認の
   対象で、該当箇所を取り除くか、公開ディレクトリから外す）
-- `sinter approve --show` で依頼を確認するとき、レシピ本文に `validate` または
-  `env` という語が（どの書き方でも）含まれていれば署名しない
-- そのようなレシピは、端末で `sinter apply` を使って適用する（動作は変わり
-  ません）
-
-`template` リソースは `source:` を使うため、`command` リソースは常に、
-すでに tunnel 経由では拒否されます。修正後は、`sinter_request_apply`、
-`sinter approve`、runner のいずれも、このようなリソースを次のどちらかの理由で
-拒否し、クラスは high になります。修正前に署名した承認も、ホストに接続せずに
-`refused` で終わります。空の `env: {}` は受け付けます。
-
-- `<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
-  （意味：「`validate` はターゲット上でプログラムを実行するため、`command`
-  リソースと同じく tunnel 経由では拒否します（ADR 0003 §5.3）」）
-- `<id>: env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
-  （意味：「`env` は、ターゲット上で書き込み用の identity で実行するプログラム
-  （パッケージマネージャなど）の環境変数を設定するため、`command` リソースと
-  同じく tunnel 経由では拒否します（ADR 0003 §5.3）」）
-
-Sinter のエラーメッセージは英語だけで表示されます。
-:::
-
-:::caution[次の修正版が公開されるまで：setuid の mode、特権グループ、危険なカーネルパラメータを書かない]
-Sinter v1.17.0 は、次のものも tunnel 経由で受け付けます。`file`/`directory`
-ではクラスが `low` になり、高リスクの型でも値は確認しません。runner が
-コードを実行するものではありませんが、ローカルのアカウントやカーネルに
-root への道を残します。修正を含む版（v1.18.0 で予定）を使うまでは：
-
-- `file` や `directory` の `mode` に setuid か setgid のビットがある（4 桁の
-  先頭が `2` から `7`。例：`"4755"`、`"2775"`、`"3775"`）レシピを公開しない。
-  `content` がなくても既存のファイルを変更します
-- `user` の `group` や `groups` に `root`、`wheel`、`sudo`、`admin`、
-  `docker`、`lxd`、`incus`、`libvirt`、`kvm`、`disk`、`shadow`、`adm`、
-  `systemd-journal`、`tty`、`input`、`kmem`、`video`、`staff`、`sys` を指定するもの、通常と
-  違うログインシェルを指定するもの、`root` という名前の `user`/`group` を
-  公開しない
-- `kernel.core_pattern`、`kernel.modprobe`、`kernel.hotplug`、
-  `kernel.poweroff_cmd`、`kernel.usermodehelper.*`、`fs.suid_dumpable`、
-  `fs.protected_*`、`kernel.yama.ptrace_scope`、
-  `kernel.unprivileged_bpf_disabled`、`fs.binfmt_misc.*`、
-  `vm.unprivileged_userfaultfd` など、保護を弱めるカーネルパラメータの
-  `sysctl` を公開しない
-- `dnf_repository` を tunnel apply 用に公開せず、`resource_types` にも
-  書かない（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` でパッケージ
-  マネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
-  スクリプトを実行します）
+- 上に挙げた setuid/setgid の mode、グループ、シェル、`root` アカウント、
+  カーネルパラメータ、`dnf_repository` を含むレシピを公開せず、
+  `resource_types` に `dnf_repository` を書かない
 - `path`、`link` の `target`、`user` の `home`、`state` に `{{` を含むレシピ
-  （およびそのレシピと一緒に使う変数ファイル）を公開しない。v1.17.0 は変数で
-  組み立てたパスを書かれたままでしか判定しないため、レシピの既定値や変数
-  ファイルで常に拒否されるパス（`.ssh` ディレクトリなど）や allow-list の外に
-  向けることができ、この方法で組み立てた高リスクのパスはクラス `low` に
-  なります（独立監査 H-1）
-- `sinter approve --show` で、署名する内容に同じ値や変数で組み立てたパスが
-  ないか確認する
-
-修正後は、これらを理由付きで tunnel 経由では拒否します（例：
-`<id>: a setuid or setgid mode (04000/02000) is refused through the tunnel: …`、
-意味：「setuid や setgid の mode は tunnel 経由では拒否します」）。他人が
-書き込める mode はクラスが high になります。パスの規則は変数を適用した後の
-パスで判定し、`sinter approve` はその値を `applies to: path = …` と表示します。
-`link` の `target`、`user` の `home`、すべての `state` は `{{ … }}` を使わずに
-書く必要があり、`user` の `home` もパスの規則の対象になります。端末での
-`sinter apply` の動作は変わりません。
+  （およびそのレシピと一緒に使う変数ファイル）を公開しない。v1.17.0 はその
+  パスを書かれたままでしか判定せず、実際の行き先を判定しない
+- `sinter approve --show` で依頼を確認するとき、レシピ本文にこれらが（どの
+  書き方でも）含まれているか、変数で組み立てたパスがあれば署名しない
+- そのようなレシピは、端末で `sinter apply` を使って適用する
 :::
 
 ## 保証すること、しないこと
@@ -193,6 +188,8 @@ controller 1 台、ターゲット `web01`、承認者アカウント `owner`、
    ことになります。`dnf_repository` は、policy の設定にかかわらず tunnel
    経由では拒否します（リポジトリの URL と鍵を自由に指定できるため）。
    リポジトリの定義は端末で `sinter apply` を使って行ってください。
+   高リスクのツリーより上のディレクトリ（`/etc` そのものなど）も許可しない
+   でください。ディレクトリの所有者は、その下にあるものを置き換えられます。
 
 4. **署名鍵**を `/var/lib/sinter-apply/allowed_signers`（root、0644）に、
    principal ごとに 1 行で書きます。
@@ -392,18 +389,24 @@ runner の起動にはこのディレクトリ（所有者 `sinter-runner`、モ
   新しい plan と承認で依頼し直してください。この経路が束縛できない値を読む
   資源の場合に限り、レシピの変更が必要です。
 
-## v1.17.0 で対応していないもの
+## tunnel 経由で対応していないもの
 
-tunnel 経由で拒否するもの: `command` リソースと handler、`include`、`source`、
-秘密の参照と機微なリソース、`postgresql_role`、Resource Plugin の type と
+tunnel 経由で拒否するもの: `command` リソースと handler、`include`、`source`
+（したがって `syntax` にかかわらずすべての `template`）、秘密の参照と機微なリソース、
+`postgresql_role`、Resource Plugin の type、プラグインから展開したリソース、
 `plugin` handler、接続リスクのあるリソース（`nm_connection`）、`sinter mcp` が
 提供しない type（`systemd_timer`、`file_merge`、`crypto_policy`、`hostname`、
-`kernel_module`、`tuned`）、plan が不明または失敗したもの。F-1 と A-1 の修正を含む版
-（v1.18.0 で予定）からは、`validate` を宣言した `file` と `template` の
-リソース、および空でない `env`（レシピ全体の `env:` を含む）を持つリソースも
-すべて拒否します（このページ冒頭の注意を参照）。次の修正からは、
-`dnf_repository`、setuid/setgid の mode、特権グループとシェル、`root`
-アカウント、2 つ目の注意に挙げたカーネルパラメータも拒否します。
+`kernel_module`、`tuned`）、plan が不明または失敗したもの。v1.17.1 からは、
+`validate` を宣言した `file` と `template` のリソース、空でない `env`
+（レシピ全体の `env:` を含む）を持つリソース、`dnf_repository`、setuid/setgid
+の mode、特権グループとシェル、`root` アカウント、このページ冒頭の注意に
+挙げたカーネルパラメータも拒否します。v1.18.0 からは、`probes:` を宣言した
+レシピ（`refused_until_approved_plan_binding`）と、`uptime_seconds` か
+`swap.free_bytes` をどこかで（`when` も含めて）読むリソース（`refused_volatile_fact`）も
+拒否します。
+この一覧はすべてではありません。基準は operate policy です。通常の CLI、ローカルの
+承認、MCP、tunnel の機能ごとの違いは [レシピの形式](/ja/reference/recipe-format/#v1180-の機能を使える場所) の
+「v1.18.0 の機能を使える場所」にまとめています。
 
 実装していないもの: 別のマシンでの承認（`sinter approve --export`、`--review`、
 `--import`）、1 つの依頼での複数レシピ（bundle はレシピごとに依頼）、

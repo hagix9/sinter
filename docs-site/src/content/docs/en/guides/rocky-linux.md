@@ -132,7 +132,9 @@ not yet a release acceptance claim:
   unobservable one fails the run), instead of trusting a missing
   `PG_VERSION`. The probe has `refresh: on_use`, so apply reads it again right
   before `initdb` (the package installed before makes the first reading stale). This generic form is weaker than a dedicated resource; see the
-  [recipe format](/en/reference/recipe-format/).
+  [recipe format](/en/reference/recipe-format/). A recipe with a probe cannot
+  be used on an approval path (local approval or Tunnel apply). A dedicated
+  PostgreSQL cluster resource is not available in v1.18.0.
 - **EPEL and CRB/PowerTools:** [`examples/recipes/epel-crb.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/epel-crb.yaml). dnf imports a
   repository's key from its `gpgkey` file on first use; the key file is the
   trust anchor, so pin it (manage it as a file) for third-party repositories.

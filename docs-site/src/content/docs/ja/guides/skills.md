@@ -104,8 +104,8 @@ AWS の Agent Toolkit の Skills（`aws/agent-toolkit-for-aws`、Apache-2.0）�
   AWS CLI のコマンド行がそのまま書かれ、同梱の Python スクリプトが必要なものも
   あります。スクリプトは公開せず実行もせず、Sinter が CLI 行を実行することも
   ありません。
-- Skills の内容から Sinter 経由で AWS に到達することはありません。Sinter 自身の
-  AWS provider は v1.17.0 に含まれません。
+- Skills の内容から Sinter 経由で AWS に到達することはありません。Sinter には AWS
+  provider がありません（v1.17.0 にも v1.18.0 にも含まれません）。
 - 名前空間のすべての Skill に `LICENSE` と `NOTICE`（`_source/LICENSE`、
   `_source/NOTICE`）を付けて提供します。取り込み元（URL とコミット）は各エントリの
   `sinter.dev/origin` メタデータにあります。

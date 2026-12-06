@@ -138,7 +138,7 @@ plan は `command` を実行しないので、実行される command が何を�
   plan と承認を作ります。承認経路が束縛できない値を読む資源に限り、レシピの
   変更が必要です。
 
-## Tunnel apply: 実行前に拒否されるもの（v1.18.0+）
+## Tunnel apply: 実行前に拒否されるもの（v1.17.1+）
 
 トンネル経由の依頼は、依頼の時点、Owner が承認を準備する時点、runner の時点の
 3 か所で、どこにも接続する前に拒否されます。署名済みの承認があっても拒否は
@@ -150,7 +150,7 @@ plan は `command` を実行しないので、実行される command が何を�
 - `file`、`template`、`directory` の setuid / setgid のモード
 - `user` の特権グループと許可されていないログインシェル、危険な一部の `sysctl`
   キー、`dnf_repository`
-- プラグインから展開された resource（Core が設定した origin を持つため）
+- プラグインから展開された resource（Core が設定した origin を持つため。v1.18.0+）
 
 常に拒否されるパスがあります（例: `/etc/sudoers*`、`/etc/ssh/`、`.ssh`
 ディレクトリ、`/etc/passwd`、`/etc/shadow`）。高リスクのパス（例:
@@ -162,7 +162,7 @@ plan は `command` を実行しないので、実行される command が何を�
 必要があります。拒否されるものも、コントローラ
 上で人が判断して `sinter apply` すれば使えます。`validate`、`env`、setuid / setgid のモード、
 特権グループとシェル、危険な `sysctl` キー（例: `kernel.modprobe`）、
-`dnf_repository` の拒否は v1.18.0 で追加
+`dnf_repository` の拒否は v1.17.1 で追加
 されました。それより前のトンネルは拒否しないので、公開するレシピから除いて
 ください。上の一覧はすべてではありません。基準は operate policy です。
 

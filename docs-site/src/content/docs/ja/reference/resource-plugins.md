@@ -1,6 +1,6 @@
 ---
 title: Resource Plugins
-description: データのみの Resource Plugins、プラグインルート、sinter plugin コマンド、公式 firewalld プラグイン。
+description: データのみの Resource Plugins、プラグインルート、sinter plugin コマンド、公式 firewalld・nginx・apache プラグイン。
 ---
 
 *v1.9.0 から利用できます。`sinter plugin` コマンド、firewalld 0.2.0、mutate の部分許可は v1.12.0 から、firewalld 0.3.0 と `plugin` handler は v1.15.0 からです。*
@@ -17,14 +17,20 @@ Sinter v1.17.0 は、公式プラグインを 3 つ（それぞれの catalog �
 | `firewalld` 0.1.0 | `firewalld.service`（present のみ） | v1.9.0 以降 |
 | `firewalld` 0.2.0 | `firewalld.service`、`firewalld.port`、`firewalld.port_range`、`firewalld.protocol` | v1.12.0 以降 |
 | `firewalld` 0.3.0 | 0.2.0 のタイプと `firewalld.interface`、`firewalld.source`、`firewalld.zone`、handler の操作 `reload` | v1.15.0 以降 |
+| `nginx` 0.1.0（ファイル形式 2） | `nginx.install`、`nginx.site`、handler の操作 `reload`（Rocky Linux 10 aarch64 のみ） | v1.18.0 以降 |
+| `apache` 0.2.0（ファイル形式 2） | `apache.install`、`apache.vhost`、handler の操作 `reload` | v1.18.0 以降 |
 
-v1.18.0 (未リリース) では、ファイル形式 2 の最初のプラグイン `nginx` 0.1.0 が加わります。
+v1.18.0 では、ファイル形式 2 の最初のプラグイン `nginx` 0.1.0 が加わります。
 `nginx.install` と `nginx.site` があり、validator と reload handler を持ちます。準備、
 レシピ、限界は [Nginx プラグインのガイド](/ja/guides/nginx-plugin/) を参照してください。
 validator を attest できるのは利用者本人だけなので、`sinter plugin install` はこのプラグインを拒否します。
 
 v1.18.0 では `apache` 0.2.0 (`apache.install` と `apache.vhost`。Rocky Linux と
 AlmaLinux 9、10 の x86_64、Rocky Linux 10 aarch64、Ubuntu 24.04、26.04 の x86_64) も加わり、同じ方法で準備します。[Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
+
+v1.18.0 に含まれるプラグインはこれだけです。Samba、MariaDB、Squid、Caddy のプラグイン、
+汎用の `config.directive`、他者の catalog、本体と別に配布するプラグインは、設計または提案の
+段階で、利用できません。
 
 他者の catalog には対応していません。catalog は、この Sinter に組み込まれたレビュー済みの
 公式 catalog である場合にだけ使われ、それ以外は pin してあっても拒否されます。v1.12.0 より前の
@@ -97,6 +103,15 @@ sinter plugin verify firewalld@0.2.0
 場合（ルートがない、trust ファイルがない、何も pin されていない）、ファイルが pin と違う場合、
 ローダーがプラグインを拒否する場合に exit 2 です。`sinter plugin` のどのコマンドもレシピを
 読まず、ターゲットに接続しません。MCP にプラグインのツールはありません。
+
+*v1.18.0 から。* `sinter plugin describe ID@VERSION [TYPE] [--lang en|ja] [--json]` は、
+この Sinter に組み込まれたファイルから公式プラグインを表示します（タイプ、フィールドと
+その説明、OS プロファイル、操作、例、MCP と tunnel での扱い）。プラグインルートは開きません。
+`sinter plugin install` が書くのはファイル形式 1 のプラグイン（firewalld）だけで、ファイル
+形式 2 のプラグイン（`nginx` 0.1.0、`apache` 0.2.0）は拒否します。これらは validator を
+持ち、validator を `trust.toml` で attest（`attested_validator`）できるのは利用者本人だけ
+なので、各ガイドの手順で手作業で準備し、`sinter plugin verify` で確認します。`install` は
+`attested_validator` を追加せず、既存のものはそのまま残します。
 
 v1.12.0 より前のように手作業で用意したプラグインルートも、そのまま使えます。
 [`plugins/first-party/`](https://github.com/hagix9/sinter/tree/main/plugins/first-party) の

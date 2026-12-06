@@ -18,19 +18,63 @@ systemd    ──► sinter runner          (account sinter-runner, write SSH id
                 verify signature → claim once → re-plan read-only → apply exact changes
 ```
 
-:::caution[Until the F-1 and A-1 fixes are released: no `validate` or `env` in published recipes]
-Sinter v1.17.0 does not refuse two fields through the tunnel that let a
-published recipe run code as root on the target once you sign it:
+:::caution[Upgrade to v1.17.1 before using Tunnel apply]
+Sinter v1.17.0 does not refuse through the tunnel several fields and values
+that let a published recipe run code as root on the target, or leave a way
+to root for local accounts or the kernel, once you sign it. v1.17.1 refuses
+them (findings F-1 and A-1, re-checks S-1 to S-5):
 
-- the `validate` block of a `file` resource (finding F-1): it names any
-  program, which the runner runs with the write identity (with sudo);
-- the `env` of a `package` or `dnf_module` resource, and the recipe-wide
-  `env:` that is merged into it (finding A-1): names such as `LD_PRELOAD`,
-  `PYTHONPATH` or `APT_CONFIG` reach the package manager the runner runs as
-  root.
+- the `validate` block of a `file` or `template` resource (F-1): it names
+  any program, which the runner runs with the write identity (with sudo);
+- a non-empty `env` of a `package`, `dnf_module` or `command` resource, and
+  the recipe-wide `env:` that is merged into it (A-1): names such as
+  `LD_PRELOAD`, `PYTHONPATH` or `APT_CONFIG` reach the package manager the
+  runner runs as root;
+- a `mode` of a `file`, `template` or `directory` with a setuid or setgid
+  bit (four digits whose first digit is `2` to `7`, such as `"4755"`,
+  `"2775"` or `"3775"`), also without `content`: it changes an existing
+  file;
+- a `user` whose `group` or `groups` name `root`, `wheel`, `sudo`, `admin`,
+  `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`, `shadow`, `adm`,
+  `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff` or `sys`, an
+  unusual login `shell`, or a `user`/`group` named `root`;
+- a `sysctl` for `kernel.core_pattern`, `kernel.modprobe`, `kernel.hotplug`,
+  `kernel.poweroff_cmd`, `kernel.usermodehelper.*`, `fs.suid_dumpable`,
+  `fs.protected_*`, `kernel.yama.ptrace_scope`,
+  `kernel.unprivileged_bpf_disabled`, `fs.binfmt_misc.*`,
+  `vm.unprivileged_userfaultfd` and other parameters that weaken a
+  protection;
+- the `dnf_repository` type (its `baseurl`, `mirrorlist`, `metalink` and
+  `gpgkey` can point the package manager at another repository and key;
+  packages from it run scripts as root);
+- a `path` built from variables whose value, once the variables are applied,
+  is an always-refused path (such as a `.ssh` directory) or lies outside the
+  path allow-list: v1.17.0 checked the path as written, with `{{ … }}`, so a
+  recipe default or a published variables file could point it there, and a
+  high-risk path built this way was class `low`. v1.17.1 checks the value
+  that is applied, and `sinter approve` shows it next to the recipe text
+  (`applies to: path = …`). A `link` `target`, a `user` `home` and any
+  `state` must be written literally (without `{{ … }}`), and a `user`
+  `home` must also be in the path allow-list and not an always-refused
+  path (independent audit H-1 and L-5).
 
-Both are shown as class `low`. The fixes are planned for v1.18.0 and are not
-released yet. Until you run a release with them:
+v1.17.0 showed most of these as class `low`. In v1.17.1, `sinter_request_apply`,
+`sinter approve` and the runner refuse them before any host is contacted,
+with a reason such as
+
+- `<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+- `<id>: env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
+- `<id>: a setuid or setgid mode (04000/02000) is refused through the tunnel: …`
+
+A signed approval does not lift a refusal. An empty `env: {}` is accepted.
+v1.17.1 also classes high a mode others can write, more configuration that
+root runs or loads, and the directories at the top of the high-risk trees
+themselves (for example `/etc/systemd`, `/root`, `/etc/pam.d`,
+`/usr/local/bin`, `/etc/yum.repos.d`): a change there needs the high-risk
+signature rules. Approvals signed with v1.17.0 are refused after the upgrade;
+request again. `sinter apply` on the terminal is unchanged.
+
+**If you still run v1.17.0 with the `operate` profile**, until you upgrade:
 
 - do not publish a recipe, or a variables file used with one, that contains
   the word `validate` or `env` anywhere. Recipes can be YAML or TOML and keys
@@ -43,62 +87,16 @@ released yet. Until you run a release with them:
 
   (check every directory in `recipe_roots`; a match is a reason to look, and
   each match must be removed or the recipe kept out of the published roots);
+- do not publish recipes with the setuid/setgid modes, groups, shells,
+  `root` accounts, kernel parameters or `dnf_repository` listed above, and
+  do not list `dnf_repository` in `resource_types`;
+- do not publish recipes, or variables files used with them, in which a
+  `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`;
+  v1.17.0 checks such a path only as written, not where it points;
 - when you review a request with `sinter approve --show`, do not sign it if
-  the recipe text contains the word `validate` or `env` in any spelling;
-- apply such recipes on the terminal with `sinter apply` instead (unchanged).
-
-`template` resources are already refused through the tunnel because they use
-`source:`, and `command` resources are always refused. With the fixes,
-`sinter_request_apply`, `sinter approve` and the runner refuse such a
-resource with one of
-
-- `<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
-- `<id>: env sets environment variables of a program run with the write identity on the target (for example the package manager) and is refused through the tunnel like a command resource (ADR 0003 §5.3)`
-
-and its class is high; an approval signed before the fix ends `refused`
-without contacting the host. An empty `env: {}` is accepted.
-:::
-
-:::caution[Until the next fixes are released: no setuid modes, privileged groups or dangerous kernel parameters]
-Sinter v1.17.0 also accepts the following through the tunnel, as class `low`
-for `file`/`directory` and without a value check for the high-risk types.
-They do not make the runner run code, but they leave a way to root for local
-accounts or the kernel. Until a release with the fixes (planned v1.18.0):
-
-- do not publish a recipe whose `file` or `directory` has a `mode` with a
-  setuid or setgid bit (four digits whose first digit is `2` to `7`, such
-  as `"4755"`, `"2775"` or `"3775"`), also without `content`: it changes an
-  existing file;
-- do not publish a `user` with `group` or `groups` naming `root`, `wheel`,
-  `sudo`, `admin`, `docker`, `lxd`, `incus`, `libvirt`, `kvm`, `disk`,
-  `shadow`, `adm`, `systemd-journal`, `tty`, `input`, `kmem`, `video`, `staff` or `sys`, with
-  an unusual login `shell`, or a `user`/`group` named `root`;
-- do not publish a `sysctl` for `kernel.core_pattern`, `kernel.modprobe`,
-  `kernel.hotplug`, `kernel.poweroff_cmd`, `kernel.usermodehelper.*`,
-  `fs.suid_dumpable`, `fs.protected_*`, `kernel.yama.ptrace_scope`,
-  `kernel.unprivileged_bpf_disabled`, `fs.binfmt_misc.*`,
-  `vm.unprivileged_userfaultfd` or other parameters that weaken a
-  protection;
-- do not publish a `dnf_repository` for tunnel apply (its `baseurl`,
-  `mirrorlist`, `metalink` and `gpgkey` can point the package manager at
-  another repository and key; packages from it run scripts as root), and do
-  not list `dnf_repository` in `resource_types`;
-- do not publish a recipe, or a variables file used with one, in which a
-  `path`, a `link` `target`, a `user` `home` or a `state` contains `{{`:
-  v1.17.0 checks a path built from variables only as written, so a recipe
-  default or a variables file can point it into an always-refused path
-  (such as a `.ssh` directory) or outside the allow-list, and a high-risk
-  path built this way is class `low` (independent audit H-1);
-- check what you are asked to sign in `sinter approve --show` for the same
-  values, and for paths built from variables.
-
-With the fixes these are refused through the tunnel with a reason (for
-example `<id>: a setuid or setgid mode (04000/02000) is refused through the
-tunnel: …`), and a mode others can write is classed high. The path rules
-read the path with the variables applied, which `sinter approve` shows as
-`applies to: path = …`; a `link` `target`, a `user` `home` and any `state`
-must be literals, and a `user` `home` is under the path rules too.
-`sinter apply` on the terminal is unchanged.
+  the recipe text contains any of them in any spelling, or a path built from
+  variables;
+- apply such recipes on the terminal with `sinter apply` instead.
 :::
 
 ## What it guarantees, and what it does not
@@ -185,7 +183,9 @@ limited to an nginx configuration. Try it in a test VM first.
    root programs that read it. Allowing `user`, `group` or `sysctl` is close
    to granting root on that target. `dnf_repository` is refused through the
    tunnel whatever the policy says (its repository URLs and key are free);
-   define repositories on the terminal with `sinter apply`.
+   define repositories on the terminal with `sinter apply`. Do not allow a
+   directory above the high-risk trees (such as `/etc` itself): whoever owns
+   a directory can replace what is below it.
 
 4. **Your signing key** in `/var/lib/sinter-apply/allowed_signers` (root,
    0644), one line per principal:
@@ -396,20 +396,27 @@ A refusal says which of two things is needed (v1.18.0):
   request again with a new plan and approval. Only if the resource reads a
   value this path cannot bind does the recipe have to change.
 
-## Not supported in v1.17.0
+## Not supported through the tunnel
 
 Refused through the tunnel: `command` resources and handlers, `include`,
-`source`, secret references and sensitive resources, `postgresql_role`,
-Resource Plugin types and `plugin` handlers, connection-risk resources
+`source` (so every `template`, whatever its `syntax`), secret references and
+sensitive resources, `postgresql_role`, Resource Plugin types, resources
+expanded from a plugin and `plugin` handlers, connection-risk resources
 (`nm_connection`), the types `sinter mcp` does not offer (`systemd_timer`,
 `file_merge`, `crypto_policy`, `hostname`, `kernel_module`, `tuned`), and
-anything whose plan is unknown or failed. From the release with the F-1 and A-1 fixes
-(planned v1.18.0), also every `file` or `template` resource that declares
-`validate`, and every resource with a non-empty `env` (including the
-recipe-wide `env:`; see the caution at the top of this page); from the next
-fixes also `dnf_repository`, setuid/setgid modes, privileged groups and
-shells, the `root` account and the kernel parameters listed in the second
-caution.
+anything whose plan is unknown or failed. Since v1.17.1 also every `file` or
+`template` resource that declares `validate`, every resource with a
+non-empty `env` (including the recipe-wide `env:`), `dnf_repository`,
+setuid/setgid modes, privileged groups and shells, the `root` account and
+the kernel parameters listed in the caution at the top of this page. From
+v1.18.0 also every recipe that declares `probes:`
+(`refused_until_approved_plan_binding`) and every resource that reads
+`uptime_seconds` or `swap.free_bytes` anywhere, a `when` included
+(`refused_volatile_fact`). The list is
+not complete; the operate policy is the reference. The
+[recipe format](/en/reference/recipe-format/#where-each-v1180-feature-can-be-used)
+compares the plain CLI, local approvals, MCP and the tunnel feature by
+feature.
 
 Not implemented: approving on another machine (`sinter approve --export`,
 `--review`, `--import`), several recipes in one request (request a bundle

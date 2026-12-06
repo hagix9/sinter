@@ -3,7 +3,7 @@ title: Nginx プラグイン
 description: 公式 Nginx プラグイン (format 2)。nginx をインストールし、conf.d の Sinter 管理の server ファイルを管理します。ファイルは複製した設定上の nginx -t で検証し、原子的に公開し、変更したときだけ reload します。reload は効果 probe で確認します。
 ---
 
-*v1.18.0 の新機能です (未リリース)。*
+*v1.18.0 の新機能です。*
 
 公式の `nginx` プラグイン 0.1.0 は、次の 2 つのリソースタイプを追加します。
 
@@ -41,7 +41,8 @@ attest できるのは利用者本人だけなので、手作業で準備しま�
    (モード 0600、所有者は本人)。
    `catalogs/nginx-0.1.0.catalog.toml` と `plugins/nginx-0.1.0.plugin.toml` です。
    OS プロファイルは Sinter に組み込まれており、プラグインルートには置きません。
-2. `trust.toml` にエントリを追加します。
+2. `trust.toml` にエントリを追加します (新しく作る `trust.toml` は、1 行目に
+   `format = 1` を書きます)。
 
    ```toml
    [[catalog]]

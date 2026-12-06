@@ -106,8 +106,8 @@ imported as above, pinned to one commit. Scope of use:
   and operations practice. They contain literal AWS CLI lines and some need
   bundled Python scripts; those scripts are withheld and never run, and no
   CLI line is executed by Sinter.
-- Nothing in them can reach AWS through Sinter. Sinter's own AWS provider is
-  not part of v1.17.0.
+- Nothing in them can reach AWS through Sinter. Sinter has no AWS provider
+  (it is not part of v1.17.0 or v1.18.0).
 - `LICENSE` and `NOTICE` are served with every Skill of the namespace
   (`_source/LICENSE`, `_source/NOTICE`); the origin (URL and commit) is in
   each entry's `sinter.dev/origin` metadata.

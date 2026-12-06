@@ -9,16 +9,17 @@ Ubuntu). File resources need the `attr` package on the target.
 |------|-----------------|
 | `python-el8.yaml` | Python 3.6, 3.11 (+ pip), 3.12 on EL8 by their real package names |
 | `postgresql-os.yaml` | PostgreSQL 16 from the OS, validated config, SCRAM `pg_hba.conf`, a role |
-| `postgresql-pgdg17.yaml` | PostgreSQL 17 from PGDG with a pinned key and repository files |
+| `postgresql-pgdg17.yaml` | PostgreSQL 17 from PGDG with a pinned key and repository files; `initdb` guarded by a `postgresql_data_dir` probe (v1.18.0+; plain CLI plan, apply and audit only, refused on approval paths) |
 | `epel-crb.yaml` | EPEL + CRB/PowerTools and packages from each |
 | `signed-repo.yaml` | Any signed RPM repository (replace the key and URL first) |
 | `apache-htpasswd.yaml` | httpd with Basic authentication from a secret htpasswd file |
 
 `../bundles/postgresql-pgdg17/` builds the same PGDG server as a bundle of
 seven small recipes (repository, module, package, initdb, directory, config,
-service) with the types added after v1.15.0 (`dnf_repository`, `dnf_module`,
-`creates_accounts`; not in a release yet). The whole bundle can be planned and
-audited on a host where nothing is installed.
+service) with the newer types (`dnf_repository`, `dnf_module`,
+`creates_accounts`). The whole bundle can be planned and audited on a host
+where nothing is installed. Its `04_initdb.yaml` declares the same probe, so
+the bundle is for the plain CLI too, not for an approval path.
 
 Secrets are not shipped. Create them before applying:
 

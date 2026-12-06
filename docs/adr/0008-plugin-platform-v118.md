@@ -6,6 +6,13 @@
   added for conditions C-1…C-4.
   Implementation status (2026-12-04): P0, P1 and P2 are implemented on
   development branches and not released (`plugin-platform.md` §15).
+  Implementation status (2026-12-06): P0 to P4 are implemented in v1.18.0:
+  plugin file format 2 for first-party plugins, the managed publication
+  pipeline, `nginx` 0.1.0 and `apache` 0.2.0 (DESIGN §38.17–§38.20). Not
+  implemented and not part of v1.18.0 (Owner instruction 2026-12-06 #4 §2):
+  the Samba (P5), MariaDB (P6) and Squid (P7b) plugins, `config.directive`
+  (P7a) and Caddy; their designs are kept. D2 (separate distribution) and D3
+  (third-party plugins) remain later phases.
   Implementation needs the Owner's decisions in
   `docs/design/v1.18.0/plugin-platform.md` §13 and an independent audit of
   this record, the design and the threat model
