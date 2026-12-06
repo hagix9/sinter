@@ -67,7 +67,7 @@ handlers: []                     # 任意
 | `when` が偽 | `skipped_by_condition`。依存関係より先に評価される。 |
 | 依存先が自身の `when` でスキップされた | 依存するリソースは **blocked**（ただし自身の `when` が先に偽なら skip、要素に `allow_skipped: true` があれば実行。v1.18.0+）。 |
 | `creates` / `removes` でスキップされた `command` | 依存側には満たされたものとして扱われ、register は `executed: false`。 |
-| スキップされた生成元の register を `when` が読む | v1.18.0+: register はあり、`skipped: true` でフィールドは null（null の比較はエラー）。以前: エラー（`undefined register`）。 |
+| スキップされた生成元の register を `when` が読む | v1.18.0+: エラーにならない。register はあり、`skipped: true` でフィールドは null（null の比較はエラー）。読む側は生成元への依存で blocked（`allow_skipped: true` なら実行）。以前: エラー（`undefined register`）。 |
 | plan の場合 | コマンドは実行されないため、register を読む `when` は unknown。 |
 
 - `registers.<x>` を読むリソースは `x` を `depends_on` に列挙する必要があります

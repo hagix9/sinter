@@ -497,7 +497,7 @@ content: "listen = {{ vars.port }}"
 | `when` が false | リソースは `skipped_by_condition`。自分の条件は依存より先に評価します。 |
 | 依存先が自分の `when` で飛ばされた | 依存するリソースは **blocked** になります（飛ばされたリソースは `depends_on` を満たしません）。ただし、依存するリソース自身の `when` が先に false になる場合と、（v1.18.0 から）その `depends_on` の要素に `allow_skipped: true` がある場合は除きます。 |
 | `creates` / `removes` の guard で実行されなかった `command` | 依存先からは**満たした**ものとして扱います。`register` には未実行の結果（`executed: false`、`exit_code: null`）が入ります。 |
-| 自分の `when` で飛ばされたリソースの `registers.<name>` を `when` で読む | v1.18.0 からは register があります（`skipped` が true、`observed` / `result` は null、`command` の `exit_code` は null）。null と文字列や数の比較はエラーなので、先に `registers.<name>.skipped` を確かめます。v1.18.0 より前は **エラー**（`undefined register`）。apply ではそのリソースが失敗して止まり、plan はプランのエラーで終わります。 |
+| 自分の `when` で飛ばされたリソースの `registers.<name>` を `when` で読む | v1.18.0 からは **エラーになりません**。register があり（`status` は `skipped`、`skipped` が true、`command` の `executed` は false。`observed` / `result` と `command` の `exit_code` は null）、`when` は普通に評価されます。読む側のリソースは、飛ばされたリソースへの普通の `depends_on` によって **blocked** になります（`dependency_blocked`）。`allow_skipped: true` なら実行されます。null と文字列や数の比較はエラーなので、先に `registers.<name>.skipped` を確かめます。v1.18.0 より前は **エラー**（`undefined register`）。apply ではそのリソースが失敗して止まり、plan はプランのエラーで終わっていました。 |
 | plan | command は実行しないので、register を読む `when` は Unknown になり、リソースは unknown と報告されます。 |
 
 リリースごとの安全な分岐（例: EL8 / EL9 にだけある手順）:
@@ -696,6 +696,9 @@ resources:
 - 互換性（v1.18.0）: `command` の register の存在しないフィールドは、評価時の失敗ではなく
   読み込みのエラー（exit 2）になりました。register の上限の既定は 1 MiB ではなく 64 KiB です。
   plan でテンプレートの本文が Unknown のときは、plan の失敗ではなくリソースの unknown です。
+  自分の `when` で飛ばされたリソースの register を読んでも、`undefined register` のエラーには
+  なりません。読む側のリソースは失敗ではなく、飛ばされたリソースへの依存によって blocked に
+  なります（`allow_skipped: true` なら実行されます）。
 
 ## v1.18.0 の機能を使える場所
 

@@ -76,7 +76,7 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 | `when` is false | `skipped_by_condition`; evaluated before dependencies. |
 | A dependency was skipped by its `when` | The dependent is **blocked**, unless its own `when` is false first or the entry says `allow_skipped: true` (v1.18.0+). |
 | A `command` skipped by `creates` / `removes` | Satisfied for dependents; its register says `executed: false`. |
-| `when` reads the register of a producer that was skipped | v1.18.0+: the register exists with `skipped: true` and null fields (comparing null is an error); before: error (`undefined register`). |
+| `when` reads the register of a producer that was skipped | v1.18.0+: no error; the register exists with `skipped: true` and null fields (comparing null is an error), and the reader is blocked by its dependency on the skipped producer (runs with `allow_skipped: true`); before: error (`undefined register`). |
 | In plan | Commands do not run, so a `when` reading a register is unknown. |
 
 - A resource reading `registers.<x>` must list `x` in `depends_on`

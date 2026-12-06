@@ -523,7 +523,7 @@ v1.5.1; this section states it in one place):
 | `when` is false | The resource is `skipped_by_condition`. Its own condition is evaluated before its dependencies. |
 | A dependency was skipped by its `when` | The dependent is **blocked** (a skipped resource does not satisfy `depends_on`), unless the dependent's own `when` is false first, or (from v1.18.0) the `depends_on` entry says `allow_skipped: true`. |
 | A `command` skipped by its `creates`/`removes` guard | Counts as **satisfied** for dependents; its `register` holds a not-executed result (`executed: false`, `exit_code: null`). |
-| A `when` reads `registers.<name>` of a producer skipped by its own `when` | From v1.18.0 the register exists (`skipped` is true, `observed` / `result` are null, a `command`'s `exit_code` is null): comparing a null value with a string or number is an error, so test `registers.<name>.skipped` first. Before v1.18.0: **error** (`undefined register`): apply fails that resource and stops; plan exits with a plan error. |
+| A `when` reads `registers.<name>` of a producer skipped by its own `when` | From v1.18.0 this is **not an error**: the register exists (`status` is `skipped`, `skipped` is true, a `command`'s `executed` is false; `observed` / `result` and a `command`'s `exit_code` are null), so the `when` is evaluated normally. The reading resource is then **blocked** by its plain `depends_on` on the skipped producer (`dependency_blocked`); with `allow_skipped: true` it runs. Comparing a null value with a string or number is an error, so test `registers.<name>.skipped` first. Before v1.18.0: **error** (`undefined register`): apply failed that resource and stopped; plan exited with a plan error. |
 | Plan | Commands do not run, so a `when` that reads a register is Unknown and the resource is reported unknown. |
 
 Safe per-release branching (for example a step that exists only on EL8/EL9):
@@ -750,7 +750,10 @@ resources:
 - Compatibility (v1.18.0): an unknown field of a `command` register is now a
   load error (exit 2) instead of failing when evaluated; the default register
   limit is 64 KiB instead of 1 MiB; a template body that is Unknown in plan
-  makes the resource unknown instead of failing the plan.
+  makes the resource unknown instead of failing the plan; reading the register
+  of a producer skipped by its own `when` is no longer an `undefined register`
+  error: the reading resource is blocked by its dependency on the skipped
+  producer instead of failing (it runs with `allow_skipped: true`).
 
 ## Where each v1.18.0 feature can be used
 
