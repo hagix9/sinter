@@ -44,6 +44,8 @@ full_scope = [
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
   "src/probes.rs", "src/probes/**",
+  # register values made during the run: the values of every producer type and their field rules (v1.18.0 R1)
+  "src/registers.rs",
   # controller-file reads of every template and file `source` (v1.18.0 SR1)
   "src/ctlfile.rs",
   # the installer (an `installer` area is not decided yet; release-hardening.md §6.1)
