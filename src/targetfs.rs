@@ -2432,8 +2432,18 @@ impl TargetFs {
         if !self.ex.wraps_sudo() {
             return Ok(None);
         }
-        let req = self.argv_request("/usr/bin/sudo", &["-n".into(), "-l".into()], false);
+        let req = self.sudo_list_request();
         self.ex.run_without_sudo(&req).map(Some)
+    }
+
+    /// The `sudo -n -l` request of the recording check. It runs as the
+    /// connecting (unprivileged) account, so it must not start in root's
+    /// working directory: `env -C /root` fails there before sudo runs (seen on
+    /// Rocky 10, R3 E2E). `/` is readable by every account.
+    fn sudo_list_request(&self) -> ExecRequest {
+        let mut req = self.argv_request("/usr/bin/sudo", &["-n".into(), "-l".into()], false);
+        req.cwd = Some("/".to_string());
+        req
     }
 
     /// The parent-walk verdicts of the last [`Self::check_trusted_parents`]
@@ -7700,6 +7710,19 @@ mod tests {
             fs.check_trusted_parents(&pc_path(n))
                 .unwrap_or_else(|e| panic!("{name} must pass: {}", e.message));
         }
+    }
+
+    #[test]
+    fn the_sudo_listing_runs_outside_roots_home() {
+        // R3 E2E: with --sudo the default working directory is /root, which
+        // the unprivileged invoker cannot enter; the unwrapped `sudo -n -l`
+        // starts in / instead.
+        let fs = pc_fs(pc_target(1));
+        let req = fs.sudo_list_request();
+        assert_eq!(req.cwd.as_deref(), Some("/"));
+        let line = crate::executor::build_remote_command_with(&req, true, false, "/root");
+        assert!(!line.contains("/root"), "{line}");
+        assert!(line.contains("/usr/bin/sudo"), "{line}");
     }
 
     #[test]
