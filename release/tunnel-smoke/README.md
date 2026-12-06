@@ -19,7 +19,7 @@ binary under test, for every entry of `cases.json`:
 | `request` | `sinter mcp --profile operate`, tool `sinter_request_apply` (MCP account) | a request is stored | refused, no request stored |
 | `approver` | `sinter approve --show` and `--sign` on a pseudo-terminal (approver) | shown and signed | the smoke writes the plain request with the case's published recipe in its place; the approver refuses it and publishes nothing |
 | `runner` | `sinter runner --once` (runner account) | applied over SSH to localhost (pinned host key); state `succeeded`, the target file has the recipe's content | the smoke signs the plain snapshot with the case's recipe with the per-run test approver key (body and request kept consistent); the runner refuses it by its own policy: state `refused`, no progress event, the case's target file absent |
-| `local_request` | `sinter plan --approval-request` (root, local) | a request is written | refused where `cases.json` says so (F3 probes, `command`), skipped otherwise with the reason |
+| `local_request` | `sinter plan --approval-request` (root, local) | a request is written | refused where `cases.json` says so (F3 probes, `command`, W1, R1), skipped otherwise with the reason |
 
 No other host is needed: every refusal happens before any contact, and the
 plain case plans and applies to the VM itself. The forged request and the
@@ -29,10 +29,15 @@ the smoke reaches the approver's and the runner's own checks.
 Cases (`cases.json`): `plain`, `probe-f3` (F3 option B: probes refused on all
 four approval paths), `command`, `plugin`, `template-syntax2` (a `{{ }}` /
 `{% %}` template from a source file) and `interpolated-mode` (a `{{ }}`
-interpolation in a value the tunnel needs as a literal). A refusal is a PASS
+interpolation in a value the tunnel needs as a literal), and the v1.18.0
+W1 / R1 refusals on all four approval paths: `w1-resource-when` and
+`w1-resource-with` (`resources.<id>.*` in `when` and in a `with` value),
+`w1-allow-skipped` (a `depends_on` entry with `allow_skipped`),
+`r1-register-when` and `r1-register-with` (`registers.<name>.*`). These need a
+binary that contains W1 and R1. A refusal is a PASS
 only with the expected reason (`reason_any`) and without a side effect.
 
-### Adding a case (W1, R1)
+### Adding a case
 
 Add one entry to `cases.json` (recipe text, its target file under
 `/etc/sinter-smoke/target/`, and for each stage `expect` plus `reason_any`, or

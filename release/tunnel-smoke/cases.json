@@ -85,7 +85,7 @@
         "local_request": {
           "expect": "refused",
           "reason_any": [
-            "approval_unusable"
+            "approval_unusable: cmd: unknown_at_approval"
           ]
         }
       }
@@ -183,6 +183,171 @@
         "local_request": {
           "expect": "skip",
           "why": "the literal requirement is a tunnel policy rule"
+        }
+      }
+    },
+    {
+      "id": "w1-resource-when",
+      "title": "W1: a when that reads resources.<id>.*",
+      "design": "vars-facts-when-register-template.md section 12.4 (W1): no approval path binds a resource result or an allow_skipped dependency; refused at every tunnel point before any contact",
+      "recipe": "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/w1-resource-when-base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    when: resources.base.changed\n    with:\n      path: /etc/sinter-smoke/target/w1-resource-when-app.conf\n      content: \"x\\n\"\n",
+      "target_file": "/etc/sinter-smoke/target/w1-resource-when-base.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        }
+      }
+    },
+    {
+      "id": "w1-resource-with",
+      "title": "W1: a with value that reads resources.<id>.*",
+      "design": "vars-facts-when-register-template.md section 12.4 (W1): no approval path binds a resource result or an allow_skipped dependency; refused at every tunnel point before any contact",
+      "recipe": "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/w1-resource-with-base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    with:\n      path: /etc/sinter-smoke/target/w1-resource-with-app.conf\n      content: \"{{ resources.base.status }}\\n\"\n",
+      "target_file": "/etc/sinter-smoke/target/w1-resource-with-base.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*"
+          ]
+        }
+      }
+    },
+    {
+      "id": "w1-allow-skipped",
+      "title": "W1: a depends_on entry with allow_skipped",
+      "design": "vars-facts-when-register-template.md section 12.4 (W1): no approval path binds a resource result or an allow_skipped dependency; refused at every tunnel point before any contact",
+      "recipe": "version: 1\nvars:\n  off:\n    value: false\nresources:\n  - id: base\n    type: file\n    when: vars.off\n    with:\n      path: /etc/sinter-smoke/target/w1-allow-skipped-base.conf\n      content: \"x\\n\"\n  - id: app-conf\n    type: file\n    depends_on: [{ id: base, allow_skipped: true }]\n    with:\n      path: /etc/sinter-smoke/target/w1-allow-skipped-app.conf\n      content: \"x\\n\"\n",
+      "target_file": "/etc/sinter-smoke/target/w1-allow-skipped-app.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped"
+          ]
+        }
+      }
+    },
+    {
+      "id": "r1-register-when",
+      "title": "R1: a when that reads registers.<name>.*",
+      "design": "vars-facts-when-register-template.md section 13.7 (R1): no approval path binds a register value; refused at every tunnel point before any contact",
+      "recipe": "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/r1-register-when-base.conf\n      content: \"x\\n\"\n      register: rb\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    when: registers.rb.observed.kind == \"file\"\n    with:\n      path: /etc/sinter-smoke/target/r1-register-when-app.conf\n      content: \"x\\n\"\n",
+      "target_file": "/etc/sinter-smoke/target/r1-register-when-base.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        }
+      }
+    },
+    {
+      "id": "r1-register-with",
+      "title": "R1: a with value that reads registers.<name>.*",
+      "design": "vars-facts-when-register-template.md section 13.7 (R1): no approval path binds a register value; refused at every tunnel point before any contact",
+      "recipe": "version: 1\nresources:\n  - id: base\n    type: file\n    with:\n      path: /etc/sinter-smoke/target/r1-register-with-base.conf\n      content: \"x\\n\"\n      register: rb\n  - id: app-conf\n    type: file\n    depends_on: [base]\n    with:\n      path: /etc/sinter-smoke/target/r1-register-with-app.conf\n      content: \"{{ registers.rb.status }}\\n\"\n",
+      "target_file": "/etc/sinter-smoke/target/r1-register-with-base.conf",
+      "stages": {
+        "request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "approver": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "runner": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
+        },
+        "local_request": {
+          "expect": "refused",
+          "reason_any": [
+            "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*"
+          ]
         }
       }
     }

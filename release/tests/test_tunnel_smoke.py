@@ -86,6 +86,31 @@ class CaseTable(unittest.TestCase):
         for s in ("request", "approver", "runner", "local_request"):   # F3 option B: all four approval paths
             self.assertEqual(st["probe-f3"][s], {"expect": "refused", "reason_any": [f3]})
         self.assertEqual(st["command"]["local_request"]["expect"], "refused")   # L13: four paths
+        # AUDIT-SMALL-P8 L-1: the reason code, not only its class
+        self.assertEqual(st["command"]["local_request"]["reason_any"], ["approval_unusable: cmd: unknown_at_approval"])
+
+    def test_w1_and_r1_are_refused_on_every_approval_path(self):
+        # v1.18.0 W1 (resources.<id>.* in when and with, allow_skipped) and R1 (registers.*): the
+        # product's own refusal text on all four paths, and a target file that a wrong run would write
+        st = {c["id"]: c for c in ts.load_cases(CASES)}
+        want = {
+            "w1-resource-when": "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*",
+            "w1-resource-with": "refused_until_approved_plan_binding: app-conf: it reads resources.{base}.*",
+            "w1-allow-skipped": "refused_until_approved_plan_binding: app-conf: depends_on lists base with allow_skipped",
+            "r1-register-when": "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*",
+            "r1-register-with": "refused_until_approved_plan_binding: app-conf: it reads registers.{rb}.*",
+        }
+        for cid, w in want.items():
+            c = st[cid]
+            for s in ("request", "approver", "runner", "local_request"):
+                self.assertEqual(c["stages"][s], {"expect": "refused", "reason_any": [w]}, (cid, s))
+            self.assertTrue(c["target_file"].startswith(ts.TARGET_ROOT), cid)
+            self.assertIn("path: " + c["target_file"], c["recipe"], cid)
+        self.assertIn("when: resources.base.changed", st["w1-resource-when"]["recipe"])
+        self.assertIn("{{ resources.base.status }}", st["w1-resource-with"]["recipe"])
+        self.assertIn("allow_skipped: true", st["w1-allow-skipped"]["recipe"])
+        self.assertIn("when: registers.rb.", st["r1-register-when"]["recipe"])
+        self.assertIn("{{ registers.rb.status }}", st["r1-register-with"]["recipe"])
 
     def test_recipes_write_only_under_the_smoke_target_root(self):
         for c in ts.load_cases(CASES):
