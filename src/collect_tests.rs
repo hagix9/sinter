@@ -1835,13 +1835,6 @@ fn mig_r1_key_stores_under_plain_names_need_the_permission() {
     assert!(!a.header.permissions.private_keys);
 }
 
-/// MIG-R1 F-07: a HostKey outside /etc/ssh (sshd -T), a DER key under
-/// /etc/ssh and an OpenSSH key whose public half is the connected host key
-/// are host identities: --allow-private-keys alone does not collect them.
-/// MIG-R1 audit B-01: a HostKey (from `sshd -T` or `/etc/ssh`) that is a
-/// symbolic link would leave its target unbound (the set is keyed by the
-/// inode `stat` reports without following links), so the run is refused
-/// before any file is read.
 /// MIG-R1 recheck R-04: a hard-link member carries no data but gets the
 /// head's content rule at its own path, so a key linked under /etc/ssh/ is
 /// host identity there whichever root is read first, as restore classifies
@@ -1898,6 +1891,13 @@ fn mig_r1_hardlink_members_get_the_content_rule_at_collection() {
     }
 }
 
+/// MIG-R1 F-07: a HostKey outside /etc/ssh (sshd -T), a DER key under
+/// /etc/ssh and an OpenSSH key whose public half is the connected host key
+/// are host identities: --allow-private-keys alone does not collect them.
+/// MIG-R1 audit B-01: a HostKey (from `sshd -T` or `/etc/ssh`) that is a
+/// symbolic link would leave its target unbound (the set is keyed by the
+/// inode `stat` reports without following links), so the run is refused
+/// before any file is read.
 #[test]
 fn mig_r1_a_symlinked_host_key_refuses_private_keys() {
     for (key, link) in [

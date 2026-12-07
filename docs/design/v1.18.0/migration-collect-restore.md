@@ -1610,4 +1610,5 @@ and a code change.
 | §9.4: allow-list for keys and hashes | for every encrypted collection and restore-recipe |
 | §7 / §11: machine-id `unavailable` shown | refused (same host); rebuilt host uses 23.5 |
 | "a form not measured on an OS refuses" (stated, not enforced) | enforced by 23.6 |
-| §15.3 / §18 / §21 F-6 / row 39 / e: same-host and recovery wording | 23.5 |
+| §15.3 / §18 / row 39 / e: allow-list wording | 23.3 |
+| §21 F-6: same-host and recovery wording | 23.5 |
