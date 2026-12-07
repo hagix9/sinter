@@ -108,6 +108,9 @@ pub(crate) fn merge(res: &FrozenResource, parts: Vec<ResourceResult>) -> Resourc
             r.diff = p.diff;
         }
         r.notes.extend(p.notes);
+        // Typed public warnings travel with their part (MIG-BACKUP-SAFETY D-4,
+        // audit A-02): a merged result never drops one.
+        r.warnings.extend(p.warnings);
         if let Some(reason) = p.reason {
             if !reasons.contains(&reason) {
                 reasons.push(reason);
@@ -389,5 +392,58 @@ impl Engine {
             parts.push(sr);
         }
         Ok(merge(res, parts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge;
+    use crate::result::{
+        Change, Disposition, Execution, PublicWarning, RecoveryKeyState, ResourceResult,
+        SshFingerprint, Verification,
+    };
+
+    /// RR-MIG-09 D-4 (MIG-BACKUP-SAFETY A-02): the typed warnings of every
+    /// part survive the merge used by systemd_timer, sysctl and
+    /// kernel_module, next to the notes.
+    #[test]
+    fn merge_keeps_the_typed_warnings_of_every_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("r.yaml");
+        std::fs::write(
+            &p,
+            "version: 1\nresources:\n  - id: t\n    type: systemd_timer\n    with: { name: backup, on_calendar: daily }\n",
+        )
+        .unwrap();
+        let model = crate::model::load_model(&p).unwrap();
+        let res = &model.resources[0];
+        let fp = |c: char| {
+            SshFingerprint::parse(&format!("SHA256:{}", c.to_string().repeat(43))).unwrap()
+        };
+        let warning = PublicWarning::RebuiltHostRecovery {
+            pinned: fp('A'),
+            current: fp('A'),
+            state: RecoveryKeyState::PinnedRebuiltKey,
+        };
+        let part = |warnings: Vec<PublicWarning>| ResourceResult {
+            id: "t".into(),
+            type_: "systemd_timer".into(),
+            origin: res.origin.clone(),
+            execution: Execution::Succeeded,
+            change: Change::None,
+            verification: Verification::NotPerformed,
+            disposition: Disposition::Normal,
+            reason: None,
+            unknown: false,
+            sensitive: false,
+            diff: None,
+            notes: vec!["n".into()],
+            warnings,
+            handler_notifications: Vec::new(),
+            loop_index: None,
+        };
+        let r = merge(res, vec![part(Vec::new()), part(vec![warning.clone()])]);
+        assert_eq!(r.warnings, vec![warning]);
+        assert_eq!(r.notes.len(), 2);
     }
 }

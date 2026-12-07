@@ -179,6 +179,12 @@ pub struct Model {
     /// needs them (DESIGN §49.6). Never copied, checked or prepared for;
     /// reported as skipped. Empty in a run without exclusions.
     pub backups_skipped: Vec<String>,
+    /// The files the recipe's resources write as secrets, whatever their
+    /// `when` (v1.18.0 MIG-BACKUP-SAFETY, [`crate::backup::SecretWrite`]).
+    /// Static; a partial run keeps it whole: a backup that covers one of them
+    /// is refused before anything is copied, even when the resource that
+    /// writes it is left out of the run (an earlier run may have written it).
+    pub secret_writes: Vec<crate::backup::SecretWrite>,
     /// Explicit execution targets (`targets`), from the entry recipe only.
     pub targets: Option<TargetSelector>,
     /// Load-time warnings: likely mistakes that are still valid recipes
@@ -246,6 +252,7 @@ impl Model {
             backup_stores: BTreeMap::new(),
             backup_resources: BTreeMap::new(),
             backups_skipped: Vec::new(),
+            secret_writes: Vec::new(),
             targets,
             warnings: Vec::new(),
             plugins: None,
@@ -1115,6 +1122,55 @@ impl LoadState {
         }
         expand_document(&canon, doc, self)
     }
+}
+
+/// The files the frozen resources write as secrets (see
+/// [`crate::backup::SecretWrite`]). A resource is secret when it is
+/// `sensitive`, derives sensitivity from a sensitive variable, or reads an
+/// encrypted `secret`; a `user` with `password_hash` and a `postgresql_role`
+/// with `password_verifier` always are. Its `when` and
+/// `state` do not matter: a later run, or the state `absent` (the backup runs
+/// before the removal), can leave the secret where a backup would copy it.
+fn secret_writes_of(
+    frozen: &[FrozenResource],
+    kmod_files: &BTreeMap<String, Vec<String>>,
+) -> Vec<crate::backup::SecretWrite> {
+    let mut out = Vec::new();
+    for fr in frozen {
+        let secret = fr.sensitive || fr.derived_sensitive || fr.secret.is_some();
+        let push = |out: &mut Vec<crate::backup::SecretWrite>, path: Option<String>| {
+            out.push(crate::backup::SecretWrite {
+                resource: fr.id.clone(),
+                path,
+            })
+        };
+        match fr.type_.as_str() {
+            "file" | "template" | "file_merge" | "systemd_timer" | "sysctl" | "dnf_repository"
+                if secret =>
+            {
+                push(&mut out, fr.path.clone())
+            }
+            "kernel_module" if secret => match kmod_files.get(&fr.id) {
+                Some(paths) => {
+                    for p in paths {
+                        push(&mut out, Some(p.clone()));
+                    }
+                }
+                None => push(&mut out, None),
+            },
+            "user" if fr.with.contains_key("password_hash") => {
+                for p in crate::backup::SHADOW_FILES {
+                    push(&mut out, Some((*p).to_string()));
+                }
+            }
+            // The verifier is stored in the cluster's data directory, whose
+            // location Sinter does not know (psql connects to the server):
+            // unresolved, so every declared backup conflicts (fail closed).
+            "postgresql_role" if fr.with.contains_key("password_verifier") => push(&mut out, None),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf> {
@@ -2956,6 +3012,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
 
     // Resolve static identifiers, validate dependencies and ownership conflicts.
     let mut frozen: Vec<FrozenResource> = Vec::with_capacity(state.resources.len());
+    // MIG-BACKUP-SAFETY: the files of each `kernel_module` resource, by id.
+    let mut kmod_files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut path_owner: BTreeMap<String, String> = BTreeMap::new();
     // `nm_connection` names: one resource per profile name (DESIGN §45.2).
     let mut nm_owner: BTreeMap<String, String> = BTreeMap::new();
@@ -3925,6 +3983,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         }
                         // Both of its files, whatever the state.
                         let paths = crate::kmod::owned_paths(&name);
+                        kmod_files.insert(fr.id.clone(), paths.clone());
                         if let Some((peer, message)) = owned::claim(
                             &mut path_owner,
                             &merge_owners,
@@ -4695,24 +4754,16 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             d
         ));
     }
-    // v1.18.0 MIG-E4 (design §11.6, R1 L-4): a declared backup that covers
-    // a secret `file` copies the current target file in plaintext into the
-    // backup store before the secret is written. A warning, not a refusal.
+    // v1.18.0 MIG-BACKUP-SAFETY (supersedes the MIG-E4 warning, design
+    // §11.6): the files the resources write as secrets. A declared backup
+    // that covers one is refused by plan and apply before anything is copied
+    // (`backup::check_secret_backups`, in the engine and, across the recipes
+    // of a bundle, before any host is contacted); `validate` names it here.
+    let secret_writes = secret_writes_of(&frozen, &kmod_files);
     {
         let declared: Vec<String> = state.backups.iter().map(|(p, _)| p.clone()).collect();
-        for fr in &frozen {
-            if fr.type_ != "file" || !(fr.sensitive || fr.secret.is_some()) {
-                continue;
-            }
-            if let Some(p) = &fr.path {
-                if crate::restore_recipe::backup_covers(&declared, p) {
-                    warnings.push(format!(
-                        "{}: {}",
-                        fr.id,
-                        crate::restore_recipe::BACKUP_SECRET_WARNING
-                    ));
-                }
-            }
+        if let Some(m) = crate::backup::secret_backup_conflict(&declared, &secret_writes) {
+            warnings.push(format!("plan and apply refuse this recipe: {}", m));
         }
     }
     for fr in &frozen {
@@ -4795,6 +4846,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         backup_stores: state.backup_stores,
         backup_resources: state.backup_resources,
         backups_skipped: Vec::new(),
+        secret_writes,
         targets: state.targets,
         warnings,
         plugins: state.plugins,

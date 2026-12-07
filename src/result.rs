@@ -190,17 +190,12 @@ pub enum PublicWarning {
         current: SshFingerprint,
         state: RecoveryKeyState,
     },
-    /// A declared backup covers this secret file and the file exists on the
-    /// target, so apply copies it in plaintext into the backup store first
-    /// (MIG-R1-FINAL PRE-01).
-    BackupPlaintextCopy,
 }
 
 impl PublicWarning {
     pub fn kind(&self) -> &'static str {
         match self {
             PublicWarning::RebuiltHostRecovery { .. } => "rebuilt_host_recovery",
-            PublicWarning::BackupPlaintextCopy => "backup_plaintext_copy",
         }
     }
 
@@ -232,9 +227,6 @@ impl PublicWarning {
                 current.as_str(),
                 pinned.as_str()
             ),
-            PublicWarning::BackupPlaintextCopy => {
-                format!("WARNING: {}", crate::restore_recipe::BACKUP_SECRET_WARNING)
-            }
         }
     }
 
@@ -252,10 +244,6 @@ impl PublicWarning {
                     RecoveryKeyState::PinnedRebuiltKey => "pinned_rebuilt_key",
                     RecoveryKeyState::SourceKeyInPlace => "source_key_in_place",
                 },
-                "text": self.text(),
-            }),
-            PublicWarning::BackupPlaintextCopy => serde_json::json!({
-                "kind": self.kind(),
                 "text": self.text(),
             }),
         }
@@ -421,10 +409,5 @@ mod public_warning_tests {
             assert_eq!(j["pinned_target_ssh_host_key_sha256"], p.as_str());
             assert_eq!(j["current_ssh_host_key_sha256"], c.as_str());
         }
-        let b = PublicWarning::BackupPlaintextCopy;
-        assert_eq!(b.to_json()["kind"], "backup_plaintext_copy");
-        assert!(b
-            .text()
-            .contains(crate::restore_recipe::BACKUP_SECRET_WARNING));
     }
 }

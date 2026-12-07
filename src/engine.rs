@@ -1016,6 +1016,13 @@ impl Engine {
     }
 
     fn run_in_budget(mut self) -> Result<RunReport> {
+        // v1.18.0 MIG-BACKUP-SAFETY: a declared backup that covers a file a
+        // resource of the recipe writes as a secret is refused before
+        // anything else (no backup store, copy, secret read, observation or
+        // change). Every caller of `run` (CLI, approval re-plan, MCP) passes
+        // here; the CLI also checks the recipes of a bundle together before
+        // contacting a host. Plan and apply alike, so plan shows the refusal.
+        crate::backup::check_secret_backups(&self.model.backups, &self.model.secret_writes)?;
         // SR1 (design §11.8): the apply of an approval path (a local
         // approval or the operate runner) runs only with the snapshot of its
         // re-plan. Built any other way, it refuses before anything else.

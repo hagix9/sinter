@@ -1004,6 +1004,11 @@ it. A refusal was considered and not chosen: the backup store is already
 root-only on the same host, and refusing would break existing recipes that
 back up configuration files later managed as secrets.
 
+> **Superseded (MIG-BACKUP-SAFETY, Owner instruction #8, §23.9):** the warning is replaced by a
+> refusal. Plan and apply refuse a recipe (and a bundle, per host) whose `backup.paths` covers a
+> file that a resource of the run writes as a secret, before any backup store, copy, secret read,
+> observation or change. There is no override. The restore report now states the refusal.
+
 ## 12. Limits (decision i)
 
 ### 12.1 Defaults and reasons
@@ -1224,7 +1229,7 @@ comparison, `on_conflict: refuse` and the expiry fence order.
 | T-17 | memory retention | §4.2 bounds; NOT VERIFIED parts stated |
 | T-18 | regression of existing boundaries | §15.1 13.6 |
 | T-19 | partial artifact mistaken for complete | trailer `status`/`failed_count`, banners (§9.5, §11.2) |
-| T-20 | plaintext copy of a secret target file by the backup mechanism | validate/plan warning (§11.6) |
+| T-20 | plaintext copy of a secret target file by the backup mechanism | validate/plan warning (§11.6); superseded: refusal in plan and apply before anything runs (§23.9) |
 
 ## 16. Replacement texts (applied in MIG-E6; drafted here)
 
@@ -1329,7 +1334,7 @@ override later without blocking work:
 5. Artifact signing deferred (§8.6).
 6. A single file over 16 MiB is a known limitation (§12.4, R1 M-2).
 7. `backup.paths` over a secret file gives a warning, not a refusal (§11.6,
-   R1 L-4).
+   R1 L-4). **Superseded by Owner decision OD-PRE-02 (#8): refused, §23.9.**
 8. The expiry fence is refused without override for the connection
    account, the `--sudo` invoker and uid 0 (static rule, no runtime probe;
    §7.3, R2 RH-1).
@@ -1353,7 +1358,7 @@ raised, no refusal removed).
 | L-1 unannotated contradictions in the older design | notes added at S-07, §14.1 D2, §16 risks 5 and 11 of `discover-enroll-and-secrets.md` | older design |
 | L-2 coreutils assumption wrong for Ubuntu 26.04 | uutils and sudo-rs named; argv measurement table; `iflag=fullblock` considered | §5.1, §5.5, §5.6, §10 |
 | L-3 TOCTOU claim too strong | rewritten: ctime detects entry changes only; reading identity contains directory swaps | §5.2, §15.2, R-11 |
-| L-4 backup copies a secret target in plaintext | validate/plan warning in E4 | §11.6, §14.1 |
+| L-4 backup copies a secret target in plaintext | validate/plan warning in E4; superseded by the refusal of §23.9 | §11.6, §14.1, §23.9 |
 | L-5 no partial marker | TRAILER `status` + `failed_count`; banners in stderr, `inspect`, recipe header, report | §8.2, §9.5, §11.2 |
 | L-6 hard-link-only publication; SIGKILL leftovers | `renameat2(RENAME_NOREPLACE)` / `renamex_np(RENAME_EXCL)` then link; SIGKILL leftover documented | §8.5, R-12 |
 | L-7 restore-recipe order, memory, allow-list, paths | streaming re-encryption into staging (one entry peak); allow-list for re-encryption recipients; paths only on stderr and inside encryption | §9.3, §9.5, §11.1, §12.1 |
@@ -1633,7 +1638,8 @@ and a code change.
   is the pinned rebuilt key and `SourceKeyInPlace` when it is the recorded source key; the text
   names the current key as current and the pinned key separately. The acceptance rule of 23.5
   is unchanged (T or S; any third key refused; machine id not compared; strict `known_hosts`).
-- **Backup plaintext copy (PRE-01).** `src/backup.rs` copies every declared path that exists
+- **Backup plaintext copy (PRE-01).** *(Superseded by §23.9: the warning and the
+  `BackupPlaintextCopy` variant are removed; such runs are refused.)* `src/backup.rs` copies every declared path that exists
   before the first resource runs (absent → `absent`, nothing copied). The warning is therefore
   given in plan and apply when the file resource is sensitive or has secret content, the path
   is covered by `backup.paths` and the target object exists, regardless of the planned change.
@@ -1659,3 +1665,62 @@ and a code change.
   (a keyscan comparison that refuses collection on a mismatch is a v1.19.0 candidate); the
   residual risk is an Owner decision.
 
+### 23.9 MIG-BACKUP-SAFETY (Owner instruction #8): one refusal boundary for secrets in backups
+
+Fixes PRE-02 (re-run copies a restored secret into the backup store) and RR-MIG-09 (other
+paths through which a backup could copy a secret). A warning is not a fix: such runs are
+refused.
+
+- **What is a known secret.** A file that a resource of the run writes as a secret, computed
+  statically when the recipe is frozen (`Model::secret_writes`, `src/model.rs`
+  `secret_writes_of`):
+  `file`, `template`, `file_merge`, `systemd_timer` (unit files), `sysctl` (drop-in),
+  `dnf_repository` whose resource is `sensitive`, derived sensitive or has a secret reference →
+  its frozen path; `kernel_module` with the same condition → every file it owns
+  (`modules-load.d`, `modprobe.d`); `user` with a `password_hash` (literal or secret) →
+  `/etc/shadow` and `/etc/shadow-`; `postgresql_role` with a `password_verifier` → unresolved
+  (the verifier is stored in the cluster's data directory, whose location Sinter does not know:
+  any backup of the recipe, or of the host in a bundle, is refused). `state: absent` and `when` do not matter (the backup runs
+  before the resource and copies what an earlier run wrote). A secret path that is not known
+  statically is unresolved and conflicts with every backup (fail closed).
+- **The rule.** A declared `backup.paths` entry conflicts when it equals, contains or lies
+  inside a known secret path (whole path components; `/etc/ap` does not cover `/etc/app/k`).
+  `src/backup.rs` `secret_backup_conflict` / `check_secret_backups`. The message names the
+  backup path and the resource id, never the secret's path or any value:
+  `backup_covers_secret: backup path … covers a file that resource … writes as a secret; …
+  (there is no override); nothing was backed up or changed`.
+- **Where it is enforced (one boundary).**
+  1. `Engine::run_in_budget` (`src/engine.rs`), first statement: every caller (CLI plan and
+     apply, the approval re-plan, MCP) passes through it, in plan and apply, before the backup
+     store is made, before any copy, secret read, observation or change. Exit code 2 (schema).
+  2. The CLI gate `backup_secret_gate` (`src/main.rs`, before `risk_gate`) for bundles and
+     inventories: per host, every recipe's backups against the union of the secrets of every
+     recipe that host runs, plus the secrets of recipes left out with `--skip-recipe` (they
+     count for every host). An earlier recipe's backup runs before a later recipe's resources,
+     so on the next apply it would copy what the later recipe wrote. Refused before any host is
+     contacted.
+  3. `validate` warns ("plan and apply refuse this recipe: …") and exits 0, so the refusal is
+     visible before a run. `audit` takes no backup and is not refused.
+- **Partial runs.** `secret_writes` is not filtered by `--skip` / `--skip-recipe`: leaving the
+  secret resource out does not lift the refusal.
+- **What it does not cover (documented limits).** Secrets not written by a resource of this run
+  (a secret written by another recipe in a separate run, host keys or `/etc/shadow` without a
+  `user` resource, files produced by `command`, plugins or packages) are not known and are not
+  refused; a hard link or bind mount of a secret into a backed-up tree made outside Sinter is
+  not detected. A path-class guard and encrypted backup are future candidates (RR-MIG-10).
+  With a variables file, a skipped recipe's secret paths are taken from its first host's
+  freeze.
+- **TOCTOU.** The decision reads nothing from the target: it uses the declarations only, so
+  no target change between check and copy can turn a refused run into an allowed one. The
+  backup's own parent and symlink checks (`src/backup.rs`, unchanged) still apply to runs that
+  are allowed.
+- **Removed.** `PublicWarning::BackupPlaintextCopy` (kind `backup_plaintext_copy`, added in
+  #7, never released) and the PRE-01 target `stat` in the file resource: a run that would have
+  produced it is refused before it starts. `RebuiltHostRecovery`, `SshFingerprint` and
+  `RecoveryKeyState` are unchanged; notes keep the verbose-only, redacted rule; no prefix-based
+  un-redaction exists.
+- **Warnings of merged resources (RR-MIG-09 D-4).** `timer_engine::merge` (also used by
+  `sysctl` and `kernel_module`) now keeps the typed warnings of every part.
+- **No override, no encrypted backup.** The operator removes the covering path or declares
+  narrower paths that leave the secret out. Encrypted backup is recorded as a future candidate
+  (not in v1.18.0).

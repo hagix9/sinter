@@ -48,23 +48,10 @@ use zeroize::Zeroizing;
 // Helpers shared with model / resources (validate/plan warning, source_host)
 // ---------------------------------------------------------------------------
 
-/// The validate/plan warning when a declared `backup.paths` covers a secret
-/// `file` (design §11.6, R1 L-4). A warning, not a refusal.
-pub(crate) const BACKUP_SECRET_WARNING: &str =
-    "backup copies the current target file in plaintext to the backup store before the secret is written";
-
-/// Whether one of the declared backup paths equals or is an ancestor of
-/// `path` (whole components).
-pub(crate) fn backup_covers(backups: &[String], path: &str) -> bool {
-    backups.iter().any(|b| {
-        let b = if b.len() > 1 {
-            b.trim_end_matches('/')
-        } else {
-            b.as_str()
-        };
-        b == "/" || cf::is_at_or_below(path, b)
-    })
-}
+/// The report's note on backups (design §11.6, MIG-BACKUP-SAFETY): plan and
+/// apply refuse a declared backup that covers a restored secret file.
+pub(crate) const BACKUP_SECRET_NOTE: &str =
+    "plan and apply refuse a declared backup.paths entry that covers a restored secret file (it would copy the secret in plaintext into the backup store)";
 
 /// Constant-time equality of two byte strings (the lengths are not secret).
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -2265,7 +2252,7 @@ impl Output<'_> {
             "secrets": self.secret_digests.iter().map(|(f, d)| serde_json::json!({"file": f, "sha256": d})).collect::<Vec<_>>(),
             "warnings": [
                 "the expiry fence: if apply fails after the account was expired, re-run apply after fixing the cause; do not lift the fence by hand with chage -E -1",
-                "a restored file whose resource gains backup.paths: ".to_string() + BACKUP_SECRET_WARNING,
+                BACKUP_SECRET_NOTE,
             ],
             "staging_note": RESIDUE_NOTE,
         });

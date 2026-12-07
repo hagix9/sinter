@@ -4929,6 +4929,21 @@ fn run_executions(
             (ex.target.name.clone(), m)
         })
         .collect();
+    // A recipe left out with --skip-recipe has no execution, but an earlier
+    // run may have written its secrets: they count for every host of the run.
+    let skipped_secrets: Vec<sinter::backup::SecretWrite> = units
+        .iter()
+        .enumerate()
+        .filter(|(i, u)| !u.unfrozen && !a.exec.unit_runs(*i))
+        .flat_map(|(_, u)| u.model.secret_writes.iter().cloned())
+        .collect();
+    backup_secret_gate(
+        phase,
+        units,
+        &plan.executions,
+        &gate_models,
+        &skipped_secrets,
+    )?;
     risk_gate(phase, a, &gate_models)?;
     let run_id = sinter::backup::new_run_id();
     let mut results: Vec<ExecResult> = Vec::new();
@@ -6184,6 +6199,51 @@ fn approval_path_check(host: &str, model: &Model, untouched: &str) -> Result<(),
     )))
 }
 
+/// v1.18.0 MIG-BACKUP-SAFETY: for each host, the declared backups of every
+/// recipe it runs against the secrets every recipe it runs writes. In a
+/// bundle an earlier recipe's backup runs before a later recipe's resources,
+/// so on the next apply it would copy what the later recipe wrote. Refused
+/// for plan and apply before any host is contacted (audit takes no backup).
+/// Each recipe on its own is also checked by the engine. `skipped` holds the
+/// secrets of recipes left out with --skip-recipe; they count for every host.
+fn backup_secret_gate(
+    phase: Phase,
+    units: &[RecipeUnit],
+    executions: &[Execution],
+    execs: &[(String, Model)],
+    skipped: &[sinter::backup::SecretWrite],
+) -> Result<(), SinterError> {
+    if phase == Phase::Audit {
+        return Ok(());
+    }
+    let mut by_host: BTreeMap<&str, Vec<(usize, &Model)>> = BTreeMap::new();
+    for (ex, (host, model)) in executions.iter().zip(execs) {
+        by_host
+            .entry(host.as_str())
+            .or_default()
+            .push((ex.unit, model));
+    }
+    for (host, models) in by_host {
+        let secrets: Vec<sinter::backup::SecretWrite> = models
+            .iter()
+            .flat_map(|(_, m)| m.secret_writes.iter().cloned())
+            .chain(skipped.iter().cloned())
+            .collect();
+        for (unit, m) in &models {
+            if let Some(msg) = sinter::backup::secret_backup_conflict(&m.backups, &secrets) {
+                let label = units.get(*unit).map_or("?", |u| u.label.as_str());
+                return Err(SinterError::schema(format!(
+                    "{} @ {}: {}; no host was contacted",
+                    sanitize_line(label),
+                    sanitize_line(host),
+                    msg
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
 /// static gate for every execution, and, for apply, the approvals: each
 /// checked (with the variables they bind), then all spent. Audit is not
@@ -6890,6 +6950,61 @@ mod tests {
             f.2.contains("recipe 01_broken (its plan did not complete"),
             "{f:?}"
         );
+    }
+
+    /// MIG-BACKUP-SAFETY (PRE-02, RR-MIG-09): an earlier recipe's backup
+    /// that covers a file a later recipe of the same host writes as a secret
+    /// is refused in plan and apply before any host is contacted, also when
+    /// the secret recipe is skipped (an earlier run may have written it). A
+    /// backup that leaves the secret out runs as before.
+    #[test]
+    fn a_bundle_backup_covering_a_later_recipes_secret_is_refused_before_contact() {
+        let dir = fixture();
+        write(&dir, "01_backup.yaml", "version: 1\nbackup:\n  paths: [/etc/perf]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/perf/a.conf\n      content: x\n");
+        write(&dir, "02_secret.yaml", "version: 1\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/perf/k\n      content: sinter-canary-bundle-BS05\n      mode: \"0600\"\n");
+        write(&dir, "03_other.yaml", "version: 1\nbackup:\n  paths: [/etc/perf/a.conf]\nresources:\n  - id: b\n    type: file\n    with:\n      path: /etc/perf/b.conf\n      content: y\n");
+        let bundle = write(
+            &dir,
+            "site.yaml",
+            "version: 1\nrecipes: [01_backup.yaml, 02_secret.yaml]\n",
+        );
+        let w = wiring(ProgressMode::Disabled);
+        for phase in [Phase::Plan, Phase::Apply] {
+            for extra in [&[][..], &["--skip-recipe", "02_secret"][..]] {
+                let mut argv = vec![bundle.as_str(), "--format", "json"];
+                argv.extend_from_slice(extra);
+                let a = target_args(phase, &argv);
+                let format = parse_format(&a.format).unwrap();
+                FAKE_TARGETS.with(|f| *f.borrow_mut() = vec![base(), base()].into());
+                let r = run_phase_with(phase, &a, format, &w.opts);
+                let left = FAKE_TARGETS.with(|f| f.borrow_mut().drain(..).count());
+                let e = r.expect_err("refused");
+                assert!(
+                    e.message.contains("backup_covers_secret")
+                        && e.message.contains("01_backup @ localhost")
+                        && e.message.contains("resource k ")
+                        && e.message.contains("no host was contacted"),
+                    "{:?} {:?}: {}",
+                    phase,
+                    extra,
+                    e.message
+                );
+                assert!(!e.message.contains("/etc/perf/k") && !e.message.contains("sinter-canary"));
+                assert_eq!(left, 2, "{phase:?} {extra:?}: a host was contacted");
+            }
+        }
+        // A backup of a sibling file only: planned as before.
+        let ok = write(
+            &dir,
+            "ok.yaml",
+            "version: 1\nrecipes: [02_secret.yaml, 03_other.yaml]\n",
+        );
+        let (code, rows) = drive_results(
+            Phase::Plan,
+            &[&ok, "--format", "json"],
+            vec![base(), base()],
+        );
+        assert_eq!(code.unwrap(), 0, "{rows:?}");
     }
 
     #[test]

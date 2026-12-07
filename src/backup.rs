@@ -299,6 +299,68 @@ pub fn check_declared_overlap(paths: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A file a resource of the run writes as a secret (v1.18.0 MIG-BACKUP-SAFETY):
+/// the path of a sensitive (or `secret`) `file`, `template`, `file_merge`,
+/// `systemd_timer`, `sysctl` or `dnf_repository`, whatever its `state`; both
+/// files of a sensitive `kernel_module`; `/etc/shadow` and `/etc/shadow-` for a
+/// `user` with `password_hash`. `path: None` is a secret whose path is not
+/// known before the run (it depends on a value only the run computes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretWrite {
+    pub resource: String,
+    pub path: Option<String>,
+}
+
+/// The files `/etc/shadow` holds password hashes in (and the copy the shadow
+/// tools keep next to it).
+pub const SHADOW_FILES: &[&str] = &["/etc/shadow", "/etc/shadow-"];
+
+/// The first conflict between the declared backups and the secrets the run
+/// writes, as a refusal message, or `None`. A backup conflicts with a secret
+/// when its path is the secret's path, an ancestor of it, or lies below it
+/// (whole components; every path is a validated absolute path without `.`,
+/// `..`, repeated or trailing separators, so the comparison is exact). A
+/// secret whose path is not known conflicts with every backup (fail closed).
+/// Declaration only: nothing is observed or read, so the refusal comes before
+/// any backup store, copy, secret read or change. The message names the
+/// backup path and the resource, never the secret's path (it may be derived
+/// from a sensitive value) and never a value.
+pub fn secret_backup_conflict(backups: &[String], secrets: &[SecretWrite]) -> Option<String> {
+    for b in backups {
+        for s in secrets {
+            let hit = match &s.path {
+                None => true,
+                Some(p) => b == "/" || inside(p, b) || inside(b, p),
+            };
+            if hit {
+                let what = if s.path.is_some() {
+                    format!(
+                        "covers a file that resource {} writes as a secret",
+                        s.resource
+                    )
+                } else {
+                    format!(
+                        "may cover the secret resource {} writes, whose location is not known before the run",
+                        s.resource
+                    )
+                };
+                return Some(format!(
+                    "backup_covers_secret: backup path {b} {what}; Sinter never copies a secret in plaintext into a backup store: remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// [`secret_backup_conflict`] as a refusal.
+pub fn check_secret_backups(backups: &[String], secrets: &[SecretWrite]) -> Result<()> {
+    match secret_backup_conflict(backups, secrets) {
+        Some(m) => Err(SinterError::schema(m)),
+        None => Ok(()),
+    }
+}
+
 /// One store may not contain another: its run directories would lie in the other's
 /// tree, and what one copy left there would be in the way of the other.
 fn check_stores_apart(a: &str, b: &str) -> Result<()> {
@@ -979,6 +1041,55 @@ mod tests {
         for p in ["/etc", "/var/lib/sinterx", "/var/lib/other"] {
             assert!(check_overlap(p, root).is_ok(), "{p}");
         }
+    }
+
+    /// MIG-BACKUP-SAFETY: path containment is by whole components, in both
+    /// directions; an unresolved secret path conflicts with every backup;
+    /// the message names the backup path and the resource, never the
+    /// secret's own path.
+    #[test]
+    fn secret_backup_conflict_is_by_components_and_fails_closed() {
+        let sw = |p: Option<&str>| SecretWrite {
+            resource: "r1".into(),
+            path: p.map(str::to_string),
+        };
+        let k = [sw(Some("/etc/app/k"))];
+        let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for hit in ["/etc/app/k", "/etc/app", "/etc", "/etc/app/k/x"] {
+            let m = secret_backup_conflict(&v(&[hit]), &k).expect(hit);
+            assert!(m.starts_with("backup_covers_secret: backup path "), "{m}");
+            assert!(
+                m.contains(&format!("backup path {hit} ")) && m.contains("resource r1 "),
+                "{m}"
+            );
+            assert!(
+                m.contains("there is no override")
+                    && m.contains("nothing was backed up or changed")
+            );
+            if hit != "/etc/app/k" && hit != "/etc/app/k/x" {
+                assert!(!m.contains("/etc/app/k"), "{m}");
+            }
+            assert!(check_secret_backups(&v(&[hit]), &k).is_err());
+        }
+        for miss in [
+            "/etc/ap",
+            "/etc/app/kk",
+            "/etc/app/k.bak",
+            "/etc/appx",
+            "/var",
+            "/etc/other",
+        ] {
+            assert_eq!(secret_backup_conflict(&v(&[miss]), &k), None, "{miss}");
+        }
+        // The second of several backups, the second of several secrets.
+        let two = [sw(Some("/srv/x")), sw(Some("/etc/app/k"))];
+        assert!(secret_backup_conflict(&v(&["/opt", "/etc/app"]), &two).is_some());
+        // Unresolved: any backup conflicts; no backup, no conflict.
+        let m = secret_backup_conflict(&v(&["/opt/unrelated"]), &[sw(None)]).unwrap();
+        assert!(m.contains("not known before the run"), "{m}");
+        assert_eq!(secret_backup_conflict(&[], &[sw(None)]), None);
+        assert_eq!(secret_backup_conflict(&v(&["/etc"]), &[]), None);
+        assert!(check_secret_backups(&[], &k).is_ok());
     }
 
     #[test]

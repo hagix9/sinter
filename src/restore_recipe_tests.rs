@@ -371,11 +371,6 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
 
 #[test]
 fn helpers_backup_cover_ct_eq_and_fingerprint() {
-    assert!(backup_covers(&["/etc".into()], "/etc/app/key"));
-    assert!(backup_covers(&["/etc/app/key".into()], "/etc/app/key"));
-    assert!(backup_covers(&["/".into()], "/x"));
-    assert!(!backup_covers(&["/etc/ap".into()], "/etc/app/key"));
-    assert!(backup_covers(&["/etc/".into()], "/etc/x"));
     assert!(ct_eq(b"abc", b"abc"));
     assert!(!ct_eq(b"abc", b"abd"));
     assert!(!ct_eq(b"abc", b"ab"));

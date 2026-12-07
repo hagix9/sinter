@@ -1433,6 +1433,7 @@ pub fn empty_model() -> crate::model::Model {
         backup_stores: BTreeMap::new(),
         backup_resources: BTreeMap::new(),
         backups_skipped: Vec::new(),
+        secret_writes: Vec::new(),
         targets: None,
         warnings: Vec::new(),
         plugins: None,

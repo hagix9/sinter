@@ -118,6 +118,31 @@ changes anything; a failed backup stops the apply before any resource runs.
 files but must be unique; `/` is rejected. See
 [Backups before apply](/en/reference/cli/#backups-before-apply).
 
+*From v1.18.0.* **Secrets are never backed up.** The store is plaintext on
+the target (mode 0700 is not encryption). `plan` and `apply` refuse a recipe
+(exit 2, before any backup, read or change) when a `backup.paths` entry is,
+contains or lies inside a file a resource of the run writes as a secret:
+
+- a `file`, `template`, `file_merge`, `systemd_timer`, `sysctl` or
+  `dnf_repository` resource that is `sensitive: true` or has secret content
+  (`{ secret: … }`);
+- every file of a `kernel_module` resource with the same condition;
+- `/etc/shadow` and `/etc/shadow-` for a `user` resource with
+  `password_hash`;
+- any path for a `postgresql_role` resource with `password_verifier` (the
+  verifier is stored in the cluster's data directory, whose location Sinter
+  does not know): such a recipe, or a bundle on the same host, cannot declare
+  a backup. Take the backup in a separate run.
+
+`state: absent`, `when`, `--skip` and `--skip-recipe` do not lift the
+refusal (an earlier apply may have written the secret). In a bundle, a
+recipe's backup is also checked against the secrets of the other recipes run
+on the same host. `validate` warns; `audit` is not affected. There is no
+override: remove the path or list narrower ones. Not covered: a secret that
+no resource of the run writes (for example host keys or `/etc/shadow`
+without a `user` resource, or files written by `command`, plugins or
+packages), and hard links or bind mounts of secrets made outside Sinter.
+
 *From v1.10.0.* A recipe may say where the copies go:
 
 ```yaml

@@ -374,14 +374,14 @@ All notable changes to Sinter are documented in this file.
   `password_aging` expiry fence refuse on any OS id, major version or architecture not measured
   (Rocky Linux 10 aarch64 only so far) or not determinable.
 - **Public safety warnings in plan and apply (v1.18.0 MIG-R1-FINAL).** The rebuilt-host
-  recovery warning and the backup plaintext-copy warning are typed warnings built only from
-  fixed wording and validated SSH fingerprints: shown without `--verbose`, never redacted, and
-  listed in the JSON output under `warnings` (only when present). Free-form notes of a
-  sensitive resource stay redacted whatever their text. The rebuilt-host warning names the key
-  the target presents (the pinned rebuilt key, or the source key once restored, with the pinned
-  key shown separately). The backup warning is given whenever a backup covers a secret file
-  that exists on the target (apply copies it in plaintext before any resource runs, also when
-  the file does not change), not only when the file changes.
+  recovery warning is a typed warning built only from fixed wording and validated SSH
+  fingerprints: shown without `--verbose`, never redacted, and listed in the JSON output under
+  `warnings` (only when present). Free-form notes of a sensitive resource stay redacted
+  whatever their text. The warning names the key the target presents (the pinned rebuilt key,
+  or the source key once restored, with the pinned key shown separately). The backup
+  plaintext-copy warning of the same stage was replaced by a refusal before release (see
+  Security: secrets are never backed up). Typed warnings of `systemd_timer`, `sysctl` and
+  `kernel_module` results are no longer dropped when their parts are merged.
 
 ### Changed
 
@@ -392,6 +392,19 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Secrets are never backed up (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
+  refuse (exit 2, `backup_covers_secret`) a recipe whose `backup.paths` entry is, contains or lies
+  inside a file that a resource of the run writes as a secret (a sensitive or secret-content
+  `file`, `template`, `file_merge`, `systemd_timer`, `sysctl`, `dnf_repository` or
+  `kernel_module`, `/etc/shadow` for a `user` with `password_hash`, and any path for a
+  `postgresql_role` with `password_verifier`, whose data directory Sinter cannot locate), before the backup store
+  is made and before any copy, secret read, observation or change. It holds on the first apply,
+  on re-applies, for `state: absent`, for a resource left out by `when`, `--skip` or
+  `--skip-recipe`, and, per host, across the recipes of a bundle or inventory run (checked before
+  any host is contacted). No override; nothing is excluded silently; `validate` warns, `audit` is
+  unchanged. Before, a re-apply copied a secret restored by the first apply into the plaintext
+  backup store. Not covered: secrets no resource of the run writes, and hard links or bind
+  mounts made outside Sinter.
 - **Approvals bind the resolved variables (v1.18.0 V1, DESIGN §43.4, §24.6).** A local approval
   made with `--env`, `--var` or `--expect-vars-digest` binds the environment and a keyed digest of
   every resolved value of the host; `apply --approval` with another environment, other values (also

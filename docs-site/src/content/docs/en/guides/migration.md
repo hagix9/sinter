@@ -461,15 +461,16 @@ remove them yourself.
 
 ### Backups
 
-A restore recipe has no `backup`. If you add `backup.paths` that cover a
-secret file, `validate` warns, and `plan` and `apply` warn (without
-`--verbose`, also for a sensitive file, and in the JSON output under
-`warnings`) whenever that file exists on the target: before any resource
-runs, apply copies it in plaintext into the backup store on that host. This
-happens whether or not the file then changes, so a second apply copies the
-secret that the first one restored. An absent file is not copied. Do not
-cover restored secret files with a backup unless you want that plaintext
-copy.
+A restore recipe has no `backup`. A backup store is plaintext on the target,
+so Sinter never backs up a secret. If you add `backup.paths` that cover a
+restored secret file (the path itself or a directory above it), `validate`
+warns, and `plan` and `apply` **refuse the recipe** (exit 2) before anything
+happens on the target: no backup store is made, nothing is copied, no secret
+is read and nothing is changed. This holds on the first apply and on every
+later one, whether the file exists yet or not. There is no override and
+Sinter does not leave the file out of the backup silently: remove the path
+from `backup.paths` or list narrower paths that leave the secret out. See
+[secrets are never backed up](/en/reference/recipe-format/#backup).
 
 ## Attributes
 

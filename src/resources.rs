@@ -432,9 +432,6 @@ impl Engine {
         if state == "absent" {
             return self.file_absent(res, &path, stat, &input);
         }
-        // Whether a declared backup would copy something at this path (PRE-01).
-        let stat_exists = stat.kind != crate::targetfs::ObjKind::Absent;
-
         // v1.18.0 MIG-E4 (design §8.4): a restored host identity file is
         // bound to the recorded source host before anything else.
         let (host_notes, host_warnings) = self.source_host_check(res)?;
@@ -460,20 +457,9 @@ impl Engine {
         )?;
         r.notes.extend(host_notes);
         r.warnings.extend(host_warnings);
-        // v1.18.0 MIG-E4 (design §11.6, R1 L-4), MIG-R1-FINAL PRE-01: a
-        // declared backup that covers a secret file copies the target's
-        // current file in plaintext into the backup store before any resource
-        // runs, whenever that file exists, whether or not this resource then
-        // changes it (a re-run copies the secret restored earlier). An absent
-        // file is recorded as `absent` and nothing is copied. Shown in plan
-        // and apply as a public warning (no `--verbose`, never redacted).
-        if stat_exists
-            && (res.sensitive || res.secret.is_some())
-            && crate::restore_recipe::backup_covers(&self.model.backups, &path)
-        {
-            r.warnings
-                .push(crate::result::PublicWarning::BackupPlaintextCopy);
-        }
+        // A declared backup that covers this file, if it is a secret, never
+        // reaches here: the run was refused before any backup
+        // (MIG-BACKUP-SAFETY, `backup::check_secret_backups`).
         Ok(r)
     }
 

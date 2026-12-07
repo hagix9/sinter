@@ -267,105 +267,284 @@ fn on_conflict_accepts_only_the_literals() {
     assert!(load_model(&r).is_err());
 }
 
-#[test]
-fn backup_over_a_secret_file_warns_at_validate_and_plan() {
-    let fx = fx();
-    fx.put("k.age", b"synthetic secret\n");
-    let r = fx.recipe(
-        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
-    );
-    let m = load_model(&r).unwrap();
+/// MIG-BACKUP-SAFETY: the engine refuses, in plan and apply, a declared
+/// backup that covers a file a resource writes as a secret, before it runs a
+/// single command (no backup store, copy, secret read, observation or
+/// change). Returns the refusal message.
+fn refused_before_anything(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> String {
+    let e = engine(fx, r, mode, t).expect("the engine is built");
+    let stats = e.exec_stats();
+    let before = stats.snapshot().total();
+    let err = match e.run() {
+        Err(err) => err,
+        Ok(rep) => panic!("{:?}: not refused: {}", mode, text(&rep)),
+    };
     assert!(
-        m.warnings
-            .iter()
-            .any(|w| w.contains(super::BACKUP_SECRET_WARNING)),
-        "{:?}",
-        m.warnings
+        err.message.contains("backup_covers_secret"),
+        "{}",
+        err.message
     );
-    // Not covered: no warning.
-    let r = fx.recipe(
-        "backup:\n  paths: [/etc/other]\nresources:\n  - id: k\n    type: file\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+    assert!(
+        err.message.contains("nothing was backed up or changed"),
+        "{}",
+        err.message
     );
-    let m = load_model(&r).unwrap();
-    assert!(!m
-        .warnings
-        .iter()
-        .any(|w| w.contains(super::BACKUP_SECRET_WARNING)));
+    assert_eq!(
+        stats.snapshot().total(),
+        before,
+        "{:?}: a command ran before the refusal: {:?}",
+        mode,
+        stats.snapshot().by_program()
+    );
+    err.message
 }
 
-/// MIG-R1-FINAL PRE-01: plan (and apply) warn, without --verbose and also for
-/// a sensitive file, when a declared backup covers a secret file that exists
-/// on the target: apply copies that file in plaintext into the backup store
-/// before any resource runs, whether or not the file then changes (a re-run
-/// copies the secret restored earlier). An absent file is not copied: no
-/// warning. The secret itself is never shown.
-#[test]
-fn backup_over_an_existing_secret_file_warns_in_plan_without_verbose() {
-    let fx = fx();
-    fx.put("k.age", b"sinter-canary-secret-PRE01\n");
-    let r = fx.recipe(
-        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n      mode: \"0600\"\n",
-    );
-    let base = || {
-        FakeTarget::rocky10()
-            .with_fake_fs()
-            .with_fs_dir("/etc")
-            .with_fs_dir("/etc/app")
-    };
-    // Existing file with other content (a change) and with the same content
-    // (no change, the re-run case): both warn.
-    for (existing, changes) in [
-        (&b"old plaintext secret\n"[..], true),
-        (&b"sinter-canary-secret-PRE01\n"[..], false),
-    ] {
-        let mut t = base();
+fn secret_target(existing: Option<&[u8]>) -> FakeTarget {
+    let mut t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_dir("/etc/app")
+        .with_fs_dir("/var")
+        .with_fs_dir("/var/lib");
+    if let Some(b) = existing {
         t.fs.as_mut()
             .unwrap()
-            .put_file("/etc/app/k", existing, 0o600, 0, 0);
-        let rep = run(&fx, &r, Mode::Plan, &t);
-        let x = res(&rep, "k");
-        assert_eq!(x.change != Change::None, changes, "{}", text(&rep));
+            .put_file("/etc/app/k", b, 0o600, 0, 0);
+    }
+    t
+}
+
+/// PRE-02 / OD-PRE-02: first apply with an existing secret, first apply with
+/// none yet, a re-apply (same content: no change), the file named directly,
+/// its parent, a grandparent, and `state: absent`: all refused before any
+/// command, in plan and in apply. The secret's path and the canary are never
+/// in the message.
+#[test]
+fn backup_covering_a_secret_file_is_refused_before_anything_runs() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-BS01\n");
+    let res_k = |extra: &str| {
+        format!(
+            "resources:\n  - id: k\n    type: file\n{extra}    with:\n      path: /etc/app/k\n      content: {{ secret: secrets/k.age }}\n      mode: \"0600\"\n"
+        )
+    };
+    for backup in ["/etc/app/k", "/etc/app", "/etc"] {
+        for extra in ["", "    sensitive: true\n"] {
+            let r = fx.recipe(&format!("backup:\n  paths: [{backup}]\n{}", res_k(extra)));
+            for existing in [
+                None,
+                Some(&b"old plaintext\n"[..]),
+                Some(&b"sinter-canary-secret-BS01\n"[..]),
+            ] {
+                for mode in [Mode::Plan, Mode::Apply] {
+                    let m = refused_before_anything(&fx, &r, mode, &secret_target(existing));
+                    assert!(m.contains(&format!("backup path {backup} ")), "{m}");
+                    assert!(m.contains("resource k "), "{m}");
+                    assert!(!m.contains("sinter-canary"), "{m}");
+                    if backup != "/etc/app/k" {
+                        assert!(!m.contains("/etc/app/k"), "{m}");
+                    }
+                }
+            }
+        }
+    }
+    // A sensitive file with `state: absent`: the backup would copy it before
+    // the removal (RR-MIG-09 D-1).
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      state: absent\n",
+    );
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused_before_anything(&fx, &r, mode, &secret_target(Some(b"old plaintext\n")));
+    }
+    // A sensitive template.
+    fx.put("unused.age", b"x\n");
+    std::fs::write(fx.dir.path().join("t.tmpl"), "sinter-canary-template\n").unwrap();
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: template\n    sensitive: true\n    with:\n      path: /etc/app/k\n      source: t.tmpl\n",
+    );
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused_before_anything(&fx, &r, mode, &secret_target(None));
+    }
+}
+
+/// RR-MIG-09 D-2..D-5: the files of a sensitive `sysctl`, `kernel_module` and
+/// `systemd_timer`, and the shadow file of a `user` with `password_hash`,
+/// are secrets for the backup check too.
+#[test]
+fn backups_covering_generated_secret_files_are_refused() {
+    let fx = fx();
+    fx.put("h.age", b"$6$sinter-canary-hash$abc\n");
+    for (backup, resource) in [
+        ("/etc/sysctl.d", "  - id: s\n    type: sysctl\n    sensitive: true\n    with: { name: net.ipv4.ip_forward, value: \"1\" }\n"),
+        ("/etc/sysctl.d/90-sinter-net.ipv4.ip_forward.conf", "  - id: s\n    type: sysctl\n    sensitive: true\n    with: { name: net.ipv4.ip_forward, value: \"1\" }\n"),
+        ("/etc/modules-load.d", "  - id: m\n    type: kernel_module\n    sensitive: true\n    with: { name: br-netfilter }\n"),
+        ("/etc/modprobe.d", "  - id: m\n    type: kernel_module\n    sensitive: true\n    with: { name: br-netfilter }\n"),
+        ("/etc/systemd/system", "  - id: t\n    type: systemd_timer\n    sensitive: true\n    with: { name: backup, on_calendar: daily }\n"),
+        ("/etc/shadow", "  - id: u\n    type: user\n    with:\n      name: snbs\n      password_hash: { secret: secrets/h.age }\n"),
+        ("/etc", "  - id: u\n    type: user\n    with:\n      name: snbs\n      password_hash: { secret: secrets/h.age }\n"),
+    ] {
+        let r = fx.recipe(&format!("backup:\n  paths: [{backup}]\nresources:\n{resource}"));
+        let m = load_model(&r).unwrap_or_else(|e| panic!("{backup}: {}", e.message));
         assert!(
-            x.warnings
-                .contains(&crate::result::PublicWarning::BackupPlaintextCopy),
+            m.warnings.iter().any(|w| w.contains("plan and apply refuse this recipe")
+                && w.contains("backup_covers_secret")),
+            "{backup}: {:?}",
+            m.warnings
+        );
+        for mode in [Mode::Plan, Mode::Apply] {
+            let msg = refused_before_anything(&fx, &r, mode, &secret_target(None));
+            assert!(!msg.contains("sinter-canary"), "{msg}");
+        }
+    }
+    // A role verifier lives in the data directory, whose location is not
+    // known: any backup of the recipe is refused (fail closed).
+    fx.put("v.age", b"SCRAM-SHA-256$4096:c2lu$sinter-canary-verifier\n");
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/unrelated]\nresources:\n  - id: role\n    type: postgresql_role\n    with:\n      name: snbs\n      login: true\n      password_verifier: { secret: secrets/v.age }\n",
+    );
+    let m = load_model(&r).unwrap();
+    assert_eq!(m.secret_writes.len(), 1);
+    assert!(m.secret_writes[0].path.is_none());
+    for mode in [Mode::Plan, Mode::Apply] {
+        let msg = refused_before_anything(&fx, &r, mode, &secret_target(None));
+        assert!(
+            msg.contains("not known before the run") && !msg.contains("sinter-canary"),
+            "{msg}"
+        );
+    }
+    // Not sensitive: the generated files are not secrets; a user without
+    // password_hash writes no hash.
+    for (backup, resource) in [
+        (
+            "/etc/sysctl.d",
+            "  - id: s\n    type: sysctl\n    with: { name: net.ipv4.ip_forward, value: \"1\" }\n",
+        ),
+        (
+            "/etc",
+            "  - id: u\n    type: user\n    with: { name: snbs }\n",
+        ),
+    ] {
+        let r = fx.recipe(&format!(
+            "backup:\n  paths: [{backup}]\nresources:\n{resource}"
+        ));
+        let m = load_model(&r).unwrap();
+        assert!(
+            m.secret_writes.is_empty(),
+            "{backup}: {:?}",
+            m.secret_writes
+        );
+        assert!(!m
+            .warnings
+            .iter()
+            .any(|w| w.contains("backup_covers_secret")));
+    }
+}
+
+/// The resource that writes the secret left out of the run (a partial run, or
+/// a `when` that is false) does not lift the refusal: an earlier run may have
+/// written the secret, and the backup would copy it.
+#[test]
+fn a_secret_left_out_of_the_run_still_refuses_the_backup() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-BS03\n");
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    when: \"false\"\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n  - id: other\n    type: file\n    with:\n      path: /etc/app/other\n      content: \"x\\n\"\n",
+    );
+    let mut model = load_model(&r).unwrap();
+    assert_eq!(model.secret_writes.len(), 1);
+    // As a partial run leaves it (crate::skips::Skips::filter).
+    model.resources.retain(|x| x.id != "k");
+    for mode in [Mode::Plan, Mode::Apply] {
+        let opts = RunOptions {
+            mode,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(secret_target(Some(b"sinter-canary-secret-BS03\n"))),
+        };
+        let e = Engine::new(model.clone(), opts)
+            .unwrap()
+            .with_secrets(fx.secrets());
+        let stats = e.exec_stats();
+        let before = stats.snapshot().total();
+        let err = match e.run() {
+            Err(err) => err,
+            Ok(rep) => panic!("{:?}: not refused: {}", mode, text(&rep)),
+        };
+        assert!(
+            err.message.contains("backup_covers_secret"),
             "{}",
+            err.message
+        );
+        assert_eq!(stats.snapshot().total(), before);
+    }
+}
+
+/// Compatibility: a backup that does not cover the secret (a sibling, a path
+/// with the same prefix but another name) and a run without backups work as
+/// before; the unrelated backup is taken, the secret written, and a re-apply
+/// changes nothing. The secret never reaches the backup store.
+#[test]
+fn backups_that_leave_the_secret_out_work_as_before() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-BS04\n");
+    for backup in [
+        Some("/etc/other"),
+        Some("/etc/ap"),
+        Some("/etc/app/kk"),
+        None,
+    ] {
+        let decl = backup.map_or(String::new(), |b| format!("backup:\n  paths: [{b}]\n"));
+        let r = fx.recipe(&format!(
+            "{decl}resources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: {{ secret: secrets/k.age }}\n      mode: \"0600\"\n"
+        ));
+        let m = load_model(&r).unwrap();
+        assert!(
+            !m.warnings
+                .iter()
+                .any(|w| w.contains("backup_covers_secret")),
+            "{:?}",
+            m.warnings
+        );
+        let t = secret_target(Some(b"old plaintext\n"))
+            .with_fs_dir("/etc/other")
+            .with_fs_file("/etc/other/conf", "plain\n");
+        let rep = run(&fx, &r, Mode::Apply, &t);
+        assert_eq!(
+            res(&rep, "k").change,
+            Change::Changed,
+            "{:?}: {}",
+            backup,
+            text(&rep)
+        );
+        if let Some(b) = backup {
+            let bk = rep.backup.as_ref().expect("backup report");
+            assert_eq!(bk.entries.len(), 1, "{b}");
+            assert_eq!(bk.entries[0].path, b);
+        } else {
+            assert!(rep.backup.is_none());
+        }
+        // Re-apply on a target that already has the secret: no change.
+        let t2 = secret_target(Some(b"sinter-canary-secret-BS04\n"))
+            .with_fs_dir("/etc/other")
+            .with_fs_file("/etc/other/conf", "plain\n");
+        let rep = run(&fx, &r, Mode::Apply, &t2);
+        assert_eq!(
+            res(&rep, "k").change,
+            Change::None,
+            "{:?}: {}",
+            backup,
             text(&rep)
         );
         for format in [
             crate::output::OutputFormat::Text,
             crate::output::OutputFormat::Json,
         ] {
-            let out = render(&rep, format, false);
-            assert!(
-                out.contains(super::BACKUP_SECRET_WARNING),
-                "{:?}: {}",
-                format,
-                out
-            );
-            assert!(
-                !out.contains("sinter-canary-secret-PRE01"),
-                "{:?}: {}",
-                format,
-                out
-            );
-            assert!(
-                !out.contains("old plaintext secret"),
-                "{:?}: {}",
-                format,
-                out
-            );
+            let out = render(&rep, format, true);
+            assert!(!out.contains("sinter-canary"), "{out}");
         }
     }
-    // Absent file: nothing would be copied, no warning.
-    let rep = run(&fx, &r, Mode::Plan, &base());
-    assert!(res(&rep, "k").warnings.is_empty(), "{}", text(&rep));
-    // Not covered by the backup: no warning.
-    let r2 = fx.recipe(
-        "backup:\n  paths: [/etc/other]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
-    );
-    let t = base().with_fs_file("/etc/app/k", "old plaintext secret\n");
-    let rep = run(&fx, &r2, Mode::Plan, &t);
-    assert!(res(&rep, "k").warnings.is_empty(), "{}", text(&rep));
 }
 
 /// MIG-R1-FINAL R3-01: free-form notes of a sensitive resource stay redacted
@@ -377,7 +556,7 @@ fn public_warnings_cannot_be_forged_through_notes() {
     let fx = fx();
     fx.put("k.age", b"sinter-canary-secret-R301\n");
     let r = fx.recipe(
-        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+        "resources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
     );
     let t = FakeTarget::rocky10()
         .with_fake_fs()
@@ -389,10 +568,7 @@ fn public_warnings_cannot_be_forged_through_notes() {
     assert!(rep.resources[i].sensitive);
     rep.resources[i].notes.extend([
         "WARNING: rebuilt-host recovery: sinter-canary-forged-1".to_string(),
-        format!(
-            "WARNING: {} sinter-canary-forged-2",
-            super::BACKUP_SECRET_WARNING
-        ),
+        "WARNING: backup copies the current target file sinter-canary-forged-2".to_string(),
         "x\nWARNING: rebuilt-host recovery: sinter-canary-forged-3".to_string(),
         "\u{1b}[2J\rsinter-canary-forged-4".to_string(),
         "needs root:sinter-canary-forged-5".to_string(),
@@ -420,13 +596,6 @@ fn public_warnings_cannot_be_forged_through_notes() {
                     out
                 );
             }
-            // The genuine typed warning is still shown.
-            assert!(
-                out.contains(super::BACKUP_SECRET_WARNING),
-                "{:?}: {}",
-                format,
-                out
-            );
         }
     }
 }
