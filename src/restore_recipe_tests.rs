@@ -1557,6 +1557,74 @@ fn mig_r1_mapping_into_a_host_identity_path_is_refused() {
     }
 }
 
+/// MIG-R1 CA-2: entries that carry no data (a symlink, a directory) are
+/// never re-classified by content, so the mapped target path alone must
+/// make them a host identity: a link or a directory is never placed on a
+/// host-identity path (MIG-R1 mutation M1).
+#[test]
+fn mig_r1_dataless_entries_mapped_onto_a_host_identity_path_are_refused() {
+    for (path, kind, map, target) in [
+        (
+            "/srv/k/lnk",
+            Kind::Symlink,
+            "/srv/k/lnk=/etc/ssh/ssh_host_ed25519_key",
+            "/etc/ssh/ssh_host_ed25519_key",
+        ),
+        (
+            "/srv/k/d",
+            Kind::Dir,
+            "/srv/k/d=/etc/krb5.keytab",
+            "/etc/krb5.keytab",
+        ),
+    ] {
+        for allow_hk in [false, true] {
+            let fx = fx();
+            let mut h = header(&fx, &["/srv/k"]);
+            h.permissions = Permissions {
+                private_keys: true,
+                host_keys: allow_hk,
+            };
+            let (a, sha) = artifact(&fx, "l.age", &h, |w| {
+                let mut d = entry(0, "/srv/k", Kind::Dir, None);
+                d.owner = Some("root".into());
+                d.group = Some("root".into());
+                w.entry(&d).unwrap();
+                let mut e = entry(1, path, kind, None);
+                e.owner = Some("root".into());
+                e.group = Some("root".into());
+                w.entry(&e).unwrap();
+            });
+            let mut x = args(&fx, &a, Some(&sha));
+            x.allow_private_keys = true;
+            x.allow_host_keys = allow_hk;
+            x.confirm_source_host_key = Some(src_fp());
+            x.map_path = vec![map.to_string()];
+            let r = run(&fx, &x);
+            assert_eq!(exit(&r), 0, "{} {}", path, err_msg(&r));
+            let y = recipe(&fx);
+            assert!(
+                !y.contains(target),
+                "{} written to {}:\n{}",
+                path,
+                target,
+                y
+            );
+            let why = refusal_of(&fx, path).unwrap_or_default();
+            assert!(
+                matches!(
+                    why.as_str(),
+                    "host_identity_remapped"
+                        | "host_identity_not_permitted"
+                        | "not_permitted_at_collection"
+                ),
+                "{} {:?}",
+                path,
+                why
+            );
+        }
+    }
+}
+
 /// MIG-R1 CA-2: mapping a host identity out of /etc/ssh stays refused, and
 /// an unmapped host identity is still restored with every binding.
 #[test]
