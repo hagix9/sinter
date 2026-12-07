@@ -910,7 +910,10 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
         fault: None,
         fake_target: host_fake_target(),
     };
-    let engine = Engine::new(model, opts).map_err(|e| host_error(e, &stage.canonical, profile))?;
+    // Re-audit N-01: an audit takes no backup and is not refused by the
+    // backup secret boundary.
+    let engine = Engine::new(model.for_audit(), opts)
+        .map_err(|e| host_error(e, &stage.canonical, profile))?;
     observe_host_engine(&engine);
     let report = run_audit(engine).map_err(|e| host_error(e, &stage.canonical, profile))?;
     observe_host_commands(&report.commands);

@@ -1691,7 +1691,9 @@ A-01..A-07); the first version is commit c3234abe.
   host private keys (a backup of `/`, `/etc` or `/etc/ssh`; a file below `/etc/ssh` is checked
   by name, so `sshd_config` is allowed), and a declared path that the existing secret-name
   classification `discover::secret_name` names, except public key material (`*.pub`,
-  `authorized_keys`, `known_hosts`). Declaration only: no directory is listed on the target.
+  `authorized_keys`, `known_hosts`). Fail closed (re-audit N-02): a declared `.ssh` directory
+  itself, and a declared path that is or lies inside a directory named `private` (such as
+  `/etc/pki/tls/private`), are refused. Declaration only: no directory is listed on the target.
 - **The rule.** A declared `backup.paths` entry conflicts when it equals, contains or lies
   inside a known secret path (whole path components; `/etc/ap` does not cover `/etc/app/k`).
   `src/backup.rs` `secret_backup_conflict` / `check_secret_backups`. The message names the
@@ -1710,7 +1712,8 @@ A-01..A-07); the first version is commit c3234abe.
      before any host is contacted.
   3. `validate` warns ("plan and apply refuse this recipe: …") and exits 0, for each recipe on
      its own (the cross-recipe check of a bundle is made by plan and apply, A-05). `audit` takes
-     no backup and is not refused.
+     no backup and is not refused: the CLI and MCP audit engines are built from the model
+     without its backups (`Model::for_audit`, re-audit N-01).
 - **Partial runs.** `secret_writes` is not filtered by `--skip-resource` / `--skip-recipe`:
   leaving the secret resource out does not lift the refusal.
 - **What it does not cover (documented limits, RR-MIG-10).** A secret no resource of the run
@@ -1724,7 +1727,9 @@ A-01..A-07); the first version is commit c3234abe.
   are allowed; managed paths never pass through a symlinked parent (DESIGN §23).
 - **Compatibility.** A backup of `/etc`, `/etc/ssh`, a shadow file or a key file named directly
   is refused since this change; recipes name the configuration files instead. No shipped example
-  is affected.
+  is affected. The name classification also refuses a public file named like a key when it is
+  named directly (a CA bundle `*.pem`, `/etc/app/id_map.conf`, re-audit N-03); naming its parent
+  directory backs that directory up whole, and a directory's content is not classified.
 - **Removed.** `PublicWarning::BackupPlaintextCopy` (kind `backup_plaintext_copy`, added in
   #7, never released) and the PRE-01 target `stat` in the file resource: a run that would have
   produced it is refused before it starts. `RebuiltHostRecovery`, `SshFingerprint` and

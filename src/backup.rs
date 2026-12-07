@@ -372,7 +372,11 @@ const SSH_HOST_KEY_DIR: &str = "/etc/ssh";
 /// material (`*.pub`, `authorized_keys`, `known_hosts`). A backup that is,
 /// contains or lies inside one is refused. Declaration only: a directory is
 /// not listed, so secrets elsewhere under a declared directory (a user's
-/// `~/.ssh`, a key under another name) are not known.
+/// `~/.ssh` under a declared home, a key under another name) are not known.
+/// Re-audit N-02 (fail closed): a declared `.ssh` directory itself, and a
+/// declared path that is or lies inside a directory named `private` (the
+/// conventional place of TLS private keys, such as `/etc/pki/tls/private`),
+/// are refused; a single public file inside `.ssh` is still allowed.
 fn system_secret(b: &str) -> Option<&'static str> {
     if b == "/" || inside(SSH_HOST_KEY_DIR, b) {
         return Some("covers the SSH host private keys of the host");
@@ -385,6 +389,12 @@ fn system_secret(b: &str) -> Option<&'static str> {
         return Some("covers the shadow password files of the host");
     }
     let base = b.rsplit('/').next().unwrap_or(b).to_ascii_lowercase();
+    let in_private = b.split('/').any(|c| c.eq_ignore_ascii_case("private"));
+    if base == ".ssh" || in_private {
+        return Some(
+            "is or lies inside a directory that holds private keys by convention (.ssh or private)",
+        );
+    }
     let public = base.ends_with(".pub") || base == "authorized_keys" || base == "known_hosts";
     let secret_ancestor = std::iter::successors(Some(b), |p| {
         p.rfind('/').filter(|&i| i > 0).map(|i| &p[..i])
@@ -1150,9 +1160,18 @@ mod tests {
             ("/etc/shadow", "shadow password files"),
             ("/etc/gshadow-", "shadow password files"),
             ("/etc/ssh/ssh_host_ed25519_key", "by its name"),
-            ("/etc/pki/tls/private/site.key", "by its name"),
+            (
+                "/etc/pki/tls/private/site.key",
+                "private keys by convention",
+            ),
+            ("/srv/tls/site.key", "by its name"),
             ("/root/.ssh/id_ed25519", "by its name"),
             ("/srv/app/client.p12", "by its name"),
+            // Re-audit N-02: a `.ssh` directory and a `private` directory.
+            ("/root/.ssh", "private keys by convention"),
+            ("/home/u/.ssh", "private keys by convention"),
+            ("/etc/pki/tls/private", "private keys by convention"),
+            ("/etc/ssl/private/notes.txt", "private keys by convention"),
         ] {
             let m = secret_backup_conflict(&v(b), &[]).unwrap_or_else(|| panic!("{b}"));
             assert!(
@@ -1168,6 +1187,8 @@ mod tests {
             "/root/.ssh/authorized_keys",
             "/root/.ssh/known_hosts",
             "/root/.ssh/id_ed25519.pub",
+            "/etc/pki/tls/certs",
+            "/srv/privatebin",
             "/etc/nginx",
             "/etc/passwd",
             "/etc/shadowsocks",

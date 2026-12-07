@@ -141,7 +141,8 @@ secret:
   `/etc/ssh/sshd_config` is not), and a path named like a secret
   (`ssh_host_*`, `id_*`, a file in a `.ssh` directory, `*.key`, `*.pem`,
   `*.p12`, `*.pfx`, `*.jks`, `*.keystore`), except public keys (`*.pub`,
-  `authorized_keys`, `known_hosts`).
+  `authorized_keys`, `known_hosts`), a `.ssh` directory itself, and a path
+  in a directory named `private` (such as `/etc/pki/tls/private`).
 
 `state: absent`, `when`, `--skip-resource` and `--skip-recipe` do not lift
 the refusal (an earlier apply may have written the secret). In a bundle, a
@@ -152,7 +153,10 @@ example the configuration files under `/etc` instead of `/etc`. Not covered:
 a secret no resource of the run writes outside the classes above (for
 example a user's private key below a backed-up home directory, a key under
 another name, or files written by `command`, plugins or packages), and hard
-links or bind mounts of secrets made outside Sinter.
+links or bind mounts of secrets made outside Sinter. The check is by name,
+so a public file named like a key (for example a CA bundle `*.pem`) is
+refused too when named directly; name its parent directory instead (a
+directory is backed up whole and its content is not classified).
 
 *From v1.10.0.* A recipe may say where the copies go:
 

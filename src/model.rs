@@ -233,6 +233,15 @@ pub struct RawResource {
 }
 
 impl Model {
+    /// The model an audit runs: the same model without its `backup.paths`.
+    /// An audit takes no backup (DESIGN §4.12), so the secret backup
+    /// boundary that `Engine` construction enforces (re-audit N-01) has
+    /// nothing to refuse; plan and apply keep the backups and the refusal.
+    pub fn for_audit(mut self) -> Self {
+        self.backups.clear();
+        self
+    }
+
     /// A model of nothing: no resource, handler or variable, only the
     /// recipe's `targets`. It stands in for a recipe that is parsed and
     /// checked but never frozen because no host runs it (`--limit` left every

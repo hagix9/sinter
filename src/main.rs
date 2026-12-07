@@ -5379,6 +5379,9 @@ fn execute(
             host,
             sinter::approval_snapshot::REQUIRED
         ))),
+        // Re-audit N-01: an audit takes no backup, so it is built without
+        // `backup.paths` and is never refused by the backup secret boundary.
+        (Phase::Audit, ..) => Engine::new_with_progress(model.for_audit(), opts, progress),
         _ => Engine::new_with_progress(model, opts, progress),
     };
     if let (Err(e), Some(rec), Some(st)) = (&built, &approval, &store) {

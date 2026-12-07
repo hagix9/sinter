@@ -447,6 +447,44 @@ fn audit_host_is_plan_mode_without_a_permit_and_sends_no_mutation() {
     assert!(!cs.iter().any(|c| c.args.iter().any(|a| a == "/etc/marker")));
 }
 
+/// Re-audit N-01: an audit takes no backup, so a recipe whose
+/// `backup.paths` cover a secret (its own sensitive file and the host's SSH
+/// host keys) is audited, not refused by the backup secret boundary; plan of
+/// the same recipe still is refused before anything runs.
+#[test]
+fn audit_host_is_not_refused_by_the_backup_secret_boundary() {
+    const BACKUP_SECRET: &str = "version: 1
+backup:
+  paths: [/etc]
+resources:
+  - id: k
+    type: file
+    sensitive: true
+    with: { path: /etc/app.key, content: \"synthetic\\n\", mode: \"0600\" }
+";
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    reset(Some(fake()));
+    let r = call(
+        &reg,
+        "sinter_audit_host",
+        json!({"manifest": BACKUP_SECRET, "target": "web01"}),
+    );
+    assert!(!is_error(&r), "{r}");
+    assert!(!r.to_string().contains("backup_covers_secret"), "{r}");
+    assert_eq!(engines(), [(Mode::Plan, false)]);
+    assert_observation_only(&commands());
+    reset(Some(fake()));
+    let r = call(
+        &reg,
+        "sinter_plan_host",
+        json!({"manifest": BACKUP_SECRET, "target": "web01"}),
+    );
+    assert!(is_error(&r), "{r}");
+    assert!(r.to_string().contains("backup_covers_secret"), "{r}");
+    assert!(commands().is_empty(), "plan ran commands before refusing");
+}
+
 #[test]
 fn an_apply_mode_engine_is_refused_by_the_audit_runner() {
     let dir = tempfile::tempdir().unwrap();

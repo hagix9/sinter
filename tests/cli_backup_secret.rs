@@ -3,7 +3,8 @@
 //! declared backup that covers a secret a resource of the run writes, also
 //! with a variables file (per host), `--skip-recipe` and `--skip-resource`;
 //! the refusal is the same in text and JSON, with or without `--verbose`, and
-//! never shows the secret's value.
+//! never shows the secret's value. `audit` takes no backup and is never
+//! refused by it (re-audit N-01).
 //!
 //! No test needs a reachable host: inventory hosts point at a listener this
 //! test owns (it must see no connection) and `ssh -G` is a scripted `ssh` on
@@ -192,6 +193,121 @@ fn skip_resource_and_every_output_form_keep_the_refusal() {
     let all = format!("{}{}", text(&o.stdout), text(&o.stderr));
     assert!(
         all.contains("plan and apply refuse this recipe") && !all.contains(CANARY),
+        "{all}"
+    );
+}
+
+/// Re-audit N-01: an audit takes no backup, so the backup secret boundary
+/// never refuses it, in text or JSON, while plan of the same recipe still
+/// is refused. The audit only reads the local test directory (the desired
+/// file is absent: drift, exit 7 on Linux) and never shows the secret's value.
+#[test]
+fn audit_is_not_refused_by_the_backup_secret_boundary() {
+    let dir = common::trusted_root("cli-backup-secret-audit");
+    let app = dir.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let r = dir.join("r.yaml");
+    std::fs::write(
+        &r,
+        format!(
+            "version: 1\nbackup:\n  paths: [{app}, /etc]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with: {{ path: {app}/k, content: {CANARY} }}\n",
+            app = app.display()
+        ),
+    )
+    .unwrap();
+    let r = r.display().to_string();
+    let f = Fx::new();
+    for extra in [&[][..], &["--format", "json"][..], &["--verbose"][..]] {
+        let mut args = vec!["audit", r.as_str()];
+        args.extend_from_slice(extra);
+        let o = f.run(&args);
+        let all = format!("{}{}", text(&o.stdout), text(&o.stderr));
+        // Linux: the audit runs and reports drift. Elsewhere the local
+        // target cannot be observed (no account database tools), so the
+        // audit stops with a runtime error, but never with the refusal.
+        if cfg!(target_os = "linux") {
+            assert_eq!(o.status.code(), Some(7), "{all}");
+        } else {
+            assert_ne!(o.status.code(), Some(2), "{all}");
+        }
+        assert!(!all.contains("backup_covers_secret"), "{all}");
+        assert!(!all.contains(CANARY), "{all}");
+    }
+    assert!(!app.join("k").exists(), "audit wrote the desired file");
+    let o = f.run(&["plan", &r]);
+    assert_refused(&o, "backup path ");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Re-audit N-04: one explicit target (`--host`) with a variables file takes
+/// the secret path of a recipe left out with `--skip-recipe` from that host's
+/// own frozen model (`run_one_target`), before the host is contacted.
+#[test]
+fn a_skipped_recipes_secret_is_checked_for_one_explicit_host() {
+    let f = Fx::new();
+    let l = Listener::new();
+    let port = l.port().to_string();
+    let kh = f.write("known_hosts", "");
+    f.write(
+        "01_backup.yaml",
+        "version: 1\nbackup:\n  paths: [/srv/two]\nresources:\n  - id: c\n    type: file\n    with: { path: /srv/c.conf, content: x }\n",
+    );
+    f.write(
+        "02_secret.yaml",
+        &format!("version: 1\nvars:\n  root: {{ value: /srv/none }}\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with: {{ path: \"{{{{ vars.root }}}}/k\", content: {CANARY} }}\n"),
+    );
+    let b = f.write(
+        "b.yaml",
+        "version: 1\nrecipes: [01_backup.yaml, 02_secret.yaml]\n",
+    );
+    let v = f.write(
+        "v.yaml",
+        "version: 1\nhosts:\n  web01: { root: /srv/one }\n  web02: { root: /srv/two }\n",
+    );
+    for phase in ["plan", "apply"] {
+        for skip in [&[][..], &["--skip-recipe", "02_secret"][..]] {
+            for format in ["text", "json"] {
+                let mut args = vec![
+                    phase,
+                    &b,
+                    "--host",
+                    "web02",
+                    "--port",
+                    &port,
+                    "--known-hosts",
+                    &kh,
+                    "--vars-file",
+                    &v,
+                    "--format",
+                    format,
+                ];
+                args.extend_from_slice(skip);
+                let o = f.run(&args);
+                assert_refused(&o, "backup path /srv/two ");
+            }
+        }
+    }
+    assert_eq!(l.accepted(), 0, "the host was contacted");
+    // The other host's variable puts the secret elsewhere: not refused (the
+    // run then fails to connect to a closed port, which is not the refusal).
+    let o = f.run(&[
+        "plan",
+        &b,
+        "--host",
+        "web01",
+        "--port",
+        "1",
+        "--known-hosts",
+        &kh,
+        "--vars-file",
+        &v,
+        "--skip-recipe",
+        "02_secret",
+    ]);
+    let all = format!("{}{}", text(&o.stdout), text(&o.stderr));
+    assert_ne!(o.status.code(), Some(2), "{all}");
+    assert!(
+        !all.contains("backup_covers_secret") && !all.contains(CANARY),
         "{all}"
     );
 }

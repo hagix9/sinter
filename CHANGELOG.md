@@ -401,13 +401,14 @@ All notable changes to Sinter are documented in this file.
   result of a sensitive resource; `/etc/shadow` for a `user` with `password_hash`; any path for a
   `postgresql_role` with `password_verifier` or a sensitive system configuration resource), and
   the host's own secrets (the shadow files, the SSH host private keys, a path named like a
-  private key). It holds on the first apply, on re-applies, for `state: absent`, for a resource
+  private key, a `.ssh` directory or a path in a directory named `private`). It holds on the first apply, on re-applies, for `state: absent`, for a resource
   left out by `when`, `--skip-resource` or `--skip-recipe`, and, per host, across the recipes of a
   bundle or inventory run (checked before any host is contacted). No override; nothing is
-  excluded silently; `validate` warns, `audit` is unchanged. Before, a re-apply copied a secret
+  excluded silently; `validate` warns, `audit` is unchanged (never refused). Before, a re-apply copied a secret
   restored by the first apply into the plaintext backup store. **Compatibility:** a backup of
-  `/etc`, `/etc/ssh`, a shadow file or a key file is now refused; list the configuration files
-  instead. Not covered: secrets no resource of the run writes outside those classes, and hard
+  `/etc`, `/etc/ssh`, a shadow file, a key file, a `.ssh` directory or a `private` directory is
+  now refused; list the configuration files instead. A public file named like a key (for
+  example a CA bundle `*.pem`) is refused when named directly; name its parent directory. Not covered: secrets no resource of the run writes outside those classes, and hard
   links or bind mounts made outside Sinter.
 - **Approvals bind the resolved variables (v1.18.0 V1, DESIGN §43.4, §24.6).** A local approval
   made with `--env`, `--var` or `--expect-vars-digest` binds the environment and a keyed digest of
