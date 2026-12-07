@@ -226,12 +226,15 @@ separately from user keys:
   instance or of `sshd -h`, a keytab moved with `default_keytab_name`, a host
   key path configured differently on the target, and a key the running sshd
   still uses after its configuration changed without a reload (`sshd -T`
-  reads the configuration on disk; the running daemon's own HostKey set
-  cannot be read without privileges Sinter does not use). Before a
+  reads the configuration on disk; Sinter does not compare it with the
+  running daemon: the public keys a running sshd offers can be listed
+  read-only, for example with `ssh-keyscan` (one key per algorithm, and not
+  where its private half lies), but Sinter does not do this yet). Before a
   host-key collection, therefore: reload sshd after any HostKey change, and
   do not start sshd with `-h` or `-f` (for example through `OPTIONS` in
   `/etc/sysconfig/sshd`). A key outside `/etc/ssh` that `sshd -T` does not
-  list and that is not the connected host key is a private key, not a host
+  list and that is not an OpenSSH-format key matching the connected host key
+  is a private key, not a host
   identity: name such files yourself or exclude them with
   `--exclude-secret`.
 - **Collection** needs `--allow-private-keys` **and** `--allow-host-keys`

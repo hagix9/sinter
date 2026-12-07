@@ -196,10 +196,11 @@ sinter discover web1 --sudo \
   対象外になるもの: 別の sshd インスタンスや `sshd -h` の HostKey、`default_keytab_name`
   で場所を変えた keytab、ターゲットで異なるホスト鍵のパス、設定を変えて再読込して
   いない稼働中の sshd が使い続けている鍵（`sshd -T` はディスク上の設定を読みます。
-  稼働中のデーモンが実際に持つ HostKey の集合は、Sinter が使わない権限なしには
-  読めません）。このため、ホスト鍵を収集する前に、HostKey を変えたら sshd を再読込
+  Sinter は稼働中のデーモンとの照合をしません。稼働中の sshd が提示する公開鍵は
+  `ssh-keyscan` などで読み取りのみで列挙できます（アルゴリズムごとに 1 本で、秘密鍵の
+  場所は分かりません）が、Sinter はまだこれを行いません）。このため、ホスト鍵を収集する前に、HostKey を変えたら sshd を再読込
   し、sshd を `-h` や `-f` 付きで起動しないでください（例: `/etc/sysconfig/sshd` の
-  `OPTIONS`）。`/etc/ssh` の外にあり、`sshd -T` にも出ず、接続したホスト鍵でもない鍵は、
+  `OPTIONS`）。`/etc/ssh` の外にあり、`sshd -T` にも出ず、接続したホスト鍵と一致する OpenSSH 形式の鍵でもない鍵は、
   ホストの同一性ではなく通常の秘密鍵として扱われます。そのようなファイルは自分で
   指定するか、`--exclude-secret` で除外してください。
 - **収集** には `--allow-private-keys` **と** `--allow-host-keys` **と**

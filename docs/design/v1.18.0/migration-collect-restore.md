@@ -1644,10 +1644,18 @@ and a code change.
   on disk; on Rocky 10.2 (OpenSSH 9.9, listener plus `sshd-session`) the listener keeps the
   HostKey set loaded at start or at the last SIGHUP re-exec (same PID, so the unit start time
   does not reveal a reload), and its process title hides its arguments, so `-h` / `-f` given
-  through `OPTIONS` are not observable from `/proc`. No read-only, cross-OS observation of the
-  running daemon's HostKey set exists without ptrace or memory access, which are not used.
-  Compensation: an OpenSSH private key whose public half is the connected host key is host
+  through `OPTIONS` are not observable from `/proc`. The public keys the running daemon offers
+  can be listed read-only and without privileges: measured on Rocky 10.2, `ssh-keyscan` against
+  the local listener returned the same three keys as `sshd -T`, and after a synthetic HostKey
+  drop-in was added without a reload, `sshd -T` listed the new key while the daemon did not
+  offer it (audit A-01; evidence `migr1f/odr14g-keyscan-observe.txt`). Limits of that
+  observation: one key per algorithm, only the TCP listener asked (not socket-activated or
+  other instances), and it names no private-key file, so it can flag a mismatch but cannot
+  find the private half of an unlisted key. The `hostkeys-00@openssh.com` extension (all
+  loaded public keys, sent after authentication) is NOT VERIFIED. ptrace and memory access
+  are not used. Compensation: an OpenSSH-format private key whose public half is the connected host key is host
   identity anywhere; every private key under `/etc/ssh` is host identity by content. Operator
-  conditions are documented (reload after HostKey changes, no `-h` / `-f`). Not implemented;
-  the residual risk is an Owner decision.
+  conditions are documented (reload after HostKey changes, no `-h` / `-f`). Not implemented
+  (a keyscan comparison that refuses collection on a mismatch is a v1.19.0 candidate); the
+  residual risk is an Owner decision.
 
