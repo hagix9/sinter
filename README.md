@@ -202,7 +202,7 @@ sinter apply nginx.yaml --inventory hosts.yaml
   `--vars-file` may be repeated, `backup.directory` in a recipe names the store on the target, and
   `--skip-recipe` and `--skip-resource` leave things out, always visibly (`PARTIAL_APPLY`) and
   never past a dependency. As root a regular file in another account's directory, such as
-  `/var/lib/pgsql/.pgpass`, is backed up read as that account; a live data directory is not, and
+  `/var/lib/pgsql/data/postgresql.conf`, is backed up read as that account; a live data directory is not, and
   a file copy is not a database backup.
 - Since v1.10.0: `sinter apply nginx.yaml web01` (or `@web`,
   `web01,@db`) names the hosts directly and finds `hosts.yaml`, `hosts.yml` or

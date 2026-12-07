@@ -118,7 +118,7 @@ changes anything; a failed backup stops the apply before any resource runs.
 files but must be unique; `/` is rejected. See
 [Backups before apply](/en/reference/cli/#backups-before-apply).
 
-*From v1.18.0.* **Secrets are never backed up.** The store is plaintext on
+*From v1.18.0.* **Backups that overlap known secrets are refused.** The store is plaintext on
 the target (mode 0700 is not encryption). `plan` and `apply` refuse a recipe
 (exit 2, `backup_covers_secret`, before anything is contacted, read, copied
 or changed) when a `backup.paths` entry is, contains or lies inside a known
@@ -148,15 +148,30 @@ secret:
 the refusal (an earlier apply may have written the secret). In a bundle, a
 recipe's backup is also checked against the secrets of the other recipes run
 on the same host. `validate` warns (each recipe on its own); `audit` is not
-affected. There is no override: remove the path or list narrower ones, for
-example the configuration files under `/etc` instead of `/etc`. Not covered:
-a secret no resource of the run writes outside the classes above (for
-example a user's private key below a backed-up home directory, a key under
-another name, or files written by `command`, plugins or packages), and hard
-links or bind mounts of secrets made outside Sinter. The check is by name,
-so a public file named like a key (for example a CA bundle `*.pem`) is
-refused too when named directly; name its parent directory instead (a
-directory is backed up whole and its content is not classified).
+affected. There is no override: remove the path or list narrower ones that
+leave the secret out, for example the configuration files under `/etc`
+instead of `/etc`.
+
+**Limits: this checks for known secrets; it is not a secret detector.**
+Backups keep a copy of what `apply` is about to change. They are not
+encrypted, and Sinter does not offer encrypted backups. The check uses the
+recipe's declarations and the classes above only: it does not read or
+classify the files below a declared directory. It can miss:
+
+- a secret written by an earlier, separate run, or by a recipe that is not
+  part of this run;
+- a secret written by `command`, a plugin or a package, or a key under a name
+  not listed above;
+- a user's private key below a backed-up directory (for example a home
+  directory);
+- another path to a secret through a hard link or bind mount made outside
+  Sinter.
+
+The name rule can both refuse a public file named like a key (for example a
+CA bundle `*.pem`) and miss a secret under another name (for example a PostgreSQL `.pgpass`). Do not work around
+a refusal by declaring a wider directory: the directory is copied whole, and
+any secret in it is copied in plaintext. Before declaring a backup path, make
+sure it holds no secret; keep secrets in an encrypted backup of your own.
 
 *From v1.10.0.* A recipe may say where the copies go:
 
@@ -165,7 +180,7 @@ backup:
   directory: /var/backups/sinter/web      # the store of this file's paths
   paths:
     - /etc/nginx/nginx.conf
-    - path: /var/lib/pgsql/.pgpass        # a store of its own
+    - path: /var/lib/pgsql/data/postgresql.conf   # a store of its own
       directory: /var/backups/sinter/pg
 ```
 

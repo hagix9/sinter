@@ -380,7 +380,7 @@ All notable changes to Sinter are documented in this file.
   whatever their text. The warning names the key the target presents (the pinned rebuilt key,
   or the source key once restored, with the pinned key shown separately). The backup
   plaintext-copy warning of the same stage was replaced by a refusal before release (see
-  Security: secrets are never backed up). Typed warnings of `systemd_timer`, `sysctl` and
+  Security: backups that overlap known secrets are refused). Typed warnings of `systemd_timer`, `sysctl` and
   `kernel_module` results are no longer dropped when their parts are merged.
 
 ### Changed
@@ -392,7 +392,7 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
-- **Secrets are never backed up (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
+- **Backups that overlap known secrets are refused (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
   refuse (exit 2, `backup_covers_secret`) a recipe whose `backup.paths` entry is, contains or lies
   inside a known secret, before anything is contacted and before any copy, secret read,
   observation or change: a file that a resource of the run writes as a secret (a sensitive,
@@ -408,8 +408,14 @@ All notable changes to Sinter are documented in this file.
   restored by the first apply into the plaintext backup store. **Compatibility:** a backup of
   `/etc`, `/etc/ssh`, a shadow file, a key file, a `.ssh` directory or a `private` directory is
   now refused; list the configuration files instead. A public file named like a key (for
-  example a CA bundle `*.pem`) is refused when named directly; name its parent directory. Not covered: secrets no resource of the run writes outside those classes, and hard
-  links or bind mounts made outside Sinter.
+  example a CA bundle `*.pem`) is refused when named directly; declaring a wider directory
+  instead is not a safe workaround (it is copied whole). This checks known secrets only and is
+  not a secret detector; backups exist to keep the state before a change, are not encrypted, and Sinter offers no
+  encrypted backup: make sure no declared path holds a secret, and keep secrets in an encrypted
+  backup of your own. Not
+  covered: secrets no resource of the run writes outside those classes (for example written by
+  an earlier run, `command`, plugins or packages, or under other names), and hard links or bind
+  mounts made outside Sinter.
 - **Approvals bind the resolved variables (v1.18.0 V1, DESIGN §43.4, §24.6).** A local approval
   made with `--env`, `--var` or `--expect-vars-digest` binds the environment and a keyed digest of
   every resolved value of the host; `apply --approval` with another environment, other values (also

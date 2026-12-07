@@ -1728,8 +1728,13 @@ A-01..A-07); the first version is commit c3234abe.
 - **Compatibility.** A backup of `/etc`, `/etc/ssh`, a shadow file or a key file named directly
   is refused since this change; recipes name the configuration files instead. No shipped example
   is affected. The name classification also refuses a public file named like a key when it is
-  named directly (a CA bundle `*.pem`, `/etc/app/id_map.conf`, re-audit N-03); naming its parent
-  directory backs that directory up whole, and a directory's content is not classified.
+  named directly (a CA bundle `*.pem`, `/etc/app/id_map.conf`, re-audit N-03) and misses a
+  secret under another name. Declaring a wider directory instead is not a safe workaround: the
+  directory is copied whole and its content is not classified (Owner instruction #9 BS-C02;
+  the earlier advice to name the parent directory is withdrawn). This is a check for known
+  secrets, not a secret detector; backups are not encrypted, and the operator keeps secrets out
+  of `backup.paths`. Message wording (BS-C01): the refusal says Sinter refuses backups that
+  overlap known secret paths found by its checks, not that it never copies a secret.
 - **Removed.** `PublicWarning::BackupPlaintextCopy` (kind `backup_plaintext_copy`, added in
   #7, never released) and the PRE-01 target `stat` in the file resource: a run that would have
   produced it is refused before it starts. `RebuiltHostRecovery`, `SshFingerprint` and

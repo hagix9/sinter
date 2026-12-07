@@ -462,7 +462,7 @@ remove them yourself.
 ### Backups
 
 A restore recipe has no `backup`. A backup store is plaintext on the target,
-so Sinter never backs up a secret. If you add `backup.paths` that cover a
+so Sinter refuses a backup that overlaps a secret it knows about. If you add `backup.paths` that cover a
 restored secret file (the path itself or a directory above it), `validate`
 warns, and `plan` and `apply` **refuse the recipe** (exit 2) before anything
 happens on the target: no backup store is made, nothing is copied, no secret
@@ -470,7 +470,10 @@ is read and nothing is changed. This holds on the first apply and on every
 later one, whether the file exists yet or not. There is no override and
 Sinter does not leave the file out of the backup silently: remove the path
 from `backup.paths` or list narrower paths that leave the secret out. See
-[secrets are never backed up](/en/reference/recipe-format/#backup).
+[backups that overlap known secrets are refused](/en/reference/recipe-format/#backup).
+The check covers known secrets only; it is not a secret detector, and backups
+are not encrypted. Do not declare a wider directory to get around a refusal,
+and read the limits there before you declare any backup.
 
 ## Attributes
 

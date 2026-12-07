@@ -1348,6 +1348,11 @@ resources:
       state: present
 ```
 
+- *From v1.18.0.* `plan` and `apply` refuse, before contacting the target,
+  a backup path that overlaps a known secret (exit 2, `backup_covers_secret`;
+  no override). Backups are not encrypted and the check is not a secret
+  detector: make sure the declared paths hold no secret (see the limits in
+  [`backup`](/en/reference/recipe-format/#backup)).
 - `validate` checks the declaration only. `plan` lists the paths
   (`BACKUP  <path> [planned]`) and copies nothing. `audit` ignores backups.
 - `apply` copies every path before the first resource runs, into
@@ -1371,7 +1376,7 @@ resources:
   the default store: no symbolic link, no directory another account owns or others can write, not
   directly in `/tmp`, and it may not overlap a declared path. `plan` reports the same refusals.
 - *From v1.10.0.* As root, a **regular file in another account's directory**, such
-  as `/var/lib/pgsql/.pgpass` (owner `postgres`, mode 0600, directory mode 0700), is read as that
+  as `/var/lib/pgsql/data/postgresql.conf` (owner `postgres`, mode 0600, directory mode 0700), is read as that
   account and written by root into the private run directory, keeping owner, group, mode, times and
   ACL. Refused: a directory there, a symbolic link, a file owned by anyone else, a file with several
   hard links, a setuid or setgid file, a file over 1 GiB, a file that changes while it is read,

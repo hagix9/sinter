@@ -34,7 +34,7 @@ backup:
     - /etc/nginx/nginx.conf
     - path: /var/lib/app/data
       resources: [migrate]                  # v1.16.0+: only for partial runs
-    - path: /var/lib/pgsql/.pgpass
+    - path: /var/lib/pgsql/data/postgresql.conf
       directory: /var/backups/sinter/pg     # a store of its own (v1.10.0+)
 ```
 
@@ -63,6 +63,17 @@ backup:
 - If any needed backup fails, apply stops before any resource runs (exit 5)
   and names the kept partial run directory.
 - Backup content never appears in output.
+- v1.18.0+: plan and apply refuse, before contacting any host, a backup
+  path that overlaps a known secret (exit 2, `backup_covers_secret`, no
+  override): a file a resource of the run writes as a secret, or the host's
+  own secrets (`/`, `/etc`, `/etc/ssh`, shadow files, `.ssh`, `private`,
+  key-like names). `audit` is not refused.
+- This is not a secret detector: it does not classify directory contents and
+  can miss secrets written by earlier runs, commands, plugins or packages,
+  hard links, bind mounts, or secrets under other names (`.pgpass`, for
+  example). The store is plaintext and Sinter offers no encrypted backup.
+  Before declaring a path, make sure it holds no secret; never widen a path
+  to get past a refusal; keep secrets in an encrypted backup of your own.
 - **A file copy is not a database backup.** Use the database's own tools for
   a live database.
 
