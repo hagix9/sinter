@@ -272,8 +272,10 @@ fn run_with(fx: &Fx, a: &RestoreArgs, allow: &AllowListSource) -> Run {
     }
 }
 
+/// Owner #6 D-7: every re-encryption needs the allow-list; the default
+/// run lists the re-encryption recipient.
 fn run(fx: &Fx, a: &RestoreArgs) -> Run {
-    run_with(fx, a, &no_allow(fx))
+    run_with(fx, a, &allow_with(fx, &[&fx.re.recipient]))
 }
 
 fn inspect_run(fx: &Fx, file: &Path, identity: bool, json: bool) -> Run {
@@ -437,8 +439,28 @@ fn source_host_field_rules() {
         let Value::Map(m) = v else { panic!() };
         validate_source_host(&m, "r")
     };
-    assert!(ok("null").is_ok());
+    // MIG-R1 F-04/F-08: the same-host path needs the machine-id binding.
+    assert!(ok("null").is_err());
     assert!(ok("secrets/m.age").is_ok());
+    let rebuilt = cf::ssh_fingerprint_from_hex(&"cd".repeat(32)).unwrap();
+    assert!(ok(&format!(
+        "null, recovery: {{ target_ssh_host_key_sha256: \"{}\" }}",
+        rebuilt
+    ))
+    .is_ok());
+    assert!(ok(&format!(
+        "secrets/m.age, recovery: {{ target_ssh_host_key_sha256: \"{}\" }}",
+        rebuilt
+    ))
+    .is_err());
+    assert!(ok(&format!(
+        "null, recovery: {{ target_ssh_host_key_sha256: \"{}\" }}",
+        src_fp()
+    ))
+    .is_err());
+    assert!(ok("null, recovery: { target_ssh_host_key_sha256: \"SHA256:x\" }").is_err());
+    assert!(ok("null, recovery: {}").is_err());
+    assert!(ok("null, other: 1").is_err());
     assert!(ok("../m.age").is_err());
     assert!(ok("\"{{ vars.x }}\"").is_err());
     assert!(ok("5").is_err());
@@ -772,10 +794,20 @@ fn the_allow_list_gates_keys_and_hashes() {
     let mut x = args(&fx, &a, Some(&sha));
     x.allow_private_keys = true;
     // Mandatory: absent → refused.
-    let r = run(&fx, &x);
+    let r = run_with(&fx, &x, &no_allow(&fx));
     assert_eq!(exit(&r), 2);
     assert!(err_msg(&r).contains("allow-list"));
     assert!(staging_left(&fx).is_empty());
+    // Owner #6 D-7: mandatory for a plain artifact too, before decryption.
+    let (pa, psha) = basic(&fx);
+    let r = run_with(&fx, &args(&fx, &pa, Some(&psha)), &no_allow(&fx));
+    assert_eq!(exit(&r), 2);
+    assert!(
+        err_msg(&r).contains("nothing was decrypted"),
+        "{}",
+        err_msg(&r)
+    );
+    assert!(!fx.dir.path().join("out").exists());
     // Present but without the recipient → refused before decryption.
     let other = secrets::generate_identity();
     let r = run_with(&fx, &x, &allow_with(&fx, &[&other.recipient]));
@@ -1404,4 +1436,338 @@ fn template_braces_in_an_account_home_or_shell_are_refused() {
         assert!(!fx.dir.path().join("out").join(RECIPE_FILE).exists());
         assert!(staging_left(&fx).is_empty());
     }
+}
+
+// ---------------------------------------------------------------------------
+// MIG-R1: CA-1 / CA-2 / F-04 on restore-recipe
+// ---------------------------------------------------------------------------
+
+/// An artifact holding one file `path` (class `class`, content `body`)
+/// below the root `root`, collected with the given permissions.
+fn one_file(
+    fx: &Fx,
+    root: &str,
+    path: &str,
+    class: Class,
+    body: &[u8],
+    perm: (bool, bool),
+) -> (PathBuf, String) {
+    let mut h = header(fx, &[root]);
+    h.permissions = Permissions {
+        private_keys: perm.0,
+        host_keys: perm.1,
+    };
+    artifact(fx, "m.age", &h, |w| {
+        let mut d = entry(0, root, Kind::Dir, None);
+        d.owner = Some("root".into());
+        d.group = Some("root".into());
+        w.entry(&d).unwrap();
+        let mut e = entry(1, path, Kind::File, Some(body.len() as u64));
+        e.class = class;
+        e.owner = Some("root".into());
+        e.group = Some("root".into());
+        w.entry(&e).unwrap();
+        w.data(body).unwrap();
+    })
+}
+
+fn refusal_of(fx: &Fx, path: &str) -> Option<String> {
+    report(fx)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["source_path"].as_str() == Some(path) || e["path"].as_str() == Some(path))
+        .and_then(|e| e["refused"].as_str().map(str::to_string))
+}
+
+const PEM_KEY: &[u8] =
+    b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n-----END OPENSSH PRIVATE KEY-----\n";
+
+/// MIG-R1 CA-2 (F-02 reproduction): a private key mapped into /etc/ssh
+/// under a host key name, or onto /etc/krb5.keytab, is a host identity at
+/// the target and is never written, whatever the permissions or purpose.
+#[test]
+fn mig_r1_mapping_into_a_host_identity_path_is_refused() {
+    let cases: [(&str, &str, &str, &str); 3] = [
+        (
+            "/root/backup",
+            "/root/backup/ssh_host_ed25519_key",
+            "/root/backup=/etc/ssh",
+            "/etc/ssh/ssh_host_ed25519_key",
+        ),
+        (
+            "/srv/k",
+            "/srv/k/backup.keytab",
+            "/srv/k/backup.keytab=/etc/krb5.keytab",
+            "/etc/krb5.keytab",
+        ),
+        // A neutral name under /etc/ssh: the content rule decides.
+        ("/srv/k", "/srv/k/blob", "/srv/k=/etc/ssh", "/etc/ssh/blob"),
+    ];
+    for (root, path, map, target) in cases {
+        for (perm_hk, allow_hk, deploy) in [
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let fx = fx();
+            let class = if path.ends_with("blob") {
+                Class::Plain
+            } else {
+                Class::PrivateKey
+            };
+            let (a, sha) = one_file(&fx, root, path, class, PEM_KEY, (true, perm_hk));
+            let mut x = args(&fx, &a, Some(&sha));
+            x.allow_private_keys = true;
+            x.allow_host_keys = allow_hk;
+            x.confirm_source_host_key = Some(src_fp());
+            x.map_path = vec![map.to_string()];
+            if deploy {
+                x.secret_purpose = Some("deploy".into());
+            }
+            let r = run(&fx, &x);
+            assert_eq!(exit(&r), 0, "{} {}", path, err_msg(&r));
+            let y = recipe(&fx);
+            assert!(
+                !y.contains(target),
+                "{} written to {}:\n{}",
+                path,
+                target,
+                y
+            );
+            assert!(
+                !fx.dir.path().join("out/secrets/1.age").exists(),
+                "{}",
+                path
+            );
+            let why = refusal_of(&fx, path).unwrap_or_default();
+            assert!(
+                matches!(
+                    why.as_str(),
+                    "not_permitted_at_collection"
+                        | "host_identity_remapped"
+                        | "purpose_deploy"
+                        | "host_identity_not_permitted"
+                ),
+                "{} {:?}",
+                path,
+                why
+            );
+        }
+    }
+}
+
+/// MIG-R1 CA-2: mapping a host identity out of /etc/ssh stays refused, and
+/// an unmapped host identity is still restored with every binding.
+#[test]
+fn mig_r1_host_identity_out_of_etc_ssh_and_unmapped() {
+    let fx = fx();
+    let (a, sha) = one_file(
+        &fx,
+        "/etc/ssh",
+        "/etc/ssh/ssh_host_ed25519_key",
+        Class::HostIdentity,
+        PEM_KEY,
+        (true, true),
+    );
+    let mut x = args(&fx, &a, Some(&sha));
+    x.allow_private_keys = true;
+    x.allow_host_keys = true;
+    x.confirm_source_host_key = Some(src_fp());
+    x.map_path = vec!["/etc/ssh=/srv/ssh".into()];
+    assert_eq!(exit(&run(&fx, &x)), 0);
+    assert_eq!(
+        refusal_of(&fx, "/etc/ssh/ssh_host_ed25519_key").as_deref(),
+        Some("host_identity_remapped")
+    );
+    let fx = self::fx();
+    let (a, sha) = one_file(
+        &fx,
+        "/etc/ssh",
+        "/etc/ssh/ssh_host_ed25519_key",
+        Class::HostIdentity,
+        PEM_KEY,
+        (true, true),
+    );
+    let mut x = args(&fx, &a, Some(&sha));
+    x.allow_private_keys = true;
+    x.allow_host_keys = true;
+    x.confirm_source_host_key = Some(src_fp());
+    let r = run(&fx, &x);
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+    assert!(recipe(&fx).contains("/etc/ssh/ssh_host_ed25519_key"));
+    assert_eq!(report(&fx)["host_identity_path"], "same_host");
+}
+
+/// A synthetic openssh-key-v1 file whose public half is empty (its
+/// fingerprint is the source key of [`header`], SHA-256 of nothing).
+fn openssh_empty_public() -> Vec<u8> {
+    let mut raw = b"openssh-key-v1\0".to_vec();
+    for s in [&b"none"[..], b"none", b""] {
+        raw.extend((s.len() as u32).to_be_bytes());
+        raw.extend_from_slice(s);
+    }
+    raw.extend(1u32.to_be_bytes());
+    raw.extend(0u32.to_be_bytes());
+    raw.extend(4u32.to_be_bytes());
+    raw.extend_from_slice(b"fill");
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b = String::new();
+    for c in raw.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        b.push(T[(n >> 18) as usize & 63] as char);
+        b.push(T[(n >> 12) as usize & 63] as char);
+        b.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        b.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        b
+    )
+    .into_bytes()
+}
+
+/// MIG-R1 CA-1/F-07 on restore: the same content rule as collection — a key
+/// store under a plain name needs --allow-private-keys, and the source host
+/// key (by fingerprint) is a host identity wherever it was found.
+#[test]
+fn mig_r1_restore_uses_the_collection_content_rule() {
+    let fx = fx();
+    let (a, sha) = one_file(
+        &fx,
+        "/srv/k",
+        "/srv/k/server.bin",
+        Class::Plain,
+        &[0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2],
+        (false, false),
+    );
+    assert_eq!(exit(&run(&fx, &args(&fx, &a, Some(&sha)))), 0);
+    assert_eq!(
+        refusal_of(&fx, "/srv/k/server.bin").as_deref(),
+        Some("not_permitted_at_collection")
+    );
+    let fx = self::fx();
+    let (a, sha) = one_file(
+        &fx,
+        "/srv/k",
+        "/srv/k/old_host",
+        Class::PrivateKey,
+        &openssh_empty_public(),
+        (true, false),
+    );
+    let mut x = args(&fx, &a, Some(&sha));
+    x.allow_private_keys = true;
+    assert_eq!(exit(&run(&fx, &x)), 0);
+    assert_eq!(
+        refusal_of(&fx, "/srv/k/old_host").as_deref(),
+        Some("not_permitted_at_collection")
+    );
+    assert!(!recipe(&fx).contains("/srv/k/old_host"));
+}
+
+/// MIG-R1 F-04: the rebuilt-host recovery recipe is pinned to the target's
+/// key and carries no machine-id; it is refused when it names the source
+/// key or when no host identity is restored; the same-host path needs the
+/// recorded machine-id.
+#[test]
+fn mig_r1_rebuilt_host_recovery_recipe() {
+    let rebuilt = cf::ssh_fingerprint_from_hex(&"cd".repeat(32)).unwrap();
+    let hk = |fx: &Fx| {
+        one_file(
+            fx,
+            "/etc/ssh",
+            "/etc/ssh/ssh_host_ed25519_key",
+            Class::HostIdentity,
+            PEM_KEY,
+            (true, true),
+        )
+    };
+    let full = |fx: &Fx, a: &Path, sha: &str| {
+        let mut x = args(fx, a, Some(sha));
+        x.allow_private_keys = true;
+        x.allow_host_keys = true;
+        x.confirm_source_host_key = Some(src_fp());
+        x
+    };
+    let fx = fx();
+    let (a, sha) = hk(&fx);
+    let mut x = full(&fx, &a, &sha);
+    x.rebuilt_host_recovery = Some(rebuilt.clone());
+    let r = run(&fx, &x);
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+    let y = recipe(&fx);
+    assert!(y.contains(&format!(
+        "source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: null, recovery: {{ target_ssh_host_key_sha256: \"{}\" }} }}",
+        src_fp(),
+        rebuilt
+    )), "{}", y);
+    assert!(y.contains("# REBUILT-HOST RECOVERY"));
+    assert!(!fx
+        .dir
+        .path()
+        .join("out/secrets/source-machine-id.age")
+        .exists());
+    assert_eq!(report(&fx)["host_identity_path"], "rebuilt_host_recovery");
+    // The generated recipe loads.
+    assert!(crate::model::load_model(&fx.dir.path().join("out/restore.yaml")).is_ok());
+    // Naming the source key: refused.
+    let fx = self::fx();
+    let (a, sha) = hk(&fx);
+    let mut x = full(&fx, &a, &sha);
+    x.rebuilt_host_recovery = Some(src_fp());
+    let r = run(&fx, &x);
+    assert_eq!(exit(&r), 2);
+    assert!(err_msg(&r).contains("same-host path"));
+    // Not a fingerprint: refused before decryption.
+    let fx = self::fx();
+    let (a, sha) = hk(&fx);
+    let mut x = full(&fx, &a, &sha);
+    x.rebuilt_host_recovery = Some("ab".into());
+    assert_eq!(exit(&run(&fx, &x)), 2);
+    // Without host identity entries: refused.
+    let fx = self::fx();
+    let (a, sha) = basic(&fx);
+    let mut x = args(&fx, &a, Some(&sha));
+    x.rebuilt_host_recovery = Some(rebuilt.clone());
+    let r = run(&fx, &x);
+    assert_eq!(exit(&r), 2);
+    assert!(err_msg(&r).contains("only when host identity entries are restored"));
+    // Same host without a recorded machine-id: refused (F-08).
+    let fx = self::fx();
+    let mut h = header(&fx, &["/etc/ssh"]);
+    h.permissions = Permissions {
+        private_keys: true,
+        host_keys: true,
+    };
+    h.source.machine_id = None;
+    let (a, sha) = artifact(&fx, "nm.age", &h, |w| {
+        let mut d = entry(0, "/etc/ssh", Kind::Dir, None);
+        d.owner = Some("root".into());
+        d.group = Some("root".into());
+        w.entry(&d).unwrap();
+        let mut k = entry(
+            1,
+            "/etc/ssh/ssh_host_ed25519_key",
+            Kind::File,
+            Some(PEM_KEY.len() as u64),
+        );
+        k.class = Class::HostIdentity;
+        k.owner = Some("root".into());
+        k.group = Some("root".into());
+        w.entry(&k).unwrap();
+        w.data(PEM_KEY).unwrap();
+    });
+    let r = run(&fx, &full(&fx, &a, &sha));
+    assert_eq!(exit(&r), 2);
+    assert!(err_msg(&r).contains("machine-id"), "{}", err_msg(&r));
 }

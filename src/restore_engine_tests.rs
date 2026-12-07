@@ -184,7 +184,7 @@ fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
     assert_eq!(res(&rep, "f").change, Change::None, "{}", text(&rep));
     assert_ne!(res(&rep, "f").execution, Execution::Failed);
     // Absent: created.
-    let t2 = FakeTarget::rocky10().with_fake_fs().with_fs_dir("/etc");
+    let t2 = rocky10_measured().with_fake_fs().with_fs_dir("/etc");
     let r = fx.recipe(&file_res("new\\n", "      on_conflict: refuse\n"));
     let rep = run(&fx, &r, Mode::Apply, &t2);
     assert_eq!(res(&rep, "f").change, Change::Changed, "{}", text(&rep));
@@ -209,7 +209,7 @@ fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
 #[test]
 fn on_conflict_refuse_on_directory_and_link() {
     let fx = fx();
-    let mut t = FakeTarget::rocky10().with_fake_fs().with_fs_dir("/srv");
+    let mut t = rocky10_measured().with_fake_fs().with_fs_dir("/srv");
     {
         let fs = t.fs.as_mut().unwrap();
         fs.mkdir_node("/srv/d", 0o700, 0, 0);
@@ -337,23 +337,28 @@ fn source_host_binds_the_machine_id_without_showing_it() {
                 .is_none());
         }
     }
-    // Unreadable / malformed machine id: unavailable.
-    let rep = run(&fx, &r, Mode::Plan, &host_target(Some(SRC_FP_HEX), None));
-    assert!(res(&rep, "hk")
-        .notes
-        .iter()
-        .any(|n| n.contains("machine_id: unavailable")));
-    // Another host key (rebuilt host): not compared, noted.
-    let rep = run(
-        &fx,
-        &r,
-        Mode::Plan,
-        &host_target(Some(&"ab".repeat(32)), Some(other)),
-    );
-    assert!(res(&rep, "hk")
-        .notes
-        .iter()
-        .any(|n| n.contains("differs from the recorded source key")));
+    // MIG-R1 F-04: unreadable / malformed target machine id: refused (the
+    // same-host binding cannot be checked).
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(
+            &fx,
+            &r,
+            mode,
+            &host_target(Some(SRC_FP_HEX), None),
+            "machine_id is unavailable",
+        );
+    }
+    // MIG-R1 F-04: another host key on the same-host path: refused (no
+    // silent "not compared"); the message names the recovery path.
+    for mode in [Mode::Plan, Mode::Apply] {
+        refused(
+            &fx,
+            &r,
+            mode,
+            &host_target(Some(&"ab".repeat(32)), Some(other)),
+            "--rebuilt-host-recovery",
+        );
+    }
     // No SSH host key (local target): refused.
     for mode in [Mode::Plan, Mode::Apply] {
         refused(
@@ -379,8 +384,16 @@ fn user_recipe(fx: &Fx, name: &str, extra: &str) -> PathBuf {
     ))
 }
 
+/// Rocky 10 on aarch64: the environment where the fence forms were
+/// measured (MIG-R1 F-36; the fake's default architecture is x86_64).
+fn rocky10_measured() -> FakeTarget {
+    let mut t = FakeTarget::rocky10();
+    t.arch = "aarch64".to_string();
+    t
+}
+
 fn app_target() -> FakeTarget {
-    FakeTarget::rocky10()
+    rocky10_measured()
         .with_fake_fs()
         .with_group("app", 990)
         .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
@@ -522,7 +535,7 @@ fn a_new_account_is_always_fenced() {
         "resources:\n  - id: g\n    type: group\n    with:\n      name: newu\n      gid: 1500\n  - id: u\n    type: user\n    depends_on: [g]\n    with:\n      name: newu\n      uid: 1500\n      group: newu\n      password_hash: {{ secret: secrets/pw.age }}\n      password_locked: false\n      password_aging: {}\n",
         AGING
     ));
-    let t = FakeTarget::rocky10()
+    let t = rocky10_measured()
         .with_fake_fs()
         .with_executable("/usr/bin/chage")
         .with_executable("/usr/sbin/usermod");
@@ -541,7 +554,7 @@ fn a_new_account_is_always_fenced() {
     assert_eq!(c[ua + 4], "chage -E -1 -- newu");
     // A failure right after creation leaves the account unusable (created
     // without a password, fence not lowered).
-    let mut t = FakeTarget::rocky10()
+    let mut t = rocky10_measured()
         .with_fake_fs()
         .with_executable("/usr/bin/chage")
         .with_executable("/usr/sbin/usermod");
@@ -619,7 +632,7 @@ fn rh1_fence_refusals_have_no_override_and_change_nothing() {
     }
     assert!(calls(&t).is_empty(), "{:?}", calls(&t));
     // (a)/(b) the connection account (the scripted login uid, by uid).
-    let login = FakeTarget::rocky10().uid;
+    let login = rocky10_measured().uid;
     let t = app_target()
         .with_user("ops", login, login, "/home/ops", "/bin/bash")
         .with_user("ops2", login, login, "/home/ops2", "/bin/bash")
@@ -659,7 +672,24 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
     refused(&fx, &r, Mode::Plan, &t, "not measured");
     refused(&fx, &r, Mode::Apply, &t, "not measured");
     assert!(calls(&t).is_empty());
+    // MIG-R1 F-36: Rocky 10 on an unmeasured architecture (x86_64).
     let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_group("app", 990)
+        .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
+        .with_executable("/usr/bin/chage")
+        .with_executable("/usr/sbin/usermod")
+        .with_shadow("app", &sha(2));
+    refused(
+        &fx,
+        &r,
+        Mode::Plan,
+        &t,
+        "rocky 10 on x86_64 has not been measured",
+    );
+    refused(&fx, &r, Mode::Apply, &t, "not measured");
+    assert!(calls(&t).is_empty());
+    let t = rocky10_measured()
         .with_fake_fs()
         .with_group("app", 990)
         .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
@@ -667,7 +697,7 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
         .with_shadow("app", &sha(2));
     refused(&fx, &r, Mode::Apply, &t, "/usr/bin/chage is not present");
     assert!(calls(&t).is_empty());
-    let t = FakeTarget::rocky10()
+    let t = rocky10_measured()
         .with_fake_fs()
         .with_group("app", 990)
         .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
@@ -717,4 +747,88 @@ fn password_fence_fields_are_validated_at_load() {
     let t = app_target().with_shadow("app", &sha(2));
     refused(&fx, &r, Mode::Plan, &t, "not an accepted password hash");
     assert!(calls(&t).is_empty());
+}
+
+/// MIG-R1 F-04/F-08: a same-host recipe without the machine-id binding is
+/// refused at load; the rebuilt-host recovery path is bound to the pinned
+/// target key, never compares machine-id and warns in plan.
+#[test]
+fn source_host_same_host_and_rebuilt_host_paths_are_separate() {
+    let fx = fx();
+    let r = host_recipe(&fx, "null");
+    assert!(load_model(&r).is_err(), "same host without machine_id");
+    let src = crate::collect_format::ssh_fingerprint_from_hex(SRC_FP_HEX).unwrap();
+    let rebuilt_hex = "cd".repeat(32);
+    let rebuilt = crate::collect_format::ssh_fingerprint_from_hex(&rebuilt_hex).unwrap();
+    fx.put("k.age", b"synthetic host key\n");
+    let rr = fx.recipe(&format!(
+        "resources:\n  - id: hk\n    type: file\n    sensitive: true\n    with:\n      path: /etc/ssh/ssh_host_ed25519_key\n      content: {{ secret: secrets/k.age }}\n      owner: root\n      group: root\n      mode: \"0600\"\n      source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: null, recovery: {{ target_ssh_host_key_sha256: \"{}\" }} }}\n      on_conflict: refuse\n",
+        src, rebuilt
+    ));
+    // The pinned rebuilt key (another machine id): accepted with a warning.
+    let other = "ffeeddccbbaa99887766554433221100\n";
+    let rep = run(
+        &fx,
+        &rr,
+        Mode::Plan,
+        &host_target(Some(&rebuilt_hex), Some(other)),
+    );
+    let x = res(&rep, "hk");
+    assert_ne!(x.execution, Execution::Failed, "{}", text(&rep));
+    assert!(x
+        .notes
+        .iter()
+        .any(|n| n.starts_with("WARNING: rebuilt-host recovery")
+            && n.contains("machine_id: not compared")));
+    // The source key already in place (re-run after restore): accepted.
+    let rep = run(
+        &fx,
+        &rr,
+        Mode::Plan,
+        &host_target(Some(SRC_FP_HEX), Some(other)),
+    );
+    assert_ne!(
+        res(&rep, "hk").execution,
+        Execution::Failed,
+        "{}",
+        text(&rep)
+    );
+    // Any third host: refused in plan and apply, nothing written.
+    for mode in [Mode::Plan, Mode::Apply] {
+        if let Some(rep) = refused(
+            &fx,
+            &rr,
+            mode,
+            &host_target(Some(&"ab".repeat(32)), Some(other)),
+            "bound to another host",
+        ) {
+            assert!(rep
+                .fake_fs
+                .as_ref()
+                .unwrap()
+                .file_bytes("/etc/ssh/ssh_host_ed25519_key")
+                .is_none());
+        }
+    }
+    // Local target: refused.
+    refused(
+        &fx,
+        &rr,
+        Mode::Plan,
+        &host_target(None, Some(other)),
+        "only over SSH",
+    );
+    // Malformed recovery forms are refused at load.
+    for bad in [
+        format!("{{ ssh_host_key_sha256: \"{}\", machine_id: secrets/m.age, recovery: {{ target_ssh_host_key_sha256: \"{}\" }} }}", src, rebuilt),
+        format!("{{ ssh_host_key_sha256: \"{}\", machine_id: null, recovery: {{ target_ssh_host_key_sha256: \"{}\" }} }}", src, src),
+        format!("{{ ssh_host_key_sha256: \"{}\", machine_id: null, recovery: {{}} }}", src),
+        format!("{{ ssh_host_key_sha256: \"{}\", machine_id: null, recovery: yes }}", src),
+    ] {
+        let r = fx.recipe(&format!(
+            "resources:\n  - id: hk\n    type: file\n    with:\n      path: /etc/ssh/ssh_host_ed25519_key\n      content: {{ secret: secrets/k.age }}\n      source_host: {}\n",
+            bad
+        ));
+        assert!(load_model(&r).is_err(), "{}", bad);
+    }
 }

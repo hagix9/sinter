@@ -409,7 +409,8 @@ fn validate_password_fence_literals(
 }
 
 /// Operating systems on which the `chage` / `usermod -L` forms of the expiry
-/// fence were measured (design §5.6, §7.3, NV-R2): `(os.id, major version)`.
+/// fence were measured (design §5.6, §7.3, NV-R2; MIG-R1 F-36): `(os.id, major
+/// version, architecture)`.
 /// Elsewhere `password_locked` / `password_aging` refuse the user and the
 /// hash is not applied either (a restore that dropped expiry or lock would
 /// widen login). Rocky Linux 10.2 aarch64 (shadow-utils 4.15.0, sudo 1.9.17)
@@ -417,7 +418,7 @@ fn validate_password_fence_literals(
 /// unlocked and resets the last-change day (hence steps 3 and 4), and
 /// `chage -E 1` denies publickey SSH and NOPASSWD sudo at the PAM account
 /// stage.
-pub(crate) const FENCE_MEASURED_OS: &[(&str, &str)] = &[("rocky", "10")];
+pub(crate) const FENCE_MEASURED_OS: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
 
 /// The fixed refusal of the expiry fence for the connection account, the
 /// `--sudo` invoker, uid 0 or an undeterminable connection account (design
@@ -2148,22 +2149,20 @@ impl Engine {
         pw: Option<&PasswordSpec>,
         sensitive: bool,
     ) -> Result<Option<String>> {
-        let major = self
-            .facts
-            .os_version
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        if !FENCE_MEASURED_OS
-            .iter()
-            .any(|(id, v)| *id == self.facts.os_id && *v == major)
-        {
-            return Ok(Some(
+        // MIG-R1 F-03/F-36: the measured environment includes the
+        // architecture; undeterminable facts refuse like an unmeasured one.
+        if let Err(why) = crate::collect::measured_env(
+            FENCE_MEASURED_OS,
+            &self.facts.os_id,
+            &self.facts.os_version,
+            &self.facts.arch,
+        ) {
+            return Ok(Some(format!(
                 "password_locked/password_aging are supported only where the chage and \
-                 usermod -L forms were measured (Rocky Linux 10); this platform is not measured"
-                    .to_string(),
-            ));
+                 usermod -L forms were measured (Rocky Linux 10 aarch64); this platform is not \
+                 measured: {}",
+                why
+            )));
         }
         if !self.fs.executable_present(CHAGE, sensitive)? {
             return Ok(Some(format!("{} is not present on the target", CHAGE)));

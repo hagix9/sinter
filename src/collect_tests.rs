@@ -86,6 +86,13 @@ fn host() -> FakeTarget {
         .with_user("alice", 1001, 1001, "/home/alice", "/bin/bash")
         .with_shadow("alice", &format!("!{}", hash6()));
     t.manager.net.host_key_sha256 = Some(HOST_KEY_HEX.to_string());
+    // MIG-R1 F-03: the measured environment (Rocky 10 aarch64).
+    t.arch = "aarch64".to_string();
+    // MIG-R1 F-07: `sshd -T` of a stock configuration (synthetic).
+    t.program_outputs.insert(
+        "/usr/sbin/sshd".to_string(),
+        sshd_t(&["/etc/ssh/ssh_host_ed25519_key"]),
+    );
     let fs = t.fs.as_mut().unwrap();
     fs.put_file("/etc/shadow", b"root:!*:19000::::::\n", 0o000, 0, 0);
     fs.put_file("/etc/gshadow", b"root:::\n", 0o000, 0, 0);
@@ -139,6 +146,22 @@ fn host() -> FakeTarget {
     fs.put_symlink("/srv/app/loop", "loop", 0, 0);
     fs.put_symlink("/srv/app/out", "../../etc/shadow", 0, 0);
     t
+}
+
+/// A synthetic `sshd -T` output listing `keys` as HostKey.
+fn sshd_t(keys: &[&str]) -> crate::executor::Output {
+    let mut out = String::from("port 22\naddressfamily any\n");
+    for k in keys {
+        out.push_str(&format!("hostkey {}\n", k));
+    }
+    out.push_str("permitrootlogin prohibit-password\n");
+    crate::executor::Output {
+        completion: crate::executor::Completion::Exited(0),
+        stdout: out.into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
 }
 
 fn config(roots: &[&str], users: &[&str], out: &Path, r: &[String]) -> CollectConfig {
@@ -208,13 +231,9 @@ fn run_with(t: FakeTarget, sudo: bool, cfg: &CollectConfig, allow: &AllowList, a
 }
 
 fn run(t: FakeTarget, cfg: &CollectConfig) -> Run {
-    run_with(
-        t,
-        false,
-        cfg,
-        &no_allow_list(),
-        Answers::yes(&cfg.recipients),
-    )
+    // Owner #6 D-7: every encrypted collection needs the allow-list.
+    let (_d, allow) = allow_list(&cfg.recipients);
+    run_with(t, false, cfg, &allow, Answers::yes(&cfg.recipients))
 }
 
 /// Everything the artifact holds, decrypted with `g`.
@@ -632,6 +651,34 @@ fn the_allow_list_is_enforced_and_checked() {
     // Present: enforced also for plain collection.
     cfg.users.clear();
     assert!(validate(&cfg, &wrong).is_err());
+    // Owner #6 D-7: required for every encrypted collection, whatever the
+    // selection and permissions; refused before contact (validate runs
+    // before the engine is built, so nothing is read).
+    assert_eq!(
+        validate(&cfg, &no_allow_list()).unwrap_err().kind,
+        ErrorKind::Schema
+    );
+    // An empty allow-list (comments only) admits nobody.
+    let (_a6, empty) = allow_list(&[]);
+    assert!(validate(&cfg, &empty).is_err());
+    // Two recipients, one of them not listed.
+    let mut two = cfg.clone();
+    two.recipients = vec![r[0].clone(), other.clone()];
+    assert!(validate(&two, &ok).is_err());
+    let (_a7, both) = allow_list(&two.recipients);
+    assert!(validate(&two, &both).is_ok());
+    // A malformed allow-list (a line that is not an age recipient).
+    let (d8, _) = allow_list(&r);
+    let p8 = d8.path().join("discover-recipients");
+    std::fs::write(&p8, "# x\nnot-a-recipient\n").unwrap();
+    let uid8 = unsafe { libc::geteuid() };
+    assert!(validate(&cfg, &AllowList::at(&p8, d8.path(), uid8)).is_err());
+    // Preview reads no content and needs no recipients.
+    let mut pv = cfg.clone();
+    pv.mode = SecretsMode::Preview;
+    pv.output = None;
+    pv.recipients.clear();
+    assert!(validate(&pv, &no_allow_list()).is_ok());
     // Group-writable, symbolic link: refused.
     let (d3, _) = allow_list(&r);
     use std::os::unix::fs::PermissionsExt;
@@ -1232,7 +1279,7 @@ fn the_recording_check_refuses() {
         ]
         .into(),
     );
-    let res = run_with(t1, true, &cfg, &no_allow_list(), Answers::yes(&r));
+    let res = run_with(t1, true, &cfg, &allow_list(&r).1, Answers::yes(&r));
     assert!(
         matches!(&res.result, Err(e) if e.kind == ErrorKind::Connect),
         "{:?} {:?}",
@@ -1252,7 +1299,7 @@ fn the_recording_check_refuses() {
         .into(),
     );
     assert_eq!(
-        run_with(t2, true, &cfg, &no_allow_list(), Answers::yes(&r))
+        run_with(t2, true, &cfg, &allow_list(&r).1, Answers::yes(&r))
             .result
             .unwrap_err()
             .kind,
@@ -1262,7 +1309,7 @@ fn the_recording_check_refuses() {
     t3.observation_overrides
         .insert("sudo".into(), vec![sudo_out("something else\n"); 4].into());
     assert_eq!(
-        run_with(t3, true, &cfg, &no_allow_list(), Answers::yes(&r))
+        run_with(t3, true, &cfg, &allow_list(&r).1, Answers::yes(&r))
             .result
             .unwrap_err()
             .kind,
@@ -1314,7 +1361,7 @@ fn the_recording_check_refuses() {
     // With --sudo: the stock sudo.conf passes when the policy enables no I/O
     // logging for the invoker; an unknown plugin refuses.
     let t4s = t.clone().with_fs_file("/etc/sudo.conf", stock);
-    let res = run_with(t4s, true, &cfg, &no_allow_list(), Answers::yes(&r));
+    let res = run_with(t4s, true, &cfg, &allow_list(&r).1, Answers::yes(&r));
     assert_eq!(res.result.unwrap().exit, 0);
     assert!(res
         .log
@@ -1327,7 +1374,7 @@ fn the_recording_check_refuses() {
         "Plugin sudoers_policy sudoers.so\nPlugin approval_x approval.so\n",
     );
     assert_eq!(
-        run_with(t4u, true, &cfg, &no_allow_list(), Answers::yes(&r))
+        run_with(t4u, true, &cfg, &allow_list(&r).1, Answers::yes(&r))
             .result
             .unwrap_err()
             .kind,
@@ -1357,8 +1404,11 @@ fn the_recording_check_refuses() {
         .with_fs_dir("/srv")
         .with_fs_dir("/srv/app");
     t7.uid = 1000;
-    let res = run_with(t7, true, &cfg, &no_allow_list(), Answers::yes(&r));
-    assert_eq!(res.result.unwrap_err().kind, ErrorKind::Connect);
+    let res = run_with(t7, true, &cfg, &allow_list(&r).1, Answers::yes(&r));
+    // MIG-R1 F-03: the unmeasured environment refuses first (no sudo -n -l).
+    let e = res.result.unwrap_err();
+    assert!(e.message.contains("has not been measured"), "{}", e.message);
+    assert!(!res.log.iter().any(|c| c.args.iter().any(|a| a == "-l")));
 }
 
 #[test]
@@ -1367,12 +1417,12 @@ fn the_confirmation_is_required() {
     let cfg = config(&["/srv/app"], &[], &out, &r);
     let mut no_tty = Answers::yes(&r);
     no_tty.interactive = false;
-    let res = run_with(host(), false, &cfg, &no_allow_list(), no_tty);
+    let res = run_with(host(), false, &cfg, &allow_list(&r).1, no_tty);
     assert_eq!(res.result.unwrap_err().kind, ErrorKind::Schema);
     let mut wrong = Answers::yes(&r);
     wrong.lines[0] = "y".into();
     assert_eq!(
-        run_with(host(), false, &cfg, &no_allow_list(), wrong)
+        run_with(host(), false, &cfg, &allow_list(&r).1, wrong)
             .result
             .unwrap_err()
             .kind,
@@ -1380,7 +1430,7 @@ fn the_confirmation_is_required() {
     );
     let mut wrong = Answers::yes(&r);
     wrong.lines[1] = "00000000".into();
-    let res = run_with(host(), false, &cfg, &no_allow_list(), wrong);
+    let res = run_with(host(), false, &cfg, &allow_list(&r).1, wrong);
     assert_eq!(res.result.unwrap_err().kind, ErrorKind::Schema);
     // Nothing was read and nothing written.
     assert!(!res.log.iter().any(|c| c.sensitive));
@@ -1694,4 +1744,304 @@ fn excluded_entries_are_summarised_by_reason() {
     assert!(c.contains(&(Reason::ForbiddenObject.as_str(), 2)));
     assert!(c.contains(&(Reason::IdentityMixed.as_str(), 1)));
     assert!(excluded_counts(&[]).is_empty());
+}
+
+/// A synthetic `openssh-key-v1` file whose public half is empty: its
+/// fingerprint is that of the fake connection's host key (SHA-256 of the
+/// empty string, [`HOST_KEY_HEX`]). No key material.
+fn openssh_with_empty_public() -> Vec<u8> {
+    let mut raw = b"openssh-key-v1\0".to_vec();
+    for s in [&b"none"[..], b"none", b""] {
+        raw.extend((s.len() as u32).to_be_bytes());
+        raw.extend_from_slice(s);
+    }
+    raw.extend(1u32.to_be_bytes());
+    raw.extend(0u32.to_be_bytes());
+    raw.extend(4u32.to_be_bytes());
+    raw.extend_from_slice(b"fill");
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b = String::new();
+    for c in raw.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        b.push(T[(n >> 18) as usize & 63] as char);
+        b.push(T[(n >> 12) as usize & 63] as char);
+        b.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        b.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    format!(
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n",
+        b
+    )
+    .into_bytes()
+}
+
+/// MIG-R1 CA-1 (F-01 reproduction): key stores under plain names are no
+/// longer collected without --allow-private-keys.
+#[test]
+fn mig_r1_key_stores_under_plain_names_need_the_permission() {
+    let (g, r, _d, out) = setup();
+    let mut t = host();
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file(
+            "/srv/app/server.ks",
+            &[0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2],
+            0o600,
+            0,
+            0,
+        );
+        let mut key4 = b"SQLite format 3\0".to_vec();
+        key4.extend_from_slice(b"CREATE TABLE nssPrivate (id)");
+        fs.put_file("/srv/app/key4.db", &key4, 0o600, 0, 0);
+        // A PKCS#12 shape under a neutral name.
+        let pfx = [
+            0x30, 0x80, 0x02, 0x01, 0x03, 0x30, 0x80, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7,
+            0x0d, 0x01, 0x07, 0x01, 0xa0, 0x80, 0, 0,
+        ];
+        fs.put_file("/srv/app/blob.bin2", &pfx, 0o600, 0, 0);
+        fs.put_file(
+            "/srv/app/kube.yaml",
+            b"users:\n- user:\n    client-key-data: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0tLQpzaW50ZXItc3ludGhldGljLXRlc3QKLS0tLS1FTkQgUlNBIFBSSVZBVEUgS0VZLS0tLS0K\n",
+            0o600,
+            0,
+            0,
+        );
+    }
+    let cfg = config(&["/srv/app"], &[], &out, &r);
+    let res = run(t, &cfg);
+    no_leak(&res);
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    for p in [
+        "/srv/app/server.ks",
+        "/srv/app/key4.db",
+        "/srv/app/blob.bin2",
+        "/srv/app/kube.yaml",
+    ] {
+        assert_eq!(reason_of(&a, p), Some(Reason::PermissionMissing), "{}", p);
+        assert!(!a.data.contains_key(p), "{}", p);
+    }
+    assert!(!a.header.permissions.private_keys);
+}
+
+/// MIG-R1 F-07: a HostKey outside /etc/ssh (sshd -T), a DER key under
+/// /etc/ssh and an OpenSSH key whose public half is the connected host key
+/// are host identities: --allow-private-keys alone does not collect them.
+#[test]
+fn mig_r1_custom_host_keys_are_host_identities() {
+    let (g, r, _d, out) = setup();
+    let mut t = host()
+        .with_fs_dir("/srv/hk")
+        .with_fs_dir("/root")
+        .with_fs_dir("/root/backup");
+    t.program_outputs.insert(
+        "/usr/sbin/sshd".to_string(),
+        sshd_t(&["/etc/ssh/ssh_host_ed25519_key", "/srv/hk/custom_host_key"]),
+    );
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file(
+            "/srv/hk/custom_host_key",
+            b"-----BEGIN EC PRIVATE KEY-----\nsinter-synthetic-test\n",
+            0o600,
+            0,
+            0,
+        );
+        // SEC1 shape (version 1, octets): DER, no armour.
+        let mut der = vec![0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20];
+        der.extend_from_slice(&[0x11; 32]);
+        fs.put_file("/etc/ssh/hostkey.der", &der, 0o600, 0, 0);
+        fs.put_file(
+            "/root/backup/ssh_host_old",
+            &openssh_with_empty_public(),
+            0o600,
+            0,
+            0,
+        );
+        fs.put_file(
+            "/srv/hk/client_key",
+            b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n",
+            0o600,
+            0,
+            0,
+        );
+    }
+    let mut cfg = config(&["/srv/hk", "/etc/ssh", "/root/backup"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let res = run(t.clone(), &cfg);
+    no_leak(&res);
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    for p in [
+        "/srv/hk/custom_host_key",
+        "/etc/ssh/hostkey.der",
+        "/root/backup/ssh_host_old",
+    ] {
+        assert_eq!(reason_of(&a, p), Some(Reason::PermissionMissing), "{}", p);
+        assert!(!a.data.contains_key(p), "{}", p);
+    }
+    // An ordinary private key is collected with --allow-private-keys.
+    assert!(a.data.contains_key("/srv/hk/client_key"));
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/sbin/sshd" && c.args == ["-T"]));
+    // With every host-key condition they are collected as host identities.
+    let out2 = out.with_file_name("web01-hk2.age");
+    let mut cfg2 = config(&["/srv/hk", "/etc/ssh", "/root/backup"], &[], &out2, &r);
+    cfg2.allow_private_keys = true;
+    cfg2.allow_host_keys = true;
+    let res = run(t, &cfg2);
+    assert_eq!(res.result.unwrap().exit, 0);
+    let a = open(&out2, &g);
+    let class = |p: &str| a.entries.iter().find(|e| e.path == p).map(|e| e.class);
+    for p in [
+        "/srv/hk/custom_host_key",
+        "/etc/ssh/hostkey.der",
+        "/root/backup/ssh_host_old",
+    ] {
+        assert_eq!(class(p), Some(Class::HostIdentity), "{}", p);
+    }
+    assert_eq!(class("/srv/hk/client_key"), Some(Class::PrivateKey));
+}
+
+/// MIG-R1 F-07: the HostKey set is never relaxed: sshd -T failing, its
+/// output unusable, or a non-root connection refuse --allow-private-keys.
+#[test]
+fn mig_r1_an_undeterminable_host_key_set_refuses_private_keys() {
+    let (_g, r, _d, out) = setup();
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let bad_outputs = [
+        crate::executor::Output {
+            completion: crate::executor::Completion::Exited(255),
+            stdout: Vec::new(),
+            stderr: b"sshd: no hostkeys available -- exiting.\n".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        },
+        sshd_t(&[]),
+        sshd_t(&["relative/key"]),
+        crate::executor::Output {
+            stdout_truncated: true,
+            ..sshd_t(&["/etc/ssh/ssh_host_ed25519_key"])
+        },
+    ];
+    for o in bad_outputs {
+        let mut t = host();
+        t.program_outputs.insert("/usr/sbin/sshd".to_string(), o);
+        let res = run(t, &cfg);
+        let e = res.result.unwrap_err();
+        assert!(e.message.contains("sshd HostKey set"), "{}", e.message);
+        assert!(
+            !res.log.iter().any(|c| c.program.ends_with("/dd")),
+            "no secret read"
+        );
+        assert!(!out.exists());
+    }
+    // A non-root connection without --sudo cannot take the set: refused.
+    let mut t = host();
+    t.uid = 1001;
+    t.gid = 1001;
+    t.home = "/home/alice".to_string();
+    let res = run(t, &cfg);
+    let e = res.result.unwrap_err();
+    assert!(
+        e.message.contains("needs a root login or --sudo"),
+        "{}",
+        e.message
+    );
+    // Without the permission sshd -T is not run at all.
+    let cfg0 = config(&["/srv/app"], &[], &out, &r);
+    let res = run(host(), &cfg0);
+    assert!(res.result.is_ok());
+    assert!(!res.log.iter().any(|c| c.program == "/usr/sbin/sshd"));
+}
+
+/// MIG-R1 F-08: host identity is collected only with the machine-id.
+#[test]
+fn mig_r1_host_identity_needs_the_machine_id() {
+    let (_g, r, _d, out) = setup();
+    let mut t = host();
+    t.fs.as_mut().unwrap().nodes.remove("/etc/machine-id");
+    let mut cfg = config(&["/etc/ssh"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    cfg.allow_host_keys = true;
+    let res = run(t, &cfg);
+    let e = res.result.unwrap_err();
+    assert!(
+        e.message.contains("/etc/machine-id could not be read"),
+        "{}",
+        e.message
+    );
+    assert!(!res.log.iter().any(|c| c
+        .args
+        .iter()
+        .any(|a| a == "if=/etc/ssh/ssh_host_ed25519_key")));
+    assert!(!out.exists());
+}
+
+/// MIG-R1 F-03 (Owner #6 D-2): no collection argv on an unmeasured
+/// environment, an unmeasured architecture of a measured OS, or
+/// undeterminable facts; preview too.
+#[test]
+fn mig_r1_unmeasured_environments_are_refused() {
+    use super::{measured_env, COLLECT_MEASURED};
+    assert!(measured_env(COLLECT_MEASURED, "rocky", "10.2", "aarch64").is_ok());
+    assert!(measured_env(COLLECT_MEASURED, "rocky", "10", "aarch64").is_ok());
+    for (id, v, a) in [
+        ("rocky", "10.2", "x86_64"),
+        ("rocky", "9.6", "aarch64"),
+        ("almalinux", "10.0", "aarch64"),
+        ("ubuntu", "24.04", "aarch64"),
+        ("", "10.2", "aarch64"),
+        ("rocky", "", "aarch64"),
+        ("rocky", "10.2", ""),
+        ("Rocky", "10.2", "aarch64"),
+        ("rocky", "10.x", "aarch64"),
+        ("rocky", "10..2", "aarch64"),
+        ("rocky\n", "10", "aarch64"),
+    ] {
+        assert!(
+            measured_env(COLLECT_MEASURED, id, v, a).is_err(),
+            "{id:?} {v:?} {a:?}"
+        );
+    }
+    let (_g, r, _d, out) = setup();
+    for mode in [SecretsMode::Encrypt, SecretsMode::Preview] {
+        let mut t = host();
+        t.arch = "x86_64".to_string();
+        let mut cfg = config(&["/srv/app"], &[], &out, &r);
+        cfg.mode = mode;
+        if mode == SecretsMode::Preview {
+            cfg.output = None;
+        }
+        let res = run(t, &cfg);
+        let e = res.result.unwrap_err();
+        assert!(e.message.contains("has not been measured"), "{}", e.message);
+        assert!(
+            !res.log.iter().any(|c| c.program.ends_with("/find")
+                || c.program.ends_with("/dd")
+                || c.program.ends_with("/stat")
+                || c.program.ends_with("/sudo")),
+            "{:?}",
+            res.log
+                .iter()
+                .map(|c| c.program.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(!out.exists());
+    }
 }

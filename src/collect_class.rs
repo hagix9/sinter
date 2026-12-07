@@ -148,15 +148,38 @@ const PUBLIC_SSH_NAMES: &[&str] = &[
     "rc",
 ];
 
+/// Extensions of private keys and key stores (design §6.2; MIG-R1 CA-1 adds
+/// the Java, Bouncy Castle, PKCS#12, PVK, PuTTY and keytab names). Compared
+/// case-insensitively on the final component.
 const KEY_EXTENSIONS: &[&str] = &[
     ".key",
     ".pem",
     ".p8",
+    ".pk8",
     ".der",
     ".p12",
     ".pfx",
+    ".pkcs12",
     ".jks",
+    ".jceks",
+    ".ks",
     ".keystore",
+    ".bks",
+    ".bcfks",
+    ".uber",
+    ".pvk",
+    ".ppk",
+    ".keytab",
+];
+
+/// Whole base names of key stores without a key extension (MIG-R1 CA-1):
+/// a Java `keystore`, the NSS key databases and the GnuPG 1 secret rings.
+const KEY_BASENAMES: &[&str] = &[
+    "keystore",
+    "key3.db",
+    "key4.db",
+    "secring.gpg",
+    "secring.skr",
 ];
 
 fn public_name(base: &str) -> bool {
@@ -164,8 +187,8 @@ fn public_name(base: &str) -> bool {
 }
 
 /// A private key by path (design §6.2): a file below a component named
-/// `.ssh` or `.gnupg` that is not in the public set, `id_*` (not `.pub`), or
-/// a key extension.
+/// `.ssh` or `.gnupg` that is not in the public set, `id_*` (not `.pub`), a
+/// key extension or a key store base name.
 pub fn private_key_path(path: &str) -> bool {
     let base = basename(path);
     let comps: Vec<&str> = path.split('/').collect();
@@ -180,10 +203,12 @@ pub fn private_key_path(path: &str) -> bool {
         return true;
     }
     let lower = base.to_ascii_lowercase();
-    KEY_EXTENSIONS.iter().any(|e| lower.ends_with(e))
+    KEY_BASENAMES.contains(&lower.as_str()) || KEY_EXTENSIONS.iter().any(|e| lower.ends_with(e))
 }
 
-/// The class decided by path rules alone (stricter class wins).
+/// The class decided by path rules alone (stricter class wins). The one
+/// path rule of collection and of restore-recipe (MIG-R1 CA-1/CA-2): restore
+/// applies it to the recorded source path and to the mapped target path.
 pub fn path_class(path: &str) -> Class {
     if host_identity_path(path) {
         Class::HostIdentity
@@ -194,12 +219,16 @@ pub fn path_class(path: &str) -> Class {
     }
 }
 
-fn find_ci(hay: &[u8], needle: &[u8]) -> bool {
+fn find_ci_pos(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
-        return false;
+        return None;
     }
     hay.windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle))
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn find_ci(hay: &[u8], needle: &[u8]) -> bool {
+    find_ci_pos(hay, needle).is_some()
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -209,19 +238,34 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-/// `-----BEGIN <label>PRIVATE KEY-----` of any type (encrypted too).
-fn pem_private_key(b: &[u8]) -> bool {
-    let mut rest = b;
-    while let Some(i) = find(rest, b"-----BEGIN ") {
-        let after = &rest[i + 11..];
-        let window = &after[..after.len().min(80)];
-        if let Some(end) = find(window, b"-----") {
-            let label = &window[..end];
-            if label.ends_with(b"PRIVATE KEY") {
-                return true;
-            }
+/// An armoured private key of any type and dialect (MIG-R1 CA-1): a `BEGIN`
+/// (any case) preceded by at least four dashes, optionally with one space
+/// between (`-----BEGIN` of PEM/OpenSSH/PGP, `---- BEGIN SSH2 ENCRYPTED
+/// PRIVATE KEY ----` of ssh.com), whose label up to the next dash or line
+/// end contains `PRIVATE KEY` (any case). A missing END line, CRLF line ends
+/// or extra blanks in the label do not hide it.
+fn armour_private_key(b: &[u8]) -> bool {
+    let mut from = 0;
+    while let Some(off) = find_ci_pos(&b[from..], b"BEGIN") {
+        let i = from + off;
+        from = i + 5;
+        let mut j = i;
+        if j > 0 && b[j - 1] == b' ' {
+            j -= 1;
         }
-        rest = after;
+        let dashes = b[..j].iter().rev().take_while(|c| **c == b'-').count();
+        if dashes < 4 {
+            continue;
+        }
+        let after = &b[i + 5..];
+        let window = &after[..after.len().min(100)];
+        let end = window
+            .iter()
+            .position(|c| matches!(*c, b'-' | b'\n' | b'\r'))
+            .unwrap_or(window.len());
+        if find_ci(&window[..end], b"PRIVATE KEY") {
+            return true;
+        }
     }
     false
 }
@@ -256,19 +300,43 @@ fn der_tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     (b.len() >= len).then(|| (tag, &b[..len], &b[len..]))
 }
 
-/// A DER private key without PEM armour (P0 audit LOW-2): the whole buffer
-/// is exactly one SEQUENCE whose inner structure is that of PKCS#1 RSA
-/// (`INTEGER 0, INTEGER …`), PKCS#8 (`INTEGER 0|1, SEQUENCE { OID … }`),
-/// SEC1 EC (`INTEGER 1, OCTET STRING`) or PKCS#8 encrypted
-/// (`SEQUENCE { OID PBES2 | PKCS#12 PBE }, OCTET STRING`). An X.509
-/// certificate (`SEQUENCE { SEQUENCE …`) or a public key does not match;
-/// the exact-length and nested-shape conditions keep other binary formats
-/// out.
+/// One BER identifier and length (definite or indefinite): (tag, the bytes
+/// after the length octets). The value is not bounded: PKCS#12 files of
+/// some producers use indefinite lengths, and only their leading shape is
+/// examined.
+fn ber_header(b: &[u8]) -> Option<(u8, &[u8])> {
+    let (&tag, b) = b.split_first()?;
+    let (&l0, b) = b.split_first()?;
+    if l0 <= 0x80 {
+        return Some((tag, b));
+    }
+    let n = (l0 & 0x7f) as usize;
+    if n > 4 || b.len() < n {
+        return None;
+    }
+    Some((tag, &b[n..]))
+}
+
+/// The OID prefix of PKCS#5 (1.2.840.113549.1.5: PBES1 schemes, PBES2,
+/// PBMAC1) and of the PKCS#12 PBE schemes (1.2.840.113549.1.12.1).
+const OID_PKCS5: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05];
+const OID_PKCS12_PBE: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01];
+/// The OID prefix of PKCS#7 content types (1.2.840.113549.1.7).
+const OID_PKCS7: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07];
+
+/// A DER private key without PEM armour (P0 audit LOW-2, MIG-R1 CA-1): the
+/// buffer starts with one SEQUENCE whose inner structure is that of PKCS#1
+/// RSA / DSA (`INTEGER 0, INTEGER …`), PKCS#8 (`INTEGER 0|1, SEQUENCE { OID
+/// … }`), SEC1 EC (`INTEGER 1, OCTET STRING`) or PKCS#8 encrypted
+/// (`SEQUENCE { OID PKCS#5 (PBES1 or PBES2) | PKCS#12 PBE }, OCTET STRING`).
+/// Bytes after the SEQUENCE do not hide it (a key with appended data). An
+/// X.509 certificate (`SEQUENCE { SEQUENCE …`) or a public key does not
+/// match; the nested-shape conditions keep other binary formats out.
 pub fn der_private_key(b: &[u8]) -> bool {
-    let Some((0x30, body, rest)) = der_tlv(b) else {
+    let Some((0x30, body, _rest)) = der_tlv(b) else {
         return false;
     };
-    if !rest.is_empty() || body.len() < 8 {
+    if body.len() < 8 {
         return false;
     }
     let Some((t1, v1, r1)) = der_tlv(body) else {
@@ -278,7 +346,7 @@ pub fn der_private_key(b: &[u8]) -> bool {
         return false;
     };
     match (t1, v1, t2) {
-        // PKCS#1 RSAPrivateKey: version 0 then the modulus.
+        // PKCS#1 RSAPrivateKey / DSA: version 0 then the modulus.
         (0x02, [0], 0x02) => r1.len() > 64,
         // PKCS#8 PrivateKeyInfo / OneAsymmetricKey: version, AlgorithmIdentifier.
         (0x02, [0] | [1], 0x30) => v2.first() == Some(&0x06),
@@ -287,37 +355,233 @@ pub fn der_private_key(b: &[u8]) -> bool {
         // EncryptedPrivateKeyInfo: { algorithm { OID … }, OCTET STRING }.
         (0x30, _, 0x04) => matches!(
             der_tlv(v1),
-            Some((0x06, oid, _)) if oid == [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]
-                || oid.starts_with(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01])
+            Some((0x06, oid, _)) if oid.starts_with(OID_PKCS5) || oid.starts_with(OID_PKCS12_PBE)
         ),
         _ => false,
     }
 }
 
-/// Private key material by content (design §6.2): PEM/OpenSSH private keys,
-/// PGP private key blocks, PuTTY key files, age identities and plugin
-/// identities (any case), a WireGuard private key line, keytab magic.
-pub fn private_key_content(b: &[u8]) -> bool {
-    pem_private_key(b)
-        || find(b, b"-----BEGIN PGP PRIVATE KEY BLOCK-----").is_some()
-        || find(b, b"PuTTY-User-Key-File-").is_some()
+/// A PKCS#12 PFX (MIG-R1 CA-1): `SEQUENCE { INTEGER 3, SEQUENCE { OID
+/// 1.2.840.113549.1.7.* …` with definite (DER) or indefinite (BER) lengths.
+pub fn pkcs12_pfx(b: &[u8]) -> bool {
+    let Some((0x30, r)) = ber_header(b) else {
+        return false;
+    };
+    let Some(r) = r.strip_prefix(&[0x02, 0x01, 0x03]) else {
+        return false;
+    };
+    let Some((0x30, r)) = ber_header(r) else {
+        return false;
+    };
+    r.len() > 2 + OID_PKCS7.len()
+        && r[0] == 0x06
+        && r[1] as usize == OID_PKCS7.len() + 1
+        && r[2..].starts_with(OID_PKCS7)
+}
+
+/// Binary key stores and key files recognised by their magic numbers
+/// (MIG-R1 CA-1): JKS (`FEEDFEED`), JCEKS (`CECECECE`), Microsoft PVK
+/// (`0xB0B5F11E` little-endian), the SSH 1 private key file, a Kerberos
+/// keytab (version 0x0501 or 0x0502), the NSS `key4.db` (SQLite with the
+/// `nssPrivate` table) and `key3.db` (Berkeley DB with the NSS password
+/// check entries).
+fn key_store_magic(b: &[u8]) -> bool {
+    if b.starts_with(&[0xfe, 0xed, 0xfe, 0xed])
+        || b.starts_with(&[0xce, 0xce, 0xce, 0xce])
+        || b.starts_with(&[0x1e, 0xf1, 0xb5, 0xb0])
+        || b.starts_with(b"SSH PRIVATE KEY FILE FORMAT")
+        || b.starts_with(&[0x05, 0x02])
+        || b.starts_with(&[0x05, 0x01])
+    {
+        return true;
+    }
+    if b.starts_with(b"SQLite format 3\0") {
+        let head = &b[..b.len().min(1 << 20)];
+        return find(head, b"nssPrivate").is_some();
+    }
+    // Berkeley DB hash magic 0x00061561 at offset 12, either byte order.
+    if b.len() > 16
+        && (b[12..16] == [0x00, 0x06, 0x15, 0x61] || b[12..16] == [0x61, 0x15, 0x06, 0x00])
+    {
+        return find(b, b"global-salt").is_some() || find(b, b"password-check").is_some();
+    }
+    false
+}
+
+/// The rules on the bytes as they are (no decoding).
+fn raw_private_key(b: &[u8]) -> bool {
+    armour_private_key(b)
+        || find_ci(b, b"PuTTY-User-Key-File-")
         || find_ci(b, b"AGE-SECRET-KEY-1")
         || find_ci(b, b"AGE-PLUGIN-")
         || wireguard_private_key(b)
-        || b.starts_with(&[0x05, 0x02])
+        || key_store_magic(b)
         || der_private_key(b)
+        || pkcs12_pfx(b)
 }
 
-/// The class of a read entry: its path class, raised by its content (and an
-/// OpenSSH/PEM private key anywhere under `/etc/ssh` is a host identity).
-pub fn content_class(path: &str, b: &[u8]) -> Class {
+fn b64_value(c: u8) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decode 6-bit values from `phase` on (whole groups; a trailing partial
+/// group gives its whole bytes). The output is secret material: zeroized.
+fn b64_bytes(vals: &[u8], phase: usize) -> zeroize::Zeroizing<Vec<u8>> {
+    let v = &vals[phase.min(vals.len())..];
+    let mut out = zeroize::Zeroizing::new(Vec::with_capacity(v.len() / 4 * 3 + 3));
+    for g in v.chunks(4) {
+        let n = g
+            .iter()
+            .enumerate()
+            .fold(0u32, |a, (i, x)| a | ((*x as u32) << (18 - 6 * i)));
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..g.len().saturating_sub(1)]);
+    }
+    out
+}
+
+/// The shortest base64 segment examined (about 48 bytes decoded).
+const B64_MIN_SEGMENT: usize = 64;
+
+/// Base64-wrapped key material (MIG-R1 CA-1): a kubeconfig
+/// `client-key-data`, a Kubernetes Secret, a base64 property or a wrapped
+/// DER key. Every base64 segment (runs of the base64 alphabet, with blanks
+/// and line ends inside allowed, ended by `=` or any other byte) of at least
+/// [`B64_MIN_SEGMENT`] characters is decoded at its four phases and examined
+/// with the plain rules (one level: base64 inside base64 is not decoded).
+/// Linear in the entry size; the decoded copies are zeroized.
+fn base64_wrapped_private_key(b: &[u8]) -> bool {
+    let mut vals = zeroize::Zeroizing::new(Vec::new());
+    let check = |vals: &mut zeroize::Zeroizing<Vec<u8>>| -> bool {
+        let hit =
+            vals.len() >= B64_MIN_SEGMENT && (0..4).any(|ph| raw_private_key(&b64_bytes(vals, ph)));
+        zeroize::Zeroize::zeroize(&mut **vals);
+        vals.clear();
+        hit
+    };
+    for &c in b {
+        if let Some(v) = b64_value(c) {
+            vals.push(v);
+        } else if matches!(c, b'\n' | b'\r' | b' ' | b'\t') {
+            continue;
+        } else if check(&mut vals) {
+            return true;
+        }
+    }
+    check(&mut vals)
+}
+
+/// A UTF-16 text (BOM, or every other byte NUL in the first 256 bytes),
+/// narrowed to its low bytes for the text rules (MIG-R1 CA-1). Zeroized.
+fn utf16_narrowed(b: &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    if b.len() < 4 {
+        return None;
+    }
+    let head = &b[..b.len().min(256) & !1];
+    let le = b.starts_with(&[0xff, 0xfe]) || head.chunks(2).all(|p| p[1] == 0 && p[0] != 0);
+    let be = b.starts_with(&[0xfe, 0xff]) || head.chunks(2).all(|p| p[0] == 0 && p[1] != 0);
+    if !le && !be {
+        return None;
+    }
+    let pick = usize::from(be);
+    Some(zeroize::Zeroizing::new(
+        b.chunks(2).filter_map(|p| p.get(pick).copied()).collect(),
+    ))
+}
+
+/// Private key material by content (design §6.2, MIG-R1 CA-1): the plain
+/// rules ([`raw_private_key`]: armoured keys of every dialect, PuTTY key
+/// files, age identities, WireGuard keys, key stores by magic number, DER
+/// keys and PKCS#12 by structure), the same on a UTF-16 text, and
+/// base64-wrapped keys. The one content rule of collection and of
+/// restore-recipe. Formats it does not know (a proprietary store, an
+/// OpenPGP binary secret packet, a compressed key, base64 inside base64)
+/// are not detected: design §22 records the boundary.
+pub fn private_key_content(b: &[u8]) -> bool {
+    raw_private_key(b)
+        || utf16_narrowed(b).is_some_and(|n| raw_private_key(&n) || base64_wrapped_private_key(&n))
+        || base64_wrapped_private_key(b)
+}
+
+/// The OpenSSH fingerprint (`SHA256:…`) of the public key embedded in an
+/// unencrypted header of an `openssh-key-v1` private key (the public half
+/// is stored in clear even when the private half is encrypted). `None` for
+/// any other format.
+pub fn openssh_public_fingerprint(b: &[u8]) -> Option<String> {
+    const BEGIN: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----";
+    let i = find(b, BEGIN)?;
+    let body = &b[i + BEGIN.len()..];
+    let end = find(body, b"-----END").unwrap_or(body.len());
+    let mut vals = zeroize::Zeroizing::new(Vec::new());
+    for &c in &body[..end] {
+        match b64_value(c) {
+            Some(v) => vals.push(v),
+            None if c == b'=' => break,
+            None => {}
+        }
+    }
+    let raw = b64_bytes(&vals, 0);
+    let mut r: &[u8] = raw.strip_prefix(b"openssh-key-v1\0")?;
+    take_string(&mut r)?; // cipher name
+    take_string(&mut r)?; // kdf name
+    take_string(&mut r)?; // kdf options
+    if take_u32(&mut r)? != 1 {
+        return None;
+    }
+    let public = take_string(&mut r)?;
+    use sha2::Digest;
+    let d = sha2::Sha256::digest(public);
+    let hex: String = d.iter().map(|x| format!("{:02x}", x)).collect();
+    crate::collect_format::ssh_fingerprint_from_hex(&hex)
+}
+
+fn take_u32(r: &mut &[u8]) -> Option<u32> {
+    if r.len() < 4 {
+        return None;
+    }
+    let n = u32::from_be_bytes([r[0], r[1], r[2], r[3]]);
+    *r = &r[4..];
+    Some(n)
+}
+
+/// One SSH wire-format `string` (u32 length, bytes).
+fn take_string<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let n = take_u32(r)? as usize;
+    if r.len() < n {
+        return None;
+    }
+    let s = &r[..n];
+    *r = &r[n..];
+    Some(s)
+}
+
+/// The class of a read entry (MIG-R1 CA-1/CA-2/F-07; one function for
+/// collection and for restore-recipe, which applies it to the recorded
+/// source path and to the mapped target path): the path class, raised by
+/// the content. Private key material anywhere under `/etc/ssh` (any format,
+/// DER included) is a host identity, and so is an OpenSSH private key whose
+/// embedded public key is the source host key the collector connected to
+/// (`host_key`, `SHA256:…`), wherever it lies.
+pub fn content_class(path: &str, b: &[u8], host_key: Option<&str>) -> Class {
     let by_path = path_class(path);
     if by_path == Class::HostIdentity {
         return by_path;
     }
     if private_key_content(b) {
-        if path.starts_with("/etc/ssh/") && pem_private_key(b) {
+        if path.starts_with("/etc/ssh/") {
             return Class::HostIdentity;
+        }
+        if let (Some(hk), Some(fp)) = (host_key, openssh_public_fingerprint(b)) {
+            if hk == fp {
+                return Class::HostIdentity;
+            }
         }
         return Class::PrivateKey;
     }
@@ -663,22 +927,23 @@ mod tests {
             seq(&[&pbes2, &oct]),
         ] {
             assert!(der_private_key(&k), "{k:02x?}");
-            assert_eq!(content_class("/srv/app/k", &k), Class::PrivateKey);
+            assert_eq!(content_class("/srv/app/k", &k, None), Class::PrivateKey);
         }
         // Not keys: a certificate shape, a SubjectPublicKeyInfo, a trailing
         // byte, a truncated buffer, a non-minimal length, a short RSA-like
         // sequence, random bytes and an empty buffer.
         let cert = seq(&[&seq(&[&int0, &big]), &alg, &tlv(0x03, &[0; 9])]);
         let spki = seq(&[&alg, &tlv(0x03, &[0; 33])]);
+        // MIG-R1 CA-1: appended bytes no longer hide a key.
         let mut trailing = seq(&[&int0, &alg, &oct]);
         trailing.push(0);
+        assert!(der_private_key(&trailing));
         let full = seq(&[&int0, &alg, &oct]);
         let mut nonmin = vec![0x30, 0x81, 0x05];
         nonmin.extend_from_slice(&[0x02, 0x01, 0x00, 0x02, 0x00]);
         for b in [
             cert,
             spki,
-            trailing,
             full[..full.len() - 1].to_vec(),
             nonmin,
             seq(&[&int0, &tlv(0x02, &[7])]),
@@ -687,6 +952,297 @@ mod tests {
         ] {
             assert!(!der_private_key(&b), "{b:02x?}");
         }
+    }
+
+    /// Standard base64 with padding (test helper).
+    fn b64(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut o = String::new();
+        for c in data.chunks(3) {
+            let n = (c[0] as u32) << 16
+                | (*c.get(1).unwrap_or(&0) as u32) << 8
+                | *c.get(2).unwrap_or(&0) as u32;
+            o.push(T[(n >> 18) as usize & 63] as char);
+            o.push(T[(n >> 12) as usize & 63] as char);
+            o.push(if c.len() > 1 {
+                T[(n >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            o.push(if c.len() > 2 {
+                T[n as usize & 63] as char
+            } else {
+                '='
+            });
+        }
+        o
+    }
+
+    fn ssh_string(v: &[u8]) -> Vec<u8> {
+        let mut o = (v.len() as u32).to_be_bytes().to_vec();
+        o.extend_from_slice(v);
+        o
+    }
+
+    /// A synthetic `openssh-key-v1` file whose public half is `public` (the
+    /// private half is filler: no key material).
+    fn openssh_file(public: &[u8]) -> Vec<u8> {
+        let mut raw = b"openssh-key-v1\0".to_vec();
+        raw.extend(ssh_string(b"none"));
+        raw.extend(ssh_string(b"none"));
+        raw.extend(ssh_string(b""));
+        raw.extend(1u32.to_be_bytes());
+        raw.extend(ssh_string(public));
+        raw.extend(ssh_string(&[0x42; 40]));
+        let body = b64(&raw);
+        let mut f = b"-----BEGIN OPENSSH PRIVATE KEY-----\n".to_vec();
+        for line in body.as_bytes().chunks(70) {
+            f.extend_from_slice(line);
+            f.push(b'\n');
+        }
+        f.extend_from_slice(b"-----END OPENSSH PRIVATE KEY-----\n");
+        f
+    }
+
+    /// MIG-R1 CA-1: the formats the audit (F-01) found undetected, by name
+    /// and by content. Every byte string is a synthetic shape.
+    #[test]
+    fn mig_r1_known_key_formats_are_detected() {
+        // Names.
+        for p in [
+            "/srv/app/server.ks",
+            "/srv/app/a.jceks",
+            "/srv/app/a.BKS",
+            "/srv/app/a.bcfks",
+            "/srv/app/a.uber",
+            "/srv/app/a.pkcs12",
+            "/srv/app/a.pvk",
+            "/srv/app/a.ppk",
+            "/srv/app/a.pk8",
+            "/srv/app/http.keytab",
+            "/srv/app/keystore",
+            "/home/u/.mozilla/firefox/p/key4.db",
+            "/etc/pki/nssdb/key3.db",
+            "/home/u/old/secring.gpg",
+        ] {
+            assert_eq!(path_class(p), Class::PrivateKey, "{}", p);
+        }
+        for p in ["/srv/app/keys.txt", "/srv/app/cert9.db", "/srv/app/monkey"] {
+            assert_eq!(path_class(p), Class::Plain, "{}", p);
+        }
+        let seq = |parts: &[&[u8]]| tlv(0x30, &parts.concat());
+        let oct = tlv(0x04, &[0x11; 34]);
+        // PBES1 (pbeWithSHA1AndDES-CBC 1.2.840.113549.1.5.10) and a PKCS#12
+        // PBE scheme, encrypted PKCS#8.
+        let pbes1 = seq(&[&tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0a],
+        )]);
+        let p12pbe = seq(&[&tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01, 0x03],
+        )]);
+        let enc1 = seq(&[&pbes1, &oct]);
+        let enc12 = seq(&[&p12pbe, &oct]);
+        // PKCS#12 PFX: DER and BER (indefinite lengths).
+        let data_oid = tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01],
+        );
+        let pfx = seq(&[&tlv(0x02, &[3]), &seq(&[&data_oid, &tlv(0xa0, &[0; 8])])]);
+        let mut pfx_ber = vec![0x30, 0x80, 0x02, 0x01, 0x03, 0x30, 0x80];
+        pfx_ber.extend_from_slice(&data_oid);
+        pfx_ber.extend_from_slice(&[0xa0, 0x80, 0, 0, 0, 0, 0, 0]);
+        let mut key4 = b"SQLite format 3\0".to_vec();
+        key4.extend_from_slice(&[0; 84]);
+        key4.extend_from_slice(
+            b"CREATE TABLE nssPrivate (id PRIMARY KEY UNIQUE ON CONFLICT ABORT)",
+        );
+        let mut key3 = vec![0u8; 12];
+        key3.extend_from_slice(&[0x00, 0x06, 0x15, 0x61]);
+        key3.extend_from_slice(&[0; 32]);
+        key3.extend_from_slice(b"global-salt");
+        let pem = b"-----BEGIN RSA PRIVATE KEY-----\nsinter-synthetic-test\n-----END RSA PRIVATE KEY-----\n";
+        let kubeconfig = format!(
+            "apiVersion: v1\nusers:\n- name: u\n  user:\n    client-key-data: {}\n",
+            b64(pem)
+        );
+        let mut wrapped_der = b"key=".to_vec();
+        wrapped_der.extend_from_slice(b64(&enc1).as_bytes());
+        // A base64 value wrapped at 64 columns and indented (YAML block).
+        let mut block = b"tls.key: |\n".to_vec();
+        for l in b64(pem).as_bytes().chunks(64) {
+            block.extend_from_slice(b"    ");
+            block.extend_from_slice(l);
+            block.push(b'\n');
+        }
+        // A misaligned base64 run ("x " glued in front by a blank).
+        let misaligned = format!("k {}", b64(pem));
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(pem.iter().flat_map(|c| [*c, 0]))
+            .collect();
+        let mut der_tail = enc1.clone();
+        der_tail.extend_from_slice(b"\ntrailing garbage");
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("pbes1", enc1.clone()),
+            ("pkcs12-pbe", enc12),
+            ("pfx-der", pfx),
+            ("pfx-ber", pfx_ber),
+            ("jks", [0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2].to_vec()),
+            ("jceks", [0xce, 0xce, 0xce, 0xce, 0, 0, 0, 2].to_vec()),
+            ("pvk", [0x1e, 0xf1, 0xb5, 0xb0, 0, 0, 0, 0].to_vec()),
+            ("nss-key4", key4),
+            ("nss-key3", key3),
+            ("keytab-v1", vec![0x05, 0x01, 0, 0]),
+            (
+                "ssh.com",
+                b"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: x\n".to_vec(),
+            ),
+            ("ssh1", b"SSH PRIVATE KEY FILE FORMAT 1.1\n\0".to_vec()),
+            ("ppk-lower", b"putty-user-key-file-2: ssh-rsa\n".to_vec()),
+            ("pem-lower", b"-----begin ec private key-----\n".to_vec()),
+            (
+                "pem-crlf",
+                b"-----BEGIN PRIVATE KEY-----\r\nAAAA\r\n".to_vec(),
+            ),
+            ("pem-4-dashes", b"----BEGIN PRIVATE KEY----\n".to_vec()),
+            ("kubeconfig", kubeconfig.into_bytes()),
+            ("base64-der", wrapped_der),
+            ("yaml-block", block),
+            ("misaligned", misaligned.into_bytes()),
+            ("utf16", utf16),
+            ("der-trailing", der_tail),
+        ];
+        for (name, b) in &cases {
+            assert!(private_key_content(b), "{} not detected", name);
+            assert_eq!(
+                content_class("/srv/app/x.dat", b, None),
+                Class::PrivateKey,
+                "{}",
+                name
+            );
+        }
+    }
+
+    /// MIG-R1 CA-1: what must stay plain (false positives would exclude
+    /// ordinary migration files).
+    #[test]
+    fn mig_r1_ordinary_files_stay_plain() {
+        let cert =
+            b"-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----\n";
+        let kubeconfig_ca = format!(
+            "clusters:\n- cluster:\n    certificate-authority-data: {}\n    server: https://k.example.invalid\n",
+            b64(&[cert.as_slice(), &[b'A'; 200]].concat())
+        );
+        let mut sqlite = b"SQLite format 3\0".to_vec();
+        sqlite.extend_from_slice(b"CREATE TABLE nssPublic (id)");
+        let prose =
+            "the private key of this host is kept elsewhere; begin here and read on ".repeat(20);
+        let b64_noise = b64(&(0..=255u8).cycle().take(4096).collect::<Vec<u8>>());
+        for (name, b) in [
+            ("cert", cert.to_vec()),
+            ("kubeconfig-ca-only", kubeconfig_ca.into_bytes()),
+            (
+                "public",
+                b"-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n".to_vec(),
+            ),
+            (
+                "openssh-public",
+                b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA x@example.invalid\n".to_vec(),
+            ),
+            ("sqlite-cert9", sqlite),
+            ("prose", prose.into_bytes()),
+            ("base64-noise", b64_noise.into_bytes()),
+            (
+                "json",
+                br#"{"key": "value", "private_key_path": "/etc/x"}"#.to_vec(),
+            ),
+            ("empty", Vec::new()),
+            ("random", (0..=255u8).rev().collect()),
+            ("begin-without-dashes", b"BEGIN RSA PRIVATE KEY\n".to_vec()),
+        ] {
+            assert!(!private_key_content(&b), "{} falsely detected", name);
+        }
+    }
+
+    /// MIG-R1 F-07: key material under /etc/ssh in any format is a host
+    /// identity, and so is an OpenSSH key whose public half is the source
+    /// host key, wherever it lies.
+    #[test]
+    fn mig_r1_host_identity_by_content_and_fingerprint() {
+        let seq = |parts: &[&[u8]]| tlv(0x30, &parts.concat());
+        let der = seq(&[&tlv(0x02, &[1]), &tlv(0x04, &[0x11; 32])]);
+        assert_eq!(
+            content_class("/etc/ssh/hostkey.der", &der, None),
+            Class::HostIdentity
+        );
+        let public = [ssh_string(b"ssh-ed25519"), ssh_string(&[0x33; 32])].concat();
+        let file = openssh_file(&public);
+        use sha2::Digest;
+        let hex: String = sha2::Sha256::digest(&public)
+            .iter()
+            .map(|x| format!("{:02x}", x))
+            .collect();
+        let fp = crate::collect_format::ssh_fingerprint_from_hex(&hex).unwrap();
+        assert_eq!(
+            openssh_public_fingerprint(&file).as_deref(),
+            Some(fp.as_str())
+        );
+        assert_eq!(
+            content_class("/srv/keys/hk", &file, Some(&fp)),
+            Class::HostIdentity
+        );
+        assert_eq!(
+            content_class(
+                "/srv/keys/hk",
+                &file,
+                Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+            ),
+            Class::PrivateKey
+        );
+        assert_eq!(
+            content_class("/srv/keys/hk", &file, None),
+            Class::PrivateKey
+        );
+        assert_eq!(
+            openssh_public_fingerprint(b"-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n"),
+            None
+        );
+    }
+
+    /// MIG-R1 CA-1 negative corpus (ignored by default): every regular file
+    /// listed in `$SINTER_TEST_KEY_CORPUS` (one path per line; system files
+    /// only) is classified and the matches are printed (names only).
+    #[test]
+    #[ignore]
+    fn mig_r1_negative_corpus() {
+        let list = std::env::var("SINTER_TEST_KEY_CORPUS").expect("SINTER_TEST_KEY_CORPUS");
+        let text = std::fs::read_to_string(list).unwrap();
+        let (mut n, mut hits, mut bytes) = (0usize, 0usize, 0u64);
+        let started = std::time::Instant::now();
+        for p in text.lines().filter(|l| !l.is_empty()) {
+            let Ok(m) = std::fs::symlink_metadata(p) else {
+                continue;
+            };
+            if !m.is_file() || m.len() > 16 * 1024 * 1024 {
+                continue;
+            }
+            let Ok(b) = std::fs::read(p) else { continue };
+            n += 1;
+            bytes += b.len() as u64;
+            if private_key_content(&b) {
+                hits += 1;
+                println!("MATCH {}", p);
+            }
+        }
+        println!(
+            "CORPUS files={} bytes={} matches={} seconds={:.1}",
+            n,
+            bytes,
+            hits,
+            started.elapsed().as_secs_f64()
+        );
     }
 
     #[test]
@@ -776,8 +1332,11 @@ mod tests {
     #[test]
     fn content_markers() {
         let pem = b"x\n-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n";
-        assert_eq!(content_class("/srv/a.txt", pem), Class::PrivateKey);
-        assert_eq!(content_class("/etc/ssh/other", pem), Class::HostIdentity);
+        assert_eq!(content_class("/srv/a.txt", pem, None), Class::PrivateKey);
+        assert_eq!(
+            content_class("/etc/ssh/other", pem, None),
+            Class::HostIdentity
+        );
         assert!(private_key_content(
             b"-----BEGIN ENCRYPTED PRIVATE KEY-----"
         ));
@@ -793,7 +1352,7 @@ mod tests {
             b"-----BEGIN CERTIFICATE-----\n-----BEGIN PUBLIC KEY-----"
         ));
         assert!(!private_key_content(b"PublicKey = abc\n"));
-        assert_eq!(content_class("/srv/a.txt", b"hello"), Class::Plain);
+        assert_eq!(content_class("/srv/a.txt", b"hello", None), Class::Plain);
     }
 
     #[test]

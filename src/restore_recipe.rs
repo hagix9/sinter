@@ -92,9 +92,12 @@ pub(crate) fn valid_fingerprint(s: &str) -> bool {
 }
 
 /// Load-time rule of the `file` field `source_host` (design §8.4, R1 M-4,
-/// R2 RL-3): `{ ssh_host_key_sha256: "SHA256:…", machine_id: null |
-/// <static secret reference> }`, only on a file whose `content` is a secret
-/// reference. The machine-id reference is resolved at plan time.
+/// R2 RL-3, MIG-R1 F-04): same host `{ ssh_host_key_sha256: "SHA256:…",
+/// machine_id: <static secret reference> }`, or rebuilt host
+/// `{ ssh_host_key_sha256: "SHA256:…", machine_id: null, recovery: {
+/// target_ssh_host_key_sha256: "SHA256:…" } }`, only on a file whose
+/// `content` is a secret reference. The machine-id reference is resolved at
+/// plan time.
 pub(crate) fn validate_source_host(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
     let Some(v) = with.get("source_host") else {
         return Ok(());
@@ -103,9 +106,13 @@ pub(crate) fn validate_source_host(with: &BTreeMap<String, Value>, ctx: &str) ->
     let Value::Map(m) = v else {
         return Err(bad("must be a map"));
     };
-    if m.len() != 2 || !m.contains_key("ssh_host_key_sha256") || !m.contains_key("machine_id") {
+    let recovery = m.get("recovery");
+    let keys_ok = m.contains_key("ssh_host_key_sha256")
+        && m.contains_key("machine_id")
+        && m.len() == 2 + usize::from(recovery.is_some());
+    if !keys_ok {
         return Err(bad(
-            "must have exactly the keys ssh_host_key_sha256 and machine_id",
+            "must have exactly the keys ssh_host_key_sha256 and machine_id (and recovery on the rebuilt-host path)",
         ));
     }
     match m.get("ssh_host_key_sha256") {
@@ -116,12 +123,36 @@ pub(crate) fn validate_source_host(with: &BTreeMap<String, Value>, ctx: &str) ->
             ))
         }
     }
-    match m.get("machine_id") {
-        Some(Value::Null) => {}
-        Some(Value::Str(s)) => {
+    match (recovery, m.get("machine_id")) {
+        // Same host (MIG-R1 F-04/F-08): the machine-id binding is required.
+        (None, Some(Value::Str(s))) => {
             crate::secret_source::check_reference_text(s).map_err(&bad)?;
         }
-        _ => return Err(bad("machine_id must be null or a secret file reference")),
+        (None, _) => {
+            return Err(bad(
+                "machine_id must be a secret file reference on the same-host path (a host identity is restored onto the same machine only with its machine-id binding)",
+            ))
+        }
+        // Rebuilt host: pinned to the target's current key; no machine-id.
+        (Some(Value::Map(r)), Some(Value::Null)) => {
+            let ok = r.len() == 1
+                && matches!(r.get("target_ssh_host_key_sha256"), Some(Value::Str(t)) if valid_fingerprint(t));
+            if !ok {
+                return Err(bad(
+                    "recovery must be { target_ssh_host_key_sha256: \"SHA256:…\" }",
+                ));
+            }
+            if r.get("target_ssh_host_key_sha256") == m.get("ssh_host_key_sha256") {
+                return Err(bad(
+                    "recovery.target_ssh_host_key_sha256 must differ from ssh_host_key_sha256",
+                ));
+            }
+        }
+        (Some(_), _) => {
+            return Err(bad(
+                "on the rebuilt-host path recovery must be a map and machine_id must be null",
+            ))
+        }
     }
     match with.get("content") {
         Some(c) => match crate::secret_source::content_shape(c) {
@@ -285,67 +316,12 @@ pub(crate) fn privileged_path(path: &str) -> bool {
     false
 }
 
-/// Path-based class at restore (fail closed: the stricter of the recorded
-/// class and this one is used).
+/// Path-based class at restore: the one path rule of collection
+/// ([`crate::collect_class::path_class`], MIG-R1 CA-1/CA-2). Restore applies
+/// it to the recorded source path and to the mapped target path, and the
+/// strictest of those and the recorded class is used (fail closed).
 fn path_class(path: &str) -> Class {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    if (cf::is_at_or_below(path, "/etc/ssh")
-        && base.starts_with("ssh_host_")
-        && base.ends_with("_key"))
-        || path == "/etc/krb5.keytab"
-    {
-        return Class::HostIdentity;
-    }
-    let comps: Vec<&str> = path[1..].split('/').collect();
-    let in_keydir = comps[..comps.len().saturating_sub(1)]
-        .iter()
-        .any(|c| *c == ".ssh" || *c == ".gnupg");
-    let public = matches!(
-        base,
-        "authorized_keys"
-            | "authorized_keys2"
-            | "known_hosts"
-            | "known_hosts.old"
-            | "config"
-            | "environment"
-            | "rc"
-    ) || base.ends_with(".pub");
-    if in_keydir && !public {
-        return Class::PrivateKey;
-    }
-    if base.starts_with("id_") && !base.ends_with(".pub") {
-        return Class::PrivateKey;
-    }
-    for ext in [
-        ".key",
-        ".pem",
-        ".p8",
-        ".der",
-        ".p12",
-        ".pfx",
-        ".jks",
-        ".keystore",
-    ] {
-        if base.ends_with(ext) {
-            return Class::PrivateKey;
-        }
-    }
-    Class::Plain
-}
-
-/// Content markers of a private key (a subset of the collection's content
-/// rules, used at restore to fail closed on a mislabelled entry).
-fn content_is_private_key(data: &[u8]) -> bool {
-    fn find(h: &[u8], n: &[u8]) -> bool {
-        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
-    }
-    (find(data, b"-----BEGIN") && find(data, b"PRIVATE KEY-----"))
-        || find(data, b"-----BEGIN PGP PRIVATE KEY BLOCK-----")
-        || find(data, b"PuTTY-User-Key-File-")
-        || find(data, b"AGE-SECRET-KEY-1")
-        || find(data, b"AGE-PLUGIN-")
-        || data.starts_with(&[0x05, 0x02])
-        || crate::collect_class::der_private_key(data)
+    crate::collect_class::path_class(path)
 }
 
 fn stricter(a: Class, b: Class) -> Class {
@@ -877,6 +853,10 @@ pub struct RestoreArgs {
     pub expect_sha256: Option<String>,
     pub expect_artifact_id: Option<String>,
     pub confirm_source_host_key: Option<String>,
+    /// `--rebuilt-host-recovery SHA256:…` (MIG-R1 F-04): the current SSH
+    /// host key of a rebuilt target, as verified by the operator in
+    /// known_hosts. Selects the recovery path of host identity entries.
+    pub rebuilt_host_recovery: Option<String>,
 }
 
 /// The recipe file name inside the output directory.
@@ -1106,8 +1086,10 @@ impl Ctx<'_> {
     /// Decisions that depend only on the entry's own metadata (design §11.1
     /// step 3/4): applied before anything is re-encrypted.
     fn decide(&mut self, e: &Entry) -> Planned {
-        let class = stricter(e.class, path_class(&e.path));
         let (target, mapped) = self.paths.apply(&e.path);
+        // MIG-R1 CA-2: the strictest of the recorded class and the path
+        // classes of the source and of the mapped target.
+        let class = stricter(stricter(e.class, path_class(&e.path)), path_class(&target));
         let owner_src = if self.args.owner_by_id {
             Some(e.uid.to_string())
         } else {
@@ -1163,7 +1145,7 @@ impl Ctx<'_> {
                 if !self.args.allow_private_keys || !self.args.allow_host_keys {
                     return Some(Refusal::HostIdentityNotPermitted);
                 }
-                if p.mapped {
+                if p.mapped || p.target != e.path {
                     return Some(Refusal::HostIdentityRemapped);
                 }
             }
@@ -1350,6 +1332,13 @@ pub(crate) fn restore_recipe_with(
             ));
         }
     }
+    if let Some(k) = &args.rebuilt_host_recovery {
+        if !valid_fingerprint(k) {
+            return Err(usage(
+                "--rebuilt-host-recovery must be the OpenSSH SHA256:… fingerprint of the rebuilt target's current SSH host key",
+            ));
+        }
+    }
     for s in &args.select {
         if !cf::valid_path(s) {
             return Err(usage("--select must name normalized absolute source paths"));
@@ -1386,13 +1375,25 @@ pub(crate) fn restore_recipe_with(
     }
 
     // ---- step 2: allow-list, staging ----
+    // Owner #6 D-7: re-encryption, like collection, goes only to recipients
+    // of the root-owned allow-list, whatever the entries' classes (content
+    // the rules cannot classify included); checked before anything is
+    // decrypted.
     let allow_list = load_allow_list(allow)?;
-    if let AllowList::Present(set) = &allow_list {
-        if let Some(i) = recipients.iter().position(|r| !set.contains(&r.to_text())) {
+    match &allow_list {
+        AllowList::Absent => {
             return Err(usage(format!(
-                "re-encryption recipient #{} is not in the recipient allow-list",
-                i + 1
-            )));
+                "the root-owned recipient allow-list {} is required to re-encrypt an artifact; nothing was decrypted",
+                ALLOW_LIST_PATH
+            )))
+        }
+        AllowList::Present(set) => {
+            if let Some(i) = recipients.iter().position(|r| !set.contains(&r.to_text())) {
+                return Err(usage(format!(
+                    "re-encryption recipient #{} is not in the recipient allow-list",
+                    i + 1
+                )));
+            }
         }
     }
     let keys = load_keys(&args.identity, io)?;
@@ -1469,9 +1470,21 @@ pub(crate) fn restore_recipe_with(
                     .as_mut()
                     .ok_or_else(|| usage("the artifact is invalid: no header"))?;
                 if planned[i].dropped.is_none() {
-                    // Content rule: a mislabelled private key fails closed.
-                    if planned[i].class == Class::Plain && content_is_private_key(&d) {
-                        planned[i].class = Class::PrivateKey;
+                    // Content rule (MIG-R1 CA-1/CA-2): the one content rule
+                    // of collection, on the source and on the target path;
+                    // a raised class re-runs every refusal.
+                    let fp = c.header.source.ssh_host_key_sha256.clone();
+                    let by_content = stricter(
+                        crate::collect_class::content_class(
+                            &planned[i].entry.path,
+                            &d,
+                            fp.as_deref(),
+                        ),
+                        crate::collect_class::content_class(&planned[i].target, &d, fp.as_deref()),
+                    );
+                    let raised = stricter(planned[i].class, by_content);
+                    if raised != planned[i].class {
+                        planned[i].class = raised;
                         let p = &planned[i];
                         let again = c.drop_reason(p);
                         planned[i].dropped = again;
@@ -1606,25 +1619,33 @@ pub(crate) fn restore_recipe_with(
             }
             Some(_) => {}
         }
-        if let Some(m) = &header.source.machine_id {
-            let mut v = Zeroizing::new(m.as_bytes().to_vec());
-            v.push(b'\n');
-            let rel = "secrets/source-machine-id.age".to_string();
-            encrypt_to(&v, &rel, &mut secret_digests)?;
-            machine_ref = Some(rel);
+        // MIG-R1 F-04/F-08: two separate paths. Same host (default): the
+        // recorded machine-id is required and bound at plan time. Rebuilt
+        // host (`--rebuilt-host-recovery`): the recipe is pinned to the
+        // target's current host key as the operator verified it; machine-id
+        // is not compared (a rebuilt host has a new one).
+        match &args.rebuilt_host_recovery {
+            Some(t) if t == recorded => {
+                return Err(usage(
+                    "--rebuilt-host-recovery names the recorded source host key: the target still has the source key, so restore it on the same-host path (without --rebuilt-host-recovery)",
+                ))
+            }
+            Some(_) => {}
+            None => {
+                let m = header.source.machine_id.as_ref().ok_or_else(|| {
+                    usage("host identity entries need the recorded source machine-id for a same-host restore; none is recorded")
+                })?;
+                let mut v = Zeroizing::new(m.as_bytes().to_vec());
+                v.push(b'\n');
+                let rel = "secrets/source-machine-id.age".to_string();
+                encrypt_to(&v, &rel, &mut secret_digests)?;
+                machine_ref = Some(rel);
+            }
         }
-    }
-
-    // Allow-list mandatory for key, host identity and hash entries (R1 L-7).
-    let needs_allow = planned
-        .iter()
-        .any(|p| p.dropped.is_none() && matches!(p.class, Class::PrivateKey | Class::HostIdentity))
-        || kept_users.iter().any(|u| u.secret.is_some());
-    if needs_allow && matches!(allow_list, AllowList::Absent) {
-        return Err(usage(format!(
-            "the root-owned recipient allow-list {} is required to re-encrypt private keys, host identity or password hashes; nothing was written",
-            ALLOW_LIST_PATH
-        )));
+    } else if args.rebuilt_host_recovery.is_some() {
+        return Err(usage(
+            "--rebuilt-host-recovery is used only when host identity entries are restored; none is",
+        ));
     }
 
     // ---- step 5: recipe and report ----
@@ -1905,6 +1926,12 @@ impl Output<'_> {
             self.purpose.as_str(),
             pin
         ));
+        if let Some(t) = &self.args.rebuilt_host_recovery {
+            y.push_str(&format!(
+                "# REBUILT-HOST RECOVERY: host identity entries are bound to the rebuilt target's current SSH host key {} (as verified by the operator); machine-id is not compared and the same-host identity is not proven cryptographically\n",
+                t
+            ));
+        }
         if !self.pin_sha {
             y.push_str(&format!("# {}\n", AUTHENTICITY_NOT_CHECKED));
         }
@@ -2044,11 +2071,18 @@ impl Output<'_> {
                     .ssh_host_key_sha256
                     .as_deref()
                     .unwrap_or("");
-                y.push_str(&format!(
-                    "      source_host: {{ ssh_host_key_sha256: {}, machine_id: {} }}\n",
-                    q(fp),
-                    self.machine_ref.map(q).unwrap_or_else(|| "null".into())
-                ));
+                match &self.args.rebuilt_host_recovery {
+                    None => y.push_str(&format!(
+                        "      source_host: {{ ssh_host_key_sha256: {}, machine_id: {} }}\n",
+                        q(fp),
+                        self.machine_ref.map(q).unwrap_or_else(|| "null".into())
+                    )),
+                    Some(t) => y.push_str(&format!(
+                        "      source_host: {{ ssh_host_key_sha256: {}, machine_id: null, recovery: {{ target_ssh_host_key_sha256: {} }} }}\n",
+                        q(fp),
+                        q(t)
+                    )),
+                }
             }
             y.push_str(&format!("      on_conflict: {}\n", on_conflict));
         }
@@ -2189,6 +2223,11 @@ impl Output<'_> {
             "sender_authenticity": NO_SENDER_AUTH,
             "source_host_label": self.header.source.host_label,
             "target_host": self.args.target_host,
+            "host_identity_path": match &self.args.rebuilt_host_recovery {
+                None => "same_host",
+                Some(_) => "rebuilt_host_recovery",
+            },
+            "rebuilt_target_ssh_host_key_sha256": self.args.rebuilt_host_recovery,
             "purpose": self.purpose.as_str(),
             "on_conflict": on_conflict,
             "may_replace_paths": overwrite,

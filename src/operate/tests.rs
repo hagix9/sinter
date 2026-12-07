@@ -7086,7 +7086,7 @@ fn mig_restore_fields_are_classified_by_the_tunnel_policy() {
         &dir,
         "h.yaml",
         &format!(
-            "version: 1\nresources:\n  - id: hk\n    type: file\n    with:\n      path: /etc/app/k\n      content: {{ secret: secrets/pw.age }}\n      source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: null }}\n",
+            "version: 1\nresources:\n  - id: hk\n    type: file\n    with:\n      path: /etc/app/k\n      content: {{ secret: secrets/pw.age }}\n      source_host: {{ ssh_host_key_sha256: \"{}\", machine_id: secrets/pw.age }}\n",
             crate::collect_format::ssh_fingerprint_from_hex(&"ab".repeat(32)).unwrap()
         ),
     );

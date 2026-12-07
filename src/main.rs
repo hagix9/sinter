@@ -644,6 +644,11 @@ struct SecretsRestoreRecipeArgs {
     /// Recorded source SSH host key (required for host identity entries).
     #[arg(long, value_name = "SHA256:...")]
     confirm_source_host_key: Option<String>,
+    /// Rebuilt-host recovery of host identity entries: the rebuilt target's
+    /// current SSH host key, as verified in known_hosts (machine-id is then
+    /// not compared; see the migration guide).
+    #[arg(long, value_name = "SHA256:...")]
+    rebuilt_host_recovery: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -2676,6 +2681,7 @@ fn secrets_command(a: SecretsArgs) -> Result<u8, SinterError> {
                     expect_sha256: r.expect_sha256,
                     expect_artifact_id: r.expect_artifact_id,
                     confirm_source_host_key: r.confirm_source_host_key,
+                    rebuilt_host_recovery: r.rebuilt_host_recovery,
                 },
                 &mut io,
             )

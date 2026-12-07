@@ -97,6 +97,9 @@ pub(crate) enum CollectQuery {
     ListShadowBackups,
     /// `find -P /etc/ssh -maxdepth 1 -name 'ssh_host_*_key' -printf '%p\0'`.
     ListHostKeys,
+    /// `sshd -T`: the effective sshd configuration, of which only the
+    /// `hostkey` lines are used (MIG-R1 F-07). Run as root only.
+    SshdHostKeys,
     /// `cat -- /etc/sudo.conf`.
     SudoConf,
     /// `grep -r -l -s -E '^[[:space:]]*\[session_recording\]' /etc/sssd`.
@@ -245,6 +248,7 @@ fn collect_argv(q: &CollectQuery) -> Result<(&'static str, Vec<String>)> {
                 "%p\\0",
             ]),
         ),
+        CollectQuery::SshdHostKeys => ("/usr/sbin/sshd", v(&["-T"])),
         CollectQuery::SudoConf => ("/usr/bin/cat", v(&["--", "/etc/sudo.conf"])),
         CollectQuery::SssdRecording => (
             "/usr/bin/grep",
@@ -7734,6 +7738,8 @@ mod tests {
         for name in [
             "security.sehash2",
             "security.sehas",
+            "security.SEHASH",
+            "trusted.sehash",
             "security.ima",
             "security.evm",
             "security.capability",

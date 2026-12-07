@@ -472,15 +472,22 @@ impl Engine {
     }
 
     /// `source_host` of a restored file (v1.18.0 MIG-E4, design §8.4, R1
-    /// M-4, R2 RL-3). The target is reached through the executor's strict
-    /// host key check, so the label is bound to the key the operator
-    /// accepted. When that key equals the recorded source key (restore onto
-    /// the same machine) and a source `machine_id` was recorded, the
-    /// target's `/etc/machine-id` is read through the secret sink, compared
-    /// in memory with the recorded one and dropped: only `match`,
-    /// `mismatch` or `unavailable` is ever reported, and a mismatch refuses
-    /// the resource before any change. A local target (no SSH host key) is
-    /// refused: a host identity is restored only over SSH.
+    /// M-4, R2 RL-3, MIG-R1 F-04/F-08). The target is reached through the
+    /// executor's strict host key check, so the label is bound to the key
+    /// the operator accepted. A local target (no SSH host key) is refused:
+    /// a host identity is restored only over SSH. Two separate paths:
+    ///
+    /// * same host (default): the target's key must equal the recorded
+    ///   source key, and the recorded `machine_id` is required; the
+    ///   target's `/etc/machine-id` is read through the secret sink,
+    ///   compared in memory and dropped (only `match` is accepted; a
+    ///   mismatch, an unreadable target id or an approval path refuses
+    ///   before any change);
+    /// * rebuilt host (`recovery`, from `restore-recipe
+    ///   --rebuilt-host-recovery`): the target's key must equal the pinned
+    ///   rebuilt-target key (or the source key once restored); machine-id is
+    ///   not compared, and plan says so in a warning: the same-host
+    ///   identity is not proven cryptographically.
     fn source_host_check(&mut self, res: &FrozenResource) -> Result<Vec<String>> {
         let Some(Value::Map(m)) = res.with.get("source_host") else {
             return Ok(Vec::new());
@@ -505,20 +512,62 @@ impl Engine {
                 res.id
             )));
         };
+        if let Some(rec) = m.get("recovery") {
+            let pinned = match rec {
+                Value::Map(r) => match r.get("target_ssh_host_key_sha256") {
+                    Some(Value::Str(t)) => t.clone(),
+                    _ => {
+                        return Err(SinterError::schema(format!(
+                            "{}: source_host.recovery.target_ssh_host_key_sha256 is required",
+                            res.id
+                        )))
+                    }
+                },
+                _ => {
+                    return Err(SinterError::schema(format!(
+                        "{}: source_host.recovery must be a map",
+                        res.id
+                    )))
+                }
+            };
+            if current != pinned && current != recorded {
+                return Err(SinterError::apply(format!(
+                    "{}: rebuilt-host recovery: the target's SSH host key is neither the rebuilt \
+                     target key pinned in the recipe nor the source key; this recipe is bound to \
+                     another host (nothing was changed)",
+                    res.id
+                )));
+            }
+            return Ok(vec![format!(
+                "WARNING: rebuilt-host recovery: the source host identity is written onto the \
+                 host whose SSH host key is {} ({}); machine_id: not compared; the same-host \
+                 identity is not proven cryptographically (bound by the operator's known_hosts \
+                 entry and the key pinned in the recipe)",
+                pinned,
+                if current == pinned {
+                    "the current key"
+                } else {
+                    "the source key is already in place"
+                }
+            )]);
+        }
         if current != recorded {
-            return Ok(vec![
-                "source host: the target's SSH host key differs from the recorded source key \
-                 (a rebuilt host reached through the operator's known_hosts entry); \
-                 machine_id: not compared"
-                    .to_string(),
-            ]);
+            return Err(SinterError::apply(format!(
+                "{}: source host: the target's SSH host key differs from the recorded source key; \
+                 a host identity is restored on the same-host path only onto the same machine. \
+                 For a rebuilt host, generate the recipe with `sinter secrets restore-recipe \
+                 --rebuilt-host-recovery SHA256:…` (nothing was changed)",
+                res.id
+            )));
         }
         let reference = match m.get("machine_id") {
             None | Some(Value::Null) => {
-                return Ok(vec![
-                    "source host: same host (SSH host key equal); machine_id: not recorded"
-                        .to_string(),
-                ])
+                return Err(SinterError::apply(format!(
+                    "{}: source host: same SSH host key but no machine_id is recorded; a host \
+                     identity is restored on the same-host path only with its machine-id binding \
+                     (nothing was changed)",
+                    res.id
+                )))
             }
             Some(Value::Str(s)) => s.clone(),
             Some(_) => {
@@ -565,6 +614,13 @@ impl Engine {
             return Err(SinterError::apply(format!(
                 "{}: source host: same SSH host key but machine_id: mismatch; a host identity is \
                  not restored onto another machine (nothing was changed)",
+                res.id
+            )));
+        }
+        if verdict == "unavailable" {
+            return Err(SinterError::apply(format!(
+                "{}: source host: same SSH host key but the target's machine_id is unavailable; \
+                 the same-host binding cannot be checked (nothing was changed)",
                 res.id
             )));
         }

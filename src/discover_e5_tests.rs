@@ -157,6 +157,8 @@ fn secret_host() -> FakeTarget {
         .with_fs_dir(SECRET_DIR);
     t.manager.net.host_key_sha256 =
         Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into());
+    // MIG-R1 F-03: the measured environment.
+    t.arch = "aarch64".to_string();
     let fs = t.fs.as_mut().unwrap();
     fs.put_file(
         &format!("{}/token.conf", SECRET_DIR),
@@ -185,12 +187,17 @@ fn secrets_cfg(out: &Path, r: &[String]) -> CollectConfig {
     }
 }
 
-fn no_allow_list() -> AllowList {
-    AllowList::at(
-        Path::new("/nonexistent-sinter-test/discover-recipients"),
-        Path::new("/"),
-        0,
-    )
+/// Owner #6 D-7: an allow-list listing `r` (the temporary directory must
+/// outlive the validation).
+fn allow_for(r: &[String]) -> (tempfile::TempDir, AllowList) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("discover-recipients");
+    std::fs::write(&p, format!("# synthetic\n{}\n", r.join("\n"))).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let uid = unsafe { libc::geteuid() };
+    let a = AllowList::at(&p, d.path(), uid);
+    (d, a)
 }
 
 fn private_dir() -> tempfile::TempDir {
@@ -210,7 +217,7 @@ fn one_run_writes_recipe_artifact_snapshot_and_procedure() {
     let snap = dir.path().join("web01.snapshot.json");
     let proc_ = dir.path().join("web01.procedure.txt");
     let c = secrets_cfg(&art, &r);
-    let v = crate::collect::validate(&c, &no_allow_list()).unwrap();
+    let v = crate::collect::validate(&c, &allow_for(&r).1).unwrap();
     let mut answers = Yes(VecDeque::from(vec![
         "yes".to_string(),
         r[0][r[0].len() - 8..].to_string(),
@@ -284,7 +291,7 @@ fn a_refused_collection_publishes_nothing() {
     let snap = dir.path().join("web01.snapshot.json");
     let proc_ = dir.path().join("web01.procedure.txt");
     let c = secrets_cfg(&art, &r);
-    let v = crate::collect::validate(&c, &no_allow_list()).unwrap();
+    let v = crate::collect::validate(&c, &allow_for(&r).1).unwrap();
     // The operator answers "no".
     let mut answers = Yes(VecDeque::from(vec!["no".to_string()]));
     let e = run_all(

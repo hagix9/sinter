@@ -161,6 +161,90 @@ fn recording(msg: impl Into<String>) -> SinterError {
 }
 
 /// 5: the operation failed; nothing published.
+/// The `hostkey` lines of `sshd -T` (MIG-R1 F-07): exit 0, output not
+/// truncated, at least one line, every path absolute and normalized.
+/// Warnings on standard error (deprecated options) do not refuse.
+pub(crate) fn parse_sshd_host_keys(o: &Output) -> std::result::Result<Vec<String>, &'static str> {
+    if o.completion != Completion::Exited(0) {
+        return Err("sshd -T did not succeed");
+    }
+    if o.stdout_truncated {
+        return Err("the output was truncated");
+    }
+    let text = std::str::from_utf8(&o.stdout).map_err(|_| "the output is not UTF-8")?;
+    let mut out = Vec::new();
+    for l in text.lines() {
+        let mut it = l.splitn(2, ' ');
+        if it.next() != Some("hostkey") {
+            continue;
+        }
+        let p = it.next().unwrap_or("").trim();
+        if !cf::valid_path(p) {
+            return Err("a HostKey path is not an absolute normalized path");
+        }
+        if !out.iter().any(|x: &String| x == p) {
+            out.push(p.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err("no HostKey is listed");
+    }
+    Ok(out)
+}
+
+/// MIG-R1 F-03 (Owner #6 D-2): the environments on which every fixed argv
+/// of encrypted collection was measured on a real host — the walk and stat
+/// forms (`find`, `stat`, `readlink`), `getfattr`, `getfacl`, `getent -s
+/// files`, the secret read `dd iflag=nofollow,nonblock`, the recording check
+/// (`sudo -n -l`, `cat /etc/sudo.conf`, `grep … /etc/sssd`), `sshd -T` and
+/// the `/etc/machine-id` read — as (`ID` of os-release, major of
+/// `VERSION_ID`, normalized architecture). A major version alone never
+/// admits an unmeasured architecture. Widening the list is a code change
+/// made only with the real-host evidence of that environment (F-06 matrix).
+pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
+
+/// Whether (`os_id`, `os_version`, `arch`) is in `measured`. `Err` names why
+/// not: undeterminable or malformed facts are refused like an unmeasured
+/// environment (fail closed).
+pub(crate) fn measured_env(
+    measured: &[(&str, &str, &str)],
+    os_id: &str,
+    os_version: &str,
+    arch: &str,
+) -> std::result::Result<(), String> {
+    let id_ok = !os_id.is_empty()
+        && os_id.len() <= 64
+        && os_id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        });
+    let mut parts = os_version.split('.');
+    let major = parts.next().unwrap_or("");
+    let ver_ok = !major.is_empty()
+        && os_version.len() <= 32
+        && os_version
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let arch_ok = !arch.is_empty() && arch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !id_ok || !ver_ok || !arch_ok {
+        return Err(
+            "the operating system, its version or the architecture could not be \
+                    determined"
+                .to_string(),
+        );
+    }
+    if measured
+        .iter()
+        .any(|(i, v, a)| *i == os_id && *v == major && *a == arch)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} {} on {} has not been measured for this feature",
+            os_id, major, arch
+        ))
+    }
+}
+
 fn failed(msg: impl Into<String>) -> SinterError {
     SinterError::apply(format!(
         "discover --secrets: {}; nothing was published",
@@ -488,8 +572,10 @@ pub fn validate(cfg: &CollectConfig, allow: &AllowList) -> Result<Validated> {
             }
             recipients.extend(parsed);
         }
-        let mandatory = cfg.allow_private_keys || cfg.allow_host_keys || !cfg.users.is_empty();
-        allow.check(&cfg.recipients, mandatory)?;
+        // Owner #6 D-7: the allow-list is required for every encrypted
+        // collection (not only with key or hash permissions): content the
+        // rules cannot classify must still go only to listed recipients.
+        allow.check(&cfg.recipients, true)?;
     }
     Ok(Validated { globs, recipients })
 }
@@ -1013,6 +1099,9 @@ struct Plan {
     data_bytes: u64,
     /// `--allow-private-keys` given; host identity entries permitted.
     perm: (bool, bool),
+    /// The source SSH host key (`SHA256:…`) the content rule compares an
+    /// OpenSSH private key's embedded public key with (MIG-R1 F-07).
+    source_key: Option<String>,
 }
 
 impl Plan {
@@ -1172,7 +1261,7 @@ impl Engine {
 
     /// The forbidden set (design §5.4, §6.1): fixed shadow-family objects,
     /// `/var/backups/*shadow*` and the SSH host private keys.
-    fn forbidden_set(&mut self, plan: &mut Plan) -> Result<()> {
+    fn forbidden_set(&mut self, cfg: &CollectConfig, plan: &mut Plan) -> Result<()> {
         let mut ops: Vec<String> = cc::FORBIDDEN_FIXED.iter().map(|s| s.to_string()).collect();
         let mut keys = Vec::new();
         for (q, dir) in [
@@ -1198,6 +1287,33 @@ impl Engine {
                     keys.push(p.to_string());
                 }
                 ops.push(p.to_string());
+            }
+        }
+        // MIG-R1 F-07: with --allow-private-keys, every HostKey of the
+        // effective sshd configuration is a host identity wherever it lies.
+        // The set is taken as root only (`sshd -T` needs the host keys); a
+        // collection that cannot take it is refused, never relaxed.
+        if cfg.allow_private_keys {
+            if !self.conn_root() {
+                return Err(preflight(
+                    "--allow-private-keys needs a root login or --sudo: the sshd HostKey set \
+                     (sshd -T) can be determined only as root, and without it a host key outside \
+                     /etc/ssh could not be told from another private key",
+                ));
+            }
+            let o = self.observe(&Q::SshdHostKeys, ReadAs::Connection)?;
+            let paths = parse_sshd_host_keys(&o).map_err(|e| {
+                preflight(format!(
+                    "the sshd HostKey set could not be determined (sshd -T): {}; private keys \
+                     are not collected",
+                    e
+                ))
+            })?;
+            for p in paths {
+                if !keys.contains(&p) {
+                    keys.push(p.clone());
+                    ops.push(p);
+                }
             }
         }
         let may: BTreeSet<String> = ops.iter().cloned().collect();
@@ -1261,6 +1377,7 @@ impl Engine {
             host_keys: BTreeSet::new(),
             data_bytes: 0,
             perm: (cfg.allow_private_keys, host_identity_refusal(cfg).is_none()),
+            source_key: None,
         };
         if !self.fs.collect_has_getfattr() {
             return Err(preflight(
@@ -1286,7 +1403,7 @@ impl Engine {
             }
         }
         self.name_maps(&mut plan)?;
-        self.forbidden_set(&mut plan)?;
+        self.forbidden_set(cfg, &mut plan)?;
         let mut gids: BTreeMap<u32, Option<u32>> = BTreeMap::new();
         for (ri, root) in cfg.roots.iter().enumerate() {
             let parent = self.ancestor_trust(root)?;
@@ -1782,6 +1899,19 @@ impl Engine {
         v: &Validated,
         prompter: &mut dyn Prompter,
     ) -> Result<CollectOutcome> {
+        // MIG-R1 F-03: no collection argv runs on an unmeasured environment.
+        measured_env(
+            COLLECT_MEASURED,
+            &self.facts.os_id,
+            &self.facts.os_version,
+            &self.facts.arch,
+        )
+        .map_err(|why| {
+            preflight(format!(
+                "encrypted collection is refused: {}; nothing was read",
+                why
+            ))
+        })?;
         if cfg.mode == SecretsMode::Encrypt && !crate::secrets::harden_process() {
             return Err(failed(
                 "the process could not be protected against core dumps",
@@ -1790,7 +1920,7 @@ impl Engine {
         if cfg.mode == SecretsMode::Encrypt {
             self.recording_check()?;
         }
-        let plan = self.collect_plan(cfg, v)?;
+        let mut plan = self.collect_plan(cfg, v)?;
         let mut outcome = CollectOutcome::default();
         for i in &plan.items {
             if let Decision::Exclude { reason, failed } = &i.decision {
@@ -1864,7 +1994,17 @@ impl Engine {
             .fs
             .host_key_sha256()
             .and_then(|h| cf::ssh_fingerprint_from_hex(&h));
+        plan.source_key = fingerprint.clone();
+        // MIG-R1 F-08: a host identity is collected only with the source
+        // machine-id recorded (the same-host binding of restore needs it).
         self.confirm(cfg, &plan, prompter, fingerprint.as_deref())?;
+        let machine_id = self.machine_id();
+        if plan.perm.1 && machine_id.is_none() {
+            return Err(preflight(
+                "/etc/machine-id could not be read (32 lower-case hex digits); host identity is \
+                 not collected without it; no file was read",
+            ));
+        }
         check_artifact_output(&out)?;
         let header = Header {
             schema: cf::FORMAT.to_string(),
@@ -1877,7 +2017,7 @@ impl Engine {
                 host_label_generic: cfg.host_label_generic,
                 ssh_host_key_sha256: fingerprint.clone(),
                 ssh_host_key_algorithm: self.fs.host_key_algorithm(),
-                machine_id: self.machine_id(),
+                machine_id,
                 os_id: Some(self.facts.os_id.clone()).filter(|s| !s.is_empty()),
                 os_version: Some(self.facts.os_version.clone()).filter(|s| !s.is_empty()),
                 arch: Some(self.facts.arch.clone()).filter(|s| !s.is_empty()),
@@ -2311,7 +2451,10 @@ impl Engine {
             drop(bytes);
             return Ok(Some((Reason::ForbiddenContent, None, true)));
         }
-        let class = std::cmp::max(item.class, cc::content_class(path, &bytes));
+        let class = std::cmp::max(
+            item.class,
+            cc::content_class(path, &bytes, plan.source_key.as_deref()),
+        );
         if self.permission_missing_class(plan, class) {
             drop(bytes);
             return Ok(Some((Reason::PermissionMissing, Some(class), explicit)));
