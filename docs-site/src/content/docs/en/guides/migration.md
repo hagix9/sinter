@@ -546,7 +546,11 @@ source path, the mapped target path and the content):
   UTF-32, a key after other binary data, a certificate and a key joined in
   one base64 value, an OpenPGP binary secret key outside
   `.gnupg`, a compressed or archived key, base64 inside base64, URL-safe
-  base64, and raw key bytes without any structure. Arbitrary content cannot
+  base64, base64 key text that starts after more than eight words or more
+  than 512 characters of other text in the same run (for example after a
+  long comment line without punctuation), a Kerberos keytab whose first
+  entry was deleted (a hole) or a version 1 keytab, and raw key bytes
+  without any structure. Arbitrary content cannot
   be proven key-free; this boundary is why the recipient allow-list is
   required for every encrypted collection. Name the files you need and use
   `--exclude-secret` for a tree you do not want to collect.

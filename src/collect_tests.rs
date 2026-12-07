@@ -1842,6 +1842,62 @@ fn mig_r1_key_stores_under_plain_names_need_the_permission() {
 /// symbolic link would leave its target unbound (the set is keyed by the
 /// inode `stat` reports without following links), so the run is refused
 /// before any file is read.
+/// MIG-R1 recheck R-04: a hard-link member carries no data but gets the
+/// head's content rule at its own path, so a key linked under /etc/ssh/ is
+/// host identity there whichever root is read first, as restore classifies
+/// it (B-02). Without host identity permission the /etc/ssh member is never
+/// recorded as Plain.
+#[test]
+fn mig_r1_hardlink_members_get_the_content_rule_at_collection() {
+    for roots in [["/srv/a", "/etc/ssh"], ["/etc/ssh", "/srv/a"]] {
+        let (g, r, _d, out) = setup();
+        let mut t = host().with_fs_dir("/srv/a");
+        t.program_outputs.insert(
+            "/usr/sbin/sshd".to_string(),
+            sshd_t(&["/etc/ssh/ssh_host_ed25519_key"]),
+        );
+        {
+            let fs = t.fs.as_mut().unwrap();
+            fs.put_file(
+                "/srv/a/k",
+                b"-----BEGIN EC PRIVATE KEY-----\nsinter-synthetic-test\n",
+                0o600,
+                0,
+                0,
+            );
+            fs.put_hardlink("/srv/a/k", "/etc/ssh/k");
+        }
+        let mut cfg = config(&roots, &[], &out, &r);
+        cfg.allow_private_keys = true;
+        let res = run(t, &cfg);
+        no_leak(&res);
+        let o = res.result.expect("collection runs");
+        let a = open(&out, &g);
+        if roots[0] == "/srv/a" {
+            // The head is a private key at /srv/a/k (permitted); only the
+            // /etc/ssh member is excluded, as a not-permitted class.
+            assert_eq!(o.exit, 0, "{:?}", roots);
+            assert!(a.data.contains_key("/srv/a/k"), "{:?}", roots);
+        } else {
+            // The head is the /etc/ssh path: the group is excluded.
+            assert_eq!(o.exit, 4, "{:?}", roots);
+            assert!(!a.data.contains_key("/srv/a/k"), "{:?}", roots);
+        }
+        assert!(
+            !a.entries.iter().any(|e| e.path == "/etc/ssh/k"),
+            "{:?}: the /etc/ssh member is not recorded",
+            roots
+        );
+        assert_eq!(
+            reason_of(&a, "/etc/ssh/k"),
+            Some(Reason::PermissionMissing),
+            "{:?}",
+            roots
+        );
+        assert!(!a.data.contains_key("/etc/ssh/k"), "{:?}", roots);
+    }
+}
+
 #[test]
 fn mig_r1_a_symlinked_host_key_refuses_private_keys() {
     for (key, link) in [

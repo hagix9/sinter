@@ -1117,6 +1117,11 @@ impl Plan {
     }
 }
 
+/// Hard-link groups at collection: (dev, ino) → the index of the entry that
+/// carries the data and the head's content facts (MIG-R1 recheck R-04), or
+/// the reason the first link failed.
+type LinkGroups = BTreeMap<(u64, u64), std::result::Result<(u64, cc::ContentFacts), Reason>>;
+
 fn exclusion_of(path: &str, reason: Reason, class: Option<Class>, failed: bool) -> Exclusion {
     Exclusion {
         kind: ExclusionKind::Path,
@@ -1925,7 +1930,7 @@ impl Engine {
         )
         .map_err(|why| {
             preflight(format!(
-                "encrypted collection is refused: {}; nothing was read",
+                "collection is refused (preview and encrypted alike): {}; nothing was read",
                 why
             ))
         })?;
@@ -2130,7 +2135,7 @@ impl Engine {
         let mut forbidden = plan.forbidden.clone();
         // (dev, ino) → index of the entry that carries the data, or the
         // reason the first link failed.
-        let mut groups: BTreeMap<(u64, u64), std::result::Result<u64, Reason>> = BTreeMap::new();
+        let mut groups: LinkGroups = BTreeMap::new();
         // Directories whose entry could not be written: their subtree is
         // dropped (an entry needs its directory listed before it).
         let mut dropped: Vec<String> = Vec::new();
@@ -2285,7 +2290,7 @@ impl Engine {
         item: &Item,
         w: &mut ContainerWriter<W>,
         forbidden: &mut BTreeSet<(u64, u64)>,
-        groups: &mut BTreeMap<(u64, u64), std::result::Result<u64, Reason>>,
+        groups: &mut LinkGroups,
     ) -> Result<Option<(Reason, Option<Class>, bool)>> {
         let write_err =
             |e: cf::FormatError| failed(format!("the artifact could not be written ({})", e.what));
@@ -2340,8 +2345,8 @@ impl Engine {
                     if let Some(first) = groups.get(&key) {
                         // A later link of a group: no data, but the object
                         // must still be the one listed.
-                        let first = match first {
-                            Ok(i) => *i,
+                        let (first, facts) = match first {
+                            Ok(f) => *f,
                             Err(r) => return Ok(Some((*r, None, true))),
                         };
                         let st = self.entry_stat(plan, &item.path, item.as_, forbidden)?;
@@ -2349,6 +2354,16 @@ impl Engine {
                             Some(s) if same_as_listing(&s, &item.rec) => {}
                             _ => return Ok(Some((Reason::ChangedDuringRead, None, true))),
                         }
+                        // The member carries no data, but its path gets
+                        // the head's content rule (MIG-R1 recheck R-04): a
+                        // key linked under /etc/ssh/ is host identity at
+                        // this path, as restore classifies it (B-02).
+                        let class =
+                            std::cmp::max(item.class, cc::class_from_facts(&item.path, facts));
+                        if self.permission_missing_class(plan, class) {
+                            return Ok(Some((Reason::PermissionMissing, Some(class), explicit)));
+                        }
+                        e.class = class;
                         e.hardlink_of = Some(first);
                         match self.xattrs_as(&item.path, item.as_)? {
                             Some(x) => {
@@ -2362,12 +2377,13 @@ impl Engine {
                         return Ok(None);
                     }
                 }
-                let r = self.read_file(plan, item, &mut e, w, forbidden)?;
+                let mut facts = cc::ContentFacts::default();
+                let r = self.read_file(plan, item, &mut e, w, forbidden, &mut facts)?;
                 if item.rec.nlink > 1 {
                     groups.insert(
                         key,
                         match &r {
-                            None => Ok(index),
+                            None => Ok((index, facts)),
                             Some((reason, _, _)) => Err(*reason),
                         },
                     );
@@ -2414,6 +2430,7 @@ impl Engine {
         e: &mut Entry,
         w: &mut ContainerWriter<W>,
         forbidden: &mut BTreeSet<(u64, u64)>,
+        facts_out: &mut cc::ContentFacts,
     ) -> Result<Option<(Reason, Option<Class>, bool)>> {
         let path = &item.path;
         let explicit = item.explicit;
@@ -2468,10 +2485,9 @@ impl Engine {
             drop(bytes);
             return Ok(Some((Reason::ForbiddenContent, None, true)));
         }
-        let class = std::cmp::max(
-            item.class,
-            cc::content_class(path, &bytes, plan.source_key.as_deref()),
-        );
+        let facts = cc::content_facts(&bytes, plan.source_key.as_deref());
+        *facts_out = facts;
+        let class = std::cmp::max(item.class, cc::class_from_facts(path, facts));
         if self.permission_missing_class(plan, class) {
             drop(bytes);
             return Ok(Some((Reason::PermissionMissing, Some(class), explicit)));

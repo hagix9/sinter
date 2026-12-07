@@ -388,7 +388,9 @@ fn keytab(b: &[u8]) -> bool {
         return false;
     }
     let size = i32::from_be_bytes([b[2], b[3], b[4], b[5]]);
-    if size <= 0 || 6 + size as usize > b.len() {
+    // A first entry shorter than its own header (two counts) is not a
+    // keytab entry; never index past it (MIG-R1 recheck R-01).
+    if size < 4 || 6 + size as usize > b.len() {
         return false;
     }
     let e = &b[6..6 + size as usize];
@@ -1484,6 +1486,15 @@ mod tests {
         assert!(private_key_content(b"[Interface]\n  PrivateKey = abc\n"));
         // A keytab needs the entry shape, not two bytes (audit A-05).
         assert!(!private_key_content(&[0x05, 0x02, 0, 0]));
+        // A first entry of 0..=3 bytes is shorter than its own header and
+        // must be rejected without indexing past it (recheck R-01).
+        for v in [1u8, 2] {
+            for size in 0u8..=4 {
+                let mut b = vec![0x05, v, 0, 0, 0, size];
+                b.extend_from_slice(&[0x01; 8]);
+                assert!(!private_key_content(&b), "v{} size {}", v, size);
+            }
+        }
         assert!(!private_key_content(
             b"\x05\x02 ordinary data, not a keytab"
         ));

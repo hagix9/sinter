@@ -1461,8 +1461,9 @@ Known limitations added to §12.4 by this audit:
 ## 23. MIG-R1 safety boundary corrections (Owner instruction #6)
 
 Source: the MIG-E independent audit (CONDITIONAL GO; findings F-01..F-08, CA-1..CA-4)
-and Owner decisions D-1..D-9. This section supersedes the statements of §12.4 and §22
-named below; those sections are kept unchanged as the record of the earlier state. No
+and Owner decisions D-1..D-9. This section supersedes the statements of §9.4, §12.4,
+§15.3, §18, §21 F-6, §22 and table rows 39 / e named in 23.7; those sections are kept
+unchanged (with inline "superseded" notes) as the record of the earlier state. No
 safety condition was weakened; every change adds a refusal or a stricter class.
 
 ### 23.1 One classifier for collection and restore (F-01, CA-1)
@@ -1508,7 +1509,12 @@ ordinary data; it is an Owner decision, not implemented.
 
 Audit A remediation: the base64 scan zeroizes only the used part of its buffer (A-01, was
 quadratic), decodes each segment also from its first 8 word starts within 512 characters
-(A-02: `sslkey <base64>`), and a keytab needs a plausible first entry (A-05).
+(A-02: `sslkey <base64>`), and a keytab needs a plausible first entry (A-05: at least
+the 4-byte entry header, so a shorter first entry is rejected without indexing past it,
+recheck R-01). Not detected and documented in the guide (recheck R-02, R-03): base64 key
+text after more than 8 words or 512 characters of other text in its run, and a keytab
+whose first entry is a deleted hole or a version 1 keytab (names `*.keytab` and the path
+`/etc/krb5.keytab` still apply).
 
 Negative corpus (MIG-R1, release build): 17 385 readable macOS system files, 6 matches,
 all of which literally contain key-format markers (`ssh`, `ssh-add`, `ssh-keygen` embed
@@ -1546,9 +1552,14 @@ listing every recipient passes. Supersedes "mandatory for keys and hashes" of §
 - Symbolic links (audit B-01): the host-key set is keyed by the inode `stat` reports
   without following links; with `--allow-private-keys`, a host-key candidate (an `sshd -T`
   HostKey or an `/etc/ssh` entry) that is not a regular file refuses the collection.
-- Hard-link members (audit B-02): a member carries no data; restore applies its head's
-  content facts (private key content, fingerprint equal to the source host key) to the
-  member's own source and target paths and re-runs every refusal.
+- Hard-link members (audit B-02, recheck R-04): a member carries no data; collection keeps
+  the head's content facts (private key content, fingerprint equal to the source host key)
+  and applies them to each member's own path, so a member whose path class is stricter
+  than the permission (for example a key linked under `/etc/ssh/` without
+  `--allow-host-keys`) is excluded as `permission_missing` and never recorded as plain.
+  Restore applies the same facts to the member's source and target paths and re-runs
+  every refusal. Which path is the head still follows the walk order: when the stricter
+  path is read first the whole group is excluded; otherwise only that member is.
 - Not determinable (audit B-03, documented limitation): another sshd instance or `sshd -h`
   keys, a keytab moved with `default_keytab_name`, a different HostKey layout on the target,
   and a key the running sshd still uses after an unreloaded configuration change.
@@ -1599,3 +1610,4 @@ and a code change.
 | §9.4: allow-list for keys and hashes | for every encrypted collection and restore-recipe |
 | §7 / §11: machine-id `unavailable` shown | refused (same host); rebuilt host uses 23.5 |
 | "a form not measured on an OS refuses" (stated, not enforced) | enforced by 23.6 |
+| §15.3 / §18 / §21 F-6 / row 39 / e: same-host and recovery wording | 23.5 |
