@@ -120,28 +120,39 @@ files but must be unique; `/` is rejected. See
 
 *From v1.18.0.* **Secrets are never backed up.** The store is plaintext on
 the target (mode 0700 is not encryption). `plan` and `apply` refuse a recipe
-(exit 2, before any backup, read or change) when a `backup.paths` entry is,
-contains or lies inside a file a resource of the run writes as a secret:
+(exit 2, `backup_covers_secret`, before anything is contacted, read, copied
+or changed) when a `backup.paths` entry is, contains or lies inside a known
+secret:
 
-- a `file`, `template`, `file_merge`, `systemd_timer`, `sysctl` or
-  `dnf_repository` resource that is `sensitive: true` or has secret content
-  (`{ secret: … }`);
-- every file of a `kernel_module` resource with the same condition;
+- the path of a `file`, `template`, `file_merge`, `systemd_timer`, `sysctl`
+  or `dnf_repository` resource that is `sensitive: true`, uses a sensitive
+  variable, has secret content (`{ secret: … }`), or uses the register or
+  result of such a resource; every file of a `kernel_module` resource with
+  the same condition;
 - `/etc/shadow` and `/etc/shadow-` for a `user` resource with
   `password_hash`;
 - any path for a `postgresql_role` resource with `password_verifier` (the
   verifier is stored in the cluster's data directory, whose location Sinter
-  does not know): such a recipe, or a bundle on the same host, cannot declare
-  a backup. Take the backup in a separate run.
+  does not know) and for a sensitive `hostname`, `locale`, `timezone`,
+  `tuned`, `crypto_policy`, `nm_connection` or `dnf_module` resource: such a
+  recipe, or a bundle on the same host, cannot declare a backup;
+- the host's own secrets, with or without a resource: the shadow files and
+  the SSH host private keys (so `/`, `/etc` and `/etc/ssh` are refused;
+  `/etc/ssh/sshd_config` is not), and a path named like a secret
+  (`ssh_host_*`, `id_*`, a file in a `.ssh` directory, `*.key`, `*.pem`,
+  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`), except public keys (`*.pub`,
+  `authorized_keys`, `known_hosts`).
 
-`state: absent`, `when`, `--skip` and `--skip-recipe` do not lift the
-refusal (an earlier apply may have written the secret). In a bundle, a
+`state: absent`, `when`, `--skip-resource` and `--skip-recipe` do not lift
+the refusal (an earlier apply may have written the secret). In a bundle, a
 recipe's backup is also checked against the secrets of the other recipes run
-on the same host. `validate` warns; `audit` is not affected. There is no
-override: remove the path or list narrower ones. Not covered: a secret that
-no resource of the run writes (for example host keys or `/etc/shadow`
-without a `user` resource, or files written by `command`, plugins or
-packages), and hard links or bind mounts of secrets made outside Sinter.
+on the same host. `validate` warns (each recipe on its own); `audit` is not
+affected. There is no override: remove the path or list narrower ones, for
+example the configuration files under `/etc` instead of `/etc`. Not covered:
+a secret no resource of the run writes outside the classes above (for
+example a user's private key below a backed-up home directory, a key under
+another name, or files written by `command`, plugins or packages), and hard
+links or bind mounts of secrets made outside Sinter.
 
 *From v1.10.0.* A recipe may say where the copies go:
 

@@ -117,25 +117,32 @@ backup:
 [apply 前のバックアップ](/ja/reference/cli/#apply-前のバックアップ)参照。
 
 *v1.18.0 から。* **秘密はバックアップされません。** 保管先はターゲット上の平文です
-（モード 0700 は暗号化ではありません）。`backup.paths` の項目が、実行中のリソースが秘密
-として書き込むファイルと一致する、それを含む、またはその下にある場合、`plan` と `apply`
-はレシピを拒否します（終了コード 2。バックアップ、読み取り、変更の前）。
+（モード 0700 は暗号化ではありません）。`backup.paths` の項目が既知の秘密と一致する、
+それを含む、またはその下にある場合、`plan` と `apply` はレシピを拒否します（終了コード 2、
+`backup_covers_secret`。接続、読み取り、コピー、変更の前）。既知の秘密は次のとおりです。
 
-- `sensitive: true` または秘密の内容（`{ secret: … }`）を持つ `file`、`template`、
-  `file_merge`、`systemd_timer`、`sysctl`、`dnf_repository` リソース
-- 同じ条件の `kernel_module` リソースのすべてのファイル
+- `sensitive: true`、sensitive な変数の使用、秘密の内容（`{ secret: … }`）、またはそれらの
+  リソースの register や結果の使用がある `file`、`template`、`file_merge`、`systemd_timer`、
+  `sysctl`、`dnf_repository` リソースのパス。同じ条件の `kernel_module` リソースのすべての
+  ファイル
 - `password_hash` を持つ `user` リソースに対する `/etc/shadow` と `/etc/shadow-`
-- `password_verifier` を持つ `postgresql_role` リソースではすべてのパス（検証子はクラスタの
-  データディレクトリに保存され、Sinter はその場所を知らないため）。そのレシピ、または同じ
-  ホストのバンドルではバックアップを宣言できません。バックアップは別の実行で取得してください。
+- `password_verifier` を持つ `postgresql_role` リソース（検証子はクラスタのデータ
+  ディレクトリに保存され、Sinter はその場所を知らないため）と、sensitive な `hostname`、
+  `locale`、`timezone`、`tuned`、`crypto_policy`、`nm_connection`、`dnf_module` リソースでは
+  すべてのパス。そのレシピ、または同じホストのバンドルではバックアップを宣言できません
+- リソースの有無に関係なく、ホスト自身の秘密: shadow ファイルと SSH ホスト秘密鍵（したがって
+  `/`、`/etc`、`/etc/ssh` は拒否。`/etc/ssh/sshd_config` は拒否しない）、および秘密らしい名前
+  のパス（`ssh_host_*`、`id_*`、`.ssh` ディレクトリ内のファイル、`*.key`、`*.pem`、`*.p12`、
+  `*.pfx`、`*.jks`、`*.keystore`）。公開鍵（`*.pub`、`authorized_keys`、`known_hosts`）は除く
 
-`state: absent`、`when`、`--skip`、`--skip-recipe` でも拒否は解除されません（以前の
+`state: absent`、`when`、`--skip-resource`、`--skip-recipe` でも拒否は解除されません（以前の
 apply が秘密を書き込んでいる可能性があるため）。バンドルでは、同じホストで実行する他の
-レシピの秘密に対してもバックアップを検査します。`validate` は警告し、`audit` は影響を
-受けません。上書きオプションはありません。そのパスを外すか、狭いパスを列挙してください。
-対象外：実行中のリソースが書き込まない秘密（例：`user` リソースのないホスト鍵や
-`/etc/shadow`、`command`・プラグイン・パッケージが書くファイル）、および Sinter の外で
-作られた秘密のハードリンクやバインドマウント。
+レシピの秘密に対してもバックアップを検査します。`validate` は警告し（レシピごと）、`audit`
+は影響を受けません。上書きオプションはありません。そのパスを外すか、狭いパスを列挙して
+ください（例: `/etc` ではなく `/etc` 配下の設定ファイル）。対象外: 上の分類にない、実行中の
+リソースが書き込まない秘密（例: バックアップするホームディレクトリ配下の利用者の秘密鍵、
+別の名前の鍵、`command`・プラグイン・パッケージが書くファイル）、および Sinter の外で作られた
+秘密のハードリンクやバインドマウント。
 
 *v1.10.0 から利用できます。* レシピでコピーの保存先を指定できます。
 

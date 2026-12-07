@@ -1669,51 +1669,62 @@ and a code change.
 
 Fixes PRE-02 (re-run copies a restored secret into the backup store) and RR-MIG-09 (other
 paths through which a backup could copy a secret). A warning is not a fix: such runs are
-refused.
+refused. Revised after the independent audit (`migbs/independent-audit/AUDIT-MIGBS.md`,
+A-01..A-07); the first version is commit c3234abe.
 
-- **What is a known secret.** A file that a resource of the run writes as a secret, computed
-  statically when the recipe is frozen (`Model::secret_writes`, `src/model.rs`
-  `secret_writes_of`):
-  `file`, `template`, `file_merge`, `systemd_timer` (unit files), `sysctl` (drop-in),
-  `dnf_repository` whose resource is `sensitive`, derived sensitive or has a secret reference →
-  its frozen path; `kernel_module` with the same condition → every file it owns
-  (`modules-load.d`, `modprobe.d`); `user` with a `password_hash` (literal or secret) →
-  `/etc/shadow` and `/etc/shadow-`; `postgresql_role` with a `password_verifier` → unresolved
-  (the verifier is stored in the cluster's data directory, whose location Sinter does not know:
-  any backup of the recipe, or of the host in a bundle, is refused). `state: absent` and `when` do not matter (the backup runs
-  before the resource and copies what an earlier run wrote). A secret path that is not known
-  statically is unresolved and conflicts with every backup (fail closed).
+- **Known secrets (1): what the run writes.** Computed statically when the recipe is frozen
+  (`Model::secret_writes`, `src/model.rs` `secret_writes_of`). A resource is secret when it is
+  `sensitive`, derived sensitive (references a sensitive variable anywhere, `when` included),
+  has a secret reference, or reads through `registers.<name>` / `resources.<id>` (a template
+  body included) a resource that is secret, transitively (A-01: the engine treats such values
+  as secrets when it writes them). Then: `file`, `template`, `file_merge`, `systemd_timer`
+  (unit files), `sysctl` (drop-in), `dnf_repository` → its frozen path; `kernel_module` → every
+  file it owns (`modules-load.d`, `modprobe.d`); `user` with a `password_hash` (literal or
+  secret) → `/etc/shadow` and `/etc/shadow-`; unresolved (conflicts with every backup, fail
+  closed): `postgresql_role` with a `password_verifier` (stored in the data directory, whose
+  location Sinter does not know), a secret `hostname`, `locale`, `timezone`, `tuned`,
+  `crypto_policy`, `nm_connection` or `dnf_module` (A-04), and any secret path not known
+  statically. `state: absent` and `when` do not matter (the backup runs before the resource and
+  copies what an earlier run wrote).
+- **Known secrets (2): the host's own (A-02, Owner instruction #8 §5).** With no resource: the
+  shadow files (`/etc/shadow`, `/etc/shadow-`, `/etc/gshadow`, `/etc/gshadow-`) and the SSH
+  host private keys (a backup of `/`, `/etc` or `/etc/ssh`; a file below `/etc/ssh` is checked
+  by name, so `sshd_config` is allowed), and a declared path that the existing secret-name
+  classification `discover::secret_name` names, except public key material (`*.pub`,
+  `authorized_keys`, `known_hosts`). Declaration only: no directory is listed on the target.
 - **The rule.** A declared `backup.paths` entry conflicts when it equals, contains or lies
   inside a known secret path (whole path components; `/etc/ap` does not cover `/etc/app/k`).
   `src/backup.rs` `secret_backup_conflict` / `check_secret_backups`. The message names the
-  backup path and the resource id, never the secret's path or any value:
-  `backup_covers_secret: backup path … covers a file that resource … writes as a secret; …
-  (there is no override); nothing was backed up or changed`.
+  backup path and the resource id or the class of secret, never a resource's secret path or any
+  value: `backup_covers_secret: backup path … ; … (there is no override); nothing was backed up
+  or changed`.
 - **Where it is enforced (one boundary).**
-  1. `Engine::run_in_budget` (`src/engine.rs`), first statement: every caller (CLI plan and
-     apply, the approval re-plan, MCP) passes through it, in plan and apply, before the backup
-     store is made, before any copy, secret read, observation or change. Exit code 2 (schema).
+  1. The engine, when it is built (`Engine::connect_reporting`, before the connection and the
+     facts, A-06) and again first in `Engine::run_in_budget`: every caller (CLI plan and apply,
+     the approval re-plan and apply, MCP, the operate runner) passes through both. Exit code 2.
   2. The CLI gate `backup_secret_gate` (`src/main.rs`, before `risk_gate`) for bundles and
      inventories: per host, every recipe's backups against the union of the secrets of every
-     recipe that host runs, plus the secrets of recipes left out with `--skip-recipe` (they
-     count for every host). An earlier recipe's backup runs before a later recipe's resources,
-     so on the next apply it would copy what the later recipe wrote. Refused before any host is
-     contacted.
-  3. `validate` warns ("plan and apply refuse this recipe: …") and exits 0, so the refusal is
-     visible before a run. `audit` takes no backup and is not refused.
-- **Partial runs.** `secret_writes` is not filtered by `--skip` / `--skip-recipe`: leaving the
-  secret resource out does not lift the refusal.
-- **What it does not cover (documented limits).** Secrets not written by a resource of this run
-  (a secret written by another recipe in a separate run, host keys or `/etc/shadow` without a
-  `user` resource, files produced by `command`, plugins or packages) are not known and are not
-  refused; a hard link or bind mount of a secret into a backed-up tree made outside Sinter is
-  not detected. A path-class guard and encrypted backup are future candidates (RR-MIG-10).
-  With a variables file, a skipped recipe's secret paths are taken from its first host's
-  freeze.
+     recipe that host runs, plus the secrets of recipes left out with `--skip-recipe`. Without a
+     variables file those come from the recipe's model and count for every host; with one they
+     come from the model frozen for each host (`ExecutionPlan::skipped_secrets`, A-03). Refused
+     before any host is contacted.
+  3. `validate` warns ("plan and apply refuse this recipe: …") and exits 0, for each recipe on
+     its own (the cross-recipe check of a bundle is made by plan and apply, A-05). `audit` takes
+     no backup and is not refused.
+- **Partial runs.** `secret_writes` is not filtered by `--skip-resource` / `--skip-recipe`:
+  leaving the secret resource out does not lift the refusal.
+- **What it does not cover (documented limits, RR-MIG-10).** A secret no resource of the run
+  writes and that is not one of the host's own secrets above: a secret written by another recipe
+  in a separate run, a user's private key below a declared home directory, files produced by
+  `command`, plugins or packages, a key stored under another name; a hard link or bind mount of a
+  secret into a backed-up tree made outside Sinter. Encrypted backup is a future candidate.
 - **TOCTOU.** The decision reads nothing from the target: it uses the declarations only, so
   no target change between check and copy can turn a refused run into an allowed one. The
   backup's own parent and symlink checks (`src/backup.rs`, unchanged) still apply to runs that
-  are allowed.
+  are allowed; managed paths never pass through a symlinked parent (DESIGN §23).
+- **Compatibility.** A backup of `/etc`, `/etc/ssh`, a shadow file or a key file named directly
+  is refused since this change; recipes name the configuration files instead. No shipped example
+  is affected.
 - **Removed.** `PublicWarning::BackupPlaintextCopy` (kind `backup_plaintext_copy`, added in
   #7, never released) and the PRE-01 target `stat` in the file resource: a run that would have
   produced it is refused before it starts. `RebuiltHostRecovery`, `SshFingerprint` and

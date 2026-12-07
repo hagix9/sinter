@@ -3566,6 +3566,7 @@ fn run_one_target(
                 }
             };
             let mut executions = Vec::with_capacity(b.recipes.len());
+            let mut skipped: Option<BTreeMap<String, Vec<sinter::backup::SecretWrite>>> = None;
             for i in 0..b.recipes.len() {
                 let model = match models.as_mut() {
                     Some(m) => Some(
@@ -3575,6 +3576,15 @@ fn run_one_target(
                     None => None,
                 };
                 if !a.exec.unit_runs(i) {
+                    // Its secrets, as frozen for this host, still count for
+                    // the backups of the recipes that run (MIG-BACKUP-SAFETY).
+                    if let Some(m) = &model {
+                        skipped
+                            .get_or_insert_with(BTreeMap::new)
+                            .entry(target.name.clone())
+                            .or_default()
+                            .extend(m.secret_writes.iter().cloned());
+                    }
                     continue;
                 }
                 executions.push(Execution {
@@ -3588,6 +3598,7 @@ fn run_one_target(
                 resolutions: Vec::new(),
                 limit: None,
                 executions,
+                skipped_secrets: skipped.or_else(|| models.is_some().then(BTreeMap::new)),
             };
             run_executions(phase, source, plan, a, ro, progress)
         }
@@ -4236,7 +4247,17 @@ fn run_phase_vars(
     let planned = inventory_targets(&inv, limited, a, &session);
     session.end(scope_outcome(&planned));
     let mut plan = planned?;
-    // An excluded recipe has no execution, so its models have no place.
+    // An excluded recipe has no execution, so its models have no place; its
+    // secrets, as frozen for each host, still count for the backups of the
+    // recipes that run on that host (MIG-BACKUP-SAFETY).
+    let mut skipped: BTreeMap<String, Vec<sinter::backup::SecretWrite>> = BTreeMap::new();
+    for f in frozen.iter().filter(|f| !a.exec.unit_runs(f.unit)) {
+        skipped
+            .entry(f.host.clone())
+            .or_default()
+            .extend(f.model.secret_writes.iter().cloned());
+    }
+    plan.skipped_secrets = Some(skipped);
     let frozen: Vec<FrozenExecution> = frozen
         .into_iter()
         .filter(|f| a.exec.unit_runs(f.unit))
@@ -4487,6 +4508,10 @@ struct ExecutionPlan {
     /// `--limit`.
     limit: Option<Vec<String>>,
     executions: Vec<Execution>,
+    /// With a variables file: per host, the secrets of the recipes left out
+    /// with --skip-recipe, from the model frozen for that host
+    /// (MIG-BACKUP-SAFETY). `None`: taken from the recipes' own models.
+    skipped_secrets: Option<BTreeMap<String, Vec<sinter::backup::SecretWrite>>>,
 }
 
 /// Inventory mode, fail closed. Before anything connects:
@@ -4648,6 +4673,7 @@ fn inventory_targets(
         resolutions,
         limit: limit_items,
         executions,
+        skipped_secrets: None,
     })
 }
 
@@ -4930,19 +4956,25 @@ fn run_executions(
         })
         .collect();
     // A recipe left out with --skip-recipe has no execution, but an earlier
-    // run may have written its secrets: they count for every host of the run.
-    let skipped_secrets: Vec<sinter::backup::SecretWrite> = units
-        .iter()
-        .enumerate()
-        .filter(|(i, u)| !u.unfrozen && !a.exec.unit_runs(*i))
-        .flat_map(|(_, u)| u.model.secret_writes.iter().cloned())
-        .collect();
+    // run may have written its secrets. With a variables file they come per
+    // host from the model frozen for it; otherwise from the recipe's model,
+    // for every host of the run.
+    let skipped_all: Vec<sinter::backup::SecretWrite> = match &plan.skipped_secrets {
+        Some(_) => Vec::new(),
+        None => units
+            .iter()
+            .enumerate()
+            .filter(|(i, u)| !u.unfrozen && !a.exec.unit_runs(*i))
+            .flat_map(|(_, u)| u.model.secret_writes.iter().cloned())
+            .collect(),
+    };
     backup_secret_gate(
         phase,
         units,
         &plan.executions,
         &gate_models,
-        &skipped_secrets,
+        &skipped_all,
+        plan.skipped_secrets.as_ref(),
     )?;
     risk_gate(phase, a, &gate_models)?;
     let run_id = sinter::backup::new_run_id();
@@ -6205,13 +6237,15 @@ fn approval_path_check(host: &str, model: &Model, untouched: &str) -> Result<(),
 /// so on the next apply it would copy what the later recipe wrote. Refused
 /// for plan and apply before any host is contacted (audit takes no backup).
 /// Each recipe on its own is also checked by the engine. `skipped` holds the
-/// secrets of recipes left out with --skip-recipe; they count for every host.
+/// secrets of recipes left out with --skip-recipe that count for every host;
+/// `skipped_by_host` (a variables-file run) those frozen for each host.
 fn backup_secret_gate(
     phase: Phase,
     units: &[RecipeUnit],
     executions: &[Execution],
     execs: &[(String, Model)],
     skipped: &[sinter::backup::SecretWrite],
+    skipped_by_host: Option<&BTreeMap<String, Vec<sinter::backup::SecretWrite>>>,
 ) -> Result<(), SinterError> {
     if phase == Phase::Audit {
         return Ok(());
@@ -6228,6 +6262,13 @@ fn backup_secret_gate(
             .iter()
             .flat_map(|(_, m)| m.secret_writes.iter().cloned())
             .chain(skipped.iter().cloned())
+            .chain(
+                skipped_by_host
+                    .and_then(|m| m.get(host))
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            )
             .collect();
         for (unit, m) in &models {
             if let Some(msg) = sinter::backup::secret_backup_conflict(&m.backups, &secrets) {
@@ -10319,6 +10360,7 @@ resources:
                     target: target.clone(),
                     model: None,
                 }],
+                skipped_secrets: None,
             };
             FAKE_TARGETS.with(|f| *f.borrow_mut() = vec![base()].into());
             let r = run_executions(Phase::Plan, &source, plan, &a, &ro, &w.opts);

@@ -584,6 +584,10 @@ impl Engine {
         progress: Arc<dyn ProgressSink>,
         collect: Collect,
     ) -> Result<Self> {
+        // v1.18.0 MIG-BACKUP-SAFETY (audit A-06): refused before the
+        // connection and the facts, so nothing is observed either. Checked
+        // again first thing in `run_in_budget`.
+        crate::backup::check_secret_backups(&model.backups, &model.secret_writes)?;
         progress.emit(&ProgressEvent::StageStarted {
             stage: Stage::Connect,
             total: None,

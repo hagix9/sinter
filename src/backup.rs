@@ -344,11 +344,58 @@ pub fn secret_backup_conflict(backups: &[String], secrets: &[SecretWrite]) -> Op
                         s.resource
                     )
                 };
-                return Some(format!(
-                    "backup_covers_secret: backup path {b} {what}; Sinter never copies a secret in plaintext into a backup store: remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
-                ));
+                return Some(refusal(b, &what));
             }
         }
+    }
+    for b in backups {
+        if let Some(what) = system_secret(b) {
+            return Some(refusal(b, what));
+        }
+    }
+    None
+}
+
+fn refusal(b: &str, what: &str) -> String {
+    format!(
+        "backup_covers_secret: backup path {b} {what}; Sinter never copies a secret in plaintext into a backup store: remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
+    )
+}
+
+/// The directory of the SSH host private keys every host has.
+const SSH_HOST_KEY_DIR: &str = "/etc/ssh";
+
+/// Secrets known without any resource (Owner instruction #8 §5, audit A-02):
+/// the shadow files and the SSH host private keys every host has, and a path
+/// the existing secret-name classification of `discover`
+/// ([`crate::discover::secret_name`]) names as a secret, except public key
+/// material (`*.pub`, `authorized_keys`, `known_hosts`). A backup that is,
+/// contains or lies inside one is refused. Declaration only: a directory is
+/// not listed, so secrets elsewhere under a declared directory (a user's
+/// `~/.ssh`, a key under another name) are not known.
+fn system_secret(b: &str) -> Option<&'static str> {
+    if b == "/" || inside(SSH_HOST_KEY_DIR, b) {
+        return Some("covers the SSH host private keys of the host");
+    }
+    if SHADOW_FILES
+        .iter()
+        .chain(["/etc/gshadow", "/etc/gshadow-"].iter())
+        .any(|p| inside(p, b) || inside(b, p))
+    {
+        return Some("covers the shadow password files of the host");
+    }
+    let base = b.rsplit('/').next().unwrap_or(b).to_ascii_lowercase();
+    let public = base.ends_with(".pub") || base == "authorized_keys" || base == "known_hosts";
+    let secret_ancestor = std::iter::successors(Some(b), |p| {
+        p.rfind('/').filter(|&i| i > 0).map(|i| &p[..i])
+    })
+    .any(|p| {
+        let pb = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
+        let pub_p = pb.ends_with(".pub") || pb == "authorized_keys" || pb == "known_hosts";
+        !pub_p && crate::discover::secret_name(p) && !p.ends_with("/.ssh")
+    });
+    if !public && secret_ancestor {
+        return Some("is a file Sinter classifies as a secret by its name");
     }
     None
 }
@@ -1088,8 +1135,46 @@ mod tests {
         let m = secret_backup_conflict(&v(&["/opt/unrelated"]), &[sw(None)]).unwrap();
         assert!(m.contains("not known before the run"), "{m}");
         assert_eq!(secret_backup_conflict(&[], &[sw(None)]), None);
-        assert_eq!(secret_backup_conflict(&v(&["/etc"]), &[]), None);
         assert!(check_secret_backups(&[], &k).is_ok());
+    }
+
+    /// Audit A-02 / Owner instruction #8 §5: the shadow files, the SSH host
+    /// private keys and a path the existing secret-name classification names
+    /// are secrets with no resource; public key material is not.
+    #[test]
+    fn system_secrets_are_refused_without_any_resource() {
+        let v = |x: &str| vec![x.to_string()];
+        for (b, why) in [
+            ("/etc", "SSH host private keys"),
+            ("/etc/ssh", "SSH host private keys"),
+            ("/etc/shadow", "shadow password files"),
+            ("/etc/gshadow-", "shadow password files"),
+            ("/etc/ssh/ssh_host_ed25519_key", "by its name"),
+            ("/etc/pki/tls/private/site.key", "by its name"),
+            ("/root/.ssh/id_ed25519", "by its name"),
+            ("/srv/app/client.p12", "by its name"),
+        ] {
+            let m = secret_backup_conflict(&v(b), &[]).unwrap_or_else(|| panic!("{b}"));
+            assert!(
+                m.contains(why) && m.contains(&format!("backup path {b} ")),
+                "{m}"
+            );
+            assert!(m.contains("there is no override"), "{m}");
+        }
+        for b in [
+            "/etc/ssh/sshd_config",
+            "/etc/ssh/sshd_config.d",
+            "/etc/ssh/ssh_host_ed25519_key.pub",
+            "/root/.ssh/authorized_keys",
+            "/root/.ssh/known_hosts",
+            "/root/.ssh/id_ed25519.pub",
+            "/etc/nginx",
+            "/etc/passwd",
+            "/etc/shadowsocks",
+            "/var/lib/app",
+        ] {
+            assert_eq!(secret_backup_conflict(&v(b), &[]), None, "{b}");
+        }
     }
 
     #[test]

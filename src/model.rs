@@ -1126,8 +1126,9 @@ impl LoadState {
 
 /// The files the frozen resources write as secrets (see
 /// [`crate::backup::SecretWrite`]). A resource is secret when it is
-/// `sensitive`, derives sensitivity from a sensitive variable, or reads an
-/// encrypted `secret`; a `user` with `password_hash` and a `postgresql_role`
+/// `sensitive`, derives sensitivity from a sensitive variable, reads an
+/// encrypted `secret`, or reads the register or result of a secret resource
+/// (transitively); a `user` with `password_hash` and a `postgresql_role`
 /// with `password_verifier` always are. Its `when` and
 /// `state` do not matter: a later run, or the state `absent` (the backup runs
 /// before the removal), can leave the secret where a backup would copy it.
@@ -1135,9 +1136,39 @@ fn secret_writes_of(
     frozen: &[FrozenResource],
     kmod_files: &BTreeMap<String, Vec<String>>,
 ) -> Vec<crate::backup::SecretWrite> {
+    // Runtime sensitivity, conservatively and transitively (audit A-01): a
+    // resource is secret when it is sensitive itself or reads, through
+    // `registers.<name>` or `resources.<id>` anywhere it writes an
+    // expression (a template body included), a resource that is. The engine
+    // treats such values as secrets when it writes them.
+    let mut secret: Vec<bool> = frozen
+        .iter()
+        .map(|fr| fr.sensitive || fr.derived_sensitive || fr.secret.is_some())
+        .collect();
+    loop {
+        let mut grew = false;
+        for i in 0..frozen.len() {
+            if secret[i] {
+                continue;
+            }
+            let fr = &frozen[i];
+            let reads_secret = frozen.iter().zip(&secret).any(|(p, &s)| {
+                s && (fr.resource_refs.contains(&p.id)
+                    || p.register
+                        .as_ref()
+                        .is_some_and(|r| fr.register_refs.contains(r)))
+            });
+            if reads_secret {
+                secret[i] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
     let mut out = Vec::new();
-    for fr in frozen {
-        let secret = fr.sensitive || fr.derived_sensitive || fr.secret.is_some();
+    for (fr, &secret) in frozen.iter().zip(&secret) {
         let push = |out: &mut Vec<crate::backup::SecretWrite>, path: Option<String>| {
             out.push(crate::backup::SecretWrite {
                 resource: fr.id.clone(),
@@ -1167,6 +1198,15 @@ fn secret_writes_of(
             // location Sinter does not know (psql connects to the server):
             // unresolved, so every declared backup conflicts (fail closed).
             "postgresql_role" if fr.with.contains_key("password_verifier") => push(&mut out, None),
+            // System configuration types write files whose paths the model
+            // does not track; when one is secret, its files are unresolved
+            // (fail closed, audit A-04).
+            "hostname" | "locale" | "timezone" | "tuned" | "crypto_policy" | "nm_connection"
+            | "dnf_module"
+                if secret =>
+            {
+                push(&mut out, None)
+            }
             _ => {}
         }
     }

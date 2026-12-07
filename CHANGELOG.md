@@ -394,17 +394,21 @@ All notable changes to Sinter are documented in this file.
 
 - **Secrets are never backed up (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
   refuse (exit 2, `backup_covers_secret`) a recipe whose `backup.paths` entry is, contains or lies
-  inside a file that a resource of the run writes as a secret (a sensitive or secret-content
-  `file`, `template`, `file_merge`, `systemd_timer`, `sysctl`, `dnf_repository` or
-  `kernel_module`, `/etc/shadow` for a `user` with `password_hash`, and any path for a
-  `postgresql_role` with `password_verifier`, whose data directory Sinter cannot locate), before the backup store
-  is made and before any copy, secret read, observation or change. It holds on the first apply,
-  on re-applies, for `state: absent`, for a resource left out by `when`, `--skip` or
-  `--skip-recipe`, and, per host, across the recipes of a bundle or inventory run (checked before
-  any host is contacted). No override; nothing is excluded silently; `validate` warns, `audit` is
-  unchanged. Before, a re-apply copied a secret restored by the first apply into the plaintext
-  backup store. Not covered: secrets no resource of the run writes, and hard links or bind
-  mounts made outside Sinter.
+  inside a known secret, before anything is contacted and before any copy, secret read,
+  observation or change: a file that a resource of the run writes as a secret (a sensitive,
+  sensitive-variable or secret-content `file`, `template`, `file_merge`, `systemd_timer`,
+  `sysctl`, `dnf_repository` or `kernel_module`, also when its value comes from the register or
+  result of a sensitive resource; `/etc/shadow` for a `user` with `password_hash`; any path for a
+  `postgresql_role` with `password_verifier` or a sensitive system configuration resource), and
+  the host's own secrets (the shadow files, the SSH host private keys, a path named like a
+  private key). It holds on the first apply, on re-applies, for `state: absent`, for a resource
+  left out by `when`, `--skip-resource` or `--skip-recipe`, and, per host, across the recipes of a
+  bundle or inventory run (checked before any host is contacted). No override; nothing is
+  excluded silently; `validate` warns, `audit` is unchanged. Before, a re-apply copied a secret
+  restored by the first apply into the plaintext backup store. **Compatibility:** a backup of
+  `/etc`, `/etc/ssh`, a shadow file or a key file is now refused; list the configuration files
+  instead. Not covered: secrets no resource of the run writes outside those classes, and hard
+  links or bind mounts made outside Sinter.
 - **Approvals bind the resolved variables (v1.18.0 V1, DESIGN §43.4, §24.6).** A local approval
   made with `--env`, `--var` or `--expect-vars-digest` binds the environment and a keyed digest of
   every resolved value of the host; `apply --approval` with another environment, other values (also

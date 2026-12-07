@@ -9,7 +9,7 @@ use crate::audit::AuditResourceStatus;
 use crate::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
 use crate::error::SinterError;
 use crate::executor::FakeTarget;
-use crate::model::load_model;
+use crate::model::{load_model, Model};
 use crate::result::{Change, Execution};
 use crate::secret_source::{ProcessSecrets, SharedSecrets};
 use crate::secrets::{self, GeneratedIdentity};
@@ -105,6 +105,24 @@ fn engine(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> Result<Engine, Sinte
         fake_target: Some(t.clone()),
     };
     Ok(Engine::new(model, opts)?.with_secrets(fx.secrets()))
+}
+
+/// An engine built for `model` without its backups, which are then put back:
+/// a model that reaches the run unchecked, to test the run's own check.
+fn engine_unchecked(fx: &Fx, model: Model, mode: Mode, t: &FakeTarget) -> Engine {
+    let mut bare = model.clone();
+    bare.backups.clear();
+    let opts = RunOptions {
+        mode,
+        sudo: true,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t.clone()),
+    };
+    let mut e = Engine::new(bare, opts).unwrap().with_secrets(fx.secrets());
+    e.model.backups = model.backups;
+    e
 }
 
 fn run(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> RunReport {
@@ -272,7 +290,30 @@ fn on_conflict_accepts_only_the_literals() {
 /// single command (no backup store, copy, secret read, observation or
 /// change). Returns the refusal message.
 fn refused_before_anything(fx: &Fx, r: &Path, mode: Mode, t: &FakeTarget) -> String {
-    let e = engine(fx, r, mode, t).expect("the engine is built");
+    // Refused when the engine is built, before it connects or gathers facts
+    // (audit A-06): no command can have run.
+    let model = load_model(r).unwrap();
+    let opts = RunOptions {
+        mode,
+        sudo: true,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t.clone()),
+    };
+    match Engine::new(model.clone(), opts) {
+        Err(err) => {
+            assert!(
+                err.message.contains("backup_covers_secret"),
+                "{}",
+                err.message
+            );
+        }
+        Ok(_) => panic!("{:?}: the engine was built", mode),
+    }
+    // The run's own check (a model changed after the engine was built, as an
+    // approval apply's) also refuses before any command.
+    let e = engine_unchecked(fx, model, mode, t);
     let stats = e.exec_stats();
     let before = stats.snapshot().total();
     let err = match e.run() {
@@ -412,6 +453,12 @@ fn backups_covering_generated_secret_files_are_refused() {
             "{msg}"
         );
     }
+    // A sensitive system configuration resource: its files are unresolved.
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/unrelated]\nresources:\n  - id: h\n    type: hostname\n    sensitive: true\n    with: { name: snbs-host }\n",
+    );
+    let m = load_model(&r).unwrap();
+    assert!(m.secret_writes.len() == 1 && m.secret_writes[0].path.is_none());
     // Not sensitive: the generated files are not secrets; a user without
     // password_hash writes no hash.
     for (backup, resource) in [
@@ -420,7 +467,7 @@ fn backups_covering_generated_secret_files_are_refused() {
             "  - id: s\n    type: sysctl\n    with: { name: net.ipv4.ip_forward, value: \"1\" }\n",
         ),
         (
-            "/etc",
+            "/etc/passwd",
             "  - id: u\n    type: user\n    with: { name: snbs }\n",
         ),
     ] {
@@ -437,6 +484,88 @@ fn backups_covering_generated_secret_files_are_refused() {
             .warnings
             .iter()
             .any(|w| w.contains("backup_covers_secret")));
+    }
+}
+
+/// Audit A-01: a resource that writes a value read from a sensitive
+/// resource's register or result (directly, through a template body, or
+/// through another resource that read it) is a secret writer too, as the
+/// engine treats such values as secrets at run time.
+#[test]
+fn values_derived_from_a_sensitive_resource_are_secret_writes() {
+    let fx = fx();
+    std::fs::write(fx.dir.path().join("t.tmpl"), "{{ registers.g.stdout }}\n").unwrap();
+    let gen = "  - id: gen\n    type: command\n    sensitive: true\n    with: { program: /usr/bin/synthetic-gen, register: g }\n";
+    for (case, resource) in [
+        ("register", "  - id: k\n    type: file\n    depends_on: [gen]\n    with:\n      path: /etc/app/k\n      content: \"{{ registers.g.stdout }}\"\n"),
+        ("result", "  - id: k\n    type: file\n    depends_on: [gen]\n    with:\n      path: /etc/app/k\n      content: \"{{ resources.gen.changed }}\"\n"),
+        ("template body", "  - id: k\n    type: template\n    depends_on: [gen]\n    with: { path: /etc/app/k, source: t.tmpl, syntax: 2 }\n"),
+        ("transitive", "  - id: mid\n    type: command\n    depends_on: [gen]\n    with: { program: /usr/bin/synthetic-mid, args: [\"{{ registers.g.stdout }}\"], register: m }\n  - id: k\n    type: file\n    depends_on: [mid]\n    with:\n      path: /etc/app/k\n      content: \"{{ registers.m.stdout }}\"\n"),
+    ] {
+        let r = fx.recipe(&format!("backup:\n  paths: [/etc/app]\nresources:\n{gen}{resource}"));
+        let m = load_model(&r).unwrap_or_else(|e| panic!("{case}: {}", e.message));
+        assert!(
+            m.secret_writes.iter().any(|w| w.resource == "k" && w.path.as_deref() == Some("/etc/app/k")),
+            "{case}: {:?}",
+            m.secret_writes
+        );
+        assert!(m.warnings.iter().any(|w| w.contains("backup_covers_secret")), "{case}");
+        for mode in [Mode::Plan, Mode::Apply] {
+            let msg = refused_before_anything(&fx, &r, mode, &secret_target(None));
+            assert!(msg.contains("resource k "), "{case}: {msg}");
+        }
+    }
+    // The same producer not sensitive: no secret, the backup runs as before.
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: gen\n    type: command\n    with: { program: /usr/bin/synthetic-gen, register: g }\n  - id: k\n    type: file\n    depends_on: [gen]\n    with:\n      path: /etc/app/k\n      content: \"{{ registers.g.stdout }}\"\n",
+    );
+    assert!(load_model(&r).unwrap().secret_writes.is_empty());
+}
+
+/// Audit A-07: a secret path from a variable or a loop item is the frozen
+/// path; every instance of a loop counts.
+#[test]
+fn secret_paths_from_variables_and_loops_are_checked() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-BS06\n");
+    for (case, body) in [
+        ("variable", "vars:\n  dir: { value: /etc/app }\nbackup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    with:\n      path: \"{{ vars.dir }}/k\"\n      content: { secret: secrets/k.age }\n"),
+        ("loop", "backup:\n  paths: [/etc/app/b]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    loop: [a, b]\n    with:\n      path: \"/etc/app/{{ item }}\"\n      content: x\n"),
+    ] {
+        let r = fx.recipe(body);
+        let m = load_model(&r).unwrap_or_else(|e| panic!("{case}: {}", e.message));
+        assert!(m.warnings.iter().any(|w| w.contains("backup_covers_secret")), "{case}: {:?}", m.secret_writes);
+        for mode in [Mode::Plan, Mode::Apply] {
+            refused_before_anything(&fx, &r, mode, &secret_target(None));
+        }
+    }
+}
+
+/// Audit A-02: the host's own secrets (shadow files, SSH host private keys)
+/// are refused with no resource that writes them, before anything runs.
+#[test]
+fn backups_of_the_hosts_own_secrets_are_refused_before_anything_runs() {
+    let fx = fx();
+    for backup in [
+        "/etc/ssh",
+        "/etc",
+        "/etc/shadow",
+        "/etc/ssh/ssh_host_rsa_key",
+    ] {
+        let r = fx.recipe(&format!(
+            "backup:\n  paths: [{backup}]\nresources:\n  - id: c\n    type: file\n    with: {{ path: /etc/app/c.conf, content: x }}\n"
+        ));
+        let m = load_model(&r).unwrap();
+        assert!(
+            m.warnings
+                .iter()
+                .any(|w| w.contains("backup_covers_secret")),
+            "{backup}"
+        );
+        for mode in [Mode::Plan, Mode::Apply] {
+            let msg = refused_before_anything(&fx, &r, mode, &secret_target(None));
+            assert!(msg.contains(&format!("backup path {backup} ")), "{msg}");
+        }
     }
 }
 
@@ -463,9 +592,21 @@ fn a_secret_left_out_of_the_run_still_refuses_the_backup() {
             fault: None,
             fake_target: Some(secret_target(Some(b"sinter-canary-secret-BS03\n"))),
         };
-        let e = Engine::new(model.clone(), opts)
-            .unwrap()
-            .with_secrets(fx.secrets());
+        let built = Engine::new(model.clone(), opts);
+        assert!(
+            built
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.message.contains("backup_covers_secret")),
+            "{:?}: the engine was built",
+            mode
+        );
+        let e = engine_unchecked(
+            &fx,
+            model.clone(),
+            mode,
+            &secret_target(Some(b"sinter-canary-secret-BS03\n")),
+        );
         let stats = e.exec_stats();
         let before = stats.snapshot().total();
         let err = match e.run() {
