@@ -358,7 +358,7 @@ pub fn secret_backup_conflict(backups: &[String], secrets: &[SecretWrite]) -> Op
 
 fn refusal(b: &str, what: &str) -> String {
     format!(
-        "backup_covers_secret: backup path {b} {what}; Sinter never copies a secret in plaintext into a backup store: remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
+        "backup_covers_secret: backup path {b} {what}; Sinter refuses backups that overlap with known secret paths identified by its safety checks (the backup store is plaintext): remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
     )
 }
 
@@ -1179,6 +1179,12 @@ mod tests {
                 "{m}"
             );
             assert!(m.contains("there is no override"), "{m}");
+            // BS-C01: the message claims only what the check does.
+            assert!(
+                m.contains("refuses backups that overlap with known secret paths")
+                    && !m.contains("never copies"),
+                "{m}"
+            );
         }
         for b in [
             "/etc/ssh/sshd_config",

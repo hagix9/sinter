@@ -115,6 +115,12 @@ fn assert_refused(o: &Output, needle: &str) {
     assert!(all.contains("backup_covers_secret"), "{all}");
     assert!(all.contains(needle), "{all}");
     assert!(all.contains("nothing was backed up or changed"), "{all}");
+    // BS-C01: the message states only what the check guarantees.
+    assert!(
+        all.contains("refuses backups that overlap with known secret paths")
+            && !all.contains("never copies"),
+        "{all}"
+    );
     assert!(!all.contains(CANARY), "{all}");
 }
 
