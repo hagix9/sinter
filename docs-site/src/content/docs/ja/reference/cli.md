@@ -236,10 +236,10 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 | `--include-secret <abs path>` | ファイルまたはディレクトリ（再帰的に走査、深さ 16 まで）。繰り返し指定可、最大 128。UTF-8、空白と非 ASCII 可、glob は不可。 |
 | `--exclude-secret <glob>` | ルートからの相対（1 つの成分の中の `*`、`?`、`[…]`、成分全体としての `**`）。繰り返し指定可、最大 128。除外が優先。 |
 | `--include-password-hash <user>` | パスワードハッシュと有効期限の欄を収集するローカルユーザー（`getent -s files shadow` の 1 レコード）。繰り返し指定可、最大 64。 |
-| `--allow-private-keys` | 秘密鍵（SSH のユーザー鍵とその他の秘密鍵ファイル）を許可します。ないと、明示した鍵は実行を拒否し、ディレクトリ内の鍵は除外します。 |
+| `--allow-private-keys` | 秘密鍵（SSH のユーザー鍵とその他の秘密鍵ファイル）を許可します。ないと、明示した鍵は実行を拒否し、ディレクトリ内の鍵は除外します。root でのログインか `--sudo` が必要です（sshd のホスト鍵の集合を `sshd -T` で読み、読めなければ実行を拒否します）。 |
 | `--allow-host-keys` | SSH ホスト秘密鍵を許可します。`--allow-private-keys`、`--secret-purpose restore`、インベントリのホスト名（`--host` は不可）も必要です。同じサーバーの移行・復旧専用。 |
 | `--secret-purpose restore\|deploy` | `preview` と `encrypt` で必須。`restore`: 同じサーバー（移行・復旧）。`deploy`: 別の新しいサーバー。その成果物から復元時にホスト鍵やユーザーのパスワードのエントリが出ることはありません。 |
-| `--recipient <age1…>`、`--recipients-file <file>` | 明示した age recipient だけ（1–16。`recipients.txt` は探しません）。秘密鍵、ホスト鍵、パスワードハッシュを選ぶ場合、すべての recipient が root 所有の `/etc/sinter/discover-recipients`（macOS は `/private/etc/sinter/discover-recipients`）に載っている必要があります。 |
+| `--recipient <age1…>`、`--recipients-file <file>` | 明示した age recipient だけ（1–16。`recipients.txt` は探しません）。すべての暗号化収集で、すべての recipient が root 所有の `/etc/sinter/discover-recipients`（macOS は `/private/etc/sinter/discover-recipients`）に載っている必要があります。ファイルがなければ接続前に拒否します。 |
 | `--secrets-output <file.age>` | 成果物（存在してはならない。モード 0600）と sidecar `<file.age>.meta.json`。`encrypt` で必須。 |
 | `--output <file.yaml>` | 上記の平文のレシピ候補。`--secrets-output` か `preview` の場合は省略可。 |
 | `--snapshot <file>` | 1 つの `sinter-discover-snapshot/1` JSON ファイル（モード 0600、存在してはならない）。 |
@@ -269,7 +269,8 @@ sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LA
                (--recipient <age1…>… | --recipients-file <FILE>)
                (--expect-sha256 <HEX> | --expect-artifact-id <HEX>)
                [--secret-purpose restore|deploy] [--allow-private-keys] [--allow-host-keys]
-               [--confirm-source-host-key <SHA256:…>] [--allow-overwrite] [--allow-setid]
+               [--confirm-source-host-key <SHA256:…>] [--rebuilt-host-recovery <SHA256:…>]
+               [--allow-overwrite] [--allow-setid]
                [--map-path <SRC=DST>]… [--map-owner <SRC=DST>]… [--map-group <SRC=DST>]…
                [--owner-by-id] [--users existing-only] [--select <PATH>]… [--selinux-relabel]
 ```
@@ -288,7 +289,10 @@ sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LA
 `restore-recipe` は新しいディレクトリにレシピ候補 `restore.yaml`、`restore-report.json`、
 再暗号化した `secrets/*.age` を書きます。pin（`--expect-sha256` または
 `--expect-artifact-id`）が 1 つ必須で、ホスト鍵のエントリには `--confirm-source-host-key`
-が必要です。終了コード: 0 書いた。2 使い方の誤り、不正または一致しない成果物、pin が
+が必要です。`--rebuilt-host-recovery` は、同じホストの machine id 検査の代わりに、ホスト鍵の
+エントリを再構築したマシンの新しいホスト鍵に固定します（`plan` に WARNING を出し、`deploy`
+では使えません）。root 所有の recipient の allow-list にすべての `--recipient` が載っている
+必要があり、復号の前に検査します。終了コード: 0 書いた。2 使い方の誤り、不正または一致しない成果物、pin が
 ない、許可が拒否された。5 操作の失敗。エラーのときは何も公開しません。
 [移行と復旧](/ja/guides/migration/#復元) を参照してください。
 

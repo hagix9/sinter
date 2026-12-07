@@ -318,10 +318,10 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 | `--include-secret <abs path>` | A file or a directory (walked recursively, depth ≤ 16); repeatable, ≤ 128. UTF-8, spaces and non-ASCII allowed, no globs. |
 | `--exclude-secret <glob>` | Relative to the roots (`*`, `?`, `[…]` inside one component, `**` as a whole component); repeatable, ≤ 128; exclusion wins. |
 | `--include-password-hash <user>` | A local user whose password hash and aging fields are collected (one `getent -s files shadow` record); repeatable, ≤ 64. |
-| `--allow-private-keys` | Permit private keys (SSH user keys and other private-key files). Without it a named key refuses the run and a key inside a directory is excluded. |
+| `--allow-private-keys` | Permit private keys (SSH user keys and other private-key files). Without it a named key refuses the run and a key inside a directory is excluded. Needs a root login or `--sudo`: the sshd host key set is read with `sshd -T`, and the run is refused when it cannot be read. |
 | `--allow-host-keys` | Permit SSH host private keys; also needs `--allow-private-keys`, `--secret-purpose restore` and an inventory host name (not `--host`). Same-server migration or recovery only. |
 | `--secret-purpose restore\|deploy` | Required with `preview` and `encrypt`. `restore`: the same server (migration or recovery). `deploy`: a new, different server; its artifact never yields host-key or user password entries at restore. |
-| `--recipient <age1…>`, `--recipients-file <file>` | Explicit age recipients only, 1–16 (no `recipients.txt` search). With a private-key, host-key or password-hash selection every recipient must be listed in the root-owned `/etc/sinter/discover-recipients` (macOS `/private/etc/sinter/discover-recipients`). |
+| `--recipient <age1…>`, `--recipients-file <file>` | Explicit age recipients only, 1–16 (no `recipients.txt` search). For every encrypted collection every recipient must be listed in the root-owned `/etc/sinter/discover-recipients` (macOS `/private/etc/sinter/discover-recipients`); without the file the run is refused before contact. |
 | `--secrets-output <file.age>` | The artifact (must not exist; mode 0600) and its sidecar `<file.age>.meta.json`. Required with `encrypt`. |
 | `--output <file.yaml>` | The plaintext candidate recipe as above; optional with `--secrets-output` or `preview`. |
 | `--snapshot <file>` | One `sinter-discover-snapshot/1` JSON file (mode 0600, must not exist). |
@@ -355,7 +355,8 @@ sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LA
                (--recipient <age1…>… | --recipients-file <FILE>)
                (--expect-sha256 <HEX> | --expect-artifact-id <HEX>)
                [--secret-purpose restore|deploy] [--allow-private-keys] [--allow-host-keys]
-               [--confirm-source-host-key <SHA256:…>] [--allow-overwrite] [--allow-setid]
+               [--confirm-source-host-key <SHA256:…>] [--rebuilt-host-recovery <SHA256:…>]
+               [--allow-overwrite] [--allow-setid]
                [--map-path <SRC=DST>]… [--map-owner <SRC=DST>]… [--map-group <SRC=DST>]…
                [--owner-by-id] [--users existing-only] [--select <PATH>]… [--selinux-relabel]
 ```
@@ -382,7 +383,11 @@ Two interactions with the commands above:
   directory with the candidate `restore.yaml`, `restore-report.json` and the
   re-encrypted `secrets/*.age`; one pin (`--expect-sha256` or
   `--expect-artifact-id`) is mandatory; `--confirm-source-host-key` is
-  required for host-key entries. Exit codes: 0 written; 2 usage, invalid or
+  required for host-key entries; `--rebuilt-host-recovery` pins host-key
+  entries to a rebuilt machine's new host key instead of the same-host
+  machine-id check (prints a WARNING in `plan`, never for `deploy`); the
+  root-owned recipient allow-list must list every `--recipient`, checked
+  before decryption. Exit codes: 0 written; 2 usage, invalid or
   mismatched artifact, missing pin, refused permission; 5 operation failed;
   nothing is published on an error. See
   [Migration and recovery](/en/guides/migration/#restore).

@@ -49,7 +49,11 @@ separate, explicit mode (`--secrets encrypt`), and even then:
   (`/home/alice/.ssh/id_ed25519`) and for a whole directory
   (`/home/alice/.ssh/`) alike. Without it, an explicitly named key refuses the
   run before contact, and a key found inside a directory is left out and
-  listed;
+  listed. `--allow-private-keys` needs a root login or `--sudo` (the sshd
+  host key set is read with `sshd -T`, see
+  [SSH host keys](#ssh-host-keys-same-server-only)). What Sinter recognises
+  as a private key, and what it cannot, is listed under
+  [Key detection and its boundary](#key-detection-and-its-boundary);
 - **SSH host private keys** (`/etc/ssh/ssh_host_*_key`) need an **additional**
   permission, `--allow-host-keys`, together with `--allow-private-keys` and
   `--secret-purpose restore` (see [SSH host keys](#ssh-host-keys-same-server-only));
@@ -159,13 +163,17 @@ sinter discover web1 --sudo \
   writes a migration and recovery procedure text (English and Japanese) from
   fixed templates. Neither contains a secret, a path of an encrypted entry or
   a user name of an encrypted selection.
-- **Recipient allow-list.** When the selection includes
-  `--allow-private-keys`, `--allow-host-keys` or `--include-password-hash`,
-  the root-owned file `/etc/sinter/discover-recipients` on the controller
-  (macOS: `/private/etc/sinter/discover-recipients`) must exist and list every
-  recipient (one `age1…` per line); without it the run is refused (exit 2).
-  When the file exists it is enforced for every encrypted collection. There
-  is no option or variable to move it.
+- **Recipient allow-list.** Every encrypted collection (`--secrets
+  encrypt`, whatever the selection and permissions) needs the root-owned file
+  `/etc/sinter/discover-recipients` on the controller (macOS:
+  `/private/etc/sinter/discover-recipients`) listing every recipient (one
+  `age1…` per line); a missing, empty, unsafe or malformed file, or a
+  recipient not listed, refuses the run before contact (exit 2), so nothing is
+  read. `restore-recipe` re-encrypts only to recipients of the same file,
+  checked before anything is decrypted. There is no option or variable to move
+  it. The allow-list is an additional layer: it does not replace
+  `--allow-private-keys`, and it is what keeps content the rules below cannot
+  classify going only to recipients you listed.
 
 ### Exit codes of an encrypted collection
 
@@ -189,7 +197,8 @@ automatic retry.
   collected with the same options. Public files need no permission; private
   keys need `--allow-private-keys` (classification fails closed: any file
   below `.ssh` or `.gnupg` that is not a known public name, `id_*`, `*.key`,
-  `*.pem` and similar, and content that looks like a private key anywhere).
+  `*.pem` and similar, and content that looks like a private key anywhere;
+  see [Key detection and its boundary](#key-detection-and-its-boundary)).
 - Files inside another account's home are read **as that account**, so a
   user cannot make Sinter read something that user could not read already.
 - At restore, `.ssh` rules are checked: the `.ssh` directory owned by the
@@ -205,17 +214,42 @@ automatic retry.
 Host private keys identify the **server** to every client. Sinter treats them
 separately from user keys:
 
+- **What is a host key.** `/etc/ssh/ssh_host_*_key` and `/etc/krb5.keytab`;
+  every `HostKey` of the effective sshd configuration (`sshd -T`, read as
+  root whenever `--allow-private-keys` is given; if it cannot be read the
+  collection is refused, never relaxed); private key material of any format
+  anywhere under `/etc/ssh` (DER included); and an OpenSSH private key whose
+  embedded public key is the source host key Sinter connected to, wherever it
+  lies. Such a file is never collected or restored as an ordinary private key.
 - **Collection** needs `--allow-private-keys` **and** `--allow-host-keys`
   **and** `--secret-purpose restore`, and a host addressed by a specific
   inventory name (refused under `--host`, whose label is the generic
   `cli-host`, and under `inventory-host`). The SSH host key fingerprint and
-  `/etc/machine-id` of the source are recorded inside the encryption.
+  `/etc/machine-id` of the source are recorded inside the encryption; when
+  `/etc/machine-id` cannot be read, the collection is refused.
 - **Restore** needs `--allow-private-keys --allow-host-keys` again, purpose
   `restore`, `--target-host` equal to the source's label **and**
   `--confirm-source-host-key SHA256:…` equal to the recorded fingerprint
-  (shown by the confirmation and by `inspect`). `plan` compares the recorded
-  machine id with the target's and refuses on a mismatch (only `match`,
-  `mismatch` or `unavailable` is shown, never the value).
+  (shown by the confirmation and by `inspect`). There are two separate paths:
+  - **Same host** (default): `plan` requires the target's SSH host key to be
+    the recorded source key and compares the recorded machine id with the
+    target's: only `match` is accepted. A different host key, a different
+    machine id, an unreadable target machine id, or an approval path refuses
+    before any change (the value is never shown).
+  - **Rebuilt host** (`restore-recipe --rebuilt-host-recovery SHA256:…`, the
+    rebuilt machine's current host key as you verified it in `known_hosts`):
+    the recipe is pinned to that key (`source_host.recovery`), and `plan`
+    refuses any other host. The machine id is **not** compared (a rebuilt
+    machine has a new one), and `plan` prints a `WARNING: rebuilt-host
+    recovery` note: Sinter cannot prove cryptographically that the target is
+    the same server; the binding is your `known_hosts` entry and the pinned
+    key.
+- The class of each entry is decided from the recorded class, the source
+  path, the **mapped target path** and the content, and the strictest wins.
+  A host key is never written to another path (`--map-path` →
+  `host_identity_remapped`), and a key mapped onto a host key path
+  (`/etc/ssh/ssh_host_*_key`, `/etc/krb5.keytab`, any key under `/etc/ssh`)
+  is a host key at the target and follows these rules.
 - Host keys are for **same-server migration or recovery only**. They are
   **never restored for a clone, an additional server or purpose `deploy`**.
 
@@ -229,7 +263,10 @@ may be compromised.
 :::
 
 When the rebuilt machine has a new host key, update `known_hosts` for its
-label deliberately before `plan`; a recipe cannot do that for you.
+label deliberately before `plan`, and give that key to
+`--rebuilt-host-recovery`; a recipe cannot do that for you. A recipe you edit
+by hand is your own declaration: Sinter checks `source_host` when it is
+present, but a hand-written `file` resource without it is an ordinary file.
 
 Verified on a real host (Rocky Linux 10.2 aarch64 with SELinux enforcing,
 v1.18.0 development line): collection of an explicitly named host key, and
@@ -240,9 +277,9 @@ the key, its mode, owner and SELinux context were unchanged. On that host
 the parent-directory check trusts that attribute and the SELinux label by
 exact name only, and still refuses ACLs, `trusted.*` and every other
 `security.*` attribute. **Not verified:** writing a host key whose content
-differs from the one on the host into `/etc/ssh`, the machine-id mismatch
-display on a real host (unit tests only), and any other OS. A mapped path is
-always refused for host keys (`host_identity_remapped`).
+differs from the one on the host into `/etc/ssh` (the rebuilt-host path is
+covered by unit tests only so far), and any other OS. The machine-id mismatch
+refusal was shown on that host with a synthetic machine id.
 
 ## Password hashes
 
@@ -464,12 +501,44 @@ The supported targets stay those of
 [Supported Platforms](/en/compatibility/platforms/); the controller may also be
 macOS. For this feature, only **Rocky Linux 10 (aarch64, native
 virtualization)** has been measured on a real host so far, on the v1.18.0
-development line. Rocky Linux 9, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04
-(where `coreutils` and `sudo` are the Rust implementations), x86_64 and RHEL
-are **not measured** for encrypted collection and restore yet; a command
-form that was not measured on an OS makes the dependent feature refuse there
-rather than guess. The user-installed RPM package list is **not verified**
-and not collected on the Red Hat family (`unsupported profile packages`).
+development line. Encrypted collection (`--secrets preview|encrypt`) and the
+expiry fence of `password_locked` / `password_aging` check the target's OS
+id, major version and architecture against the measured list before any of
+their commands runs, and refuse elsewhere (`… has not been measured for this
+feature`); an OS or architecture that cannot be determined is refused the
+same way. Rocky Linux 9, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04 (where
+`coreutils` and `sudo` are the Rust implementations), Rocky Linux 10 on
+x86_64 and RHEL are therefore refused until they are measured. The
+user-installed RPM package list is **not verified** and not collected on the
+Red Hat family (`unsupported profile packages`).
+
+## Key detection and its boundary
+
+The same rules classify a file at collection and at `restore-recipe` (on the
+source path, the mapped target path and the content):
+
+- **By name:** below `.ssh` or `.gnupg` (except the public names), `id_*`,
+  `*.key`, `*.pem`, `*.p8`, `*.pk8`, `*.der`, `*.p12`, `*.pfx`, `*.pkcs12`,
+  `*.jks`, `*.jceks`, `*.ks`, `*.keystore`, `*.bks`, `*.bcfks`, `*.uber`,
+  `*.pvk`, `*.ppk`, `*.keytab`, and the base names `keystore`, `key3.db`,
+  `key4.db`, `secring.gpg`, `secring.skr`.
+- **By content:** any armoured private key (`-----BEGIN … PRIVATE KEY-----`
+  of every type, OpenSSH, PGP, the ssh.com `---- BEGIN SSH2 ENCRYPTED PRIVATE
+  KEY ----`, any case, without an END line or with CRLF), PuTTY key files, age
+  and age-plugin identities, WireGuard `PrivateKey =`, Kerberos keytabs, Java
+  JKS / JCEKS, Microsoft PVK, SSH 1 key files, NSS `key4.db` / `key3.db`, DER
+  PKCS#1 / PKCS#8 / SEC1 keys and encrypted PKCS#8 (PBES1, PBES2, PKCS#12
+  PBE), also with bytes appended, PKCS#12 / PFX (DER or BER), the same inside
+  a UTF-16 text, and base64-wrapped keys (a kubeconfig `client-key-data`, a
+  Kubernetes Secret, a property, a wrapped or indented block).
+- **Not detected** (so collected as plain unless a name rule applies): a
+  Bouncy Castle BKS / BCFKS / UBER store or a PKCS#11 token file under
+  another name, a proprietary or unknown key store, an OpenPGP binary secret key outside
+  `.gnupg`, a compressed or archived key, base64 inside base64, URL-safe
+  base64, and raw key bytes without any structure. Arbitrary content cannot
+  be proven key-free; this boundary is why the recipient allow-list is
+  required for every encrypted collection. Name the files you need and use
+  `--exclude-secret` for a tree you do not want to collect.
 
 ## See also
 

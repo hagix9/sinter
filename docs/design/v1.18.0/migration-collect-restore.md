@@ -1450,3 +1450,126 @@ Known limitations added to §12.4 by this audit:
   a run, the whole collection ends with exit 5 and a write-failure message;
   nothing is published, but a long run is lost (P0 RECHECK R-1). Splitting
   roots into several runs avoids it.
+
+## 23. MIG-R1 safety boundary corrections (Owner instruction #6)
+
+Source: the MIG-E independent audit (CONDITIONAL GO; findings F-01..F-08, CA-1..CA-4)
+and Owner decisions D-1..D-9. This section supersedes the statements of §12.4 and §22
+named below; those sections are kept unchanged as the record of the earlier state. No
+safety condition was weakened; every change adds a refusal or a stricter class.
+
+### 23.1 One classifier for collection and restore (F-01, CA-1)
+
+`src/collect_class.rs` is the only classifier. `restore_recipe.rs` no longer has its own
+path or content rule. The class of an entry is the strictest of: the class recorded in the
+artifact, `path_class(source path)`, `path_class(mapped target path)`,
+`content_class(source path, bytes, source host key)` and
+`content_class(target path, bytes, source host key)`. The order is
+Plain < PrivateKey < PasswordHash, and restore ranks HostIdentity highest (`stricter`).
+
+Content rules (each on the raw bytes, on a UTF-16 text narrowed to bytes, and on every
+base64 segment of ≥ 64 characters, whitespace allowed inside a segment):
+
+- armour: `BEGIN` in any case after ≥ 4 dashes (one optional space), label up to the next
+  dash or line end containing `PRIVATE KEY` (OpenSSH, PKCS#1/#8, EC, DSA, PGP, ssh.com,
+  `ENCRYPTED PRIVATE KEY`), no END line needed;
+- DER: PKCS#1 RSA, PKCS#8 v1/v2, SEC1, EncryptedPrivateKeyInfo with a PBES1, PBES2 or
+  PKCS#12-PBE algorithm; trailing bytes after the first SEQUENCE are allowed (supersedes
+  §22 LOW-2 "exactly one DER SEQUENCE" and the PBES1 limitation of §22);
+- PKCS#12 / PFX in DER or BER (indefinite lengths);
+- magic: JKS `FEEDFEED`, JCEKS `CECECECE`, PVK `1EF1B5B0`, SSH 1
+  `SSH PRIVATE KEY FILE FORMAT`, Kerberos keytab `0501`/`0502`, NSS `key4.db` (SQLite with
+  `nssPrivate`), NSS `key3.db` (Berkeley DB magic with `global-salt` or `password-check`);
+- text: PuTTY `PuTTY-User-Key-File-`, `AGE-SECRET-KEY-1`, `AGE-PLUGIN-` (any case),
+  WireGuard `PrivateKey =`.
+
+Names add `.pk8 .pkcs12 .jceks .ks .bks .bcfks .uber .pvk .ppk .keytab` and the base names
+`keystore`, `key3.db`, `key4.db`, `secring.gpg`, `secring.skr`.
+
+### 23.2 Unknown-format boundary
+
+Arbitrary content cannot be proven key-free. Not detected by content: BKS / BCFKS / UBER
+(no stable magic), PKCS#11 token files, proprietary stores, an OpenPGP binary secret key
+outside `.gnupg`, compressed or archived keys, nested base64, URL-safe base64 and raw key
+bytes. Sinter does **not** claim that every private key is refused by default. The
+compensating layer is the mandatory recipient allow-list (23.3): anything the classifier
+misses still goes only to recipients the controller's root listed. A stricter option
+(refusing every binary that cannot be classified in a recursive collection) would reject
+ordinary data; it is an Owner decision, not implemented.
+
+Negative corpus (MIG-R1, release build): 17 385 readable macOS system files, 6 matches,
+all of which literally contain key-format markers (`ssh`, `ssh-add`, `ssh-keygen` embed
+armour strings; three libmagic files contain the format patterns). No DER, base64 or binary
+false positive. The §22 figure (17 777 files, 0 matches) was for the DER rule alone.
+
+### 23.3 Recipient allow-list mandatory (D-7, §4.2)
+
+`AllowList::check(recipients, mandatory = true)` for every encrypted collection (also
+`--secrets encrypt` without keys or hashes) and for `restore-recipe` re-encryption. Unset
+(missing file), empty file, unsafe owner or mode, malformed line, or a recipient not listed
+(also one of several) refuses with exit 2 before any connection or decryption. A valid file
+listing every recipient passes. Supersedes "mandatory for keys and hashes" of §4.2 / DESIGN
+§46.8.
+
+### 23.4 Host identity (F-02, F-07, CA-2)
+
+- HostIdentity: `/etc/ssh/ssh_host_*_key`, `/etc/krb5.keytab`, private key content of any
+  format under `/etc/ssh/` (DER included), every `HostKey` path of `sshd -T`, and an
+  OpenSSH private key whose embedded public key has the fingerprint of the source host key
+  Sinter connected to (`openssh_public_fingerprint`).
+- `sshd -T`: `CollectQuery::SshdHostKeys`, fixed argv `/usr/sbin/sshd -T`, read-only, run
+  only when `--allow-private-keys` is given and only as root (root login or `--sudo`);
+  exit 0, not truncated, at least one `hostkey` line with an absolute path, else the run is
+  refused ("the sshd HostKey set could not be determined"); without root the permission is
+  refused. The paths join the inode set of host keys. Functional restriction: non-root
+  `--allow-private-keys` is no longer possible (Owner decision OD-R1-2).
+- Restore: a HostIdentity entry whose target differs from its source path (mapped or not)
+  is refused (`host_identity_remapped`); a PrivateKey entry mapped onto a host-identity path
+  becomes HostIdentity at the target (23.1) and is refused or bound like one.
+- Hand-written recipes: the `file` resource is unchanged; `source_host` is checked when
+  present. A hand-written `file` that writes a host key without `source_host` is the
+  operator's own declaration (documented limitation; normal file resource semantics kept).
+
+### 23.5 Same-host restore and rebuilt-host recovery (F-04, F-08)
+
+- Collection refuses host identity when `/etc/machine-id` cannot be read (after the
+  confirmation, before any file is read).
+- Same host (default): recipe `source_host: { ssh_host_key_sha256, machine_id: <secret> }`
+  (null refused at validation). Plan refuses unless the target's host key equals the
+  recorded key **and** the machine id matches; `mismatch` and `unavailable` refuse.
+  Supersedes the earlier "unavailable is shown" behaviour.
+- Rebuilt host: `restore-recipe --rebuilt-host-recovery SHA256:T` (T = the rebuilt
+  machine's current key, verified by the operator in `known_hosts`; T must differ from the
+  recorded key; refused when no host-identity entry is restored and for purpose `deploy`).
+  Recipe `source_host: { ssh_host_key_sha256: S, machine_id: null, recovery:
+  { target_ssh_host_key_sha256: T } }`, a `# REBUILT-HOST RECOVERY` header comment and the
+  report fields `host_identity_path` / `rebuilt_target_ssh_host_key_sha256`. Plan accepts
+  only a target whose key is T (or S), never compares the machine id, and prints
+  `WARNING: rebuilt-host recovery … not proven cryptographically`. Host-key verification is
+  never bypassed (the connection still uses strict `known_hosts`).
+- Formal acceptance condition: a real-host recovery onto a machine with a different host
+  key (not run in MIG-R1; it changes the VM's host key).
+
+### 23.6 Measured-environment gate (F-03, CA-3, D-2, D-3)
+
+`collect::measured_env(list, os_id, version_id major, arch)`; lists in code:
+`COLLECT_MEASURED` and `accounts::FENCE_MEASURED_OS`, both `[("rocky", "10", "aarch64")]`.
+Checked first in `collect_inner` (before the recording check, `getent`, `find`, `stat`,
+`getfacl`, `getfattr`, `dd`, `sudo -n -l` or `sshd -T`) and in the expiry-fence
+precondition. An id, version or arch that is missing or has characters outside the
+expected set is "could not be determined" and refused. A matching major on another
+architecture (Rocky Linux 10 x86_64) is refused. Ordinary Sinter features are not gated.
+Adding an environment requires a measurement per the acceptance addendum ADDENDUM-MIG-R1
+and a code change.
+
+### 23.7 Superseded statements
+
+| Earlier text | Now |
+|---|---|
+| §12.4 / §22: PKCS#12, JKS, proprietary formats not detected | PKCS#12 and JKS/JCEKS detected; proprietary formats still not (23.2) |
+| §12.4 / §22: host key outside `/etc/ssh` is `private_key` | HostIdentity when it is an `sshd -T` HostKey or its public key is the source host key; other copies stay PrivateKey |
+| §22: PBES1 PKCS#8 not detected | detected |
+| §22 LOW-2: exactly one DER SEQUENCE | trailing data allowed |
+| §4.2: allow-list for keys and hashes | for every encrypted collection and restore-recipe |
+| §7 / §11: machine-id `unavailable` shown | refused (same host); rebuilt host uses 23.5 |
+| "a form not measured on an OS refuses" (stated, not enforced) | enforced by 23.6 |

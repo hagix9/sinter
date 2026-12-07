@@ -315,7 +315,8 @@ All notable changes to Sinter are documented in this file.
   named with `--include-password-hash` into one standard age file (`--secrets-output FILE.age`,
   `sinter-collect/1` inside, plus a plaintext sidecar with the ciphertext SHA-256 and no host,
   path or user name). Encryption runs on the controller to explicit recipients (1–16; a
-  root-owned allow-list `/etc/sinter/discover-recipients` is mandatory for keys and hashes);
+  root-owned allow-list `/etc/sinter/discover-recipients` is mandatory; MIG-R1 made it so for
+  every encrypted collection);
   the managed host needs no age and never receives an identity; no plaintext temporary file,
   no plaintext fallback; every run asks for a `/dev/tty` confirmation. The default is unchanged
   (`--secrets exclude`, nothing secret collected). SSH private keys need `--allow-private-keys`
@@ -329,8 +330,8 @@ All notable changes to Sinter are documented in this file.
   packages stay unsupported until the cache-only query is measured read-only.
   Decrypted metadata per artifact is bounded to 64 MiB (writer and reader); the shadow name
   rule also covers rotated and date-stamped copies; armour-less DER private keys (PKCS#1,
-  PKCS#8 incl. PBES2/PKCS#12 PBE, SEC1) are detected by content (PBES1-encrypted PKCS#8 is a
-  known limitation). A write error during collection is fatal (exit 5, nothing published).
+  PKCS#8 incl. PBES2/PKCS#12 PBE, SEC1) are detected by content (PBES1-encrypted PKCS#8 was a
+  known limitation until MIG-R1). A write error during collection is fatal (exit 5, nothing published).
 - **`security.sehash` is trusted like `security.selinux` in the ancestor check (v1.18.0
   MIG-E R3).** By exact name only, for apply, plan and encrypted collection: the
   `security.*` namespace needs CAP_SYS_ADMIN to write, and the attribute (written by
@@ -355,6 +356,23 @@ All notable changes to Sinter are documented in this file.
   `backup.paths` covering a secret file gives a validate/plan warning. Secret collection and
   restore are local CLI only: not MCP or WebMCP tools and not reachable through `sinter serve`,
   the tunnel or Tunnel apply. Real-host measurement so far: Rocky Linux 10 aarch64 only.
+- **Migration safety corrections (v1.18.0 MIG-R1).** One classifier now serves collection and
+  `restore-recipe` (source path, mapped target path, content and recorded class; the strictest
+  wins). It also detects PBES1-encrypted PKCS#8, PKCS#12 / PFX in BER, JKS / JCEKS, PVK, PuTTY,
+  ssh.com, SSH 1, NSS `key3.db` / `key4.db`, Kerberos keytabs, age plugin identities, keys with
+  trailing data, UTF-16 text and base64-wrapped keys (kubeconfig `client-key-data`), plus more
+  key-store names; unknown formats are a documented limitation. Every `HostKey` of `sshd -T`
+  (read as root whenever `--allow-private-keys` is given; refused when unreadable), any private
+  key under `/etc/ssh` and a key whose public half is the source host key are host identities;
+  mapping a key onto a host-identity path is refused like remapping one. The recipient
+  allow-list is mandatory for every encrypted collection and for `restore-recipe` (checked
+  before anything is read or decrypted). Host-identity restore is strictly same-host (recorded
+  host key and a matching machine id; a different key, a mismatch or an unavailable machine id
+  refuses; collection refuses when `/etc/machine-id` is unreadable); a rebuilt machine uses the
+  separate `restore-recipe --rebuilt-host-recovery SHA256:…` path (pinned new host key, machine
+  id not compared, WARNING in plan). Encrypted collection and the `password_locked` /
+  `password_aging` expiry fence refuse on any OS id, major version or architecture not measured
+  (Rocky Linux 10 aarch64 only so far) or not determinable.
 
 ### Changed
 

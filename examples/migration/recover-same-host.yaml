@@ -1,5 +1,5 @@
-# Recovery of the SAME server (rebuilt machine, same inventory name),
-# including its SSH host keys.
+# Recovery of the SAME server (same machine and inventory name, for example
+# after its files were lost), including its SSH host keys.
 #
 # This is the shape `sinter secrets restore-recipe` writes (v1.18.0+, not
 # released) with --secret-purpose restore --target-host web1 (the source's
@@ -8,12 +8,13 @@
 # same-server migration or recovery only, never for a clone or an additional
 # server: restoring them makes this machine indistinguishable from the old
 # one to every client, so never run both with the same keys, and rotate them
-# if the old machine may be compromised. Update known_hosts for "web1"
-# deliberately before plan when the rebuilt machine has a new host key.
+# if the old machine may be compromised.
 #
-# `source_host` binds each host key to the source machine: plan compares the
-# recorded machine id (a secret reference) with the target's and refuses on a
-# mismatch, showing only match, mismatch or unavailable.
+# `source_host` binds each host key to the source machine: plan requires the
+# target's host key to be the recorded one and the recorded machine id (a
+# secret reference) to match the target's; a different key, a mismatch or an
+# unavailable machine id refuses. A rebuilt machine with a new host key uses
+# `sinter secrets restore-recipe --rebuilt-host-recovery SHA256:...` instead.
 #
 # Note: on the v1.18.0 development line, collection and same-host recovery of
 # an unchanged host key to its original path were verified on Rocky Linux 10

@@ -13,7 +13,7 @@
         "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0644\"）。",
         "validate": "公開前に staging ファイルに対して実行する検証コマンド。program（絶対パス）、args（リスト。v1.5.1 から {{ staged }} で staging ファイルのパスを引数の中に置ける。置かなければ末尾に付く）、timeout_seconds（1〜86400、既定 300）。終了コード 0 のときだけ公開し、本番のパスは渡さない。",
         "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
-        "source_host": "v1.18.0 から、未公開。content が秘密参照の file だけ。sinter secrets restore-recipe が SSH ホスト鍵に書く: { ssh_host_key_sha256, machine_id（null または秘密参照） }。machine id が一致しなければ plan が拒否し、表示は match、mismatch、unavailable だけ。"
+        "source_host": "v1.18.0 から、未公開。content が秘密参照の file だけ。sinter secrets restore-recipe がホストを識別するファイル（SSH ホスト鍵、/etc/krb5.keytab）に書く。同じホスト: { ssh_host_key_sha256, machine_id（秘密参照） }。ターゲットのホスト鍵が記録したものでなく、machine id が一致しなければ plan が拒否する（mismatch と unavailable は拒否）。再構築したホスト: --rebuilt-host-recovery による { ssh_host_key_sha256, machine_id: null, recovery: { target_ssh_host_key_sha256 } }。plan はほかのホスト鍵を拒否し、machine id は比較せず WARNING を表示する。"
       }
     },
     "directory": {

@@ -43,6 +43,10 @@ Tunnel apply からは利用できません**。復元レシピ（秘密参照�
   がある場合だけ収集します。個別ファイルの指定（`/home/alice/.ssh/id_ed25519`）でも
   ディレクトリ全体の指定（`/home/alice/.ssh/`）でも同じです。許可がなければ、明示した
   鍵は接続前に実行を拒否し、ディレクトリ内で見つかった鍵は除外して一覧に出します。
+  `--allow-private-keys` には root でのログインか `--sudo` が必要です（sshd のホスト鍵の
+  集合を `sshd -T` で読むため。[SSH ホスト鍵](#ssh-ホスト鍵同じサーバーに限る) を参照）。
+  Sinter が秘密鍵と判定できるもの、できないものは
+  [鍵の検出とその限界](#鍵の検出とその限界) にまとめています。
 - **SSH ホスト秘密鍵**（`/etc/ssh/ssh_host_*_key`）には **追加の** 許可
   `--allow-host-keys` が必要で、`--allow-private-keys` と `--secret-purpose restore`
   も要ります（[SSH ホスト鍵](#ssh-ホスト鍵同じサーバーに限る) を参照）。
@@ -136,13 +140,15 @@ sinter discover web1 --sudo \
   `--procedure FILE` は固定のテンプレートから移行・復旧の手順書（英語と日本語）を
   書きます。どちらにも秘密、暗号化したエントリのパス、暗号化した選択のユーザー名は
   入りません。
-- **recipient の allow-list。** `--allow-private-keys`、`--allow-host-keys`、
-  `--include-password-hash` のいずれかを使う場合は、コントローラ上の root 所有の
-  ファイル `/etc/sinter/discover-recipients`（macOS では
-  `/private/etc/sinter/discover-recipients`）が存在し、すべての recipient
-  （1 行に 1 つの `age1…`）を列挙している必要があります。ない場合は拒否します
-  （exit 2）。ファイルが存在する場合は、すべての暗号化収集に適用します。場所を変える
-  オプションや環境変数はありません。
+- **recipient の allow-list。** すべての暗号化収集（`--secrets encrypt`。選択や許可に
+  関係なく）には、コントローラ上の root 所有のファイル `/etc/sinter/discover-recipients`
+  （macOS では `/private/etc/sinter/discover-recipients`）が必要で、すべての recipient
+  （1 行に 1 つの `age1…`）を列挙していなければなりません。ファイルがない、空、安全でない、
+  形式が不正、または列挙されていない recipient がある場合は、接続前に拒否します（exit 2）。
+  何も読みません。`restore-recipe` も同じファイルの recipient にだけ再暗号化し、何かを
+  復号する前に検査します。場所を変えるオプションや環境変数はありません。allow-list は
+  追加の層であり `--allow-private-keys` の代わりではありません。下の規則で判定できない
+  内容も、列挙した recipient にしか渡らないようにするためのものです。
 
 ### 暗号化収集の終了コード
 
@@ -164,7 +170,8 @@ sinter discover web1 --sudo \
   証明書）も `.ssh` ディレクトリ全体も、同じオプションで収集します。公開ファイルに許可は
   不要で、秘密鍵には `--allow-private-keys` が必要です（判定は安全側に倒します:
   `.ssh` や `.gnupg` の下で既知の公開ファイル名でないもの、`id_*`、`*.key`、`*.pem`
-  など、および場所を問わず秘密鍵らしい内容）。
+  など、および場所を問わず秘密鍵らしい内容。[鍵の検出とその限界](#鍵の検出とその限界)
+  を参照）。
 - 他のアカウントのホームにあるファイルは **そのアカウントとして** 読みます。利用者が、
   自分では読めないものを Sinter に読ませることはできません。
 - 復元時には `.ssh` の規則を検査します。`.ssh` ディレクトリはそのアカウントの所有で
@@ -179,15 +186,37 @@ sinter discover web1 --sudo \
 ホスト秘密鍵は、すべてのクライアントに対して **サーバー** を識別する鍵です。Sinter は
 ユーザー鍵と区別して扱います。
 
+- **ホスト鍵とみなすもの。** `/etc/ssh/ssh_host_*_key` と `/etc/krb5.keytab`、
+  有効な sshd 設定のすべての `HostKey`（`--allow-private-keys` を付けると root で
+  `sshd -T` を読みます。読めなければ収集を拒否し、条件を緩めることはありません）、
+  `/etc/ssh` の下にある任意の形式の秘密鍵（DER を含む）、および埋め込まれた公開鍵が
+  Sinter が接続した収集元のホスト鍵と一致する OpenSSH 秘密鍵（場所を問わない）。
+  これらを通常の秘密鍵として収集・復元することはありません。
 - **収集** には `--allow-private-keys` **と** `--allow-host-keys` **と**
   `--secret-purpose restore`、さらにインベントリの具体的な名前によるホスト指定が必要です
   （`--host` のラベルは汎用の `cli-host` なので拒否し、`inventory-host` も拒否します）。
   収集元の SSH ホスト鍵の指紋と `/etc/machine-id` を暗号化の内側に記録します。
+  `/etc/machine-id` を読めない場合は収集を拒否します。
 - **復元** には改めて `--allow-private-keys --allow-host-keys`、用途 `restore`、
   収集元のラベルと同じ `--target-host`、**および** 記録した指紋と一致する
   `--confirm-source-host-key SHA256:…`（確認画面と `inspect` に表示）が必要です。
-  `plan` は記録した machine id とターゲットのものを比較し、一致しなければ拒否します
-  （表示するのは `match`、`mismatch`、`unavailable` だけで、値は出しません）。
+  経路は 2 つに分かれています。
+  - **同じホスト**（既定）: `plan` はターゲットの SSH ホスト鍵が記録した収集元の鍵で
+    あることを求め、記録した machine id とターゲットのものを比較します。受け入れるのは
+    `match` だけです。ホスト鍵が違う、machine id が違う、ターゲットの machine id を
+    読めない、承認の経路を通る、のいずれも変更の前に拒否します（値は出しません）。
+  - **再構築したホスト**（`restore-recipe --rebuilt-host-recovery SHA256:…`。
+    `known_hosts` で確認した、再構築したマシンの現在のホスト鍵を指定）: レシピはその鍵に
+    固定され（`source_host.recovery`）、`plan` はほかのホストを拒否します。machine id は
+    **比較しません**（再構築したマシンは新しい値を持つため）。`plan` は
+    `WARNING: rebuilt-host recovery` を表示します。ターゲットが同じサーバーであることを
+    Sinter は暗号学的に証明できません。結び付けているのは利用者の `known_hosts` の
+    エントリと固定した鍵です。
+- 各エントリの区分は、記録した区分、収集元のパス、**写像後のターゲットのパス**、内容から
+  決め、最も厳しいものを採ります。ホスト鍵を別のパスへ書くことはなく（`--map-path` →
+  `host_identity_remapped`）、ホスト鍵のパス（`/etc/ssh/ssh_host_*_key`、
+  `/etc/krb5.keytab`、`/etc/ssh` の下の鍵）へ写像した鍵はターゲットでホスト鍵として
+  扱い、この規則に従います。
 - ホスト鍵は **同じサーバーの移行・復旧専用** です。**クローン、増設、用途 `deploy` では
   決して復元しません**。
 
@@ -200,7 +229,9 @@ SSH ホスト秘密鍵を復元すると、新しいサーバーはすべての�
 :::
 
 再構築したマシンのホスト鍵が新しい場合は、`plan` の前にそのラベルの `known_hosts` を
-意図して更新してください。レシピにはそれはできません。
+意図して更新し、その鍵を `--rebuilt-host-recovery` に指定してください。レシピにはそれは
+できません。手で編集したレシピは利用者自身の宣言です。`source_host` があれば Sinter は
+検査しますが、それを持たない手書きの `file` リソースは通常のファイルです。
 
 実機で確認済み（Rocky Linux 10.2 aarch64、SELinux enforcing、v1.18.0 の開発ライン）:
 明示したホスト鍵の収集と、元のパスへの同じホストの復旧（`plan`、`apply`、`audit`、
@@ -209,8 +240,9 @@ SELinux のコンテキストは変わりませんでした。このホストの
 `security.sehash`（`restorecon` が記録する digest）が付いています。親ディレクトリの
 検査はこの属性と SELinux のラベルを名前の完全一致に限って信頼し、ACL、`trusted.*`、
 その他の `security.*` 属性は引き続き拒否します。**未確認:** ホストにある鍵と内容の異なる
-ホスト鍵を `/etc/ssh` に書き込む操作、実機での machine id 不一致の表示（unit テストのみ）、
-ほかの OS。ホスト鍵を別のパスへ写像することは常に拒否します（`host_identity_remapped`）。
+ホスト鍵を `/etc/ssh` に書き込む操作（再構築したホストの経路は今のところ unit テストのみ）、
+ほかの OS。machine id 不一致による拒否は、このホストで合成した machine id を使って
+確認しました。
 
 ## パスワードハッシュ
 
@@ -409,12 +441,41 @@ Sinter が表示・記録する digest は **暗号文**（`.age` ファイル�
 
 対応するターゲットは [対応プラットフォーム](/ja/compatibility/platforms/) のとおりで、
 コントローラは macOS も使えます。この機能について実機で実測したのは、v1.18.0 の
-開発ラインでの **Rocky Linux 10（aarch64、ネイティブ仮想化）** だけです。Rocky Linux 9、
-AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04（`coreutils` と `sudo` が Rust 実装）、x86_64、
-RHEL での暗号化収集と復元は **まだ実測していません**。ある OS で実測していないコマンドの
-形は、推測で使わず、それに依存する機能をその OS で拒否します。Red Hat 系での
+開発ラインでの **Rocky Linux 10（aarch64、ネイティブ仮想化）** だけです。暗号化収集
+（`--secrets preview|encrypt`）と、`password_locked` / `password_aging` の期限フェンスは、
+どのコマンドを実行するよりも前に、ターゲットの OS ID、メジャーバージョン、アーキテクチャを
+実測済みの一覧と照合し、それ以外では拒否します（`… has not been measured for this
+feature`）。OS やアーキテクチャを判定できない場合も同じく拒否します。したがって
+Rocky Linux 9、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04（`coreutils` と `sudo` が Rust
+実装）、x86_64 の Rocky Linux 10、RHEL は、実測するまで拒否します。Red Hat 系での
 ユーザーがインストールした RPM パッケージの一覧は **未確認** で、収集しません
 （`unsupported profile packages`）。
+
+## 鍵の検出とその限界
+
+収集時と `restore-recipe` 時に、同じ規則でファイルを判定します（収集元のパス、写像後の
+ターゲットのパス、内容のそれぞれ）。
+
+- **名前で判定:** `.ssh` や `.gnupg` の下（公開ファイル名を除く）、`id_*`、`*.key`、
+  `*.pem`、`*.p8`、`*.pk8`、`*.der`、`*.p12`、`*.pfx`、`*.pkcs12`、`*.jks`、`*.jceks`、
+  `*.ks`、`*.keystore`、`*.bks`、`*.bcfks`、`*.uber`、`*.pvk`、`*.ppk`、`*.keytab`、
+  ベース名 `keystore`、`key3.db`、`key4.db`、`secring.gpg`、`secring.skr`。
+- **内容で判定:** あらゆる種類の armour 形式の秘密鍵（`-----BEGIN … PRIVATE KEY-----`、
+  OpenSSH、PGP、ssh.com の `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`。大文字小文字、
+  END 行の有無、CRLF を問わない）、PuTTY の鍵ファイル、age と age-plugin の identity、
+  WireGuard の `PrivateKey =`、Kerberos keytab、Java の JKS / JCEKS、Microsoft PVK、
+  SSH 1 の鍵ファイル、NSS の `key4.db` / `key3.db`、DER の PKCS#1 / PKCS#8 / SEC1 鍵と
+  暗号化 PKCS#8（PBES1、PBES2、PKCS#12 PBE。後ろにバイトが付いていても検出）、
+  PKCS#12 / PFX（DER または BER）、それらを UTF-16 のテキストにしたもの、base64 で
+  包んだ鍵（kubeconfig の `client-key-data`、Kubernetes の Secret、プロパティ、折り返し
+  やインデントのあるブロック）。
+- **検出しないもの**（名前の規則に当たらなければ通常のファイルとして収集）: 別の名前の
+  Bouncy Castle BKS / BCFKS / UBER ストアや PKCS#11 トークンのファイル、独自形式や
+  未知の鍵ストア、`.gnupg` の外にある OpenPGP バイナリの秘密鍵、圧縮・アーカイブした鍵、
+  base64 の中の base64、URL-safe base64、構造を持たない生の鍵バイト。任意の内容が鍵を
+  含まないことは証明できません。この限界があるため、すべての暗号化収集で recipient の
+  allow-list を必須にしています。必要なファイルを名前で指定し、収集したくないツリーには
+  `--exclude-secret` を使ってください。
 
 ## 関連項目
 
