@@ -539,10 +539,11 @@ impl Engine {
                 )));
             }
             return Ok(vec![format!(
-                "WARNING: rebuilt-host recovery: the source host identity is written onto the \
+                "{} the source host identity is written onto the \
                  host whose SSH host key is {} ({}); machine_id: not compared; the same-host \
                  identity is not proven cryptographically (bound by the operator's known_hosts \
                  entry and the key pinned in the recipe)",
+                crate::output::REBUILT_HOST_WARNING,
                 pinned,
                 if current == pinned {
                     "the current key"

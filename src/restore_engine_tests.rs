@@ -780,6 +780,35 @@ fn source_host_same_host_and_rebuilt_host_paths_are_separate() {
         .iter()
         .any(|n| n.starts_with("WARNING: rebuilt-host recovery")
             && n.contains("machine_id: not compared")));
+    // MIG-R1 E2E R1-07d: the warning is shown in the rendered plan without
+    // --verbose and is not redacted for the sensitive host key file (it
+    // carries only public fingerprints); the file's content stays redacted.
+    for format in [
+        crate::output::OutputFormat::Text,
+        crate::output::OutputFormat::Json,
+    ] {
+        let mut out = Vec::new();
+        crate::output::render_plan(
+            &rep,
+            &crate::output::RenderOptions {
+                verbose: false,
+                format,
+                color: false,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("WARNING: rebuilt-host recovery:")
+                && out.contains("machine_id: not compared")
+                && out.contains(&rebuilt),
+            "{:?}: {}",
+            format,
+            out
+        );
+        assert!(!out.contains("synthetic host key"), "{:?}: {}", format, out);
+    }
     // The source key already in place (re-run after restore): accepted.
     let rep = run(
         &fx,
