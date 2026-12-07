@@ -541,7 +541,10 @@ source path, the mapped target path and the content):
   Kubernetes Secret, a property, a wrapped or indented block).
 - **Not detected** (so collected as plain unless a name rule applies): a
   Bouncy Castle BKS / BCFKS / UBER store or a PKCS#11 token file under
-  another name, a proprietary or unknown key store, an OpenPGP binary secret key outside
+  another name, a proprietary or unknown key store, a multi-prime RSA key or
+  a DER key with non-minimal length encoding, a key written as hex or in
+  UTF-32, a key after other binary data, a certificate and a key joined in
+  one base64 value, an OpenPGP binary secret key outside
   `.gnupg`, a compressed or archived key, base64 inside base64, URL-safe
   base64, and raw key bytes without any structure. Arbitrary content cannot
   be proven key-free; this boundary is why the recipient allow-list is

@@ -1409,7 +1409,7 @@ pub(crate) fn restore_recipe_with(
     // MIG-R1 audit B-02: what the content rule saw in each hard-link head
     // (private key content, public key equal to the source host key), so a
     // member, which carries no data, gets the same rule on its own target.
-    let mut head_content: BTreeMap<u64, (bool, bool)> = BTreeMap::new();
+    let mut head_content: BTreeMap<u64, crate::collect_class::ContentFacts> = BTreeMap::new();
     let mut pending_user: Option<usize> = None;
     let mut secret_digests: BTreeMap<String, String> = BTreeMap::new();
     let encrypt_to =
@@ -1478,18 +1478,11 @@ pub(crate) fn restore_recipe_with(
                     // of collection, on the source and on the target path;
                     // a raised class re-runs every refusal.
                     let fp = c.header.source.ssh_host_key_sha256.clone();
-                    let is_key = crate::collect_class::private_key_content(&d);
-                    let fp_match = is_key
-                        && fp.is_some()
-                        && crate::collect_class::openssh_public_fingerprint(&d) == fp;
-                    head_content.insert(planned[i].entry.index, (is_key, fp_match));
+                    let facts = crate::collect_class::content_facts(&d, fp.as_deref());
+                    head_content.insert(planned[i].entry.index, facts);
                     let by_content = stricter(
-                        crate::collect_class::content_class(
-                            &planned[i].entry.path,
-                            &d,
-                            fp.as_deref(),
-                        ),
-                        crate::collect_class::content_class(&planned[i].target, &d, fp.as_deref()),
+                        crate::collect_class::class_from_facts(&planned[i].entry.path, facts),
+                        crate::collect_class::class_from_facts(&planned[i].target, facts),
                     );
                     let raised = stricter(planned[i].class, by_content);
                     if raised != planned[i].class {
@@ -1563,21 +1556,13 @@ pub(crate) fn restore_recipe_with(
         if p.dropped.is_some() {
             continue;
         }
-        let Some(&(is_key, fp_match)) = head_content.get(&h) else {
+        let Some(&facts) = head_content.get(&h) else {
             continue;
         };
-        if !is_key {
-            continue;
-        }
-        let host = fp_match
-            || [&p.entry.path, &p.target]
-                .iter()
-                .any(|q| q.starts_with("/etc/ssh/"));
-        let by_content = if host {
-            Class::HostIdentity
-        } else {
-            Class::PrivateKey
-        };
+        let by_content = stricter(
+            crate::collect_class::class_from_facts(&p.entry.path, facts),
+            crate::collect_class::class_from_facts(&p.target, facts),
+        );
         let raised = stricter(p.class, by_content);
         if raised != p.class {
             p.class = raised;

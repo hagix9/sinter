@@ -1496,7 +1496,9 @@ Names add `.pk8 .pkcs12 .jceks .ks .bks .bcfks .uber .pvk .ppk .keytab` and the 
 ### 23.2 Unknown-format boundary
 
 Arbitrary content cannot be proven key-free. Not detected by content: BKS / BCFKS / UBER
-(no stable magic), PKCS#11 token files, proprietary stores, an OpenPGP binary secret key
+(no stable magic), PKCS#11 token files, proprietary stores, multi-prime RSA (version 1)
+and non-minimal DER lengths (audit A-03), hex, UTF-32, a key after leading binary data and a
+certificate and key joined in one base64 value (audit A-04), an OpenPGP binary secret key
 outside `.gnupg`, compressed or archived keys, nested base64, URL-safe base64 and raw key
 bytes. Sinter does **not** claim that every private key is refused by default. The
 compensating layer is the mandatory recipient allow-list (23.3): anything the classifier
@@ -1504,10 +1506,17 @@ misses still goes only to recipients the controller's root listed. A stricter op
 (refusing every binary that cannot be classified in a recursive collection) would reject
 ordinary data; it is an Owner decision, not implemented.
 
+Audit A remediation: the base64 scan zeroizes only the used part of its buffer (A-01, was
+quadratic), decodes each segment also from its first 8 word starts within 512 characters
+(A-02: `sslkey <base64>`), and a keytab needs a plausible first entry (A-05).
+
 Negative corpus (MIG-R1, release build): 17 385 readable macOS system files, 6 matches,
 all of which literally contain key-format markers (`ssh`, `ssh-add`, `ssh-keygen` embed
 armour strings; three libmagic files contain the format patterns). No DER, base64 or binary
-false positive. The §22 figure (17 777 files, 0 matches) was for the DER rule alone.
+false positive. The §22 figure (17 777 files, 0 matches) was for the DER rule alone (a
+different run; 17 385 is the readable subset of a 17 407-path list). After the audit A
+remediation the same 6 matches, 14.5 s (was 70.6 s); the test now asserts that every match
+carries a key-format marker (evidence `migr1/corpus/`).
 
 ### 23.3 Recipient allow-list mandatory (D-7, Owner #6 §4.2)
 

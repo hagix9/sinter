@@ -379,6 +379,27 @@ pub fn pkcs12_pfx(b: &[u8]) -> bool {
         && r[2..].starts_with(OID_PKCS7)
 }
 
+/// A Kerberos keytab (MIG-R1 audit A-05): version 0x0501 or 0x0502 and a
+/// first entry whose shape is a keytab entry (positive length within the
+/// file, 1–32 principal components, a non-empty printable realm), so two
+/// bytes alone never make an ordinary file a key.
+fn keytab(b: &[u8]) -> bool {
+    if !(b.starts_with(&[0x05, 0x02]) || b.starts_with(&[0x05, 0x01])) || b.len() < 12 {
+        return false;
+    }
+    let size = i32::from_be_bytes([b[2], b[3], b[4], b[5]]);
+    if size <= 0 || 6 + size as usize > b.len() {
+        return false;
+    }
+    let e = &b[6..6 + size as usize];
+    let comps = u16::from_be_bytes([e[0], e[1]]);
+    let realm = u16::from_be_bytes([e[2], e[3]]) as usize;
+    (1..=32).contains(&comps)
+        && realm >= 1
+        && 4 + realm <= e.len()
+        && e[4..4 + realm].iter().all(|c| c.is_ascii_graphic())
+}
+
 /// Binary key stores and key files recognised by their magic numbers
 /// (MIG-R1 CA-1): JKS (`FEEDFEED`), JCEKS (`CECECECE`), Microsoft PVK
 /// (`0xB0B5F11E` little-endian), the SSH 1 private key file, a Kerberos
@@ -390,8 +411,7 @@ fn key_store_magic(b: &[u8]) -> bool {
         || b.starts_with(&[0xce, 0xce, 0xce, 0xce])
         || b.starts_with(&[0x1e, 0xf1, 0xb5, 0xb0])
         || b.starts_with(b"SSH PRIVATE KEY FILE FORMAT")
-        || b.starts_with(&[0x05, 0x02])
-        || b.starts_with(&[0x05, 0x01])
+        || keytab(b)
     {
         return true;
     }
@@ -456,27 +476,56 @@ const B64_MIN_SEGMENT: usize = 64;
 /// and line ends inside allowed, ended by `=` or any other byte) of at least
 /// [`B64_MIN_SEGMENT`] characters is decoded at its four phases and examined
 /// with the plain rules (one level: base64 inside base64 is not decoded).
-/// Linear in the entry size; the decoded copies are zeroized.
+/// A segment is also decoded from each of its first [`B64_MAX_STARTS`] word
+/// starts (after a blank or line end within its first [`B64_START_WINDOW`]
+/// characters), so a leading word (`sslkey <base64>`, `secret <body>`, a
+/// broken header line) does not shift the decoding (MIG-R1 audit A-02).
+/// Linear in the entry size (at most `4 × (1 + B64_MAX_STARTS)` decodes of
+/// each segment; only the used part of the buffer is zeroized, audit A-01);
+/// the decoded copies are zeroized.
 fn base64_wrapped_private_key(b: &[u8]) -> bool {
     let mut vals = zeroize::Zeroizing::new(Vec::new());
-    let check = |vals: &mut zeroize::Zeroizing<Vec<u8>>| -> bool {
-        let hit =
-            vals.len() >= B64_MIN_SEGMENT && (0..4).any(|ph| raw_private_key(&b64_bytes(vals, ph)));
-        zeroize::Zeroize::zeroize(&mut **vals);
+    let mut starts: Vec<usize> = Vec::new();
+    let check = |vals: &mut zeroize::Zeroizing<Vec<u8>>, starts: &mut Vec<usize>| -> bool {
+        let hit = vals.len() >= B64_MIN_SEGMENT
+            && std::iter::once(0).chain(starts.iter().copied()).any(|s| {
+                let v = &vals[s..];
+                v.len() >= B64_MIN_SEGMENT && (0..4).any(|ph| raw_private_key(&b64_bytes(v, ph)))
+            });
+        zeroize::Zeroize::zeroize(vals.as_mut_slice());
         vals.clear();
+        starts.clear();
         hit
     };
+    let mut after_blank = false;
     for &c in b {
         if let Some(v) = b64_value(c) {
+            if after_blank
+                && !vals.is_empty()
+                && vals.len() <= B64_START_WINDOW
+                && starts.len() < B64_MAX_STARTS
+            {
+                starts.push(vals.len());
+            }
+            after_blank = false;
             vals.push(v);
         } else if matches!(c, b'\n' | b'\r' | b' ' | b'\t') {
+            after_blank = true;
             continue;
-        } else if check(&mut vals) {
-            return true;
+        } else {
+            after_blank = false;
+            if check(&mut vals, &mut starts) {
+                return true;
+            }
         }
     }
-    check(&mut vals)
+    check(&mut vals, &mut starts)
 }
+
+/// Word starts of one base64 segment that are tried as decoding origins.
+const B64_MAX_STARTS: usize = 8;
+/// Only word starts within this many characters of a segment's start.
+const B64_START_WINDOW: usize = 512;
 
 /// A UTF-16 text (BOM, or every other byte NUL in the first 256 bytes),
 /// narrowed to its low bytes for the text rules (MIG-R1 CA-1). Zeroized.
@@ -570,18 +619,43 @@ fn take_string<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
 /// embedded public key is the source host key the collector connected to
 /// (`host_key`, `SHA256:…`), wherever it lies.
 pub fn content_class(path: &str, b: &[u8], host_key: Option<&str>) -> Class {
+    if path_class(path) == Class::HostIdentity {
+        return Class::HostIdentity;
+    }
+    class_from_facts(path, content_facts(b, host_key))
+}
+
+/// What the content rule sees in a buffer, without the bytes: whether it is
+/// private key content, and whether its embedded OpenSSH public key is the
+/// source host key. Kept for a hard-link head so its members (which carry
+/// no data) are classified by the same rule (MIG-R1 audit A-08 / B-02).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentFacts {
+    pub private_key: bool,
+    pub source_host_key: bool,
+}
+
+/// The facts of [`content_class`] for `b`.
+pub fn content_facts(b: &[u8], host_key: Option<&str>) -> ContentFacts {
+    let private_key = private_key_content(b);
+    let source_host_key = private_key
+        && matches!((host_key, openssh_public_fingerprint(b)), (Some(hk), Some(fp)) if hk == fp);
+    ContentFacts {
+        private_key,
+        source_host_key,
+    }
+}
+
+/// The class of a file at `path` whose content has `facts` (the one rule
+/// behind [`content_class`]).
+pub fn class_from_facts(path: &str, facts: ContentFacts) -> Class {
     let by_path = path_class(path);
     if by_path == Class::HostIdentity {
         return by_path;
     }
-    if private_key_content(b) {
-        if path.starts_with("/etc/ssh/") {
+    if facts.private_key {
+        if path.starts_with("/etc/ssh/") || facts.source_host_key {
             return Class::HostIdentity;
-        }
-        if let (Some(hk), Some(fp)) = (host_key, openssh_public_fingerprint(b)) {
-            if hk == fp {
-                return Class::HostIdentity;
-            }
         }
         return Class::PrivateKey;
     }
@@ -1084,6 +1158,22 @@ mod tests {
             .collect();
         let mut der_tail = enc1.clone();
         der_tail.extend_from_slice(b"\ntrailing garbage");
+        // A keytab entry: realm EXAMPLE.TEST, one component, a key.
+        let keytab = |v: u8| {
+            let mut e = vec![0x00, 0x01, 0x00, 0x0c];
+            e.extend_from_slice(b"EXAMPLE.TEST");
+            e.extend_from_slice(&[0x00, 0x04]);
+            e.extend_from_slice(b"host");
+            e.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0x12, 0, 4, 1, 2, 3, 4]);
+            let mut k = vec![0x05, v];
+            k.extend_from_slice(&(e.len() as i32).to_be_bytes());
+            k.extend_from_slice(&e);
+            k
+        };
+        // MIG-R1 audit A-02: a leading word glued by a blank.
+        let sslkey = format!("sslkey {}", b64(&enc1));
+        let secret_body = format!("secret {}\n", b64(&enc12));
+        let broken_header = format!("---- BEGIN KEY\n{}\n", b64(&enc1));
         let cases: Vec<(&str, Vec<u8>)> = vec![
             ("pbes1", enc1.clone()),
             ("pkcs12-pbe", enc12),
@@ -1094,7 +1184,11 @@ mod tests {
             ("pvk", [0x1e, 0xf1, 0xb5, 0xb0, 0, 0, 0, 0].to_vec()),
             ("nss-key4", key4),
             ("nss-key3", key3),
-            ("keytab-v1", vec![0x05, 0x01, 0, 0]),
+            ("keytab-v1", keytab(1)),
+            ("keytab-v2", keytab(2)),
+            ("property-word", sslkey.into_bytes()),
+            ("secret-word", secret_body.into_bytes()),
+            ("broken-header", broken_header.into_bytes()),
             (
                 "ssh.com",
                 b"---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nComment: x\n".to_vec(),
@@ -1220,6 +1314,7 @@ mod tests {
         let list = std::env::var("SINTER_TEST_KEY_CORPUS").expect("SINTER_TEST_KEY_CORPUS");
         let text = std::fs::read_to_string(list).unwrap();
         let (mut n, mut hits, mut bytes) = (0usize, 0usize, 0u64);
+        let mut marker_misses: Vec<String> = Vec::new();
         let started = std::time::Instant::now();
         for p in text.lines().filter(|l| !l.is_empty()) {
             let Ok(m) = std::fs::symlink_metadata(p) else {
@@ -1234,6 +1329,20 @@ mod tests {
             if private_key_content(&b) {
                 hits += 1;
                 println!("MATCH {}", p);
+                let markers: [&[u8]; 6] = [
+                    b"PRIVATE KEY",
+                    b"PuTTY-User-Key",
+                    b"AGE-SECRET-KEY",
+                    b"AGE-PLUGIN-",
+                    b"SSH PRIVATE KEY FILE",
+                    b"PrivateKey",
+                ];
+                if !markers
+                    .iter()
+                    .any(|m| find(&b.to_ascii_uppercase(), &m.to_ascii_uppercase()).is_some())
+                {
+                    marker_misses.push(p.to_string());
+                }
             }
         }
         println!(
@@ -1242,6 +1351,32 @@ mod tests {
             bytes,
             hits,
             started.elapsed().as_secs_f64()
+        );
+        // MIG-R1 audit A-06: every match must literally carry a key-format
+        // marker (no DER, base64 or binary false positive).
+        assert!(n > 0, "empty corpus");
+        assert!(
+            marker_misses.is_empty(),
+            "matches without a key-format marker: {:?}",
+            marker_misses
+        );
+    }
+
+    /// MIG-R1 audit A-01: the base64 scan is linear. Many delimiters after
+    /// a long base64 run used to zeroize the whole buffer capacity each time
+    /// (quadratic); this input took minutes then.
+    #[test]
+    fn mig_r1_base64_scan_is_linear() {
+        let mut b = vec![b'A'; 512 * 1024];
+        for _ in 0..200_000 {
+            b.extend_from_slice(b",x");
+        }
+        let started = std::time::Instant::now();
+        assert!(!private_key_content(&b));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
         );
     }
 
@@ -1347,7 +1482,11 @@ mod tests {
         assert!(private_key_content(b"# x\nage-secret-key-1qqqq"));
         assert!(private_key_content(b"AGE-PLUGIN-YUBIKEY-1"));
         assert!(private_key_content(b"[Interface]\n  PrivateKey = abc\n"));
-        assert!(private_key_content(&[0x05, 0x02, 0, 0]));
+        // A keytab needs the entry shape, not two bytes (audit A-05).
+        assert!(!private_key_content(&[0x05, 0x02, 0, 0]));
+        assert!(!private_key_content(
+            b"\x05\x02 ordinary data, not a keytab"
+        ));
         assert!(!private_key_content(
             b"-----BEGIN CERTIFICATE-----\n-----BEGIN PUBLIC KEY-----"
         ));
