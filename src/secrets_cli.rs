@@ -2130,17 +2130,16 @@ impl AllowList {
         Ok(Some(allowed))
     }
 
-    /// Check that every recipient is listed. `mandatory`: the selection
-    /// includes private keys, host keys or password hashes, so a missing
-    /// allow-list refuses; otherwise a missing one is accepted and a present
-    /// one is enforced.
+    /// Check that every recipient is listed. `mandatory`: a missing
+    /// allow-list refuses (MIG-R1 D-7: every encrypted collection and
+    /// restore-recipe pass `true`); otherwise a missing one is accepted and
+    /// a present one is enforced.
     pub fn check(&self, recipients: &[String], mandatory: bool) -> Result<()> {
         let Some(allowed) = self.load()? else {
             if mandatory {
                 return Err(usage(format!(
-                    "the recipient allow-list {} is required when private keys, host keys or \
-                     password hashes are selected (a root-owned file listing the allowed age \
-                     recipients)",
+                    "the recipient allow-list {} is required for every encrypted collection \
+                     (a root-owned file listing the allowed age recipients); nothing was read",
                     show(&self.path)
                 )));
             }

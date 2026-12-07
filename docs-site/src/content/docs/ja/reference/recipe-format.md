@@ -781,7 +781,7 @@ resources:
   ためです。これらのパスワード、ロック、有効期限は Sinter では復元できません。別の
   管理用アカウントかコンソールを使ってください。
 - **実測したプラットフォームだけ。** この 2 つのフィールドを適用するのは、`chage` と
-  `usermod -L` の形を実測した環境だけで、現時点では Rocky Linux 10 です。それ以外の環境、
+  `usermod -L` の形を実測した環境だけで、現時点では Rocky Linux 10 aarch64 です。それ以外の環境、
   および `/usr/bin/chage`（`password_locked: true` の場合は `/usr/sbin/usermod` も）が
   ない場合、`plan` はそのユーザーを拒否し、ハッシュも適用しません。
 - 手で書く `user` では、従来どおり `password_hash` だけを使うこともできます。動作は

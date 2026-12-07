@@ -122,8 +122,8 @@
         "create_home": "ホームディレクトリを作成（useradd -m）。作成時のみ。",
         "system": "システムユーザーとして作成。作成時のみ。",
         "password_hash": "パスワードのハッシュ（パスワード自体ではない）。暗号化シークレットとして保持し、$y$ または $6$ のハッシュ 1 つ。--sudo が必要。常に sensitive で、chpasswd -e の標準入力で設定する。",
-        "password_locked": "v1.18.0 から、未公開。password_hash が必要。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。失効の柵のもとで適用。現時点では Rocky Linux 10 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
-        "password_aging": "v1.18.0 から、未公開。password_hash が必要。last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。現時点では Rocky Linux 10 だけ。"
+        "password_locked": "v1.18.0 から、未公開。password_hash が必要。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。失効の柵のもとで適用。現時点では Rocky Linux 10 aarch64 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
+        "password_aging": "v1.18.0 から、未公開。password_hash が必要。last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。現時点では Rocky Linux 10 aarch64 だけ。"
       }
     },
     "postgresql_role": {

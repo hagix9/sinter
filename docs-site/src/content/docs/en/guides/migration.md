@@ -182,7 +182,7 @@ sinter discover web1 --sudo \
 | 0 | Every selected entry was collected (policy exclusions, such as a private key without permission inside a directory, are allowed and listed). |
 | 2 | Usage or refused selection (for example a forbidden path, a key without permission, a missing allow-list), before contact. |
 | 3 | Connection or host key failure, or recording detected / undeterminable on the target. Nothing was read. |
-| 4 | (a) A selected root or user is missing or forbidden on the host: nothing was read and nothing published. (b) One or more entries failed while collecting (changed during the read, unreadable, over a limit, content needing a missing permission): the artifact **is** published, marked `partial` inside the encryption, and stderr starts with `PARTIAL ARTIFACT: <n> entries failed`. |
+| 4 | (a) A selected root or user is missing or forbidden on the host, or a preflight refusal on the host (OS or architecture not measured or not determinable, `--allow-private-keys` without root, the sshd HostKey set not determinable, a symbolically linked host key, `/etc/machine-id` unreadable for a host-key collection): nothing was read and nothing published. (b) One or more entries failed while collecting (changed during the read, unreadable, over a limit, content needing a missing permission): the artifact **is** published, marked `partial` inside the encryption, and stderr starts with `PARTIAL ARTIFACT: <n> entries failed`. |
 | 5 | Operation failed (encryption, disk, SSH loss, interruption, run limit): **nothing published**. |
 
 A `partial` artifact is never presented as complete: `inspect`,
@@ -221,6 +221,12 @@ separately from user keys:
   anywhere under `/etc/ssh` (DER included); and an OpenSSH private key whose
   embedded public key is the source host key Sinter connected to, wherever it
   lies. Such a file is never collected or restored as an ordinary private key.
+  A host key that is a symbolic link refuses the collection (its target could
+  not be bound). Not determinable, so not covered: a HostKey of another sshd
+  instance or of `sshd -h`, a keytab moved with `default_keytab_name`, a host
+  key path configured differently on the target, and a key the running sshd
+  still uses after its configuration changed without a reload (`sshd -T`
+  reads the configuration on disk).
 - **Collection** needs `--allow-private-keys` **and** `--allow-host-keys`
   **and** `--secret-purpose restore`, and a host addressed by a specific
   inventory name (refused under `--host`, whose label is the generic
@@ -239,7 +245,9 @@ separately from user keys:
   - **Rebuilt host** (`restore-recipe --rebuilt-host-recovery SHA256:…`, the
     rebuilt machine's current host key as you verified it in `known_hosts`):
     the recipe is pinned to that key (`source_host.recovery`), and `plan`
-    refuses any other host. The machine id is **not** compared (a rebuilt
+    refuses a host whose key is neither that key nor the recorded source key
+    (the source key is accepted so that a reapply after the host keys were
+    restored passes). The machine id is **not** compared (a rebuilt
     machine has a new one), and `plan` prints a `WARNING: rebuilt-host
     recovery` note: Sinter cannot prove cryptographically that the target is
     the same server; the binding is your `known_hosts` entry and the pinned
@@ -334,7 +342,7 @@ refusal was shown on that host with a synthetic machine id.
   `usermod -L` and `chage`.
 - `password_locked` and `password_aging` are applied only on operating
   systems where the `chage` / `usermod -L` forms were measured — so far
-  **Rocky Linux 10**. Elsewhere the user is refused and the hash is not
+  **Rocky Linux 10 aarch64**. Elsewhere the user is refused and the hash is not
   applied either (a restore that dropped the lock or expiry would widen
   login).
 - `/etc/shadow` is never written directly; restore goes through the `user`

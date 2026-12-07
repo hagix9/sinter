@@ -55,7 +55,7 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
 | `system` | いいえ | boolean | `false` | システムユーザーとして作成（`useradd --system`）。作成時のみ有効で、監査も後からの変更もしません。 |
 | `password_hash` | いいえ | `{ secret: <path> }` | 管理しない | パスワードの**ハッシュ**（パスワード自体ではない）。暗号化シークレットとして保持します。[パスワードハッシュ](#パスワードハッシュ)を参照。 |
 | `password_locked` | いいえ | boolean（リテラル） | 管理しない | *v1.18.0 から（未公開）。* `password_hash` が必要。`true`: アカウントを最終的にロック状態にします。Sinter はロックを解除しません。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
-| `password_aging` | いいえ | map | 管理しない | *v1.18.0 から（未公開）。* `password_hash` が必要。shadow の欄 3–8（`last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date`）を失効の柵のもとで適用します。現時点では Rocky Linux 10 だけ。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
+| `password_aging` | いいえ | map | 管理しない | *v1.18.0 から（未公開）。* `password_hash` が必要。shadow の欄 3–8（`last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date`）を失効の柵のもとで適用します。現時点では Rocky Linux 10 aarch64 だけ。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
 
 未知のフィールドはスキーマエラーです。平文のパスワード、SSH 鍵、
 `move_home`、`remove_home`、`force`、`non_unique` のフィールドはありません。

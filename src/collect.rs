@@ -193,13 +193,18 @@ pub(crate) fn parse_sshd_host_keys(o: &Output) -> std::result::Result<Vec<String
 }
 
 /// MIG-R1 F-03 (Owner #6 D-2): the environments on which every fixed argv
-/// of encrypted collection was measured on a real host — the walk and stat
+/// of encrypted collection was measured (Rocky Linux 10.2 aarch64 in a Lima
+/// VM with native virtualization, not bare metal) — the walk and stat
 /// forms (`find`, `stat`, `readlink`), `getfattr`, `getfacl`, `getent -s
 /// files`, the secret read `dd iflag=nofollow,nonblock`, the recording check
 /// (`sudo -n -l`, `cat /etc/sudo.conf`, `grep … /etc/sssd`), `sshd -T` and
 /// the `/etc/machine-id` read — as (`ID` of os-release, major of
 /// `VERSION_ID`, normalized architecture). A major version alone never
-/// admits an unmeasured architecture. Widening the list is a code change
+/// admits an unmeasured architecture. The gate works per major version:
+/// another minor of a measured major (for example 10.0 or a later 10.x) is
+/// admitted without its own measurement (MIG-R1 audit C-06, a documented
+/// assumption; formal acceptance measures the RC's minor). Widening the
+/// list is a code change
 /// made only with the real-host evidence of that environment (F-06 matrix).
 pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
 
@@ -1322,6 +1327,18 @@ impl Engine {
             parse_stat(&o, &ops, &may).map_err(|e| preflight(format!("forbidden set: {}", e)))?;
         for (p, r) in &recs {
             if keys.contains(p) {
+                // MIG-R1 audit B-01: the set is keyed by inode and `stat`
+                // does not follow links, so a host key that is a symbolic
+                // link (or anything but a regular file) would leave the
+                // real key unbound. Refused, never relaxed.
+                if cfg.allow_private_keys && r.kind_char() != 'f' {
+                    return Err(preflight(format!(
+                        "the host key {} is not a regular file (a symbolic link or other type); \
+                         its target could not be bound as a host identity, so private keys are \
+                         not collected",
+                        p
+                    )));
+                }
                 plan.host_keys.insert((r.dev, r.ino));
             } else {
                 plan.forbidden.insert((r.dev, r.ino));

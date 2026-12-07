@@ -819,6 +819,50 @@ fn the_allow_list_gates_keys_and_hashes() {
     assert!(recipe(&fx).contains("id_ed25519"));
 }
 
+/// MIG-R1 audit C-07: restore-recipe refuses an empty allow-list, one that
+/// lists only some of the recipients, and a malformed line, before anything
+/// is decrypted.
+#[test]
+fn mig_r1_restore_recipe_allow_list_variants() {
+    let fx = fx();
+    let (a, sha) = basic(&fx);
+    let p = fx.dir.path().join("allow-v");
+    let at = |body: &[u8]| {
+        let _ = std::fs::remove_file(&p);
+        crate::securefile::create_exclusive(&p, body, 0o600).unwrap();
+        AllowListSource::at(&p, fx.env.euid, fx.dir.path())
+    };
+    let other = secrets::generate_identity();
+    let mut both = args(&fx, &a, Some(&sha));
+    both.recipients.push(other.recipient.to_text());
+    let only_one = format!("# synthetic\n{}\n", fx.re.recipient.to_text());
+    for (name, body, x) in [
+        ("empty", b"".to_vec(), args(&fx, &a, Some(&sha))),
+        (
+            "comments only",
+            b"# synthetic\n".to_vec(),
+            args(&fx, &a, Some(&sha)),
+        ),
+        ("partial", only_one.clone().into_bytes(), both.clone()),
+        (
+            "malformed",
+            format!("{}not-a-recipient\n", only_one).into_bytes(),
+            args(&fx, &a, Some(&sha)),
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(fx.dir.path().join("out"));
+        let r = run_with(&fx, &x, &at(&body));
+        assert_eq!(exit(&r), 2, "{}: {}", name, err_msg(&r));
+        assert!(!fx.dir.path().join("out").exists(), "{}", name);
+        assert!(staging_left(&fx).is_empty(), "{}", name);
+    }
+    // Every recipient listed: written.
+    let mut body = only_one.clone();
+    body.push_str(&format!("{}\n", other.recipient.to_text()));
+    let r = run_with(&fx, &both, &at(body.as_bytes()));
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+}
+
 #[test]
 fn an_unsafe_allow_list_is_refused() {
     let fx = fx();
@@ -1622,6 +1666,60 @@ fn mig_r1_dataless_entries_mapped_onto_a_host_identity_path_are_refused() {
                 why
             );
         }
+    }
+}
+
+/// MIG-R1 audit B-02: a hard-link member carries no data; it is classified
+/// by its head's content on its own target, so a member mapped under
+/// /etc/ssh is a host identity and is not written there.
+#[test]
+fn mig_r1_hardlink_members_get_the_head_content_rule() {
+    for allow_hk in [false, true] {
+        let fx = fx();
+        let mut h = header(&fx, &["/srv/k"]);
+        h.permissions = Permissions {
+            private_keys: true,
+            host_keys: allow_hk,
+        };
+        let (a, sha) = artifact(&fx, "h.age", &h, |w| {
+            let mut d = entry(0, "/srv/k", Kind::Dir, None);
+            d.owner = Some("root".into());
+            d.group = Some("root".into());
+            w.entry(&d).unwrap();
+            let mut e = entry(1, "/srv/k/a", Kind::File, Some(PEM_KEY.len() as u64));
+            e.class = Class::PrivateKey;
+            e.owner = Some("root".into());
+            e.group = Some("root".into());
+            w.entry(&e).unwrap();
+            w.data(PEM_KEY).unwrap();
+            let mut m = entry(2, "/srv/k/b", Kind::File, Some(PEM_KEY.len() as u64));
+            m.hardlink_of = Some(1);
+            m.owner = Some("root".into());
+            m.group = Some("root".into());
+            w.entry(&m).unwrap();
+        });
+        let mut x = args(&fx, &a, Some(&sha));
+        x.allow_private_keys = true;
+        x.allow_host_keys = allow_hk;
+        x.confirm_source_host_key = Some(src_fp());
+        x.map_path = vec!["/srv/k/b=/etc/ssh/blob".to_string()];
+        let r = run(&fx, &x);
+        assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+        let y = recipe(&fx);
+        assert!(!y.contains("/etc/ssh/blob"), "member written:\n{}", y);
+        let why = refusal_of(&fx, "/srv/k/b").unwrap_or_default();
+        assert!(
+            matches!(
+                why.as_str(),
+                "host_identity_remapped"
+                    | "host_identity_not_permitted"
+                    | "not_permitted_at_collection"
+            ),
+            "{:?}",
+            why
+        );
+        // The head, an ordinary private key at its own path, is kept.
+        assert!(y.contains("/srv/k/a"), "{}", y);
     }
 }
 

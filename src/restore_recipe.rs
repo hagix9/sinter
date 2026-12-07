@@ -1406,6 +1406,10 @@ pub(crate) fn restore_recipe_with(
     let mut users: Vec<PlannedUser> = Vec::new();
     let mut exclusions: Vec<cf::Exclusion> = Vec::new();
     let mut pending_entry: Option<usize> = None;
+    // MIG-R1 audit B-02: what the content rule saw in each hard-link head
+    // (private key content, public key equal to the source host key), so a
+    // member, which carries no data, gets the same rule on its own target.
+    let mut head_content: BTreeMap<u64, (bool, bool)> = BTreeMap::new();
     let mut pending_user: Option<usize> = None;
     let mut secret_digests: BTreeMap<String, String> = BTreeMap::new();
     let encrypt_to =
@@ -1474,6 +1478,11 @@ pub(crate) fn restore_recipe_with(
                     // of collection, on the source and on the target path;
                     // a raised class re-runs every refusal.
                     let fp = c.header.source.ssh_host_key_sha256.clone();
+                    let is_key = crate::collect_class::private_key_content(&d);
+                    let fp_match = is_key
+                        && fp.is_some()
+                        && crate::collect_class::openssh_public_fingerprint(&d) == fp;
+                    head_content.insert(planned[i].entry.index, (is_key, fp_match));
                     let by_content = stricter(
                         crate::collect_class::content_class(
                             &planned[i].entry.path,
@@ -1543,7 +1552,39 @@ pub(crate) fn restore_recipe_with(
     }
     let trailer = reader.finish().map_err(format_error)?;
     check_interrupted()?;
-    let ctx = ctx.ok_or_else(|| usage("the artifact is invalid: no header"))?;
+    let mut ctx = ctx.ok_or_else(|| usage("the artifact is invalid: no header"))?;
+    // MIG-R1 audit B-02: a hard-link member is classified by its head's
+    // content on its own source and target paths; a raised class re-runs
+    // every refusal (a member mapped under /etc/ssh is a host identity).
+    for p in &mut planned {
+        let Some(h) = p.entry.hardlink_of else {
+            continue;
+        };
+        if p.dropped.is_some() {
+            continue;
+        }
+        let Some(&(is_key, fp_match)) = head_content.get(&h) else {
+            continue;
+        };
+        if !is_key {
+            continue;
+        }
+        let host = fp_match
+            || [&p.entry.path, &p.target]
+                .iter()
+                .any(|q| q.starts_with("/etc/ssh/"));
+        let by_content = if host {
+            Class::HostIdentity
+        } else {
+            Class::PrivateKey
+        };
+        let raised = stricter(p.class, by_content);
+        if raised != p.class {
+            p.class = raised;
+            let again = ctx.drop_reason(p);
+            p.dropped = again;
+        }
+    }
     if let Some(i) = ctx.select_hits.iter().position(|h| !h) {
         return Err(usage(format!(
             "--select #{} matches no entry of the artifact; nothing was written",

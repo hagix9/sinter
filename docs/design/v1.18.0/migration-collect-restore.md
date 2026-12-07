@@ -1,6 +1,7 @@
 # Design delta: existing-server migration, age-encrypted collection and safe restore (MIG-E0..MIG-E6)
 
-Status: **DESIGN DELTA, 2026-12-06, revision R2 (MIG-E0, after the
+Status: **MIG-R1 corrections 2026-12-07 in §23 supersede the statements it names (marked
+"superseded" in place).** **DESIGN DELTA, 2026-12-06, revision R2 (MIG-E0, after the
 independent design audit `AUDIT-MIG-E0-DESIGN.md` and its recheck
 `AUDIT-MIG-E0-DESIGN-RECHECK.md`, both CONDITIONAL GO; §19, §20).** Written for the
 Owner instruction of 2026-12-06 #5 ("Owner #5"). It reconciles the existing
@@ -83,7 +84,7 @@ Groups: **G1** implemented, reusable as is; **G2** small extension;
 | 36 | older design §11.4: per-path `--secret-class`, deny list refused by `--include-secret`, files only | design R2 §11.4, §11.9 | **G4** | superseded: whole-artifact encryption; classes only gate permissions; directories allowed (§6) |
 | 37 | older design §6.1 snapshot directory + `MANIFEST.sha256` + offline commands | design R2 §6 | **G4** (partly) | E5 writes a single snapshot file; offline verify/explain/render/diff stay deferred |
 | 38 | older design §11.8 per-secret `.age` files in a discover output directory | design R2 §11.8 | **G4** | collection writes one artifact; per-entry `.age` files are produced by restore-recipe (§11) |
-| 39 | older design §11.10 confirmation options | design R2 §11.10, OD-DSC-11 | **G4** (decided) | (a) TTY confirmation + mandatory allow-list for key/hash classes (§9.4) |
+| 39 | older design §11.10 confirmation options | design R2 §11.10, OD-DSC-11 | **G4** (decided) | (a) TTY confirmation + mandatory allow-list for key/hash classes (§9.4; superseded by §23.3: every encrypted collection) |
 | 40 | RPM manual packages (Red Hat family unsupported today) | `src/discover.rs:531`–`:538` | G3 | E5, measured form only (§13) |
 | 41 | `authorized_keys` resource | none in `src/` (only discover deny names) | G5 | whole-file `file` restore is enough; no new resource |
 | 42 | multi-host collection, commonality, plugin `[[type.discover]]`, snapshot diff | design R2 §7–§9 (D3, D4, D5, S2, S3, S4) | G5 | deferred |
@@ -97,7 +98,7 @@ Groups: **G1** implemented, reusable as is; **G2** small extension;
 | b. Reading on the host | fixed argv only: `find -P -xdev -maxdepth 17` walk (listing; depth 17 or any find error refuses the root), `dd iflag=nofollow,nonblock` per file, batched lstat of the entry and the forbidden set before/after each read, identity per §23/§23.2 (`setpriv` as the tree owner), no tar; one entry (≤ 16 MiB) buffered, not streamed | §5 |
 | c. Artifact format | one standard age file (decryptable by `age -d`) whose plaintext is a strict Sinter container `sinter-collect/1` (header, entries, data, accounts, exclusions, trailer); plaintext sidecar holds only non-secret metadata and the ciphertext digest | §8 |
 | d. CLI | collection = `sinter discover` options; restore = new offline `sinter secrets restore-recipe` + `sinter secrets inspect`, then ordinary `plan`/`apply`/`audit` | §9 |
-| e. Permissions | default exclude; `--allow-private-keys`; `--allow-host-keys` (needs `--secret-purpose restore`); separate flags again at restore-recipe; TTY confirmation for every encrypted collection; root-owned recipient allow-list mandatory when keys or hashes are selected; local CLI only | §6, §9.4 |
+| e. Permissions | default exclude; `--allow-private-keys`; `--allow-host-keys` (needs `--secret-purpose restore`); separate flags again at restore-recipe; TTY confirmation for every encrypted collection; root-owned recipient allow-list mandatory when keys or hashes are selected (superseded by §23.3: mandatory for every encrypted collection and restore-recipe); local CLI only | §6, §9.4 |
 | f. Password hashes | `--include-password-hash NAME`, one `getent -s files shadow NAME` per user through the secret sink; only `$y$`/`$6$` collected, locked ones too (hash without `!`, lock carried as a separate field); shadow aging/expiry fields 3–8 carried; empty/no-password/weak reported, never carried; restore via `user.password_hash` + new `password_locked` + `password_aging` with an expiry fence; a lock is never removed, an expired account never becomes loginable | §7 |
 | g. Attributes | owner/group (names + ids), mode, kind, symlink target restored; mtime, ACL, xattrs, SELinux label, capabilities, hard links collected as metadata and **reported as not preserved** | §10 |
 | h. Restore safety | strict parse; path, duplicate, type and size checks; mapping options; `on_conflict: refuse` by default; setuid/setgid refused by default; no recursive chmod/chown; no backup emitted (warning when `backup.paths` covers a secret file); per-file atomicity only; mandatory artifact pin; host identity bound to the recorded SSH host key | §11, §8.4 |
@@ -786,7 +787,8 @@ recipients are recorded in the header and the sidecar (public data).
   older design §11.7 incl. ACL refusal) is **mandatory when the selection
   includes `--allow-private-keys`, `--allow-host-keys` or
   `--include-password-hash`**, and enforced when present for any other
-  encrypted collection. Tests use an injected path through the same test-only
+  encrypted collection. *(Superseded by §23.3, MIG-R1 D-7: mandatory for every
+  encrypted collection and for restore-recipe.)* Tests use an injected path through the same test-only
   seam; there is no environment variable or option to move it (test method:
   §15.3).
 - The preconditions of older design §11.10 N-3 (no `NOPASSWD`, no shared sudo
@@ -1186,7 +1188,8 @@ comparison, `on_conflict: refuse` and the expiry fence order.
 - **macOS controller.** No root-owned allow-list is created on the macOS
   machine (that would be an OS change needing Owner approval). Binary tests
   there cover plain-class collection with the pty harness and the refusal
-  when a key or hash selection finds no allow-list (exit 2). The macOS
+  when a key or hash selection finds no allow-list (exit 2; superseded by §23.3:
+  any encrypted collection without the allow-list). The macOS
   allow-list path checks (older S-20) stay unit-tested through the seam and
   are reported NOT VERIFIED as a binary property.
 - x86_64 real-host acceptance uses the shared host's Sinter VM when
@@ -1311,7 +1314,8 @@ Owner gate. Decisions taken here under older proposals, which the Owner may
 override later without blocking work:
 
 1. OD-DSC-11 = (a) TTY confirmation; OD-DSC-13 = allow-list mandatory for
-   key/hash selections (§9.4).
+   key/hash selections (§9.4; superseded by §23.3 under Owner D-7: every
+   encrypted collection).
 2. OD-DSC-14 = refuse when recording cannot be ruled out (§5.5).
 3. OD-DSC-12 = log appends acceptable when measured (§13).
 4. Weak hashes are not carried; locked `$y$`/`$6$` hashes are carried with
@@ -1408,7 +1412,10 @@ R3 E2E outcome (Lima Rocky 10.2 aarch64, after the changes above):
   (it carries `security.sehash`), so plan stops before the source-host and
   machine_id check. Missing or wrong `--confirm-source-host-key` refuses
   (exit 2) and purpose deploy leaves the entry out. The machine_id
-  match/mismatch display remains covered by unit tests only. Whether the
+  match/mismatch display remains covered by unit tests only. *(Superseded,
+  F-16: same-host recovery to the original path and the machine-id mismatch
+  refusal were later shown on Rocky 10 aarch64 in E2E 05d / 05b after the
+  `security.sehash` decision; see the MIG-E report and §23.5.)* Whether the
   apply side should accept `security.sehash` is a main-session decision; it
   was not changed.
 
@@ -1502,13 +1509,13 @@ all of which literally contain key-format markers (`ssh`, `ssh-add`, `ssh-keygen
 armour strings; three libmagic files contain the format patterns). No DER, base64 or binary
 false positive. The §22 figure (17 777 files, 0 matches) was for the DER rule alone.
 
-### 23.3 Recipient allow-list mandatory (D-7, §4.2)
+### 23.3 Recipient allow-list mandatory (D-7, Owner #6 §4.2)
 
 `AllowList::check(recipients, mandatory = true)` for every encrypted collection (also
 `--secrets encrypt` without keys or hashes) and for `restore-recipe` re-encryption. Unset
 (missing file), empty file, unsafe owner or mode, malformed line, or a recipient not listed
 (also one of several) refuses with exit 2 before any connection or decryption. A valid file
-listing every recipient passes. Supersedes "mandatory for keys and hashes" of §4.2 / DESIGN
+listing every recipient passes. Supersedes "mandatory for keys and hashes" of §9.4 / DESIGN
 §46.8.
 
 ### 23.4 Host identity (F-02, F-07, CA-2)
@@ -1522,10 +1529,20 @@ listing every recipient passes. Supersedes "mandatory for keys and hashes" of §
   exit 0, not truncated, at least one `hostkey` line with an absolute path, else the run is
   refused ("the sshd HostKey set could not be determined"); without root the permission is
   refused. The paths join the inode set of host keys. Functional restriction: non-root
-  `--allow-private-keys` is no longer possible (Owner decision OD-R1-2).
+  `--allow-private-keys` is no longer possible. This restriction is presented to the Owner
+  as decision OD-R1-2 (pending; the safe behaviour stays until the Owner decides).
 - Restore: a HostIdentity entry whose target differs from its source path (mapped or not)
   is refused (`host_identity_remapped`); a PrivateKey entry mapped onto a host-identity path
   becomes HostIdentity at the target (23.1) and is refused or bound like one.
+- Symbolic links (audit B-01): the host-key set is keyed by the inode `stat` reports
+  without following links; with `--allow-private-keys`, a host-key candidate (an `sshd -T`
+  HostKey or an `/etc/ssh` entry) that is not a regular file refuses the collection.
+- Hard-link members (audit B-02): a member carries no data; restore applies its head's
+  content facts (private key content, fingerprint equal to the source host key) to the
+  member's own source and target paths and re-runs every refusal.
+- Not determinable (audit B-03, documented limitation): another sshd instance or `sshd -h`
+  keys, a keytab moved with `default_keytab_name`, a different HostKey layout on the target,
+  and a key the running sshd still uses after an unreloaded configuration change.
 - Hand-written recipes: the `file` resource is unchanged; `source_host` is checked when
   present. A hand-written `file` that writes a host key without `source_host` is the
   operator's own declaration (documented limitation; normal file resource semantics kept).
@@ -1570,6 +1587,6 @@ and a code change.
 | §12.4 / §22: host key outside `/etc/ssh` is `private_key` | HostIdentity when it is an `sshd -T` HostKey or its public key is the source host key; other copies stay PrivateKey |
 | §22: PBES1 PKCS#8 not detected | detected |
 | §22 LOW-2: exactly one DER SEQUENCE | trailing data allowed |
-| §4.2: allow-list for keys and hashes | for every encrypted collection and restore-recipe |
+| §9.4: allow-list for keys and hashes | for every encrypted collection and restore-recipe |
 | §7 / §11: machine-id `unavailable` shown | refused (same host); rebuilt host uses 23.5 |
 | "a form not measured on an OS refuses" (stated, not enforced) | enforced by 23.6 |

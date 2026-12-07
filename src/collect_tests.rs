@@ -1838,6 +1838,48 @@ fn mig_r1_key_stores_under_plain_names_need_the_permission() {
 /// MIG-R1 F-07: a HostKey outside /etc/ssh (sshd -T), a DER key under
 /// /etc/ssh and an OpenSSH key whose public half is the connected host key
 /// are host identities: --allow-private-keys alone does not collect them.
+/// MIG-R1 audit B-01: a HostKey (from `sshd -T` or `/etc/ssh`) that is a
+/// symbolic link would leave its target unbound (the set is keyed by the
+/// inode `stat` reports without following links), so the run is refused
+/// before any file is read.
+#[test]
+fn mig_r1_a_symlinked_host_key_refuses_private_keys() {
+    for (key, link) in [
+        ("/srv/hk/real_key", "/srv/hk/host_link"),
+        ("/srv/hk/real_key", "/etc/ssh/ssh_host_ecdsa_key"),
+    ] {
+        let (_g, r, _d, out) = setup();
+        let mut t = host().with_fs_dir("/srv/hk");
+        t.program_outputs.insert(
+            "/usr/sbin/sshd".to_string(),
+            sshd_t(&["/etc/ssh/ssh_host_ed25519_key", link]),
+        );
+        {
+            let fs = t.fs.as_mut().unwrap();
+            fs.put_file(
+                key,
+                b"-----BEGIN EC PRIVATE KEY-----\nsinter-synthetic-test\n",
+                0o600,
+                0,
+                0,
+            );
+            fs.put_symlink(link, key, 0, 0);
+        }
+        let mut cfg = config(&["/srv/hk"], &[], &out, &r);
+        cfg.allow_private_keys = true;
+        let res = run(t, &cfg);
+        no_leak(&res);
+        let e = res.result.unwrap_err();
+        assert!(
+            e.to_string().contains("is not a regular file"),
+            "{} {}",
+            link,
+            e
+        );
+        assert!(!out.exists(), "{}", link);
+    }
+}
+
 #[test]
 fn mig_r1_custom_host_keys_are_host_identities() {
     let (g, r, _d, out) = setup();
