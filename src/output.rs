@@ -142,19 +142,6 @@ pub(crate) fn is_privilege_note(note: &str) -> bool {
     note.starts_with("needs root:")
 }
 
-/// The prefix of the rebuilt-host recovery warning of a restored host
-/// identity file (MIG-R1 F-04, Owner #6 §6: plan and apply show clearly that
-/// the recovery path is used).
-pub(crate) const REBUILT_HOST_WARNING: &str = "WARNING: rebuilt-host recovery:";
-
-/// Whether a note is the rebuilt-host recovery warning of a `file` result.
-/// It carries only public SSH host key fingerprints, so it is shown without
-/// `--verbose` and is not redacted for the (always sensitive) host key file
-/// (MIG-R1 E2E R1-07d: it was verbose-only and redacted, so never seen).
-pub(crate) fn is_rebuilt_host_warning(type_: &str, note: &str) -> bool {
-    type_ == "file" && note.starts_with(REBUILT_HOST_WARNING)
-}
-
 fn render_text(
     report: &RunReport,
     opts: &RenderOptions,
@@ -223,11 +210,10 @@ fn render_text(
             // what explains a plan whose apply would fail for lack of
             // privilege. Other notes stay verbose-only.
             let privilege = is_privilege_note(n);
-            let recovery = is_rebuilt_host_warning(&r.type_, n);
-            if !opts.verbose && !privilege && !recovery {
+            if !opts.verbose && !privilege {
                 continue;
             }
-            if r.sensitive && !recovery {
+            if r.sensitive {
                 if privilege {
                     writeln!(out, "    note: needs root (details redacted)")?;
                 } else {
@@ -236,6 +222,13 @@ fn render_text(
             } else {
                 writeln!(out, "    note: {}", sanitize_line(n))?;
             }
+        }
+        // MIG-R1-FINAL R3-01: typed public warnings, built only from fixed
+        // wording and validated fields, are shown without --verbose and are
+        // not redacted, also for a sensitive resource. Free-form notes above
+        // keep their redaction whatever their text looks like.
+        for w in &r.warnings {
+            writeln!(out, "    note: {}", sanitize_line(&w.text()))?;
         }
     }
 
@@ -491,8 +484,15 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
                 "sensitive": r.sensitive,
                 "loop_index": r.loop_index,
                 "diff": diff,
-                "notes": if r.sensitive { serde_json::json!(r.notes.iter().map(|n| if is_rebuilt_host_warning(&r.type_, n) { n.as_str() } else { "<redacted>" }).collect::<Vec<_>>()) } else { serde_json::json!(r.notes) },
+                "notes": if r.sensitive { serde_json::json!(r.notes.iter().map(|_| "<redacted>").collect::<Vec<_>>()) } else { serde_json::json!(r.notes) },
             });
+            // MIG-R1-FINAL R3-01: only when present, so other results keep
+            // their shape; never redacted (typed, validated fields only).
+            if !r.warnings.is_empty() {
+                v["warnings"] = serde_json::Value::Array(
+                    r.warnings.iter().map(|w| w.to_json()).collect(),
+                );
+            }
             // v1.18.0 W1 (design §12.3): only for a resource whose `when`
             // was evaluated, so other results keep their shape.
             if let Some(c) = report.conditions.get(&r.id) {

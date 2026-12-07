@@ -432,10 +432,12 @@ impl Engine {
         if state == "absent" {
             return self.file_absent(res, &path, stat, &input);
         }
+        // Whether a declared backup would copy something at this path (PRE-01).
+        let stat_exists = stat.kind != crate::targetfs::ObjKind::Absent;
 
         // v1.18.0 MIG-E4 (design §8.4): a restored host identity file is
         // bound to the recorded source host before anything else.
-        let host_notes = self.source_host_check(res)?;
+        let (host_notes, host_warnings) = self.source_host_check(res)?;
         let content = self.resolve_content(res, &vals)?;
         let (validate, validate_sensitive) =
             match ev_validate(&vals, "validate", res.with.get("validate"))? {
@@ -457,16 +459,20 @@ impl Engine {
             None,
         )?;
         r.notes.extend(host_notes);
-        // v1.18.0 MIG-E4 (design §11.6, R1 L-4): a declared backup that
-        // covers a secret file copies the current target file in plaintext
-        // into the backup store before the secret is written.
-        if self.opts.mode == Mode::Plan
-            && r.change != Change::None
+        r.warnings.extend(host_warnings);
+        // v1.18.0 MIG-E4 (design §11.6, R1 L-4), MIG-R1-FINAL PRE-01: a
+        // declared backup that covers a secret file copies the target's
+        // current file in plaintext into the backup store before any resource
+        // runs, whenever that file exists, whether or not this resource then
+        // changes it (a re-run copies the secret restored earlier). An absent
+        // file is recorded as `absent` and nothing is copied. Shown in plan
+        // and apply as a public warning (no `--verbose`, never redacted).
+        if stat_exists
             && (res.sensitive || res.secret.is_some())
             && crate::restore_recipe::backup_covers(&self.model.backups, &path)
         {
-            r.notes
-                .push(crate::restore_recipe::BACKUP_SECRET_WARNING.to_string());
+            r.warnings
+                .push(crate::result::PublicWarning::BackupPlaintextCopy);
         }
         Ok(r)
     }
@@ -488,9 +494,12 @@ impl Engine {
     ///   rebuilt-target key (or the source key once restored); machine-id is
     ///   not compared, and plan says so in a warning: the same-host
     ///   identity is not proven cryptographically.
-    fn source_host_check(&mut self, res: &FrozenResource) -> Result<Vec<String>> {
+    fn source_host_check(
+        &mut self,
+        res: &FrozenResource,
+    ) -> Result<(Vec<String>, Vec<crate::result::PublicWarning>)> {
         let Some(Value::Map(m)) = res.with.get("source_host") else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         };
         let recorded = match m.get("ssh_host_key_sha256") {
             Some(Value::Str(s)) => s.clone(),
@@ -538,19 +547,31 @@ impl Engine {
                     res.id
                 )));
             }
-            return Ok(vec![format!(
-                "{} the source host identity is written onto the \
-                 host whose SSH host key is {} ({}); machine_id: not compared; the same-host \
-                 identity is not proven cryptographically (bound by the operator's known_hosts \
-                 entry and the key pinned in the recipe)",
-                crate::output::REBUILT_HOST_WARNING,
-                pinned,
-                if current == pinned {
-                    "the current key"
-                } else {
-                    "the source key is already in place"
-                }
-            )]);
+            // MIG-R1-FINAL R3-01 / W-01: a typed warning built from validated
+            // fingerprints only, naming the key the target actually presents.
+            let (Some(pinned_fp), Some(current_fp)) = (
+                crate::result::SshFingerprint::parse(&pinned),
+                crate::result::SshFingerprint::parse(&current),
+            ) else {
+                return Err(SinterError::apply(format!(
+                    "{}: rebuilt-host recovery: a host key fingerprint is not in the OpenSSH \
+                     SHA256 form; nothing was changed",
+                    res.id
+                )));
+            };
+            let state = if current == pinned {
+                crate::result::RecoveryKeyState::PinnedRebuiltKey
+            } else {
+                crate::result::RecoveryKeyState::SourceKeyInPlace
+            };
+            return Ok((
+                Vec::new(),
+                vec![crate::result::PublicWarning::RebuiltHostRecovery {
+                    pinned: pinned_fp,
+                    current: current_fp,
+                    state,
+                }],
+            ));
         }
         if current != recorded {
             return Err(SinterError::apply(format!(
@@ -625,10 +646,13 @@ impl Engine {
                 res.id
             )));
         }
-        Ok(vec![format!(
-            "source host: same host (SSH host key equal); machine_id: {}",
-            verdict
-        )])
+        Ok((
+            vec![format!(
+                "source host: same host (SSH host key equal); machine_id: {}",
+                verdict
+            )],
+            Vec::new(),
+        ))
     }
 
     /// Observation for a resource that manages only part of a text file
@@ -8986,6 +9010,7 @@ pub(crate) fn unchanged_result(res: &FrozenResource, reason: &str) -> ResourceRe
         sensitive: res.sensitive,
         diff: None,
         notes: Vec::new(),
+        warnings: Vec::new(),
         handler_notifications: Vec::new(),
         loop_index: res.loop_index,
     }
@@ -9011,6 +9036,7 @@ pub(crate) fn changed_result_sensitive(res: &FrozenResource, sensitive: bool) ->
         sensitive,
         diff: None,
         notes: Vec::new(),
+        warnings: Vec::new(),
         handler_notifications: Vec::new(),
         loop_index: res.loop_index,
     }

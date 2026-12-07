@@ -989,6 +989,11 @@ target's current file into a root-only 0700 store on the target,
 `src/backup.rs:1`–`:43`): no restored secret is copied, but the overwritten
 target file is kept in plaintext on that host. Documented, not automatic.
 
+> **Superseded in part (MIG-R1-FINAL, §23.8):** "no restored secret is copied" holds only for
+> the first apply. The backup copies whatever exists at the path before any resource runs, so
+> a re-run copies the secret restored earlier; the plan/apply warning is now given whenever the
+> covered secret file exists.
+
 E4 adds a **validate/plan warning** (R1 L-4) when a resource's
 `backup.paths` covers (equals or is an ancestor of) the path of a `file`
 resource that is `sensitive: true` or whose `content` is a secret
@@ -1612,3 +1617,37 @@ and a code change.
 | "a form not measured on an OS refuses" (stated, not enforced) | enforced by 23.6 |
 | §15.3 / §18 / row 39 / e: allow-list wording | 23.3 |
 | §21 F-6: same-host and recovery wording | 23.5 |
+| §11.6: "no restored secret is copied"; plan warning only when the file changes | 23.8 |
+
+### 23.8 MIG-R1-FINAL (Owner instruction #7)
+
+- **Typed public warnings (R3-01).** `ResourceResult::warnings: Vec<PublicWarning>`
+  (`src/result.rs`). Variants: `RebuiltHostRecovery { pinned, current, state }` and
+  `BackupPlaintextCopy`; no variant holds a free string. Fingerprints are `SshFingerprint`,
+  accepted only as `SHA256:` + 43 standard base64 characters. Text and JSON (`warnings`, only
+  when non-empty, with `kind` and the typed fields) are rendered from fixed wording and these
+  fields, without `--verbose` and without redaction. Notes keep the old rule (verbose-only,
+  `<redacted>` for a sensitive resource), whatever their text: the earlier prefix-based
+  exception (`output.rs`, a7b5ee93) is removed.
+- **Rebuilt-host warning wording (W-01).** `state` is `PinnedRebuiltKey` when the target's key
+  is the pinned rebuilt key and `SourceKeyInPlace` when it is the recorded source key; the text
+  names the current key as current and the pinned key separately. The acceptance rule of 23.5
+  is unchanged (T or S; any third key refused; machine id not compared; strict `known_hosts`).
+- **Backup plaintext copy (PRE-01).** `src/backup.rs` copies every declared path that exists
+  before the first resource runs (absent → `absent`, nothing copied). The warning is therefore
+  given in plan and apply when the file resource is sensitive or has secret content, the path
+  is covered by `backup.paths` and the target object exists, regardless of the planned change.
+  Finding PRE-02 (reported separately, not solved by the warning): a re-run copies the secret
+  that an earlier apply restored into the 0700 backup store on the same host; refusing such a
+  backup is an Owner decision.
+- **`sshd -T` limits (OD-R1-4), limited investigation.** `sshd -T` evaluates the configuration
+  on disk; on Rocky 10.2 (OpenSSH 9.9, listener plus `sshd-session`) the listener keeps the
+  HostKey set loaded at start or at the last SIGHUP re-exec (same PID, so the unit start time
+  does not reveal a reload), and its process title hides its arguments, so `-h` / `-f` given
+  through `OPTIONS` are not observable from `/proc`. No read-only, cross-OS observation of the
+  running daemon's HostKey set exists without ptrace or memory access, which are not used.
+  Compensation: an OpenSSH private key whose public half is the connected host key is host
+  identity anywhere; every private key under `/etc/ssh` is host identity by content. Operator
+  conditions are documented (reload after HostKey changes, no `-h` / `-f`). Not implemented;
+  the residual risk is an Owner decision.
+

@@ -146,6 +146,122 @@ impl ConditionRecord {
     }
 }
 
+/// An SSH host key fingerprint in OpenSSH form: `SHA256:` followed by 43
+/// unpadded standard base64 characters. Validated on construction, so a
+/// [`PublicWarning`] can show it unredacted (MIG-R1-FINAL R3-01): no other
+/// text, no control character and no line break can be carried in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshFingerprint(String);
+
+impl SshFingerprint {
+    pub fn parse(s: &str) -> Option<Self> {
+        let b = s.strip_prefix("SHA256:")?;
+        let ok = b.len() == 43
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/');
+        ok.then(|| SshFingerprint(s.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Which key the target of a rebuilt-host recovery presents (MIG-R1-FINAL
+/// W-01): the rebuilt key pinned in the recipe, or the recorded source key
+/// (the host identity was already restored).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryKeyState {
+    PinnedRebuiltKey,
+    SourceKeyInPlace,
+}
+
+/// A safety warning whose text is built only from fixed wording and
+/// validated public fields (MIG-R1-FINAL R3-01). It is shown in plan and
+/// apply without `--verbose` and is never redacted, also for a sensitive
+/// resource; free-form notes stay in `ResourceResult::notes` and keep their
+/// redaction. No variant holds a free string: a note that merely looks like
+/// a warning can never be shown through this path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicWarning {
+    /// A host identity file restored on the rebuilt-host recovery path.
+    RebuiltHostRecovery {
+        pinned: SshFingerprint,
+        current: SshFingerprint,
+        state: RecoveryKeyState,
+    },
+    /// A declared backup covers this secret file and the file exists on the
+    /// target, so apply copies it in plaintext into the backup store first
+    /// (MIG-R1-FINAL PRE-01).
+    BackupPlaintextCopy,
+}
+
+impl PublicWarning {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            PublicWarning::RebuiltHostRecovery { .. } => "rebuilt_host_recovery",
+            PublicWarning::BackupPlaintextCopy => "backup_plaintext_copy",
+        }
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            PublicWarning::RebuiltHostRecovery {
+                pinned,
+                current,
+                state: RecoveryKeyState::PinnedRebuiltKey,
+            } => format!(
+                "WARNING: rebuilt-host recovery: the source host identity is written onto the \
+                 rebuilt host whose current SSH host key {} is the key pinned in the recipe \
+                 ({}); machine_id: not compared; the same-host identity is not proven \
+                 cryptographically (bound by the operator's known_hosts entry and the key \
+                 pinned in the recipe)",
+                current.as_str(),
+                pinned.as_str()
+            ),
+            PublicWarning::RebuiltHostRecovery {
+                pinned,
+                current,
+                state: RecoveryKeyState::SourceKeyInPlace,
+            } => format!(
+                "WARNING: rebuilt-host recovery: the current SSH host key {} is the recorded \
+                 source key (the host identity is already in place); the rebuilt-target key \
+                 pinned in the recipe is {}; machine_id: not compared; the same-host identity \
+                 is not proven cryptographically (bound by the operator's known_hosts entry \
+                 and the key pinned in the recipe)",
+                current.as_str(),
+                pinned.as_str()
+            ),
+            PublicWarning::BackupPlaintextCopy => {
+                format!("WARNING: {}", crate::restore_recipe::BACKUP_SECRET_WARNING)
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            PublicWarning::RebuiltHostRecovery {
+                pinned,
+                current,
+                state,
+            } => serde_json::json!({
+                "kind": self.kind(),
+                "pinned_target_ssh_host_key_sha256": pinned.as_str(),
+                "current_ssh_host_key_sha256": current.as_str(),
+                "current_key": match state {
+                    RecoveryKeyState::PinnedRebuiltKey => "pinned_rebuilt_key",
+                    RecoveryKeyState::SourceKeyInPlace => "source_key_in_place",
+                },
+                "text": self.text(),
+            }),
+            PublicWarning::BackupPlaintextCopy => serde_json::json!({
+                "kind": self.kind(),
+                "text": self.text(),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ResourceResult {
     pub id: String,
@@ -160,6 +276,9 @@ pub struct ResourceResult {
     pub sensitive: bool,
     pub diff: Option<Diff>,
     pub notes: Vec<String>,
+    /// Public safety warnings (MIG-R1-FINAL R3-01), shown without
+    /// `--verbose` and never redacted.
+    pub warnings: Vec<PublicWarning>,
     pub handler_notifications: Vec<String>,
     pub loop_index: Option<usize>,
 }
@@ -179,6 +298,7 @@ impl ResourceResult {
             sensitive: false,
             diff: None,
             notes: Vec::new(),
+            warnings: Vec::new(),
             handler_notifications: Vec::new(),
             loop_index: None,
         }
@@ -239,4 +359,72 @@ pub struct HandlerResult {
     /// A `plugin` handler's provenance (plugin and catalog id, version,
     /// SHA-256, operation); `None` for other handler types.
     pub provenance: Option<String>,
+}
+
+#[cfg(test)]
+mod public_warning_tests {
+    use super::*;
+
+    /// MIG-R1-FINAL R3-01: only the exact OpenSSH SHA256 form is accepted, so
+    /// a warning field cannot carry other text, line breaks or controls.
+    #[test]
+    fn ssh_fingerprint_accepts_only_the_openssh_sha256_form() {
+        let good = format!("SHA256:{}", "A".repeat(42) + "w");
+        assert_eq!(SshFingerprint::parse(&good).unwrap().as_str(), good);
+        let b43 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123+/9";
+        assert_eq!(b43.len(), 43);
+        assert!(SshFingerprint::parse(&format!("SHA256:{}", b43)).is_some());
+        for bad in [
+            String::new(),
+            "SHA256:".to_string(),
+            format!("SHA256:{}", "A".repeat(42)),
+            format!("SHA256:{}", "A".repeat(44)),
+            format!("SHA256:{}=", "A".repeat(42)),
+            format!("sha256:{}", "A".repeat(43)),
+            format!("MD5:{}", "A".repeat(43)),
+            format!(" SHA256:{}", "A".repeat(43)),
+            format!("SHA256:{}\n", "A".repeat(42)),
+            format!("SHA256:{}\u{1b}", "A".repeat(42)),
+            format!("SHA256:{}-", "A".repeat(42)),
+            format!("SHA256:{}_", "A".repeat(42)),
+            format!("SHA256:{}é", "A".repeat(41)),
+            format!("SHA256:{} x", "A".repeat(41)),
+        ] {
+            assert!(SshFingerprint::parse(&bad).is_none(), "{:?}", bad);
+        }
+    }
+
+    #[test]
+    fn warning_text_and_json_carry_only_fixed_wording_and_validated_fields() {
+        let p = SshFingerprint::parse(&format!("SHA256:{}", "P".repeat(43))).unwrap();
+        let c = SshFingerprint::parse(&format!("SHA256:{}", "C".repeat(43))).unwrap();
+        for state in [
+            RecoveryKeyState::PinnedRebuiltKey,
+            RecoveryKeyState::SourceKeyInPlace,
+        ] {
+            let w = PublicWarning::RebuiltHostRecovery {
+                pinned: p.clone(),
+                current: c.clone(),
+                state,
+            };
+            let t = w.text();
+            assert!(t.starts_with("WARNING: rebuilt-host recovery:"), "{}", t);
+            assert!(t.contains(p.as_str()) && t.contains(c.as_str()), "{}", t);
+            assert!(t.contains("not proven cryptographically"), "{}", t);
+            assert!(
+                !t.contains('\n') && !t.chars().any(|ch| ch.is_control()),
+                "{}",
+                t
+            );
+            let j = w.to_json();
+            assert_eq!(j["kind"], "rebuilt_host_recovery");
+            assert_eq!(j["pinned_target_ssh_host_key_sha256"], p.as_str());
+            assert_eq!(j["current_ssh_host_key_sha256"], c.as_str());
+        }
+        let b = PublicWarning::BackupPlaintextCopy;
+        assert_eq!(b.to_json()["kind"], "backup_plaintext_copy");
+        assert!(b
+            .text()
+            .contains(crate::restore_recipe::BACKUP_SECRET_WARNING));
+    }
 }

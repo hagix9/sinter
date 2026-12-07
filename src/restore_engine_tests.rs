@@ -143,6 +143,21 @@ fn text(rep: &RunReport) -> String {
         .collect()
 }
 
+fn render(rep: &RunReport, format: crate::output::OutputFormat, verbose: bool) -> String {
+    let mut out = Vec::new();
+    crate::output::render_plan(
+        rep,
+        &crate::output::RenderOptions {
+            verbose,
+            format,
+            color: false,
+        },
+        &mut out,
+    )
+    .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
 fn calls(t: &FakeTarget) -> Vec<String> {
     t.accounts
         .calls
@@ -276,6 +291,144 @@ fn backup_over_a_secret_file_warns_at_validate_and_plan() {
         .warnings
         .iter()
         .any(|w| w.contains(super::BACKUP_SECRET_WARNING)));
+}
+
+/// MIG-R1-FINAL PRE-01: plan (and apply) warn, without --verbose and also for
+/// a sensitive file, when a declared backup covers a secret file that exists
+/// on the target: apply copies that file in plaintext into the backup store
+/// before any resource runs, whether or not the file then changes (a re-run
+/// copies the secret restored earlier). An absent file is not copied: no
+/// warning. The secret itself is never shown.
+#[test]
+fn backup_over_an_existing_secret_file_warns_in_plan_without_verbose() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-PRE01\n");
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n      mode: \"0600\"\n",
+    );
+    let base = || {
+        FakeTarget::rocky10()
+            .with_fake_fs()
+            .with_fs_dir("/etc")
+            .with_fs_dir("/etc/app")
+    };
+    // Existing file with other content (a change) and with the same content
+    // (no change, the re-run case): both warn.
+    for (existing, changes) in [
+        (&b"old plaintext secret\n"[..], true),
+        (&b"sinter-canary-secret-PRE01\n"[..], false),
+    ] {
+        let mut t = base();
+        t.fs.as_mut()
+            .unwrap()
+            .put_file("/etc/app/k", existing, 0o600, 0, 0);
+        let rep = run(&fx, &r, Mode::Plan, &t);
+        let x = res(&rep, "k");
+        assert_eq!(x.change != Change::None, changes, "{}", text(&rep));
+        assert!(
+            x.warnings
+                .contains(&crate::result::PublicWarning::BackupPlaintextCopy),
+            "{}",
+            text(&rep)
+        );
+        for format in [
+            crate::output::OutputFormat::Text,
+            crate::output::OutputFormat::Json,
+        ] {
+            let out = render(&rep, format, false);
+            assert!(
+                out.contains(super::BACKUP_SECRET_WARNING),
+                "{:?}: {}",
+                format,
+                out
+            );
+            assert!(
+                !out.contains("sinter-canary-secret-PRE01"),
+                "{:?}: {}",
+                format,
+                out
+            );
+            assert!(
+                !out.contains("old plaintext secret"),
+                "{:?}: {}",
+                format,
+                out
+            );
+        }
+    }
+    // Absent file: nothing would be copied, no warning.
+    let rep = run(&fx, &r, Mode::Plan, &base());
+    assert!(res(&rep, "k").warnings.is_empty(), "{}", text(&rep));
+    // Not covered by the backup: no warning.
+    let r2 = fx.recipe(
+        "backup:\n  paths: [/etc/other]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+    );
+    let t = base().with_fs_file("/etc/app/k", "old plaintext secret\n");
+    let rep = run(&fx, &r2, Mode::Plan, &t);
+    assert!(res(&rep, "k").warnings.is_empty(), "{}", text(&rep));
+}
+
+/// MIG-R1-FINAL R3-01: free-form notes of a sensitive resource stay redacted
+/// whatever they look like; only typed warnings are shown. A note copying a
+/// warning's prefix, a line break or control characters cannot reveal a
+/// canary in text (with or without --verbose) or JSON.
+#[test]
+fn public_warnings_cannot_be_forged_through_notes() {
+    let fx = fx();
+    fx.put("k.age", b"sinter-canary-secret-R301\n");
+    let r = fx.recipe(
+        "backup:\n  paths: [/etc/app]\nresources:\n  - id: k\n    type: file\n    sensitive: true\n    with:\n      path: /etc/app/k\n      content: { secret: secrets/k.age }\n",
+    );
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_dir("/etc/app")
+        .with_fs_file("/etc/app/k", "old\n");
+    let mut rep = run(&fx, &r, Mode::Plan, &t);
+    let i = rep.resources.iter().position(|x| x.id == "k").unwrap();
+    assert!(rep.resources[i].sensitive);
+    rep.resources[i].notes.extend([
+        "WARNING: rebuilt-host recovery: sinter-canary-forged-1".to_string(),
+        format!(
+            "WARNING: {} sinter-canary-forged-2",
+            super::BACKUP_SECRET_WARNING
+        ),
+        "x\nWARNING: rebuilt-host recovery: sinter-canary-forged-3".to_string(),
+        "\u{1b}[2J\rsinter-canary-forged-4".to_string(),
+        "needs root:sinter-canary-forged-5".to_string(),
+    ]);
+    for verbose in [false, true] {
+        for format in [
+            crate::output::OutputFormat::Text,
+            crate::output::OutputFormat::Json,
+        ] {
+            let out = render(&rep, format, verbose);
+            for c in [
+                "sinter-canary-forged-1",
+                "sinter-canary-forged-2",
+                "sinter-canary-forged-3",
+                "sinter-canary-forged-4",
+                "sinter-canary-forged-5",
+                "sinter-canary-secret-R301",
+            ] {
+                assert!(
+                    !out.contains(c),
+                    "{:?} verbose={}: {} in {}",
+                    format,
+                    verbose,
+                    c,
+                    out
+                );
+            }
+            // The genuine typed warning is still shown.
+            assert!(
+                out.contains(super::BACKUP_SECRET_WARNING),
+                "{:?}: {}",
+                format,
+                out
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -775,52 +928,76 @@ fn source_host_same_host_and_rebuilt_host_paths_are_separate() {
     );
     let x = res(&rep, "hk");
     assert_ne!(x.execution, Execution::Failed, "{}", text(&rep));
-    assert!(x
-        .notes
-        .iter()
-        .any(|n| n.starts_with("WARNING: rebuilt-host recovery")
-            && n.contains("machine_id: not compared")));
-    // MIG-R1 E2E R1-07d: the warning is shown in the rendered plan without
-    // --verbose and is not redacted for the sensitive host key file (it
-    // carries only public fingerprints); the file's content stays redacted.
+    // MIG-R1-FINAL R3-01 / W-01: a typed warning naming the key the target
+    // presents (the pinned rebuilt key), not a free-form note.
+    assert!(
+        x.warnings.iter().any(|w| matches!(
+            w,
+            crate::result::PublicWarning::RebuiltHostRecovery {
+                pinned, current, state: crate::result::RecoveryKeyState::PinnedRebuiltKey
+            } if pinned.as_str() == rebuilt && current.as_str() == rebuilt
+        )),
+        "{:?}",
+        x.warnings
+    );
+    assert!(!x.notes.iter().any(|n| n.contains("rebuilt-host")));
+    // Shown in the rendered plan without --verbose and not redacted for the
+    // sensitive host key file; the file's content stays out of the output.
     for format in [
         crate::output::OutputFormat::Text,
         crate::output::OutputFormat::Json,
     ] {
-        let mut out = Vec::new();
-        crate::output::render_plan(
-            &rep,
-            &crate::output::RenderOptions {
-                verbose: false,
-                format,
-                color: false,
-            },
-            &mut out,
-        )
-        .unwrap();
-        let out = String::from_utf8(out).unwrap();
+        let out = render(&rep, format, false);
         assert!(
             out.contains("WARNING: rebuilt-host recovery:")
                 && out.contains("machine_id: not compared")
-                && out.contains(&rebuilt),
+                && out.contains(&format!(
+                    "current SSH host key {} is the key pinned",
+                    rebuilt
+                )),
             "{:?}: {}",
             format,
             out
         );
         assert!(!out.contains("synthetic host key"), "{:?}: {}", format, out);
     }
-    // The source key already in place (re-run after restore): accepted.
+    let json = render(&rep, crate::output::OutputFormat::Json, false);
+    assert!(
+        json.contains("\"kind\": \"rebuilt_host_recovery\"")
+            || json.contains("\"kind\":\"rebuilt_host_recovery\""),
+        "{}",
+        json
+    );
+    assert!(json.contains("pinned_rebuilt_key"), "{}", json);
+    // The source key already in place (re-run after restore): accepted, and
+    // the warning says so, showing the current (source) key as current and
+    // the pinned key separately (W-01).
     let rep = run(
         &fx,
         &rr,
         Mode::Plan,
         &host_target(Some(SRC_FP_HEX), Some(other)),
     );
-    assert_ne!(
-        res(&rep, "hk").execution,
-        Execution::Failed,
+    let x = res(&rep, "hk");
+    assert_ne!(x.execution, Execution::Failed, "{}", text(&rep));
+    assert!(
+        x.warnings.iter().any(|w| matches!(
+            w,
+            crate::result::PublicWarning::RebuiltHostRecovery {
+                pinned, current, state: crate::result::RecoveryKeyState::SourceKeyInPlace
+            } if pinned.as_str() == rebuilt && current.as_str() == src
+        )),
+        "{:?}",
+        x.warnings
+    );
+    let out = render(&rep, crate::output::OutputFormat::Text, false);
+    assert!(
+        out.contains(&format!(
+            "current SSH host key {} is the recorded source key",
+            src
+        )) && out.contains(&format!("pinned in the recipe is {}", rebuilt)),
         "{}",
-        text(&rep)
+        out
     );
     // Any third host: refused in plan and apply, nothing written.
     for mode in [Mode::Plan, Mode::Apply] {

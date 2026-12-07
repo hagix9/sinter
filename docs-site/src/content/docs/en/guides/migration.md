@@ -226,7 +226,14 @@ separately from user keys:
   instance or of `sshd -h`, a keytab moved with `default_keytab_name`, a host
   key path configured differently on the target, and a key the running sshd
   still uses after its configuration changed without a reload (`sshd -T`
-  reads the configuration on disk).
+  reads the configuration on disk; the running daemon's own HostKey set
+  cannot be read without privileges Sinter does not use). Before a
+  host-key collection, therefore: reload sshd after any HostKey change, and
+  do not start sshd with `-h` or `-f` (for example through `OPTIONS` in
+  `/etc/sysconfig/sshd`). A key outside `/etc/ssh` that `sshd -T` does not
+  list and that is not the connected host key is a private key, not a host
+  identity: name such files yourself or exclude them with
+  `--exclude-secret`.
 - **Collection** needs `--allow-private-keys` **and** `--allow-host-keys`
   **and** `--secret-purpose restore`, and a host addressed by a specific
   inventory name (refused under `--host`, whose label is the generic
@@ -248,10 +255,13 @@ separately from user keys:
     refuses a host whose key is neither that key nor the recorded source key
     (the source key is accepted so that a reapply after the host keys were
     restored passes). The machine id is **not** compared (a rebuilt
-    machine has a new one), and `plan` prints a `WARNING: rebuilt-host
-    recovery` note: Sinter cannot prove cryptographically that the target is
-    the same server; the binding is your `known_hosts` entry and the pinned
-    key.
+    machine has a new one), and `plan` and `apply` print a `WARNING:
+    rebuilt-host recovery` line (without `--verbose`; also in the JSON
+    output under `warnings`) that names the key the target presents: the
+    pinned rebuilt key, or the recorded source key once the host keys are
+    back (the pinned key is then shown separately). Sinter cannot prove
+    cryptographically that the target is the same server; the binding is your
+    `known_hosts` entry and the pinned key.
 - The class of each entry is decided from the recorded class, the source
   path, the **mapped target path** and the content, and the strictest wins.
   A host key is never written to another path (`--map-path` →
@@ -449,9 +459,14 @@ remove them yourself.
 ### Backups
 
 A restore recipe has no `backup`. If you add `backup.paths` that cover a
-secret file, `validate` and `plan` warn that the backup copies the current
-target file in plaintext into the backup store on that host before the
-secret is written.
+secret file, `validate` warns, and `plan` and `apply` warn (without
+`--verbose`, also for a sensitive file, and in the JSON output under
+`warnings`) whenever that file exists on the target: before any resource
+runs, apply copies it in plaintext into the backup store on that host. This
+happens whether or not the file then changes, so a second apply copies the
+secret that the first one restored. An absent file is not copied. Do not
+cover restored secret files with a backup unless you want that plaintext
+copy.
 
 ## Attributes
 
@@ -462,7 +477,7 @@ secret is written.
 | mode (incl. sticky) | yes | yes | setuid/setgid refused by default |
 | symlink target (relative, absolute, dangling, cyclic, out of the root) | yes | yes | kept as text, never followed; absolute and out-of-root targets are flagged |
 | modification time | yes | **no** | reported as not preserved |
-| hard links | yes (groups) | **no** | restored as independent copies; reported |
+| hard links | yes (groups) | **no** | restored as independent copies; reported. Each link path is classified with the content of the group: a key linked under `/etc/ssh` is a host identity at that path. Which link carries the data follows the walk order; when the stricter path comes first and is not permitted, the whole group is excluded, otherwise only that link |
 | POSIX ACL | yes | **no** | reported |
 | extended attributes | yes | **no** | reported |
 | SELinux label | yes | **no** | policy default / inheritance; optional `--selinux-relabel`; reported |

@@ -1978,6 +1978,7 @@ mod tests {
                 },
             }),
             notes: vec![],
+            warnings: Vec::new(),
             handler_notifications: vec![],
             loop_index: None,
         };

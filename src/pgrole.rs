@@ -811,6 +811,7 @@ fn base_result(res: &FrozenResource, sensitive: bool) -> ResourceResult {
         sensitive,
         diff: None,
         notes: Vec::new(),
+        warnings: Vec::new(),
         handler_notifications: Vec::new(),
         loop_index: res.loop_index,
     }
