@@ -1,0 +1,38 @@
+# CT (ChatGPT -> Secure MCP Tunnel -> Sinter) acceptance: the change to apply.
+# Synthetic, safe content for an ISOLATED RHEL-family test VM (Rocky / Alma /
+# RHEL: /etc/chrony.conf, unit chronyd). It names NO time source, so chronyd
+# keeps the clock as it is (no step, no slew towards anything) and sends no
+# NTP request: nothing outside the VM is contacted and the host clock is not
+# touched. Published by the operator in a root-owned recipe_roots directory;
+# ChatGPT can read it (sinter_get_recipe returns it in full) and request it,
+# never edit it. No package, command, template, source or secret.
+version: 1
+
+handlers:
+  - id: restart_chronyd
+    service: chronyd
+    action: restart
+
+resources:
+  - id: chrony_conf
+    type: file
+    notify: [restart_chronyd]
+    with:
+      path: /etc/chrony.conf
+      owner: root
+      group: root
+      mode: "0644"
+      content: |
+        # Sinter CT acceptance test configuration (synthetic). Restored after the test.
+        # No server / pool / peer line: chronyd makes no network request and does not adjust the clock.
+        driftfile /var/lib/chrony/drift
+        makestep 1.0 3
+        rtcsync
+        logdir /var/log/chrony
+  - id: chronyd_running
+    type: service
+    depends_on: [chrony_conf]
+    with:
+      name: chronyd
+      state: running
+      enabled: true

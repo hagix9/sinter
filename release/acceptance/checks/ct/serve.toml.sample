@@ -1,0 +1,15 @@
+# CT pilot: the operate-enabled tunnel profile (a SEPARATE profile and tunnel
+# from the existing read-only connectors; do not edit those). Written by
+# `sinter serve init` (the key is read without echo into api_key_file, 0600,
+# and is never written here). Run as the store's mcp_user (sinter-mcp).
+[tunnel]
+id = "<TUNNEL_ID>"                          # an identifier, not a secret
+api_key_file = "<KEY_FILE_PATH>"            # 0600, owned by sinter-mcp
+client = "/usr/local/bin/tunnel-client"     # official release, sha256 verified
+
+[mcp]
+targets_file = "/var/lib/sinter-mcp/targets.toml"
+
+[operate]
+enabled = true
+store = "/var/lib/sinter-apply"

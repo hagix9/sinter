@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# MIG real-host E2E driver (generalised from the MIG-R1 e2e-run.sh). Runs the
+# vm/*.sh steps as root inside ONE disposable guest and keeps every log.
+#
+#   run-mig-e2e.sh --guest lima:<vm> | ssh:<alias>  --binary <guest path of sinter>
+#                  --evidence <new dir> --kind formal|pre-rc|measure-only
+#                  --source-commit <40-hex> [--steps default|bs]
+#
+# * Transport: `limactl shell <vm>` or `ssh <alias>`; for ssh the alias must
+#   resolve through the operator's ssh config with StrictHostKeyChecking=yes
+#   and a known_hosts entry taken from the guest console. This script never
+#   passes -o StrictHostKeyChecking=no / accept-new and refuses if the alias
+#   is configured that way.
+# * The binary must already be in the guest (built there or copied after a
+#   sha256 check); its sha256 and `--version` are recorded.
+# * Evidence: <dir>/env.txt (env-record-mig.sh), <dir>/<step>.txt with
+#   STEP_RC, timing.txt, scripts-in-guest.txt. This script does NOT call
+#   acc_record.py: the operator runs `acc_record.py start` (with env.txt
+#   and the binary sha256 from binary.txt), then records step verdicts with
+#   `acc_record.py step` (expected values: ADDENDUM-MIG §2, MIG-R1 §2.3,
+#   #8 §7), never by this script: a step's exit code alone is not a PASS.
+# * The cleanup step always runs. Synthetic data only (prefixes snmige,
+#   snmigbs). Fail-fast: a step log containing "YES-LEAK" (bs steps) or
+#   anything that looks like a secret (private-key header, age secret key,
+#   crypt hash) stops the run with exit 3; only the file name and line
+#   number of the match are printed, never the match itself. Leaks that a
+#   step reports only as a count or a file name (canary counts) are not
+#   caught here: they are judged from the log when the step is recorded.
+# * Exit status: 0 all steps ran, 1 setup/copy failed (not a PASS), 2 usage,
+#   3 safety stop.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+guest= bin= ev= kind= commit= steps=default
+while [ $# -gt 0 ]; do
+  case $1 in
+    --guest) guest=$2; shift 2;;
+    --binary) bin=$2; shift 2;;
+    --evidence) ev=$2; shift 2;;
+    --kind) kind=$2; shift 2;;
+    --source-commit) commit=$2; shift 2;;
+    --steps) steps=$2; shift 2;;
+    *) echo "unknown argument $1" >&2; exit 2;;
+  esac
+done
+[ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,8p "$0" >&2; exit 2; }
+[ ! -e "$ev" ] || { echo "$ev exists: evidence is never overwritten" >&2; exit 2; }
+case $kind in formal|pre-rc|measure-only) ;; *) echo "--kind must be formal, pre-rc or measure-only" >&2; exit 2;; esac
+printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "--source-commit must be a full 40-hex commit" >&2; exit 2; }
+case $guest in
+  lima:*) g() { local t=$1; shift; timeout "$t" limactl shell "${guest#lima:}" -- "$@" < /dev/null; }
+          gcopy() { timeout 120 limactl copy "$1" "${guest#lima:}:$2"; };;
+  ssh:*)  a=${guest#ssh:}
+          shk=$(ssh -G "$a" | awk '$1=="stricthostkeychecking"{print $2}')
+          [ "$shk" = true ] || [ "$shk" = yes ] || { echo "ssh alias $a: StrictHostKeyChecking is '$shk', must be yes" >&2; exit 2; }
+          g() { local t=$1; shift; timeout "$t" ssh -o BatchMode=yes "$a" "$(printf '%q ' "$@")" < /dev/null; }
+          gcopy() { timeout 120 scp -q -o BatchMode=yes "$1" "$a:$2"; };;
+  *) echo "--guest must be lima:<vm> or ssh:<alias>" >&2; exit 2;;
+esac
+mkdir -p "$ev"
+SD=/tmp/snmige-e2e-scripts
+ts() { date -u +%FT%TZ; }
+step() { local name=$1 t=$2 f=$3; shift 3; echo "$(ts) step $name start" >> "$ev/timing.txt"
+  g "$t" sudo bash "$SD/$f" "$@" > "$ev/$name.txt" 2>&1; local rc=$?
+  echo "STEP_RC=$rc" >> "$ev/$name.txt"; echo "$(ts) step $name rc=$rc" >> "$ev/timing.txt"
+  if grep -q 'YES-LEAK' "$ev/$name.txt"; then echo "SAFETY: secret in output at $name; stopping" | tee -a "$ev/timing.txt"; return 3; fi
+  leak_scan "$ev/$name.txt" "$name" || return 3
+  return 0; }
+# Generic leak scan: report file:line only, never the matched text.
+leak_scan() { local hits
+  hits=$(grep -nE -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY|AGE-SECRET-KEY-1|\$(1|2[abxy]|5|6|y|gy|7)\$(rounds=[0-9]+\$)?[./A-Za-z0-9$]{8,}' "$1" | cut -d: -f1 | tr '\n' ' ')
+  [ -z "$hits" ] && return 0
+  echo "SAFETY: secret-like text in $2 output (lines: $hits); stopping" | tee -a "$ev/timing.txt"; return 3; }
+echo "$(ts) e2e start kind=$kind" > "$ev/timing.txt"
+tarf=$(mktemp) || exit 1
+stage=$(mktemp -d) || exit 1
+cp "$here"/vm/*.sh "$here/env-record-mig.sh" "$stage/" && ( cd "$stage" && tar cf "$tarf" ./*.sh ) || exit 1
+rm -f -- "$stage"/*.sh && rmdir -- "$stage"
+shasum -a 256 "$tarf" | cut -c1-64 > "$ev/scripts.tar.sha256"
+gcopy "$tarf" /tmp/snmige-e2e-scripts.tar || { echo COPY-FAIL; rm -f -- "$tarf"; exit 1; }
+rm -f -- "$tarf"
+g 300 sudo bash -c "set -e; rm -rf $SD; install -d -m 0700 -o root -g root $SD; tar -xf /tmp/snmige-e2e-scripts.tar -C $SD --no-same-owner; rm -f /tmp/snmige-e2e-scripts.tar; chown -R root:root $SD; sha256sum $SD/*.sh | sed 's#$SD/##'" > "$ev/scripts-in-guest.txt" 2>&1
+g 120 sudo sh "$SD/env-record-mig.sh" > "$ev/env.txt" 2>&1
+g 120 sudo bash -c "sha256sum '$bin' && '$bin' --version" > "$ev/binary.txt" 2>&1
+g 60 sudo install -D -m 0755 -o root -g root "$bin" /var/tmp/snmige2e-build/target/debug/sinter >> "$ev/binary.txt" 2>&1
+rc_all=0
+case $steps in
+  default)
+    step 01-setup 900 vm-setup.sh || rc_all=3
+    if [ $rc_all = 0 ] && ! grep -q '^SETUP_DONE$' "$ev/01-setup.txt"; then
+      echo "$(ts) setup did not finish (no SETUP_DONE): later steps skipped" >> "$ev/timing.txt"; rc_all=1
+    fi
+    if [ $rc_all = 0 ]; then
+      g 60 sudo install -m 0600 -o root -g root "$SD/lib.sh" /root/snmige/lib.sh >> "$ev/01-setup.txt" 2>&1
+      for s in "02-recording 1800 vm-r3-01-recording.sh" "04-collect 2400 vm-r3-02-collect.sh" \
+               "06-inspect 900 vm-06-inspect.sh" "07-rr 900 vm-07-rr.sh" "08-plan 900 vm-08-apply.sh" \
+               "09-apply 1800 vm-09-apply.sh" "10-conflict 1800 vm-10-conflict.sh" \
+               "05b-hostkey-refusals 900 vm-r3-03b-hostkey-unmapped.sh" "05c-hostkey-before 300 vm-hk-before.sh" \
+               "05d-hostkey-same-host 1800 vm-hk-run.sh" "05e-r1-cases 1800 vm-r1-cases.sh" \
+               "11-residue 1800 vm-r3-11-residue.sh" "12-sudoio 600 vm-sudoio-scan.sh"; do
+        # shellcheck disable=SC2086
+        step $s || { rc_all=3; break; }
+      done
+    fi
+    step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3;;
+  bs)
+    step bs-e2e 1800 vm-bs-e2e.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
+    step bs-cleanup 600 vm-bs-cleanup.sh || rc_all=3;;
+  *) echo "unknown --steps $steps" >&2; exit 2;;
+esac
+echo "$(ts) e2e end rc_all=$rc_all" >> "$ev/timing.txt"
+echo "evidence: $ev (record the step verdicts with acc_record.py; see README)"
+exit $rc_all

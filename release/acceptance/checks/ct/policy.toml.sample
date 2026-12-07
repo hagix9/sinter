@@ -1,0 +1,28 @@
+# CT pilot: /var/lib/sinter-apply/policy.toml on the controller (root, 0644).
+# Smallest policy for the chrony test. Changing this file voids every earlier
+# approval. Placeholders <...> are filled in on the test VM only.
+[operate]
+enabled = true
+runner_user = "sinter-runner"
+mcp_user = "sinter-mcp"
+approver_user = "<APPROVER_ACCOUNT>"     # the Owner's account on the controller
+runview_group = "sinter-runview"
+recipe_roots = ["/etc/sinter/ct-recipes"] # root-owned, not writable by others
+default_expiry_minutes = 30
+
+[approval]
+# Test-only, non-FIDO2 Ed25519 signing key (OD-CT-2). Allowed only because
+# the change is low risk (/etc/chrony.conf, service): a high-risk change
+# still needs user verification, which a non-sk key cannot give. Never use
+# this setting outside the isolated test VM; it is not a product default.
+require_sk = []
+accept_non_sk_keys = true
+
+[targets.ct-vm]                            # synthetic target name (sent to ChatGPT)
+read_ssh_user = "sinter-ro"
+write_ssh_user = "sinter-w"
+resource_types = ["file", "service"]      # no package, no command, no template
+paths = ["/etc/chrony.conf"]
+services = ["chronyd"]
+principals = ["<APPROVER_PRINCIPAL>"]
+max_resources = 2

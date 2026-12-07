@@ -1,0 +1,8 @@
+# CT pilot: /var/lib/sinter-mcp/targets.toml (0600, sinter-mcp). The read
+# profile: no sudo, its own account. known_hosts holds the test VM's host key
+# whose fingerprint was taken from the VM console, never accept-new.
+[targets.ct-vm]
+host = "<TEST_VM_ADDRESS>"
+user = "sinter-ro"
+sudo = false
+known_hosts = "/var/lib/sinter-mcp/known_hosts"
