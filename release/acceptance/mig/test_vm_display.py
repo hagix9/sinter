@@ -219,8 +219,10 @@ class FixtureScope(unittest.TestCase):
     def test_r1_03p_runs_while_the_custom_hostkey_is_configured(self):
         src = open(os.path.join(VM, "vm-r1-cases.sh")).read()
         i = src.index("R1-03P positive control")
-        self.assertLess(src.index("> $DROPIN"), i)
-        self.assertLess(i, src.index("rm -f $DROPIN"))
+        w = src.index("> $DROPIN", src.index("== R1-03 custom HostKey"))
+        self.assertLess(w, i)
+        self.assertNotIn("rm -f $DROPIN", src[w:i])  # the drop-in is still in place
+        self.assertIn("rm -f $DROPIN", src[i:])
         self.assertIn("--allow-private-keys --allow-host-keys --include-secret $R1/hk/test_host_ed25519_key", src)
         self.assertIn("insp r1-03p $R1/r1-03p.age", src)
 
