@@ -11884,6 +11884,46 @@ resources:
         assert_eq!(std::fs::read_dir(&reqdir).unwrap().count(), 1);
     }
 
+    /// Owner #71 section 8.7 (L6.stale, corrected expectation (i)): on the
+    /// approval path a `when` that reads a fact made stale by an earlier
+    /// hostname change is refused at `plan --approval-request` as
+    /// `approval_unusable: <id>: unknown_at_approval`, before any request
+    /// is written. (`fact_stale` itself remains the plan/apply reason on
+    /// the ordinary path; its contract is unchanged.)
+    #[test]
+    fn l6_stale_when_is_refused_as_unknown_at_approval_before_any_request() {
+        let fx = ApprovalFx::new();
+        let r = fx.write(
+            "r6.yaml",
+            "version: 1\nresources:\n  - id: h\n    type: hostname\n    with: { name: newhost01 }\n  - id: f\n    type: file\n    depends_on: [h]\n    when: facts.hostname == \"newhost01\"\n    with: { path: /etc/perf/f6, content: \"f\\n\" }\n",
+        );
+        let reqdir = fx.state.path().join("req-l6");
+        let reqdir_s = reqdir.display().to_string();
+        // A Rocky fake target: it carries hostnamectl, which the hostname
+        // resource requires (the ubuntu fake does not).
+        let target = FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_hostnamectl("rocky9.test", "rocky9.test");
+        let plan = fx.run_on(
+            Phase::Plan,
+            &[&r, "--approval-request", &reqdir_s],
+            vec![target],
+        );
+        let m = match plan.result {
+            Ok(code) => panic!("a stale-when request was accepted (exit {code})"),
+            Err(e) => e.message,
+        };
+        assert!(
+            m.contains("approval_unusable: f: unknown_at_approval")
+                && m.contains("no approval request was written"),
+            "{m}"
+        );
+        let written = std::fs::read_dir(&reqdir).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(written, 0, "no request file is written");
+        assert!(fx.store().ledger_lines().unwrap().is_empty());
+    }
+
     /// Owner §5: a `--var` equal to the recipe default is another source
     /// than the default; the refusal shows no value and says a new plan
     /// and approval are needed.

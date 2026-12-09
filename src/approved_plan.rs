@@ -1230,6 +1230,51 @@ mod tests {
         assert!(mismatch_summary(&r).is_none());
     }
 
+    /// Owner #71 section 9 (L11.record-gate, tunnel side): the same gate
+    /// through the tunnel runner's host plan (`from_host_plan`, unkeyed):
+    /// a handler the signed host plan does not list is refused before it
+    /// runs; listed, it runs. (The runner's signature and claim checks
+    /// before this point are not traversed here.)
+    #[test]
+    fn l11_tunnel_host_plan_handler_gate_refuses_unlisted_handler() {
+        let m = model(ABC);
+        let (rep, snap) = replan(&m, target(), Binding::Unkeyed);
+        let mut h = crate::operate::plan::host_plan("web01", &m, &rep, &"0".repeat(64)).unwrap();
+        h["handlers_pending"] = json!([]);
+        let plan = ApprovedPlan::from_host_plan(&h).unwrap();
+        let r = apply(&m, target(), snap, plan);
+        assert_eq!(r.handlers_run.len(), 1);
+        let hh = &r.handlers_run[0];
+        assert_eq!(hh.state, HandlerOutcomeState::Failed);
+        assert!(
+            hh.reason
+                .as_deref()
+                .unwrap()
+                .starts_with("approved_plan_mismatch: h: handler_not_approved: "),
+            "{:?}",
+            hh.reason
+        );
+        assert!(
+            !r.commands
+                .iter()
+                .any(|c| c.args.iter().any(|a| a.contains("nginx"))),
+            "nothing was run for the refused handler"
+        );
+        // Control: listed in the host plan, it runs.
+        let (rep, snap) = replan(&m, target(), Binding::Unkeyed);
+        let h = crate::operate::plan::host_plan("web01", &m, &rep, &"0".repeat(64)).unwrap();
+        assert_eq!(h["handlers_pending"], json!(["h"]));
+        let plan = ApprovedPlan::from_host_plan(&h).unwrap();
+        let r = apply(&m, target(), snap, plan);
+        let nginx = r
+            .commands
+            .iter()
+            .filter(|c| c.args.iter().any(|a| a.contains("nginx")))
+            .count();
+        assert!(nginx > 0, "the listed handler was run");
+        assert!(mismatch_summary(&r).is_none());
+    }
+
     /// AB1-L2 (independent audit AUDIT-AB1-STAGE2, mutant MO): on the
     /// engine, a handler the approval did not list runs when the resource
     /// that notified it was approved with a `possible` change, and only
@@ -1327,6 +1372,50 @@ mod tests {
             .run()
             .unwrap();
         assert!(rep.applied_digests.is_none() && rep.binding_kind.is_none());
+    }
+
+    /// Owner #71 section 8.5 (L7.target, back-end defence): the applied
+    /// digest binds the approved target path, so changing the path after
+    /// approval is refused before dispatch and nothing is written to the
+    /// unapproved path. The unchanged recipe is the control: it applies.
+    #[test]
+    fn a_path_changed_after_approval_is_refused_before_any_write() {
+        let base = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a, content: \"a\\n\" }\n";
+        let tampered =
+            "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/z, content: \"a\\n\" }\n";
+        let m = model(base);
+        // Control: the approved recipe itself applies and writes its path.
+        // (A second, identical re-plan below supplies the tampered case:
+        // neither the snapshot nor the approved plan is cloneable.)
+        let (rep, snap) = replan(&m, target(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+        let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+        let ok = apply(&m, target(), snap, approved);
+        assert_eq!(
+            ok.status,
+            crate::engine::AggregateStatus::Success,
+            "{:?}",
+            reason(&ok, "a")
+        );
+        assert_eq!(written(&ok, "/etc/app/a").as_deref(), Some(&b"a\n"[..]));
+
+        // The same approval over a recipe whose path changed after the
+        // approval: refused before dispatch, no write anywhere.
+        let (rep, snap) = replan(&m, target(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+        let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+        let m2 = model(tampered);
+        let r = apply(&m2, target(), snap, approved);
+        let why = reason(&r, "a");
+        assert!(
+            why.starts_with(&format!("{}: a: content_differs: ", MISMATCH)),
+            "the path change must be the digest refusal: {why}"
+        );
+        assert_eq!(
+            written(&r, "/etc/app/z"),
+            None,
+            "unapproved path never written"
+        );
+        assert_eq!(written(&r, "/etc/app/a"), None);
+        assert_ne!(r.status, crate::engine::AggregateStatus::Success);
     }
 
     /// An unkeyed (tunnel) binding never digests a sensitive value, a

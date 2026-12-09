@@ -2624,3 +2624,126 @@ fn ab1_m1_requests_approvals_and_records_no_approval_can_run_are_refused() {
         e.message
     );
 }
+
+/// Owner #71 section 8.6 (L13 local paths): the same two refusals, but the
+/// plan entry comes from an actual `command` resource planned by the engine
+/// (unknown in a plan, because plan never runs a command), not from a
+/// hand-written entry. Path 2 is `Store::approve` (what local
+/// `sinter approve` calls after its TTY check); path 3 is `Store::load`
+/// (what `apply --approval` calls before anything is marked used). The CLI
+/// entry points themselves are not traversed here.
+#[test]
+fn l13_command_plan_entry_is_refused_at_approve_and_load() {
+    let (d, s) = store();
+    let key = s.key().unwrap();
+    // Plan a real `command` resource on a fake target and take the engine's
+    // own plan entry for it.
+    let dir = d.path().join("l13");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rp = dir.join("r.yaml");
+    std::fs::write(
+        &rp,
+        "version: 1\nresources:\n  - id: c\n    type: command\n    with:\n      program: /usr/bin/true\n",
+    )
+    .unwrap();
+    let m = crate::model::load_model(&rp).unwrap();
+    let t = FakeTarget::ubuntu2404().with_fake_fs();
+    let opts = RunOptions {
+        mode: Mode::Plan,
+        sudo: true,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(t),
+    };
+    let rep = Engine::new_approval_replan(m, opts)
+        .unwrap()
+        .with_observation_batching(false)
+        .with_approval_binding(crate::approved_plan::Binding::Keyed(
+            zeroize::Zeroizing::new(key.to_vec()),
+        ))
+        .run()
+        .unwrap();
+    let inputs: std::collections::BTreeMap<String, String> = rep
+        .resource_inputs
+        .iter()
+        .map(|(id, i)| (id.clone(), i.keyed_digest(&key)))
+        .collect();
+    let entries =
+        crate::approved_plan::plan_entries(&rep, &inputs, crate::approved_plan::BindingKind::Keyed);
+    let entry = entries
+        .iter()
+        .find(|e| e["id"] == "c")
+        .expect("the command has a plan entry");
+    assert_eq!(
+        entry["unknown"],
+        json!(true),
+        "a plain command is unknown in plan: {entry}"
+    );
+    assert_eq!(entry["disposition"], json!("normal"), "{entry}");
+
+    // Content whose plan is the engine's entry for the command resource.
+    let mut c = content("web01", &[("c", "R", "x")]);
+    c["resources"][0]["type"] = json!("command");
+    c["plan"] = json!(entries);
+
+    // Path 2: a request with a valid MAC over this content is not approved.
+    let rdir = dir.join("raw");
+    std::fs::create_dir_all(&rdir).unwrap();
+    std::fs::set_permissions(&rdir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut req = json!({
+        "schema": approval::REQUEST_SCHEMA,
+        "content": c,
+        "content_digest": approval::sha256_hex(approval::canonical(&c).as_bytes()),
+        "summary": {},
+        "created_at": approval::now_secs(),
+        "nonce": "11".repeat(16),
+    });
+    req["mac"] = json!(approval::keyed(&key, &req));
+    let p = rdir.join("web01.request.json");
+    std::fs::write(&p, serde_json::to_string(&req).unwrap()).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = s.approve(&p, 600, "t", |_| Ok(true)).unwrap_err();
+    assert!(
+        e.message
+            .contains("approval_unusable: c: unknown_at_approval")
+            && e.message.contains("it was not approved"),
+        "{}",
+        e.message
+    );
+    assert!(s.list().unwrap().is_empty(), "nothing was approved");
+
+    // Path 3: a record with a valid MAC whose plan is the command entry is
+    // refused at load, before use: no used-marker is written for it.
+    let p = s
+        .write_request(
+            &d.path().join("good"),
+            "web01",
+            content("web01", &[("p", "R", "x")]),
+            json!({}),
+        )
+        .unwrap();
+    let mut rec = s.approve(&p, 600, "t", |_| Ok(true)).unwrap();
+    rec.as_object_mut().unwrap().remove("mac");
+    let id = "7".repeat(32);
+    rec["approval_id"] = json!(id);
+    rec["request_digest"] = json!("7".repeat(64));
+    rec["plan"] = c["plan"].clone();
+    rec["mac"] = json!(approval::keyed(&key, &rec));
+    let rp2 = s.root().join("approvals").join(format!("{id}.json"));
+    std::fs::write(&rp2, serde_json::to_string(&rec).unwrap()).unwrap();
+    std::fs::set_permissions(&rp2, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let e = s.load(&id).unwrap_err();
+    assert!(
+        e.message
+            .contains("approval_unusable: c: unknown_at_approval")
+            && e.message.contains("it was not used"),
+        "{}",
+        e.message
+    );
+    let used_dir = s.root().join("used");
+    assert!(
+        !used_dir.join("7".repeat(64)).exists(),
+        "the refused record was not marked used"
+    );
+}

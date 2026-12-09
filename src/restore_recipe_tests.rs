@@ -814,6 +814,30 @@ fn the_allow_list_gates_keys_and_hashes() {
     assert!(recipe(&fx).contains("id_ed25519"));
 }
 
+/// Owner #71 section 8.1 (09c / A12-RR limited confirmation): with an
+/// identity file that does not exist, the refusal is still the allow-list
+/// one - so the allow-list check runs before any key is read, let alone
+/// before decryption. (This observes the order; it does not count
+/// decryptions.)
+#[test]
+fn allow_list_refusal_precedes_any_key_load() {
+    let fx = fx();
+    let (a, sha) = basic(&fx);
+    let mut x = args(&fx, &a, Some(&sha));
+    x.identity = fx.dir.path().join("identity-that-does-not-exist");
+    let other = secrets::generate_identity();
+    let r = run_with(&fx, &x, &allow_with(&fx, &[&other.recipient]));
+    assert_eq!(exit(&r), 2);
+    let m = err_msg(&r);
+    assert!(m.contains("not in the recipient allow-list"), "{m}");
+    assert!(
+        !m.to_lowercase().contains("identity"),
+        "no key-load error: {m}"
+    );
+    assert!(staging_left(&fx).is_empty());
+    assert!(!fx.dir.path().join("out").exists());
+}
+
 /// MIG-R1 audit C-07: restore-recipe refuses an empty allow-list, one that
 /// lists only some of the recipients, and a malformed line, before anything
 /// is decrypted.
