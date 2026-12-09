@@ -205,6 +205,12 @@ class FixtureScope(unittest.TestCase):
         src = open(os.path.join(VM, "vm-a4-accounts.sh")).read()
         self.assertNotIn("userdel -r $AL4", src)
         self.assertIn("useradd -o", src)
+        # c70-11-a4: the busy-uid force applies only to an alias without home or mail spool
+        f = src.index("userdel -f $AL4")
+        self.assertIn('[ ! -e "$h" ] && [ ! -e /var/spool/mail/$AL4 ]', src[src.index("del_alias() {"):f])
+        cmds = re.findall(r"^\s*userdel (?:-f )?\$AL4;", src, re.M)
+        self.assertEqual(len(cmds), 2, cmds)  # only inside del_alias
+        self.assertNotIn("kill", src[src.index("del_alias() {"):src.index("cleanup() {")])
 
     def test_bs_absent_apply_runs_only_after_a_plan_refusal(self):
         src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()

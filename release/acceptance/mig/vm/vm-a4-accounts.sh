@@ -34,10 +34,27 @@ A4=$W/a4; T=600
 export SINTER_IDENTITY=$W/re.key
 CONN_NS=(--host localhost -u $SU -i $W/ctl_key --known-hosts $W/kh --no-ssh-config)
 AL4=${P}al
+# del_alias: remove the uid alias row only. userdel refuses (rc 8) while ANY process runs under the shared
+# uid, and the connection account's own session processes (e.g. its user manager) can outlive the SSH
+# connection for a while (#70 run c70-11-a4). Wait for them (bounded, never signalled); if they remain,
+# userdel -f skips only that busy check, and only when the alias has no home and no mail spool of its
+# own (useradd -M -N: nothing else is removed). Never -r.
+del_alias() {
+  local u h i
+  u=$(id -u $AL4 2>/dev/null) || return 0
+  for i in $(seq 1 30); do [ -z "$(ps -o pid= -u "$u" 2>/dev/null)" ] && break; sleep 2; done
+  echo "   alias uid processes before removal: $(ps -o pid= -u "$u" 2>/dev/null | wc -l)"
+  h=$(getent passwd $AL4 | cut -d: -f6)
+  if [ -n "$(ps -o pid= -u "$u" 2>/dev/null)" ] && [ "$h" = "/home/$AL4" ] && [ ! -e "$h" ] && [ ! -e /var/spool/mail/$AL4 ]; then
+    userdel -f $AL4; echo "   userdel -f $AL4 rc=$? (busy uid; alias has no home or mail spool)"
+  else
+    userdel $AL4; echo "   userdel $AL4 rc=$?"
+  fi
+}
 cleanup() {
   rm -f $DROPIN; echo "   (trap) drop-in present: $([ -e $DROPIN ] && echo yes || echo no); visudo -c: $(visudo -cq >/dev/null 2>&1 && echo ok || echo FAIL)"
   # Owner #70 §9 H/A fixtures: the uid alias has no home of its own (never -r)
-  if getent passwd $AL4 > /dev/null; then userdel $AL4; echo "   (trap) userdel $AL4 (uid alias) rc=$?"; fi
+  if getent passwd $AL4 > /dev/null; then echo "   (trap) removing uid alias $AL4"; del_alias; fi
   echo "   (trap) alias left: $(getent passwd $AL4 | wc -l)"
   rm -rf -- "$A4"
 }
@@ -111,6 +128,6 @@ AS0=$(sdig $AL4); SS0=$(sdig $SU)
 expect A4-CONN-RH1 "$FIX; reason the connection account (same uid as the invoker), no override" "ADDENDUM-MIG :22; design :474"
 pl a4-conn-rh1 alias.yaml "${CONN_SU[@]}"
 echo "   OBS A4-CONN-RH1 $AL4 shadow record unchanged: $([ "$(sdig $AL4)" = "$AS0" ] && echo yes || echo NO); $SU unchanged: $([ "$(sdig $SU)" = "$SS0" ] && echo yes || echo NO)"
-userdel $AL4; echo "   userdel $AL4 rc=$? (alias removed; $SU still present: $(getent passwd $SU > /dev/null && echo yes || echo NO))"
+del_alias; echo "   alias left: $(getent passwd $AL4 | wc -l); $SU still present: $(getent passwd $SU > /dev/null && echo yes || echo NO)"
 
 echo "A4_DONE"
