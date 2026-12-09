@@ -157,6 +157,31 @@ class Table(unittest.TestCase):
         self.assertEqual(sorted(tracked), sorted(["release/local-gate/" + f for f in full + gate_only]
                                                  + ["release/local-gate/README.md"]))
 
+    def test_formal_acceptance_scripts_are_local_by_subdirectory(self):
+        # v1.18.0 OD-PREP-R1 (MEDIUM-03): release/acceptance/ (formal acceptance scripts run on disposable
+        # guests) selects the local suites only; the kit-14 harness files keep their own classification
+        for p in ["release/acceptance/lib/acc_record.py", "release/acceptance/mig/run-mig-e2e.sh",
+                  "release/acceptance/mig/vm/vm-a11-b.sh", "release/acceptance/checks/ct/x.sh",
+                  "release/acceptance/checks/low3/run-low3.sh", "release/acceptance/checks/check-docs-links.py"]:
+            with self.subTest(p):
+                r = self.sel([p])
+                self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["local"])
+                self.assertTrue(all(v["selected"] == 0 for v in r["targets"].values()))
+        self.assertEqual(self.sel(["release/acceptance/README.md"])["areas"], ["docs"])
+        # a new subdirectory or a new top-level file there is unknown (full scope) until it is classified
+        for p in ["release/acceptance/new/step.sh", "release/acceptance/run.sh", "release/acceptance/checks/new.py"]:
+            with self.subTest(p):
+                r = self.sel([p])
+                self.assertTrue(r["full_scope"]); self.assertIn("unknown", r["areas"])
+        # mixed with a product change, the product's selection is unchanged (no narrowing by the local rule)
+        r = self.sel(["release/acceptance/mig/run-mig-e2e.sh", "src/engine.rs"])
+        self.assertTrue(r["full_scope"])
+        r = self.sel(["release/acceptance/checks/low3/run-low3.sh", "release/acceptance-harness/acceptance-target.sh"])
+        self.assertTrue(r["full_scope"])
+        mcp = self.sel(["src/mcp.rs"])
+        both = self.sel(["src/mcp.rs", "release/acceptance/lib/acc_record.py"])
+        self.assertEqual(both["targets"], mcp["targets"]); self.assertEqual(both["areas"], ["local", "mcp"])
+
     def test_installer_devcontainer_and_agents(self):
         self.assertTrue(self.sel(["install.sh"])["full_scope"])
         for p in (".devcontainer/devcontainer.json", ".devcontainer/install-sinter.sh",

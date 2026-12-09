@@ -207,6 +207,13 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   "release/local-gate/vm/gate-host-postreboot-check.sh", "release/local-gate/vm/linux-gate.sh", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
   # the Tunnel Apply refusal smoke (LOW-TEST-1): a test of the shipped binary on a disposable guest, no build input
   "release/tunnel-smoke/tunnel_smoke.py", "release/tunnel-smoke/cases.json",
+  # v1.18.0 formal acceptance scripts (MIG E2E, LOW-3, CT kit, verdict recorder): run by an operator on
+  # disposable guests against the frozen artifact; not in the binary, not a kit-14 check definition, not a
+  # build or publication input (nothing outside release/acceptance/ reads them). One glob per known
+  # subdirectory, never release/acceptance/**: a new subdirectory there is "unknown" (full scope) until it
+  # is classified. (Not the R2-1 measure-only build rule of release/acceptance/mig/check-measure-patch.py.)
+  "release/acceptance/lib/**", "release/acceptance/mig/**", "release/acceptance/checks/ct/**",
+  "release/acceptance/checks/low3/**", "release/acceptance/checks/check-docs-links.py",
   "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**"]
 areas = ["local"]
 

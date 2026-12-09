@@ -178,7 +178,9 @@ note = "release history and designs: name the release a fact belongs to"
 [[point]]
 id = "H-release-tools"
 paths = ["release/acceptance-harness/**", "release/local-gate/**", "release/*.py", "release/acceptance-impact.toml",
-  "release/tests/**"]
+  "release/tests/**",
+  # LOW-3 L9 refuses the formats of the previous release line with its frozen artifact: data, not a release point
+  "release/acceptance/checks/low3/**"]
 owner = "known"
 note = "release tooling and its tests: check ids and fixtures named after the release that added them"
 
