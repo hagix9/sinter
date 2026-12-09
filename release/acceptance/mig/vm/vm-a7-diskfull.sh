@@ -62,21 +62,30 @@ MA=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
 # (source, type and target of the tmpfs plus the owner token written at mount
 # time), only with a plain umount (one retry, never a lazy umount), and only
 # when no process uses the mount and no product process is still running.
+# The /proc scan has an explicit result (A7_SCAN=ok|unreadable|incomplete,
+# Owner #65 MEDIUM-01): unless it is ok with no user, no umount and no rmdir
+# runs at all. The work directory is removed only when it is the one this run
+# created (real directory, owner, token) and its absence is verified after the
+# removal (MEDIUM-02); no forced or wider removal, no permission change.
 # Anything left or not checkable -> A7_SAFETY_STOP lines,
 # A7_CLEANUP_STATE=SAFETY-STOP, the mounts, the work directory and the
 # evidence are kept, exit 3; the driver then skips its cleanup step and the
 # operator recovers on the console (REQUIRED-FIVE.md §3). Only a fully
 # verified cleanup prints A7_CLEANUP_STATE=clean.
 cleanup() {
-  local rc=$1 m why= u
+  local rc=$1 m why= hold= r
   trap - EXIT INT TERM HUP
   stopwhy() { why="$why; $*"; echo "   A7_SAFETY_STOP: $*"; }
-  u=$(a7_users) || stopwhy "process use of the test mounts cannot be checked ($PROC not readable)"
-  [ -n "$u" ] && stopwhy "processes still use the test mounts or run the product: $u"
+  if ! a7_scan; then
+    hold=1; stopwhy "process use of the test mounts cannot be checked (scan $A7_SCAN:${A7_UNCHECKED:- $PROC not readable}); nothing is unmounted or removed"
+  fi
+  [ -n "$A7_USERS" ] && { hold=1; stopwhy "processes still use the test mounts or run the product:$A7_USERS (nothing is signalled, unmounted or removed)"; }
   for m in "$M1" "$M2"; do
+    if [ -n "$hold" ]; then
+      echo "   (trap) $m left as is: $(mountpoint -q "$m" 2>/dev/null && echo mounted || { [ -e "$m" ] && echo 'directory, not mounted' || echo absent; })"; continue
+    fi
     if mountpoint -q "$m" 2>/dev/null; then
       if ! a7_owned "$m"; then stopwhy "$m is mounted but is not the tmpfs this run mounted (left untouched)"; continue; fi
-      [ -z "$u" ] || { stopwhy "$m kept mounted (in use)"; continue; }
       umount "$m" 2>/dev/null || { sleep 2; umount "$m" 2>/dev/null; } || { stopwhy "umount $m failed (no lazy umount)"; continue; }
       mountpoint -q "$m" 2>/dev/null && { stopwhy "$m still mounted after umount"; continue; }
     fi
@@ -85,18 +94,31 @@ cleanup() {
   [ "$(findmnt -n -S $SRC 2>/dev/null | wc -l)" -eq 0 ] || stopwhy "a $SRC mount is still listed"
   [ -z "$(ls -d "$M1" "$M2" 2>/dev/null)" ] || stopwhy "a mount directory is still present"
   echo "   (trap) $SRC mounts left: $(findmnt -n -S $SRC 2>/dev/null | wc -l | tr -d ' '); mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
+  # the work directory (evidence): only after every mount check passed
+  if [ -z "$why" ] && { [ -e "$A7" ] || [ -L "$A7" ]; }; then
+    if ! a7_ownwork; then stopwhy "$A7 is not the work directory this run created (left untouched)"
+    else
+      rm -rf -- "$A7"; r=$?
+      [ $r = 0 ] || stopwhy "removal of $A7 returned $r (no forced or wider removal)"
+      if ! ls -A "${A7%/*}" >/dev/null 2>&1; then stopwhy "removal of $A7 cannot be verified (${A7%/*} not readable)"
+      elif [ -e "$A7" ] || [ -L "$A7" ]; then stopwhy "$A7 still present after removal ($(find "$A7" 2>/dev/null | wc -l | tr -d ' ') entries left)"; fi
+    fi
+  fi
+  echo "   (trap) work dir left: $( { [ -e "$A7" ] || [ -L "$A7" ]; } && echo yes || echo no)"
   if [ -n "$why" ]; then
-    echo "A7_SAFETY_STOP: kept $A7 and every mount listed above; recover on the guest console (mig/REQUIRED-FIVE.md §3)"
+    echo "A7_SAFETY_STOP: $A7 and every mount listed above are left as they are; recover on the guest console (mig/REQUIRED-FIVE.md §3)"
     echo "A7_CLEANUP_STATE=SAFETY-STOP"
     exit 3
   fi
-  rm -rf -- "$A7"
   echo "A7_CLEANUP_STATE=clean"
   exit $rc
 }
+A7TOK=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+[ ${#A7TOK} = 32 ] || { echo "ABORT: owner token could not be made"; exit 3; }
 trap 'cleanup $?' EXIT
 trap 'exit 3' INT TERM HUP
-mkdir -m 0700 $A7; : > $A7/start
+mkdir -m 0700 $A7 && printf '%s\n' "$A7TOK" > $A7/.snmige-a7-owner && chmod 0400 $A7/.snmige-a7-owner || exit 3
+: > $A7/start
 # verify_iso MOUNT SIZE_KIB: the mount is our tmpfs, of the expected size, and
 # MOUNT/out resolves to it. Returns 1 otherwise (callers abort or decline):
 # nothing is filled.
@@ -108,28 +130,68 @@ a7_owned() { local m=$1 line
   [ "$line" = "$SRC tmpfs $m" ] || return 1
   [ "$(ls -ldn "$m" 2>/dev/null | awk '{print $3}')" = "$OWNER_UID" ] || return 1
   [ -n "${A7TOK:-}" ] && [ "$(cat "$m/.snmige-a7-owner" 2>/dev/null)" = "$A7TOK" ]; }
-# a7_users: pids whose cwd, root or an open file is under a test mount, or whose
-# executable is the product binary (read-only /proc scan; nothing is signalled).
-# Returns 1 when $PROC cannot be read (= not checkable).
-a7_users() { local d p l out= sx
-  [ -r "$PROC/self/stat" ] || [ -d "$PROC/self" ] || return 1
+# a7_ownwork: $A7 is the work directory this run created (real directory, not
+# a link, owner, owner token).
+a7_ownwork() { [ ! -L "$A7" ] && [ -d "$A7" ] && [ "$(ls -ldn "$A7" 2>/dev/null | awk '{print $3}')" = "$OWNER_UID" ] \
+  && [ -n "${A7TOK:-}" ] && [ "$(cat "$A7/.snmige-a7-owner" 2>/dev/null)" = "$A7TOK" ]; }
+# a7_pidkind PIDDIR: gone (the /proc entry vanished: the process exited during
+# the scan), zombie, kthread (PF_KTHREAD 0x200000 in /proc/PID/stat), live, or
+# unknown (the entry exists but its stat cannot be read or parsed).
+a7_pidkind() { local s r st fl
+  s=$(cat "$1/stat" 2>/dev/null) || { [ -d "$1" ] && echo unknown || echo gone; return 0; }
+  r=${s##*) }; read -r st _ _ _ _ _ fl _ <<< "$r"
+  case "$st" in Z|X|x) echo zombie; return 0;; esac
+  case "$fl" in ''|*[!0-9]*) echo unknown; return 0;; esac
+  if [ $(( fl & 2097152 )) -ne 0 ]; then echo kthread; else echo live; fi; }
+# a7_link PIDDIR LINK: prints the link target (0); 1 = nothing to check (the
+# process exited, is a zombie or a kernel thread, or the fd was closed during
+# the scan); 2 = a live process whose link cannot be read (not checkable).
+a7_link() { local t
+  t=$(readlink "$2" 2>/dev/null) && { printf '%s\n' "$t"; return 0; }
+  case $(a7_pidkind "$1") in gone|zombie|kthread) return 1;; esac
+  case $2 in */fd/*) [ -L "$2" ] || [ -e "$2" ] || return 1;; esac
+  return 2; }
+a7_hit() { case "$1" in "$M1"|"$M1"/*|"$M2"|"$M2"/*) return 0;; esac; return 1; }
+# a7_scan: read-only /proc scan; nothing is signalled. Sets A7_SCAN=ok |
+# unreadable (no /proc, or no process entry readable) | incomplete (a live
+# process could not be checked: listed in A7_UNCHECKED), and A7_USERS (pids
+# whose cwd, root or an open file is under a test mount, or that run the
+# product binary). Returns 0 only for ok. A process that exits during the scan
+# is not "unchecked"; a live process that cannot be read is never "no user".
+a7_scan() { local d p l t rc n=0 hit sx fds f
+  A7_SCAN=ok; A7_USERS=; A7_UNCHECKED=
+  [ -d "$PROC/self" ] || { A7_SCAN=unreadable; return 1; }
   sx=$(readlink -f "$S" 2>/dev/null || echo "$S")
   for d in "$PROC"/[0-9]*; do
     [ -d "$d" ] || continue
-    p=${d##*/}; [ "$p" = "$$" ] && continue
-    for l in "$d/cwd" "$d/root" "$d"/fd/*; do
-      case "$(readlink "$l" 2>/dev/null)" in "$M1"|"$M1"/*|"$M2"|"$M2"/*) out="$out $p"; break;; esac
+    p=${d##*/}; n=$((n+1)); [ "$p" = "$$" ] && continue
+    hit=; rc=0
+    for l in cwd root exe; do
+      t=$(a7_link "$d" "$d/$l"); rc=$?
+      [ $rc = 1 ] && break
+      [ $rc = 2 ] && { A7_UNCHECKED="$A7_UNCHECKED $p($l)"; continue; }
+      if [ $l = exe ]; then [ "$t" = "$sx" ] && A7_USERS="$A7_USERS $p(product)"
+      elif [ -z "$hit" ] && a7_hit "$t"; then hit=1; A7_USERS="$A7_USERS $p"; fi
     done
-    [ "$(readlink "$d/exe" 2>/dev/null)" = "$sx" ] && out="$out $p(product)"
+    [ $rc = 1 ] && continue
+    if ! fds=$(ls -A "$d/fd" 2>/dev/null); then
+      case $(a7_pidkind "$d") in gone|zombie|kthread) ;; *) A7_UNCHECKED="$A7_UNCHECKED $p(fd)";; esac; continue
+    fi
+    for f in $fds; do
+      t=$(a7_link "$d" "$d/fd/$f"); rc=$?
+      [ $rc = 2 ] && { A7_UNCHECKED="$A7_UNCHECKED $p(fd/$f)"; continue; }
+      [ $rc = 0 ] && [ -z "$hit" ] && a7_hit "$t" && { hit=1; A7_USERS="$A7_USERS $p"; }
+    done
   done
-  echo $out; }
+  [ $n -gt 0 ] || { A7_SCAN=unreadable; return 1; }
+  [ -z "$A7_UNCHECKED" ] || { A7_SCAN=incomplete; return 1; }
+  return 0; }
 verify_iso() { local m=$1 k=$2 line t sz
   line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m)
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
   t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
   sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
   echo "   isolated: $line size=${sz}KiB avail=$(dfk $m 4)KiB root-fs=$(findmnt -n -o SOURCE -T /)"; }
-A7TOK=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 mnt() { mkdir -m 0700 $1 && mount -t tmpfs -o size=$2,mode=0700,uid=0,gid=0,nosuid,nodev,noexec $SRC $1 \
   && printf '%s\n' "$A7TOK" > $1/.snmige-a7-owner && chmod 0400 $1/.snmige-a7-owner && install -d -m 0700 -o root -g root $1/out \
   && echo "   mounted: $(findmnt -n -o SOURCE,FSTYPE,TARGET,OPTIONS -M $1)"; }

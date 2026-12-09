@@ -69,3 +69,8 @@ e69ce9429dc76408bd54258afff3e1f9bd54b258a52e146d493a803d16e30334  vm-a7-diskfull
 c56f7c17aeb24aaacdbccd267600ae047ad47ca4108b36d1e0608956940831d8  vm-sudors.sh  modified (SR-01 --secret-purpose restore; trap TERM by PID of the test user only; sudo -n -l under timeout)
 2846d53db931942ac43d02c206566af2ae2d1b53c10580e818ee5d0f65b0513d  vm-a4-accounts.sh  modified (A4-CONN expectation names both product wordings of case (a))
 385db27078ff3a48978c5b1aedc324fadb26676916ba46eb76d655b21bab299f  vm-a01-register.sh  modified (OBS: backup store directory created by this run)
+# 2026-12-09 OD-MEASURE limited fixes (Owner #65: MEDIUM-01 explicit /proc scan state, no umount/rmdir
+# unless complete and empty; MEDIUM-02 verified work-directory removal; LOW-01 SR-01 ADMITTED/REFUSED/UNKNOWN).
+# Supersedes the earlier digests of these files:
+9da15ad2b4902019b5e9c05cc0b74cf53621a1eb5b786cd502de75e0a6f1efad  vm-a7-diskfull.sh  modified (a7_scan ok/unreadable/incomplete, race/zombie/kthread handling, owner-token work dir, rm rc + absence check)
+7ef3450b6ff5998ba57ac6d9845d09533d2adeac9a919c09f15d053b554c32ca  vm-sudors.sh  modified (sr01_class: ADMITTED / REFUSED / UNKNOWN; wrapper rc recorded)

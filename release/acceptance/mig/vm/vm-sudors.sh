@@ -77,15 +77,31 @@ PRE=(--secrets encrypt --secret-purpose restore "${RCPT[@]}" --include-secret $D
 tcol() { local name=$1; shift
   local cmd="$S discover $(printf '%q ' "${CONN[@]}" "$@"); echo SINTER_EXIT=\$?"
   printf 'yes\n%s\n' "$TAILC" | timeout -k 10 $T script -qc "$cmd" /dev/null > $W/out-$name.txt 2>&1; local trc=$?
+  echo $trc > $W/out-$name.trc
   echo "-- case $name: rc=$(tr -d '\r' < $W/out-$name.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1) (timeout wrapper rc=$trc)"
   tr -d '\r' < $W/out-$name.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | sed 's/^/   | /' | head -${LINES_MAX:-12}; }
 
+# sr01_class OUTPUT WRAPPER_RC INCLUDED_PATH (Owner #65 LOW-01): ADMITTED only
+# with sinter's own end line SINTER_EXIT=0, wrapper rc 0 and the preview listing
+# the included path; REFUSED only with exit 4 and the gate's own text
+# (src/collect.rs:1931-1934, :247); anything else (other error, timeout, no end
+# line) is UNKNOWN = NOT VERIFIED. The absence of the refusal text is never a pass.
+sr01_class() { local o=$1 trc=$2 p=$3 rc
+  rc=$(tr -d '\r' < "$o" 2>/dev/null | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)
+  if [ "$trc" = 124 ] || [ "$trc" = 137 ]; then echo "UNKNOWN timeout (wrapper rc $trc)"
+  elif [ -z "$rc" ]; then echo "UNKNOWN no SINTER_EXIT end line (wrapper rc ${trc:-none})"
+  elif [ "$rc" = 4 ] && grep -q 'collection is refused (preview and encrypted alike): .*\(has not been measured for this feature\|could not be determined\)' "$o"; then echo "REFUSED measured-environment gate (exit 4)"
+  elif [ "$rc" = 0 ] && [ "$trc" = 0 ] && grep -qF -- "$p" "$o"; then echo "ADMITTED exit 0, the preview lists $p"
+  else echo "UNKNOWN exit $rc (wrapper rc ${trc:-none})"; fi; }
 echo "== SR-01 applicability of the product on this environment (preview, root login, no secret read)"
 tcol sr-01-preview --secrets preview --secret-purpose restore --include-secret $D/app.conf
-if grep -q 'has not been measured for this feature\|could not be determined' $W/out-sr-01-preview.txt; then
-  GATE=refused; echo "   OBS SR-01 measured-environment gate: REFUSES this environment (COLLECT_MEASURED does not list it)"
-  echo "   -> the recording checks below cannot be reached on this build; the gate refusal is the observation (MIG-R1 :10, :24)"
-else GATE=admitted; echo "   OBS SR-01 measured-environment gate: admits this environment (measure-only or formal build)"; fi
+SR01=$(sr01_class $W/out-sr-01-preview.txt "$(cat $W/out-sr-01-preview.trc 2>/dev/null)" $D/app.conf); GATE=${SR01%% *}
+echo "   OBS SR-01 measured-environment gate: $SR01"
+case $GATE in
+  REFUSED) echo "   -> the recording checks below cannot be reached on this build; the gate refusal is the observation (MIG-R1 :10, :24)";;
+  ADMITTED) echo "   -> the gate admits this environment (measure-only or formal build)";;
+  *) echo "   SR-01 NOT VERIFIED: neither a clean pass nor the gate refusal was observed; SR-02..SR-04 are recorded, the reviewer does not read them as a gate result";;
+esac
 
 echo "== SR-02 root direct login, encrypted collection (sudo not used)"
 expect SR-02 "gate admitted: exit 0 (root login; no sudo plugin runs; 'a root login is the alternative'). gate refused: exit 4 gate refusal" "ADDENDUM-MIG :26; design :277-283; MIG-R1 :24"

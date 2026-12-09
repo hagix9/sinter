@@ -1,4 +1,4 @@
-"""MIG-A7 cleanup / safety stop (OD-MEASURE M-01, Owner #64).
+"""MIG-A7 cleanup / safety stop (OD-MEASURE M-01, Owner #64; MEDIUM-01/02, Owner #65).
 
 The trap of vm/vm-a7-diskfull.sh is run with PATH stubs for mountpoint, umount
 and findmnt and a fake /proc (PROC / OWNER_UID set by the test), so it runs on macOS (bash 3.2) without
@@ -13,6 +13,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +41,21 @@ STUBS = {
                '  *" -M "*) for a; do m=$a; done; [ -e "$A7S/$(basename "$m")" ] && printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '  *" -S "*) for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
                'esac\nexit 0\n',
+    # rm: only the work-directory removal is steered (RM_MODE), everything else is the real rm
+    "rm": '#!/bin/sh\nfor a; do last=$a; done\n'
+          'if [ -n "$RM_MODE" ] && [ "$last" = "$A7_WORK" ]; then\n'
+          '  echo "rm $*" >> "$A7S/rm.log"\n'
+          '  case $RM_MODE in fail) exit 1;; noop) exit 0;;\n'
+          '    hideparent) /bin/rm -rf "$last"; chmod 000 "$(dirname "$last")"; exit 0;; esac\n'
+          'fi\nexec /bin/rm "$@"\n',
+    # readlink: RACE_DIR = a process that exits while it is being read (its /proc entry vanishes)
+    "readlink": '#!/bin/sh\n'
+                'if [ -n "$RACE_DIR" ]; then case "$1" in "$RACE_DIR"/*) /bin/rm -rf "$RACE_DIR"; exit 1;; esac; fi\n'
+                'exec /usr/bin/readlink "$@"\n',
 }
+LIVE_STAT = "%d (proc) S 1 %d %d 0 -1 4194560 0 0 0 0 1 1 0 0 20 0 1 0 100 0 0\n"
+KTHREAD_STAT = "%d (kworker/0:1) I 2 0 0 0 -1 69238880 0 0 0 0 0 1 0 0 20 0 1 0 5 0 0\n"
+ZOMBIE_STAT = "%d (defunct) Z 1 %d %d 0 -1 4194572 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"
 
 
 class A7Cleanup(unittest.TestCase):
@@ -56,7 +71,11 @@ class A7Cleanup(unittest.TestCase):
         self.state = os.path.join(self.tmp, "state"); os.mkdir(self.state)
         self.m1 = os.path.join(self.tmp, "snmige-a7-small")
         self.m2 = os.path.join(self.tmp, "snmige-a7-big")
-        self.a7 = os.path.join(self.tmp, "work-a7"); os.mkdir(self.a7)
+        self.wp = os.path.join(self.tmp, "wp"); os.mkdir(self.wp)
+        self.addCleanup(os.chmod, self.wp, 0o700)
+        self.a7 = os.path.join(self.wp, "work-a7"); os.mkdir(self.a7)
+        with open(os.path.join(self.a7, ".snmige-a7-owner"), "w") as f:
+            f.write("tok123\n")
         self.proc = os.path.join(self.tmp, "proc"); os.makedirs(os.path.join(self.proc, "self"))
         self.prod = os.path.join(self.tmp, "sinter"); open(self.prod, "w").close()
         for m in (self.m1, self.m2):
@@ -64,22 +83,37 @@ class A7Cleanup(unittest.TestCase):
             with open(os.path.join(m, ".snmige-a7-owner"), "w") as f:
                 f.write("tok123\n")
             open(os.path.join(self.state, os.path.basename(m)), "w").close()
+        self.proc_pid(1, cwd="/", exe="/usr/lib/systemd/systemd", fds={"0": "/dev/null"})   # an ordinary process
         t = read("vm/vm-a7-diskfull.sh")
-        funcs = (t[t.index("cleanup() {"):t.index("trap 'cleanup $?' EXIT")]
+        funcs = (t[t.index("cleanup() {"):t.index("A7TOK=$(od ")]   # the functions only (the token is the test's)
                  + t[t.index("a7_owned() {"):t.index("verify_iso() {")])
         self.lib = os.path.join(self.tmp, "funcs.sh")
         with open(self.lib, "w") as f:
             f.write(funcs)
 
-    def proc_pid(self, pid, cwd=None, exe=None):
+    def proc_pid(self, pid, cwd="/", exe="/usr/bin/bash", fds=None, stat_line=LIVE_STAT, root="/"):
+        """A fake /proc/PID with stat, cwd, root, exe and fd links (None = link absent)."""
         d = os.path.join(self.proc, str(pid)); os.makedirs(os.path.join(d, "fd"))
-        if cwd:
-            os.symlink(cwd, os.path.join(d, "cwd"))
-        if exe:
-            os.symlink(exe, os.path.join(d, "exe"))
+        with open(os.path.join(d, "stat"), "w") as f:
+            f.write(stat_line.replace("%d", str(pid)))
+        for name, target in (("cwd", cwd), ("root", root), ("exe", exe)):
+            if target is not None:
+                os.symlink(target, os.path.join(d, name))
+        for n, target in (fds or {}).items():
+            os.symlink(target, os.path.join(d, "fd", n))
+        return d
+
+    def mounted(self, m):
+        return os.path.exists(os.path.join(self.state, os.path.basename(m)))
+
+    def assert_nothing_touched(self):
+        self.assertEqual(self.umounts(), "", "no umount may run")
+        for m in (self.m1, self.m2):
+            self.assertTrue(os.path.isdir(m) and self.mounted(m), "%s must stay mounted and present" % m)
+        self.assertTrue(os.path.isfile(os.path.join(self.a7, ".snmige-a7-owner")), "work directory kept")
 
     def run_cleanup(self, rc=0, proc=None, **env_over):
-        env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state)
+        env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state, A7_WORK=self.a7)
         env.update(env_over)
         script = ('set -u; M1="%s"; M2="%s"; SRC=snmige-a7; A7="%s"; S="%s"; PROC="%s"; A7TOK=tok123; OWNER_UID=%d; '
                   '. "%s"; cleanup %d' % (self.m1, self.m2, self.a7, self.prod, proc or self.proc, os.getuid(), self.lib, rc))
@@ -121,18 +155,120 @@ class A7Cleanup(unittest.TestCase):
         p = self.run_cleanup(0)
         self.assert_stop(p)
         self.assertIn("4242", p.stdout)
-        self.assertEqual(self.umounts(), "")
+        self.assert_nothing_touched()
+
+    def test_open_file_under_a_mount_stops_before_any_umount(self):
+        self.proc_pid(4244, fds={"0": "/dev/null", "7": os.path.join(self.m1, "out", "x.age")})
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertIn("4244", p.stdout)
+        self.assert_nothing_touched()
 
     def test_running_product_process_stops(self):
         self.proc_pid(4343, cwd="/", exe=self.prod)
         p = self.run_cleanup(0)
         self.assert_stop(p)
         self.assertIn("4343(product)", p.stdout)
+        self.assert_nothing_touched()
 
-    def test_unreadable_proc_is_not_checkable_and_stops(self):
+    def test_unreadable_proc_is_not_checkable_and_never_unmounts(self):
         p = self.run_cleanup(0, proc=os.path.join(self.tmp, "noproc"))
         self.assert_stop(p)
-        self.assertIn("cannot be checked", p.stdout)
+        self.assertIn("cannot be checked (scan unreadable", p.stdout)
+        self.assert_nothing_touched()
+
+    def test_proc_without_any_process_entry_is_unreadable(self):
+        shutil.rmtree(os.path.join(self.proc, "1"))
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertIn("scan unreadable", p.stdout)
+        self.assert_nothing_touched()
+
+    def test_live_process_whose_link_cannot_be_read_stops(self):
+        d = self.proc_pid(777, cwd=None)
+        open(os.path.join(d, "cwd"), "w").close()     # exists but is not a readable link
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertIn("scan incomplete: 777(cwd)", p.stdout)
+        self.assert_nothing_touched()
+
+    def test_live_process_whose_stat_cannot_be_read_stops(self):
+        d = self.proc_pid(778, exe=None)               # exe unreadable ...
+        os.remove(os.path.join(d, "stat"))             # ... and the kind cannot be told: not "no user"
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertIn("778(exe)", p.stdout)
+        self.assert_nothing_touched()
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 directory")
+    def test_live_process_whose_fd_list_cannot_be_read_stops(self):
+        d = self.proc_pid(779)
+        os.chmod(os.path.join(d, "fd"), 0)
+        self.addCleanup(os.chmod, os.path.join(d, "fd"), 0o700)
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertIn("779(fd)", p.stdout)
+        self.assert_nothing_touched()
+
+    def test_process_exiting_during_the_scan_is_not_unchecked(self):
+        d = self.proc_pid(780, cwd=os.path.join(self.m2, "out"))   # would be a user, but it exits while read
+        p = self.run_cleanup(0, RACE_DIR=d)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
+        self.assertFalse(os.path.exists(d), "the race stub removed the entry (the process exited)")
+
+    def test_fd_closed_during_the_scan_is_not_unchecked(self):
+        d = self.proc_pid(781, fds={"0": "/dev/null"})
+        p = self.run_cleanup(0, RACE_DIR=os.path.join(d, "fd"))     # the fd entry vanishes while read
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
+
+    def test_kernel_thread_without_exe_is_not_unchecked(self):
+        self.proc_pid(2, exe=None, stat_line=KTHREAD_STAT)
+        p = self.run_cleanup(0)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
+
+    def test_zombie_without_links_is_not_unchecked(self):
+        d = self.proc_pid(782, cwd=None, root=None, exe=None, stat_line=ZOMBIE_STAT)
+        shutil.rmtree(os.path.join(d, "fd"))
+        p = self.run_cleanup(0)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
+
+    def test_work_dir_removal_failure_is_a_safety_stop(self):
+        p = self.run_cleanup(0, RM_MODE="fail")
+        self.assert_stop(p)
+        self.assertIn("removal of %s returned 1" % self.a7, p.stdout)
+
+    def test_work_dir_left_after_removal_is_a_safety_stop(self):
+        p = self.run_cleanup(0, RM_MODE="noop")
+        self.assert_stop(p)
+        self.assertIn("still present after removal", p.stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 directory")
+    def test_unverifiable_removal_is_a_safety_stop(self):
+        p = self.run_cleanup(0, RM_MODE="hideparent")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=SAFETY-STOP", p.stdout)
+        self.assertNotIn("A7_CLEANUP_STATE=clean", p.stdout)
+        self.assertIn("cannot be verified", p.stdout)
+
+    def test_foreign_work_dir_is_left_untouched(self):
+        os.chmod(os.path.join(self.a7, ".snmige-a7-owner"), 0o600)
+        with open(os.path.join(self.a7, ".snmige-a7-owner"), "w") as f:
+            f.write("othertoken\n")
+        p = self.run_cleanup(0, RM_MODE="noop")
+        self.assert_stop(p)
+        self.assertIn("is not the work directory this run created", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "rm.log")), "rm must not run")
+
+    def test_work_dir_symlink_is_left_untouched(self):
+        real = os.path.join(self.wp, "real"); os.rename(self.a7, real); os.symlink(real, self.a7)
+        p = self.run_cleanup(0, RM_MODE="noop")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("is not the work directory this run created", p.stdout)
+        self.assertTrue(os.path.isdir(real))
 
     def test_foreign_or_unidentified_mount_is_left_untouched(self):
         with open(os.path.join(self.m2, ".snmige-a7-owner"), "w") as f:
@@ -153,6 +289,64 @@ class A7Cleanup(unittest.TestCase):
         self.assertIn("could not be removed", p.stdout)
 
 
+@unittest.skipUnless(os.path.isdir("/proc/self/fd") and os.geteuid() == 0,
+                     "needs a real Linux /proc read as root (run on the measurement guest)")
+class A7RealProc(unittest.TestCase):
+    """a7_scan on the real /proc (Owner #65 §7.1): no stub; kernel threads and
+    processes exiting during the scan must not make a normal system 'incomplete'."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="a7real-", dir=os.environ.get("TMPDIR"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.m1 = os.path.join(self.tmp, "snmige-a7-small"); os.mkdir(self.m1)
+        self.m2 = os.path.join(self.tmp, "snmige-a7-big"); os.mkdir(self.m2)
+        self.prod = os.path.join(self.tmp, "sinter"); shutil.copy2(shutil.which("sleep"), self.prod)
+        t = read("vm/vm-a7-diskfull.sh")
+        self.lib = os.path.join(self.tmp, "funcs.sh")
+        with open(self.lib, "w") as f:
+            f.write(t[t.index("a7_pidkind() {"):t.index("verify_iso() {")])
+        self.children = []
+
+    def child(self, argv, cwd):
+        p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.children.append(p)
+        self.addCleanup(self.reap, p)     # only this test's own child, by its Popen handle
+        return p
+
+    @staticmethod
+    def reap(p):
+        if p.poll() is None:
+            p.kill()
+        p.wait(timeout=10)
+
+    def scan(self):
+        script = ('M1="%s"; M2="%s"; S="%s"; PROC=/proc; . "%s"; a7_scan; '
+                  'echo "rc=$? scan=$A7_SCAN users=[$A7_USERS] unchecked=[$A7_UNCHECKED]"'
+                  % (self.m1, self.m2, self.prod, self.lib))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120).stdout
+
+    def test_idle_system_scans_ok_repeatedly(self):
+        for _ in range(5):                        # kernel threads, exiting processes (races)
+            out = self.scan()
+            self.assertIn("rc=0 scan=ok users=[] unchecked=[]", out, out)
+
+    def test_cwd_under_a_mount_and_the_product_are_found(self):
+        a = self.child(["sleep", "60"], cwd=self.m2)
+        b = self.child([self.prod, "60"], cwd="/")
+        time.sleep(0.5)
+        out = self.scan()
+        self.assertIn("scan=ok", out, out)
+        self.assertIn(" %d" % a.pid, out)
+        self.assertIn("%d(product)" % b.pid, out)
+
+    def test_open_file_under_a_mount_is_found(self):
+        f = os.path.join(self.m1, "held")
+        a = self.child(["bash", "-c", 'exec 7>"$0"; exec sleep 60', f], cwd="/")
+        time.sleep(0.5)
+        out = self.scan()
+        self.assertIn("scan=ok", out, out)
+        self.assertIn(" %d" % a.pid, out)
+
+
 class A7Static(unittest.TestCase):
     def test_no_lazy_umount_and_markers(self):
         code = "\n".join(code_lines(read("vm/vm-a7-diskfull.sh")))
@@ -162,6 +356,8 @@ class A7Static(unittest.TestCase):
         self.assertIn("trap 'cleanup $?' EXIT", code)
         self.assertNotRegex(code, r"\b(pkill|pgrep|killall)\b")
         self.assertNotRegex(code, r"\bkill\b")          # the trap never signals anything
+        self.assertNotIn("a7_users", code)               # replaced by a7_scan with an explicit state
+        self.assertNotRegex(code, r"chmod [0-7]+ \"?\$A7\"?(\s|$)")  # no permission change to force a removal
 
     def test_fill_failure_is_not_an_enospc_case(self):
         code = read("vm/vm-a7-diskfull.sh")
