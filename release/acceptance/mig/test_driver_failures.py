@@ -661,10 +661,13 @@ class PtyTimeoutForm(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("script") and shutil.which("timeout"),
                          "needs util-linux script and coreutils timeout (runs in the measurement guest)")
     def test_inner_timeout_stops_on_the_prompt_outer_does_not(self):
+        # A trailing command keeps the pty shell from exec'ing the first one, so
+        # the inner `timeout` is a child in its own process group, as in the K-2
+        # command (`timeout 600 sinter ...; echo SINTER_EXIT=$?`).
         def run(form):
             return subprocess.run(["bash", "-c", form], capture_output=True, text=True, timeout=60)
-        inner = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "timeout 30 bash -c 'read x; echo GOT=\\$x'" /dev/null; echo WRAP=$?""")
-        outer = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "bash -c 'read x; echo GOT=\\$x'" /dev/null; echo WRAP=$?""")
+        inner = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "timeout 30 bash -c 'read x; echo GOT=\\$x'; echo AFTER=\\$?" /dev/null; echo WRAP=$?""")
+        outer = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "bash -c 'read x; echo GOT=\\$x'; echo AFTER=\\$?" /dev/null; echo WRAP=$?""")
         self.assertNotIn("GOT=yes", inner.stdout)            # the #K-2 hang reproduced (stopped, ended by the outer bound)
         self.assertRegex(inner.stdout, r"WRAP=(124|137)")
         self.assertIn("GOT=yes", outer.stdout)                # the fixed form answers the prompt
