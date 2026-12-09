@@ -674,6 +674,118 @@ class PtyTimeoutForm(unittest.TestCase):
         self.assertIn("WRAP=0", outer.stdout)
 
 
+class A11WarnCount(unittest.TestCase):
+    """odm-c67 A11-b: warn() of vm-a11-b.sh counted only a WARNING at the start
+    of a line, but the text report prints typed warnings as
+    "    note: WARNING: ..." (src/output.rs:230-231): 0 was shown while the
+    WARNING was there. warn() is run here on the rendered form."""
+
+    def run_warn(self, body):
+        src = open(os.path.join(HERE, "vm", "vm-a11-b.sh")).read()
+        m = re.search(r"^warn\(\) \{.*?^\}", src, re.S | re.M)
+        self.assertIsNotNone(m)
+        # warn() uses $W unquoted, as in the guest (/root/snmige): a directory
+        # without spaces (TMPDIR of the Mac run has one), a few bytes only
+        d = tempfile.mkdtemp(prefix="a11warn", dir="/tmp")
+        try:
+            open(os.path.join(d, "out-a11-b-p.txt"), "w").write(body)
+            sh = "W=%s; FP_A=SHA256:aaaa; FP_B=SHA256:bbbb\n%s\nwarn p\n" % (d, m.group(0))
+            return subprocess.run(["bash", "-c", sh], capture_output=True, text=True, timeout=30).stdout
+        finally:
+            shutil.rmtree(d)
+
+    def test_note_prefixed_warning_is_counted_and_shown(self):
+        out = self.run_warn("plan for snmige-src\n  file /etc/ssh/ssh_host_ed25519_key\n"
+                            "    note: WARNING: rebuilt-host recovery: the current SSH host key SHA256:bbbb is the key pinned\n")
+        self.assertIn("p: WARNING lines: 1 ;", out)
+        self.assertIn("   |     note: WARNING: rebuilt-host recovery:", out)
+        self.assertRegex(out, r"b's key named: +1x")  # wc -l pads on macOS
+
+    def test_no_warning_counts_zero(self):
+        out = self.run_warn("plan for snmige-src\n    note: something else SHA256:bbbb\n")
+        self.assertIn("p: WARNING lines: 0 ;", out)
+        self.assertRegex(out, r"b's key named: +0x")
+
+
+class SigkillResidueCount(unittest.TestCase):
+    """odm-r10b/r10c LOW-02: the residue line of vm-sigkill.sh printed "0" and
+    then "n/a" for a zero count. sk_count keeps a count, "n/a (no value)" and
+    "CHECK-FAILED rc=N" apart; a failed grep is never shown as 0."""
+
+    def run_fn(self, call, files):
+        src = open(os.path.join(HERE, "vm", "vm-sigkill.sh")).read()
+        m = re.search(r"^sk_count\(\) \{.*?esac; \}$", src, re.S | re.M)
+        self.assertIsNotNone(m)
+        d = tempfile.mkdtemp(prefix="skcount", dir="/tmp")
+        try:
+            for n, body in files.items():
+                open(os.path.join(d, n), "w").write(body)
+            r = subprocess.run(["bash", "-c", "cd %s\n%s\n%s\n" % (d, m.group(0), call)],
+                               capture_output=True, text=True, timeout=30)
+            return r.stdout
+        finally:
+            shutil.rmtree(d)
+
+    def test_zero_count_is_a_single_zero(self):
+        self.assertEqual(self.run_fn("sk_count F canaryX f", {"f": "nothing\n"}), "0\n")
+
+    def test_positive_count(self):
+        self.assertEqual(self.run_fn("sk_count F canaryX f", {"f": "a canaryX\nb\ncanaryX\n"}), "2\n")
+
+    def test_regex_mode(self):
+        self.assertEqual(self.run_fn("sk_count '' '-----BEGIN [A-Z0-9 ]*PRIVATE KEY' f",
+                                     {"f": "-----BEGIN " + "OPENSSH PRIV" + "ATE KEY-----\n"}), "1\n")  # header only, split: no detector hit
+
+    def test_no_value_is_not_applicable(self):
+        self.assertEqual(self.run_fn("sk_count F '' f", {"f": "x\n"}), "n/a (no value)\n")
+
+    def test_failed_check_is_never_zero(self):
+        self.assertEqual(self.run_fn("sk_count F canaryX missing-file", {}), "CHECK-FAILED rc=2\n")
+
+    def test_old_form_printed_zero_and_na(self):
+        # the defect reproduced with the former expression
+        out = self.run_fn('CAN=canaryX; f=f; echo "c: $( [ -n "${CAN:-}" ] && grep -caF -- "$CAN" "$f" || echo n/a)"',
+                          {"f": "nothing\n"})
+        self.assertEqual(out, "c: 0\nn/a\n")
+
+    def test_residue_line_uses_sk_count(self):
+        src = open(os.path.join(HERE, "vm", "vm-sigkill.sh")).read()
+        self.assertNotIn("|| echo n/a", src)
+        self.assertEqual(src.count("$(sk_count "), 4)
+
+
+class A7ShowErrorLines(unittest.TestCase):
+    """odm-r10c A7-DF2: show() printed only the first lines of a case output,
+    the product's error line (after the confirmation prompt) was cut, so
+    rc 5 was the only sign of the ENOSPC path. show() now also prints the
+    last error-like lines, marked "!"."""
+
+    def run_show(self, body):
+        src = open(os.path.join(HERE, "vm", "vm-a7-diskfull.sh")).read()
+        m = re.search(r"^show\(\) \{.*?; \}$", src, re.S | re.M)
+        self.assertIsNotNone(m)
+        d = tempfile.mkdtemp(prefix="a7show", dir="/tmp")
+        try:
+            f = os.path.join(d, "out.txt")
+            open(f, "w").write(body)
+            return subprocess.run(["bash", "-c", "%s\nshow %s\n" % (m.group(0), f)],
+                                  capture_output=True, text=True, timeout=30).stdout
+        finally:
+            shutil.rmtree(d)
+
+    def test_error_line_after_a_long_prompt_is_shown(self):
+        body = "sinter discover --secrets encrypt: confirm the collection\n" + "".join("  line %d\n" % i for i in range(30)) \
+            + "sinter: write of /x/df2.age failed: No space left on device (os error 28)\nSINTER_EXIT=5\n"
+        out = self.run_show(body)
+        self.assertIn("   ! sinter: write of /x/df2.age failed: No space left on device (os error 28)", out)
+        self.assertNotIn("   ! sinter discover --secrets encrypt: confirm the collection", out)
+        self.assertEqual(len([l for l in out.splitlines() if l.startswith("   | ")]), 14)
+
+    def test_no_error_line_prints_no_marker(self):
+        out = self.run_show("all good\nSINTER_EXIT=0\n")
+        self.assertNotIn("   ! ", out)
+
+
 class Static(unittest.TestCase):
     def test_no_plain_set_e_and_no_swallowing_return(self):
         for rel in ("run-mig-e2e.sh", "../checks/low3/run-low3.sh", "../lib/e2e-common.sh"):

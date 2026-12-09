@@ -136,8 +136,9 @@ ph() { # NAME PHASE INVENTORY [--format json]
 }
 warn() { # NAME: WARNING lines (fingerprints only) and how each key is named
   local f=$W/out-a11-b-$1.txt
-  sed 's/\x1b\[[0-9;]*m//g' $f | grep -E '^ *WARNING' | head -3 | sed 's/^/   | /'
-  echo "   $1: WARNING lines: $(grep -cE '^ *WARNING: rebuilt-host recovery' $f) ; b's key named: $(grep -E 'WARNING' $f | grep -oF -- "$FP_B" | wc -l)x ; a's key named: $(grep -E 'WARNING' $f | grep -oF -- "$FP_A" | wc -l)x"
+  # the text report prints typed warnings as "    note: WARNING: ..." (src/output.rs:230-231)
+  sed 's/\x1b\[[0-9;]*m//g' $f | grep -E '^ *(note: )?WARNING' | head -3 | sed 's/^/   | /'
+  echo "   $1: WARNING lines: $(grep -cE '^ *(note: )?WARNING: rebuilt-host recovery' $f) ; b's key named: $(grep -E 'WARNING' $f | grep -oF -- "$FP_B" | wc -l)x ; a's key named: $(grep -E 'WARNING' $f | grep -oF -- "$FP_A" | wc -l)x"
 }
 jwarn() { echo "   $1: JSON warnings kinds: $(grep -o '"kind": *"[^"]*"' $W/out-a11-b-$1.txt | sort | uniq -c | tr '\n' ' ')"; }
 

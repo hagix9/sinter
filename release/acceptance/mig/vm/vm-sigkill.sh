@@ -113,6 +113,14 @@ HOSTS
 chmod 0600 $K/hosts.yaml
 CAN=$(cat $W/canary.txt); H=$(getent -s files shadow ${P}u1 | cut -d: -f2)
 echo "== SIGKILL residue ($( . /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID" ) $(uname -m)); kill point: >= $KILL_AT bytes streamed; binary $EXE"
+# sk_count MODE PATTERN FILE: lines of FILE holding PATTERN (MODE F = fixed string, empty = basic regex).
+# Three states are kept apart (OD-MEASURE LOW-02): a count (the check ran; 0 included), "n/a (no value)"
+# (nothing to search for) and "CHECK-FAILED rc=N" (grep failed: never shown as 0 or n/a). The former
+# expression (grep -c, then echo n/a on a non-zero exit) printed "0" and then "n/a" for a zero count.
+sk_count() { local m=$1 p=$2 f=$3 n r
+  [ -n "$p" ] || { echo "n/a (no value)"; return 0; }
+  n=$(LC_ALL=C grep -ca$m -- "$p" "$f" 2>/dev/null); r=$?
+  case $r in 0|1) echo "$n";; *) echo "CHECK-FAILED rc=$r";; esac; }
 # describe PATH: name, type, size, content class; counts only
 describe() {
   local r=$1 f
@@ -126,7 +134,7 @@ describe() {
     elif LC_ALL=C grep -qI . "$f" 2>/dev/null; then cls="text (plaintext; metadata expected only)"
     else cls="binary without an age header"; fi
     echo "     file ${f#$K/} mode $(stat -c %a "$f") size $(stat -c %s "$f") class: $cls"
-    echo "          canary: $( [ -n "${CAN:-}" ] && grep -caF -- "$CAN" "$f" || echo n/a) ; ${P}u1 hash: $( [ -n "${H:-}" ] && grep -caF -- "$H" "$f" || echo n/a ) ; private-key header: $(grep -ca -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY' "$f") ; age secret key: $(grep -ca 'AGE-SECRET-KEY-1' "$f")"
+    echo "          canary: $(sk_count F "${CAN:-}" "$f") ; ${P}u1 hash: $(sk_count F "${H:-}" "$f") ; private-key header: $(sk_count '' '-----BEGIN [A-Z0-9 ]*PRIVATE KEY' "$f") ; age secret key: $(sk_count F 'AGE-SECRET-KEY-1' "$f")"
   done
 }
 PRE=(--secrets encrypt --secret-purpose restore "${RCPT[@]}")

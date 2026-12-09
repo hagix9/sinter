@@ -221,7 +221,10 @@ listing() { echo "   listing $1 (mode size name):"; ls -la $1 2>/dev/null | awk 
 PRE=(--secrets encrypt --secret-purpose restore "${RCPT[@]}")
 CMDARGS=("${PRE[@]}" --include-secret $D/app.conf --include-secret $D/big-16MiB.bin)
 tail_rc() { tr -d '\r' < $1 | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1; }
-show() { tr -d '\r' < $1 | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | grep -v '^[[:space:]]*$' | sed 's/^/   | /' | head -${LINES_MAX:-14}; }
+show() { tr -d '\r' < $1 | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | grep -v '^[[:space:]]*$' | sed 's/^/   | /' | head -${LINES_MAX:-14}
+  # the product's error lines come after the prompt and were cut by the head above (OD-MEASURE A7-DF2):
+  # print the last error-like lines too, marked "!", so the failure path (e.g. ENOSPC) is in the evidence
+  tr -d '\r' < $1 | sed 's/\x1b\[[0-9;]*m//g' | grep -iE 'no space|enospc|error|failed|refus|sinter:' | grep -v 'confirm the collection' | tail -4 | sed 's/^/   ! /'; }
 expect() { echo "   EXPECT $1: $2 [$3]"; }
 EX5="exit 5, nothing published (no .age, no sidecar, no .sinter-tmp-*), no plaintext temporary file, canary hits 0"
 
