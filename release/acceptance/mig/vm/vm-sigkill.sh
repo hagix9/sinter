@@ -151,11 +151,14 @@ for r in $(find $K -maxdepth 1 -name '.sinter-tmp-*'); do describe "$r"; done
 
 echo "== K-2 SIGKILL during secrets restore-recipe"
 echo "   DOCUMENTED: a killed restore-recipe can leave a .sinter-restore-staging-… directory holding ciphertext and plaintext metadata (paths, owners, modes, user names, uids, lock and aging values), never secret content or hashes (migration.md:455-460; design :910-918; RESIDUE_NOTE src/restore_recipe.rs:859)"
-# input artifact: collection as in col() of lib.sh, bounded by timeout 600
-cmd="timeout 600 $S discover $(printf '%q ' "${CONN[@]}" "${PRE[@]}") --include-secret $D/big-16MiB.bin --include-secret $D/app.conf --include-password-hash ${P}u1 --secrets-output $K/src.age; echo SINTER_EXIT=\$?"
-printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-kill-src.txt 2>&1
+# input artifact: collection as in col() of lib.sh, bounded by timeout 600.
+# The bound wraps `script` from outside (as tcol of vm-a1-depth.sh): inside the
+# pty a `timeout` without --foreground puts sinter in a background process
+# group, the prompt read stops it with SIGTTIN (OD-MEASURE odm-r10b, 2026-12-09).
+cmd="$S discover $(printf '%q ' "${CONN[@]}" "${PRE[@]}") --include-secret $D/big-16MiB.bin --include-secret $D/app.conf --include-password-hash ${P}u1 --secrets-output $K/src.age; echo SINTER_EXIT=\$?"
+printf 'yes\n%s\n' "$TAILC" | timeout -k 10 600 script -qc "$cmd" /dev/null > $W/out-kill-src.txt 2>&1; XT=$?
 XS=$(tr -d '\r' < $W/out-kill-src.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)
-echo "-- K-2 input collection: rc=${XS:-none}$([ "$XS" = 124 ] && echo ' TIMEOUT (600 s)')"
+echo "-- K-2 input collection: rc=${XS:-none} (timeout wrapper rc=$XT$([ "$XT" = 124 ] || [ "$XT" = 137 ] && echo ': TIMEOUT (600 s)'))"
 tr -d '\r' < $W/out-kill-src.txt | grep -v '^$' | grep -E 'SINTER_EXIT|encrypted artifact|ciphertext sha256|sinter:|refused' | head -6 | sed 's/^/   | /'
 SHA=$(tr -d '\r' < $W/out-kill-src.txt | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\)).*/\1/p' | head -1)
 if [ -z "$SHA" ]; then

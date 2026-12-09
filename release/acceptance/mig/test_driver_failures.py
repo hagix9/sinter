@@ -639,6 +639,38 @@ class SetupDependencyStop(unittest.TestCase):
         self.assertEqual(subprocess.run(["getent", "passwd", "snmigeu1"], capture_output=True).returncode, users)
 
 
+class PtyTimeoutForm(unittest.TestCase):
+    """odm-r10b K-2: a `timeout` INSIDE `script -qc` runs the command in a
+    background process group of the pty; its prompt read stops it (SIGTTIN)
+    and the step hangs until the driver's timeout. Every guest script must
+    bound `script` from outside."""
+
+    def test_no_timeout_inside_a_pty_command(self):
+        bad = []
+        for d in (os.path.join(HERE, "vm"), os.path.join(ACC, "checks", "low3", "guest")):
+            for n in sorted(os.listdir(d)):
+                if not n.endswith(".sh"):
+                    continue
+                for i, l in enumerate(open(os.path.join(d, n)), 1):
+                    if re.search(r'cmd="(timeout|\$\(?timeout)|script -qc ["\']?timeout', l):
+                        bad.append("%s:%d" % (n, i))
+        self.assertEqual(bad, [])
+        k = open(os.path.join(HERE, "vm", "vm-sigkill.sh")).read()
+        self.assertIn('| timeout -k 10 600 script -qc "$cmd" /dev/null > $W/out-kill-src.txt', k)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("script") and shutil.which("timeout"),
+                         "needs util-linux script and coreutils timeout (runs in the measurement guest)")
+    def test_inner_timeout_stops_on_the_prompt_outer_does_not(self):
+        def run(form):
+            return subprocess.run(["bash", "-c", form], capture_output=True, text=True, timeout=60)
+        inner = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "timeout 30 bash -c 'read x; echo GOT=\\$x'" /dev/null; echo WRAP=$?""")
+        outer = run("""printf 'yes\\n' | timeout -k 2 8 script -qc "bash -c 'read x; echo GOT=\\$x'" /dev/null; echo WRAP=$?""")
+        self.assertNotIn("GOT=yes", inner.stdout)            # the #K-2 hang reproduced (stopped, ended by the outer bound)
+        self.assertRegex(inner.stdout, r"WRAP=(124|137)")
+        self.assertIn("GOT=yes", outer.stdout)                # the fixed form answers the prompt
+        self.assertIn("WRAP=0", outer.stdout)
+
+
 class Static(unittest.TestCase):
     def test_no_plain_set_e_and_no_swallowing_return(self):
         for rel in ("run-mig-e2e.sh", "../checks/low3/run-low3.sh", "../lib/e2e-common.sh"):
