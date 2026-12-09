@@ -216,6 +216,20 @@ class FixtureScope(unittest.TestCase):
         body = src[src.index("del_alias() {"):src.index("cleanup() {")]
         self.assertIn('[ -f "$sp" ] && [ ! -L "$sp" ] && [ ! -s "$sp" ]', body)
 
+    def test_r1_03p_runs_while_the_custom_hostkey_is_configured(self):
+        src = open(os.path.join(VM, "vm-r1-cases.sh")).read()
+        i = src.index("R1-03P positive control")
+        self.assertLess(src.index("> $DROPIN"), i)
+        self.assertLess(i, src.index("rm -f $DROPIN"))
+        self.assertIn("--allow-private-keys --allow-host-keys --include-secret $R1/hk/test_host_ed25519_key", src)
+        self.assertIn("insp r1-03p $R1/r1-03p.age", src)
+
+    def test_s13a_bundle_recipes_name_their_hosts(self):
+        src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()
+        self.assertIn('print "  hosts: [bs-unreach]"', src)
+        self.assertIn("$S apply ur/bundle.yaml bs-unreach --inventory unreach.yaml", src)
+        self.assertLess(src.index("> $W/r/ur/bundle.yaml"), src.index("run s13a-bundle-unreach"))
+
     def test_bs_absent_apply_runs_only_after_a_plan_refusal(self):
         src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()
         i = src.index("run s13c-absent-plan")

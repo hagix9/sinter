@@ -187,7 +187,13 @@ stores > $W/stores-before-s13.txt
 echo "-- S13a S5-bundle before contact: the same bundle against an unreachable inventory host (TEST-NET-1 192.0.2.1)"
 : > $W/r/kh-empty; chmod 0600 $W/r/kh-empty
 printf 'hosts:\n  bs-unreach:\n    address: 192.0.2.1\n    user: root\n    known_hosts: %s\n' $W/r/kh-empty > $W/r/unreach.yaml
-T0=$(date +%s); run s13a-bundle-unreach timeout -k 5 120 $S apply bundle.yaml bs-unreach --inventory unreach.yaml
+# with --inventory every recipe of a bundle must name its hosts (inventory.rs resolve_with_selector):
+# the same two recipes with targets bs-unreach, otherwise the refusal is "declares no targets" (c70 run)
+mkdir -m 0700 $W/r/ur
+for f in 01_backup 02_secret; do awk 'NR==1{print; print "targets:"; print "  hosts: [bs-unreach]"; next} {print}' $W/r/$f.yaml > $W/r/ur/$f.yaml; done
+printf 'version: 1\nrecipes: [01_backup.yaml, 02_secret.yaml]\n' > $W/r/ur/bundle.yaml
+T0=$(date +%s); run s13a-bundle-unreach timeout -k 5 120 $S apply ur/bundle.yaml bs-unreach --inventory unreach.yaml
+echo "   OBS S13a reason declares-no-targets: $(grep -c 'declares no targets' $W/out-s13a-bundle-unreach.txt) (must be 0: the fixture names its hosts)"
 echo "   OBS S13a elapsed seconds: $(( $(date +%s) - T0 )); reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s13a-bundle-unreach.txt)"
 echo "   EXPECT S5-bundle: exit 2 with backup_covers_secret; a contact attempt would end in a connection error (exit 3) or the 120 s bound (124) [ADDENDUM-MIG-R1 :99]"
 echo "-- S13b --skip-recipe leaves the secret recipe out: still refused"

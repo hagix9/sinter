@@ -92,6 +92,12 @@ if [ -f $R1/r1-03b.age ]; then
   $S secrets inspect $R1/r1-03b.age --identity $W/col.key --format json 2>/dev/null | grep -o '"path": *"[^"]*test_host_ed25519_key[^"]*"' | sed 's/^/   in artifact: /'
   echo "   (no line above = the custom host key is not in the artifact)"
 fi
+echo "-- R1-03P positive control (#70 run c70 review): the custom HostKey collected with --allow-private-keys --allow-host-keys under the inventory label; the class must read host_identity"
+cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $R1/hk/test_host_ed25519_key --secrets-output $R1/r1-03p.age; echo SINTER_EXIT=\$?"
+printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-03p.txt 2>&1
+echo "-- case r1-03p: rc=$(tr -d '\r' < $W/out-r1-03p.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)"
+show_out $W/out-r1-03p.txt; art r1-03p $R1/r1-03p.age; insp r1-03p $R1/r1-03p.age
+echo "   EXPECT R1-03P: the custom HostKey (listed by sshd -T) is classed host_identity, the reason R1-03a/b refuse it without --allow-host-keys [ADDENDUM-MIG-R1 :47(a)]"
 rm -f $DROPIN
 echo "   drop-in removed; sshd -T hostkeys back: $([ "$(sshdT | sha256sum | cut -c1-16)" = "$T0" ] && echo yes || echo NO)"
 
