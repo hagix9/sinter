@@ -22,6 +22,6 @@ else
   echo "   no listing from setup: backup stores left untouched"
 fi
 getent passwd ${P}u >/dev/null && { userdel -r ${P}u 2>/dev/null; echo "   userdel ${P}u rc=$?"; }
-rm -rf -- /srv/snmigbs /root/snmigbs
-echo "   left: $(ls -d /srv/snmigbs /root/snmigbs 2>/dev/null | wc -l) user: $(getent passwd ${P}u | wc -l)"
+rm -rf -- /srv/snmigbs /root/snmigbs /etc/snmigbs-conf
+echo "   left: $(ls -d /srv/snmigbs /root/snmigbs /etc/snmigbs-conf 2>/dev/null | wc -l) user: $(getent passwd ${P}u | wc -l)"
 echo "CLEANUP_DONE"

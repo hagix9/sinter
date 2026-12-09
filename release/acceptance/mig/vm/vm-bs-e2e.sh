@@ -20,7 +20,7 @@ run() {
     grep -qF -- "$needle" $W/out-$name.txt && leak=1
   done
   echo "   secret-in-output: $([ $leak = 0 ] && echo no || echo YES-LEAK)"
-  grep -vE '^\s*$' $W/out-$name.txt | sed 's/^/   | /' | head -${LINES_MAX:-14}
+  tr -d '\r' < $W/out-$name.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -vE '^\s*$' | sed 's/^/   | /'   # never cut (Owner #70 §9 B)
   return 0
 }
 stores() { ls -1 $ST 2>/dev/null | sort; }
@@ -181,5 +181,50 @@ run s12-apply-dotssh $S apply dotssh.yaml
 echo "   reason names the convention: $(grep -c 'private keys by convention' $W/out-s12-apply-dotssh.txt)"
 echo "   file c4.conf created: $([ -e $D/app/c4.conf ] && echo YES || echo no)"
 echo "   new backup run dirs: $(comm -13 $W/stores-before-audit.txt <(stores) | wc -l)"
+echo "   files holding a synthetic secret under the stores: $(leak_scan)"
+echo "== S13 Owner #70 §9 B/H additions $(ts)"
+stores > $W/stores-before-s13.txt
+echo "-- S13a S5-bundle before contact: the same bundle against an unreachable inventory host (TEST-NET-1 192.0.2.1)"
+: > $W/r/kh-empty; chmod 0600 $W/r/kh-empty
+printf 'hosts:\n  bs-unreach:\n    address: 192.0.2.1\n    user: root\n    known_hosts: %s\n' $W/r/kh-empty > $W/r/unreach.yaml
+T0=$(date +%s); run s13a-bundle-unreach timeout -k 5 120 $S apply bundle.yaml bs-unreach --inventory unreach.yaml
+echo "   OBS S13a elapsed seconds: $(( $(date +%s) - T0 )); reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s13a-bundle-unreach.txt)"
+echo "   EXPECT S5-bundle: exit 2 with backup_covers_secret; a contact attempt would end in a connection error (exit 3) or the 120 s bound (124) [ADDENDUM-MIG-R1 :99]"
+echo "-- S13b --skip-recipe leaves the secret recipe out: still refused"
+run s13b-bundle-skip $S apply bundle.yaml --skip-recipe 02_secret
+echo "   OBS S13b reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s13b-bundle-skip.txt); c.conf created: $([ -e $D/app/c.conf ] && echo YES || echo no)"
+echo "   EXPECT S13b: refused (exit 2) although 02_secret is skipped [ADDENDUM-MIG-R1 :99]"
+echo "-- S13c state: absent of the secret file with a backup over it"
+{ echo "version: 1"; echo "backup:"; echo "  paths: [$D/app]"; echo "resources:"; echo "  - id: k"; echo "    type: file"; echo "    sensitive: true"; echo "    with: { path: $D/app/k, state: absent }"; } > $W/r/absent.yaml
+run s13c-absent-plan $S plan absent.yaml
+if grep -q backup_covers_secret $W/out-s13c-absent-plan.txt; then
+  run s13c-absent-apply $S apply absent.yaml
+else
+  echo "   OBS S13c plan was NOT refused with backup_covers_secret: apply not run (it would remove the secret and copy it)"
+fi
+echo "   OBS S13c k still present and unchanged: $([ "$(ident $D/app/k)" = "$(cat $W/k-ident-before.txt)" ] && echo yes || echo NO)"
+echo "   EXPECT S13c: plan and apply refused (exit 2, backup_covers_secret), nothing copied or changed [ADDENDUM-MIG-R1 :98]"
+echo "-- S13d compatibility: backups of configuration files are still taken (/etc/ssh/sshd_config, a configuration directory)"
+mkdir -m 0755 /etc/snmigbs-conf; printf 'plain synthetic configuration\n' > /etc/snmigbs-conf/app.conf
+{ echo "version: 1"; echo "backup:"; echo "  paths: [/etc/ssh/sshd_config, /etc/snmigbs-conf]"; echo "resources:"; echo "  - id: c"; echo "    type: file"; echo "    with: { path: $D/app/c5.conf, content: \"x\\n\" }"; } > $W/r/compat.yaml
+S13D0=$(stores | tr '\n' ' ')
+run s13d-compat-apply $S apply compat.yaml
+for n in $(comm -13 <(echo "$S13D0" | tr ' ' '\n' | grep . | sort) <(stores)); do
+  echo "   OBS S13d store $n entries: $(cd $ST/$n && find . -mindepth 1 -type f | sort | tr '\n' ' ')"
+  echo "   OBS S13d sshd_config copy equals source: $([ "$(digest $ST/$n/etc/ssh/sshd_config 2>/dev/null)" = "$(digest /etc/ssh/sshd_config)" ] && echo yes || echo no); app.conf copy equals source: $([ "$(digest $ST/$n/etc/snmigbs-conf/app.conf 2>/dev/null)" = "$(digest /etc/snmigbs-conf/app.conf)" ] && echo yes || echo no)"
+done
+echo "   EXPECT S13d: apply 0, a backup holding both copies [ADDENDUM-MIG-R1 :102]"
+echo "-- S13e a directory named private is refused (an existing system one and a synthetic one)"
+PRIV=/etc/pki/tls/private; [ -d $PRIV ] || PRIV=/etc/ssl/private
+mkdir -m 0700 $D/private; printf 'plain\n' > $D/private/x.conf
+for pv in $PRIV $D/private; do
+  t=s13e-private-$(echo $pv | tr '/' '_')
+  { echo "version: 1"; echo "backup:"; echo "  paths: [$pv]"; echo "resources:"; echo "  - id: c"; echo "    type: file"; echo "    with: { path: $D/app/c6.conf, content: \"x\\n\" }"; } > $W/r/$t.yaml
+  run $t-apply $S apply $t.yaml
+  echo "   OBS S13e $pv c6.conf created: $([ -e $D/app/c6.conf ] && echo YES || echo no)"
+done
+echo "   EXPECT S13e: refused (exit 2), nothing created [ADDENDUM-MIG-R1 :104]"
+rm -rf /etc/snmigbs-conf; echo "   /etc/snmigbs-conf removed: $([ -e /etc/snmigbs-conf ] && echo NO || echo yes)"
+echo "   new backup run dirs in S13: $(comm -13 $W/stores-before-s13.txt <(stores) | wc -l) (S13d only)"
 echo "   files holding a synthetic secret under the stores: $(leak_scan)"
 echo "E2E_DONE $(ts)"

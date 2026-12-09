@@ -25,18 +25,25 @@ set -u; source /root/snmige/lib.sh; cd $W
 # SAFETY: apply is NOT run in this script. The plan names a plan refusal
 # (ADDENDUM-MIG :22); an apply that was wrongly admitted would expire root or
 # the connection account. Only plan runs, and only on synthetic recipes.
+# Owner #70 §9 A: A4-CONN-RH1 (uid alias, plan only) is appended here; the A4-H
+# hash and expiry cases, which need apply, are in vm-a4h-hashes.sh.
 # Not covered here (unit tests only, src/accounts.rs:2534-2580): another name
 # with the connection account's uid, a second uid 0 name, (d) undeterminable.
 os_supported || { echo "ABORT: unsupported os-release ID '$OS_ID' (EL or Ubuntu only)"; exit 3; }
 A4=$W/a4; T=600
 export SINTER_IDENTITY=$W/re.key
 CONN_NS=(--host localhost -u $SU -i $W/ctl_key --known-hosts $W/kh --no-ssh-config)
+AL4=${P}al
 cleanup() {
   rm -f $DROPIN; echo "   (trap) drop-in present: $([ -e $DROPIN ] && echo yes || echo no); visudo -c: $(visudo -cq >/dev/null 2>&1 && echo ok || echo FAIL)"
+  # Owner #70 §9 H/A fixtures: the uid alias has no home of its own (never -r)
+  if getent passwd $AL4 > /dev/null; then userdel $AL4; echo "   (trap) userdel $AL4 (uid alias) rc=$?"; fi
+  echo "   (trap) alias left: $(getent passwd $AL4 | wc -l)"
   rm -rf -- "$A4"
 }
 [ -e $A4 ] && { echo "ABORT: $A4 exists before the test"; exit 3; }
 [ -e $DROPIN ] && { echo "ABORT: $DROPIN exists before the test"; exit 3; }
+getent passwd $AL4 > /dev/null && { echo "ABORT: $AL4 exists before the test"; exit 3; }
 getent passwd $SU >/dev/null || { echo "ABORT: $SU missing (run vm-setup.sh first)"; exit 3; }
 trap cleanup EXIT
 mkdir -m 0700 $A4 $A4/secrets
@@ -66,7 +73,7 @@ if [ $IS_EL = 1 ]; then restorecon $DROPIN; else selinux_na "restorecon $DROPIN"
 pl() { local name=$1 r=$2; shift 2
   (cd $A4 && timeout -k 10 $T $S plan "$r" "$@") > $W/out-$name.txt 2>&1; local rc=$?
   echo "-- case $name: rc=$rc (124 = timed out)"
-  sed 's/\x1b\[[0-9;]*m//g' $W/out-$name.txt | grep -v '^$' | sed 's/^/   | /' | head -${LINES_MAX:-16}
+  show_out $W/out-$name.txt
   echo "   OBS $name fixed-message lines: $(grep -c 'the expiry fence cannot be applied to the account used to connect or to uid 0' $W/out-$name.txt)"; }
 expect() { echo "   EXPECT $1: $2 [$3]"; }
 FIX="plan refused (exit 4 per src/error.rs:26 for a plan refusal), fixed message, nothing changed"
@@ -94,4 +101,16 @@ echo "   OBS A4 root shadow record unchanged: $([ "$(sdig root)" = "$R0" ] && ec
 echo "   OBS A4 $SU shadow record unchanged: $([ "$(sdig $SU)" = "$S0" ] && echo yes || echo NO)"
 echo "   OBS A4 ${P}u3 shadow record unchanged (plan only): $([ "$(sdig ${P}u3)" = "$U0" ] && echo yes || echo NO)"
 echo "   EXPECT A4: shadow fields before = after for every case [design :1165]"
+echo "== A4-CONN-RH1 another name with the connection account's uid (useradd -o; Owner #70 §9 A)"
+# design :474 case (a) "the connection account (name or uid)"; src/accounts.rs fence_decision
+# compares uids. Login as $SU with --sudo; the desired user is the alias, not $SU itself.
+useradd -o -u "$(id -u $SU)" -g "$(id -g $SU)" -M -N -s /sbin/nologin -c sinter-synthetic-test $AL4 2>/dev/null || useradd -o -u "$(id -u $SU)" -g "$(id -g $SU)" -M -s /sbin/nologin -c sinter-synthetic-test $AL4; echo "   useradd -o $AL4 rc=$?"
+echo "   OBS A4-CONN-RH1 alias uid equals $SU uid: $([ "$(id -u $AL4 2>/dev/null)" = "$(id -u $SU)" ] && echo yes || echo NO)"
+urecipe $A4/alias.yaml $AL4
+AS0=$(sdig $AL4); SS0=$(sdig $SU)
+expect A4-CONN-RH1 "$FIX; reason the connection account (same uid as the invoker), no override" "ADDENDUM-MIG :22; design :474"
+pl a4-conn-rh1 alias.yaml "${CONN_SU[@]}"
+echo "   OBS A4-CONN-RH1 $AL4 shadow record unchanged: $([ "$(sdig $AL4)" = "$AS0" ] && echo yes || echo NO); $SU unchanged: $([ "$(sdig $SU)" = "$SS0" ] && echo yes || echo NO)"
+userdel $AL4; echo "   userdel $AL4 rc=$? (alias removed; $SU still present: $(getent passwd $SU > /dev/null && echo yes || echo NO))"
+
 echo "A4_DONE"

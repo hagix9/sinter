@@ -33,13 +33,14 @@ import json
 import re
 import sys
 
-HEX64 = re.compile(r"[0-9a-f]{64}")
+# Owner #70 §7: upper and mixed case too (a digest printed in upper case is the same secret-adjacent value)
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 LINE_MAX = 400
 SAFE_FIELD = re.compile(r"[A-Za-z0-9._/@:-]{1,80}")
 
 
 def redact(text):
-    """Replace every run of 64 lowercase hex digits (a digest) by <hex64>."""
+    """Replace every run of 64 hex digits, any case (a digest), by <hex64>."""
     return HEX64.sub("<hex64>", text)
 
 

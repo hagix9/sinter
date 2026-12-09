@@ -19,7 +19,9 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRIVER = os.path.join(HERE, "run-mig-e2e.sh")
 NEW = ["vm/vm-a1-depth.sh", "vm/vm-a4-accounts.sh", "vm/vm-a7-diskfull.sh",
-       "vm/vm-sudors.sh", "vm/vm-a01-register.sh"]
+       "vm/vm-sudors.sh", "vm/vm-a01-register.sh",
+       # Owner #70 §9 H: the A4 hash and expiry cases (apply on synthetic accounts only)
+       "vm/vm-a4h-hashes.sh"]
 MODES = ["a1", "a4", "a7", "sudors", "a01"]
 
 

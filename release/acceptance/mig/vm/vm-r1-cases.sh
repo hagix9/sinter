@@ -23,36 +23,59 @@ echo "   before: /etc/ssh tree ${E0:0:16} sshd -T hostkeys $T0 sshd MainPID reco
 mkdir -m 0700 $R1
 PRE=(--secrets encrypt --secret-purpose restore "${RCPT[@]}")
 
-echo "== R1-01 --allow-private-keys over a non-root login without --sudo (expect refusal, nothing read)"
+echo "== R1-01a --allow-private-keys over a non-root login without --sudo, encrypt (expect refusal, nothing read; Owner #70 §3 R101)"
 CONN_NS=(--host localhost -u $SU -i $W/ctl_key --known-hosts $W/kh --no-ssh-config)
 cmd="$S discover $(printf '%q ' "${CONN_NS[@]}" "${PRE[@]}") --allow-private-keys --include-secret /home/$SU/.ssh/authorized_keys --secrets-output $R1/r1-01.age; echo SINTER_EXIT=\$?"
 printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-01.txt 2>&1
-tr -d '\r' < $W/out-r1-01.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'SINTER_EXIT|root login|sshd|sinter:' | head -4 | sed 's/^/   | /'
+show_out $W/out-r1-01.txt
 echo "   artifact written: $(ls $R1/r1-01.age 2>/dev/null | wc -l)"
+echo "   OBS R1-01a confirmation prompt reached: $(grep -c 'Type yes to continue' $W/out-r1-01.txt)"
+echo "   EXPECT R1-01a: refused (exit 3 or 4), 'nothing was read', no artifact [ADDENDUM-MIG-R1 :46; Owner #70 §3 R101]"
+echo "== R1-01b the root check itself: preview (no recording check, no artifact) over the same non-root login"
+# collect.rs: the recording check runs for --secrets encrypt only; preview reaches the
+# --allow-private-keys root check (sshd -T HostKey set) directly. Preview writes nothing.
+timeout -k 10 600 $S discover "${CONN_NS[@]}" --secrets preview --secret-purpose restore --allow-private-keys --include-secret /home/$SU/.ssh/authorized_keys > $W/out-r1-01b.txt 2>&1 < /dev/null; echo "-- case r1-01b: rc=$?"
+show_out $W/out-r1-01b.txt
+echo "   OBS R1-01b root-check reason lines: $(grep -c 'needs a root login or --sudo' $W/out-r1-01b.txt)"
+echo "   EXPECT R1-01b: refused (exit 4), reason names the root login / --sudo and the sshd HostKey set, nothing read [ADDENDUM-MIG-R1 :46]"
 
 echo "== R1-02 recipient allow-list (expect 2 each, nothing read or decrypted)"
 cp -p $AL $ALB
 TSHA=$(cat $W/r3/tree.sha)
 rm -f $AL
 echo "-- R1-02a unset: collection without keys or hashes"
-nocol r1-02a "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02a.age
-echo "   artifact written: $(ls $R1/r1-02a.age 2>/dev/null | wc -l)"
+M=$(sshd_mark); nocol r1-02a "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02a.age
+echo "   artifact written: $(ls $R1/r1-02a.age 2>/dev/null | wc -l)"; echo "   OBS r1-02a sshd logins during the case: $(sshd_accepts $M)"
 echo "-- R1-02b unset: restore-recipe"
-$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --output-dir $R1/rr-02b --recipient "$(cat $W/re.pub)" --expect-sha256 $TSHA 2>&1 | sed 's/^/   | /' | head -3; echo "   rc=${PIPESTATUS[0]} dir written: $(ls -d $R1/rr-02b 2>/dev/null | wc -l)"
+$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --output-dir $R1/rr-02b --recipient "$(cat $W/re.pub)" --expect-sha256 $TSHA 2>&1 | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]} dir written: $(ls -d $R1/rr-02b 2>/dev/null | wc -l)"
 echo "-- R1-02c empty file"
 : > $AL; chown root:root $AL; chmod 0644 $AL
-nocol r1-02c "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02c.age
+M=$(sshd_mark); nocol r1-02c "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02c.age
+art r1-02c $R1/r1-02c.age; echo "   OBS r1-02c sshd logins during the case: $(sshd_accepts $M)"
+echo "-- A12-RR-EMPTY restore-recipe with the empty allow-list (Owner #70 §9 H; expect 2, nothing decrypted)"
+$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --output-dir $R1/rr-a12-empty --recipient "$(cat $W/re.pub)" --expect-sha256 $TSHA > $W/out-a12-empty.txt 2>&1; echo "-- case a12-rr-empty: rc=$?"
+show_out $W/out-a12-empty.txt; art a12-rr-empty $R1/rr-a12-empty
+echo "   OBS a12-rr-empty staging left: $(ls -d $R1/.sinter-restore-staging-* 2>/dev/null | wc -l)"
 echo "-- R1-02d partial: only one of two recipients listed"
 $S secrets keygen -o $R1/stranger.key 2>/dev/null
 printf '# sinter-synthetic-test\n%s\n' "$(cat $W/col.pub)" > $AL
-nocol r1-02d --secrets encrypt --secret-purpose restore "${RCPT[@]}" --recipient "$($S secrets keygen -y $R1/stranger.key)" --include-secret $D/app.conf --secrets-output $R1/r1-02d.age
+M=$(sshd_mark); nocol r1-02d --secrets encrypt --secret-purpose restore "${RCPT[@]}" --recipient "$($S secrets keygen -y $R1/stranger.key)" --include-secret $D/app.conf --secrets-output $R1/r1-02d.age
+art r1-02d $R1/r1-02d.age; echo "   OBS r1-02d sshd logins during the case: $(sshd_accepts $M)"
+echo "-- A12-RR-PARTIAL restore-recipe, two recipients, only the first listed (expect 2, nothing decrypted)"
+printf '# sinter-synthetic-test\n%s\n' "$(cat $W/re.pub)" > $AL
+$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --output-dir $R1/rr-a12-partial --recipient "$(cat $W/re.pub)" --recipient "$($S secrets keygen -y $R1/stranger.key)" --expect-sha256 $TSHA > $W/out-a12-partial.txt 2>&1; echo "-- case a12-rr-partial: rc=$?"
+show_out $W/out-a12-partial.txt; art a12-rr-partial $R1/rr-a12-partial
+echo "   OBS a12-rr-partial staging left: $(ls -d $R1/.sinter-restore-staging-* 2>/dev/null | wc -l)"
+echo "   EXPECT A12: collection and restore-recipe both refuse (exit 2) and read or decrypt nothing, for unset, empty, unlisted and partly listed recipients [ADDENDUM-MIG-R1 :50]"
 echo "-- R1-02e group-writable file (unsafe)"
 cp -p $ALB $AL; chmod 0664 $AL
-nocol r1-02e "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02e.age
+M=$(sshd_mark); nocol r1-02e "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02e.age
+art r1-02e $R1/r1-02e.age; echo "   OBS r1-02e sshd logins during the case: $(sshd_accepts $M)"
 cp -p $ALB $AL; rm -f $ALB
 echo "   artifacts written in R1-02: $(ls $R1/*.age 2>/dev/null | wc -l)"
 echo "-- R1-02f valid file restored: collection of the same file (expect 0)"
-LINES_MAX=4 col r1-02f "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02f.age
+col r1-02f "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02f.age
+art r1-02f $R1/r1-02f.age; insp r1-02f $R1/r1-02f.age
 
 echo "== R1-03 custom HostKey outside /etc/ssh (drop-in on disk only; sshd is not reloaded)"
 install -d -m 0700 $R1/hk
@@ -60,11 +83,11 @@ ssh-keygen -q -t ed25519 -N '' -C sinter-synthetic-test -f $R1/hk/test_host_ed25
 printf '# sinter-synthetic-test\nHostKey /etc/ssh/ssh_host_rsa_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey %s\n' $R1/hk/test_host_ed25519_key > $DROPIN; chmod 0600 $DROPIN
 echo "   sshd -T now lists the custom key: $(/usr/sbin/sshd -T 2>/dev/null | grep -c "^hostkey $R1/hk/test_host_ed25519_key$")"
 echo "-- R1-03a --allow-private-keys only (expect refusal: host identity needs --allow-host-keys)"
-LINES_MAX=6 col r1-03a "${PRE[@]}" --allow-private-keys --include-secret $R1/hk/test_host_ed25519_key --secrets-output $R1/r1-03a.age
+col r1-03a "${PRE[@]}" --allow-private-keys --include-secret $R1/hk/test_host_ed25519_key --secrets-output $R1/r1-03a.age
 echo "   artifact written: $(ls $R1/r1-03a.age 2>/dev/null | wc -l)"
 echo "-- R1-03b the same key inside a selected directory (expect it left out as a host key)"
-LINES_MAX=0 col r1-03b "${PRE[@]}" --allow-private-keys --include-secret $R1/hk --secrets-output $R1/r1-03b.age
-tr -d '\r' < $W/out-r1-03b.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'test_host_ed25519_key|SINTER_EXIT|excluded' | head -6 | sed 's/^/   | /'
+col r1-03b "${PRE[@]}" --allow-private-keys --include-secret $R1/hk --secrets-output $R1/r1-03b.age
+echo "   (full output above)"
 if [ -f $R1/r1-03b.age ]; then
   $S secrets inspect $R1/r1-03b.age --identity $W/col.key --format json 2>/dev/null | grep -o '"path": *"[^"]*test_host_ed25519_key[^"]*"' | sed 's/^/   in artifact: /'
   echo "   (no line above = the custom host key is not in the artifact)"
@@ -74,14 +97,27 @@ echo "   drop-in removed; sshd -T hostkeys back: $([ "$(sshdT | sha256sum | cut 
 
 echo "== R1-04 DER private key under /etc/ssh (expect a host identity: refused with --allow-private-keys only)"
 openssl genpkey -algorithm ed25519 -outform DER -out $DER 2>/dev/null; chmod 0600 $DER
-LINES_MAX=6 col r1-04 "${PRE[@]}" --allow-private-keys --include-secret $DER --secrets-output $R1/r1-04.age
+col r1-04 "${PRE[@]}" --allow-private-keys --include-secret $DER --secrets-output $R1/r1-04.age
 echo "   artifact written: $(ls $R1/r1-04.age 2>/dev/null | wc -l)"
 # regression observability (added 2026-12-07 after round 1: rc 4 with an artifact; output lines only, no content)
-tr -d '\r' < $W/out-r1-04.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'entries by class|^ +[a-z_]+: [0-9]+$|permissions:|excluded|refused|failed|PARTIAL|partial|snmige-r1-test|SINTER_EXIT' | head -14 | sed 's/^/   | /'
+echo "   (full output above)"
 if [ -f $R1/r1-04.age ]; then
   $S secrets inspect $R1/r1-04.age --identity $W/col.key --format json 2>/dev/null | grep -o '"artifact_status": *"[^"]*"\|"path": *"[^"]*snmige-r1-test[^"]*"\|"class": *"[^"]*"' | sort | uniq -c | sed 's/^/   in artifact: /'
   echo "   (no path line above = the DER key is not in the artifact)"
 fi
+echo "== R1-04P positive control (Owner #70 §9 A): the same DER key and u1's user key, collected with --allow-private-keys --allow-host-keys under the inventory label (restore purpose)"
+cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $DER --include-secret /home/${P}u1/.ssh/id_ed25519 --secrets-output $R1/r1-04p.age; echo SINTER_EXIT=\$?"
+printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-04p.txt 2>&1
+echo "-- case r1-04p: rc=$(tr -d '\r' < $W/out-r1-04p.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)"
+show_out $W/out-r1-04p.txt; art r1-04p $R1/r1-04p.age; insp r1-04p $R1/r1-04p.age
+echo "   EXPECT R1-04P: the DER key under /etc/ssh is classed as a host identity (not a plain private key) [ADDENDUM-MIG-R1 :47(b); MIGD :1548-1549]"
+echo "== R1-05b the mapping branch: a user key collected WITH host-key permission, mapped onto /etc/ssh/ssh_host_ed25519_key"
+P4SHA=$(sha_of $W/out-r1-04p.txt)
+$S secrets restore-recipe $R1/r1-04p.age --identity $W/col.key --target-host snmige-src --output-dir $R1/rr-05b --recipient "$(cat $W/re.pub)" --expect-sha256 "$P4SHA" --allow-private-keys --allow-host-keys --confirm-source-host-key $FP --map-path /home/${P}u1/.ssh/id_ed25519=/etc/ssh/ssh_host_ed25519_key > $W/out-r1-05b.txt 2>&1; echo "-- case r1-05b: rc=$?"
+show_out $W/out-r1-05b.txt
+echo "   OBS R1-05b recipe writes /etc/ssh/ssh_host_ed25519_key: $(grep -s -c 'path: .*/etc/ssh/ssh_host_ed25519_key' $R1/rr-05b/restore.yaml || true)"
+grep -o '"path": *"[^"]*"\|"refused": *"[^"]*"' $R1/rr-05b/restore-report.json 2>/dev/null | sed 's/^/   OBS R1-05b report> /'
+echo "   EXPECT R1-05b: the mapped entry is not restored, reason host_identity_remapped (restore_recipe.rs drop_reason) [ADDENDUM-MIG-R1 :47(c)]"
 rm -f $DER
 
 echo "== R1-05 a user key mapped onto a host-identity path (expect the entry not restored)"
@@ -90,7 +126,7 @@ for extra in "" "--allow-host-keys --confirm-source-host-key $FP"; do
   out=$R1/rr-05-$( [ -z "$extra" ] && echo a || echo b )
   $S secrets restore-recipe $W/r3/ssh-file.age --identity $W/col.key --target-host snmige-src --output-dir $out --recipient "$(cat $W/re.pub)" --expect-sha256 $SSHA --allow-private-keys $extra --map-path /home/${P}u1/.ssh/id_ed25519=/etc/ssh/ssh_host_ed25519_key > $out.log 2>&1
   echo "-- R1-05 ${extra:-(no host-key permission)}: rc=$?"
-  grep -E 'not restored|refused|entries|sinter:' $out.log | head -4 | sed 's/^/   | /'
+  show_out $out.log
   echo "   recipe writes /etc/ssh/ssh_host_ed25519_key: $(grep -s -c 'path: /etc/ssh/ssh_host_ed25519_key' $out/restore.yaml || true)"
   grep -o '"refused": *"[^"]*"' $out/restore-report.json 2>/dev/null | sort | uniq -c | sed 's/^/   report /'
 done
@@ -102,11 +138,11 @@ mount --bind $R1/empty-machine-id /etc/machine-id; echo "   bind mount rc=$?"
 echo "-- R1-06a host-key collection (expect refusal before any file is read)"
 cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret /etc/ssh/ssh_host_ed25519_key --secrets-output $R1/r1-06a.age; echo SINTER_EXIT=\$?"
 printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-06a.txt 2>&1
-tr -d '\r' < $W/out-r1-06a.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'SINTER_EXIT|machine-id|sinter:' | head -4 | sed 's/^/   | /'
+show_out $W/out-r1-06a.txt
 echo "   artifact written: $(ls $R1/r1-06a.age 2>/dev/null | wc -l)"
 echo "-- R1-06b same-host plan (expect refusal: machine_id unavailable)"
 $S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-r1-06b.txt 2>&1; echo "   plan rc=$?"
-grep -E 'machine_id|unavailable|summary' $W/out-r1-06b.txt | head -3 | sed 's/^/   | /'
+show_out $W/out-r1-06b.txt
 umount /etc/machine-id; echo "   umount rc=$? machine-id mounts now: $(findmnt -n /etc/machine-id | wc -l)"
 
 echo "== R1-07 rebuilt-host recovery recipe"
@@ -116,18 +152,17 @@ HKSHA=$(sha_of $W/out-hk.txt)
 OTHER=$(ssh-keygen -lf $R1/hk/test_host_ed25519_key.pub -E sha256 | awk '{print $2}')
 RR=(secrets restore-recipe $W/hk.age --identity $W/col.key --target-host snmige-src --recipient "$(cat $W/re.pub)" --expect-sha256 $HKSHA --allow-private-keys --allow-host-keys --confirm-source-host-key $FP)
 echo "-- R1-07a recovery key equal to the recorded key (expect 2)"
-$S "${RR[@]}" --rebuilt-host-recovery $FP --output-dir $R1/rr-07a 2>&1 | head -2 | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]}"
+$S "${RR[@]}" --rebuilt-host-recovery $FP --output-dir $R1/rr-07a 2>&1 | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]}"
 echo "-- R1-07b recovery on an artifact without host identity (expect 2)"
-$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --recipient "$(cat $W/re.pub)" --expect-sha256 $TSHA --rebuilt-host-recovery $OTHER --output-dir $R1/rr-07b 2>&1 | head -2 | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]}"
+$S secrets restore-recipe $W/r3/tree.age --identity $W/col.key --target-host snmige-src --recipient "$(cat $W/re.pub)" --expect-sha256 $TSHA --rebuilt-host-recovery $OTHER --output-dir $R1/rr-07b 2>&1 | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]}"
 echo "-- R1-07c recovery pinned to another (synthetic) key: recipe written (expect 0)"
 $S "${RR[@]}" --rebuilt-host-recovery $OTHER --output-dir $R1/rr-07c > $R1/rr-07c.log 2>&1; echo "   rc=$?"
-grep -E '^# REBUILT-HOST|machine_id|recovery|target_ssh_host_key_sha256' $R1/rr-07c/restore.yaml | head -6 | sed 's/^/   > /'
+grep -E '^# REBUILT-HOST|machine_id|recovery|target_ssh_host_key_sha256' $R1/rr-07c/restore.yaml | sed 's/^/   > /'
 grep -o '"host_identity_path": *"[^"]*"' $R1/rr-07c/restore-report.json | sed 's/^/   report /'
 echo "-- R1-07d plan of that recipe on this host (its key is the source key): expect a WARNING line"
 $S plan $R1/rr-07c/restore.yaml snmige-src "${INV[@]}" > $W/out-r1-07d.txt 2>&1; echo "   plan rc=$?"
-grep -E 'WARNING|rebuilt-host|summary' $W/out-r1-07d.txt | head -3 | sed 's/^/   | /'
+show_out $W/out-r1-07d.txt
 # regression observability (added 2026-12-07 after round 1: no WARNING line matched): case-insensitive
-grep -iE 'warn|rebuilt|recovery|machine_id|source host' $W/out-r1-07d.txt | head -6 | sed 's/^/   i| /'
 echo "   (a host whose key is neither: covered by unit tests; a real rebuilt host is a formal acceptance condition)"
 
 echo "== after"

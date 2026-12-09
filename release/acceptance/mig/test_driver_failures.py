@@ -73,6 +73,7 @@ case $n in
   vm-setup.sh) mkdir -p "$GROOT/root/snmige"; echo SETUP_DONE;;
   vm-a1-depth.sh) echo A1_DONE;;
   vm-a4-accounts.sh) echo A4_DONE;;
+  vm-a4h-hashes.sh) echo A4H_DONE;;
   vm-a7-diskfull.sh) echo A7_CLEANUP_STATE=clean; echo A7_DONE;;
   vm-sudors.sh) echo SUDORS_DONE;;
   vm-a01-register.sh) echo "A01_DONE now";;
@@ -334,6 +335,21 @@ class StepStates(DriverBase):
     def test_missing_step_end_marker(self):
         self.behav("vm-a4-accounts.sh", "exit 0\n")
         p = self.mig(steps="a4")
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertNotIn("vm-r3-13-cleanup.sh", self.calls())
+        # Owner #70: the hash and expiry step (apply) runs only after the plan-only step finished
+        self.assertNotIn("vm-a4h-hashes.sh", self.calls())
+
+    def test_a4h_runs_after_a4_accounts_and_its_missing_marker_stops(self):
+        p = self.mig(steps="a4")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        c = self.calls()
+        self.assertLess(c.index("vm-a4-accounts.sh"), c.index("vm-a4h-hashes.sh"))
+        self.assertLess(c.index("vm-a4h-hashes.sh"), c.index("vm-r3-13-cleanup.sh"))
+
+    def test_a4h_without_its_end_marker_is_a_safety_stop(self):
+        self.behav("vm-a4h-hashes.sh", "exit 0\n")
+        p = self.mig(steps="a4", ev=os.path.join(self.t, "ev-a4h"))
         self.assertEqual(p.returncode, 3, p.stdout)
         self.assertNotIn("vm-r3-13-cleanup.sh", self.calls())
 

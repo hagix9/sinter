@@ -46,7 +46,7 @@ printf 'plain\n' > $SRC/plain.txt; printf 'nested\n' > $SRC/sub/n.txt
 printf 'labelled\n' > $SRC/labelled.txt; chcon -t httpd_sys_content_t $SRC/labelled.txt; echo "   chcon rc=$?"
 find $SRC | sort | while read -r f; do echo "   src $(stat -c '%C' "$f") ${f#$SRC}"; done
 echo "== collection (expect 0)"
-LINES_MAX=8 col rl --secrets encrypt --secret-purpose restore "${RCPT[@]}" --include-secret $SRC --secrets-output $RL/rl.age
+col rl --secrets encrypt --secret-purpose restore "${RCPT[@]}" --include-secret $SRC --secrets-output $RL/rl.age
 SHA=$(tr -d '\r' < $W/out-rl.txt | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\)).*/\1/p' | head -1)
 [ -n "$SHA" ] || { echo "   no artifact: the relabel observations cannot be made (record NOT VERIFIED; on a release build of an unmeasured OS the gate refuses collection)"; exit 1; }
 RR=(secrets restore-recipe $RL/rl.age --identity $W/col.key --target-host snmige-src --recipient "$(cat $W/re.pub)" --expect-sha256 $SHA --map-path $SRC=$DST)
@@ -57,23 +57,36 @@ $S "${RR[@]}" --selinux-relabel --output-dir $RL/rr > $RL/rr.log 2>&1; echo "   
 echo "   relabel resources: $(grep -cE '^  - id: relabel_[0-9]+$' $RL/rr/restore.yaml)"
 awk '/^  - id: relabel_/{p=1} p&&/^  - id: /&&!/relabel_/{p=0} p' $RL/rr/restore.yaml | sed 's/^/   > /'
 echo "   lines added by the flag (diff of the two recipes, '>' = added):"
-diff $RL/rr-plain/restore.yaml $RL/rr/restore.yaml | grep -E '^[<>]' | sed 's/^/     /' | head -20
+diff $RL/rr-plain/restore.yaml $RL/rr/restore.yaml | grep -E '^[<>]' | sed 's/^/     /'
 export SINTER_IDENTITY=$W/re.key
 echo "== apply"
 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply1.txt 2>&1; echo "   rc=$?"
-grep -vE '^\s*$' $RL/apply1.txt | grep -E 'relabel|CHANGED|FAILED|summary|error' | head -12 | sed 's/^/   | /'
+show_out $RL/apply1.txt
 echo "== labels after apply: restored path, actual context, policy default (matchpathcon), restorecon -n -v"
 MPC=$(command -v matchpathcon || true)
 find $DST 2>/dev/null | sort | while read -r f; do
   echo "   dst ${f#$DST} actual=$(stat -c '%C' "$f") default=$( [ -n "$MPC" ] && $MPC -n "$f" 2>/dev/null || echo 'matchpathcon-not-installed')"
 done
 echo "   restorecon -n -v -R $DST (lines = paths whose label differs from policy):"
-restorecon -n -v -R $DST 2>&1 | sed 's/^/     | /' | head -10
+restorecon -n -v -R $DST 2>&1 | sed 's/^/     | /'
 echo "   restorecon -n -v line count: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 echo "== re-apply"
 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply2.txt 2>&1; echo "   rc=$?"
-echo "   CHANGED lines: $(grep -c '^CHANGED' $RL/apply2.txt)"; grep -E 'relabel' $RL/apply2.txt | head -4 | sed 's/^/   | /'
+echo "   CHANGED lines: $(grep -c '^CHANGED' $RL/apply2.txt)"; show_out $RL/apply2.txt
 find $DST 2>/dev/null | sort | while read -r f; do echo "   dst ${f#$DST} actual=$(stat -c '%C' "$f")"; done
+echo "== RL-EFFECT the relabel's own effect (Owner #70 §9 B): a restored file whose label differs from the policy default"
+# The first apply wrote labels already equal to the default, so restorecon had nothing to fix.
+# Here a restored file is given a non-default type; the recipe WITHOUT --selinux-relabel is the
+# control (expect the label to stay wrong), the recipe WITH it is the case (expect restorecon to
+# put the default back and the relabel resource to report a change).
+chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon rc=$?"
+echo "   OBS RL-EFFECT drifted: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed)"
+$S apply $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply-ctl.txt 2>&1; echo "-- case rl-effect-control (no --selinux-relabel): rc=$?"; show_out $RL/apply-ctl.txt
+echo "   OBS RL-EFFECT after control apply: actual=$(stat -c %C $DST/plain.txt); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
+$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply-eff.txt 2>&1; echo "-- case rl-effect (with --selinux-relabel): rc=$?"; show_out $RL/apply-eff.txt
+echo "   OBS RL-EFFECT relabel_0 CHANGED lines: $(grep -cE '^CHANGED +relabel_0' $RL/apply-eff.txt)"
+echo "   OBS RL-EFFECT after relabel apply: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
+echo "   EXPECT RL-EFFECT: control leaves the type httpd_sys_content_t (or the file resource restores it itself: recorded); the relabel apply reports relabel_0 changed and the type equals the policy default; restorecon -n then 0 lines [design migration-collect-restore.md:849]"
 echo "   canary (synthetic, setup) in outputs: $(cat $W/out-rl.txt $RL/*.log $RL/apply*.txt | grep -cF -- "$(cat $W/canary.txt)")"
 cleanup; trap - EXIT
 echo "   fixtures left: $(ls -d $SRC $DST $RL 2>/dev/null | wc -l)"

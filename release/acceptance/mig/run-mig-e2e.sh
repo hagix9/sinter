@@ -49,7 +49,8 @@
 # Modes (OD-R2-1, Owner #63, 2026-12-09, added; existing modes unchanged; the
 # procedure, expected values and decision rules are in mig/REQUIRED-FIVE.md):
 #   a1       setup -> vm-a1-depth.sh -> cleanup (MIG-A1 depth 16/17, ADDENDUM-MIG :19)
-#   a4       setup -> vm-a4-accounts.sh -> cleanup (MIG-A4 fence refusals for the
+#   a4       setup -> vm-a4-accounts.sh -> vm-a4h-hashes.sh (Owner #70: hash and expiry
+#            cases, apply on synthetic accounts only) -> cleanup (MIG-A4 fence refusals for the
 #            connection account, the --sudo invoker and uid 0; plan only, ADDENDUM-MIG :22)
 #   a7       setup -> vm-a7-diskfull.sh -> cleanup (MIG-A7 disk full on a tmpfs the
 #            step mounts and removes itself, ADDENDUM-MIG :25)
@@ -263,7 +264,8 @@ case $steps in
         # marker (timeout, lost session, abort) is a safety stop: the guest script
         # may still run, so the driver's cleanup step is skipped (#64 §8)
         a1) step a1-depth 4900 vm-a1-depth.sh || :; need_done A1_DONE a1-depth;;
-        a4) step a4-accounts 4000 vm-a4-accounts.sh || :; need_done A4_DONE a4-accounts;;
+        a4) step a4-accounts 4000 vm-a4-accounts.sh || :; need_done A4_DONE a4-accounts
+            if grep -q '^A4_DONE' "$ev/a4-accounts.txt" 2>/dev/null; then step a4h-hashes 3000 vm-a4h-hashes.sh || :; need_done A4H_DONE a4h-hashes; fi;;
         a7) step a7-diskfull 3600 vm-a7-diskfull.sh || :
             # only a positive record of a verified cleanup lets the driver clean up (M-01, Owner #64)
             if [ "$EC_LAST_RAN" = yes ] && ! grep -q '^A7_CLEANUP_STATE=clean$' "$ev/a7-diskfull.txt"; then

@@ -38,6 +38,33 @@ P=snmige; W=/root/$P; D=/srv/${P}2e; BAD=/srv/${P}2e-bad
 S=/var/tmp/snmige2e-build/target/debug/sinter
 CONN=(--host localhost -u root -i $W/ctl_key --known-hosts $W/kh --no-ssh-config)
 TAILC=$(tail -c 9 $W/col.pub | head -c 8)
+# show_out FILE: the whole output, never cut (Owner #70 §9 B: a cut display
+# lost the exit codes, reasons and written/refused lines in #67). Carriage
+# returns and colour codes are stripped, blank lines dropped. LINES_MAX=0 is
+# the only exception: the step prints its own filtered lines (the /etc tree
+# lists thousands of paths) and the line count is shown. The product never
+# prints a secret value; the driver's leak scan still checks every log.
+show_out() {
+  if [ "${LINES_MAX:-}" = 0 ]; then
+    echo "   (full output not shown: $(grep -vc '^[[:space:]]*$' "$1") lines; the step prints its filtered lines)"; return 0
+  fi
+  tr -d '\r' < "$1" | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' | sed 's/^/   | /'
+}
+# art NAME FILE: whether an artifact (or directory) was written.
+art() { echo "   OBS $1 written: $(ls -d "$2" 2>/dev/null | wc -l | tr -d ' ')"; }
+# sshd_mark / sshd_accepts SINCE: accepted SSH logins since the mark (journal
+# of the sshd unit). 0 after a case = the case never logged in, so it read
+# nothing on the target. Only the count is printed, never the log lines.
+sshd_mark() { sleep 1; date +%s; }
+sshd_accepts() { sleep 1; journalctl -u $SSHD_UNIT --since "@$1" -o cat 2>/dev/null | grep -c '^Accepted '; }
+# insp NAME AGE: the entries of an artifact as recorded (path, class, kind,
+# status; never content or hashes), in the order of the JSON inspect output.
+insp() {
+  [ -f "$2" ] || { echo "   OBS $1 inspect: no artifact"; return 0; }
+  $S secrets inspect "$2" --identity $W/col.key --format json > $W/insp-$1.json 2>/dev/null; echo "   OBS $1 inspect rc=$?"
+  grep -o '"artifact_status": *"[^"]*"\|"path": *"[^"]*"\|"class": *"[^"]*"\|"kind": *"[^"]*"\|"status": *"[^"]*"' $W/insp-$1.json | sed "s/^/   OBS $1 entry> /"
+  rm -f $W/insp-$1.json
+}
 # col NAME [discover args...]: run discover under a pty answering yes + the
 # recipient tail; record exit code, output (no secrets are ever printed).
 col() {
@@ -46,14 +73,14 @@ col() {
   printf 'yes\n%s\n' "${ANSWER_TAIL:-$TAILC}" | script -qc "$cmd" /dev/null > $W/out-$name.txt 2>&1
   local rc=$(tr -d '\r' < $W/out-$name.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)
   echo "-- case $name: rc=$rc"
-  sed -e 's/\r$//' $W/out-$name.txt | grep -v '^$' | sed 's/^/   | /' | head -${LINES_MAX:-40}
+  show_out $W/out-$name.txt
   return 0
 }
 # nocol NAME [discover args...]: no tty (expects refusal before reading).
 nocol() {
   local name=$1; shift
   $S discover "${CONN[@]}" "$@" > $W/out-$name.txt 2>&1 < /dev/null; local rc=$?
-  echo "-- case $name: rc=$rc"; sed 's/^/   | /' $W/out-$name.txt | head -${LINES_MAX:-20}
+  echo "-- case $name: rc=$rc"; show_out $W/out-$name.txt
 }
 RCPT=(--recipient "$(cat $W/col.pub)")
 # R3: the synthetic sudo invoker (NOPASSWD only through the test drop-in).

@@ -26,6 +26,25 @@ class Redaction(unittest.TestCase):
         self.assertEqual(r.count("<hex64>"), 2)
         self.assertEqual(lh.count_hex64(t), 2)
 
+    def test_upper_and_mixed_case_runs_are_redacted_too(self):
+        # Owner #70 §7 (C68 M01 re-check): a digest is a digest in any case
+        up, mixed = D64B.upper(), "".join(c.upper() if i % 2 else c for i, c in enumerate(D64B))
+        t = "a %s b %s c\n" % (up, mixed)
+        r = lh.redact(t)
+        self.assertNotIn(up, r)
+        self.assertNotIn(mixed, r)
+        self.assertEqual(r.count("<hex64>"), 2)
+        self.assertEqual(lh.count_hex64(t), 2)
+        self.assertEqual(lh.hex64_paths({"reason": up}), [("$.reason", "string", 64, "whole")])
+        self.assertEqual(lh.field({"k": up}, "k"), "<not shown>")
+
+    def test_free_form_reason_is_redacted_and_bounded(self):
+        reason = "failed: %s at %s %s" % (D64.upper(), D64B, "y" * 600)
+        line = lh.short_line(reason)
+        self.assertNotIn(D64.upper(), line)
+        self.assertNotIn(D64B, line)
+        self.assertLessEqual(len(line), lh.LINE_MAX + 3)
+
     def test_head_is_bounded_and_redacted(self):
         lines = lh.head("x" * 1000 + "\n" + D64 + "\nthird\n", 2)
         self.assertEqual(len(lines), 2)
