@@ -7,6 +7,7 @@
 #                  --source-commit <40-hex>
 #                  [--steps default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c]
 #                  [--a11-transfer <dir>] [--a11-console-fp SHA256:<43>]
+#                  [--a11-console-ready]   (required by --steps a11-b)
 #
 # Modes (OD-PREP, 2026-12-09, added; default and bs are unchanged):
 #   a0       setup -> vm-a0-refusal.sh -> cleanup (MIG-A0, release build on an
@@ -32,11 +33,26 @@
 #     --a11-console-fp SHA256:...  (a11-b, a11-c) the guest key as read on
 #            the console; the step refuses if the guest's key differs, and
 #            a11-b gives it to --rebuilt-host-recovery.
-# * Transport: `limactl shell <vm>` or `ssh <alias>`; for ssh the alias must
-#   resolve through the operator's ssh config with StrictHostKeyChecking=yes
-#   and a known_hosts entry taken from the guest console. This script never
-#   passes -o StrictHostKeyChecking=no / accept-new and refuses if the alias
-#   is configured that way.
+#     --a11-console-ready  (a11-b only, mandatory; OD-PREP-R1) the operator
+#            asserts that an independent root login on the guest CONSOLE
+#            (Hyper-V serial / VM console, not ssh) works now. a11-b
+#            overwrites the guest's ssh host key and restarts the ssh unit;
+#            if its verified recovery fails, only the console can repair the
+#            guest. Without the flag the driver refuses a11-b (exit 2) and
+#            vm-a11-b.sh refuses too. a11-b runs the cleanup step only when its
+#            log carries A11_HOSTKEY_STATE=clean (own key set verified back,
+#            or never touched); otherwise (RECOVERY REQUIRED, step timeout,
+#            lost session) it stops with exit 3, skips the transfer removal
+#            and the cleanup step, and the operator follows
+#            mig/A11-RECOVERY.md on the console.
+# * Transport (lib/guest-transport.sh, OD-PREP-R1): `ssh <alias>`, the alias
+#   resolving to StrictHostKeyChecking=yes and a real known_hosts file with
+#   the guest console fingerprint; or `lima:<vm> --lima-known-hosts FILE`:
+#   plain ssh over Lima's ssh.config with the host-key options overridden to
+#   strict and pinned (limactl shell / copy are not used: Lima's config turns
+#   the check off). The effective options are re-read with ssh -G and the
+#   run is refused unless strict. Never -o StrictHostKeyChecking=no /
+#   accept-new.
 # * The binary must already be in the guest (built there or copied after a
 #   sha256 check); its sha256 and `--version` are recorded.
 # * Evidence: <dir>/env.txt (env-record-mig.sh), <dir>/<step>.txt with
@@ -56,7 +72,7 @@
 #   3 safety stop.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-guest= bin= ev= kind= commit= steps=default xfer= cfp=
+guest= bin= ev= kind= commit= steps=default xfer= cfp= cready=0
 while [ $# -gt 0 ]; do
   case $1 in
     --guest) guest=$2; shift 2;;
@@ -67,14 +83,18 @@ while [ $# -gt 0 ]; do
     --steps) steps=$2; shift 2;;
     --a11-transfer) xfer=$2; shift 2;;
     --a11-console-fp) cfp=$2; shift 2;;
+    --a11-console-ready) cready=1; shift;;
+    --lima-known-hosts) limakh=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
-[ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,10p "$0" >&2; exit 2; }
+[ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,11p "$0" >&2; exit 2; }
 case $steps in default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c) ;; *) echo "unknown --steps $steps" >&2; exit 2;; esac
 case $steps in
   a11-*) [ -n "$xfer" ] || { echo "--steps $steps needs --a11-transfer <dir>" >&2; exit 2; }
          if [ "$steps" != a11-a ]; then printf '%s' "$cfp" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || { echo "--steps $steps needs --a11-console-fp SHA256:<43 chars> (read on the guest console)" >&2; exit 2; }; fi
+         if [ "$steps" = a11-b ]; then [ $cready = 1 ] || { echo "--steps a11-b needs --a11-console-ready: confirm a root login on the guest console first (mig/A11-RECOVERY.md)" >&2; exit 2; }
+         else [ $cready = 0 ] || { echo "--a11-console-ready is for --steps a11-b only" >&2; exit 2; }; fi
          [ "$steps" = a11-a ] && [ ! -e "$xfer" ] && { mkdir -m 0700 "$xfer" || exit 2; }
          [ -d "$xfer" ] && [ -O "$xfer" ] && [ "$(ls -ld "$xfer" | cut -c1-10)" = drwx------ ] || { echo "--a11-transfer $xfer must be a directory owned by you with mode 0700" >&2; exit 2; }
          case $steps in
@@ -82,23 +102,15 @@ case $steps in
            a11-b) [ -f "$xfer/a11-a.tar" ] && [ ! -e "$xfer/a11-b.tar" ] || { echo "$xfer must hold a11-a.tar and no a11-b.tar" >&2; exit 2; };;
            a11-c) [ -f "$xfer/a11-b.tar" ] || { echo "$xfer must hold a11-b.tar" >&2; exit 2; };;
          esac;;
-  *) [ -z "$xfer$cfp" ] || { echo "--a11-transfer / --a11-console-fp are for --steps a11-a|a11-b|a11-c only" >&2; exit 2; };;
+  *) [ -z "$xfer$cfp" ] && [ $cready = 0 ] || { echo "--a11-transfer / --a11-console-fp / --a11-console-ready are for --steps a11-a|a11-b|a11-c only" >&2; exit 2; };;
 esac
 [ ! -e "$ev" ] || { echo "$ev exists: evidence is never overwritten" >&2; exit 2; }
 case $kind in formal|pre-rc|measure-only) ;; *) echo "--kind must be formal, pre-rc or measure-only" >&2; exit 2;; esac
 printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "--source-commit must be a full 40-hex commit" >&2; exit 2; }
-case $guest in
-  lima:*) g() { local t=$1; shift; timeout "$t" limactl shell "${guest#lima:}" -- "$@" < /dev/null; }
-          gcopy() { timeout 120 limactl copy "$1" "${guest#lima:}:$2"; }
-          gfetch() { timeout 120 limactl copy "${guest#lima:}:$1" "$2"; };;
-  ssh:*)  a=${guest#ssh:}
-          shk=$(ssh -G "$a" | awk '$1=="stricthostkeychecking"{print $2}')
-          [ "$shk" = true ] || [ "$shk" = yes ] || { echo "ssh alias $a: StrictHostKeyChecking is '$shk', must be yes" >&2; exit 2; }
-          g() { local t=$1; shift; timeout "$t" ssh -o BatchMode=yes "$a" "$(printf '%q ' "$@")" < /dev/null; }
-          gcopy() { timeout 120 scp -q -o BatchMode=yes "$1" "$a:$2"; }
-          gfetch() { timeout 120 scp -q -o BatchMode=yes "$a:$1" "$2"; };;
-  *) echo "--guest must be lima:<vm> or ssh:<alias>" >&2; exit 2;;
-esac
+# OD-PREP-R1: strict host-key transport for ssh: and lima: (lib/guest-transport.sh;
+# limactl shell / copy are not used because Lima's ssh.config disables the check)
+. "$(cd "$(dirname "$0")/../lib" && pwd -P)/guest-transport.sh" || exit 2
+gt_setup "$guest" "${limakh:-}" 120 || exit 2
 mkdir -p "$ev"
 if [ -n "$xfer" ]; then
   xa=$(cd "$xfer" && pwd -P) && ea=$(cd "$ev" && pwd -P) || exit 2
@@ -130,7 +142,7 @@ g 300 sudo bash -c "set -e; rm -rf $SD; install -d -m 0700 -o root -g root $SD; 
 g 120 sudo sh "$SD/env-record-mig.sh" > "$ev/env.txt" 2>&1
 g 120 sudo bash -c "sha256sum '$bin' && '$bin' --version" > "$ev/binary.txt" 2>&1
 g 60 sudo install -D -m 0755 -o root -g root "$bin" /var/tmp/snmige2e-build/target/debug/sinter >> "$ev/binary.txt" 2>&1
-rc_all=0
+rc_all=0 hk_stop=0
 case $steps in
   default)
     step 01-setup 900 vm-setup.sh || rc_all=3
@@ -178,15 +190,24 @@ case $steps in
         a11-a) step a11-a 1800 vm-a11-a.sh || rc_all=3
                if [ $rc_all = 0 ]; then grep -q '^A11_A_DONE$' "$ev/a11-a.txt" && fetch a11-a.tar a11-a || rc_all=1; fi;;
         a11-b) if push a11-a.tar; then
-                 step a11-b 2400 vm-a11-b.sh "$cfp" || rc_all=3
+                 step a11-b 2400 vm-a11-b.sh "$cfp" --console-ready || rc_all=3
+                 # host key state: only a positive record lets the run go on
+                 if ! grep -q '^A11_HOSTKEY_STATE=clean$' "$ev/a11-b.txt"; then
+                   echo "$(ts) SAFETY: a11-b host key state not recorded clean (RECOVERY REQUIRED, timeout or lost session): transfer removal and cleanup skipped; follow mig/A11-RECOVERY.md on the guest console" | tee -a "$ev/timing.txt" >&2
+                   rc_all=3; hk_stop=1
+                 fi
                  if [ $rc_all = 0 ]; then grep -q '^A11_B_DONE$' "$ev/a11-b.txt" && fetch a11-b.tar a11-b || rc_all=1; fi
                else echo "$(ts) push a11-a.tar failed" >> "$ev/timing.txt"; rc_all=1; fi;;
         a11-c) if push a11-b.tar; then step a11-c 1200 vm-a11-c.sh "$cfp" || rc_all=3
                else echo "$(ts) push a11-b.tar failed" >> "$ev/timing.txt"; rc_all=1; fi;;
       esac
     fi
-    case $steps in a11-*) g 60 sudo rm -rf $XG $XIN >> "$ev/timing.txt" 2>&1;; esac
-    step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3;;
+    if [ $hk_stop = 1 ]; then
+      echo "$(ts) cleanup step NOT run (a11-b safety stop); run it on the console after the recovery (mig/A11-RECOVERY.md)" >> "$ev/timing.txt"
+    else
+      case $steps in a11-*) g 60 sudo rm -rf $XG $XIN >> "$ev/timing.txt" 2>&1;; esac
+      step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3
+    fi;;
 esac
 [ -n "$xfer" ] && echo "transfer directory (synthetic test material, not evidence; remove after stage c): $xfer"
 echo "$(ts) e2e end rc_all=$rc_all" >> "$ev/timing.txt"

@@ -14,7 +14,11 @@
 #   L3-L8, L10-L14. --cases narrows that set; a case outside it is refused.
 # * L5 reboots the guest: only with --allow-reboot (ssh: `systemctl reboot`
 #   in the guest; lima: `limactl stop` + `limactl start`, a new boot either
-#   way). Without it L5 is NOT RUN.
+#   way), and only when the old boot_id was read. Without it L5 is NOT RUN.
+#   L5 is the reboot before `apply --approval` starts (case 1; see
+#   guest/g-l5.sh); snapshot_host_changed between the in-apply re-plan and
+#   the change (case 2) has no release-build mechanism: unit tests only,
+#   real host NOT VERIFIED.
 # * L9 needs --v1171-tarball: the staging copy of the published
 #   sinter-v1.17.1-linux-x86_64.tar.gz; its SHA-256 must be
 #   f1b0e64e81d9491ab6b89deb259b73371b6ec036e7f93311fef7ba48516955af
@@ -23,9 +27,13 @@
 # * The tunnel step (low3_tunnel.py: L2 local MCP, the tunnel paths of L13,
 #   the tunnel part of L9) reconfigures the guest's operate setup: only with
 #   --disposable-guest, never for the aarch64 label (DRAFT §5.6).
-# * Transport and evidence as release/acceptance/mig/run-mig-e2e.sh: ssh
-#   aliases must have StrictHostKeyChecking yes (refused otherwise; this
-#   script never passes no / accept-new); the evidence directory must not
+# * Transport and evidence as release/acceptance/mig/run-mig-e2e.sh
+#   (lib/guest-transport.sh): ssh aliases must be strict with a real
+#   known_hosts file; lima:<vm> needs --lima-known-hosts FILE and is driven by
+#   plain ssh with strict, pinned host-key options (never limactl shell /
+#   copy). After the L5 reboot a changed guest host key fails the strict
+#   check, so no new boot is shown and L5 after is not run (never accepted
+#   silently). Never no / accept-new; the evidence directory must not
 #   exist (never overwritten); <dir>/<step>.txt with STEP_RC, timing.txt,
 #   binary.txt, scripts.sha256, scripts-in-guest.txt.
 # * No verdict here: the guest scripts print EXPECT/OBS/ERR lines; the
@@ -53,6 +61,7 @@ while [ $# -gt 0 ]; do
     --v1171-tarball) tarball=$2; shift 2;;
     --allow-reboot) reboot=yes; shift;;
     --disposable-guest) disposable=yes; shift;;
+    --lima-known-hosts) limakh=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
@@ -80,17 +89,11 @@ if has L9; then
   got=$(shasum -a 256 "$tarball" 2>/dev/null | cut -c1-64)
   [ "$got" = "$V1171_TARBALL_SHA256" ] || { echo "--v1171-tarball: SHA-256 is not the published v1.17.1 artifact" >&2; exit 2; }
 fi
-case $guest in
-  lima:*) vm=${guest#lima:}
-          g() { local t=$1; shift; timeout "$t" limactl shell "$vm" -- "$@" < /dev/null; }
-          gcopy() { timeout 300 limactl copy "$1" "$vm:$2"; };;
-  ssh:*)  a=${guest#ssh:}
-          shk=$(ssh -G "$a" | awk '$1=="stricthostkeychecking"{print $2}')
-          [ "$shk" = true ] || [ "$shk" = yes ] || { echo "ssh alias $a: StrictHostKeyChecking is '$shk', must be yes" >&2; exit 2; }
-          g() { local t=$1; shift; timeout "$t" ssh -o BatchMode=yes "$a" "$(printf '%q ' "$@")" < /dev/null; }
-          gcopy() { timeout 300 scp -q -o BatchMode=yes "$1" "$a:$2"; };;
-  *) echo "--guest must be lima:<vm> or ssh:<alias>" >&2; exit 2;;
-esac
+# OD-PREP-R1: strict host-key transport for ssh: and lima: (lib/guest-transport.sh;
+# limactl shell / copy are not used because Lima's ssh.config disables the check)
+. "$(cd "$(dirname "$0")/../../lib" && pwd -P)/guest-transport.sh" || exit 2
+gt_setup "$guest" "${limakh:-}" 300 || exit 2
+case $guest in lima:*) vm=${guest#lima:};; esac
 mkdir -p "$ev" || exit 1
 SD=/root/snlow3-scripts
 ts() { date -u +%FT%TZ; }
@@ -161,8 +164,12 @@ if has L5; then
   elif [ $rc_all = 0 ]; then
     run_case 05-L5-before 900 bash "$SD/g-l5.sh" before
     if [ $rc_all = 0 ] && grep -q '^L5_READY_FOR_REBOOT$' "$ev/05-L5-before.txt"; then
-      echo "$(ts) reboot start" >> "$ev/timing.txt"
       b0=$(g 30 cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+      # a new boot can only be shown against a known old one: no reboot without it
+      if ! printf '%s' "$b0" | grep -Eq '^[0-9a-f-]{36}$'; then
+        notrun L5 "the guest's boot_id could not be read before the reboot (no reboot done)"
+      else
+      echo "$(ts) reboot start" >> "$ev/timing.txt"
       case $guest in
         ssh:*) g 30 sudo systemctl reboot > "$ev/05-L5-reboot.txt" 2>&1; sleep 20;;
         lima:*) { timeout 600 limactl stop "$vm" && timeout 900 limactl start "$vm"; } < /dev/null > "$ev/05-L5-reboot.txt" 2>&1;;
@@ -170,13 +177,14 @@ if has L5; then
       up=no
       for _ in $(seq 1 90); do
         b1=$(g 20 cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-        if [ -n "$b1" ] && [ "$b1" != "$b0" ]; then up=yes; break; fi
+        if printf '%s' "$b1" | grep -Eq '^[0-9a-f-]{36}$' && [ "$b1" != "$b0" ]; then up=yes; break; fi
         sleep 10
       done
       echo "REBOOT new_boot=$up" >> "$ev/05-L5-reboot.txt"
       echo "$(ts) reboot end new_boot=$up" >> "$ev/timing.txt"
       if [ $up = yes ]; then run_case 05-L5-after 900 bash "$SD/g-l5.sh" after
       else echo "$(ts) the guest did not come back with a new boot: L5 after-stage and cleanup not run" >> "$ev/timing.txt"; rc_all=1; fi
+      fi
     fi
   fi
 fi

@@ -84,20 +84,30 @@ widening any release build:
    (c) The RC built from it is measured again on that environment
    (`--kind formal`).
 
-## Coverage (status at 93dfe2c7; OD-PREP rows updated 2026-12-09, not yet run on any host)
+## Transport (OD-PREP-R1)
+
+Both drivers use `lib/guest-transport.sh`: `--guest ssh:<alias>` (alias with
+`StrictHostKeyChecking yes` and a real known_hosts file holding the console
+fingerprint) or `--guest lima:<vm> --lima-known-hosts FILE` (plain ssh over
+Lima's ssh.config with the host-key options overridden to strict and pinned;
+`limactl shell` / `limactl copy` are not used because Lima's generated
+configuration turns the check off). Anything that `ssh -G` does not show as
+strict is refused (tested: `lib/test_guest_transport.py`).
+
+## Coverage (status at 93dfe2c7; OD-PREP rows updated 2026-12-09, OD-PREP-R1 rows updated 2026-12-09; not yet run on any host)
 
 | Item | Script | Status |
 |---|---|---|
 | MIG-A1..A9, A12, host keys, residue, sudo I/O | `mig/vm/*` (default steps) | exists (Rocky 10 aarch64 measured); A1 depth 16/17, A4 account checks, A7 disk full, sudo-rs: missing |
 | MIG-A0 (refusal on unmeasured environments) | `mig/vm/vm-a0-refusal.sh` (`--steps a0`, release build) | written (OD-PREP), not run; recorded as a gate operation check (ADDENDUM-MIG-R1 :10) |
 | MIG-A10 (tunnel) | — | missing: tool list must not contain MIG tools (CT-3 covers it on the pilot) |
-| MIG-A11 (rebuilt host, different host key) | `vm-r1-cases.sh` R1-07 (same host) + `mig/vm/vm-a11-{a,b,c}.sh` (`--steps a11-a/-b/-c --a11-transfer DIR --a11-console-fp SHA256:...`) | written (OD-PREP), not run; three guest states built serially by the operator; the `--allow-overwrite` choice for the rebuilt host's own key path is for the audit |
+| MIG-A11 (rebuilt host, different host key) | `vm-r1-cases.sh` R1-07 (same host) + `mig/vm/vm-a11-{a,b,c}.sh` (`--steps a11-a/-b/-c --a11-transfer DIR --a11-console-fp SHA256:...`) | written (OD-PREP), remediated (OD-PREP-R1), not run; three guest states built serially by the operator. a11-b needs `--a11-console-ready` (independent console recovery path checked first); the rebuilt host's own keys are backed up and verified before any overwrite, every restore is checked (sha256, owner, mode, SELinux context, key pair, `sshd -t`, restart, strict pinned reconnect), any failure stops with exit 3, keeps the backup and skips cleanup (`mig/A11-RECOVERY.md`); `--allow-overwrite` only on this disposable guest, the refusal without it (B-0) is kept; recovery logic tested by `mig/test_a11_recovery.py` |
 | Backup refusal (#8) | `mig/vm/vm-bs-e2e.sh` (`--steps bs`) | exists (Rocky 10 aarch64); register case (A-01) missing |
 | `--selinux-relabel` | `mig/vm/vm-relabel.sh` (`--steps relabel`, measure-only build) | written (OD-PREP), not run; EL only, Ubuntu recorded N/A with the reason; the plan gives no numeric pass rule (observations compared with the design by the reviewer) |
-| SIGKILL residue | `mig/vm/vm-sigkill.sh` (`--steps sigkill`, measure-only build) | written (OD-PREP), not run; residue compared with the documentation (MIGCLOSE :59); the kill point is a documented choice for the audit |
+| SIGKILL residue | `mig/vm/vm-sigkill.sh` (`--steps sigkill`, measure-only build) | written (OD-PREP), remediated (OD-PREP-R1), not run; residue compared with the documentation (MIGCLOSE :59); the kill point is a documented choice for the audit. Only the test's own process (PID + start time + exe, descendants only) is killed, re-checked before the kill; outcome lines KILLED / NOT-REACHED / EXITED-BEFORE-KILL / IDENTITY-MISMATCH / TIMEOUT / NOT-RUN (never PASS; the reviewer judges KILLED cases only); every wait bounded (~345 s per case); residue listed before removal; `mig/test_sigkill_lib.py` (the /proc readers are skipped on macOS) |
 | Ubuntu branch of `mig/vm/*` | OS helper in `mig/vm/lib.sh` + 8 step scripts | written (OD-PREP), not run on Ubuntu; expected values unchanged (ADDENDUM-ACCPREP :87) |
 | Environment record | `mig/env-record-mig.sh` | exists (not yet run on a guest; the driver runs it as root) |
-| LOW-3 L1..L14 | `checks/low3/run-low3.sh` + `checks/low3/guest/*` (see `checks/low3/README.md`) | written (OD-PREP), not run; tests `python3 -m unittest discover -s checks/low3`; L3 plan expectation (exit 5 `approved_plan_mismatch`) vs the code's exit 2 `approval_vars_mismatch` and L5 timing are Owner/audit questions |
+| LOW-3 L1..L14 | `checks/low3/run-low3.sh` + `checks/low3/guest/*` (see `checks/low3/README.md`) | written (OD-PREP), remediated (OD-PREP-R1), not run; tests `python3 -m unittest discover -s checks/low3`; L3 and L5 expectations corrected by plan addendum ODPREP-R1 (L3: exit 2 `approval_vars_mismatch` before contact, approval unused; L5: reboot before apply vs boot change inside apply, the latter unit tests only) |
 | L15 smoke | `release/tunnel-smoke/` | exists |
 | NB-1 | kit 14 `acceptance-target.sh` | exists |
 | C-1 / C-2 | gate branch adapter | C-1 partial; C-2 (b) committed locally on the local-gate branch (8e403ab2), rendered diff byte-identical to the audited one; not applied to the shared adapter or the Windows host |

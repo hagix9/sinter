@@ -3,7 +3,7 @@
 Scripts for the remaining plan §12.1 (`SINTER_V1180_REMAINING_PLAN_2026-12-06.md`
 :395-413), formal acceptance plan DRAFT §5.4 (:206-224) and §5.6 (:241), and
 ADDENDUM-ACCPREP §3 (:90-97) for L2. Expected values come from those documents
-only; the scripts print observations and never decide a verdict. Nothing here
+(L3 and L5: the established expectations below, with the plan text beside them); the scripts print observations and never decide a verdict. Nothing here
 has been run on a host yet.
 
 ## Files
@@ -17,7 +17,7 @@ has been run on a host yet.
 | `guest/low3_tunnel.py` | Tunnel parts on a disposable guest: L2 (local MCP), the tunnel paths of L13, the tunnel part of L9; reuses `release/tunnel-smoke/tunnel_smoke.py` |
 | `guest/pty_approve.py` | `sinter approve` on a pseudo-terminal (as kit 14); digests redacted from the transcript |
 | `guest/low3_helpers.py` | Extracts ids, states, schema strings and counts; synthetic old-schema artifacts for L9 |
-| `fixtures/*.yaml` | Synthetic recipes; everything is written under `/var/lib/snlow3/sb` |
+| `fixtures/*.yaml` | Synthetic recipes; everything is written under `/var/lib/snlow3/sb` (except `l5-run.yaml`: `/run/snlow3-l5b.conf`, a tmpfs file the L5 reboot removes; g-l5.sh and g-cleanup.sh remove it) |
 | `test_low3_helpers.py` | `python3 -m unittest discover -s release/acceptance/checks/low3` |
 
 ## Topology
@@ -40,13 +40,39 @@ Nothing is installed: missing prerequisites (`sshd`, `getfattr`, `python3`,
 | L1, L10 | `g-l1-l10.sh` | rocky10, ubuntu2404, aarch64 |
 | L2 | `low3_tunnel.py` part `l2` (needs `--disposable-guest`) | rocky10 |
 | L3, L4, L6, L7, L8, L11, L12 | `g-l3.sh`, `g-l4.sh`, `g-l6.sh`, `g-l7.sh`, `g-l8-l11.sh`, `g-l12.sh` | rocky10, ubuntu2404, aarch64 |
-| L5 | `g-l5.sh before|after` (needs `--allow-reboot`) | rocky10, ubuntu2404, aarch64 |
+| L5 | `g-l5.sh before|after` (needs `--allow-reboot`; case 1 only, see above) | rocky10, ubuntu2404, aarch64 |
 | L9 | `g-l9-local.sh` + `low3_tunnel.py` part `l9` (needs `--v1171-tarball`; tunnel part needs `--disposable-guest`) | rocky10, ubuntu2404 |
 | L13, L14 | `g-l13-l14.sh` + `low3_tunnel.py` part `l13` (disposable guests only) | rocky10, ubuntu2404, aarch64 (local path only) |
 
 The aarch64 run is "aarch64 native, separate build" and never replaces an
 x86_64 result; the tunnel step is refused for it (it reconfigures the
 operate setup; DRAFT §5.6).
+
+## Expectations that differ from the plan text (OD-PREP-R1)
+
+The EXPECT lines of L3 and L5 print the plan text and the established
+expectation; the plan correction is pending with the coordinator.
+
+- L3 (plan: exit 5, `approved_plan_mismatch`). Established: exit 2
+  `approval_vars_mismatch` before any approval is spent and before any host
+  is contacted; the approval stays `unused` and is still usable with the
+  approved values (`docs/design/v1.18.0/low3-approval-binding.md:88-91`,
+  `DESIGN.md:3627`, `src/main.rs:6372-6405`, `src/error.rs:24`; tests
+  `tests/cli_approval_vars.rs:136-186`, `src/main.rs:8325`). Sub-cases:
+  `--var`, the same `--vars-file` path with new bytes, another file;
+  "no contact" is observed as 0 sshd logins of `snlow3` in the journal.
+- L5 (plan: `snapshot_host_changed`). A reboot after the approval and before
+  `apply --approval` starts is case (1): the approval binds the re-observed
+  content, not boot.id; boot.id binds the in-apply re-plan to the apply
+  (`docs/design/v1.18.0/vars-facts-when-register-template.md:1390-1392`,
+  `:1499-1502`, `DESIGN.md:1045`). Established: L5.a (nothing bound changed)
+  exit 0, applied; L5.b (the reboot emptied a bound `/run` file) exit 5
+  "the re-observed plan differs from the approved plan", nothing written,
+  approval spent, ledger `mismatch` (`src/main.rs:5266-5327`). Case (2) is
+  below under "Not covered".
+
+Guest-side sinter runs are bounded by `SX_TIMEOUT` (600 s, `timeout -k 10`):
+an exit 124 or 137 is a harness timeout, never a product exit code.
 
 ## Recording verdicts
 
@@ -76,9 +102,23 @@ stays NOT VERIFIED; the formal L2 is CT-6..CT-10 (with CT-7 and CT-13).
 - L9: no frozen binary writes a Tunnel request `/2` or an approval body `/3`;
   those two are synthetic (schema rewritten in a v1.18.0 artifact) and
   labelled so. The v1.17.1 artifact is x86_64 only.
-- L5: the reboot falls before the `apply` command; the code compares the
-  re-plan with the apply inside one `apply` (`src/approval_snapshot.rs:180-198`).
-  The observation is recorded as it is.
+- L5 case (2), `snapshot_host_changed`: boot.id or hostname changing between
+  the re-plan inside one `apply --approval` and the change start
+  (`src/approval_snapshot.rs:182-203`, `src/engine.rs:649-650`). No
+  release-build mechanism opens that window (the hook is `#[cfg(test)]`,
+  `src/main.rs:5355-5360`): covered by the unit tests
+  `sr1_cli_another_boot_or_hostname_stops_the_apply` (`src/main.rs:11539`) and
+  `sr1_runner_apply_stops_on_another_boot_or_hostname_before_any_change`
+  (`src/operate/tests.rs:6758`); on a real host NOT VERIFIED.
+- Lima transport (OD-PREP-R1): Lima's generated SSH configuration sets
+  `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`, so the
+  driver never uses `limactl shell` / `limactl copy`. `--guest lima:<vm>`
+  needs `--lima-known-hosts FILE` (lines `lima-<vm> <type> <base64>`, built
+  from the guest's host public keys after comparing their fingerprints with
+  the guest's serial-console output) and runs plain ssh over Lima's config
+  with strict, pinned host-key options (`release/acceptance/lib/guest-transport.sh`;
+  refused unless `ssh -G` shows them strict). `--guest ssh:<alias>` needs an
+  alias with `StrictHostKeyChecking yes` and a real `known_hosts` file.
 - Leftovers of the tunnel step (accounts, `/var/lib/sinter-apply`,
   `/etc/sinter-smoke`) stay on the disposable guest, which is discarded.
   An interrupted driver runs the guest cleanup once (`99-cleanup-after-interrupt.txt`).

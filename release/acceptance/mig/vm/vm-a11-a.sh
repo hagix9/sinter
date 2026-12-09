@@ -35,6 +35,7 @@ cleanup() { rm -rf -- "$A" "$CD"; }
 [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] || { echo "ABORT: run through sudo by the transport user (the export is handed to SUDO_USER)"; exit 3; }
 for x in $A $CD $XF; do [ -e $x ] && { echo "ABORT: $x exists before the test"; exit 3; }; done
 trap cleanup EXIT
+trap 'exit 3' HUP INT TERM
 mkdir -m 0700 $A $A/export
 OSL="$( . /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID" ) $(uname -m)"
 echo "== MIG-A11 (a) original host: $OSL"
@@ -44,7 +45,7 @@ echo "   compare with the console value the operator registered in known_hosts (
 # known_hosts for the guest's own loopback connection, built from the local
 # public key file (no keyscan; strict checking stays on)
 printf 'localhost %s\n' "$(cut -d' ' -f1,2 $HKF.pub)" > $A/kh; chmod 0600 $A/kh
-ssh -i $W/ctl_key -o UserKnownHostsFile=$A/kh -o StrictHostKeyChecking=yes -o BatchMode=yes root@localhost true < /dev/null
+timeout 60 ssh -i $W/ctl_key -o IdentitiesOnly=yes -o UserKnownHostsFile=$A/kh -o GlobalKnownHostsFile=$A/kh -o HostKeyAlias=localhost -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=10 root@localhost true < /dev/null
 echo "   loopback ssh with strict host key checking rc=$?"
 cat > $A/hosts.yaml <<HOSTS
 hosts:
@@ -74,7 +75,8 @@ cp -p $W/col.key $A/export/col.key
 echo "   artifact files: $(cd $A/export && ls hk.age* | tr '\n' ' ')"
 echo "== canary (synthetic) in this step's output: $(tr -d '\r' < $W/out-a11-a-collect.txt | grep -cF -- "$(cat $A/export/canary.value)")"
 echo "== export for stage (b)"
-install -d -m 0700 -o "$SUDO_USER" $XF
+# mkdir fails on any pre-existing path (also a symlink planted in /tmp); then hand it to the invoker
+mkdir -m 0700 $XF && chown "$SUDO_USER" $XF || { echo "ABORT: cannot create $XF"; exit 3; }
 ( cd $A/export && tar -cf $XF/a11-a.tar ./* ) && chown "$SUDO_USER" $XF/a11-a.tar && chmod 0600 $XF/a11-a.tar
 echo "   export tar sha256: $(sha256sum $XF/a11-a.tar | cut -c1-64) (entries: $(tar -tf $XF/a11-a.tar | wc -l))"
 cleanup; trap - EXIT

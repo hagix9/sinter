@@ -38,8 +38,18 @@ hx() { python3 -s -E "$SD/low3_helpers.py" "$@"; }
 TGT=(--host 127.0.0.1 --port 22 --user "$TUSER" --identity "$KD/id_ed25519" --known-hosts "$KD/known_hosts"
      --no-ssh-config --sudo --no-config --management-path loopback --format json)
 
-# sinter with the controller's own approval store (XDG_STATE_HOME, src/risk/approval.rs:209-224)
-sx() { XDG_STATE_HOME="$ST" NO_COLOR=1 "$EXE" "$@"; }
+# sinter with the controller's own approval store (XDG_STATE_HOME, src/risk/approval.rs:209-224).
+# Bounded: a sinter run that hangs is stopped after SX_TIMEOUT seconds (exit
+# 124 from timeout(1), 137 after the KILL grace; recorded as such, never as a
+# product exit code), so no guest process outlives its step.
+SX_TIMEOUT=${SX_TIMEOUT:-600}
+sx() { XDG_STATE_HOME="$ST" NO_COLOR=1 timeout -k 10 "$SX_TIMEOUT" "$EXE" "$@"; }
+# sshd_logins <epoch>: how many "Accepted publickey for snlow3" lines the journal
+# holds since <epoch> (the test account's SSH logins; "unavailable" without journalctl)
+sshd_logins() {
+  command -v journalctl > /dev/null 2>&1 || { echo unavailable; return 0; }
+  journalctl -q --no-pager -o cat --since "@$1" 2>/dev/null | grep -c "Accepted publickey for $TUSER from" || true
+}
 expect() { printf 'EXPECT %s %s [%s]\n' "$1" "$2" "$3"; }
 obs() { local c=$1; shift; printf 'OBS %s %s\n' "$c" "$*"; }
 errs() { hx head "$2" "${3:-6}" | sed "s/^/ERR $1: /"; }

@@ -1,0 +1,11 @@
+# LOW-3 L5.b (synthetic): a file on /run (tmpfs, emptied by the reboot) that
+# the guest holds unchanged at approval time; the reboot removes it, so the
+# re-plan after the reboot observes another state than the approval bound.
+version: 1
+resources:
+  - id: l5_g
+    type: file
+    with: { path: /var/lib/snlow3/sb/l5/g.conf, mode: "0644", content: "snlow3 l5 g\n" }
+  - id: l5_run
+    type: file
+    with: { path: /run/snlow3-l5b.conf, mode: "0644", content: "snlow3 l5 run\n" }

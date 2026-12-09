@@ -73,7 +73,9 @@ cat $W/ctl_key.pub >> /root/.ssh/authorized_keys
 install -d -m 0700 -o ${P}su -g ${P}su /home/${P}su/.ssh
 install -m 0600 -o ${P}su -g ${P}su $W/ctl_key.pub /home/${P}su/.ssh/authorized_keys
 if [ $IS_EL = 1 ]; then restorecon -R /home/${P}su/.ssh; else selinux_na "restorecon -R /home/${P}su/.ssh"; fi
-ssh-keyscan -t ed25519 localhost 2>/dev/null < /dev/null > $W/kh
+# OD-PREP-R1: the loopback known_hosts is built from the guest's own public key
+# file (no ssh-keyscan, i.e. no trust-on-first-use); same content as before.
+printf 'localhost %s\n' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > $W/kh; chmod 0600 $W/kh
 ssh -i $W/ctl_key -o UserKnownHostsFile=$W/kh -o StrictHostKeyChecking=yes -o BatchMode=yes root@localhost true < /dev/null; echo "  ssh root@localhost rc=$?"
 ssh -i $W/ctl_key -o UserKnownHostsFile=$W/kh -o StrictHostKeyChecking=yes -o BatchMode=yes ${P}su@localhost true < /dev/null; echo "  ssh ${P}su@localhost rc=$?"
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256 | awk '{print "  host key " $2}' | tee $W/hostkey.txt

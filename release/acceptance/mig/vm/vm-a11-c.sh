@@ -25,6 +25,7 @@ cleanup() { rm -rf -- "$C" "$IN"; [ -e $CD ] && { rm -rf -- "$CD"; echo "   (tra
 for x in $C $CD; do [ -e $x ] && { echo "ABORT: $x exists before the test"; exit 3; }; done
 [ -f $IN ] || { echo "ABORT: $IN (stage b export) missing"; exit 3; }
 trap cleanup EXIT
+trap 'exit 3' HUP INT TERM
 mkdir -m 0700 $C $C/in
 echo "== MIG-A11 (c) another host: $( . /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID" ) $(uname -m)"
 echo "   stage (b) export sha256: $(sha256sum $IN | cut -c1-64)"

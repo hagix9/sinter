@@ -21,7 +21,7 @@ rm -f -- /etc/sudoers.d/90-snlow3
 r_sudo=$([ -e /etc/sudoers.d/90-snlow3 ] && echo FAILED || echo removed)
 case $SN in /var/lib/snlow3) rm -rf -- "$SN";; esac
 r_dir=$([ -e "$SN" ] && echo FAILED || echo removed)
-rm -rf -- /root/snlow3-scripts; rm -f -- /tmp/snlow3-v1171.tar.gz /tmp/snlow3-scripts.tar
+rm -rf -- /root/snlow3-scripts; rm -f -- /tmp/snlow3-v1171.tar.gz /tmp/snlow3-scripts.tar /run/snlow3-l5b.conf
 echo "CLEANUP hostname=$r_host account=$r_acct sudoers=$r_sudo state=$r_dir"
 case "$r_host $r_acct $r_sudo $r_dir" in *FAILED*) exit 1;; esac
 echo CLEANUP_DONE

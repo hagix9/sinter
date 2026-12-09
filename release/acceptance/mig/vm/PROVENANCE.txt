@@ -38,3 +38,14 @@ fa44189f201ded9a52b27d3f625312e318f44933bc9b5458ecd4d1d4e3410cf9  vm-a11-a.sh  n
 22c94b50004bf26e3f7efcfb7a20d2218097f083fb43d031d79513c58692f7f4  vm-a11-c.sh  new (MIG-A11 stage (c) another host)
 e60bf0f8a43020431c83d7c5a46dbcafc191cd00b6fca0c2a581c9ece01faf55  vm-relabel.sh  new (--selinux-relabel observations)
 50a29eb9cc47cb99ad3751dd67f63e2bf157418313691363c1c2da7cb9e0ee39  vm-sigkill.sh  new (SIGKILL residue of collection and restore-recipe)
+
+# 2026-12-09 OD-PREP-R1 (Owner #62 audit remediation: HIGH-01 A11 host key recovery, MEDIUM-01 SIGKILL
+# process management, §6 review). The OD-PREP digests above are superseded for the files below. New digests:
+954d887dee02429316acc285174889853a96a6bb2c243b460c23e7cc287cf744  vm-a11-b.sh  modified (OD-PREP-R1: verified backup of the own key set before any overwrite, verified recovery of the original and own key, --console-ready precondition, RECOVERY REQUIRED safety stop, A11_HOSTKEY_STATE marker)
+e61d0dc06e561b956ce24daec326274bc08dcbbd908b042f15cc1173ddea4d91  vm-a11-a.sh  modified (OD-PREP-R1: transfer dir created with mkdir (no pre-existing path), pinned loopback known_hosts, bounded ssh, signal trap)
+e59c26d6008a886a2cf83e291dd979c1dca08ea1c14f89e38828f75589a5ea66  vm-a11-c.sh  modified (OD-PREP-R1: signal trap)
+d9dd1009b3718302dcc0aaf6217bde08ed3e5a27140cb1486d42e5d03724434c  vm-sigkill.sh  modified (OD-PREP-R1: test-owned PID + identity, no pgrep, KILLED/NOT-REACHED/EXITED-BEFORE-KILL/IDENTITY-MISMATCH/TIMEOUT, time bounds, residue listed before removal)
+03a52be37a4b6bcd559960a80b2e949513f9bc32e3c6a5df89c4049e98e39b55  vm-setup.sh  modified (OD-PREP-R1: loopback known_hosts from the guest's own .pub instead of ssh-keyscan)
+# New (OD-PREP-R1, not from evidence; unit-tested by mig/test_a11_recovery.py and mig/test_sigkill_lib.py):
+3b958b7ac99015df40c439370fc53d0c265447510cb21a16ebbb28322cabe149  a11-hostkey-lib.sh  new (MIG-A11 (b) host key backup / recovery helpers)
+8d4d214ac4fb90b2f99c0dfe5ba843c55316db9c330d89143f7e965d5a613894  sigkill-lib.sh  new (vm-sigkill.sh process identity helpers)
