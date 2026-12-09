@@ -24,6 +24,14 @@ selinux_na() { echo "   N/A (SELinux not enabled on Ubuntu): $*"; }
 # stat format of the host-key records: field 4 is the SELinux context on EL
 # and the placeholder "-" on Ubuntu, so the 4-field comparisons still hold.
 if [ $IS_UBUNTU = 1 ]; then HK_STAT='%n %a %U:%G - %i'; DIR_STAT='%n %a %U:%G -'; else HK_STAT='%n %a %U:%G %C %i'; DIR_STAT='%n %a %U:%G %C'; fi
+# Required commands of the steps run after vm-setup.sh (MEDIUM-02, Owner #66;
+# inventory and packages in mig/DEPENDENCIES.md). Step-specific commands are
+# checked by their steps (vm-a7-diskfull.sh). Display-only helpers are not here.
+SNMIGE_REQ_CMDS="getent useradd usermod userdel groupdel chage chpasswd openssl ssh ssh-keygen script setfacl getfacl setfattr getfattr findmnt mount umount timeout visudo sudo sha256sum stat find awk sed install readlink journalctl"
+[ $IS_EL = 1 ] && SNMIGE_REQ_CMDS="$SNMIGE_REQ_CMDS restorecon chcon getenforce rpm"
+[ $IS_UBUNTU = 1 ] && SNMIGE_REQ_CMDS="$SNMIGE_REQ_CMDS dpkg-query"
+# missing_cmds LIST: prints the commands of LIST that are not found (none: empty)
+missing_cmds() { local c m=; for c in $1; do command -v "$c" >/dev/null 2>&1 || m="$m $c"; done; printf '%s' "${m# }"; }
 [ -n "${SNMIGE_OS_ONLY:-}" ] && return 0
 # ---------------------------------------------------------------------------
 P=snmige; W=/root/$P; D=/srv/${P}2e; BAD=/srv/${P}2e-bad

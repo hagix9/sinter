@@ -135,3 +135,4 @@ echo "   candidate written: $(ls $A0/discover-exclude.yaml 2>/dev/null | wc -l) 
 echo "== canary (synthetic) in this step's outputs: $(cat $W/out-a0-*.txt | tr -d '\r' | grep -cF -- "$(cat $W/canary.txt)")"
 cleanup; trap - EXIT
 echo "   fixtures left: $(ls -d $A0 2>/dev/null | wc -l) user $FU: $(getent passwd $FU | wc -l)"
+echo "A0_DONE"

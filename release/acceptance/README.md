@@ -29,7 +29,11 @@ log with the expected values of the plan and records the step with
 
 - at run time, `run-mig-e2e.sh` stops after the step whose log contains
   `YES-LEAK` (bs steps) or secret-like text (private-key header, age secret
-  key, crypt hash) and exits 3. It cannot detect a refusal that should have
+  key, crypt hash) and exits 3. Since Owner #66 both drivers also stop
+  before the first step when a preparation check fails, and after any step
+  that exits non-zero, times out, loses its session, misses its end marker
+  or could not run a command (rc 126/127, "command not found"); exit 1
+  HARNESS_FAILURE, 3 SAFETY-STOP, 4 ENVIRONMENT_FAILURE (`lib/e2e-common.sh`). It cannot detect a refusal that should have
   happened but did not, nor a leak reported only as a count or file name:
   those are judged from the log;
 - at record time, a safety step recorded as FAIL (`acc_record.py step

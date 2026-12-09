@@ -30,8 +30,17 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
 
       [GT_SSH_CONFIG=<dedicated config, ssh: only>] \
       run-mig-e2e.sh --guest ssh:<alias> | lima:<vm> --guest-known-hosts FILE \
-        --binary <guest path of sinter> --evidence <new dir> \
+        --binary <guest path of the MASTER sinter> --binary-sha256 <64-hex> \
+        --binary-version 'sinter X.Y.Z' --evidence <new dir> \
         --kind measure-only|formal --source-commit <40-hex> --steps <mode>
+
+  Owner #66: the master binary stays outside every directory a step or
+  cleanup removes (the driver refuses `/var/tmp/snmige2e-build/...` and the
+  other kit paths, exit 2); the driver installs and re-checks the test copy
+  `/var/tmp/snmige2e-build/target/debug/sinter` itself. Preparation and step
+  failures, exit codes 0/1/2/3/4 and the cleanup rule: header of
+  `run-mig-e2e.sh` and `lib/e2e-common.sh`; required guest commands:
+  `mig/DEPENDENCIES.md`.
 
   Modes: `a1`, `a4`, `a7`, `sudors` (setup -> step -> cleanup, like `a0`) and
   `a01` (step only, like `bs`). The driver refuses any `--a11-*` option with
@@ -42,10 +51,13 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
   Synthetic data only (prefixes `snmige`, `snmigea01`); keys, hashes and the
   canary are never printed (counts and yes/no only); the driver's `leak_scan`
   and `YES-LEAK` stop the run with exit 3 (MIGCLOSE :78 fail-fast).
-- **Evidence** (per run, in `<evidence>`): `env.txt` (env-record-mig.sh),
-  `binary.txt` (sha256, `--version`), `scripts.tar.sha256`,
-  `scripts-in-guest.txt`, `01-setup.txt`, `<step>.txt` with `STEP_RC`,
-  `13-cleanup.txt` (before/after diff), `timing.txt`.
+- **Evidence** (per run, in `<evidence>`): `connect.txt`, `env.txt`
+  (env-record-mig.sh), `binary.txt` (master and test copy: sha256,
+  `--version`, re-check before each step), `scripts.tar.sha256`,
+  `scripts.sha256`, `scripts-in-guest.txt`, `01-setup.txt` (with the
+  dependency and fixture checks), `<step>.txt` with the wrapper end marker
+  `SNMIGE_STEP_END rc=N` and `STEP_RC`, `13-cleanup.txt` (before/after diff),
+  `timing.txt`, `driver-result.txt` (`DRIVER_RESULT=<class>`).
 - **Duration basis.** No estimate is invented here: the plan's figure is
   40-60 min per OS for the whole MIG E2E (ACCPREP §2.4, file line 88).
   Measure each item from `timing.txt` (`step <name> start` to `step <name>
