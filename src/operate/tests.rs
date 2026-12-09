@@ -432,6 +432,14 @@ fn e2e_request_approve_run_result() {
     let ev =
         std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32]))).unwrap();
     assert_eq!(ev.lines().count(), 2);
+    // O-1: the finished run's progress is the stage's final count, with no
+    // resource in flight; `sinter_get_run` and the public state.json (which
+    // `sinter runs show` prints through the same `runs::read_public`) agree.
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web01", "done": 2, "total": 2, "resource": null})
+    );
+    assert_eq!(run["run"]["current"], e.state(&d)["current"]);
     // Ledger chain verifies and records the lifecycle.
     let lt = std::fs::read_to_string(e.file("ledger/runner.jsonl")).unwrap();
     super::ledger::verify_text(&lt).unwrap();
@@ -1127,6 +1135,132 @@ fn failure_to_record_progress_stops_before_the_next_resource() {
     let ev =
         std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32]))).unwrap();
     assert_eq!(ev.lines().count(), 1);
+    // O-1: a failed store is not written again at the end of the stage;
+    // the progress is left where recording stopped (never done = total).
+    assert_eq!(
+        s["current"],
+        json!({"host": "web01", "done": 0, "total": 2, "resource": "app-conf"})
+    );
+}
+
+/// O-1: only the last progress record (the end of the resource stage)
+/// fails. Every resource ran and was recorded, but the run is not reported
+/// as succeeded: the host is failed, the run and the ledger end as
+/// `indeterminate` (the existing recording-failure outcome), no result is
+/// published and the progress is not advanced past what was recorded.
+#[test]
+fn o1_failure_to_record_the_end_of_the_stage_fails_the_run() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let mut r = e.runner();
+    r.faults.stage_end_fail = true;
+    let out = r.process_once().unwrap();
+    // The existing recording-failure path: the run is indeterminate (never
+    // re-executed), the host failed.
+    assert!(
+        outcome_state(&out, &d).contains("progress could not be recorded"),
+        "{:?}",
+        out
+    );
+    let s = e.state(&d);
+    assert_eq!(s["state"], "indeterminate");
+    assert_eq!(s["hosts"][0]["state"], "failed", "{s}");
+    assert_eq!(
+        s["current"],
+        json!({"host": "web01", "done": 1, "total": 2, "resource": "app-extra"})
+    );
+    let ev =
+        std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32]))).unwrap();
+    assert_eq!(ev.lines().count(), 2);
+    assert!(e.result(&d).is_none(), "no result is published");
+    assert_eq!(e.ledger_events().last().unwrap(), "indeterminate");
+    let s = serde_json::to_string(&s).unwrap();
+    assert!(!s.contains("cancelled by the Owner"), "{}", s);
+}
+
+/// O-1: a recipe with no resource ends its resource stage at 0 of 0.
+#[test]
+fn o1_zero_resources_end_at_zero_of_zero() {
+    let e = env_with(true, "", "version: 1\nresources: []\n");
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{:?}", out);
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web01", "done": 0, "total": 0, "resource": null})
+    );
+    // No resource event: no events file (it is created by the first event).
+    assert!(!e
+        .file(&format!("runs/{}/public/events.jsonl", &d[..32]))
+        .exists());
+}
+
+/// O-1: two hosts, applied one after the other. Each host's events carry
+/// its own counts; the final progress is the last host's own end of stage.
+#[test]
+fn o1_two_hosts_keep_their_progress_apart() {
+    let e = env();
+    rewrite(&e, "policy.toml", |t| {
+        t + "\n[targets.web02]\nread_ssh_user = \"sinter-ro\"\nwrite_ssh_user = \"sinter-w\"\nresource_types = [\"file\", \"directory\"]\npaths = [\"/etc/app/**\"]\nprincipals = [\"owner\", \"second\"]\n"
+    });
+    rewrite(&e, "executor.toml", |t| {
+        t + "[targets.web02]\nhost = \"fake2.invalid\"\nssh_user = \"sinter-w\"\nsudo = true\nhost_key_sha256 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n"
+    });
+    // The fake target answers with web01's host key for every host.
+    let reg = std::fs::read_to_string(&e.reg_path).unwrap()
+        + "[targets.web02]\nhost = \"fake2.invalid\"\nuser = \"sinter-ro\"\nknown_hosts = \"/nonexistent\"\nsudo = false\n";
+    std::fs::write(&e.reg_path, reg).unwrap();
+    let st = e.mcp();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01", "web02"]}),
+    );
+    assert_eq!(v["_is_error"], false, "{}", v);
+    let id = v["request_id"].as_str().unwrap().to_string();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(
+        outcome_state(&out, &d),
+        "succeeded",
+        "{:?} {}",
+        out,
+        e.state(&d)
+    );
+    let ev: Vec<J> =
+        std::fs::read_to_string(e.file(&format!("runs/{}/public/events.jsonl", &d[..32])))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+    let seen: Vec<(String, u64, u64)> = ev
+        .iter()
+        .map(|x| {
+            (
+                x["host"].as_str().unwrap().to_string(),
+                x["done"].as_u64().unwrap(),
+                x["total"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("web01".to_string(), 0, 2),
+            ("web01".to_string(), 1, 2),
+            ("web02".to_string(), 0, 2),
+            ("web02".to_string(), 1, 2),
+        ]
+    );
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web02", "done": 2, "total": 2, "resource": null})
+    );
+    let run = e.call(&e.mcp(), "sinter_get_run", json!({"run_id": &d[..32]}));
+    assert_eq!(run["run"]["current"], e.state(&d)["current"]);
+    assert_eq!(e.ledger_events().last().unwrap(), "succeeded");
 }
 
 // ---------------------------------------------------------------------------
@@ -1215,6 +1349,12 @@ fn cancel_during_apply_stops_before_the_next_resource() {
     let rs = &res["hosts"][0]["report"]["resources"];
     assert_eq!(rs[0]["execution"], "succeeded");
     assert_eq!(rs[1]["disposition"], "blocked_by_fail_fast");
+    // O-1: `done` counts announced items that are terminal (StageTracker),
+    // the blocked second one included; it is not a success count.
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web01", "done": 2, "total": 2, "resource": null})
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1939,6 +2079,16 @@ fn c4_signed_cancel_during_apply_stops_through_the_signature_path() {
         assert_eq!(rr["disposition"], "blocked_by_fail_fast", "{}", rr);
         assert_eq!(rr["execution"], "not_run");
     }
+    // O-1: stopped before the first resource started: 0 of 2, nothing in
+    // flight, no resource event.
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web01", "done": 0, "total": 2, "resource": null})
+    );
+    // No resource event: no events file (it is created by the first event).
+    assert!(!e
+        .file(&format!("runs/{}/public/events.jsonl", &d[..32]))
+        .exists());
 }
 
 /// C-2 (audit M-1, probe P5): one runner per store; a second one cannot
@@ -6772,6 +6922,12 @@ fn ab1_tunnel_runner_refuses_mid_run_and_keeps_completed_and_unrun_apart() {
     );
     let out = r.process_once().unwrap();
     assert_eq!(outcome_state(&out, &d), "failed", "{:?}", out);
+    // O-1: both resources were announced and are terminal (one applied,
+    // one refused before its change): the stage count, not a success count.
+    assert_eq!(
+        e.state(&d)["current"],
+        json!({"host": "web01", "done": 2, "total": 2, "resource": null})
+    );
     let res = e.result(&d).expect("a result");
     let m = &res["hosts"][0]["report"]["approved_plan_mismatch"];
     assert_eq!(m["resource"], "app-extra", "{res}");

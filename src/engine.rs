@@ -1553,6 +1553,18 @@ impl Engine {
             }
         }
 
+        // O-1: the end of the resource stage is recorded too. When that
+        // record (or any earlier one) failed, the run stops like a failure:
+        // no handlers, no manager synchronization (`StopControl`).
+        if self.opts.mode == Mode::Apply
+            && self
+                .stop
+                .as_ref()
+                .is_some_and(|st| st.record_failure.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            stopped = true;
+            cancelled = false;
+        }
         // A cancellation alone does not stop the handlers of applied changes
         // or the manager synchronization, unless it says so (ADR 0005 §4.5).
         let skip = self

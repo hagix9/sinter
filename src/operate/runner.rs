@@ -113,6 +113,9 @@ pub struct Faults {
     pub events_fail_after: Option<usize>,
     /// Raise a cancellation after this many resource events (cancel timing).
     pub cancel_after: Option<usize>,
+    /// Recording the end of the resource stage fails (the last progress
+    /// record only; every resource event before it is recorded).
+    pub stage_end_fail: bool,
 }
 
 /// A live configuration read for one decision.
@@ -961,6 +964,7 @@ impl Runner {
                 stop: stop.clone(),
                 record_failed: AtomicBool::new(false),
                 count: counter.clone(),
+                total: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 faults: self.faults.clone(),
             });
@@ -1350,18 +1354,70 @@ impl Runner {
 /// The progress sink of one host: one fsynced event per resource and the
 /// current resource in `state.json`. A recording failure raises the stop
 /// flag (no mutation without the ability to record).
+///
+/// The end of the resource stage updates `current` once more (O-1): `done`
+/// becomes the stage's final count (items that reached a terminal state, as
+/// `StageTracker` counts them; not the number of successes) and `resource`
+/// becomes null. It adds no line to `events.jsonl` (one line per resource).
 struct RunSink {
     writer: Arc<RunWriter>,
     host: String,
     stop: Arc<StopControl>,
     record_failed: AtomicBool,
     count: Arc<std::sync::atomic::AtomicUsize>,
+    /// This host's resource-stage total, from its `StageStarted`.
+    total: std::sync::Mutex<Option<u32>>,
     #[cfg(test)]
     faults: Faults,
 }
 
+impl RunSink {
+    fn fail_recording(&self) {
+        self.record_failed.store(true, Ordering::SeqCst);
+        self.stop.record_failure.store(true, Ordering::SeqCst);
+        self.stop.requested.store(true, Ordering::SeqCst);
+    }
+
+    fn stage_total(&self) -> Option<u32> {
+        *self.total.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
 impl ProgressSink for RunSink {
     fn emit(&self, event: &ProgressEvent) {
+        match event {
+            ProgressEvent::StageStarted {
+                stage: Stage::Resources,
+                total,
+            } => {
+                *self.total.lock().unwrap_or_else(|p| p.into_inner()) = *total;
+                return;
+            }
+            ProgressEvent::StageEnded {
+                stage: Stage::Resources,
+                done,
+                ..
+            } => {
+                // A store that already failed is not written again; the run
+                // is failed by the earlier failure.
+                if self.record_failed.load(Ordering::SeqCst) {
+                    return;
+                }
+                #[cfg(test)]
+                if self.faults.stage_end_fail {
+                    self.fail_recording();
+                    return;
+                }
+                let r = self.writer.set(json!({"current": {
+                    "host": self.host, "done": done, "total": self.stage_total(), "resource": null
+                }}));
+                if r.is_err() {
+                    self.fail_recording();
+                }
+                return;
+            }
+            _ => {}
+        }
         let ProgressEvent::Progress {
             stage: Stage::Resources,
             done,

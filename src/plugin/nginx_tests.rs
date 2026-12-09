@@ -1432,6 +1432,68 @@ fn m2_a_cancellation_that_skips_the_handlers_restores_without_a_reload() {
     assert_ne!(r.status, crate::engine::AggregateStatus::Success);
 }
 
+/// Raises a stop when the resource stage ends: as a recording failure of
+/// the operate runner (O-1), or as a cancellation alone.
+struct StopAtStageEnd(bool, std::sync::Arc<crate::engine::StopControl>);
+
+impl crate::progress::ProgressSink for StopAtStageEnd {
+    fn emit(&self, event: &crate::progress::ProgressEvent) {
+        if let crate::progress::ProgressEvent::StageEnded {
+            stage: crate::progress::Stage::Resources,
+            ..
+        } = event
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.0 {
+                self.1.record_failure.store(true, SeqCst);
+            }
+            self.1.requested.store(true, SeqCst);
+        }
+    }
+}
+
+/// O-1: when the end of the resource stage cannot be recorded, the run stops
+/// like a failure: the handlers do not run. A cancellation raised at the same
+/// point still runs them (ADR 0005 §4.5, unchanged).
+#[test]
+fn o1_a_record_failure_at_the_end_of_the_stage_runs_no_handler() {
+    for record_failure in [true, false] {
+        let s = Setup::new();
+        let m = s.model(&two_sites("reload-nginx")).unwrap();
+        let stop = std::sync::Arc::new(crate::engine::StopControl::default());
+        let fake =
+            running(host(), true).with_observations("nginx", vec![exited(0, ""), exited(0, "")]);
+        let r = Engine::new_with_progress(
+            m.clone(),
+            opts(Mode::Apply, fake),
+            std::sync::Arc::new(StopAtStageEnd(record_failure, stop.clone())),
+        )
+        .unwrap()
+        .with_stop(stop)
+        .run()
+        .unwrap();
+        if record_failure {
+            assert!(r.handlers_run.is_empty(), "{:?}", r.handlers_run);
+            assert_eq!(reloads(&r), 0);
+            let note = res(&r, "docs")
+                .notes
+                .iter()
+                .find(|n| n.starts_with("OD-P4: "))
+                .cloned()
+                .expect("note");
+            assert!(
+                note.contains("did not run (the run stopped before the handlers)"),
+                "{}",
+                note
+            );
+            assert_ne!(r.status, crate::engine::AggregateStatus::Success);
+        } else {
+            assert!(!r.handlers_run.is_empty(), "a cancellation alone runs them");
+            assert!(reloads(&r) > 0);
+        }
+    }
+}
+
 #[test]
 fn m3_a_stopped_service_with_the_desired_file_is_not_verified() {
     // No pidfile, the file already desired: no change, but never verified,
