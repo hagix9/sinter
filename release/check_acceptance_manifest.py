@@ -397,12 +397,27 @@ def _is_finding(kind, value, labels):
 # as before. This is not sanitization.allowed_literals, which applies to every
 # file of a bundle.
 #
-# None is recorded. The v1.16.0 exception (PGDG host name and `postgres`
-# account in harness/acceptance-target.sh, "at the completion of the v1.16.0
-# publication, at the latest 2026-12-31") lapsed when v1.16.0 was published
-# and was removed rather than carried over (v1.18.0 OD-PREP). A new one needs
-# its own Owner approval; until then the scan reports those literals.
-SCREENING_EXCEPTIONS = ()
+# Two different ends, kept apart:
+#   * `expires` is the only thing this code checks: after that UTC date the
+#     scan reports the literals again by itself (fail closed);
+#   * "removed at the completion of the v1.18.0 publication" is a release
+#     task, not a check: the record is deleted in the first commit on main
+#     after release step 17 (release/ACCEPTANCE_EVIDENCE.md, step 17d), even
+#     if `expires` has not been reached.
+# The v1.16.0 exception (same literals, "at the latest 2026-12-31") lapsed
+# with the v1.16.0 publication and is not revived: this is a new record with
+# its own approval (v1.18.0 OD-PREP removed the old one).
+SCREENING_EXCEPTIONS = (
+    {
+        "path": "harness/acceptance-target.sh",   # release/acceptance-harness/acceptance-target.sh
+        "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
+        "reason": "v1.18.0 acceptance: kit 14 PostgreSQL bundle (PGDG) on RHEL-family targets",
+        "approval": "Owner instruction #62, 2026-12-09",
+        "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.18.0 "
+                  "publication (release task, ACCEPTANCE_EVIDENCE.md step 17d)",
+        "expires": "2027-01-31",
+    },
+)
 
 
 def _screening_exempt(where, cat, value, today):

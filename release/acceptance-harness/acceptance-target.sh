@@ -1937,9 +1937,10 @@ v6_block pg pg "$V6_PG_WINDOW"
 # fresh RHEL-family system: plan with the deferrals, audit drift, apply (PGDG
 # over the network), re-apply unchanged, audit compliant; then the service is
 # stopped and what the bundle installed is removed again. Its repository host
-# and account name are reported by the release checker's screening: the
-# v1.16.0 exception lapsed and is not carried over; a new one needs its own
-# Owner approval (SCREENING_EXCEPTIONS in release/check_acceptance_manifest.py).
+# and account name are covered by the v1.18.0 screening exception in
+# SCREENING_EXCEPTIONS of release/check_acceptance_manifest.py (Owner
+# instruction #62; expires 2027-01-31 UTC; removed after the v1.18.0
+# publication). The lapsed v1.16.0 exception is not revived.
 PGIDS="v116-pg-plan v116-pg-apply v116-pg-reapply v116-pg-audit"
 PG="$V6/pg"; mkdir -p "$PG/files"
 v6_emb() { cat > "$PG/$1"; }

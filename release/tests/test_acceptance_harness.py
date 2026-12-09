@@ -460,20 +460,20 @@ def screen(checker, text, name, today):
     return errors
 
 
-# A synthetic exception record: the mechanism is tested with it, never with a
-# real entry (none is recorded, see the checker).
-FIXTURE = ({
+# The PostgreSQL bundle embedded in acceptance-target.sh names the PGDG host
+# and the `postgres` account. Without an applicable exception the checker
+# reports exactly these (category, literal) pairs and nothing else.
+PGDG = {("hostname", "download.postgresql.org"), ("username", "postgres")}
+# The one recorded exception (Owner instruction #62, 2026-12-09); the v1.16.0
+# record (expires 2026-12-31) is not revived.
+V1180_PGDG = {
     "path": "harness/acceptance-target.sh",
     "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-    "reason": "test fixture",
-    "approval": "test fixture",
-    "expiry": "test fixture, at the latest 2026-12-31",
-    "expires": "2026-12-31"},)
-
-# The PostgreSQL bundle embedded in acceptance-target.sh names the PGDG host
-# and the `postgres` account. With no recorded exception the checker reports
-# exactly these (category, literal) pairs and nothing else.
-PGDG = {("hostname", "download.postgresql.org"), ("username", "postgres")}
+    "reason": "v1.18.0 acceptance: kit 14 PostgreSQL bundle (PGDG) on RHEL-family targets",
+    "approval": "Owner instruction #62, 2026-12-09",
+    "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.18.0 "
+              "publication (release task, ACCEPTANCE_EVIDENCE.md step 17d)",
+    "expires": "2027-01-31"}
 
 
 class PublishableHarness(unittest.TestCase):
@@ -484,21 +484,29 @@ class PublishableHarness(unittest.TestCase):
                "raw-verdict.py", "expected-check-ids.txt", "run-all.sh", "run-target.sh", "sanitize.py"]
 
     def test_bundled_harness_files_pass_the_checker_scan(self):
+        # today (UTC): after 2027-01-31 acceptance-target.sh fails here on purpose, because the
+        # exception has lapsed and must have been removed with the v1.18.0 publication
         checker = load_checker()
         for name in self.BUNDLED:
-            if name == "acceptance-target.sh":
-                continue   # see the next test: refused until an exception is approved
             with self.subTest(file=name):
                 errors = []
                 checker.scan(read(os.path.join(HARNESS, name)), f"harness/{name}", set(), set(), errors)
                 self.assertEqual(errors, [])
 
-    def test_no_exception_is_recorded_and_the_pgdg_literals_are_reported(self):
+    def test_only_the_v1180_pgdg_exception_is_recorded(self):
         checker = load_checker()
-        self.assertEqual(checker.SCREENING_EXCEPTIONS, ())
+        self.assertEqual(checker.SCREENING_EXCEPTIONS, (V1180_PGDG,))
+        self.assertFalse(any(e["expires"] == "2026-12-31" or "v1.16.0" in e["reason"]
+                             for e in checker.SCREENING_EXCEPTIONS))
+        text = read(os.path.join(HARNESS, "acceptance-target.sh"))
+        for day in (datetime.date(2026, 12, 9), datetime.date(2027, 1, 31)):   # through the last day (UTC)
+            self.assertEqual(screen(checker, text, "acceptance-target.sh", day), [], day)
+
+    def test_after_the_expiry_the_pgdg_literals_are_reported_again(self):
+        checker = load_checker()
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         lines = text.splitlines()
-        for day in (datetime.date(2026, 12, 9), datetime.date(2026, 12, 31)):
+        for day in (datetime.date(2027, 2, 1), datetime.date(2028, 1, 1)):
             errors = screen(checker, text, "acceptance-target.sh", day)
             self.assertEqual(len(errors), 6, errors)
             for e in errors:
@@ -507,18 +515,15 @@ class PublishableHarness(unittest.TestCase):
                 line, cat = lines[int(m.group(1)) - 1], m.group(2)
                 self.assertTrue(any(c == cat and v in line for c, v in PGDG), e)
 
-    def test_an_exception_record_is_exact_and_fails_closed_after_its_expiry(self):
+    def test_without_the_record_the_pgdg_literals_are_reported(self):
         checker = load_checker()
+        checker.SCREENING_EXCEPTIONS = ()   # the state after the post-publication removal
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
-        checker.SCREENING_EXCEPTIONS = FIXTURE
-        self.assertEqual(screen(checker, text, "acceptance-target.sh", datetime.date(2026, 12, 31)), [])
-        late = screen(checker, text, "acceptance-target.sh", datetime.date(2027, 1, 1))
-        self.assertTrue(late and all(e.endswith(("(hostname)", "(username)")) for e in late), late)
+        self.assertEqual(len(screen(checker, text, "acceptance-target.sh", datetime.date(2026, 12, 9))), 6)
 
-    def test_an_exception_covers_only_its_file_categories_and_values(self):
-        checker = load_checker()
-        checker.SCREENING_EXCEPTIONS = FIXTURE
-        day = datetime.date(2026, 11, 27)
+    def test_the_exception_covers_only_its_file_categories_and_values(self):
+        checker = load_checker()   # the recorded exception, inside its validity
+        day = datetime.date(2026, 12, 9)
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         for where in ("harness/run-target.sh", "harness/README.md", "logs/rocky9.log", "acceptance-target.sh",
                       "x/harness/acceptance-target.sh", "bundle paths"):
