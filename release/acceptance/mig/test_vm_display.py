@@ -229,8 +229,10 @@ class FixtureScope(unittest.TestCase):
     def test_s13a_bundle_recipes_name_their_hosts(self):
         src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()
         self.assertIn('print "  hosts: [bs-unreach]"', src)
-        self.assertIn("$S apply ur/bundle.yaml bs-unreach --inventory unreach.yaml", src)
-        self.assertLess(src.index("> $W/r/ur/bundle.yaml"), src.index("run s13a-bundle-unreach"))
+        self.assertIn("$S apply ur-bundle.yaml bs-unreach --inventory unreach.yaml", src)
+        self.assertLess(src.index("> $W/r/ur-bundle.yaml"), src.index("run s13a-bundle-unreach"))
+        # the recipes stay next to secrets/ (relative secret reference; c70-12-bs-r6)
+        self.assertNotIn("$W/r/ur/", src)
 
     def test_bs_absent_apply_runs_only_after_a_plan_refusal(self):
         src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()
