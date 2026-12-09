@@ -167,7 +167,10 @@ class Session:
             except Exception as e:
                 self.add_reason("precheck failed: %s" % e.__class__.__name__)
                 return "precheck-failed"
-            self.notes += [n for n in notes if n not in self.notes]
+            for n in notes:
+                if n not in self.notes:  # reported once, at the first decision that sees it (#70 run c70)
+                    self.notes.append(n)
+                    self.note("hostshare note: " + n)
             self.note("hostshare start: %s" % ("allowed" if not why else "refused: " + "; ".join(why)))
             if why:
                 for w in why:

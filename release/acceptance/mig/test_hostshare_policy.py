@@ -384,6 +384,17 @@ class Session(unittest.TestCase):
         kw.setdefault("monitor_join", 2)
         return hs.Session(host, plan, **kw).run(work)
 
+    def test_legacy_lock_note_is_logged_once(self):
+        # #70 run c70: the start decision recorded the note without logging it, and the
+        # monitor decisions then treated it as already reported: it never reached the log
+        h = FakeHost(base={"other_locks": ["LOCK name=nagi.lock readable=yes malformed=no contract=legacy"]})
+        r = self.run_session(h)
+        self.assertEqual(r.outcome, "done", r.reasons)
+        logged = [l for l in r.log if "hostshare note: legacy lock nagi.lock" in l]
+        self.assertEqual(len(logged), 1, r.log)
+        first_start = next(i for i, l in enumerate(r.log) if "hostshare start:" in l)
+        self.assertLess(r.log.index(logged[0]), first_start)
+
     def test_normal_end_releases_lock_after_vm_off(self):
         h = FakeHost()
         r = self.run_session(h)
