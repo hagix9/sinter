@@ -96,8 +96,10 @@ the command line forces `StrictHostKeyChecking=yes`, that file as the only
 `VerifyHostKeyDNS=no`, `CheckHostIP=no` and `ControlMaster=no`,
 `ControlPath=none`, `ControlPersist=no` (no reuse of a multiplexed
 connection). `ssh -G` re-reads the final options and the run is refused
-before any connection unless all hold; `ProxyCommand` is refused and a
-`ProxyJump` hop must itself be strict. Neither the user's ssh configuration
+before any connection unless all hold. Only a direct connection is allowed:
+a resolved `ProxyCommand` or `ProxyJump` refuses the run (OD-MEASURE M-02),
+and `ssh:<alias>` must be defined in a dedicated config file passed in
+`GT_SSH_CONFIG`. Neither the user's ssh configuration
 nor Lima's files are changed (Lima's generated config, which turns the check
 off, is overridden; `limactl shell` / `limactl copy` are not used). Tested
 without connecting: `lib/test_guest_transport.py`; the real-connection checks

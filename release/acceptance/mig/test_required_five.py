@@ -81,6 +81,20 @@ class Driver(unittest.TestCase):
         for m in MODES + ["default", "bs", "a0", "relabel", "sigkill", "a11-a", "a11-b", "a11-c"]:
             self.assertIn(m, usage)
 
+    def test_missing_end_marker_is_a_safety_stop(self):
+        # #64 §8: a timeout / lost session / abort (no end marker) stops the run and skips cleanup
+        d = read("run-mig-e2e.sh")
+        for mode, marker, name in (("a1)", "A1_DONE", "a1-depth"), ("a4)", "A4_DONE", "a4-accounts"),
+                                   ("sudors)", "SUDORS_DONE", "sudors"), ("a7)", "A7_DONE", "a7-diskfull")):
+            i = d.index("        %s step " % mode)
+            self.assertIn("need_done %s %s" % (marker, name), d[i:d.index(";;", i)], mode)
+        nd = d[d.index("need_done() {"):]
+        nd = nd[:nd.index("hk_stop=1; }") + 12]
+        self.assertIn("rc_all=3", nd)
+        i = d.index("step a01-register")
+        self.assertIn("rc_all=3", d[i:d.index(";;", i)])
+        self.assertIn("SAFETY: a01-register did not finish", d)
+
     def test_modes_dispatch_to_the_scripts(self):
         d = read("run-mig-e2e.sh")
         for step, script in (("a1-depth", "vm-a1-depth.sh"), ("a4-accounts", "vm-a4-accounts.sh"),
@@ -106,7 +120,8 @@ class Scripts(unittest.TestCase):
     def test_trap_and_bounded_runs(self):
         for rel in NEW:
             t = read(rel)
-            self.assertIn("trap cleanup EXIT", t, rel)
+            # a7 passes the exit status to its trap (M-01 safety stop); the others use the plain form
+            self.assertTrue("trap cleanup EXIT" in t or "trap 'cleanup $?' EXIT" in t, rel)
             self.assertIn("timeout -k", t, rel)
             # every sinter invocation of the step is wrapped by timeout or by
             # the bounded helpers (tcol / pl / run / script under timeout)
@@ -125,7 +140,7 @@ class Scripts(unittest.TestCase):
         for rel in NEW:
             t = read(rel)
             self.assertLess(t.index("exists before") if "exists before" in t else t.index("exists\""),
-                            t.index("trap cleanup EXIT"), rel)
+                            t.index("trap cleanup EXIT") if "trap cleanup EXIT" in t else t.index("trap 'cleanup $?' EXIT"), rel)
 
     def test_synthetic_prefix_and_no_hostkey_bypass(self):
         for rel in NEW:
@@ -164,10 +179,12 @@ case "$*" in *" -M "*) printf '%s\n' "$FM_LINE";; *" -T "*) printf '%s\n' "$FM_T
 '''
 STUB_DF = r'''#!/bin/sh
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
-printf 'snmige-a7 %s 0 %s 0%% %s\n' "$DF_SIZE" "$DF_AVAIL" "$3"
+if [ -s "$DD_LOG" ]; then a=${DF_AVAIL_AFTER:-$DF_AVAIL}; else a=$DF_AVAIL; fi
+printf 'snmige-a7 %s 0 %s 0%% %s\n' "$DF_SIZE" "$a" "$3"
 '''
 STUB_DD = r'''#!/bin/sh
 echo "dd $*" >> "$DD_LOG"
+exit ${DD_RC:-0}
 '''
 
 
@@ -191,9 +208,11 @@ class A7Isolation(unittest.TestCase):
         self.bin = b
         self.log = os.path.join(self.tmp, "dd.log")
 
-    def call(self, line, target, size, avail, mount="/var/tmp/snmige-a7-big", want=98304, leave=4096):
+    def call(self, line, target, size, avail, mount="/var/tmp/snmige-a7-big", want=98304, leave=4096,
+             after=None, dd_rc=0):
         env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", FM_LINE=line, FM_TARGET=target,
-                   DF_SIZE=str(size), DF_AVAIL=str(avail), DD_LOG=self.log)
+                   DF_SIZE=str(size), DF_AVAIL=str(avail), DD_LOG=self.log, DD_RC=str(dd_rc),
+                   DF_AVAIL_AFTER=str(leave if after is None else after))
         script = '. "%s"; fill %s %d %d; echo "rc=$?"' % (self.lib, mount, leave, want)
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
 
@@ -209,6 +228,25 @@ class A7Isolation(unittest.TestCase):
         self.assertIn("rc=0", p.stdout, p.stdout + p.stderr)
         self.assertIn("of=%s/snmige-a7-fill" % m, self.dd_calls())
         self.assertIn("count=92", self.dd_calls())  # (98304 - 4096) / 1024
+        self.assertIn("FILL-OK", p.stdout)
+
+    # M-01 (Owner #64): a failed fill or a missed target is rc 2 (case NOT-RUN), never an ENOSPC case
+    def test_failed_dd_is_not_a_fill(self):
+        m = "/var/tmp/snmige-a7-big"
+        p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304, dd_rc=1)
+        self.assertIn("rc=2", p.stdout, p.stdout + p.stderr)
+        self.assertIn("FILL-FAILED", p.stdout)
+        self.assertNotIn("FILL-OK", p.stdout)
+
+    def test_target_not_reached_is_not_a_fill(self):
+        m = "/var/tmp/snmige-a7-big"
+        p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304, after=50000)
+        self.assertIn("rc=2", p.stdout); self.assertIn("FILL-NOT-REACHED", p.stdout)
+        m = "/var/tmp/snmige-a7-small"
+        p = self.call("snmige-a7 tmpfs " + m, m, 8192, 8000, mount=m, want=8192, leave=0, after=8)
+        self.assertIn("rc=2", p.stdout); self.assertIn("wanted 0", p.stdout)
+        p = self.call("snmige-a7 tmpfs " + m, m, 8192, 8000, mount=m, want=8192, leave=0, after=0)
+        self.assertIn("rc=0", p.stdout, p.stdout)
 
     def test_refused_when_not_the_isolated_mount(self):
         m = "/var/tmp/snmige-a7-big"

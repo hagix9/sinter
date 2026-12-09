@@ -81,8 +81,13 @@ step, and save the output in the evidence directory.
 - **Never disable host key checking.** A failure stops the run for that
   environment.
 - **Hyper-V guests and `--guest ssh:<alias>`.** Use an alias in a dedicated
-  config passed with `GT_SSH_CONFIG`. The user's own `~/.ssh/config` and
-  WebCodex connections are not edited.
+  config passed with `GT_SSH_CONFIG` (required; the driver refuses without
+  it). The user's own `~/.ssh/config` and WebCodex connections are not edited.
+- **Direct connection only (M-02, Owner #64).** No ProxyJump and no
+  ProxyCommand in this OD-MEASURE: `gt_setup` refuses the run when `ssh -G`
+  shows either. The dedicated config holds only the guest alias (HostName,
+  Port, User, IdentityFile); host key options come from the driver's command
+  line.
 
 ## 5. A11 conditions
 

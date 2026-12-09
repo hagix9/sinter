@@ -179,8 +179,9 @@ case $steps in
     step bs-e2e 1800 vm-bs-e2e.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
     step bs-cleanup 600 vm-bs-cleanup.sh || rc_all=3;;
   a01)
-    step a01-register 1800 vm-a01-register.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
-    grep -q '^A01_DONE' "$ev/a01-register.txt" || echo "$(ts) a01-register did not finish (no A01_DONE)" >> "$ev/timing.txt";;
+    step a01-register 8400 vm-a01-register.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
+    # a missing end marker (timeout, lost session, abort) is a safety stop, never completion (#64 §8)
+    grep -q '^A01_DONE' "$ev/a01-register.txt" || { echo "$(ts) SAFETY: a01-register did not finish (no A01_DONE): the guest script may still run; reviewer records NOT VERIFIED" | tee -a "$ev/timing.txt" >&2; rc_all=3; };;
   a0|relabel|sigkill|a11-*|a1|a4|a7|sudors)
     # setup, then lib.sh into /root/snmige, then the one step; cleanup always
     step 01-setup 900 vm-setup.sh || rc_all=3
@@ -198,6 +199,9 @@ case $steps in
       [ "$got" = "$want" ] || { echo "$(ts) fetch $f: sha256 differs from the step log" >> "$ev/timing.txt"; return 1; }; }
     push() { echo "$1 pushed sha256=$(shasum -a 256 "$xfer/$1" | cut -c1-64)" >> "$ev/a11-transfer.txt"
       gcopy "$xfer/$1" $XIN && g 30 chmod 0600 $XIN; }
+    need_done() { grep -q "^$1" "$ev/$2.txt" && return 0
+      echo "$(ts) SAFETY: $2 did not finish (no $1: timeout, lost session or abort): cleanup skipped; the guest script may still run; reviewer records NOT VERIFIED" | tee -a "$ev/timing.txt" >&2
+      rc_all=3; hk_stop=1; }
     if [ $rc_all = 0 ]; then
       case $steps in
         a0) step a0-refusal 1800 vm-a0-refusal.sh || rc_all=3;;
@@ -207,10 +211,19 @@ case $steps in
                    echo "$(ts) SAFETY: sigkill test-owned process state not recorded clean (SIGKILL_SAFETY_STOP, timeout or lost session): cleanup skipped; remaining processes may still use the fixtures" | tee -a "$ev/timing.txt" >&2
                    rc_all=3; hk_stop=1
                  fi;;
-        a1) step a1-depth 3600 vm-a1-depth.sh || rc_all=3;;
-        a4) step a4-accounts 1800 vm-a4-accounts.sh || rc_all=3;;
-        a7) step a7-diskfull 3600 vm-a7-diskfull.sh || rc_all=3;;
-        sudors) step sudors 1800 vm-sudors.sh || rc_all=3;;
+        # step timeouts exceed the sum of the inner sinter timeouts; a missing end
+        # marker (timeout, lost session, abort) is a safety stop: the guest script
+        # may still run, so the driver's cleanup step is skipped (#64 §8)
+        a1) step a1-depth 4900 vm-a1-depth.sh || rc_all=3; need_done A1_DONE a1-depth;;
+        a4) step a4-accounts 4000 vm-a4-accounts.sh || rc_all=3; need_done A4_DONE a4-accounts;;
+        a7) step a7-diskfull 3600 vm-a7-diskfull.sh || rc_all=3
+            # only a positive record of a verified cleanup lets the driver clean up (M-01, Owner #64)
+            if ! grep -q '^A7_CLEANUP_STATE=clean$' "$ev/a7-diskfull.txt"; then
+              echo "$(ts) SAFETY: a7 cleanup not recorded clean (A7_SAFETY_STOP, timeout or lost session): cleanup skipped; the test tmpfs mounts and fixtures may remain; recover on the guest console (mig/REQUIRED-FIVE.md §3)" | tee -a "$ev/timing.txt" >&2
+              rc_all=3; hk_stop=1
+            fi
+            need_done A7_DONE a7-diskfull;;
+        sudors) step sudors 2900 vm-sudors.sh || rc_all=3; need_done SUDORS_DONE sudors;;
         a11-a) step a11-a 1800 vm-a11-a.sh || rc_all=3
                if [ $rc_all = 0 ]; then grep -q '^A11_A_DONE$' "$ev/a11-a.txt" && fetch a11-a.tar a11-a || rc_all=1; fi;;
         a11-b) if push a11-a.tar; then
@@ -227,7 +240,7 @@ case $steps in
       esac
     fi
     if [ $hk_stop = 1 ]; then
-      echo "$(ts) cleanup step NOT run (a11-b or sigkill safety stop); for a11-b run it on the console after the recovery (mig/A11-RECOVERY.md), for sigkill after the remaining test-owned processes listed in sigkill.txt are gone" >> "$ev/timing.txt"
+      echo "$(ts) cleanup step NOT run (a11-b, sigkill, a7 or missing end marker safety stop); for a11-b run it on the console after the recovery (mig/A11-RECOVERY.md), for sigkill after the remaining test-owned processes listed in sigkill.txt are gone, for a7 after the console recovery of mig/REQUIRED-FIVE.md §3" >> "$ev/timing.txt"
     else
       case $steps in a11-*) g 60 sudo rm -rf $XG $XIN >> "$ev/timing.txt" 2>&1;; esac
       step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3

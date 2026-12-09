@@ -32,7 +32,7 @@ SNMIGE_OS_ONLY=1 source "$(dirname "$0")/lib.sh" || abort "OS helper (lib.sh nex
 os_supported || abort "unsupported os-release ID '$OS_ID' (EL or Ubuntu only)"
 [ -e $W ] && abort "$W exists"; [ -e $D ] && abort "$D exists"
 stores() { ls -1 $ST 2>/dev/null | sort; }
-B_SINTER=$([ -e /root/.sinter ] && echo yes || echo no); B_VARLIB=$([ -e /var/lib/sinter ] && echo yes || echo no)
+B_SINTER=$([ -e /root/.sinter ] && echo yes || echo no); B_STORE=$([ -e $ST ] && echo yes || echo no); B_VARLIB=$([ -e /var/lib/sinter ] && echo yes || echo no)
 mkdir -m 0700 $W; stores > $W/stores-before.txt
 cleanup() {
   local n
@@ -67,7 +67,7 @@ run() { local name=$1; shift
   echo "   reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-$name.txt); names resource k: $(grep -c 'resource k' $W/out-$name.txt); secret path $D/app/k shown: $(grep -cF -- "$D/app/k" $W/out-$name.txt)"
   grep -vE '^\s*$' $W/out-$name.txt | sed 's/^/   | /' | head -${LINES_MAX:-10}; }
 state() { # state CASE MARKER
-  echo "   OBS $1 producer ran (marker): $([ -e $2 ] && echo YES || echo no); k exists: $([ -e $D/app/k ] && echo yes || echo no); new backup run dirs: $(comm -13 $W/stores-before.txt <(stores) | wc -l)"; }
+  echo "   OBS $1 producer ran (marker): $([ -e $2 ] && echo YES || echo no); k exists: $([ -e $D/app/k ] && echo yes || echo no); new backup run dirs: $(comm -13 $W/stores-before.txt <(stores) | wc -l); backup store dir created by this run: $([ $B_STORE = no ] && [ -e $ST ] && echo YES || echo no)"; }
 expect() { echo "   EXPECT $1: $2 [$3]"; }
 REF="plan and apply exit 2 (backup_covers_secret), no backup store created, the producer not run, nothing written; no secret value or secret path in the output"
 

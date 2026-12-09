@@ -51,40 +51,106 @@ set -u; source /root/snmige/lib.sh; cd $W
 #   "nothing was published" (:253-258); exit 5 = Apply (src/error.rs:27).
 os_supported || { echo "ABORT: unsupported os-release ID '$OS_ID' (EL or Ubuntu only)"; exit 3; }
 A7=$W/a7; M1=/var/tmp/snmige-a7-small; M2=/var/tmp/snmige-a7-big; SRC=snmige-a7
-T=900; FEED=
+T=900; PROC=/proc; OWNER_UID=0
 [ -e $A7 ] && { echo "ABORT: $A7 exists before the test"; exit 3; }
 for m in $M1 $M2; do [ -e $m ] && { echo "ABORT: $m exists before the test"; exit 3; }; done
 for c in findmnt mountpoint timeout script dd df; do command -v $c >/dev/null || { echo "ABORT: $c missing"; exit 3; }; done
 MA=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
 [ "${MA:-0}" -ge 393216 ] || { echo "ABORT: MemAvailable ${MA:-?} kB < 384 MiB (tmpfs needs RAM; fail closed)"; exit 3; }
+# CLEANUP / SAFETY STOP (OD-MEASURE M-01, Owner #64; same policy as A11 and
+# SIGKILL): the trap removes only what this script mounted and can identify
+# (source, type and target of the tmpfs plus the owner token written at mount
+# time), only with a plain umount (one retry, never a lazy umount), and only
+# when no process uses the mount and no product process is still running.
+# Anything left or not checkable -> A7_SAFETY_STOP lines,
+# A7_CLEANUP_STATE=SAFETY-STOP, the mounts, the work directory and the
+# evidence are kept, exit 3; the driver then skips its cleanup step and the
+# operator recovers on the console (REQUIRED-FIVE.md §3). Only a fully
+# verified cleanup prints A7_CLEANUP_STATE=clean.
 cleanup() {
-  [ -n "$FEED" ] && kill $FEED 2>/dev/null
-  for m in $M1 $M2; do
-    if mountpoint -q $m; then umount $m 2>/dev/null || { sleep 2; umount $m 2>/dev/null; } || umount -l $m; fi
-    [ -d $m ] && rmdir $m
+  local rc=$1 m why= u
+  trap - EXIT INT TERM HUP
+  stopwhy() { why="$why; $*"; echo "   A7_SAFETY_STOP: $*"; }
+  u=$(a7_users) || stopwhy "process use of the test mounts cannot be checked ($PROC not readable)"
+  [ -n "$u" ] && stopwhy "processes still use the test mounts or run the product: $u"
+  for m in "$M1" "$M2"; do
+    if mountpoint -q "$m" 2>/dev/null; then
+      if ! a7_owned "$m"; then stopwhy "$m is mounted but is not the tmpfs this run mounted (left untouched)"; continue; fi
+      [ -z "$u" ] || { stopwhy "$m kept mounted (in use)"; continue; }
+      umount "$m" 2>/dev/null || { sleep 2; umount "$m" 2>/dev/null; } || { stopwhy "umount $m failed (no lazy umount)"; continue; }
+      mountpoint -q "$m" 2>/dev/null && { stopwhy "$m still mounted after umount"; continue; }
+    fi
+    if [ -d "$m" ]; then rmdir "$m" 2>/dev/null || stopwhy "$m could not be removed (not empty or busy)"; fi
   done
-  echo "   (trap) $SRC mounts left: $(findmnt -n -S $SRC | wc -l); mount dirs left: $(ls -d $M1 $M2 2>/dev/null | wc -l)"
+  [ "$(findmnt -n -S $SRC 2>/dev/null | wc -l)" -eq 0 ] || stopwhy "a $SRC mount is still listed"
+  [ -z "$(ls -d "$M1" "$M2" 2>/dev/null)" ] || stopwhy "a mount directory is still present"
+  echo "   (trap) $SRC mounts left: $(findmnt -n -S $SRC 2>/dev/null | wc -l | tr -d ' '); mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ -n "$why" ]; then
+    echo "A7_SAFETY_STOP: kept $A7 and every mount listed above; recover on the guest console (mig/REQUIRED-FIVE.md §3)"
+    echo "A7_CLEANUP_STATE=SAFETY-STOP"
+    exit 3
+  fi
   rm -rf -- "$A7"
+  echo "A7_CLEANUP_STATE=clean"
+  exit $rc
 }
-trap cleanup EXIT
+trap 'cleanup $?' EXIT
+trap 'exit 3' INT TERM HUP
 mkdir -m 0700 $A7; : > $A7/start
 # verify_iso MOUNT SIZE_KIB: the mount is our tmpfs, of the expected size, and
 # MOUNT/out resolves to it. Returns 1 otherwise (callers abort or decline):
 # nothing is filled.
 dfk() { df -Pk "$1" | awk -v c=$2 'NR==2{print $c}'; }   # POSIX df: 2 = size, 4 = avail (KiB)
+# a7_owned MOUNT: the tmpfs this run mounted (source, type, target, root-owned
+# directory, owner token written at mount time). No token yet = not ours.
+a7_owned() { local m=$1 line
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null)
+  [ "$line" = "$SRC tmpfs $m" ] || return 1
+  [ "$(ls -ldn "$m" 2>/dev/null | awk '{print $3}')" = "$OWNER_UID" ] || return 1
+  [ -n "${A7TOK:-}" ] && [ "$(cat "$m/.snmige-a7-owner" 2>/dev/null)" = "$A7TOK" ]; }
+# a7_users: pids whose cwd, root or an open file is under a test mount, or whose
+# executable is the product binary (read-only /proc scan; nothing is signalled).
+# Returns 1 when $PROC cannot be read (= not checkable).
+a7_users() { local d p l out= sx
+  [ -r "$PROC/self/stat" ] || [ -d "$PROC/self" ] || return 1
+  sx=$(readlink -f "$S" 2>/dev/null || echo "$S")
+  for d in "$PROC"/[0-9]*; do
+    [ -d "$d" ] || continue
+    p=${d##*/}; [ "$p" = "$$" ] && continue
+    for l in "$d/cwd" "$d/root" "$d"/fd/*; do
+      case "$(readlink "$l" 2>/dev/null)" in "$M1"|"$M1"/*|"$M2"|"$M2"/*) out="$out $p"; break;; esac
+    done
+    [ "$(readlink "$d/exe" 2>/dev/null)" = "$sx" ] && out="$out $p(product)"
+  done
+  echo $out; }
 verify_iso() { local m=$1 k=$2 line t sz
   line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m)
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
   t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
   sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
   echo "   isolated: $line size=${sz}KiB avail=$(dfk $m 4)KiB root-fs=$(findmnt -n -o SOURCE -T /)"; }
-mnt() { mkdir -m 0700 $1 && mount -t tmpfs -o size=$2,mode=0700,uid=0,gid=0,nosuid,nodev,noexec $SRC $1 && install -d -m 0700 -o root -g root $1/out; }
-fill() { # fill MOUNT LEAVE_KIB SIZE_KIB: zero filler on the verified tmpfs only
-  local m=$1 leave=$2 av n; verify_iso $m $3 || return 1
+A7TOK=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+mnt() { mkdir -m 0700 $1 && mount -t tmpfs -o size=$2,mode=0700,uid=0,gid=0,nosuid,nodev,noexec $SRC $1 \
+  && printf '%s\n' "$A7TOK" > $1/.snmige-a7-owner && chmod 0400 $1/.snmige-a7-owner && install -d -m 0700 -o root -g root $1/out \
+  && echo "   mounted: $(findmnt -n -o SOURCE,FSTYPE,TARGET,OPTIONS -M $1)"; }
+fill() { # fill MOUNT LEAVE_KIB SIZE_KIB: zero filler on the verified tmpfs only.
+  # rc 0 = filled to the target (avail <= LEAVE + 1 MiB, = 0 for LEAVE 0);
+  # rc 1 = isolation check failed (nothing written: safety stop);
+  # rc 2 = the fill failed or the target was not reached: the case is NOT-RUN,
+  #        never an ENOSPC result (M-01).
+  local m=$1 leave=$2 av n now
+  verify_iso $m $3 || return 1
   av=$(dfk $m 4); n=$(( (av - leave) / 1024 ))
-  [ $n -gt 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill bs=1024k count=$n status=none 2>/dev/null
-  [ "$leave" = 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null
-  echo "   filled $m: avail now $(dfk $m 4) KiB"; }
+  if [ $n -gt 0 ]; then
+    dd if=/dev/zero of=$m/snmige-a7-fill bs=1024k count=$n status=none 2>/dev/null || { echo "   FILL-FAILED: dd to $m failed before the target"; return 2; }
+  fi
+  [ "$leave" = 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null   # runs until ENOSPC by design
+  verify_iso $m $3 > /dev/null || return 1
+  now=$(dfk $m 4)
+  case "$now" in ''|*[!0-9]*) echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2;; esac
+  if [ "$leave" = 0 ]; then [ "$now" -eq 0 ] || { echo "   FILL-NOT-REACHED: $m has $now KiB free, wanted 0"; return 2; }
+  else [ "$now" -le $((leave + 1024)) ] || { echo "   FILL-NOT-REACHED: $m has $now KiB free, wanted <= $((leave + 1024))"; return 2; }; fi
+  echo "   FILL-OK $m: avail now $now KiB"; }
 CAN=$(cat $W/canary.txt)
 canary_hits() { # count files holding the canary (never printed)
   { grep -rlF -- "$CAN" $M1 $M2 2>/dev/null
@@ -127,21 +193,31 @@ feeder() { local i=0
     grep -q '^SINTER_EXIT=' $O2 2>/dev/null && { echo "PROMPT-NOT-SEEN (sinter exited)" > $A7/feed.txt; return 0; }
     sleep 1; i=$((i+1)); done
   [ $i -ge 300 ] && { echo "PROMPT-NOT-SEEN (300 s)" > $A7/feed.txt; return 0; }
-  if fill $M2 4096 98304 > $A7/feed.txt 2>&1; then printf 'yes\n%s\n' "$TAILC"
-  else echo "answered no: the isolation check failed, nothing filled" >> $A7/feed.txt; printf 'no\n'; fi; }
+  fill $M2 4096 98304 > $A7/feed.txt 2>&1; local frc=$?
+  if [ $frc = 0 ]; then printf 'yes\n%s\n' "$TAILC"
+  elif [ $frc = 1 ]; then echo "ISOLATION-FAILED: answered no, nothing filled" >> $A7/feed.txt; printf 'no\n'
+  else echo "FILL-INCOMPLETE: answered no (not an ENOSPC case)" >> $A7/feed.txt; printf 'no\n'; fi; }
 feeder | timeout -k 10 $T script -qc "$cmd" /dev/null > $O2 2>&1
 echo "-- case a7-df2: rc=$(tail_rc $O2)"; sed 's/^/   feeder: /' $A7/feed.txt; show $O2; listing $M2/out
-echo "   OBS A7-DF2 artifacts: $(ls $M2/out/*.age* 2>/dev/null | wc -l) temp: $(ls -a $M2/out | grep -c '^\.sinter-tmp-') canary hits: $(canary_hits)"
+grep -q '^ISOLATION-FAILED' $A7/feed.txt && { echo "   A7_SAFETY_STOP: isolation check failed at DF2"; exit 3; }
+if grep -q 'FILL-OK' $A7/feed.txt; then
+  echo "   OBS A7-DF2 artifacts: $(ls $M2/out/*.age* 2>/dev/null | wc -l) temp: $(ls -a $M2/out | grep -c '^\.sinter-tmp-') canary hits: $(canary_hits)"
+else
+  echo "   NOT-RUN A7-DF2: the prompt was not seen or the fill did not reach the target (feeder lines above); not an ENOSPC result, the reviewer records NOT VERIFIED"
+fi
 
 echo "== A7-DF3 restore-recipe output directory on a full filesystem"
 expect A7-DF3 "exit 5, nothing published (no restore.yaml, no secrets/), no plaintext staging left, canary hits 0" "ADDENDUM-MIG :25; design :814-816"
 if [ -n "$SHA0" ] && [ -f $A7/ctrl/df0.age ]; then
-  fill $M1 0 8192 || { echo "ABORT: isolation check failed before DF3"; exit 3; }
+  fill $M1 0 8192; frc=$?
+  [ $frc = 1 ] && { echo "   A7_SAFETY_STOP: isolation check failed before DF3"; exit 3; }
+fi
+if [ -n "$SHA0" ] && [ -f $A7/ctrl/df0.age ] && [ "${frc:-2}" = 0 ]; then
   timeout -k 10 $T $S secrets restore-recipe $A7/ctrl/df0.age --identity $W/col.key --target-host snmige-src --output-dir $M1/out/rr --recipient "$(cat $W/re.pub)" --expect-sha256 $SHA0 > $W/out-a7-df3.txt 2>&1
   echo "-- case a7-df3: rc=$?"; show $W/out-a7-df3.txt; listing $M1/out; listing $M1/out/rr
   echo "   OBS A7-DF3 restore.yaml: $(ls $M1/out/rr/restore.yaml 2>/dev/null | wc -l) staging: $(ls -a $M1/out $M1 | grep -c '^\.sinter-restore-staging-') canary hits: $(canary_hits)"
 else
-  echo "   NOT-RUN A7-DF3: no control artifact (DF0 did not publish); the reviewer records NOT VERIFIED"
+  echo "   NOT-RUN A7-DF3: no control artifact (DF0 did not publish) or the 8 MiB fs was not filled (FILL-* above); the reviewer records NOT VERIFIED"
 fi
 unset CAN
 echo "A7_DONE"

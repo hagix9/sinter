@@ -28,7 +28,8 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
 - **Driver.** `mig/run-mig-e2e.sh` in one disposable guest (MIGCLOSE :41,
   :79), strict host-key transport (unchanged `gt_setup`):
 
-      run-mig-e2e.sh --guest ssh:<alias> | lima:<vm> --lima-known-hosts FILE \
+      [GT_SSH_CONFIG=<dedicated config, ssh: only>] \
+      run-mig-e2e.sh --guest ssh:<alias> | lima:<vm> --guest-known-hosts FILE \
         --binary <guest path of sinter> --evidence <new dir> \
         --kind measure-only|formal --source-commit <40-hex> --steps <mode>
 
@@ -49,9 +50,17 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
   40-60 min per OS for the whole MIG E2E (ACCPREP §2.4, file line 88).
   Measure each item from `timing.txt` (`step <name> start` to `step <name>
   rc=`), record it per label, and use the first label's figure for the rest.
-  Step time limits in the driver (bounds, not estimates): a1 3600 s, a4
-  1800 s, a7 3600 s, sudors 1800 s, a01 1800 s; each sinter call inside a step
-  is bounded by `timeout` (600-900 s).
+  Step time limits in the driver (bounds, not estimates; each above the sum
+  of the step's inner sinter timeouts, OD-MEASURE preflight #64): a1 4900 s,
+  a4 4000 s, a7 3600 s, sudors 2900 s, a01 8400 s; each sinter call inside a
+  step is bounded by `timeout` (600-900 s).
+- **End markers (#64 §8).** Each step prints its end marker last (`A1_DONE`,
+  `A4_DONE`, `A7_DONE` plus `A7_CLEANUP_STATE=clean`, `SUDORS_DONE`,
+  `A01_DONE`). A missing marker (step timeout, lost session, abort) is a
+  safety stop: the driver exits 3, skips its cleanup step (the guest script
+  may still be running) and the reviewer records the cases of that step
+  NOT VERIFIED, never PASS. A `STEP_RC` other than 0 is read the same way
+  unless the step printed its marker.
 - **Recommended order** per label, one guest, each mode a separate driver run
   with a new evidence directory: `default` (existing) -> `a4` -> `a1` -> `a7`
   -> `a01` -> `sudors` (Ubuntu only). Reason: a4 and a1 change nothing
@@ -67,7 +76,7 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
 | Target / applicability | every MIG label (MIGCLOSE :19-26); gate-admitted builds only (§0) |
 | Preconditions | `vm-setup.sh` done (driver); `/srv/snmige2e-a1` and `/root/snmige/a1` absent (checked, else exit 3) |
 | Steps | trees `deep16` (dirs d1..d16, file at depth 16) and `deep17` (same + file at depth 17; depth = find `%d`); A1-D16 collect deep16 -> inspect with the collection identity -> every path of `find` looked up in the inspect output; A1-D17 collect deep17; A1-D17M both roots in one run |
-| Expected | A1-D16: exit 0, artifact published, 0 paths missing from inspect. A1-D17: exit 4, `depth_exceeded`, no artifact, no `.sinter-tmp-*`. A1-D17M: exit 4, nothing published |
+| Expected | A1-D16: exit 0, artifact published, 0 paths missing from inspect. A1-D17: exit 4, `depth_exceeded`, no artifact, no `.sinter-tmp-*`. A1-D17M: harness expectation exit 4, nothing published (the plan is silent on a mixed run: see "Plan gap"; the reviewer decides) |
 | Negative tests | A1-D17, A1-D17M |
 | Evidence | `a1-depth.txt` (tree sizes, outputs, inspect table and JSON head, OBS lines) |
 | Cleanup | trap removes both trees and the artifacts; driver cleanup step afterwards |
@@ -106,10 +115,12 @@ A7 のディスク不足、sudo-rs") and ACCPREP :173 ("register の case（A-01
 | Expected | DF1, DF2, DF3: exit 5, no `.age`/sidecar/`.sinter-tmp-*` (DF3: no `restore.yaml`, no staging left), canary found in 0 files (tmpfs, new files in /tmp and /var/tmp); DF0: exit 0 |
 | Limitation | a small fs alone only reaches the pre-check (64 MiB margin); the in-write ENOSPC path depends on the check-before-prompt order read from the code. The older design S-10 (discover-enroll-and-secrets.md :1198) puts the image on the controller's external SSD; here the controller is the guest |
 | Evidence | `a7-diskfull.txt` (isolation lines, listings, feeder log, OBS lines) |
-| Cleanup | trap: umount (retry, lazy as last resort), rmdir, counts of mounts and dirs left, removes the kept control artifact |
-| PASS | DF1/DF2/DF3 as expected, DF0 exit 0, cleanup shows 0 mounts and 0 dirs left |
+| Cleanup / safety stop (M-01, Owner #64) | the trap touches only the tmpfs this step mounted and can identify (source `snmige-a7`, type, target, root-owned directory, owner token written at mount time); it first scans `/proc` read-only for processes whose cwd, root or open files are under the mounts or that run the product binary (nothing is signalled); then a plain `umount` with one retry, never a lazy umount; then `rmdir`; then it checks that no `snmige-a7` mount and no mount directory is left. Only then `A7_CLEANUP_STATE=clean` (the work directory with the kept control ciphertext is removed). Anything left or not checkable (umount failed, still mounted, in use, product still running, `/proc` unreadable, foreign or unidentified mount, directory not removable) prints `A7_SAFETY_STOP: <reason>` and `A7_CLEANUP_STATE=SAFETY-STOP`, keeps the mounts, the work directory and the evidence, and exits 3. The driver cleans up only after `A7_CLEANUP_STATE=clean`; without it (safety stop, step timeout, lost session) it records SAFETY and skips its cleanup step. Unit-tested: `mig/test_a7_safety.py` |
+| Console recovery (after a safety stop) | on the guest console as root: read `a7-diskfull.txt` (the reasons); `findmnt -S snmige-a7`; for each listed mount check `ls -l /proc/*/cwd /proc/*/fd 2>/dev/null` for users and stop only test-owned processes by PID after checking their executable; `umount /var/tmp/snmige-a7-small /var/tmp/snmige-a7-big`; `rmdir` both; `rm -rf /root/snmige/a7`; then run `--steps a7` again with a new evidence directory or record NOT VERIFIED. Never a lazy umount as proof of recovery |
+| Fill outcome | `fill` reports `FILL-OK` only when the free space reached the target (≤ leave + 1 MiB; exactly 0 for the full 8 MiB fs) after the isolation is re-checked; `FILL-FAILED` / `FILL-NOT-REACHED` make DF2 / DF3 `NOT-RUN` (never an ENOSPC result); an isolation failure is a safety stop (exit 3) |
+| PASS | DF1/DF2/DF3 as expected, DF0 exit 0, `FILL-OK` for DF2 and DF3, `A7_CLEANUP_STATE=clean` |
 | FAIL | a published artifact or recipe, a temp/staging file left, canary hits > 0, any write outside the tmpfs |
-| NOT VERIFIED | gate refusal; DF0 not exit 0 (harness invalid: DF2/DF3 not judged); feeder `PROMPT-NOT-SEEN`; DF3 `NOT-RUN` |
+| NOT VERIFIED | gate refusal; DF0 not exit 0 (harness invalid: DF2/DF3 not judged); feeder `PROMPT-NOT-SEEN`; `FILL-FAILED` / `FILL-NOT-REACHED`; DF2 or DF3 `NOT-RUN`; a safety stop (cleanup not verified) |
 
 ## 4. sudo-rs (`--steps sudors`, `vm/vm-sudors.sh`, Ubuntu only)
 

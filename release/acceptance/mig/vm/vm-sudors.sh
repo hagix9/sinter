@@ -34,7 +34,15 @@ os_supported || { echo "ABORT: unsupported os-release ID '$OS_ID'"; exit 3; }
 SR=$W/sudors; XU=${P}sx; XDROP=/etc/sudoers.d/92-snmige-sudors; T=600
 cleanup() {
   rm -f $DROPIN $XDROP
-  getent passwd $XU >/dev/null 2>&1 && { pkill -u $XU 2>/dev/null; userdel -r $XU >/dev/null 2>&1; echo "   (trap) userdel $XU rc=$?"; }
+  # processes of the test-created user only, by PID after re-checking the owner
+  # (no pkill / name match; OD-MEASURE #64 §9)
+  if getent passwd $XU >/dev/null 2>&1; then
+    for xp in $(ps -o pid= -u $XU 2>/dev/null); do
+      [ "$(ps -o user= -p $xp 2>/dev/null | tr -d ' ')" = $XU ] && kill -TERM $xp 2>/dev/null && echo "   (trap) TERM sent to pid $xp of $XU"
+    done
+    sleep 1; echo "   (trap) processes of $XU left: $(ps -o pid= -u $XU 2>/dev/null | wc -l)"
+    userdel -r $XU >/dev/null 2>&1; echo "   (trap) userdel $XU rc=$?"
+  fi
   getent group $XU >/dev/null 2>&1 && groupdel $XU >/dev/null 2>&1
   echo "   (trap) drop-ins present: $(ls $DROPIN $XDROP 2>/dev/null | wc -l); visudo -c: $(visudo -cq >/dev/null 2>&1 && echo ok || echo FAIL)"
   rm -rf -- "$SR"
@@ -73,7 +81,7 @@ tcol() { local name=$1; shift
   tr -d '\r' < $W/out-$name.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | sed 's/^/   | /' | head -${LINES_MAX:-12}; }
 
 echo "== SR-01 applicability of the product on this environment (preview, root login, no secret read)"
-tcol sr-01-preview --secrets preview --include-secret $D/app.conf
+tcol sr-01-preview --secrets preview --secret-purpose restore --include-secret $D/app.conf
 if grep -q 'has not been measured for this feature\|could not be determined' $W/out-sr-01-preview.txt; then
   GATE=refused; echo "   OBS SR-01 measured-environment gate: REFUSES this environment (COLLECT_MEASURED does not list it)"
   echo "   -> the recording checks below cannot be reached on this build; the gate refusal is the observation (MIG-R1 :10, :24)"
@@ -89,8 +97,8 @@ printf '# sinter-synthetic-test (removed after the test)\n%s ALL=(ALL) NOPASSWD:
 visudo -cqf $SR/dropin-nolog; echo "   visudo -c rc=$?"
 install -m 0440 -o root -g root $SR/dropin-nolog $DROPIN
 echo "   raw sudo -n -l of the invoker (argv measurement, design :297):"
-su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | head -20 | sed 's/^/   sudo -l | /'
-echo "   sudo -n -l rc: $(su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null >/dev/null 2>&1; echo $?)"
+timeout -k 5 60 su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | head -20 | sed 's/^/   sudo -l | /'
+echo "   sudo -n -l rc: $(timeout -k 5 60 su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null >/dev/null 2>&1; echo $?) (124 = timed out)"
 echo "   sudo-io files before: $(sudoio)"
 if [ "$MAJ" = 26 ]; then expect SR-03 "gate admitted: exit 3, 'the sudo policy of this OS version (sudo-rs) has not been measured; use a root login', nothing read. gate refused: exit 4 gate refusal" "MIG-R1 :24, :36; design :280-283"
 else expect SR-03 "as MIG-A8 for sudo 1.9: exit 0, or 3 if undeterminable" "ADDENDUM-MIG :26"; fi
@@ -102,7 +110,7 @@ printf '# sinter-synthetic-test (removed after the test)\nDefaults:%s log_output
 visudo -cqf $SR/dropin-log > $SR/visudo-log.txt 2>&1; VL=$?; echo "   visudo -c rc=$VL"; sed 's/^/   visudo | /' $SR/visudo-log.txt | head -4
 if [ $VL = 0 ]; then
   install -m 0440 -o root -g root $SR/dropin-log $DROPIN
-  su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | head -20 | sed 's/^/   sudo -l | /'
+  timeout -k 5 60 su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | head -20 | sed 's/^/   sudo -l | /'
   expect SR-04 "refused (exit 3) before any secret read; on Ubuntu 26.04 by the sudo-rs rule; gate refused: exit 4" "ADDENDUM-MIG :26; MIG-R1 :24"
   CONN=("${CONN_SU[@]}"); LINES_MAX=6 tcol sr-04-sudo-log "${PRE[@]}" --secrets-output $SR/sr-04.age; CONN=("${CONN_ROOT[@]}")
   echo "   artifact present: $(ls $SR/sr-04.age 2>/dev/null | wc -l); sudo-io files after: $(sudoio)"

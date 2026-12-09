@@ -4,7 +4,7 @@ copy and fetch (OD-PREP-R1; unified in OD-PREP-R2, Owner #63 R2-M03).
 No connection is made here. The real `ssh -G` resolves the final options of
 the exact command line the drivers use, on copies of hostile configurations
 (Lima's generated one, a user alias with multiplexing, KnownHostsCommand,
-ProxyCommand, non-strict jump hops); `limactl` is a stub that only prints the
+ProxyCommand, ProxyJump: refused, M-02); `limactl` is a stub that only prints the
 instance directory. A presented host key that differs from the pinned one is
 rejected by ssh itself (StrictHostKeyChecking=yes with only the pinned file):
 that needs a real server and is an OD-MEASURE check (see
@@ -245,16 +245,29 @@ class GuestTransport(unittest.TestCase):
                 args = ["-o", o] + self.full(lima)      # first value wins: the bad one
                 self.assertEqual(self.check(args).returncode, 2)
 
-    def test_proxycommand_is_refused_and_jump_hops_must_be_strict(self):
-        self.pin("snproxied ssh-ed25519 " + KEY_A)
-        p = self.run_bash('gt_setup ssh:snproxied "%s" 120' % self.kh, GT_SSH_CONFIG=self.alias_cfg)
-        self.assertEqual(p.returncode, 2); self.assertIn("ProxyCommand", p.stderr)
-        self.pin("snjumped ssh-ed25519 " + KEY_A)
-        p = self.run_bash('gt_setup ssh:snjumped "%s" 120' % self.kh, GT_SSH_CONFIG=self.alias_cfg)
-        self.assertEqual(p.returncode, 2); self.assertIn("jump hop sloppyhop", p.stderr)
-        self.pin("snjumpok ssh-ed25519 " + KEY_A)
-        p = self.run_bash('gt_setup ssh:snjumpok "%s" 120' % self.kh, GT_SSH_CONFIG=self.alias_cfg)
-        self.assertEqual(p.returncode, 0, p.stderr)
+    def test_relays_are_refused_direct_connection_only(self):
+        # M-02 (Owner #64): no ProxyCommand and no ProxyJump at all, strict hop or not
+        for alias, word in (("snproxied", "ProxyCommand"), ("snjumped", "ProxyJump"), ("snjumpok", "ProxyJump")):
+            with self.subTest(alias=alias):
+                self.pin(alias + " ssh-ed25519 " + KEY_A)
+                p = self.run_bash('gt_setup ssh:%s "%s" 120' % (alias, self.kh), GT_SSH_CONFIG=self.alias_cfg)
+                self.assertEqual(p.returncode, 2, p.stderr)
+                self.assertIn(word + " is set: only a direct connection", p.stderr)
+        lima = os.path.join(self.lima, "ssh.config")
+        for o in ("ProxyJump=snhop", "ProxyCommand=/usr/bin/nc %h %p"):
+            with self.subTest(o=o):
+                self.assertEqual(self.check(["-o", o] + self.full(lima)).returncode, 2)
+
+    def test_ssh_alias_needs_a_dedicated_config_file(self):
+        self.pin("snguest ssh-ed25519 " + KEY_A)
+        for cfg in (None, os.path.join(self.dir, "missing.config")):
+            with self.subTest(cfg=cfg):
+                env = {} if cfg is None else {"GT_SSH_CONFIG": cfg}
+                p = self.run_bash('gt_setup ssh:snguest "%s" 120' % self.kh, **env)
+                self.assertEqual(p.returncode, 2)
+                self.assertIn("needs GT_SSH_CONFIG", p.stderr)
+        link = os.path.join(self.dir, "cfglink"); os.symlink(self.alias_cfg, link)
+        self.assertEqual(self.run_bash('gt_setup ssh:snguest "%s" 120' % self.kh, GT_SSH_CONFIG=link).returncode, 2)
 
     def test_bad_specs_and_unknown_lima_instance_are_refused(self):
         self.pin("lima-snvm ssh-ed25519 " + KEY_A)
