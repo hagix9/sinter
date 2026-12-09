@@ -189,7 +189,9 @@ class FixtureScope(unittest.TestCase):
     def test_a4h_apply_targets_only_the_synthetic_accounts(self):
         src = open(os.path.join(VM, "vm-a4h-hashes.sh")).read()
         applies = [l for l in src.splitlines() if "$S apply" in l]
-        self.assertEqual(len(applies), 2)
+        # the original pair plus the two Owner #71 $5$ applies, all on the
+        # same synthetic-account recipe (guard below runs before the first)
+        self.assertEqual(len(applies), 4)
         for l in applies:
             self.assertIn("$A4/rr/restore.yaml", l)
         self.assertIn("restore-recipe $A4/h.age", src)

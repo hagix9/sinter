@@ -108,4 +108,46 @@ echo "   OBS A4-H ${P}e5 record unchanged: $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P
 run a4-h-reapply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
 echo "   OBS A4-H re-apply CHANGED lines: $(grep -c '^CHANGED' $W/out-a4-h-reapply.txt)"
 expect A4-H "expired account and expired password stay expired after the restore (fields 3-9 as collected); \$y\$ and \$6\$ hashes restored; the \$5\$ hash not carried; re-apply changes nothing" "ADDENDUM-MIG :22"
+
+echo "== A4-\$5\$ report, no-carry and recreation (Owner #71 section 8.4; hashes by digest bool only)"
+python3 - "$A4/rr/restore-report.json" "${P}e5" <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("   OBS A4-5 report: (restore-report.json not readable)"); sys.exit(0)
+for u in d.get("users", []):
+    if u.get("name") == sys.argv[2]:
+        print("   OBS A4-5 report user: state=%s locked=%s password=%s" % (u.get("state"), u.get("locked"), u.get("password")))
+PYEOF
+U5ID=""
+for ln in $(grep -nE '^  - id: user_[0-9]+$' $A4/rr/restore.yaml | cut -d: -f1); do
+  blk=$(sed -n "${ln},$((ln+12))p" $A4/rr/restore.yaml)
+  case "$blk" in *"${P}e5"*) U5ID=$(printf '%s' "$blk" | sed -n 's/^  - id: \(user_[0-9]*\).*/\1/p' | head -1);; esac
+done
+echo "   OBS A4-5 recipe user resource for the \$5\$ account: id=${U5ID:-none}"
+if [ -n "$U5ID" ]; then
+  ln=$(grep -nE "^  - id: ${U5ID}$" $A4/rr/restore.yaml | cut -d: -f1 | head -1)
+  echo "   OBS A4-5 recipe block field names:"; sed -n "${ln},$((ln+12))p" $A4/rr/restore.yaml | grep -oE '^[[:space:]]*[a-z_]+:' | tr -d ' :' | tr '\n' ' '; echo
+  echo "   OBS A4-5 recipe block has secret ref: $(sed -n "${ln},$((ln+12))p" $A4/rr/restore.yaml | grep -c 'secret:'), has password_hash: $(sed -n "${ln},$((ln+12))p" $A4/rr/restore.yaml | grep -c 'password_hash:')"
+fi
+# Mutate the \$5\$ hash to a different \$5\$ value; a restore that does not
+# carry the format must leave the mutated record untouched (digest bool).
+printf '%s:%s\n' ${P}e5 "$(openssl passwd -5 -stdin <<< "$(openssl rand -hex 16)")" | chpasswd -e; echo "   chpasswd -5 (mutate) rc=$?"
+h2 ${P}e5 > $A4/h-${P}e5-mut.dig
+echo "   OBS A4-5 mutated differs from collected: $([ "$(cat $A4/h-${P}e5.dig)" != "$(cat $A4/h-${P}e5-mut.dig)" ] && echo yes || echo NO); fmt still: $(fs4 ${P}e5 | sed -n 's/.*fmt=\([^ ]*\).*/\1/p')"
+run a4-e5-apply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+echo "   OBS A4-5 after apply equals mutated (not restored to collected): $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P}e5-mut.dig)" ] && echo yes || echo NO); equals collected: $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P}e5.dig)" ] && echo yes || echo no)"
+# Delete the synthetic account and apply again: it must be recreated
+# without the \$5\$ hash (created locked, per the report wording).
+userdel -r ${P}e5 > /dev/null 2>&1; echo "   userdel ${P}e5 rc=$?; passwd entry now: $(getent passwd ${P}e5 >/dev/null && echo present || echo absent)"
+run a4-e5-recreate $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+if getent passwd ${P}e5 > /dev/null; then
+  echo "   OBS A4-5 recreated: yes; $(fs4 ${P}e5)"
+  echo "   OBS A4-5 recreated fmt is not \$5\$: $([ "$(fs4 ${P}e5 | sed -n 's/.*fmt=\([^ ]*\).*/\1/p')" != '$5$' ] && echo yes || echo NO)"
+else
+  echo "   OBS A4-5 recreated: NO (account absent after apply)"
+fi
+echo "   OBS A4-5 other fixture accounts still present: $(for u in ${P}ea ${P}ep ${P}ey; do getent passwd $u >/dev/null && printf '%s ' $u; done)"
+expect A4-5 "the \$5\$ account is unsupported_format in the restore report with the not-carried reason; the recipe carries no secret reference for it; apply neither restores the collected hash nor leaves the mutated one changed; a deleted account is recreated locked and without a \$5\$ hash" "Owner #71 section 8.4; src/restore_recipe.rs state_str and report password field"
 echo "A4H_DONE"
