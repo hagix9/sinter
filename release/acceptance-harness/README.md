@@ -145,16 +145,17 @@ refused), `sysctl` (`vm.dirty_expire_centisecs`, the `boot` dimension with a
 later file), `hostname`, `tuned`, `timezone`, `locale`, `kernel_module`
 (`dummy`), the shipped PostgreSQL bundle (embedded byte for byte as heredocs
 written into the work directory; PGDG over the network) and `v116-no-residue`.
-Screening exception for the embedded bundle (`SCREENING_EXCEPTIONS` in
+Screening exceptions for the embedded bundle (`SCREENING_EXCEPTIONS` in
 `release/check_acceptance_manifest.py`, applied by the release checker's scan
-and so by the publishable-harness test): the exact literals
-`download.postgresql.org` (hostname) and `postgres` (account name), in the
-bundle path `harness/acceptance-target.sh` only; reason "v1.16.0 acceptance:
-PostgreSQL bundle (PGDG) on RHEL-family targets"; approval "Owner decision
-2026-11-27"; expiry "at the completion of the v1.16.0 publication, at the
-latest 2026-12-31". It is not `sanitization.allowed_literals` (which applies
-to every file of a bundle). After 2026-12-31 (UTC) the scan reports the
-findings again; it covers no other file, category or value (tested). The
+and so by the publishable-harness test): none is recorded. The v1.16.0
+exception (the literals `download.postgresql.org` and `postgres` in
+`harness/acceptance-target.sh`, "at the completion of the v1.16.0
+publication, at the latest 2026-12-31") lapsed with the v1.16.0 publication
+and was removed, not carried over (v1.18.0 OD-PREP). Until the Owner approves
+a new one, the scan reports those literals in that file (tested), so this
+harness cannot be bundled as release evidence. The mechanism (exact file,
+category and value; fails closed after its expiry) is tested with a synthetic
+record. The
 published logs must pass the scan without any exception (tested: every
 label's stand-in log after `sanitize.py`).
 

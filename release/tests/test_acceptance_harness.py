@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -459,13 +460,20 @@ def screen(checker, text, name, today):
     return errors
 
 
-RECORD = ({
+# A synthetic exception record: the mechanism is tested with it, never with a
+# real entry (none is recorded, see the checker).
+FIXTURE = ({
     "path": "harness/acceptance-target.sh",
     "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-    "reason": "v1.16.0 acceptance: PostgreSQL bundle (PGDG) on RHEL-family targets",
-    "approval": "Owner decision 2026-11-27",
-    "expiry": "at the completion of the v1.16.0 publication, at the latest 2026-12-31",
+    "reason": "test fixture",
+    "approval": "test fixture",
+    "expiry": "test fixture, at the latest 2026-12-31",
     "expires": "2026-12-31"},)
+
+# The PostgreSQL bundle embedded in acceptance-target.sh names the PGDG host
+# and the `postgres` account. With no recorded exception the checker reports
+# exactly these (category, literal) pairs and nothing else.
+PGDG = {("hostname", "download.postgresql.org"), ("username", "postgres")}
 
 
 class PublishableHarness(unittest.TestCase):
@@ -478,31 +486,38 @@ class PublishableHarness(unittest.TestCase):
     def test_bundled_harness_files_pass_the_checker_scan(self):
         checker = load_checker()
         for name in self.BUNDLED:
+            if name == "acceptance-target.sh":
+                continue   # see the next test: refused until an exception is approved
             with self.subTest(file=name):
                 errors = []
                 checker.scan(read(os.path.join(HARNESS, name)), f"harness/{name}", set(), set(), errors)
                 self.assertEqual(errors, [])
 
-    def test_the_exception_record_is_exact_and_needed(self):
+    def test_no_exception_is_recorded_and_the_pgdg_literals_are_reported(self):
         checker = load_checker()
-        self.assertEqual(checker.SCREENING_EXCEPTIONS, RECORD)
+        self.assertEqual(checker.SCREENING_EXCEPTIONS, ())
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
-        saved = checker.SCREENING_EXCEPTIONS
-        try:
-            checker.SCREENING_EXCEPTIONS = ()
-            self.assertNotEqual(screen(checker, text, "acceptance-target.sh", datetime.date(2026, 11, 27)), [])
-        finally:
-            checker.SCREENING_EXCEPTIONS = saved
+        lines = text.splitlines()
+        for day in (datetime.date(2026, 12, 9), datetime.date(2026, 12, 31)):
+            errors = screen(checker, text, "acceptance-target.sh", day)
+            self.assertEqual(len(errors), 6, errors)
+            for e in errors:
+                m = re.fullmatch(r"harness/acceptance-target\.sh:(\d+): sensitive content \((\w+)\)", e)
+                self.assertTrue(m, e)
+                line, cat = lines[int(m.group(1)) - 1], m.group(2)
+                self.assertTrue(any(c == cat and v in line for c, v in PGDG), e)
 
-    def test_the_exception_fails_closed_after_its_expiry(self):
+    def test_an_exception_record_is_exact_and_fails_closed_after_its_expiry(self):
         checker = load_checker()
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
+        checker.SCREENING_EXCEPTIONS = FIXTURE
         self.assertEqual(screen(checker, text, "acceptance-target.sh", datetime.date(2026, 12, 31)), [])
         late = screen(checker, text, "acceptance-target.sh", datetime.date(2027, 1, 1))
         self.assertTrue(late and all(e.endswith(("(hostname)", "(username)")) for e in late), late)
 
-    def test_the_exception_covers_only_its_file_categories_and_values(self):
+    def test_an_exception_covers_only_its_file_categories_and_values(self):
         checker = load_checker()
+        checker.SCREENING_EXCEPTIONS = FIXTURE
         day = datetime.date(2026, 11, 27)
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         for where in ("harness/run-target.sh", "harness/README.md", "logs/rocky9.log", "acceptance-target.sh",

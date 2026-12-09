@@ -396,16 +396,13 @@ def _is_finding(kind, value, labels):
 # the expiry date (UTC); afterwards, and everywhere else, the scan reports it
 # as before. This is not sanitization.allowed_literals, which applies to every
 # file of a bundle.
-SCREENING_EXCEPTIONS = (
-    {
-        "path": "harness/acceptance-target.sh",   # release/acceptance-harness/acceptance-target.sh
-        "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-        "reason": "v1.16.0 acceptance: PostgreSQL bundle (PGDG) on RHEL-family targets",
-        "approval": "Owner decision 2026-11-27",
-        "expiry": "at the completion of the v1.16.0 publication, at the latest 2026-12-31",
-        "expires": "2026-12-31",
-    },
-)
+#
+# None is recorded. The v1.16.0 exception (PGDG host name and `postgres`
+# account in harness/acceptance-target.sh, "at the completion of the v1.16.0
+# publication, at the latest 2026-12-31") lapsed when v1.16.0 was published
+# and was removed rather than carried over (v1.18.0 OD-PREP). A new one needs
+# its own Owner approval; until then the scan reports those literals.
+SCREENING_EXCEPTIONS = ()
 
 
 def _screening_exempt(where, cat, value, today):
