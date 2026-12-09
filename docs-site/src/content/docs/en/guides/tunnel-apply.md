@@ -294,7 +294,8 @@ refuses to run on any deviation.
 4. **Result**. From MCP: `sinter_get_request`, `sinter_get_run`,
    `sinter_list_runs`. On the controller: `sinter runs list`, `sinter runs
    show <run-id>` (`--full` as root or `sinter-runner` for details that
-   tunnel-facing views never show).
+   tunnel-facing views never show). `sinter_get_run` identifies a run by its
+   run id; it does not return the approval digest.
 
 | Run state | Meaning |
 |---|---|

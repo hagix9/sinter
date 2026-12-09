@@ -292,7 +292,8 @@ runner、operate プロファイル、承認者 CLI は、起動のたびにス�
 4. **結果**。MCP から: `sinter_get_request`、`sinter_get_run`、
    `sinter_list_runs`。controller で: `sinter runs list`、
    `sinter runs show <run-id>`（root または `sinter-runner` は `--full` で、
-   tunnel 側の表示には決して出さない詳細も見られる）。
+   tunnel 側の表示には決して出さない詳細も見られる）。`sinter_get_run` は
+   実行を run id で示し、承認 digest は返しません。
 
 | 実行の状態 | 意味 |
 |---|---|

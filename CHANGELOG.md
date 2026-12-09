@@ -385,6 +385,12 @@ All notable changes to Sinter are documented in this file.
 
 ### Changed
 
+- **`sinter_get_run` no longer returns `approval_digest` (v1.18.0, OD-C69-DIGEST-1).** The MCP
+  response keeps the run id, state, progress, result and errors; the approval digest stays only in
+  the controller's internal records (approval files, signatures, cancellation, runner ledger,
+  `runs/<id>/public/state.json`). No shortened digest field is added. A client that read
+  `approval_digest` tracks the run by `run.run_id` (ADR 0005 §12.3).
+
 - **A list or map interpolated into a template is an error (v1.18.0 T1).** A template body
   that was a single `{{ }}` whose value is a list or a map used to publish an empty file; it now
   fails (`interpolated value must be a scalar`), like the same interpolation inside other text

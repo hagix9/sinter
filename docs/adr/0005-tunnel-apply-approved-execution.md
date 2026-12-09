@@ -106,7 +106,7 @@ MCP configuration; `serve` passes the profile only if configured).
 | `sinter_validate_manifest`, `sinter_plan`, `sinter_plan_host`, `sinter_audit_host` | read-only (existing) | unchanged boundary tests |
 | `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix and the exact human instruction for approval (expiry is chosen by the approver, §10) |
 | `sinter_get_request`, `sinter_list_requests` | none | status, digest, policy findings |
-| `sinter_get_run`, `sinter_list_runs` | none | state, progress (resources done/total, current resource id, timestamps), final result (redacted like plan output), history |
+| `sinter_get_run`, `sinter_list_runs` | none | state, progress (resources done/total, current resource id, timestamps), final result (redacted like plan output), history; since v1.18.0 `sinter_get_run` does not return `approval_digest` (§12.3) |
 | `sinter_withdraw_request` | none | withdraws a request that is **not yet approved** (§4.5); nothing else |
 | `sinter_request_cancel` | none | records a cancellation *wish* for an approved or running run; it has **no effect** until the Owner confirms it out of band (§4.5) |
 | `sinter_list_backups` | read-only | backup paths/run ids recorded by runs; content never returned |
@@ -730,3 +730,33 @@ decisions.
 The documentation-site pages for MCP, Skills and Tunnel Apply (EN and JA)
 were written for v1.17.0 (`docs-site/src/content/docs/{en,ja}/guides/`);
 they are published with the release, not before.
+
+### 12.3 `approval_digest` is not returned by `sinter_get_run` (v1.18.0, OD-C69-DIGEST-1)
+
+Owner decision (Sinter #70, option (c)): the MCP response of
+`sinter_get_run` no longer contains the `approval_digest` field. No
+shortened digest replaces it; an MCP client tracks a run by its run id (the
+first 32 hex digits of the digest, returned as before as `run.run_id`).
+
+- **Contract.** `tools::RUN_WITHHELD_FIELDS` lists the fields the MCP view
+  of a run state or result removes (`approval_digest` only). The stored
+  state is not changed; only the response is built without the field.
+  State, progress, result, events and errors are returned as before.
+- **Unchanged (internal).** The approval body, signatures and their
+  verification, approval file names (`approvals/<digest>.{json,sig}`), the
+  used marker, the cancellation body and its signature check, the runner
+  ledger, the run id derivation, the 16-digit confirmation on the approver's
+  terminal, and the local `runs/<id>/public/state.json` (read by
+  `sinter-runview` and `sinter runs show` on the controller) keep the full
+  digest.
+- **Authority.** A public identifier is never an approval authority: a
+  cancellation takes effect only with the approval directory's body and an
+  allowed signer's signature (`sshsig::check`); knowing a digest or a run id
+  grants nothing.
+- **Other tools.** `sinter_get_request`, `sinter_list_requests`,
+  `sinter_list_runs` and `sinter_list_backups` did not return the digest and
+  still do not (test `c70_get_run_never_returns_the_approval_digest`).
+- **Clients.** No client in this repository reads the field. Whether an
+  external client reads it has not been verified; it is therefore not
+  claimed compatible (an external client that read `approval_digest` must
+  use `run.run_id`).
