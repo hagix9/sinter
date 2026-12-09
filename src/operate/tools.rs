@@ -170,6 +170,25 @@ pub fn open_checked(
     })
 }
 
+/// Fields of the run state and result that `sinter_get_run` never returns
+/// (v1.18.0 OD-C69-DIGEST-1, Owner decision (c)). The approval digest stays
+/// in the internal records (`public/state.json` for sinter-runview, the
+/// runner ledger, the approval file names, the signatures and the
+/// cancellation body); an MCP client tracks a run by its run id, which is
+/// returned unchanged. No shortened digest field replaces it.
+pub const RUN_WITHHELD_FIELDS: &[&str] = &["approval_digest"];
+
+/// The MCP view of a run state or result: the stored JSON without the
+/// withheld fields. Only the response is changed, never the stored state.
+fn public_run(mut v: J) -> J {
+    if let Some(o) = v.as_object_mut() {
+        for k in RUN_WITHHELD_FIELDS {
+            o.remove(*k);
+        }
+    }
+    v
+}
+
 /// Tool names of the operate profile (added to the eight read-only tools).
 pub const NAMES: &[&str] = &[
     "sinter_list_inventory",
@@ -319,7 +338,7 @@ pub fn call(
                     }
                 }
             }
-            Ok(json!({"run": state, "result": result}))
+            Ok(json!({"run": public_run(state), "result": result.map(public_run)}))
         }
         "sinter_list_runs" => {
             only(args, &[])?;

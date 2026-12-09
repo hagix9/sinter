@@ -362,6 +362,85 @@ fn outcome_state(o: &[(String, Outcome)], d: &str) -> String {
 // End to end
 // ---------------------------------------------------------------------------
 
+// v1.18.0 OD-C69-DIGEST-1 (Owner decision (c)): `sinter_get_run` returns no
+// `approval_digest` and no other form of it; the run id tracks the run. The
+// internal records keep the full digest (public/state.json for
+// sinter-runview, the runner ledger, the approval file names).
+#[test]
+fn c70_get_run_never_returns_the_approval_digest() {
+    let e = env();
+    let st = e.mcp();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+    let run = e.call(&st, "sinter_get_run", json!({"run_id": &d[..32]}));
+    assert_eq!(run["_is_error"], false, "{}", run);
+    let raw = run["_raw"].as_str().unwrap();
+    // The field is gone from the run and the result, and no shortened or
+    // full form of the digest beyond the run id is in the response.
+    assert!(
+        run["run"].get("approval_digest").is_none(),
+        "{}",
+        run["run"]
+    );
+    assert!(run["result"].get("approval_digest").is_none());
+    assert!(!raw.contains("approval_digest"), "{}", raw);
+    assert!(!raw.contains(&d[32..]), "no digest digit after the run id");
+    assert!(!raw.contains(&d), "no full digest");
+    // The run id still tracks the run; state, progress and result are kept.
+    assert_eq!(run["run"]["run_id"], json!(&d[..32]));
+    assert_eq!(run["run"]["state"], "succeeded");
+    assert_eq!(run["run"]["current"]["done"], json!(2));
+    assert!(run["result"]["hosts"].is_array());
+    // Field set: exactly the internal state's fields minus the withheld one.
+    let internal = e.state(&d);
+    assert_eq!(
+        internal["approval_digest"],
+        json!(&d),
+        "internal state unchanged"
+    );
+    let mut want: Vec<String> = internal.as_object().unwrap().keys().cloned().collect();
+    want.retain(|k| !tools::RUN_WITHHELD_FIELDS.contains(&k.as_str()));
+    want.sort();
+    let mut got: Vec<String> = run["run"].as_object().unwrap().keys().cloned().collect();
+    got.sort();
+    assert_eq!(got, want);
+    // Reading through MCP does not change the stored state.
+    let again = e.state(&d);
+    assert_eq!(again, internal);
+    // The runner ledger keeps the full digest, and its chain verifies; the
+    // run id found in MCP matches the ledger's claimed event.
+    let lt = std::fs::read_to_string(e.file("ledger/runner.jsonl")).unwrap();
+    assert!(lt.contains(&d));
+    super::ledger::verify_text(&lt).unwrap();
+    assert!(lt
+        .lines()
+        .any(|l| l.contains("\"claimed\"") && l.contains(&format!("\"run_id\":\"{}\"", &d[..32]))));
+    // The approval files keep their names (the digest).
+    assert!(e.file(&format!("approvals/{}.json", d)).exists());
+    // No other operate tool returns the digest either.
+    for (tool, args) in [
+        ("sinter_get_request", json!({"request_id": id})),
+        ("sinter_list_requests", json!({})),
+        ("sinter_list_runs", json!({})),
+        ("sinter_list_backups", json!({})),
+    ] {
+        let v = e.call(&st, tool, args);
+        let t = v["_raw"].as_str().unwrap();
+        assert!(
+            !t.contains(&d[32..]) && !t.contains("approval_digest"),
+            "{} returns the digest",
+            tool
+        );
+    }
+}
+
+#[test]
+fn c70_withheld_fields_are_only_the_approval_digest() {
+    assert_eq!(tools::RUN_WITHHELD_FIELDS, &["approval_digest"]);
+}
+
 #[test]
 fn e2e_request_approve_run_result() {
     let e = env();
