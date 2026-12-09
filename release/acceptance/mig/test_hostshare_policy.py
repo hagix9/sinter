@@ -288,11 +288,12 @@ class FakeHost:
     start_mode / stop_mode per VM: ok | fail | raise | raise-but-started |
     fail-but-started; gather_fail: set of call indexes (1-based) that raise."""
     def __init__(self, plan=PLAN, base=None, lock_ok=True, mutex_ok=True, start_mode=None, stop_mode=None,
-                 gather_fail=(), gather_hook=None, ssh_ok=True, ids=None, update_ok=True):
+                 gather_fail=(), gather_hook=None, ssh_ok=True, ids=None, update_ok=True, mutex_release="ok"):
         self.plan, self.calls = plan, []
         self.state = {"sinter-odm-r10c": "Off", "sinter-odm-r10c-b": "Off"}
         self.base = base or {}
         self.lock_ok, self.mutex_ok, self.update_ok, self.ssh = lock_ok, mutex_ok, update_ok, ssh_ok
+        self.mutex_release_mode = mutex_release
         self.start_mode, self.stop_mode = start_mode or {}, stop_mode or {}
         self.gather_fail, self.gather_hook, self.ngather = set(gather_fail), gather_hook, 0
         self.ids = dict(ids or IDS)
@@ -327,6 +328,14 @@ class FakeHost:
 
     def mutex_release(self, run):
         self.calls.append("mutex-")
+        m = self.mutex_release_mode
+        if m == "raise":
+            raise TimeoutError("synthetic mutex release failure")
+        if m == "fail":          # release refused, our mutex stays
+            return False
+        if m == "not-ours":      # the mutex names another run by release time
+            self.mutex = "other-run-9"
+            return False
         if self.mutex == run:
             self.mutex = None
         return True
@@ -615,9 +624,13 @@ class Session(unittest.TestCase):
         block.set()
         self.assertEqual(r.outcome, "vm-state-unknown")
         self.assertTrue(any_in("monitor thread did not end", r.reasons), r.reasons)
+        self.assertEqual(h.stops(), [])  # #71 HIGH-01: no confirmed thread end, no stop
         self.assertTrue(h.locked)
 
     def test_h02_work_that_ignores_abort_keeps_lock(self):
+        # Owner #71 HIGH-01: the work thread outlived the abort grace, so
+        # cleanup must not stop the VM at all; the VM stays up under the
+        # kept lock (recovery-needed), nothing is force-stopped.
         h = FakeHost(gather_fail={3})
         release = threading.Event()
 
@@ -627,8 +640,9 @@ class Session(unittest.TestCase):
         release.set()
         self.assertEqual(r.outcome, "vm-state-unknown")
         self.assertTrue(any_in("did not end within", r.reasons), r.reasons)
-        self.assertEqual(h.stops(), ["stop sinter-odm-r10c"])  # our own VM: the safe end of the test
+        self.assertEqual(h.stops(), [])
         self.assertTrue(h.locked)
+        self.assertEqual(h.lock_state, "recovery-needed")
 
     def test_h02_work_and_monitor_ending_together_stop_once(self):
         def low_mem(host):
@@ -642,6 +656,71 @@ class Session(unittest.TestCase):
         self.assertIn(r.outcome, ("done", "monitor-stop"))
         self.assertEqual(h.stops(), ["stop sinter-odm-r10c"])  # exactly one stop, by the cleanup
         self.assertTrue(r.lock_released)
+
+    # ---- Owner #71 HIGH-01: unconfirmed work end means no VM stop ----
+    def test_high01_remote_work_end_unknown_means_no_stop(self):
+        h = FakeHost()
+
+        def work(ctx):
+            ctx.register_remote("synthetic remote command")
+            # returns without confirming the remote end: unknown, not done
+        r = self.run_session(h, work, monitor_every=30)
+        self.assertEqual(r.outcome, "vm-state-unknown")
+        self.assertEqual(h.stops(), [])
+        self.assertTrue(any_in("remote work not confirmed", r.reasons), r.reasons)
+        self.assertTrue(h.locked)
+        self.assertEqual(h.lock_state, "recovery-needed")
+        self.assertFalse(r.lock_released)
+
+    def test_high01_remote_work_confirmed_finished_allows_normal_cleanup(self):
+        h = FakeHost()
+
+        def work(ctx):
+            token = ctx.register_remote("synthetic remote command")
+            ctx.remote_finished(token)
+        r = self.run_session(h, work, monitor_every=30)
+        self.assertEqual(r.outcome, "done", r.reasons)
+        self.assertEqual(h.stops(), ["stop sinter-odm-r10c"])
+        self.assertTrue(r.lock_released)
+
+    def test_high01_work_ending_before_abort_grace_is_cleaned_up(self):
+        # abort notified, then the work ends cooperatively: normal cleanup
+        h = FakeHost(gather_fail={3})
+        steps = []
+        r = self.run_session(h, self.slow_work(steps), work_abort_grace=5)
+        self.assertEqual(r.outcome, "monitor-stop")
+        self.assertLess(len(steps), 200)
+        self.assertEqual(h.stops(), ["stop sinter-odm-r10c"])
+        self.assertTrue(r.lock_released)
+
+    # ---- Owner #71 MEDIUM-02: unconfirmed mutex release means no start ----
+    def test_m02_mutex_release_failure_starts_no_vm(self):
+        for mode in ("fail", "raise"):
+            h = FakeHost(mutex_release=mode)
+            r = self.run_session(h)
+            self.assertEqual(r.outcome, "mutex-release-failed", (mode, r.reasons))
+            self.assertFalse(any(c.startswith("start") for c in h.calls), (mode, h.calls))
+            self.assertEqual(h.stops(), [], mode)
+            self.assertEqual(h.mutex, RUN, mode)  # our mutex record stays for recovery
+            self.assertTrue(h.locked, mode)
+            self.assertEqual(h.lock_state, "recovery-needed", mode)
+            self.assertFalse(r.lock_released, mode)
+
+    def test_m02_mutex_ownership_mismatch_starts_no_vm(self):
+        h = FakeHost(mutex_release="not-ours")  # at release time it names another run
+        r = self.run_session(h)
+        self.assertEqual(r.outcome, "mutex-release-failed", r.reasons)
+        self.assertFalse(any(c.startswith("start") for c in h.calls))
+        self.assertEqual(h.mutex, "other-run-9")  # another run's mutex untouched
+        self.assertTrue(h.locked)
+        self.assertEqual(h.lock_state, "recovery-needed")
+
+    def test_m02_normal_mutex_release_is_the_only_path_to_start(self):
+        h = FakeHost()
+        r = self.run_session(h)
+        self.assertEqual(r.outcome, "done", r.reasons)
+        self.assertLess(h.calls.index("mutex-"), h.calls.index("start sinter-odm-r10c"))
+        self.assertIsNone(h.mutex)
 
     def test_forbidden_stop_targets_never_receive_a_stop(self):
         """Over every scenario above: no stop for another project's VM, a VM
@@ -762,6 +841,22 @@ class Contention(unittest.TestCase):
         self.assertEqual(h.stops(), [])
         self.assertNotIn("sinter.lock", shared.locks)       # our lock released, A's kept
         self.assertIn("nagi.lock", shared.locks)
+
+    def test_high01_recovery_needed_lock_is_never_auto_released(self):
+        # Owner #71 HIGH-01: a new session sees our own lock in state
+        # recovery-needed; it refuses (lock-held) and leaves the lock and
+        # its state exactly as they were for console recovery.
+        shared = SharedDir()
+        shared.locks["sinter.lock"] = {"project_id": "sinter", "run_id": "odm-c71-old",
+                                       "reserved_vms": ["sinter-odm-r10c"], "reserved_mem_gib": 6,
+                                       "state": "recovery-needed"}
+        h = ProjectHost(shared, RUN)
+        r = hs.Session(h, PLAN, monitor_every=0.05).run(work_ok)
+        self.assertEqual(r.outcome, "lock-held")
+        self.assertEqual(h.stops(), [])
+        self.assertNotIn("unlock", h.calls)
+        self.assertEqual(shared.locks["sinter.lock"]["state"], "recovery-needed")
+        self.assertEqual(shared.locks["sinter.lock"]["run_id"], "odm-c71-old")
 
     def test_concurrent_sessions_serialise_on_the_mutex(self):
         shared = SharedDir()

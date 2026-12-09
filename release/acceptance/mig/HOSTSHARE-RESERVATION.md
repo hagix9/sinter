@@ -38,7 +38,12 @@ cannot know the reservation). Other lines are allowed and ignored.
 
 Owner and state check: the `run_id` and `project_id` name the run; the
 project's own agent confirms the run is alive (its process, its VMs by
-name and VM id). Nobody else infers ownership from age.
+name and VM id). Nobody else infers ownership from age. Ownership of a
+lock or the mutex is the pair (`project_id`, `run_id`), each exactly
+once (Owner #71 MEDIUM-01): the same `run_id` under another `project_id`
+is never ownership, and missing, duplicate or unreadable ownership
+fields fail closed (NOT-OURS). No action force-takes or force-removes a
+lock or mutex whose ownership is unclear.
 
 ## 3. Protocol for a normal (non-exclusive) run
 

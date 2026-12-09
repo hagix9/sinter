@@ -2,16 +2,20 @@
 # section 5; contract text: ../HOSTSHARE-RESERVATION.md). Usable by any
 # project: only the project's own lock file and the shared short-lived mutex
 # are created, changed or removed, and only when they name the caller's
-# run id. Another project's lock is never changed or removed; a stale lock or
-# mutex is never removed by age (report it; its owner recovers it).
+# project id AND run id (Owner #71 MEDIUM-01: the same run id under a
+# different project id is never this caller's ownership). Missing,
+# malformed (duplicate key) or unreadable ownership information is
+# NOT-OURS (fail closed). Another project's lock or mutex is never changed
+# or removed; a stale lock or mutex is never removed by age or force-taken
+# (report it; its owner recovers it).
 #
 #   -Action lock          create <LockDir>\<Project>.lock (exclusive create) with
 #                         the contract fields, state=reserving
-#   -Action update        set state= in our own lock (run id must match)
-#   -Action unlock        remove our own lock (run id must match)
+#   -Action update        set state= in our own lock (project + run must match)
+#   -Action unlock        remove our own lock (project + run must match)
 #   -Action mutex-acquire create <LockDir>\reserve.mutex (exclusive create),
 #                         retrying for at most -WaitS seconds
-#   -Action mutex-release remove reserve.mutex if it names our run id
+#   -Action mutex-release remove reserve.mutex if it names our project + run
 # Prints one result word (LOCK-OK, LOCK-HELD, UPDATED, RELEASED, ABSENT,
 # MUTEX-OK, MUTEX-BUSY, NOT-OURS, BAD-INPUT); exit 0 on success, 3 otherwise.
 param(
@@ -32,9 +36,17 @@ function Write-New([string]$path, [string]$text) {
   $fs=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try { $b=[Text.Encoding]::ASCII.GetBytes($text); $fs.Write($b,0,$b.Length); $fs.Flush($true) } finally { $fs.Close() }
 }
-function Names-Run([string]$path) {
-  $r=@(Get-Content -LiteralPath $path -TotalCount 200 | ? { $_ -match '^run_id=' })
-  return ($r.Count -eq 1 -and ($r[0] -replace '^run_id=','').Trim() -ceq $RunId)
+function Names-Owner([string]$path) {
+  # Ownership is the pair (project_id, run_id), each exactly once, matched
+  # case-sensitively. Anything else - a missing line, a duplicate, another
+  # project with the same run id, an unreadable file - is not ours.
+  $lines=$null
+  try { $lines=@(Get-Content -LiteralPath $path -TotalCount 200) } catch { return $false }
+  $p=@($lines | ? { $_ -match '^project_id=' })
+  $r=@($lines | ? { $_ -match '^run_id=' })
+  return ($p.Count -eq 1 -and $r.Count -eq 1 -and
+          (($p[0] -replace '^project_id=','').Trim() -ceq $Project) -and
+          (($r[0] -replace '^run_id=','').Trim() -ceq $RunId))
 }
 $now=(Get-Date).ToUniversalTime().ToString('o')
 switch ($Action) {
@@ -48,7 +60,7 @@ switch ($Action) {
   'update' {
     if ($State -notmatch '^(reserving|active|releasing|recovery-needed)$') { 'BAD-INPUT'; exit 3 }
     if (-not (Test-Path -LiteralPath $lock)) { 'ABSENT'; exit 3 }
-    if (-not (Names-Run $lock)) { 'NOT-OURS'; exit 3 }
+    if (-not (Names-Owner $lock)) { 'NOT-OURS'; exit 3 }
     $lines=@(Get-Content -LiteralPath $lock | ? { $_ -notmatch '^state=' -and $_ -notmatch '^state_utc=' })
     $t=(($lines + "state=$State" + "state_utc=$now") -join "`r`n") + "`r`n"
     $fs=[IO.File]::Open($lock,[IO.FileMode]::Truncate,[IO.FileAccess]::Write,[IO.FileShare]::None)
@@ -57,7 +69,7 @@ switch ($Action) {
   }
   'unlock' {
     if (-not (Test-Path -LiteralPath $lock)) { 'ABSENT'; exit 0 }
-    if (-not (Names-Run $lock)) { 'NOT-OURS'; exit 3 }
+    if (-not (Names-Owner $lock)) { 'NOT-OURS'; exit 3 }
     Remove-Item -LiteralPath $lock; 'RELEASED'; exit 0
   }
   'mutex-acquire' {
@@ -71,7 +83,7 @@ switch ($Action) {
   }
   'mutex-release' {
     if (-not (Test-Path -LiteralPath $mutex)) { 'ABSENT'; exit 0 }
-    if (-not (Names-Run $mutex)) { 'NOT-OURS'; exit 3 }
+    if (-not (Names-Owner $mutex)) { 'NOT-OURS'; exit 3 }
     Remove-Item -LiteralPath $mutex; 'RELEASED'; exit 0
   }
 }

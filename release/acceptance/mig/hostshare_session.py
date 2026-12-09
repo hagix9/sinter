@@ -28,10 +28,23 @@ Order:
      confirmed Off, no start result is unresolved, and both the monitor and
      the work threads have ended. Otherwise the lock (and the reservation) is
      KEPT with state recovery-needed and the reasons are reported.
+     If the work thread, the monitor thread, or any remote/subprocess work
+     the work registered (ctx.register_remote) has NOT confirmed its end,
+     cleanup does not stop any VM at all (Owner #71 HIGH-01): the owned VMs
+     stay up, the lock and the reservation are KEPT in state
+     recovery-needed, and nothing is force-stopped or force-unlocked. The
+     end of the local work thread alone is never proof that registered
+     remote work ended.
 
 Never stops a VM that is not in the plan, a VM that was not Off before the
 start, a VM whose start was never attempted, a VM whose identity differs, or
 a VM whose ownership cannot be established. No wait is unbounded.
+
+The reservation mutex must be RELEASED before any VM is started. If the
+release fails, raises, or its ownership cannot be confirmed, no VM is
+started, the lock is KEPT in state recovery-needed, and the outcome is
+mutex-release-failed (Owner #71 MEDIUM-02). A new session never clears a
+recovery-needed lock by itself (Owner #71 HIGH-01).
 
 The host object provides lock(run_id, reservation), update_lock(run_id,
 state), unlock(run_id), mutex_acquire(run_id, wait_s), mutex_release(run_id),
@@ -55,13 +68,42 @@ class Result:
 
 
 class Context:
-    """Handed to the work: check() before every new step or change."""
+    """Handed to the work: check() before every new step or change.
+
+    Remote or subprocess work the work launches must be registered with
+    register_remote(label) before it starts and marked finished with
+    remote_finished(token) only after its end is confirmed (the process
+    was waited for, the remote command's completion was observed). The
+    local work thread ending is not proof that registered remote work
+    ended: cleanup refuses every VM stop while any token is pending
+    (Owner #71 HIGH-01).
+    """
     def __init__(self):
         self.abort = threading.Event()
+        self._remote = {}
+        self._remote_lock = threading.Lock()
+        self._remote_seq = 0
 
     def check(self):
         if self.abort.is_set():
             raise Aborted("safe stop requested by the monitor")
+
+    def register_remote(self, label):
+        with self._remote_lock:
+            self._remote_seq += 1
+            token = self._remote_seq
+            self._remote[token] = str(label)
+            return token
+
+    def remote_finished(self, token):
+        with self._remote_lock:
+            if token not in self._remote:
+                raise ValueError("unknown remote-work token")
+            del self._remote[token]
+
+    def pending_remote(self):
+        with self._remote_lock:
+            return sorted(self._remote.values())
 
 
 class Session:
@@ -78,6 +120,7 @@ class Session:
         self.owned = set()       # started by this session, identity verified
         self.unresolved = set()  # start result unknown and state not determinable
         self.stops = []
+        self.mutex_release_failed = False  # release result unknown/failed: never start (MEDIUM-02)
 
     def note(self, s):
         self.log.append("%s %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), s))
@@ -188,6 +231,11 @@ class Session:
                 return "precheck-failed"
         finally:
             self.release_mutex(run_id)
+        if self.mutex_release_failed:
+            # Owner #71 MEDIUM-02: the reservation state is not settled, so
+            # no VM may be started. run() keeps the lock (recovery-needed).
+            self.add_reason("reservation mutex release not confirmed before the start: no VM started")
+            return "mutex-release-failed"
         if not self.start_all():
             return "start-failed"
         try:
@@ -208,11 +256,20 @@ class Session:
         return self.run_work(work)
 
     def release_mutex(self, run_id):
+        """Release the reservation mutex; return True only when the host
+        confirms the release. Any other result (False, not-ours, exception)
+        sets mutex_release_failed, which blocks every VM start and keeps
+        the lock in recovery-needed (Owner #71 MEDIUM-02)."""
         try:
-            if not self.host.mutex_release(run_id):
-                self.add_reason("reservation mutex not released (recovery: remove only if it names this run)")
+            ok = bool(self.host.mutex_release(run_id))
         except Exception as e:
+            self.mutex_release_failed = True
             self.add_reason("reservation mutex release failed: %s" % e.__class__.__name__)
+            return False
+        if not ok:
+            self.mutex_release_failed = True
+            self.add_reason("reservation mutex not released (recovery: remove only if it names this run)")
+        return ok
 
     def run_work(self, work):
         result = {}
@@ -251,10 +308,25 @@ class Session:
             mt.join(timeout=self.monitor_join)
             if mt.is_alive():
                 threads_ok = False
-                self.add_reason("monitor thread did not end (bounded join %ss)" % self.monitor_join)
+                self.add_reason("monitor thread did not end (bounded join %ss): owned VMs are NOT stopped" % self.monitor_join)
         wt = getattr(self, "work_thread", None)
         if wt is not None and wt.is_alive():
             threads_ok = False
+            self.add_reason("work thread did not end: owned VMs are NOT stopped")
+        pending = self.ctx.pending_remote()
+        if pending:
+            # The local thread ending does not prove registered remote or
+            # subprocess work ended (Owner #71 HIGH-01).
+            threads_ok = False
+            self.add_reason("end of registered remote work not confirmed (%s): owned VMs are NOT stopped"
+                            % ", ".join(pending))
+        if not threads_ok:
+            # No stop of any kind: a stop could cut a change, a restore or
+            # evidence collection short. The owned VMs stay up, and run()
+            # keeps the lock and reservation in state recovery-needed.
+            # Nothing is force-stopped or force-unlocked here.
+            self.note("work/monitor/remote end not confirmed: no VM stop; lock and reservation KEPT (recovery-needed)")
+            return False
         all_off = True
         for vm in [v for v in self.plan["vms"] if v in self.owned]:
             vid = self.pre[vm][0]
@@ -303,7 +375,7 @@ class Session:
         finally:
             clean = self.cleanup()
             released = False
-            if clean:
+            if clean and not self.mutex_release_failed:
                 try:
                     released = bool(self.host.unlock(run_id))
                 except Exception as e:
@@ -318,7 +390,11 @@ class Session:
                 except Exception:
                     pass
                 self.add_reason("outcome before cleanup: %s" % outcome)
-                if clean:
+                if self.mutex_release_failed:
+                    # The reservation state is unsettled; keep our own
+                    # reservation for recovery and touch nothing else.
+                    outcome = "mutex-release-failed"
+                elif clean:
                     outcome = "lock-release-failed"
                 else:
                     outcome = "vm-state-unknown"
