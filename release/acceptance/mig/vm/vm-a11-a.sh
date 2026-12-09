@@ -60,12 +60,16 @@ echo "== record of the host key (MIGCLOSE :43 condition 3 compares with this)"
 if [ $IS_EL = 1 ]; then stat -c '%a %U:%G %C' $HKF > $A/export/hk-record; else stat -c '%a %U:%G -' $HKF > $A/export/hk-record; selinux_na "SELinux context of $HKF"; fi
 echo "   mode owner:group context: $(cat $A/export/hk-record)"
 sha256sum < $HKF | cut -c1-64 > $A/export/hk-bytes.sha; echo "   key byte digest recorded in the export only (not printed)"
+# the public half is collected and recorded too (Owner #68 M-03): the pair is restored together
+if [ $IS_EL = 1 ]; then stat -c '%a %U:%G %C' $HKF.pub > $A/export/hk-pub-record; else stat -c '%a %U:%G -' $HKF.pub > $A/export/hk-pub-record; fi
+sha256sum < $HKF.pub | cut -c1-64 > $A/export/hk-pub-bytes.sha
+echo "   $HKF.pub mode owner:group context: $(cat $A/export/hk-pub-record) ; pair: private key matches .pub: $([ "$(ssh-keygen -y -f $HKF | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 $HKF.pub)" ] && echo yes || echo NO)"
 echo "== synthetic canary directory $CD"
 mkdir -m 0755 $CD
 CAN="SNMIGE-A11-CANARY-$(openssl rand -hex 8)"; printf '%s\n' "$CAN" > $A/export/canary.value
 printf 'token = %s\n' "$CAN" > $CD/canary.conf; chmod 0640 $CD/canary.conf; unset CAN
-echo "== collection (label snmige-src, purpose restore; host key + canary directory)"
-cmd="$S discover snmige-src --inventory $A/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $HKF --include-secret $CD --secrets-output $A/export/hk.age; echo SINTER_EXIT=\$?"
+echo "== collection (label snmige-src, purpose restore; host key pair + canary directory)"
+cmd="$S discover snmige-src --inventory $A/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $HKF --include-secret $HKF.pub --include-secret $CD --secrets-output $A/export/hk.age; echo SINTER_EXIT=\$?"
 printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-a11-a-collect.txt 2>&1
 tr -d '\r' < $W/out-a11-a-collect.txt | sed 's/\x1b\[[0-9;]*m//g' | grep -E 'SINTER_EXIT|encrypted artifact|ciphertext sha256|PARTIAL|refused|excluded|sinter:' | sed 's/^/   | /'
 tr -d '\r' < $W/out-a11-a-collect.txt | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\)).*/\1/p' | head -1 > $A/export/hk.sha

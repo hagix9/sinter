@@ -207,10 +207,18 @@ hk_check_file() {
 }
 
 # hk_cycle_sshd LABEL: sshd -t, restart the unit, unit active. Fails closed.
+# The output of sshd -t is captured and shown (prefixed); a key pair warning
+# ("Public key for ... does not match private key", odm-c67 A11-b) is a failure
+# even when sshd -t exits 0: the unit is NOT restarted in that state (Owner #68 M-03).
 hk_cycle_sshd() {
-  local i=0
-  timeout "$HK_TIMEOUT" "$HK_SSHD_BIN" -t || hk_recover_fail "$1: sshd -t failed: unit NOT restarted"
-  echo "   $1: sshd -t ok"
+  local i=0 out rc
+  out=$(timeout "$HK_TIMEOUT" "$HK_SSHD_BIN" -t 2>&1); rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out" | sed "s/^/   $1: sshd -t says: /"
+  [ $rc = 0 ] || hk_recover_fail "$1: sshd -t failed: unit NOT restarted"
+  if printf '%s\n' "$out" | grep -qi 'does not match'; then
+    hk_recover_fail "$1: sshd -t reports a private/public key mismatch: unit NOT restarted"
+  fi
+  echo "   $1: sshd -t ok (no key pair warning)"
   HK_RESTARTED=1
   timeout "$HK_TIMEOUT" systemctl restart "$HK_UNIT" || hk_recover_fail "$1: systemctl restart $HK_UNIT failed"
   while ! timeout "$HK_TIMEOUT" systemctl is-active --quiet "$HK_UNIT"; do
@@ -236,17 +244,25 @@ hk_reconnect() {
   echo "   $1: reconnect (strict, pinned to $(hk_pub_fp "$2")) rc=0"
 }
 
-# hk_orig_phase KEYNAME WANT_SHA "MODE OWNER:GROUP" WANT_CTX WANT_FP
-# The product has written the ORIGINAL host's key to KEYNAME.
+# hk_orig_phase KEYNAME WANT_SHA "MODE OWNER:GROUP" WANT_CTX WANT_FP PUB_SHA "PUB_MODE OWNER:GROUP" PUB_CTX
+# The product has written the ORIGINAL host's key pair: KEYNAME and KEYNAME.pub
+# (Owner #68 M-03: the pair is restored together; the private key alone left the
+# rebuilt host's .pub in place). Both files are verified against the record of
+# (a), and the private key must match the .pub, before sshd -t and the restart.
 hk_orig_phase() {
-  local fp
+  local fp pfp
   [ "$HK_BACKED_UP" = 1 ] || hk_recover_fail "original key: no verified backup in this run"
+  [ $# -eq 8 ] || hk_recover_fail "original key: hk_orig_phase needs the record of the key and of its .pub (8 arguments, got $#; unit not restarted)"
   HK_STATE=keys-changed
-  echo "-- recovery (original key in place): verify, sshd -t, restart, reconnect"
+  echo "-- recovery (original key pair in place): verify, sshd -t, restart, reconnect"
   hk_check_file "$1" "$2" "$3" "$4" || hk_recover_fail "original key: verification of $HK_SSH_DIR/$1 failed (unit not restarted)"
+  hk_check_file "$1.pub" "$6" "$7" "$8" || hk_recover_fail "original key: verification of $HK_SSH_DIR/$1.pub failed (unit not restarted)"
   fp=$(hk_priv_fp "$HK_SSH_DIR/$1" "$HK_BK/work/orig.pub")
   [ -n "$fp" ] && [ "$fp" = "$5" ] || hk_recover_fail "original key: fingerprint derived from the private key ($fp) differs from the recorded source key $5 (unit not restarted)"
   echo "   $1: fingerprint derived from the private key $fp equals the recorded source key: yes"
+  pfp=$(hk_pub_fp "$HK_SSH_DIR/$1.pub")
+  [ -n "$pfp" ] && [ "$pfp" = "$fp" ] || hk_recover_fail "original key: $1 private key does not match $1.pub ($pfp) (unit not restarted)"
+  echo "   $1: key pair: the private key matches $1.pub ($pfp): yes"
   hk_cycle_sshd "original key"
   hk_reconnect orig "$HK_BK/work/orig.pub"
 }

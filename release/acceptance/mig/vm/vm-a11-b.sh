@@ -116,6 +116,7 @@ echo "== MIG-A11 (b) rebuilt host: $( . /etc/os-release; printf '%s %s' "$ID" "$
 echo "   console recovery path asserted by the operator (--console-ready)"
 echo "   stage (a) export sha256: $(sha256sum $IN | cut -c1-64)"
 tar -xf $IN -C $B/in --no-same-owner && chown -R root:root $B/in && rm -f $IN
+[ -s $B/in/hk-pub-record ] && [ -s $B/in/hk-pub-bytes.sha ] || { echo "ABORT: the stage (a) export has no record of $HKF.pub (made by an older vm-a11-a.sh?): rerun stage (a) (Owner #68 M-03)"; exit 3; }
 echo "   stage (a) os: $(cat $B/in/os)"
 FP_A=$(cat $B/in/fp_a); FP_B=$(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}')
 echo "   console fingerprint given:      $CFP"
@@ -171,6 +172,10 @@ echo "   fingerprint of the key now in $HKF: $FP_R ; equals a's: $([ "$FP_R" = "
 echo "   key bytes equal a's recorded digest: $([ "$(sha256sum < $HKF | cut -c1-64)" = "$(cat $B/in/hk-bytes.sha)" ] && echo yes || echo NO)"
 if [ $IS_EL = 1 ]; then NOW=$(stat -c '%a %U:%G %C' $HKF); else NOW=$(stat -c '%a %U:%G -' $HKF); selinux_na "SELinux context of $HKF (record field '-')"; fi
 echo "   recorded (a): $(cat $B/in/hk-record) ; now (b): $NOW ; equal: $([ "$NOW" = "$(cat $B/in/hk-record)" ] && echo yes || echo NO)"
+if [ $IS_EL = 1 ]; then NOWP=$(stat -c '%a %U:%G %C' $HKF.pub); else NOWP=$(stat -c '%a %U:%G -' $HKF.pub); fi
+echo "   $HKF.pub bytes equal a's recorded digest: $([ "$(sha256sum < $HKF.pub | cut -c1-64)" = "$(cat $B/in/hk-pub-bytes.sha)" ] && echo yes || echo NO)"
+echo "   $HKF.pub recorded (a): $(cat $B/in/hk-pub-record) ; now (b): $NOWP ; equal: $([ "$NOWP" = "$(cat $B/in/hk-pub-record)" ] && echo yes || echo NO)"
+echo "   key pair: fingerprint of $HKF.pub $(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}') equals the one derived from the private key: $([ "$(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}')" = "$FP_R" ] && echo yes || echo NO)"
 echo "   canary file restored: $(grep -cF -- "$(cat $B/in/canary.value)" $CD/canary.conf 2>/dev/null || echo 0) match(es); mode $(stat -c %a $CD/canary.conf 2>/dev/null)"
 echo "== condition 4: re-apply (expect no change; WARNING still shown)"
 ph apply2 apply $B/hosts.yaml; warn apply2
@@ -180,7 +185,9 @@ echo "== condition 6: current key = recorded source key (a's key presented after
 printf 'localhost %s\n' "$(cut -d' ' -f1,2 $B/derived.pub)" > $B/kh2; chmod 0600 $B/kh2
 echo "   known_hosts entry derived from the restored key: $FP_R (must equal a's $FP_A)"
 read -r REC_MODE REC_OWN REC_CTX < $B/in/hk-record
-hk_orig_phase "${HKF##*/}" "$(cat $B/in/hk-bytes.sha)" "$REC_MODE $REC_OWN" "$REC_CTX" "$FP_A"
+read -r PUB_MODE PUB_OWN PUB_CTX < $B/in/hk-pub-record
+hk_orig_phase "${HKF##*/}" "$(cat $B/in/hk-bytes.sha)" "$REC_MODE $REC_OWN" "$REC_CTX" "$FP_A" \
+  "$(cat $B/in/hk-pub-bytes.sha)" "$PUB_MODE $PUB_OWN" "$PUB_CTX"
 inv $B/hosts2.yaml $B/kh2
 ph plan2 plan $B/hosts2.yaml; warn plan2
 ph plan2-json plan $B/hosts2.yaml --format json; jwarn plan2-json

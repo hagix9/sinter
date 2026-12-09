@@ -64,6 +64,7 @@ exit 0
 
 SSHD_STUB = r'''#!/bin/sh
 echo "sshd $*" >> "$CALLS"
+[ -n "${STUB_SSHD_T_MSG:-}" ] && echo "$STUB_SSHD_T_MSG" >&2
 exit "${STUB_SSHD_T:-0}"
 '''
 
@@ -134,6 +135,7 @@ class A11RecoveryTest(unittest.TestCase):
         st = os.stat(self.own)
         import grp, pwd
         self.modeown = "600 %s:%s" % (pwd.getpwuid(st.st_uid).pw_name, grp.getgrgid(st.st_gid).gr_name)
+        self.pubmodeown = "644 %s:%s" % (pwd.getpwuid(st.st_uid).pw_name, grp.getgrgid(st.st_gid).gr_name)
 
     def run_lib(self, body, el=0, **env):
         script = textwrap.dedent("""\
@@ -142,7 +144,8 @@ class A11RecoveryTest(unittest.TestCase):
             HK_EL={el}; HK_CTL_KEY="{t}/ctl"; HK_TIMEOUT=10; HK_ACTIVE_WAIT=2
             HK_FIXTURES="{fix}"
             source "{lib}"
-            product_writes_a() {{ cp -- "{a}" "{ssh}/ssh_host_ed25519_key"; chmod 0600 "{ssh}/ssh_host_ed25519_key"; }}
+            product_writes_a() {{ cp -- "{a}" "{ssh}/ssh_host_ed25519_key"; chmod 0600 "{ssh}/ssh_host_ed25519_key"; cp -- "{a}.pub" "{ssh}/ssh_host_ed25519_key.pub"; chmod 0644 "{ssh}/ssh_host_ed25519_key.pub"; }}
+            product_writes_a_private_only() {{ cp -- "{a}" "{ssh}/ssh_host_ed25519_key"; chmod 0600 "{ssh}/ssh_host_ed25519_key"; }}
             """).format(ssh=self.ssh, bk=self.bk, stubs=self.stubs, el=el, t=self.t, fix=self.fix,
                         lib=LIB, a=self.a) + textwrap.dedent(body)
         e = dict(os.environ)
@@ -155,8 +158,10 @@ class A11RecoveryTest(unittest.TestCase):
         return p.returncode, p.stdout + p.stderr, calls
 
     def orig_args(self):
-        return '"ssh_host_ed25519_key" "%s" "%s" "system_u:object_r:sshd_key_t:s0" "%s"' % (
-            sha(self.a), self.modeown, self.fp_a)
+        # Owner #68 M-03: the record of the key and of its .pub (8 arguments)
+        return ('"ssh_host_ed25519_key" "%s" "%s" "system_u:object_r:sshd_key_t:s0" "%s" '
+                '"%s" "%s" "system_u:object_r:sshd_key_t:s0"') % (
+            sha(self.a), self.modeown, self.fp_a, sha(self.a + ".pub"), self.pubmodeown)
 
     def assert_no_digest(self, out):
         for d in (self.own_sha, sha(self.a)):
@@ -327,6 +332,70 @@ class A11RecoveryTest(unittest.TestCase):
         self.assertEqual(rc, 3, out)
         self.assertNotIn("sshd -t", calls)
         self.assert_backup_kept()
+
+    # --- Owner #68 M-03: key pair restored together, checked before any restart
+    def test_m03_private_key_only_stops_before_sshd(self):
+        # the odm-c67 A11-b state: a's private key with b's .pub
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a_private_only
+            hk_orig_phase %s
+            echo NEXT-STEP
+            """ % (self.fp_own, self.orig_args()))
+        self.assertEqual(rc, 3, out)
+        self.assertIn("ssh_host_ed25519_key.pub", out)
+        self.assertNotIn("NEXT-STEP", out)
+        self.assertNotIn("sshd -t", calls)
+        self.assertNotIn("systemctl restart", calls)
+        self.assert_backup_kept()
+        self.assert_no_digest(out)
+
+    def test_m03_sshd_t_pair_warning_stops_without_restart(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a
+            hk_orig_phase %s
+            echo NEXT-STEP
+            """ % (self.fp_own, self.orig_args()),
+            STUB_SSHD_T_MSG="Public key for /etc/ssh/ssh_host_ed25519_key does not match private key")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("sshd -t reports a private/public key mismatch", out)
+        self.assertIn("sshd -t says: Public key for", out)
+        self.assertNotIn("NEXT-STEP", out)
+        self.assertIn("sshd -t", calls)
+        self.assertNotIn("systemctl restart", calls)
+        self.assert_backup_kept()
+
+    def test_m03_orig_phase_needs_the_pub_record(self):
+        five = '"ssh_host_ed25519_key" "%s" "%s" "system_u:object_r:sshd_key_t:s0" "%s"' % (
+            sha(self.a), self.modeown, self.fp_a)
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a
+            hk_orig_phase %s
+            echo NEXT-STEP
+            """ % (self.fp_own, five))
+        self.assertEqual(rc, 3, out)
+        self.assertIn("8 arguments, got 5", out)
+        self.assertNotIn("sshd -t", calls)
+        self.assert_backup_kept()
+
+    def test_m03_success_reports_pair_and_clean_sshd_t(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a
+            hk_orig_phase %s
+            hk_own_phase
+            """ % (self.fp_own, self.orig_args()))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("key pair: the private key matches ssh_host_ed25519_key.pub", out)
+        self.assertIn("original key: sshd -t ok (no key pair warning)", out)
+        self.assertIn("ssh_host_ed25519_key.pub: copy sha256 equal: yes", out)
+        self.assertIn("A11_HOSTKEY_STATE=clean", out)
 
     def test_backup_verification_failure_aborts_before_overwrite(self):
         rc, out, calls = self.run_lib("""
@@ -594,6 +663,14 @@ class A11ScriptStaticTest(unittest.TestCase):
     def read(self, rel):
         with open(os.path.join(HERE, rel)) as f:
             return f.read()
+
+    def test_m03_stage_a_collects_and_records_the_pub(self):
+        a = open(os.path.join(HERE, "vm", "vm-a11-a.sh")).read()
+        self.assertIn("--include-secret $HKF --include-secret $HKF.pub", a)
+        self.assertIn("hk-pub-record", a); self.assertIn("hk-pub-bytes.sha", a)
+        b = open(os.path.join(HERE, "vm", "vm-a11-b.sh")).read()
+        self.assertIn('"$(cat $B/in/hk-pub-bytes.sha)" "$PUB_MODE $PUB_OWN" "$PUB_CTX"', b)
+        self.assertIn("has no record of $HKF.pub", b)
 
     def test_no_host_key_checking_bypass(self):
         for rel in ("vm/vm-a11-a.sh", "vm/vm-a11-b.sh", "vm/vm-a11-c.sh", "vm/a11-hostkey-lib.sh",

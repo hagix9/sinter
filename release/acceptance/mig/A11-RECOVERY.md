@@ -29,7 +29,11 @@ states added in OD-PREP-R2, Owner #63 R2-M02).
   trap or `vm-r3-13-cleanup.sh` removes) and verifies the copy (sha256,
   mode, owner; SELinux context of each original recorded on EL) before the
   first apply. A failed verification aborts before any overwrite.
-- After the product wrote the original key: verifies it, `sshd -t`,
+- After the product wrote the original key pair (private key and `.pub`,
+  both collected in stage a since Owner #68 M-03): verifies both files against
+  the record of (a) and that the private key matches the `.pub`, then `sshd -t`
+  (its output is shown; a "does not match private key" line is a failure even
+  with exit 0: the unit is not restarted),
   restarts the unit, checks it is active, reconnects with strict host key
   checking pinned to the original key.
 - At the end: copies the own key set back, verifies it (sha256, mode,
