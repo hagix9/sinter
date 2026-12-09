@@ -140,11 +140,40 @@ class Git(unittest.TestCase):
                 self.assertIn(rel + ": may be built", out)
                 self.g("reset", "-q", "--hard", "HEAD~1")
 
+    def test_r2_1_release_paths_outside_acceptance_are_refused(self):
+        # RC build, local gate, manifests, approval set, publication evidence,
+        # version checks, CI and release workflows, distributed packages.
+        for rel in ("release/local-gate/vm/build-remote.sh", "release/verify-local.sh",
+                    "release/make_approval_set.py", "release/verify_approval_set.py",
+                    "release/check_versions.py", "release/version-points.toml",
+                    "release/acceptance-manifest.v2.template.json",
+                    "release/acceptance-harness/acceptance-target.sh",
+                    "release/acceptance_impact.py", "release/evidence/v1.18.0/x.json",
+                    "release/tunnel-smoke/run.sh", "release/x.sh",
+                    ".github/workflows/release.yml", "submission/openai/plugin.json"):
+            with self.subTest(rel=rel):
+                self.commit({"src/collect.rs": COL.replace('("rocky", "10", "aarch64")', NEW),
+                             "src/accounts.rs": ACC.replace('("rocky", "10", "aarch64")', NEW),
+                             rel: "changed " + rel + "\n"})
+                rc, out = run("git", self.t, "HEAD~1", "HEAD", "rocky", "9", "x86_64")
+                self.assertEqual(rc, 1, out)
+                self.assertIn(rel + ": may be built into the binary or take part in a release", out)
+                self.g("reset", "-q", "--hard", "HEAD~1")
+
+    def test_r2_1_acceptance_paths_are_notes(self):
+        self.commit({"src/collect.rs": COL.replace('("rocky", "10", "aarch64")', NEW),
+                     "src/accounts.rs": ACC.replace('("rocky", "10", "aarch64")', NEW),
+                     "release/acceptance/mig/records/rocky9-x86_64/record.json": "{}\n",
+                     "release/acceptance/mig/vm/vm-a0-refusal.sh": "s\n"})
+        rc, out = run("git", self.t, "HEAD~1", "HEAD", "rocky", "9", "x86_64")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count("note:"), 2)
+
     def test_non_product_paths_are_notes(self):
         self.commit({"src/collect.rs": COL.replace('("rocky", "10", "aarch64")', NEW),
                      "src/accounts.rs": ACC.replace('("rocky", "10", "aarch64")', NEW),
                      "src/operate/tests.rs": "t\n", "tests/a.rs": "t\n", "CHANGELOG.md": "c\n",
-                     "docs-site/src/content/a.md": "d\n", "release/x.sh": "r\n"})
+                     "docs-site/src/content/a.md": "d\n", "release/acceptance/x.sh": "r\n"})
         rc, out = run("git", self.t, "HEAD~1", "HEAD", "rocky", "9", "x86_64")
         self.assertEqual(rc, 0, out)
         self.assertEqual(out.count("note:"), 5)

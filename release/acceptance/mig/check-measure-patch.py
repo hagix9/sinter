@@ -14,13 +14,18 @@ It compares content, not a diff text:
   already be measured.
 * trees: every other file (any type, including new, removed or binary
   files) must be identical. git: deny by default. Every other changed path
-  is refused unless it is known not to be built into the binary: Rust test
-  files under `src/` (`tests.rs`, `*_tests.rs`, `tests/`), `tests/`,
-  `docs/`, `release/`, `submission/`, `.github/`, `docs-site/` except
-  `docs-site/src/data/` (embedded), and Markdown files at the top level.
-  Those are listed for the audit. Everything else (`src/`, `build.rs`,
-  `Cargo.*`, `skills/`, `plugins/`, `contrib/`, `.cargo/`,
-  `rust-toolchain*`, `examples/`, ...) is refused.
+  is refused unless it is known not to be built into the binary and not to
+  take part in building, gating, signing, distributing or publishing a
+  release: Rust test files under `src/` (`tests.rs`, `*_tests.rs`,
+  `tests/`), `tests/`, `docs/`, `release/acceptance/` (the acceptance
+  scripts and the MIG records that a gate commit carries), `docs-site/`
+  except `docs-site/src/data/` (embedded), and Markdown files at the top
+  level. Those are listed for the audit. Everything else is refused: the
+  rest of `release/` (RC build, local gate, manifests, approval set,
+  evidence read by the publication verifier, version checks), `.github/`
+  (CI and release workflows), `submission/` (a distributed package), and
+  `src/`, `build.rs`, `Cargo.*`, `skills/`, `plugins/`, `contrib/`,
+  `.cargo/`, `rust-toolchain*`, `examples/`, ... (R2-1).
 
 Exit 0 when the change is exactly that, 1 otherwise (each problem printed),
 2 on usage errors.
@@ -33,7 +38,7 @@ import sys
 LISTS = (("src/collect.rs", "COLLECT_MEASURED"), ("src/accounts.rs", "FENCE_MEASURED_OS"))
 NON_PRODUCT_GIT = re.compile(
     r"^(?:src/(?:.+/)?(?:tests\.rs|[A-Za-z0-9_]+_tests\.rs|tests/.+)"
-    r"|tests/.+|docs/.+|release/.+|submission/.+|\.github/.+"
+    r"|tests/.+|docs/.+|release/acceptance/.+"
     r"|docs-site/(?!src/data/).+|[^/]+\.md)$")
 TUPLE_RE = re.compile(r'\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\)')
 
@@ -131,7 +136,8 @@ def main(argv):
             if NON_PRODUCT_GIT.match(rel):
                 notes.append(rel)
             else:
-                errs.append(f"{rel}: may be built into the binary; refused (only the measured lists may change)")
+                errs.append(f"{rel}: may be built into the binary or take part in a release; refused "
+                            "(only the measured lists may change)")
         for rel, name in LISTS:
             check_pair(rel, name, git_show(repo, base, rel), git_show(repo, new, rel), tup, errs)
         for n in notes:
