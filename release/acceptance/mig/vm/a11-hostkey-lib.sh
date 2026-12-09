@@ -1,4 +1,5 @@
-# MIG-A11 stage (b) host key backup / recovery helpers (OD-PREP-R1, 2026-12-09).
+# MIG-A11 stage (b) host key backup / recovery helpers (OD-PREP-R1, 2026-12-09;
+# OD-PREP-R2 R2-M02, Owner #63: explicit states).
 # Sourced by vm-a11-b.sh (root in the disposable guest) and by
 # mig/test_a11_recovery.py (temp dirs and PATH stubs). Written for bash 3.2
 # and later (no associative arrays, no mapfile, no ${x,,}).
@@ -33,10 +34,28 @@
 #   hk_recover_fail  any failure in the two phases: print RECOVERY REQUIRED
 #                    (backup path, manual console commands), keep the backup,
 #                    exit 3 (safety stop). Nothing after it runs.
-#   hk_finish        for the EXIT trap: removes the backup only when the
-#                    RECOVERED marker exists or the key set was never touched
-#                    (verified unchanged, unit never restarted). Prints
-#                    A11_HOSTKEY_STATE=clean only in those two cases.
+#   hk_finish        for the EXIT trap: prints A11_HOSTKEY_STATE=clean only for
+#                    before-backup (nothing created), for recovery-verified
+#                    with the backup removed, or for a backup-verified /
+#                    keys-changed run whose key set is verified unchanged
+#                    (unit never restarted) and whose backup was removed.
+#
+# States (HK_STATE; OD-PREP-R2). HK_FAIL_PHASE keeps the state in which an
+# abnormal stop happened; mig/A11-RECOVERY.md says what to do for each.
+#   before-backup       nothing created or changed by this run
+#   backup-in-progress  $HK_BK being created / filled / verified
+#   backup-verified     backup verified; host keys not yet touched by the run
+#   keys-changed        the product or the recovery may have written host keys
+#   recovery-verified   own key set back and verified (content, owner, mode,
+#                       context on EL, key pairs, sshd -t, restart + active,
+#                       strict pinned reconnect); backup removal follows
+#   awaiting-recovery   abnormal stop: A11_HOSTKEY_STATE=RECOVERY-REQUIRED and
+#                       A11_HOSTKEY_PHASE=<HK_FAIL_PHASE> are printed, the
+#                       backup (complete or partial), the fixtures and the
+#                       evidence are kept, nothing is cleaned up, exit 3.
+#                       Also used for a backup directory that existed before
+#                       the run (phase pre-existing-backup: refused before
+#                       anything is touched, the directory is not written to).
 HK_SSH_DIR=${HK_SSH_DIR:-/etc/ssh}
 HK_BK=${HK_BK:-/var/lib/snmige-a11-hostkey-backup}
 HK_SSHD_BIN=${HK_SSHD_BIN:-/usr/sbin/sshd}
@@ -45,9 +64,10 @@ HK_EL=${HK_EL:-${IS_EL:-0}}
 HK_CTL_KEY=${HK_CTL_KEY:-${W:-/root/snmige}/ctl_key}
 HK_TIMEOUT=${HK_TIMEOUT:-60}
 HK_ACTIVE_WAIT=${HK_ACTIVE_WAIT:-15}
-HK_STATE=untouched      # untouched | changed | failed | recovered
+HK_STATE=before-backup  # see "States" above
+HK_FAIL_PHASE=""        # state at the abnormal stop (or pre-existing-backup)
 HK_RESTARTED=0          # the unit was restarted at least once by this run
-HK_BACKED_UP=0
+HK_BACKED_UP=0          # 1 only in backup-verified and later states
 
 hk_sha() { sha256sum < "$1" | cut -c1-64; }
 hk_modeown() { stat -c '%a %U:%G' -- "$1"; }
@@ -89,12 +109,25 @@ RECOVERY REQUIRED: the guest's ssh host key state is not verified.
   Record the stage as NOT VERIFIED / safety stop. Procedure: mig/A11-RECOVERY.md
 EOF
 }
-hk_recover_fail() { # REASON
-  HK_STATE=failed
+# hk_abnormal PHASE REASON: enter awaiting-recovery (no exit). Writes the
+# reason into $HK_BK/RECOVERY-REQUIRED.txt unless the directory existed
+# before this run (pre-existing-backup: never written to).
+hk_abnormal() {
+  HK_FAIL_PHASE=$1; HK_STATE=awaiting-recovery
+  echo "!! $2"
+  echo "!! state at the stop: $1 (mig/A11-RECOVERY.md, section \"$1\")"
+  if [ "$1" != pre-existing-backup ] && [ -d "$HK_BK" ] && [ ! -L "$HK_BK" ]; then
+    { echo "$2"; echo "state at the stop: $1"; hk_recovery_text; } > "$HK_BK/RECOVERY-REQUIRED.txt" 2>/dev/null
+  fi
+  echo "A11_HOSTKEY_STATE=RECOVERY-REQUIRED"
+  echo "A11_HOSTKEY_PHASE=$1"
+}
+hk_recover_fail() { # REASON: abnormal stop while host keys may be changed
+  local ph=$HK_STATE
+  [ "$ph" = awaiting-recovery ] && ph=${HK_FAIL_PHASE:-keys-changed}
   echo "!! $1"
   hk_recovery_text | sed 's/^/!! /'
-  [ -d "$HK_BK" ] && { echo "$1"; hk_recovery_text; } > "$HK_BK/RECOVERY-REQUIRED.txt" 2>/dev/null
-  echo "A11_HOSTKEY_STATE=RECOVERY-REQUIRED"
+  hk_abnormal "$ph" "$1"
   exit 3
 }
 
@@ -102,18 +135,24 @@ hk_backup() { # OWN_FP (console fingerprint of the ed25519 key)
   local n names m0 m1 bad=0 cnt=0
   if [ -e "$HK_BK" ] || [ -L "$HK_BK" ]; then
     echo "ABORT: backup directory $HK_BK already exists (an earlier run did not finish its recovery?)."
-    echo "       Nothing was overwritten. Follow mig/A11-RECOVERY.md before any new run."
+    echo "       Nothing was overwritten and the directory was not touched. Follow mig/A11-RECOVERY.md before any new run."
+    hk_abnormal pre-existing-backup "backup directory $HK_BK existed before this run: refused; no cleanup"
     return 3
   fi
-  ( umask 077; mkdir -m 0700 -- "$HK_BK" && mkdir -m 0700 -- "$HK_BK/files" "$HK_BK/work" ) || { echo "ABORT: cannot create $HK_BK"; return 3; }
+  if [ "$HK_STATE" != before-backup ]; then
+    hk_abnormal "$HK_STATE" "hk_backup called in state $HK_STATE: refused"; return 3
+  fi
+  # from here on, any failure leaves a (partial) backup: never clean
+  HK_STATE=backup-in-progress
+  ( umask 077; mkdir -m 0700 -- "$HK_BK" && mkdir -m 0700 -- "$HK_BK/files" "$HK_BK/work" ) || { echo "ABORT: cannot create $HK_BK"; hk_abnormal backup-in-progress "backup directory could not be created completely; whatever exists of $HK_BK is kept"; return 3; }
   if [ -L "$HK_BK" ] || [ ! -O "$HK_BK" ] || [ "$(stat -c %a -- "$HK_BK")" != 700 ]; then
-    echo "ABORT: $HK_BK is not a directory owned by this user with mode 0700"; return 3
+    echo "ABORT: $HK_BK is not a directory owned by this user with mode 0700"; hk_abnormal backup-in-progress "backup directory not private; kept for review"; return 3
   fi
   names=$(hk_list)
-  [ -n "$names" ] || { echo "ABORT: no $HK_SSH_DIR/ssh_host_* files"; return 3; }
+  [ -n "$names" ] || { echo "ABORT: no $HK_SSH_DIR/ssh_host_* files"; hk_abnormal backup-in-progress "no host key files to back up; partial backup kept"; return 3; }
   : > "$HK_BK/manifest"; : > "$HK_BK/files/SHA256SUMS"; printf '%s\n' "$1" > "$HK_BK/fp_own"
   for n in $names; do
-    cp -p -- "$HK_SSH_DIR/$n" "$HK_BK/files/$n" || { echo "ABORT: copy of $n failed"; return 3; }
+    cp -p -- "$HK_SSH_DIR/$n" "$HK_BK/files/$n" || { echo "ABORT: copy of $n failed"; hk_abnormal backup-in-progress "backup incomplete (copy of $n failed); nothing overwritten; partial backup kept"; return 3; }
     printf '%s %s %s\n' "$n" "$(hk_modeown "$HK_SSH_DIR/$n")" "$(hk_ctx "$HK_SSH_DIR/$n")" >> "$HK_BK/manifest"
     printf '%s  %s\n' "$(hk_sha "$HK_SSH_DIR/$n")" "$n" >> "$HK_BK/files/SHA256SUMS"
   done
@@ -130,12 +169,23 @@ hk_backup() { # OWN_FP (console fingerprint of the ed25519 key)
   done
   ( cd "$HK_BK/files" && sha256sum -c --quiet SHA256SUMS ) >/dev/null 2>&1 || { echo "   backup SHA256SUMS self-check: NO"; bad=1; }
   if [ $bad != 0 ]; then
-    echo "ABORT: backup verification failed: nothing overwritten; backup kept at $HK_BK (remove it after review)"; return 3
+    echo "ABORT: backup verification failed: nothing overwritten; backup kept at $HK_BK (remove it after review)"
+    hk_abnormal backup-in-progress "backup verification failed; nothing overwritten; backup kept"
+    return 3
   fi
   [ "$HK_EL" = 1 ] && echo "   backup: SELinux contexts of the originals recorded in the manifest" || echo "   N/A (SELinux not enabled on Ubuntu): backup context record is '-'"
   echo "   backup of the own key set verified: $cnt files (sha256, mode, owner) in $HK_BK (0700)"
-  HK_BACKED_UP=1
+  HK_BACKED_UP=1; HK_STATE=backup-verified
   return 0
+}
+
+# hk_mark_keys_changing: called right before the first command that may
+# write a host key (the first apply). Requires a verified backup.
+hk_mark_keys_changing() {
+  case $HK_STATE in
+    backup-verified|keys-changed) HK_STATE=keys-changed;;
+    *) hk_abnormal "$HK_STATE" "host keys about to change in state $HK_STATE (no verified backup): refused"; exit 3;;
+  esac
 }
 
 # hk_check_file NAME WANT_SHA "MODE OWNER:GROUP" WANT_CTX: verify one file now
@@ -190,7 +240,8 @@ hk_reconnect() {
 # The product has written the ORIGINAL host's key to KEYNAME.
 hk_orig_phase() {
   local fp
-  HK_STATE=changed
+  [ "$HK_BACKED_UP" = 1 ] || hk_recover_fail "original key: no verified backup in this run"
+  HK_STATE=keys-changed
   echo "-- recovery (original key in place): verify, sshd -t, restart, reconnect"
   hk_check_file "$1" "$2" "$3" "$4" || hk_recover_fail "original key: verification of $HK_SSH_DIR/$1 failed (unit not restarted)"
   fp=$(hk_priv_fp "$HK_SSH_DIR/$1" "$HK_BK/work/orig.pub")
@@ -206,7 +257,7 @@ hk_own_phase() {
   echo "-- recovery (rebuilt host's own key set back): copy, verify, sshd -t, restart, reconnect"
   [ "$HK_BACKED_UP" = 1 ] || hk_recover_fail "own key: no verified backup in this run"
   ( cd "$HK_BK/files" && sha256sum -c --quiet SHA256SUMS ) >/dev/null 2>&1 || hk_recover_fail "own key: the backup no longer matches its SHA256SUMS"
-  HK_STATE=changed
+  HK_STATE=keys-changed
   while read -r n mo ow ctx; do
     cp -p -- "$HK_BK/files/$n" "$HK_SSH_DIR/$n" || hk_recover_fail "own key: copy of $n back to $HK_SSH_DIR failed"
   done < "$HK_BK/manifest"
@@ -227,10 +278,16 @@ hk_own_phase() {
   hk_cycle_sshd "own key"
   hk_reconnect own "$HK_SSH_DIR/ssh_host_ed25519_key.pub"
   # positive record first, then (and only then) remove the backup
-  date -u +%FT%TZ > "$HK_BK/RECOVERED"
-  HK_STATE=recovered
-  rm -rf -- "$HK_BK"
-  echo "   own key set verified after reconnect: backup removed: $([ -e "$HK_BK" ] && echo NO || echo yes)"
+  date -u +%FT%TZ > "$HK_BK/RECOVERED" || hk_recover_fail "own key: verified, but the RECOVERED marker could not be written"
+  HK_STATE=recovery-verified
+  echo "   own key set verified after reconnect (state recovery-verified)"
+  rm -rf -- "$HK_BK" 2>/dev/null
+  if [ -e "$HK_BK" ] || [ -L "$HK_BK" ]; then
+    echo "   backup removed: NO"
+    hk_abnormal recovery-verified "own key set verified, but the backup $HK_BK could not be removed (partly removed?): not clean; review it, then remove it on the console"
+    exit 3
+  fi
+  echo "   backup removed: yes"
 }
 
 # hk_unchanged: every backed-up file still equals its backup (sha, mode, owner)
@@ -248,32 +305,50 @@ hk_unchanged() {
 # hk_finish: EXIT-trap part. Returns 0 (= caller may remove its fixtures)
 # only for a positively recorded recovery or a verified untouched key set.
 hk_finish() {
-  if [ "$HK_STATE" = recovered ] && [ ! -e "$HK_BK" ]; then
-    echo "A11_HOSTKEY_STATE=clean"; return 0
-  fi
-  if [ "$HK_STATE" = failed ]; then
-    echo "   (trap) RECOVERY REQUIRED: backup $HK_BK and the step's fixtures and evidence are kept"
-    return 1
-  fi
-  if [ "$HK_BACKED_UP" != 1 ]; then
-    # no backup was made in this run: the key set was never touched by it
-    echo "A11_HOSTKEY_STATE=clean"; return 0
-  fi
-  if [ "$HK_RESTARTED" = 0 ] && hk_unchanged; then
-    rm -rf -- "$HK_BK"
-    echo "   (trap) host key set verified unchanged and the unit never restarted: backup removed"
-    echo "A11_HOSTKEY_STATE=clean"; return 0
-  fi
-  # interrupted after the key set was changed: one verified own-key put back
-  # (the same checks; a failure there prints RECOVERY REQUIRED and exits 3)
-  echo "   (trap) the run ended before its recovery: putting the own key set back (verified)"
-  hk_own_phase
-  echo "A11_HOSTKEY_STATE=clean"; return 0
+  case $HK_STATE in
+    before-backup)
+      # nothing was created or changed by this run (a pre-existing backup is
+      # awaiting-recovery, never before-backup)
+      echo "   (trap) state before-backup: nothing created or changed"
+      echo "A11_HOSTKEY_STATE=clean"; return 0;;
+    recovery-verified)
+      if [ ! -e "$HK_BK" ] && [ ! -L "$HK_BK" ]; then echo "A11_HOSTKEY_STATE=clean"; return 0; fi
+      hk_abnormal recovery-verified "own key set verified, but the backup $HK_BK still exists: not clean"
+      echo "   (trap) kept: backup $HK_BK, the step's fixtures and evidence"
+      return 1;;
+    awaiting-recovery)
+      echo "   (trap) RECOVERY REQUIRED (state at the stop: ${HK_FAIL_PHASE:-unknown}): backup $HK_BK and the step's fixtures and evidence are kept; no cleanup"
+      return 1;;
+    backup-in-progress)
+      # interrupted while the backup was being made (signal): partial backup
+      hk_abnormal backup-in-progress "the run ended while the backup was being made: partial backup kept; nothing overwritten by the run"
+      echo "   (trap) kept: backup $HK_BK, the step's fixtures and evidence; no cleanup"
+      return 1;;
+    backup-verified|keys-changed)
+      if [ "$HK_RESTARTED" = 0 ] && hk_unchanged; then
+        rm -rf -- "$HK_BK" 2>/dev/null
+        if [ -e "$HK_BK" ] || [ -L "$HK_BK" ]; then
+          hk_abnormal "$HK_STATE" "host key set verified unchanged, but the backup $HK_BK could not be removed: not clean"
+          echo "   (trap) kept: backup $HK_BK, the step's fixtures and evidence"
+          return 1
+        fi
+        echo "   (trap) host key set verified unchanged and the unit never restarted: backup removed"
+        echo "A11_HOSTKEY_STATE=clean"; return 0
+      fi
+      # interrupted after the key set was changed: one verified own-key put
+      # back (the same checks; a failure there prints RECOVERY REQUIRED and
+      # exits 3; a backup that cannot be removed afterwards exits 3 too)
+      echo "   (trap) the run ended before its recovery: putting the own key set back (verified)"
+      hk_own_phase
+      echo "A11_HOSTKEY_STATE=clean"; return 0;;
+  esac
+  hk_abnormal "${HK_STATE:-unknown}" "unknown host key state ${HK_STATE:-empty}: not clean"
+  return 1
 }
 
 # hk_exit_trap: the EXIT trap of vm-a11-b.sh. Removes HK_FIXTURES (the step's
 # fixture paths, one per line) only when hk_finish returns 0; otherwise keeps them, the
-# backup and the outputs, and turns a 0 exit status into 3.
+# backup and the outputs, and exits 3.
 HK_FIXTURES=${HK_FIXTURES:-}
 hk_exit_trap() {
   local rc=$? f oifs=$IFS
@@ -285,7 +360,7 @@ hk_exit_trap() {
     IFS=$oifs
   else
     echo "   (trap) kept for recovery and review: $HK_BK $HK_FIXTURES"
-    [ $rc = 0 ] && rc=3
+    rc=3   # every state that is not clean is a safety stop (OD-PREP-R2)
   fi
   exit $rc
 }

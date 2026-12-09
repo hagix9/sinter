@@ -49,3 +49,16 @@ d9dd1009b3718302dcc0aaf6217bde08ed3e5a27140cb1486d42e5d03724434c  vm-sigkill.sh 
 # New (OD-PREP-R1, not from evidence; unit-tested by mig/test_a11_recovery.py and mig/test_sigkill_lib.py):
 3b958b7ac99015df40c439370fc53d0c265447510cb21a16ebbb28322cabe149  a11-hostkey-lib.sh  new (MIG-A11 (b) host key backup / recovery helpers)
 8d4d214ac4fb90b2f99c0dfe5ba843c55316db9c330d89143f7e965d5a613894  sigkill-lib.sh  new (vm-sigkill.sh process identity helpers)
+
+# 2026-12-09 OD-PREP-R2 (Owner #63 re-audit remediation: R2-M01 SIGKILL bounded stop / no unbounded wait,
+# R2-M02 A11 explicit host key states). The OD-PREP-R1 digests above are superseded for the files below. New digests:
+9e31b2f02a51de93a269a4f2ad5b4f811bf7ece26a293e89ce36642dbe0e0575  vm-sigkill.sh  modified (OD-PREP-R2: termination observed separately from kill rc, TIMEOUT/STOP-IMPOSSIBLE safety stop (SIGKILL_SAFETY_STOP, SIGKILL_PROC_STATE, exit 3), files kept while a test-owned process remains, residual check-to-kill race stated)
+94a9545951a4b42fab737691e42ad8edec16d70a64843e9408c3641f5ef4b5c0  vm-a11-b.sh  modified (OD-PREP-R2: pre-existing backup = RECOVERY-REQUIRED/pre-existing-backup before anything is touched, also in pre_abort; hk_mark_keys_changing before the first apply)
+7bbc929d102db378d931b6fa166131ed96793f13e0c5a3be4db7a1202ed99e0d  sigkill-lib.sh  modified (OD-PREP-R2: sk_kill seam, sk_present/sk_await_gone/sk_stop_list, wait only after the job is observed gone, SK_LEFTOVERS/SK_STOP_FAILED, sk_remove_if_clear)
+0a33675d42843cd38fe63274da5f6d9af708e7805095573c0335d50a717af7be  a11-hostkey-lib.sh  modified (OD-PREP-R2: states before-backup/backup-in-progress/backup-verified/keys-changed/recovery-verified/awaiting-recovery, A11_HOSTKEY_PHASE, backup removal failure not clean, every non-clean exit 3)
+# 2026-12-09 OD-R2-1 (Owner #63) new; expected values from the plan lines named in each header and mig/REQUIRED-FIVE.md:
+c9308c42184d0f765a77c7c0732213b25398460b34ca979799cc92896442ad01  vm-a1-depth.sh  new (MIG-A1 depth 16/17)
+6aa3767b6b1090636f5c0ec771a3d787782d09c07004fbb99d4a1185cc4fce58  vm-a4-accounts.sh  new (MIG-A4 fence refusals, plan only)
+e69ce9429dc76408bd54258afff3e1f9bd54b258a52e146d493a803d16e30334  vm-a7-diskfull.sh  new (MIG-A7 disk full on own tmpfs)
+6a6b8e73f5f97fba1111d0ba399a8227a4ef75781a8065c01f81166832cbc491  vm-sudors.sh  new (sudo / sudo-rs record and recording checks, Ubuntu)
+332449a7fdcf84c0b9bc9f8b9f033798bdb9ae391c579620eb0a743028369423  vm-a01-register.sh  new (backup refusal register/result case A-01)

@@ -4,7 +4,8 @@ Stage (b) (`vm/vm-a11-b.sh`, driver `run-mig-e2e.sh --steps a11-b`)
 deliberately overwrites the disposable guest's ssh host key with the
 original host's key and restarts the ssh unit (MIGCLOSE :43 condition 6).
 A failed or interrupted recovery can leave a guest that only the console
-can repair. This file is the operator procedure (OD-PREP-R1, 2026-12-09).
+can repair. This file is the operator procedure (OD-PREP-R1, 2026-12-09;
+states added in OD-PREP-R2, Owner #63 R2-M02).
 
 ## Before the run (mandatory)
 
@@ -17,7 +18,9 @@ can repair. This file is the operator procedure (OD-PREP-R1, 2026-12-09).
    `--steps a11-b` (exit 2), and `vm-a11-b.sh` refuses without
    `--console-ready` before changing anything.
 4. `/var/lib/snmige-a11-hostkey-backup` must not exist; the step refuses
-   if it does (a previous run did not finish its recovery).
+   if it does (a previous run did not finish its recovery) before touching
+   anything, and reports `A11_HOSTKEY_PHASE=pre-existing-backup` (never
+   `clean`), so the driver skips the cleanup step.
 
 ## What the step does
 
@@ -41,6 +44,52 @@ can repair. This file is the operator procedure (OD-PREP-R1, 2026-12-09).
   (`/root/snmige/out-a11-b-*.txt`). The driver skips the transfer removal
   and the cleanup step whenever `A11_HOSTKEY_STATE=clean` is missing
   (failure, step timeout, lost session) and exits 3.
+
+## Host key states
+
+The step keeps one state (`HK_STATE` in `vm/a11-hostkey-lib.sh`). Only the
+cases marked "clean" print `A11_HOSTKEY_STATE=clean`; every abnormal stop
+prints `A11_HOSTKEY_STATE=RECOVERY-REQUIRED` and
+`A11_HOSTKEY_PHASE=<state at the stop>`, keeps the backup (complete or
+partial), the fixtures and the outputs, does no cleanup and exits 3. The
+driver then skips the transfer removal and the cleanup step and exits 3.
+
+| State | Meaning | End of the step | Operator action (on the console) |
+|---|---|---|---|
+| `before-backup` | nothing created or changed | refusal before any change: `clean` | none; fix the reported precondition |
+| `pre-existing-backup` (phase only) | the backup directory existed at the start; refused, the directory is not written to | `RECOVERY-REQUIRED` | the earlier run's recovery is unfinished: follow "Recovery on the console" with that backup; if its `files/SHA256SUMS` does not verify, see "Partial backup" |
+| `backup-in-progress` | the backup was being created, filled or verified; host keys not touched by the run | `RECOVERY-REQUIRED` | "Partial backup" below |
+| `backup-verified` | backup verified; host keys not yet touched | if the key set is verified unchanged and the unit never restarted, the backup is removed: `clean`; if that removal fails: `RECOVERY-REQUIRED` | removal failed: check that `/etc/ssh/ssh_host_*` equals the backup (`sha256sum -c`), then remove the backup and run the cleanup step |
+| `keys-changed` | the product apply or the recovery may have written host keys | the EXIT trap puts the own key set back with all checks; any failed check: `RECOVERY-REQUIRED` | "Recovery on the console" |
+| `recovery-verified` | own key set back and verified: content (sha256), owner, mode, SELinux context (EL), every key pair, `sshd -t`, restart + active, strict pinned reconnect; the `RECOVERED` marker is written | backup removed: `clean`; removal failed: `RECOVERY-REQUIRED` | removal failed: the keys are verified; review the remains of the backup, remove it, run the cleanup step |
+| `awaiting-recovery` | abnormal stop in any of the states above (phase = that state) | `RECOVERY-REQUIRED`, exit 3 | the row of the reported phase |
+
+A lost session or a driver step timeout leaves no state line at all; the
+driver treats that like `RECOVERY-REQUIRED`. Read the step output
+(`a11-b.txt` in the evidence directory) and `RECOVERY-REQUIRED.txt` in the
+backup directory to find the last state, and start with "Recovery on the
+console".
+
+### Partial backup (`backup-in-progress`)
+
+The run stopped before or while making the backup and did not overwrite
+any host key, but this is not verified automatically. On the console:
+
+```sh
+BK=/var/lib/snmige-a11-hostkey-backup
+ls -la "$BK" "$BK/files" 2>/dev/null; cat "$BK/RECOVERY-REQUIRED.txt" 2>/dev/null
+ssh-keygen -l -E sha256 -f /etc/ssh/ssh_host_ed25519_key.pub   # must equal the console value given to the step
+for k in /etc/ssh/ssh_host_*_key; do
+  ssh-keygen -y -f "$k" | ssh-keygen -l -E sha256 -f -; ssh-keygen -l -E sha256 -f "$k.pub"
+done                                               # each pair must be equal
+/usr/sbin/sshd -t && systemctl is-active "$UNIT"   # UNIT=sshd (EL) or ssh (Ubuntu)
+```
+
+When everything matches and the controller connects with
+`StrictHostKeyChecking=yes`, the partial backup is not needed: record its
+listing (names, sizes; never contents), remove it with
+`rm -rf -- /var/lib/snmige-a11-hostkey-backup` and run the cleanup step as
+below. When anything differs, do not remove the backup; stop and report.
 
 ## Recovery on the console (root)
 

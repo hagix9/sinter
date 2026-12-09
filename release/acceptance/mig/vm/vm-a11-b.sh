@@ -71,13 +71,29 @@ set -u; source /root/snmige/lib.sh; cd $W
 #  mig/A11-RECOVERY.md on the console: check $HK_BK, copy files/ back, verify
 #  with SHA256SUMS, restorecon (EL), sshd -t, restart, reconnect strictly,
 #  then remove $HK_BK and run vm-r3-13-cleanup.sh.
+# Host key states (OD-PREP-R2 R2-M02, Owner #63; table in mig/A11-RECOVERY.md):
+#  before-backup -> backup-in-progress -> backup-verified -> keys-changed
+#  (hk_mark_keys_changing right before the first apply) -> recovery-verified
+#  (after the strict pinned reconnect) -> backup removed -> clean. Any abnormal
+#  stop -> awaiting-recovery: A11_HOSTKEY_STATE=RECOVERY-REQUIRED and
+#  A11_HOSTKEY_PHASE=<state at the stop>, backup (complete or partial),
+#  fixtures and outputs kept, exit 3, no cleanup. A partial backup, a
+#  backup directory that existed before the run (refused before anything is
+#  touched) and a backup that cannot be removed after a verified recovery
+#  are never reported clean.
 # --allow-overwrite is used ONLY because this test intentionally restores a
 # host key over the existing one on an isolated disposable guest; the plan
 # without it is recorded first and must refuse (B-0). No product default is
 # changed by this kit.
 # pre_abort MSG: refusal before anything was created or changed; the host key
-# set is untouched, so the driver may run its cleanup step (marker below).
-pre_abort() { echo "ABORT: $1"; echo "A11_HOSTKEY_STATE=clean"; exit "${2:-3}"; }
+# set is untouched, so the driver may run its cleanup step (marker below) --
+# unless a backup directory of an earlier run exists: that is an unfinished
+# recovery (awaiting-recovery, phase pre-existing-backup), never clean.
+HK_BK_DEFAULT=/var/lib/snmige-a11-hostkey-backup
+pre_existing() { echo "ABORT: ${HK_BK:-$HK_BK_DEFAULT} exists (an earlier run did not finish its recovery); nothing touched; follow mig/A11-RECOVERY.md (pre-existing-backup) on the console first"; echo "A11_HOSTKEY_STATE=RECOVERY-REQUIRED"; echo "A11_HOSTKEY_PHASE=pre-existing-backup"; exit 3; }
+pre_abort() {
+  if [ -e "${HK_BK:-$HK_BK_DEFAULT}" ] || [ -L "${HK_BK:-$HK_BK_DEFAULT}" ]; then echo "ABORT: $1"; pre_existing; fi
+  echo "ABORT: $1"; echo "A11_HOSTKEY_STATE=clean"; exit "${2:-3}"; }
 CFP=${1:-}
 printf '%s' "$CFP" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || pre_abort "usage: vm-a11-b.sh SHA256:<console fingerprint of this guest's ed25519 host key> --console-ready" 2
 [ "${2:-}" = --console-ready ] || pre_abort "--console-ready missing: an independent console recovery path (root login on the VM console) must be confirmed before host keys are overwritten (mig/A11-RECOVERY.md); nothing changed" 2
@@ -92,7 +108,7 @@ trap '' HUP PIPE
 for x in $B $CD $XF; do [ -e $x ] && pre_abort "$x exists before the test"; done
 [ -f $IN ] || pre_abort "$IN (stage a export) missing"
 # a backup left by an earlier run means an unfinished recovery: no clean marker
-[ -e "$HK_BK" ] && { echo "ABORT: $HK_BK exists (an earlier run did not finish its recovery): follow mig/A11-RECOVERY.md first"; echo "A11_HOSTKEY_STATE=UNKNOWN"; exit 3; }
+{ [ -e "$HK_BK" ] || [ -L "$HK_BK" ]; } && pre_existing
 trap hk_exit_trap EXIT
 trap 'exit 3' INT TERM
 mkdir -m 0700 $B $B/in $B/export
@@ -144,6 +160,7 @@ echo "== condition 1: plan, current key = pinned rebuilt key (expect WARNING wit
 ph plan1 plan $B/hosts.yaml; warn plan1
 ph plan1-json plan $B/hosts.yaml --format json; jwarn plan1-json
 echo "== condition 2: apply (expect the WARNING again, the key written)"
+hk_mark_keys_changing
 ph apply1 apply $B/hosts.yaml; warn apply1
 echo "   CHANGED lines: $(grep -c '^CHANGED' $W/out-a11-b-apply1.txt)"; grep -vE '^\s*$' $W/out-a11-b-apply1.txt | tail -3 | sed 's/^/   | /'
 echo "== condition 3: key, mode, owner, SELinux context as recorded on (a)"

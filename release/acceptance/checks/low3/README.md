@@ -113,12 +113,14 @@ stays NOT VERIFIED; the formal L2 is CT-6..CT-10 (with CT-7 and CT-13).
 - Lima transport (OD-PREP-R1): Lima's generated SSH configuration sets
   `StrictHostKeyChecking no` and `UserKnownHostsFile /dev/null`, so the
   driver never uses `limactl shell` / `limactl copy`. `--guest lima:<vm>`
-  needs `--lima-known-hosts FILE` (lines `lima-<vm> <type> <base64>`, built
+  needs `--guest-known-hosts FILE` (lines `lima-<vm> <type> <base64>`, built
   from the guest's host public keys after comparing their fingerprints with
   the guest's serial-console output) and runs plain ssh over Lima's config
   with strict, pinned host-key options (`release/acceptance/lib/guest-transport.sh`;
-  refused unless `ssh -G` shows them strict). `--guest ssh:<alias>` needs an
-  alias with `StrictHostKeyChecking yes` and a real `known_hosts` file.
+  refused unless `ssh -G` shows them strict). `--guest ssh:<alias>` uses the
+  same contract: `--guest-known-hosts FILE` with `<alias> <type> <base64>`
+  lines from the console, the same forced options (no multiplexing, no other
+  key source); see release/acceptance/README.md "Transport".
 - Leftovers of the tunnel step (accounts, `/var/lib/sinter-apply`,
   `/etc/sinter-smoke`) stay on the disposable guest, which is discarded.
   An interrupted driver runs the guest cleanup once (`99-cleanup-after-interrupt.txt`).

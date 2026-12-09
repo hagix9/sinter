@@ -28,10 +28,12 @@
 #   the tunnel part of L9) reconfigures the guest's operate setup: only with
 #   --disposable-guest, never for the aarch64 label (DRAFT §5.6).
 # * Transport and evidence as release/acceptance/mig/run-mig-e2e.sh
-#   (lib/guest-transport.sh): ssh aliases must be strict with a real
-#   known_hosts file; lima:<vm> needs --lima-known-hosts FILE and is driven by
-#   plain ssh with strict, pinned host-key options (never limactl shell /
-#   copy). After the L5 reboot a changed guest host key fails the strict
+#   (lib/guest-transport.sh, one contract for ssh:<alias> and lima:<vm>):
+#   --guest-known-hosts FILE holds the console-verified host key
+#   ("<alias> <type> <base64>"); strict checking, no other known_hosts, no
+#   KnownHostsCommand, UpdateHostKeys=no and no connection multiplexing are
+#   forced on the command line and checked with ssh -G before connecting
+#   (never limactl shell / copy). After the L5 reboot a changed guest host key fails the strict
 #   check, so no new boot is shown and L5 after is not run (never accepted
 #   silently). Never no / accept-new; the evidence directory must not
 #   exist (never overwritten); <dir>/<step>.txt with STEP_RC, timing.txt,
@@ -61,7 +63,7 @@ while [ $# -gt 0 ]; do
     --v1171-tarball) tarball=$2; shift 2;;
     --allow-reboot) reboot=yes; shift;;
     --disposable-guest) disposable=yes; shift;;
-    --lima-known-hosts) limakh=$2; shift 2;;
+    --guest-known-hosts) gkh=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
@@ -92,7 +94,7 @@ fi
 # OD-PREP-R1: strict host-key transport for ssh: and lima: (lib/guest-transport.sh;
 # limactl shell / copy are not used because Lima's ssh.config disables the check)
 . "$(cd "$(dirname "$0")/../../lib" && pwd -P)/guest-transport.sh" || exit 2
-gt_setup "$guest" "${limakh:-}" 300 || exit 2
+gt_setup "$guest" "${gkh:-}" 300 || exit 2
 case $guest in lima:*) vm=${guest#lima:};; esac
 mkdir -p "$ev" || exit 1
 SD=/root/snlow3-scripts

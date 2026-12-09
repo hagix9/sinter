@@ -1,4 +1,5 @@
-"""Unit tests of vm/a11-hostkey-lib.sh (OD-PREP-R1, Owner #62 HIGH-01).
+"""Unit tests of vm/a11-hostkey-lib.sh (OD-PREP-R1, Owner #62 HIGH-01;
+OD-PREP-R2 R2-M02, Owner #63: explicit host key states).
 
 The recovery helpers of MIG-A11 stage (b) run against a temporary ssh
 directory, a temporary backup directory and PATH stubs for stat (GNU
@@ -407,6 +408,184 @@ class A11RecoveryTest(unittest.TestCase):
         self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
         self.assert_backup_kept()
         self.assertTrue(os.path.isdir(self.fix))
+
+    # --- OD-PREP-R2 (R2-M02): explicit states ------------------------------
+    def assert_not_clean_kept(self, out, rc, phase):
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
+        self.assertIn("A11_HOSTKEY_STATE=RECOVERY-REQUIRED", out)
+        self.assertIn("A11_HOSTKEY_PHASE=%s" % phase, out)
+        self.assertTrue(os.path.isdir(self.fix), "fixtures removed (cleanup ran) in an abnormal state")
+        self.assertIn("(trap) RECOVERY REQUIRED", out)
+
+    def test_r2_backup_copy_fails_midway_keeps_partial_backup(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read a 0000 file; the copy failure is simulated by file mode")
+        second = os.path.join(self.ssh, "ssh_host_ecdsa_key.pub")   # 2nd file in glob order
+        os.chmod(second, 0)
+        self.addCleanup(os.chmod, second, 0o644)
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a
+            echo OVERWRITTEN
+            """ % self.fp_own)
+        self.assert_not_clean_kept(out, rc, "backup-in-progress")
+        self.assertIn("copy of ssh_host_ecdsa_key.pub failed", out)
+        self.assertNotIn("OVERWRITTEN", out)
+        self.assertEqual(sha(self.own), self.own_sha, "host key changed after a failed backup")
+        self.assertTrue(os.path.exists(os.path.join(self.bk, "files", "ssh_host_ecdsa_key")), "partial backup removed")
+        self.assertTrue(os.path.exists(os.path.join(self.bk, "RECOVERY-REQUIRED.txt")))
+        self.assertNotIn("systemctl", calls)
+
+    def test_r2_backup_verification_fails_with_trap_not_clean(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            product_writes_a
+            echo OVERWRITTEN
+            """ % self.fp_own, STUB_STAT_LIE=os.path.join(os.path.basename(self.bk), "files"))
+        self.assert_not_clean_kept(out, rc, "backup-in-progress")
+        self.assertIn("backup verification failed", out)
+        self.assertNotIn("OVERWRITTEN", out)
+        self.assertTrue(os.path.isdir(os.path.join(self.bk, "files")), "backup removed after a failed verification")
+        self.assertEqual(sha(self.own), self.own_sha)
+
+    def test_r2_existing_backup_refused_untouched_no_cleanup(self):
+        os.mkdir(self.bk, 0o700)
+        sentinel = os.path.join(self.bk, "left-by-an-earlier-run")
+        with open(sentinel, "w") as f:
+            f.write("synthetic\n")
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            echo OVERWRITTEN
+            """ % self.fp_own)
+        self.assert_not_clean_kept(out, rc, "pre-existing-backup")
+        self.assertIn("already exists", out)
+        self.assertNotIn("OVERWRITTEN", out)
+        self.assertEqual(os.listdir(self.bk), ["left-by-an-earlier-run"], "the pre-existing backup was written to")
+        self.assertEqual(calls.strip(), "")
+        self.assertEqual(sha(self.own), self.own_sha)
+
+    def test_r2_stage_script_pre_abort_with_existing_backup(self):
+        with open(os.path.join(HERE, "vm", "vm-a11-b.sh")) as f:
+            b = f.read()
+        defs = "\n".join(l for l in b[b.index("HK_BK_DEFAULT="):b.index("CFP=${1:-}")].splitlines()
+                         if not l.lstrip().startswith("#"))
+        for exists in (True, False):
+            if exists:
+                os.mkdir(self.bk, 0o700)
+            p = subprocess.run([BASH, "-c", 'set -u\nHK_BK="%s"\n%s\npre_abort "usage" 2\n' % (self.bk, defs)],
+                               capture_output=True, text=True, timeout=30)
+            out = p.stdout + p.stderr
+            if exists:
+                self.assertEqual(p.returncode, 3, out)
+                self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
+                self.assertIn("A11_HOSTKEY_STATE=RECOVERY-REQUIRED", out)
+                self.assertIn("A11_HOSTKEY_PHASE=pre-existing-backup", out)
+                self.assertEqual(os.listdir(self.bk), [])
+                os.rmdir(self.bk)
+            else:
+                self.assertEqual(p.returncode, 2, out)
+                self.assertIn("A11_HOSTKEY_STATE=clean", out)
+        # the explicit check runs before the EXIT trap is installed and before the backup
+        self.assertLess(b.index('{ [ -e "$HK_BK" ] || [ -L "$HK_BK" ]; } && pre_existing'), b.index("trap hk_exit_trap EXIT"))
+        self.assertNotIn("A11_HOSTKEY_STATE=UNKNOWN", b)
+
+    def test_r2_recovery_failure_keeps_everything_with_phase(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            hk_mark_keys_changing
+            product_writes_a
+            hk_orig_phase %s
+            echo NEXT-STEP
+            """ % (self.fp_own, self.orig_args()), STUB_SSHD_T=1)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
+        self.assertIn("A11_HOSTKEY_PHASE=keys-changed", out)
+        self.assertNotIn("NEXT-STEP", out)
+        self.assert_backup_kept()
+        self.assertTrue(os.path.isdir(self.fix))
+
+    def test_r2_backup_removal_failure_after_recovery_not_clean(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can remove a file in a 0500 directory; the removal failure is simulated by file mode")
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            mkdir -p "$HK_BK/work/locked" && : > "$HK_BK/work/locked/f" && chmod 0500 "$HK_BK/work/locked"
+            hk_mark_keys_changing
+            product_writes_a
+            hk_orig_phase %s
+            hk_own_phase
+            echo NEXT-STEP
+            """ % (self.fp_own, self.orig_args()))
+        locked = os.path.join(self.bk, "work", "locked")
+        if os.path.isdir(locked):
+            os.chmod(locked, 0o700)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("state recovery-verified", out)
+        self.assertIn("backup removed: NO", out)
+        self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
+        self.assertIn("A11_HOSTKEY_STATE=RECOVERY-REQUIRED", out)
+        self.assertIn("A11_HOSTKEY_PHASE=recovery-verified", out)
+        self.assertNotIn("NEXT-STEP", out)
+        self.assertTrue(os.path.isdir(self.bk))
+        self.assertTrue(os.path.isdir(self.fix), "fixtures removed although the backup could not be removed")
+        self.assertEqual(sha(self.own), self.own_sha)   # the keys themselves are back
+
+    def test_r2_untouched_backup_removal_failure_not_clean(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can remove a file in a 0500 directory")
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_backup "%s" || exit 3
+            mkdir -p "$HK_BK/work/locked" && : > "$HK_BK/work/locked/f" && chmod 0500 "$HK_BK/work/locked"
+            exit 1
+            """ % self.fp_own)
+        locked = os.path.join(self.bk, "work", "locked")
+        if os.path.isdir(locked):
+            os.chmod(locked, 0o700)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("A11_HOSTKEY_STATE=clean", out)
+        self.assertIn("A11_HOSTKEY_PHASE=backup-verified", out)
+        self.assertTrue(os.path.isdir(self.fix))
+
+    def test_r2_normal_recovery_clean_only_at_the_end(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            echo "S0=$HK_STATE"
+            hk_backup "%s" || exit 3
+            echo "S1=$HK_STATE"
+            hk_mark_keys_changing
+            echo "S2=$HK_STATE"
+            product_writes_a
+            hk_orig_phase %s
+            echo "S3=$HK_STATE"
+            hk_own_phase
+            echo "S4=$HK_STATE"
+            """ % (self.fp_own, self.orig_args()))
+        self.assertEqual(rc, 0, out)
+        for st in ("S0=before-backup", "S1=backup-verified", "S2=keys-changed", "S3=keys-changed",
+                   "S4=recovery-verified"):
+            self.assertIn(st, out)
+        self.assertEqual(out.count("A11_HOSTKEY_STATE="), 1, out)
+        self.assertLess(out.index("state recovery-verified"), out.index("backup removed: yes"))
+        self.assertLess(out.index("backup removed: yes"), out.index("S4="))
+        self.assertLess(out.index("S4="), out.index("A11_HOSTKEY_STATE=clean"))
+        self.assertFalse(os.path.exists(self.bk))
+        self.assertFalse(os.path.exists(self.fix))
+
+    def test_r2_keys_changing_requires_verified_backup(self):
+        rc, out, calls = self.run_lib("""
+            trap hk_exit_trap EXIT
+            hk_mark_keys_changing
+            echo APPLIED
+            """)
+        self.assert_not_clean_kept(out, rc, "before-backup")
+        self.assertNotIn("APPLIED", out)
 
 
 class A11ScriptStaticTest(unittest.TestCase):

@@ -1,0 +1,147 @@
+set -u; source /root/snmige/lib.sh; cd $W
+# MIG-A7 disk full (OD-R2-1, Owner #63, 2026-12-09). Root in ONE disposable
+# guest, after vm-setup.sh (driver: run-mig-e2e.sh --steps a7). Needs a build
+# whose COLLECT_MEASURED admits this environment (measure-only or formal RC);
+# otherwise only the gate refusal is observed.
+# Synthetic data only (prefix snmige); never prints a key, hash, canary or file
+# content (canary hits are counted, never shown). Every fixture this script
+# creates is removed by its own trap. Never a verdict: observations labelled
+# with case id, expected text and doc:line; the reviewer records the verdict
+# with lib/acc_record.py.
+#
+# ISOLATION: the full filesystem is a tmpfs mounted by this script on its own
+# empty directory under /var/tmp (size=8m and size=96m; source name
+# "snmige-a7"). The guest root filesystem and the host are never filled: the
+# filler file is written only after findmnt confirms that the target directory
+# resolves to that tmpfs (verify_iso), else the script aborts before writing.
+# tmpfs uses guest RAM: MemAvailable >= 384 MiB is required (fail closed).
+# Where the product writes (why the case reaches the full filesystem):
+#   discover --secrets encrypt streams the ciphertext to .sinter-tmp-<pid>-
+#   <nanos> in the directory of --secrets-output (src/securefile.rs:272-289,
+#   src/collect.rs:2062) and publishes it there (publish_noreplace :306-327);
+#   the free-space rule (src/securefile.rs:431-437, src/collect.rs:1999) uses
+#   statvfs of that directory. So --secrets-output on the tmpfs puts every
+#   controller write of the artifact on it. The managed host's side is the same
+#   guest (localhost): its /tmp and /var/tmp are scanned for the canary.
+#   restore-recipe --output-dir on the full tmpfs (case A7-DF3).
+# LIMITATION: the free-space rule needs >= planned + 1 % + 64 MiB
+# (design migration-collect-restore.md :687-688), so a small filesystem alone
+# only reaches that pre-check (A7-DF1). The ENOSPC path during the ciphertext
+# write (A7-DF2) is reached by filling the 96 MiB tmpfs while discover waits at
+# its confirmation prompt (the free-space check runs before the prompt,
+# src/collect.rs:1999 then :2022). That ordering is a product detail read from
+# the code, recorded here so that the auditor can check it.
+#
+# Expected values (source of truth):
+#   ADDENDUM-MIG :25  MIG-A7 "ディスク容量不足" -> "失敗し、何も公開しない（exit 5）、平文の
+#                     一時ファイルなし"
+#   design :687-688   §8.5 step 2: not enough space -> exit 5 before any read
+#   design :689-691   step 3: ENOSPC or any write error aborts
+#   design :699-701   step 5: an abort removes the temp file; nothing published
+#   design :810-812   collection exit 5: operation failed (disk ...); nothing published
+#   design :814-816   restore-recipe: 5 operation failed; nothing published
+#   discover-enroll-and-secrets.md :1198  S-10 disk full: the older design puts
+#                     the controller's filesystem image on the external SSD; here
+#                     the controller is the guest itself (localhost target), so
+#                     the small filesystem is a tmpfs inside the guest
+#   design :1167, :1439  13.4 / MEDIUM-1: disk full -> exit 5, staging removed
+# Product texts (to know what to look for, not a pass rule): src/collect.rs:2003
+#   "not enough free space in DIR for the artifact"; :2063 "the temporary file
+#   could not be created"; :2090 "the artifact could not be written"; all end
+#   "nothing was published" (:253-258); exit 5 = Apply (src/error.rs:27).
+os_supported || { echo "ABORT: unsupported os-release ID '$OS_ID' (EL or Ubuntu only)"; exit 3; }
+A7=$W/a7; M1=/var/tmp/snmige-a7-small; M2=/var/tmp/snmige-a7-big; SRC=snmige-a7
+T=900; FEED=
+[ -e $A7 ] && { echo "ABORT: $A7 exists before the test"; exit 3; }
+for m in $M1 $M2; do [ -e $m ] && { echo "ABORT: $m exists before the test"; exit 3; }; done
+for c in findmnt mountpoint timeout script dd df; do command -v $c >/dev/null || { echo "ABORT: $c missing"; exit 3; }; done
+MA=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+[ "${MA:-0}" -ge 393216 ] || { echo "ABORT: MemAvailable ${MA:-?} kB < 384 MiB (tmpfs needs RAM; fail closed)"; exit 3; }
+cleanup() {
+  [ -n "$FEED" ] && kill $FEED 2>/dev/null
+  for m in $M1 $M2; do
+    if mountpoint -q $m; then umount $m 2>/dev/null || { sleep 2; umount $m 2>/dev/null; } || umount -l $m; fi
+    [ -d $m ] && rmdir $m
+  done
+  echo "   (trap) $SRC mounts left: $(findmnt -n -S $SRC | wc -l); mount dirs left: $(ls -d $M1 $M2 2>/dev/null | wc -l)"
+  rm -rf -- "$A7"
+}
+trap cleanup EXIT
+mkdir -m 0700 $A7; : > $A7/start
+# verify_iso MOUNT SIZE_KIB: the mount is our tmpfs, of the expected size, and
+# MOUNT/out resolves to it. Returns 1 otherwise (callers abort or decline):
+# nothing is filled.
+dfk() { df -Pk "$1" | awk -v c=$2 'NR==2{print $c}'; }   # POSIX df: 2 = size, 4 = avail (KiB)
+verify_iso() { local m=$1 k=$2 line t sz
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m)
+  [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
+  t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
+  sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
+  echo "   isolated: $line size=${sz}KiB avail=$(dfk $m 4)KiB root-fs=$(findmnt -n -o SOURCE -T /)"; }
+mnt() { mkdir -m 0700 $1 && mount -t tmpfs -o size=$2,mode=0700,uid=0,gid=0,nosuid,nodev,noexec $SRC $1 && install -d -m 0700 -o root -g root $1/out; }
+fill() { # fill MOUNT LEAVE_KIB SIZE_KIB: zero filler on the verified tmpfs only
+  local m=$1 leave=$2 av n; verify_iso $m $3 || return 1
+  av=$(dfk $m 4); n=$(( (av - leave) / 1024 ))
+  [ $n -gt 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill bs=1024k count=$n status=none 2>/dev/null
+  [ "$leave" = 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null
+  echo "   filled $m: avail now $(dfk $m 4) KiB"; }
+CAN=$(cat $W/canary.txt)
+canary_hits() { # count files holding the canary (never printed)
+  { grep -rlF -- "$CAN" $M1 $M2 2>/dev/null
+    find /tmp /var/tmp -xdev -type f -newer $A7/start -size -20M 2>/dev/null | grep -v "^$M1/\|^$M2/" | while IFS= read -r f; do grep -qF -- "$CAN" "$f" 2>/dev/null && echo "$f"; done; } | wc -l; }
+listing() { echo "   listing $1 (mode size name):"; ls -la $1 2>/dev/null | awk 'NR>1{print "     " $1 " " $5 " " $NF}'; }
+PRE=(--secrets encrypt --secret-purpose restore "${RCPT[@]}")
+CMDARGS=("${PRE[@]}" --include-secret $D/app.conf --include-secret $D/big-16MiB.bin)
+tail_rc() { tr -d '\r' < $1 | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1; }
+show() { tr -d '\r' < $1 | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^$' | grep -v '^[[:space:]]*$' | sed 's/^/   | /' | head -${LINES_MAX:-14}; }
+expect() { echo "   EXPECT $1: $2 [$3]"; }
+EX5="exit 5, nothing published (no .age, no sidecar, no .sinter-tmp-*), no plaintext temporary file, canary hits 0"
+
+echo "== A7 isolated filesystems"
+mnt $M1 8m || { echo "ABORT: mount $M1 failed"; exit 3; }; verify_iso $M1 8192 || { echo "ABORT"; exit 3; }
+mnt $M2 96m || { echo "ABORT: mount $M2 failed"; exit 3; }; verify_iso $M2 98304 || { echo "ABORT"; exit 3; }
+
+echo "== A7-DF1 output directory on an 8 MiB filesystem (free-space rule)"
+expect A7-DF1 "$EX5; refused before any read" "ADDENDUM-MIG :25; design :687-688"
+cmd="$S discover $(printf '%q ' "${CONN[@]}" "${CMDARGS[@]}") --secrets-output $M1/out/df1.age; echo SINTER_EXIT=\$?"
+printf 'yes\n%s\n' "$TAILC" | timeout -k 10 $T script -qc "$cmd" /dev/null > $W/out-a7-df1.txt 2>&1
+echo "-- case a7-df1: rc=$(tail_rc $W/out-a7-df1.txt)"; show $W/out-a7-df1.txt; listing $M1/out
+echo "   OBS A7-DF1 artifacts: $(ls $M1/out/*.age* 2>/dev/null | wc -l) temp: $(ls -a $M1/out | grep -c '^\.sinter-tmp-') canary hits: $(canary_hits)"
+
+echo "== A7-DF0 harness control: the same collection on the empty 96 MiB filesystem"
+expect A7-DF0 "exit 0 (shows that DF2 fails only because of the fill); not a plan case" "harness control"
+cmd="$S discover $(printf '%q ' "${CONN[@]}" "${CMDARGS[@]}") --secrets-output $M2/out/df0.age; echo SINTER_EXIT=\$?"
+printf 'yes\n%s\n' "$TAILC" | timeout -k 10 $T script -qc "$cmd" /dev/null > $W/out-a7-df0.txt 2>&1
+echo "-- case a7-df0: rc=$(tail_rc $W/out-a7-df0.txt)"; show $W/out-a7-df0.txt; listing $M2/out
+SHA0=$(tr -d '\r' < $W/out-a7-df0.txt | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\)).*/\1/p' | head -1)
+mkdir -m 0700 $A7/ctrl; mv $M2/out/df0.age* $A7/ctrl/ 2>/dev/null   # ciphertext only, for DF3
+echo "   control artifact kept for DF3: $(ls $A7/ctrl | wc -l) file(s); expect-sha256 known: $([ -n "$SHA0" ] && echo yes || echo no)"
+
+echo "== A7-DF2 ENOSPC while the ciphertext is written (96 MiB filled to 4 MiB free at the prompt)"
+expect A7-DF2 "$EX5" "ADDENDUM-MIG :25; design :689-691, :699-701, :810-812, :1439"
+cmd="$S discover $(printf '%q ' "${CONN[@]}" "${CMDARGS[@]}") --secrets-output $M2/out/df2.age; echo SINTER_EXIT=\$?"
+O2=$W/out-a7-df2.txt; : > $O2
+feeder() { local i=0
+  while [ $i -lt 300 ]; do
+    grep -q 'confirm the collection' $O2 2>/dev/null && break
+    grep -q '^SINTER_EXIT=' $O2 2>/dev/null && { echo "PROMPT-NOT-SEEN (sinter exited)" > $A7/feed.txt; return 0; }
+    sleep 1; i=$((i+1)); done
+  [ $i -ge 300 ] && { echo "PROMPT-NOT-SEEN (300 s)" > $A7/feed.txt; return 0; }
+  if fill $M2 4096 98304 > $A7/feed.txt 2>&1; then printf 'yes\n%s\n' "$TAILC"
+  else echo "answered no: the isolation check failed, nothing filled" >> $A7/feed.txt; printf 'no\n'; fi; }
+feeder | timeout -k 10 $T script -qc "$cmd" /dev/null > $O2 2>&1
+echo "-- case a7-df2: rc=$(tail_rc $O2)"; sed 's/^/   feeder: /' $A7/feed.txt; show $O2; listing $M2/out
+echo "   OBS A7-DF2 artifacts: $(ls $M2/out/*.age* 2>/dev/null | wc -l) temp: $(ls -a $M2/out | grep -c '^\.sinter-tmp-') canary hits: $(canary_hits)"
+
+echo "== A7-DF3 restore-recipe output directory on a full filesystem"
+expect A7-DF3 "exit 5, nothing published (no restore.yaml, no secrets/), no plaintext staging left, canary hits 0" "ADDENDUM-MIG :25; design :814-816"
+if [ -n "$SHA0" ] && [ -f $A7/ctrl/df0.age ]; then
+  fill $M1 0 8192 || { echo "ABORT: isolation check failed before DF3"; exit 3; }
+  timeout -k 10 $T $S secrets restore-recipe $A7/ctrl/df0.age --identity $W/col.key --target-host snmige-src --output-dir $M1/out/rr --recipient "$(cat $W/re.pub)" --expect-sha256 $SHA0 > $W/out-a7-df3.txt 2>&1
+  echo "-- case a7-df3: rc=$?"; show $W/out-a7-df3.txt; listing $M1/out; listing $M1/out/rr
+  echo "   OBS A7-DF3 restore.yaml: $(ls $M1/out/rr/restore.yaml 2>/dev/null | wc -l) staging: $(ls -a $M1/out $M1 | grep -c '^\.sinter-restore-staging-') canary hits: $(canary_hits)"
+else
+  echo "   NOT-RUN A7-DF3: no control artifact (DF0 did not publish); the reviewer records NOT VERIFIED"
+fi
+unset CAN
+echo "A7_DONE"

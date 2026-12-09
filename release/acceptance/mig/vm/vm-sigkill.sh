@@ -39,14 +39,30 @@ set -u; source /root/snmige/lib.sh; cd $W
 # before SIGKILL; children are only the descendants of the target recorded
 # just before the kill and are TERMed only while they still match. No
 # pgrep/pkill. After the kill the target must be gone within 10 s.
+# OD-PREP-R2 (Owner #63 R2-M01): "signal sent" (kill rc 0) and "terminated"
+# (recorded identity no longer present) are printed separately for the
+# target, its recorded children and, on a stop, the launch and every
+# descendant. The launched job is `wait`ed for only after it is observed
+# gone; a test-owned process still present after SIGTERM and SIGKILL is a
+# TIMEOUT / STOP-IMPOSSIBLE: the case's residue is listed, the step prints
+# SIGKILL_SAFETY_STOP and SIGKILL_PROC_STATE=PROCESSES-REMAIN, keeps $K and
+# its outputs (a remaining process may still use them; the setup fixtures and
+# the binary are removed only by the cleanup step, which must then be
+# skipped) and exits 3. Only a run with no remaining test-owned process
+# prints SIGKILL_PROC_STATE=clean. Residual race: the window between the
+# identity re-check and kill(2) cannot be closed from a shell (no pidfd); the
+# re-check runs immediately before each signal and the start time right
+# after it, which minimizes the PID-reuse risk but does not guarantee it away
+# (printed at each kill point).
 # Observations printed (never PASS): "kill point reached", "target gone after
 # SIGKILL", the exit status (K-1: SINTER_EXIT of the pty shell; K-2: the wait
 # status of the launched sinter; 137 = 128 + signal 9), and a RESULT line:
 # KILLED | NOT-REACHED | EXITED-BEFORE-KILL | IDENTITY-MISMATCH | TIMEOUT.
 # Only a KILLED case has residue to compare with the documentation.
 # Time bounds: kill point wait KILL_WAIT=300 s, post-kill confirmation 10 s,
-# launched job end JOB_WAIT=30 s, tree stop 2 s: each case ends within about
-# 345 s; the K-2 input collection is bounded by `timeout 600`. The whole step
+# children stop 2 + 10 s, launched job end JOB_WAIT=30 s, tree stop 2 + 10 s,
+# per-case stop of recorded leftovers 2 + 10 s: each case ends within about
+# 380 s; the K-2 input collection is bounded by `timeout 600`. The whole step
 # stays inside the driver's 1800 s step timeout. A bound that is hit prints
 # TIMEOUT (or NOT REACHED), never PASS, and the cleanup still runs.
 # Evidence order: each case's residue listing (names, types, sizes, content
@@ -57,17 +73,33 @@ K=/srv/${P}2e-kill; KILL_AT=1048576; KILL_WAIT=300; JOB_WAIT=30
 source "$(dirname "$0")/sigkill-lib.sh" || { echo "ABORT: sigkill-lib.sh missing next to this script"; exit 3; }
 SK_DIR=$K; EXE=$(readlink -f "$S")
 LISTED=""        # residue paths already listed in the output
+# cleanup: stop recorded test-owned processes (identity-checked, termination
+# observed), list residue not listed yet, remove $K only when no test-owned
+# process remains. Returns 1 on a safety stop or a failed removal.
 cleanup() {
-  sk_cleanup_owned
-  local r
+  local r rc=0
+  sk_cleanup_owned "(cleanup)" || rc=1
   for r in $(find $K -maxdepth 1 -name '.sinter-*' 2>/dev/null); do
     case " $LISTED " in *" $r "*) ;; *) echo "   (trap) residue not listed yet, listed before removal:"; describe "$r";; esac
   done
-  rm -rf -- "$K"
+  if sk_remove_if_clear "$K"; then
+    [ -e "$K" ] && { echo "   (cleanup) removal of $K failed: kept"; rc=1; }
+  fi
+  if [ "$SK_STOP_FAILED" = 1 ] || [ -n "$SK_LEFTOVERS" ]; then
+    echo "SIGKILL_SAFETY_STOP: test-owned process(es) still present:$SK_LEFTOVERS; kept $K and $W/out-kill-*.txt; the setup fixtures ($D, $W) and the binary ($S) must stay until those processes are gone, so the driver's cleanup step must not run; record TIMEOUT / safety stop"
+    echo "SIGKILL_PROC_STATE=PROCESSES-REMAIN"
+    return 1
+  fi
+  echo "SIGKILL_PROC_STATE=clean"
+  return $rc
 }
+on_exit() { local rc=$?; trap - EXIT; cleanup || rc=3; exit $rc; }
+# safety_stop CASE: a test-owned process could not be stopped: evidence is
+# already printed; stop the step (the EXIT trap keeps the files and exits 3)
+safety_stop() { echo "   $1: SAFETY-STOP: test-owned process(es) still present after SIGTERM and SIGKILL:$SK_LEFTOVERS; later cases not run"; exit 3; }
 [ -e $K ] && { echo "ABORT: $K exists before the test"; exit 3; }
 [ -x "$EXE" ] || { echo "ABORT: binary $S missing"; exit 3; }
-trap cleanup EXIT
+trap on_exit EXIT
 trap 'exit 3' HUP INT TERM
 mkdir -m 0700 $K
 cat > $K/hosts.yaml <<HOSTS
@@ -105,8 +137,9 @@ cmd="$S discover $(printf '%q ' "${CONN[@]}" "${PRE[@]}") --include-secret $D/bi
 ( printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-kill-col.txt 2>&1 ) & ROOT=$!; RID=$(sk_root_id $ROOT)
 echo "   launched: test-owned pid $ROOT (pty wrapper; sinter runs as its descendant)"
 sk_killrun K-1 $ROOT "$RID" "$EXE" '.sinter-tmp-*' $KILL_AT $KILL_WAIT; R1=$SK_RESULT
-case $R1 in NOT-REACHED|IDENTITY-MISMATCH) sk_stop_tree $ROOT "$RID";; esac
-sk_wait_root K-1 $ROOT "$RID" $JOB_WAIT; [ "$SK_RESULT" = TIMEOUT ] && R1=TIMEOUT
+case $R1 in NOT-REACHED|IDENTITY-MISMATCH|TIMEOUT) sk_stop_tree K-1 $ROOT "$RID";; esac
+sk_wait_root K-1 $ROOT "$RID" $JOB_WAIT || R1=TIMEOUT; [ "$SK_RESULT" = TIMEOUT ] && R1=TIMEOUT
+sk_cleanup_owned K-1 || R1=TIMEOUT
 X1=$(tr -d '\r' < $W/out-kill-col.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)
 echo "   sinter exit status reported by the pty shell: ${X1:-none}$([ "$X1" = 137 ] && echo ' (128 + 9: stopped by SIGKILL)')"
 tr -d '\r' < $W/out-kill-col.txt | grep -E 'sinter:|refused|measured' | head -4 | sed 's/^/   | /'
@@ -114,6 +147,7 @@ tr -d '\r' < $W/out-kill-col.txt | grep -E 'sinter:|refused|measured' | head -4 
 echo "   K-1 RESULT: $R1 (observation, not a verdict; only KILLED has residue to compare)"
 echo "   artifact published: $(ls $K/col-kill.age 2>/dev/null | wc -l) ; temp files: $(find $K -maxdepth 1 -name '.sinter-tmp-*' | wc -l)"
 for r in $(find $K -maxdepth 1 -name '.sinter-tmp-*'); do describe "$r"; done
+[ "$SK_STOP_FAILED" = 1 ] && safety_stop K-1
 
 echo "== K-2 SIGKILL during secrets restore-recipe"
 echo "   DOCUMENTED: a killed restore-recipe can leave a .sinter-restore-staging-… directory holding ciphertext and plaintext metadata (paths, owners, modes, user names, uids, lock and aging values), never secret content or hashes (migration.md:455-460; design :910-918; RESIDUE_NOTE src/restore_recipe.rs:859)"
@@ -131,14 +165,16 @@ else
   $S secrets restore-recipe $K/src.age --identity $W/col.key --target-host snmige-src --recipient "$(cat $W/re.pub)" --expect-sha256 $SHA --output-dir $K/rr-kill > $W/out-kill-rr.txt 2>&1 < /dev/null & ROOT=$!; RID=$(sk_root_id $ROOT)
   echo "   launched: test-owned pid $ROOT (sinter itself)"
   sk_killrun K-2 $ROOT "$RID" "$EXE" '.sinter-restore-staging-*' $KILL_AT $KILL_WAIT; R2=$SK_RESULT
-  case $R2 in NOT-REACHED|IDENTITY-MISMATCH) sk_stop_tree $ROOT "$RID";; esac
-  sk_wait_root K-2 $ROOT "$RID" $JOB_WAIT; [ "$SK_RESULT" = TIMEOUT ] && R2=TIMEOUT
+  case $R2 in NOT-REACHED|IDENTITY-MISMATCH|TIMEOUT) sk_stop_tree K-2 $ROOT "$RID";; esac
+  sk_wait_root K-2 $ROOT "$RID" $JOB_WAIT || R2=TIMEOUT; [ "$SK_RESULT" = TIMEOUT ] && R2=TIMEOUT
+  sk_cleanup_owned K-2 || R2=TIMEOUT
   echo "   restore-recipe wait status: $SK_WAIT_STATUS$([ "$SK_WAIT_STATUS" = 137 ] && echo ' (128 + 9: stopped by SIGKILL)')"
   [ "$R2" = KILLED ] && [ "$SK_WAIT_STATUS" != 137 ] && echo "   note: target gone after SIGKILL but the wait status is not 137; reviewer to judge"
   grep -E 'sinter:|staging|remove' $W/out-kill-rr.txt | head -4 | sed 's/^/   | /'
   echo "   K-2 RESULT: $R2 (observation, not a verdict; only KILLED has residue to compare)"
   echo "   output dir published: $(ls -d $K/rr-kill 2>/dev/null | wc -l) ; staging dirs: $(find $K -maxdepth 1 -name '.sinter-restore-staging-*' | wc -l)"
   for r in $(find $K -maxdepth 1 -name '.sinter-restore-staging-*'); do describe "$r"; done
+  [ "$SK_STOP_FAILED" = 1 ] && safety_stop K-2
 fi
 
 echo "== residue outside $K (names only)"
@@ -147,6 +183,7 @@ hits=$(grep -rlF -- "$CAN" /tmp /var/tmp /root/snmige /var/log 2>/dev/null | gre
 echo "   canary in /tmp /var/tmp /root/snmige /var/log: ${hits:-none}"
 echo "   canary in this step's outputs: $(cat $W/out-kill-*.txt | tr -d '\r' | grep -cF -- "$CAN")"
 echo "   sinter processes left (count of all processes with the binary under test as exe): $(for p in $(sk_pids); do [ "$(sk_exe $p)" = "$EXE" ] && echo $p; done | wc -l)"
-cleanup; trap - EXIT; unset CAN H
+trap - EXIT; unset CAN H
+cleanup || { echo "   fixtures left: $(ls -d $K 2>/dev/null | wc -l) (kept, see above)"; exit 3; }
 echo "   residue removed after recording: fixtures left $(ls -d $K 2>/dev/null | wc -l)"
 echo "SIGKILL_DONE"

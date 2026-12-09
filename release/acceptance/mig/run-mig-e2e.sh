@@ -5,7 +5,7 @@
 #   run-mig-e2e.sh --guest lima:<vm> | ssh:<alias>  --binary <guest path of sinter>
 #                  --evidence <new dir> --kind formal|pre-rc|measure-only
 #                  --source-commit <40-hex>
-#                  [--steps default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c]
+#                  [--steps default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c|a1|a4|a7|sudors|a01]
 #                  [--a11-transfer <dir>] [--a11-console-fp SHA256:<43>]
 #                  [--a11-console-ready]   (required by --steps a11-b)
 #
@@ -45,13 +45,26 @@
 #            lost session) it stops with exit 3, skips the transfer removal
 #            and the cleanup step, and the operator follows
 #            mig/A11-RECOVERY.md on the console.
-# * Transport (lib/guest-transport.sh, OD-PREP-R1): `ssh <alias>`, the alias
-#   resolving to StrictHostKeyChecking=yes and a real known_hosts file with
-#   the guest console fingerprint; or `lima:<vm> --lima-known-hosts FILE`:
-#   plain ssh over Lima's ssh.config with the host-key options overridden to
-#   strict and pinned (limactl shell / copy are not used: Lima's config turns
-#   the check off). The effective options are re-read with ssh -G and the
-#   run is refused unless strict. Never -o StrictHostKeyChecking=no /
+# Modes (OD-R2-1, Owner #63, 2026-12-09, added; existing modes unchanged; the
+# procedure, expected values and decision rules are in mig/REQUIRED-FIVE.md):
+#   a1       setup -> vm-a1-depth.sh -> cleanup (MIG-A1 depth 16/17, ADDENDUM-MIG :19)
+#   a4       setup -> vm-a4-accounts.sh -> cleanup (MIG-A4 fence refusals for the
+#            connection account, the --sudo invoker and uid 0; plan only, ADDENDUM-MIG :22)
+#   a7       setup -> vm-a7-diskfull.sh -> cleanup (MIG-A7 disk full on a tmpfs the
+#            step mounts and removes itself, ADDENDUM-MIG :25)
+#   sudors   setup -> vm-sudors.sh -> cleanup (Ubuntu only: sudo / sudo-rs record and
+#            recording checks, MIGCLOSE :23-24, ADDENDUM-MIG-R1 :24, :36)
+#   a01      vm-a01-register.sh only, like bs (backup refusal, register / result
+#            case A-01, ADDENDUM-MIG-R1 :103); the step cleans up after itself
+# * Transport (lib/guest-transport.sh; one contract since OD-PREP-R2) for
+#   ssh:<alias> and lima:<vm>, every command, copy and fetch:
+#   --guest-known-hosts FILE holds only the console-verified host key
+#   ("<alias> <type> <base64>"); strict checking, that file only, no
+#   KnownHostsCommand, UpdateHostKeys=no and no connection multiplexing are
+#   forced on the command line (Lima's config, which turns the check off, is
+#   overridden; limactl shell / copy are not used). The effective options are
+#   re-read with ssh -G and the run is refused before connecting unless all
+#   hold. Never -o StrictHostKeyChecking=no /
 #   accept-new.
 # * The binary must already be in the guest (built there or copied after a
 #   sha256 check); its sha256 and `--version` are recorded.
@@ -84,12 +97,12 @@ while [ $# -gt 0 ]; do
     --a11-transfer) xfer=$2; shift 2;;
     --a11-console-fp) cfp=$2; shift 2;;
     --a11-console-ready) cready=1; shift;;
-    --lima-known-hosts) limakh=$2; shift 2;;
+    --guest-known-hosts) gkh=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
 [ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,11p "$0" >&2; exit 2; }
-case $steps in default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c) ;; *) echo "unknown --steps $steps" >&2; exit 2;; esac
+case $steps in default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c|a1|a4|a7|sudors|a01) ;; *) echo "unknown --steps $steps" >&2; exit 2;; esac
 case $steps in
   a11-*) [ -n "$xfer" ] || { echo "--steps $steps needs --a11-transfer <dir>" >&2; exit 2; }
          if [ "$steps" != a11-a ]; then printf '%s' "$cfp" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || { echo "--steps $steps needs --a11-console-fp SHA256:<43 chars> (read on the guest console)" >&2; exit 2; }; fi
@@ -110,7 +123,7 @@ printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "--source-commit mus
 # OD-PREP-R1: strict host-key transport for ssh: and lima: (lib/guest-transport.sh;
 # limactl shell / copy are not used because Lima's ssh.config disables the check)
 . "$(cd "$(dirname "$0")/../lib" && pwd -P)/guest-transport.sh" || exit 2
-gt_setup "$guest" "${limakh:-}" 120 || exit 2
+gt_setup "$guest" "${gkh:-}" 120 || exit 2
 mkdir -p "$ev"
 if [ -n "$xfer" ]; then
   xa=$(cd "$xfer" && pwd -P) && ea=$(cd "$ev" && pwd -P) || exit 2
@@ -165,7 +178,10 @@ case $steps in
   bs)
     step bs-e2e 1800 vm-bs-e2e.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
     step bs-cleanup 600 vm-bs-cleanup.sh || rc_all=3;;
-  a0|relabel|sigkill|a11-*)
+  a01)
+    step a01-register 1800 vm-a01-register.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
+    grep -q '^A01_DONE' "$ev/a01-register.txt" || echo "$(ts) a01-register did not finish (no A01_DONE)" >> "$ev/timing.txt";;
+  a0|relabel|sigkill|a11-*|a1|a4|a7|sudors)
     # setup, then lib.sh into /root/snmige, then the one step; cleanup always
     step 01-setup 900 vm-setup.sh || rc_all=3
     if [ $rc_all = 0 ] && ! grep -q '^SETUP_DONE$' "$ev/01-setup.txt"; then
@@ -186,7 +202,15 @@ case $steps in
       case $steps in
         a0) step a0-refusal 1800 vm-a0-refusal.sh || rc_all=3;;
         relabel) step relabel 1800 vm-relabel.sh || rc_all=3;;
-        sigkill) step sigkill 1800 vm-sigkill.sh || rc_all=3;;
+        sigkill) step sigkill 1800 vm-sigkill.sh || rc_all=3
+                 if ! grep -q '^SIGKILL_PROC_STATE=clean$' "$ev/sigkill.txt"; then
+                   echo "$(ts) SAFETY: sigkill test-owned process state not recorded clean (SIGKILL_SAFETY_STOP, timeout or lost session): cleanup skipped; remaining processes may still use the fixtures" | tee -a "$ev/timing.txt" >&2
+                   rc_all=3; hk_stop=1
+                 fi;;
+        a1) step a1-depth 3600 vm-a1-depth.sh || rc_all=3;;
+        a4) step a4-accounts 1800 vm-a4-accounts.sh || rc_all=3;;
+        a7) step a7-diskfull 3600 vm-a7-diskfull.sh || rc_all=3;;
+        sudors) step sudors 1800 vm-sudors.sh || rc_all=3;;
         a11-a) step a11-a 1800 vm-a11-a.sh || rc_all=3
                if [ $rc_all = 0 ]; then grep -q '^A11_A_DONE$' "$ev/a11-a.txt" && fetch a11-a.tar a11-a || rc_all=1; fi;;
         a11-b) if push a11-a.tar; then
@@ -203,7 +227,7 @@ case $steps in
       esac
     fi
     if [ $hk_stop = 1 ]; then
-      echo "$(ts) cleanup step NOT run (a11-b safety stop); run it on the console after the recovery (mig/A11-RECOVERY.md)" >> "$ev/timing.txt"
+      echo "$(ts) cleanup step NOT run (a11-b or sigkill safety stop); for a11-b run it on the console after the recovery (mig/A11-RECOVERY.md), for sigkill after the remaining test-owned processes listed in sigkill.txt are gone" >> "$ev/timing.txt"
     else
       case $steps in a11-*) g 60 sudo rm -rf $XG $XIN >> "$ev/timing.txt" 2>&1;; esac
       step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3

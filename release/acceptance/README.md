@@ -84,25 +84,35 @@ widening any release build:
    (c) The RC built from it is measured again on that environment
    (`--kind formal`).
 
-## Transport (OD-PREP-R1)
+## Transport (OD-PREP-R1; one contract since OD-PREP-R2)
 
-Both drivers use `lib/guest-transport.sh`: `--guest ssh:<alias>` (alias with
-`StrictHostKeyChecking yes` and a real known_hosts file holding the console
-fingerprint) or `--guest lima:<vm> --lima-known-hosts FILE` (plain ssh over
-Lima's ssh.config with the host-key options overridden to strict and pinned;
-`limactl shell` / `limactl copy` are not used because Lima's generated
-configuration turns the check off). Anything that `ssh -G` does not show as
-strict is refused (tested: `lib/test_guest_transport.py`).
+Both drivers use `lib/guest-transport.sh` with the same contract for
+`--guest ssh:<alias>` and `--guest lima:<vm>`, for every command, copy and
+fetch: `--guest-known-hosts FILE` holds only the host key read on the guest's
+console (lines `<alias> <type> <base64>`, alias `lima-<vm>` or the ssh alias);
+the command line forces `StrictHostKeyChecking=yes`, that file as the only
+`UserKnownHostsFile`, `GlobalKnownHostsFile=/dev/null`,
+`KnownHostsCommand=none`, `HostKeyAlias`, `UpdateHostKeys=no`,
+`VerifyHostKeyDNS=no`, `CheckHostIP=no` and `ControlMaster=no`,
+`ControlPath=none`, `ControlPersist=no` (no reuse of a multiplexed
+connection). `ssh -G` re-reads the final options and the run is refused
+before any connection unless all hold; `ProxyCommand` is refused and a
+`ProxyJump` hop must itself be strict. Neither the user's ssh configuration
+nor Lima's files are changed (Lima's generated config, which turns the check
+off, is overridden; `limactl shell` / `limactl copy` are not used). Tested
+without connecting: `lib/test_guest_transport.py`; the real-connection checks
+(right key, unknown key, different key) are OD-MEASURE items
+(`OD-MEASURE-HANDOFF.md`).
 
 ## Coverage (status at 93dfe2c7; OD-PREP rows updated 2026-12-09, OD-PREP-R1 rows updated 2026-12-09; not yet run on any host)
 
 | Item | Script | Status |
 |---|---|---|
-| MIG-A1..A9, A12, host keys, residue, sudo I/O | `mig/vm/*` (default steps) | exists (Rocky 10 aarch64 measured); A1 depth 16/17, A4 account checks, A7 disk full, sudo-rs: missing |
+| MIG-A1..A9, A12, host keys, residue, sudo I/O | `mig/vm/*` (default steps) | exists (Rocky 10 aarch64 measured); A1 depth 16/17 `vm-a1-depth.sh` (`--steps a1`), A4 account refusals `vm-a4-accounts.sh` (`--steps a4`, plan only), A7 disk full `vm-a7-diskfull.sh` (`--steps a7`, on its own size-limited tmpfs, never the guest root fs), sudo-rs `vm-sudors.sh` (`--steps sudors`, Ubuntu; records the real sudo first): written (OD-R2-1, Owner #63), not run; procedure `mig/REQUIRED-FIVE.md`; tests `mig/test_required_five.py` |
 | MIG-A0 (refusal on unmeasured environments) | `mig/vm/vm-a0-refusal.sh` (`--steps a0`, release build) | written (OD-PREP), not run; recorded as a gate operation check (ADDENDUM-MIG-R1 :10) |
-| MIG-A10 (tunnel) | — | missing: tool list must not contain MIG tools (CT-3 covers it on the pilot) |
+| MIG-A10 (tunnel) | — (no dedicated real-host test, OD-R2-2) | existing unit/boundary tests re-run on the RC commit + CT Stage 2 as supplementary evidence; mapping and the parts that stay NOT VERIFIED (A10-1 operate names, A10-3 secret-reference refusal, A10-6 kit smoke): plan addendum ODPREP-R2 §2 |
 | MIG-A11 (rebuilt host, different host key) | `vm-r1-cases.sh` R1-07 (same host) + `mig/vm/vm-a11-{a,b,c}.sh` (`--steps a11-a/-b/-c --a11-transfer DIR --a11-console-fp SHA256:...`) | written (OD-PREP), remediated (OD-PREP-R1), not run; three guest states built serially by the operator. a11-b needs `--a11-console-ready` (independent console recovery path checked first); the rebuilt host's own keys are backed up and verified before any overwrite, every restore is checked (sha256, owner, mode, SELinux context, key pair, `sshd -t`, restart, strict pinned reconnect), any failure stops with exit 3, keeps the backup and skips cleanup (`mig/A11-RECOVERY.md`); `--allow-overwrite` only on this disposable guest, the refusal without it (B-0) is kept; recovery logic tested by `mig/test_a11_recovery.py` |
-| Backup refusal (#8) | `mig/vm/vm-bs-e2e.sh` (`--steps bs`) | exists (Rocky 10 aarch64); register case (A-01) missing |
+| Backup refusal (#8) | `mig/vm/vm-bs-e2e.sh` (`--steps bs`) | exists (Rocky 10 aarch64); register case (A-01) `vm-a01-register.sh` (`--steps a01`): written (OD-R2-1), not run |
 | `--selinux-relabel` | `mig/vm/vm-relabel.sh` (`--steps relabel`, measure-only build) | written (OD-PREP), not run; EL only, Ubuntu recorded N/A with the reason; the plan gives no numeric pass rule (observations compared with the design by the reviewer) |
 | SIGKILL residue | `mig/vm/vm-sigkill.sh` (`--steps sigkill`, measure-only build) | written (OD-PREP), remediated (OD-PREP-R1), not run; residue compared with the documentation (MIGCLOSE :59); the kill point is a documented choice for the audit. Only the test's own process (PID + start time + exe, descendants only) is killed, re-checked before the kill; outcome lines KILLED / NOT-REACHED / EXITED-BEFORE-KILL / IDENTITY-MISMATCH / TIMEOUT / NOT-RUN (never PASS; the reviewer judges KILLED cases only); every wait bounded (~345 s per case); residue listed before removal; `mig/test_sigkill_lib.py` (the /proc readers are skipped on macOS) |
 | Ubuntu branch of `mig/vm/*` | OS helper in `mig/vm/lib.sh` + 8 step scripts | written (OD-PREP), not run on Ubuntu; expected values unchanged (ADDENDUM-ACCPREP :87) |
