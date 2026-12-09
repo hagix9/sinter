@@ -17,3 +17,24 @@ ec3d9190f2e863af1c500dc48ba214e820b4b9b8b7a7d2ef8dd2f3d81b4cc49b  vm-r3-11-resid
 86d1314c460f49b2ad42349d0c8748dacd667aeaa74030a9b6f5d9ef0c1e6968  vm-r3-13-cleanup.sh  <- migr1/e2e/scripts/vm-r3-13-cleanup.sh
 1a8d5388f40ba7c4789491d4f133ac0b1724a5994d43dc730e2b6e52b9a6ff26  vm-setup.sh  <- migr1/e2e/scripts/vm-setup.sh
 7e6bf6bc271a619292ec3ed2f82fa86438e5e36f80f3afce268352ce1cad1045  vm-sudoio-scan.sh  <- migr1/e2e/scripts/vm-sudoio-scan.sh
+
+# 2026-12-09 OD-PREP (not verbatim from evidence any more; the lines above keep the original origin and digest).
+# Modified (reason: OD-PREP Ubuntu branch: OS helper in lib.sh; EL-only commands (rpm -qa, restorecon/chcon/stat %C,
+# /var/spool/mail, sshd unit) branched for Ubuntu (dpkg-query, explicit "N/A (SELinux not enabled on Ubuntu)" lines,
+# /var/mail, ssh unit); expected values unchanged, ADDENDUM-ACCPREP :87). New digests:
+3aa6c6d804875d76934a7fd9cc8f2284ae9643d3daa6b1e48807fae771ed2d78  lib.sh  modified (OD-PREP Ubuntu branch)
+f25faa590e8ffaea1d5faf3b51dbdac663a6bfd2d95ed20bbbc9cf1906c21587  vm-09-apply.sh  modified (OD-PREP Ubuntu branch)
+14ca2735af0383b099e421786a8ad450028bf51043854de281decfecc961c039  vm-hk-before.sh  modified (OD-PREP Ubuntu branch)
+fa37d720f03afe3373604230fbee85e39f42a9432b8784e390a306c6add8f1dd  vm-hk-run.sh  modified (OD-PREP Ubuntu branch)
+f068806c1d4c341ec2a0a73c2860deef1ce8f691ff4e7b107106896639a577aa  vm-r1-cases.sh  modified (OD-PREP Ubuntu branch)
+c047ce3d09d775c74a16cdf15dd55f41f8bced79c6ef9076c07b84ae6b6b4567  vm-r3-01-recording.sh  modified (OD-PREP Ubuntu branch)
+8ee71ce65f6534e1264e403685512c9e6797914f72fa812c70962c1de3954ece  vm-r3-03b-hostkey-unmapped.sh  modified (OD-PREP Ubuntu branch)
+a3be8a64edd81af76937b048e550bfbb24b3c24c6cbc4349545252d911ca904f  vm-r3-13-cleanup.sh  modified (OD-PREP Ubuntu branch; /etc/sinter created/removed when absent)
+185f26ad977f33b0892f74172b5770568af3041547816082b3f84ffa84cfc56b  vm-setup.sh  modified (OD-PREP Ubuntu branch; /etc/sinter created/removed when absent)
+# New (written for OD-PREP, not from evidence; expected values from the plan documents named in each header):
+723f197fa44e89d7ed9af07d25f3435d61f14a7f9e1846d937e34387d92ad708  vm-a0-refusal.sh  new (MIG-A0 refusal on an unmeasured environment)
+fa44189f201ded9a52b27d3f625312e318f44933bc9b5458ecd4d1d4e3410cf9  vm-a11-a.sh  new (MIG-A11 stage (a) original host)
+8786b75156af55681414883db9ae257129e1f3c383e53d0f30828417149ef72c  vm-a11-b.sh  new (MIG-A11 stage (b) rebuilt host)
+22c94b50004bf26e3f7efcfb7a20d2218097f083fb43d031d79513c58692f7f4  vm-a11-c.sh  new (MIG-A11 stage (c) another host)
+e60bf0f8a43020431c83d7c5a46dbcafc191cd00b6fca0c2a581c9ece01faf55  vm-relabel.sh  new (--selinux-relabel observations)
+50a29eb9cc47cb99ad3751dd67f63e2bf157418313691363c1c2da7cb9e0ee39  vm-sigkill.sh  new (SIGKILL residue of collection and restore-recipe)

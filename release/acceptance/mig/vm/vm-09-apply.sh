@@ -19,7 +19,7 @@ echo "   empty-dir: $([ -d $R/empty-dir ] && [ -z "$(ls -A $R/empty-dir)" ] && e
 echo "   hard-a/hard-b same inode at dst: $([ "$(stat -c %i $R/hard-a)" = "$(stat -c %i $R/hard-b)" ] && echo yes || echo no-independent-copies)"
 echo "   acl dst: $(getfacl -cp $R/acl.txt 2>/dev/null | grep -c '^user:snmigeu1') named-user entries (src $(getfacl -cp acl.txt | grep -c '^user:snmigeu1'))"
 echo "   xattr dst: $(getfattr -h --only-values -n user.snmige $R/xattr.txt 2>/dev/null || echo none)"
-echo "   selinux src=$(stat -c %C selinux.txt) dst=$(stat -c %C $R/selinux.txt)"
+if [ $IS_EL = 1 ]; then echo "   selinux src=$(stat -c %C selinux.txt) dst=$(stat -c %C $R/selinux.txt)"; else selinux_na "selinux src/dst context of selinux.txt"; fi
 cd $W
 echo "== 11c audit"
 $S audit $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" > $W/out-audit1.txt 2>&1; echo "   rc=$?"

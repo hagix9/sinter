@@ -1,0 +1,6 @@
+# LOW-3 L9 (synthetic): the local record is made with the frozen v1.17.1.
+version: 1
+resources:
+  - id: l9_f
+    type: file
+    with: { path: /var/lib/snlow3/sb/l9/f.conf, mode: "0644", content: "snlow3 l9\n" }

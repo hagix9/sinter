@@ -1,0 +1,8 @@
+# LOW-3 L3 (synthetic): the content uses the variable q.
+version: 1
+vars:
+  q: { value: zero }
+resources:
+  - id: l3_f
+    type: file
+    with: { path: /var/lib/snlow3/sb/l3/q.conf, mode: "0644", content: "q={{ vars.q }}\n" }

@@ -1,0 +1,9 @@
+# LOW-3 L1 / L10 (synthetic). Two files in the sandbox of the guest.
+version: 1
+resources:
+  - id: l1_a
+    type: file
+    with: { path: /var/lib/snlow3/sb/l1/a.conf, mode: "0644", content: "snlow3 l1 a\n" }
+  - id: l1_b
+    type: file
+    with: { path: /var/lib/snlow3/sb/l1/b.conf, mode: "0644", content: "snlow3 l1 b\n" }

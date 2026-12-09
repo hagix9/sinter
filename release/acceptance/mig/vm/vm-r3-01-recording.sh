@@ -9,7 +9,8 @@ echo "== R3-F1b --sudo, drop-in with log_output (expect 3, refused before any se
 echo "   sudo-io files before: $(sudoio)"
 printf '# sinter-synthetic-test (removed after the test)\nDefaults:%s log_output\n%s ALL=(ALL) NOPASSWD: ALL\n' $SU $SU > $W/dropin-log
 visudo -cqf $W/dropin-log; echo "   visudo -c rc=$?"
-install -m 0440 -o root -g root $W/dropin-log $DROPIN; restorecon $DROPIN
+install -m 0440 -o root -g root $W/dropin-log $DROPIN
+if [ $IS_EL = 1 ]; then restorecon $DROPIN; else selinux_na "restorecon $DROPIN"; fi
 su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | sed 's/^/   sudo -l | /' | head -12
 CONN_ROOT=("${CONN[@]}"); CONN=("${CONN_SU[@]}"); col f1-sudo-log "${PRE[@]}" --secrets-output $W/f1-sudo-log.age
 ls $W/f1-sudo-log.age* 2>&1 | sed 's/^/   /'
@@ -22,7 +23,8 @@ fi
 echo "== R3-F1c --sudo, drop-in without log_output (expect 0, or 3 if undeterminable)"
 printf '# sinter-synthetic-test (removed after the test)\n%s ALL=(ALL) NOPASSWD: ALL\n' $SU > $W/dropin-nolog
 visudo -cqf $W/dropin-nolog; echo "   visudo -c rc=$?"
-install -m 0440 -o root -g root $W/dropin-nolog $DROPIN; restorecon $DROPIN
+install -m 0440 -o root -g root $W/dropin-nolog $DROPIN
+if [ $IS_EL = 1 ]; then restorecon $DROPIN; else selinux_na "restorecon $DROPIN"; fi
 su -s /bin/bash $SU -c 'LC_ALL=C sudo -n -l' < /dev/null 2>&1 | sed 's/^/   sudo -l | /' | head -12
 col f1-sudo-nolog "${PRE[@]}" --secrets-output $W/f1-sudo-nolog.age; CONN=("${CONN_ROOT[@]}")
 echo "== drop-in removed"

@@ -1,0 +1,9 @@
+# LOW-3 L13 / L14 (synthetic): a command without a guard (unknown in every
+# plan: plan never runs a command, src/approved_plan.rs:309-330).
+version: 1
+resources:
+  - id: l13_c
+    type: command
+    with:
+      program: /usr/bin/touch
+      args: ["/var/lib/snlow3/sb/l13/ran"]

@@ -1,4 +1,6 @@
 set -u
+# OD-PREP Ubuntu branch: OS helper (HK_STAT, SSHD_UNIT) from the lib.sh copy next to this script.
+SNMIGE_OS_ONLY=1 source "$(dirname "$0")/lib.sh" || { echo "ABORT: OS helper missing"; exit 3; }
 P=snmige; W=/root/$P; S=/var/tmp/snmige2e-build/target/debug/sinter; cd $W
 export SINTER_IDENTITY=$W/re.key
 INV=(--inventory $W/hosts.yaml)
@@ -27,12 +29,12 @@ run reapply apply
 echo "   reapply CHANGED lines: $(grep -c '^CHANGED' $W/out-reapply.txt)"
 echo "== after"
 for f in /etc/ssh/ssh_host_*; do sha256sum "$f"; done > $W/hk-bytes.after
-stat -c '%n %a %U:%G %C %i' /etc/ssh/ssh_host_* > $W/hk-meta.after
+stat -c "$HK_STAT" /etc/ssh/ssh_host_* > $W/hk-meta.after
 echo "   host key bytes equal: $(cmp -s $W/hk-bytes.before $W/hk-bytes.after && echo yes || echo NO)"
 echo "   host key mode/owner/context equal: $(diff <(cut -d' ' -f1-4 $W/hk-meta.before) <(cut -d' ' -f1-4 $W/hk-meta.after) >/dev/null && echo yes || echo NO)"
 echo "   host key inode equal (not replaced): $(cmp -s $W/hk-meta.before $W/hk-meta.after && echo yes || echo no)"
 echo "   /etc/ssh tree equal: $([ "$(find /etc/ssh -type f | sort | xargs sha256sum | sha256sum | cut -c1-64)" = "$(cat $W/etcssh.before)" ] && echo yes || echo NO)"
-echo "   sshd unchanged (MainPID, active): $([ "$(systemctl show -p MainPID -p ActiveState sshd | tr '\n' ' ')" = "$(cat $W/sshd.before)" ] && echo yes || echo NO)"
+echo "   sshd unchanged (MainPID, active): $([ "$(systemctl show -p MainPID -p ActiveState $SSHD_UNIT | tr '\n' ' ')" = "$(cat $W/sshd.before)" ] && echo yes || echo NO)"
 echo "   long session still alive: $(kill -0 $LONG 2>/dev/null && echo yes || echo NO)"
 ssh "${SSHO[@]}" root@localhost true < /dev/null; echo "   new SSH login with strict host key checking rc=$?"
 kill $LONG 2>/dev/null; wait $LONG 2>/dev/null

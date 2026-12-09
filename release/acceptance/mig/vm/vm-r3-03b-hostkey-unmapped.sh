@@ -20,7 +20,8 @@ echo "== 15e' plan (read-only; expect machine_id: match)"
 $S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-plan-hk.txt 2>&1; echo "   rc=$?"
 grep -E 'source host|machine_id|summary|OK |CHANGED|FAILED' $W/out-plan-hk.txt | sed 's/^/   | /' | head -8
 echo "== 15f' machine_id mismatch (synthetic id bind-mounted over /etc/machine-id for one plan)"
-printf '%s\n' "$(openssl rand -hex 16)" > $W/fake-machine-id; chmod 0444 $W/fake-machine-id; chcon --reference=/etc/machine-id $W/fake-machine-id
+printf '%s\n' "$(openssl rand -hex 16)" > $W/fake-machine-id; chmod 0444 $W/fake-machine-id
+if [ $IS_EL = 1 ]; then chcon --reference=/etc/machine-id $W/fake-machine-id; else selinux_na "chcon --reference=/etc/machine-id (fake machine-id)"; fi
 trap 'umount /etc/machine-id 2>/dev/null' EXIT
 mount --bind $W/fake-machine-id /etc/machine-id; echo "   bind mount rc=$?"
 $S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-plan-hk-mismatch.txt 2>&1; echo "   plan rc=$?"

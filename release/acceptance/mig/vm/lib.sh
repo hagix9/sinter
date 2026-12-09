@@ -1,4 +1,31 @@
 # Shared helpers (sourced; root in the VM).
+# --- OS helper (OD-PREP Ubuntu branch, 2026-12-09) -------------------------
+# Sourced alone (SNMIGE_OS_ONLY=1) by the steps that run before this file is
+# installed in /root/snmige or that do not source it (vm-setup.sh,
+# vm-r3-13-cleanup.sh, vm-hk-before.sh, vm-hk-run.sh): they source the copy
+# the driver extracted next to them. Only the commands differ by OS; the
+# expected values of the plan do not (ADDENDUM-ACCPREP §2.4 :87).
+#   IS_EL=1      os-release ID rocky, almalinux or rhel (SELinux, rpm, sshd unit)
+#   IS_UBUNTU=1  os-release ID ubuntu (no SELinux, dpkg, ssh unit, /var/mail)
+#   neither      os_supported fails: the step stops (fail closed)
+OS_ID=$( . /etc/os-release 2>/dev/null; printf '%s' "${ID:-unknown}" )
+IS_EL=0; IS_UBUNTU=0
+case $OS_ID in rocky|almalinux|rhel) IS_EL=1;; ubuntu) IS_UBUNTU=1;; esac
+if [ $IS_UBUNTU = 1 ]; then SSHD_UNIT=ssh; MAIL_SPOOL=/var/mail; else SSHD_UNIT=sshd; MAIL_SPOOL=/var/spool/mail; fi
+os_supported() { [ $IS_EL = 1 ] || [ $IS_UBUNTU = 1 ]; }
+# The package list line of before.txt / after: the label stays "rpm-qa" on EL
+# (unchanged from the MIG-R1 evidence), "dpkg-query" on Ubuntu.
+pkg_list_digest() {
+  if [ $IS_UBUNTU = 1 ]; then dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' | sort | sha256sum | sed 's/-$/dpkg-query/'
+  else rpm -qa | sort | sha256sum | sed 's/-$/rpm-qa/'; fi
+}
+# SELinux commands run on EL only; Ubuntu prints an explicit N/A line.
+selinux_na() { echo "   N/A (SELinux not enabled on Ubuntu): $*"; }
+# stat format of the host-key records: field 4 is the SELinux context on EL
+# and the placeholder "-" on Ubuntu, so the 4-field comparisons still hold.
+if [ $IS_UBUNTU = 1 ]; then HK_STAT='%n %a %U:%G - %i'; DIR_STAT='%n %a %U:%G -'; else HK_STAT='%n %a %U:%G %C %i'; DIR_STAT='%n %a %U:%G %C'; fi
+[ -n "${SNMIGE_OS_ONLY:-}" ] && return 0
+# ---------------------------------------------------------------------------
 P=snmige; W=/root/$P; D=/srv/${P}2e; BAD=/srv/${P}2e-bad
 S=/var/tmp/snmige2e-build/target/debug/sinter
 CONN=(--host localhost -u root -i $W/ctl_key --known-hosts $W/kh --no-ssh-config)

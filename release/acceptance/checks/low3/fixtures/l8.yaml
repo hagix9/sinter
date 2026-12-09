@@ -1,0 +1,25 @@
+# LOW-3 L8 (synthetic): several resources, a mismatch in the middle caused
+# by an external change (g-l8-l11.sh writes b.conf as soon as a.conf has
+# its new content). u is already as desired (unchanged), a changes and
+# notifies h, b is approved with no change, c would change.
+version: 1
+resources:
+  - id: l8_u
+    type: file
+    with: { path: /var/lib/snlow3/sb/l8/u.conf, mode: "0644", content: "u\n" }
+  - id: l8_a
+    type: file
+    notify: [l8_h]
+    with: { path: /var/lib/snlow3/sb/l8/a.conf, mode: "0644", content: "a-new\n" }
+  - id: l8_b
+    type: file
+    with: { path: /var/lib/snlow3/sb/l8/b.conf, mode: "0644", content: "b\n" }
+  - id: l8_c
+    type: file
+    with: { path: /var/lib/snlow3/sb/l8/c.conf, mode: "0644", content: "c-new\n" }
+handlers:
+  - id: l8_h
+    type: command
+    with:
+      program: /usr/bin/touch
+      args: ["/var/lib/snlow3/sb/l8/handler-ran"]

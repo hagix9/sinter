@@ -1,0 +1,6 @@
+# LOW-3 L4 (synthetic): a controller source over 256 KiB (big.txt, written by g-l4.sh).
+version: 1
+resources:
+  - id: l4_big
+    type: file
+    with: { path: /var/lib/snlow3/sb/l4/big.txt, mode: "0644", source: big.txt }

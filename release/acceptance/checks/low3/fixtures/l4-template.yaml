@@ -1,0 +1,11 @@
+# LOW-3 L4 (synthetic): a template from the controller (t.tmpl, written by g-l4.sh).
+version: 1
+resources:
+  - id: l4_t
+    type: template
+    with:
+      path: /var/lib/snlow3/sb/l4/t.conf
+      mode: "0644"
+      source: t.tmpl
+      vars:
+        port: 8080

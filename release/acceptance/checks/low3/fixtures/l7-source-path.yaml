@@ -1,0 +1,7 @@
+# LOW-3 L7 (synthetic): a relative controller source; g-l7.sh replaces
+# src.conf by a symbolic link to other.conf (same bytes) after the approval.
+version: 1
+resources:
+  - id: l7_s
+    type: file
+    with: { path: /var/lib/snlow3/sb/l7/s.conf, mode: "0644", source: src.conf }

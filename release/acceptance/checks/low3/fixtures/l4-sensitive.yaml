@@ -1,0 +1,15 @@
+# LOW-3 L4 (synthetic): a sensitive template (s.tmpl reads a sensitive variable;
+# the value is the synthetic canary of lib-low3.sh, never a real secret).
+version: 1
+vars:
+  pw:
+    value: SNLOW3_CANARY_NOT_A_SECRET_7f3c
+    sensitive: true
+resources:
+  - id: l4_s
+    type: template
+    sensitive: true
+    with:
+      path: /var/lib/snlow3/sb/l4/s.conf
+      mode: "0600"
+      source: s.tmpl

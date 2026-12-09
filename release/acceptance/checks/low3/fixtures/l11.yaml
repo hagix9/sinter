@@ -1,0 +1,18 @@
+# LOW-3 L11 (synthetic): n is approved with no change, so its handler is not
+# in the approved plan; g-l8-l11.sh then changes n.conf outside Sinter
+# (before the apply, and during the apply after a changed).
+version: 1
+resources:
+  - id: l11_a
+    type: file
+    with: { path: /var/lib/snlow3/sb/l11/a.conf, mode: "0644", content: "a-new\n" }
+  - id: l11_n
+    type: file
+    notify: [l11_h]
+    with: { path: /var/lib/snlow3/sb/l11/n.conf, mode: "0644", content: "n\n" }
+handlers:
+  - id: l11_h
+    type: command
+    with:
+      program: /usr/bin/touch
+      args: ["/var/lib/snlow3/sb/l11/handler-ran"]

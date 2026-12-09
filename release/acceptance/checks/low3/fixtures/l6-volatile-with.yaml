@@ -1,0 +1,6 @@
+# LOW-3 L6 (synthetic): a volatile fact in with (src/facts.rs:168-172).
+version: 1
+resources:
+  - id: l6_w
+    type: file
+    with: { path: /var/lib/snlow3/sb/l6/w.conf, mode: "0644", content: "{{ facts.uptime_seconds }}\n" }

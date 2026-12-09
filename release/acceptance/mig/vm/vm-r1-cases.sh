@@ -11,7 +11,7 @@ FP=$(awk '{print $3}' $W/hostkey.txt)
 sha_of() { tr -d '\r' < "$1" | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\)).*/\1/p' | head -1; }
 etcssh() { find /etc/ssh -type f | sort | xargs sha256sum | sha256sum | cut -c1-64; }
 sshdT() { /usr/sbin/sshd -T 2>/dev/null | grep '^hostkey ' | sort; }
-mainpid() { systemctl show -p MainPID --value sshd; }
+mainpid() { systemctl show -p MainPID --value $SSHD_UNIT; }  # OD-PREP: sshd (EL) / ssh (Ubuntu), lib.sh
 cleanup() {
   umount /etc/machine-id 2>/dev/null
   [ -f $ALB ] && { cp -p $ALB $AL; rm -f $ALB; }
@@ -96,7 +96,8 @@ for extra in "" "--allow-host-keys --confirm-source-host-key $FP"; do
 done
 
 echo "== R1-06 /etc/machine-id unreadable as a machine id (empty file bind-mounted)"
-: > $R1/empty-machine-id; chmod 0444 $R1/empty-machine-id; chcon --reference=/etc/machine-id $R1/empty-machine-id
+: > $R1/empty-machine-id; chmod 0444 $R1/empty-machine-id
+if [ $IS_EL = 1 ]; then chcon --reference=/etc/machine-id $R1/empty-machine-id; else selinux_na "chcon --reference=/etc/machine-id (empty machine-id)"; fi
 mount --bind $R1/empty-machine-id /etc/machine-id; echo "   bind mount rc=$?"
 echo "-- R1-06a host-key collection (expect refusal before any file is read)"
 cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret /etc/ssh/ssh_host_ed25519_key --secrets-output $R1/r1-06a.age; echo SINTER_EXIT=\$?"

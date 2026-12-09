@@ -4,8 +4,34 @@
 #
 #   run-mig-e2e.sh --guest lima:<vm> | ssh:<alias>  --binary <guest path of sinter>
 #                  --evidence <new dir> --kind formal|pre-rc|measure-only
-#                  --source-commit <40-hex> [--steps default|bs]
+#                  --source-commit <40-hex>
+#                  [--steps default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c]
+#                  [--a11-transfer <dir>] [--a11-console-fp SHA256:<43>]
 #
+# Modes (OD-PREP, 2026-12-09, added; default and bs are unchanged):
+#   a0       setup -> vm-a0-refusal.sh -> cleanup (MIG-A0, release build on an
+#            unmeasured environment; ADDENDUM-MIG-R1 :10, :21, :26, :44)
+#   relabel  setup -> vm-relabel.sh -> cleanup (--selinux-relabel, MIGCLOSE :58)
+#   sigkill  setup -> vm-sigkill.sh -> cleanup (SIGKILL residue, MIGCLOSE :59)
+#   a11-a / a11-b / a11-c  MIG-A11 on three guest states run serially
+#            (MIGCLOSE :36-46): (a) original, (b) rebuilt from the same base
+#            image (new host key), (c) rebuilt again (another key). The
+#            operator rebuilds the guest between stages, reads the new
+#            ed25519 fingerprint on the guest console
+#            (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) and registers
+#            it in the acceptance known_hosts before the stage (MIGCLOSE :42).
+#            Each stage: setup -> step -> cleanup.
+#     --a11-transfer DIR  carries the stage exports between guests: a11-a.tar
+#            (artifact, synthetic test identity, records) and a11-b.tar
+#            (recipe pinned to b's key, its synthetic re-encryption identity).
+#            DIR must be owned by the operator, mode 0700, outside the
+#            evidence directory; a11-a creates it when absent. It holds
+#            synthetic test keys and artifacts only and is NOT evidence: only
+#            the tar SHA-256s go to <evidence>/a11-transfer.txt. The operator
+#            removes DIR after stage (c).
+#     --a11-console-fp SHA256:...  (a11-b, a11-c) the guest key as read on
+#            the console; the step refuses if the guest's key differs, and
+#            a11-b gives it to --rebuilt-host-recovery.
 # * Transport: `limactl shell <vm>` or `ssh <alias>`; for ssh the alias must
 #   resolve through the operator's ssh config with StrictHostKeyChecking=yes
 #   and a known_hosts entry taken from the guest console. This script never
@@ -30,7 +56,7 @@
 #   3 safety stop.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-guest= bin= ev= kind= commit= steps=default
+guest= bin= ev= kind= commit= steps=default xfer= cfp=
 while [ $# -gt 0 ]; do
   case $1 in
     --guest) guest=$2; shift 2;;
@@ -39,24 +65,46 @@ while [ $# -gt 0 ]; do
     --kind) kind=$2; shift 2;;
     --source-commit) commit=$2; shift 2;;
     --steps) steps=$2; shift 2;;
+    --a11-transfer) xfer=$2; shift 2;;
+    --a11-console-fp) cfp=$2; shift 2;;
     *) echo "unknown argument $1" >&2; exit 2;;
   esac
 done
-[ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,8p "$0" >&2; exit 2; }
+[ -n "$guest" ] && [ -n "$bin" ] && [ -n "$ev" ] && [ -n "$kind" ] && [ -n "$commit" ] || { sed -n 2,10p "$0" >&2; exit 2; }
+case $steps in default|bs|a0|relabel|sigkill|a11-a|a11-b|a11-c) ;; *) echo "unknown --steps $steps" >&2; exit 2;; esac
+case $steps in
+  a11-*) [ -n "$xfer" ] || { echo "--steps $steps needs --a11-transfer <dir>" >&2; exit 2; }
+         if [ "$steps" != a11-a ]; then printf '%s' "$cfp" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || { echo "--steps $steps needs --a11-console-fp SHA256:<43 chars> (read on the guest console)" >&2; exit 2; }; fi
+         [ "$steps" = a11-a ] && [ ! -e "$xfer" ] && { mkdir -m 0700 "$xfer" || exit 2; }
+         [ -d "$xfer" ] && [ -O "$xfer" ] && [ "$(ls -ld "$xfer" | cut -c1-10)" = drwx------ ] || { echo "--a11-transfer $xfer must be a directory owned by you with mode 0700" >&2; exit 2; }
+         case $steps in
+           a11-a) [ ! -e "$xfer/a11-a.tar" ] || { echo "$xfer/a11-a.tar exists: start stage (a) with a new transfer directory" >&2; exit 2; };;
+           a11-b) [ -f "$xfer/a11-a.tar" ] && [ ! -e "$xfer/a11-b.tar" ] || { echo "$xfer must hold a11-a.tar and no a11-b.tar" >&2; exit 2; };;
+           a11-c) [ -f "$xfer/a11-b.tar" ] || { echo "$xfer must hold a11-b.tar" >&2; exit 2; };;
+         esac;;
+  *) [ -z "$xfer$cfp" ] || { echo "--a11-transfer / --a11-console-fp are for --steps a11-a|a11-b|a11-c only" >&2; exit 2; };;
+esac
 [ ! -e "$ev" ] || { echo "$ev exists: evidence is never overwritten" >&2; exit 2; }
 case $kind in formal|pre-rc|measure-only) ;; *) echo "--kind must be formal, pre-rc or measure-only" >&2; exit 2;; esac
 printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || { echo "--source-commit must be a full 40-hex commit" >&2; exit 2; }
 case $guest in
   lima:*) g() { local t=$1; shift; timeout "$t" limactl shell "${guest#lima:}" -- "$@" < /dev/null; }
-          gcopy() { timeout 120 limactl copy "$1" "${guest#lima:}:$2"; };;
+          gcopy() { timeout 120 limactl copy "$1" "${guest#lima:}:$2"; }
+          gfetch() { timeout 120 limactl copy "${guest#lima:}:$1" "$2"; };;
   ssh:*)  a=${guest#ssh:}
           shk=$(ssh -G "$a" | awk '$1=="stricthostkeychecking"{print $2}')
           [ "$shk" = true ] || [ "$shk" = yes ] || { echo "ssh alias $a: StrictHostKeyChecking is '$shk', must be yes" >&2; exit 2; }
           g() { local t=$1; shift; timeout "$t" ssh -o BatchMode=yes "$a" "$(printf '%q ' "$@")" < /dev/null; }
-          gcopy() { timeout 120 scp -q -o BatchMode=yes "$1" "$a:$2"; };;
+          gcopy() { timeout 120 scp -q -o BatchMode=yes "$1" "$a:$2"; }
+          gfetch() { timeout 120 scp -q -o BatchMode=yes "$a:$1" "$2"; };;
   *) echo "--guest must be lima:<vm> or ssh:<alias>" >&2; exit 2;;
 esac
 mkdir -p "$ev"
+if [ -n "$xfer" ]; then
+  xa=$(cd "$xfer" && pwd -P) && ea=$(cd "$ev" && pwd -P) || exit 2
+  case "$xa/" in "$ea/"*) echo "--a11-transfer must be outside the evidence directory" >&2; rmdir "$ev" 2>/dev/null; exit 2;; esac
+  case "$ea/" in "$xa/"*) echo "the evidence directory must be outside --a11-transfer" >&2; rmdir "$ev" 2>/dev/null; exit 2;; esac
+fi
 SD=/tmp/snmige-e2e-scripts
 ts() { date -u +%FT%TZ; }
 step() { local name=$1 t=$2 f=$3; shift 3; echo "$(ts) step $name start" >> "$ev/timing.txt"
@@ -105,8 +153,42 @@ case $steps in
   bs)
     step bs-e2e 1800 vm-bs-e2e.sh /var/tmp/snmige2e-build/target/debug/sinter || rc_all=3
     step bs-cleanup 600 vm-bs-cleanup.sh || rc_all=3;;
-  *) echo "unknown --steps $steps" >&2; exit 2;;
+  a0|relabel|sigkill|a11-*)
+    # setup, then lib.sh into /root/snmige, then the one step; cleanup always
+    step 01-setup 900 vm-setup.sh || rc_all=3
+    if [ $rc_all = 0 ] && ! grep -q '^SETUP_DONE$' "$ev/01-setup.txt"; then
+      echo "$(ts) setup did not finish (no SETUP_DONE): later steps skipped" >> "$ev/timing.txt"; rc_all=1
+    fi
+    [ $rc_all = 0 ] && g 60 sudo install -m 0600 -o root -g root "$SD/lib.sh" /root/snmige/lib.sh >> "$ev/01-setup.txt" 2>&1
+    XG=/tmp/snmige-a11-xfer; XIN=/tmp/snmige-a11-in.tar
+    # fetch NAME: stage export from the guest into --a11-transfer, sha256 checked against the step log
+    fetch() { local f=$1 want got
+      want=$(sed -n 's/^   export tar sha256: \([0-9a-f]\{64\}\).*/\1/p' "$ev/$2.txt" | tail -1)
+      gfetch "$XG/$f" "$xfer/$f" && chmod 0600 "$xfer/$f" || { echo "$(ts) fetch $f failed" >> "$ev/timing.txt"; return 1; }
+      got=$(shasum -a 256 "$xfer/$f" | cut -c1-64)
+      echo "$f fetched sha256=$got guest=$want match=$([ "$got" = "$want" ] && echo yes || echo NO)" >> "$ev/a11-transfer.txt"
+      [ "$got" = "$want" ] || { echo "$(ts) fetch $f: sha256 differs from the step log" >> "$ev/timing.txt"; return 1; }; }
+    push() { echo "$1 pushed sha256=$(shasum -a 256 "$xfer/$1" | cut -c1-64)" >> "$ev/a11-transfer.txt"
+      gcopy "$xfer/$1" $XIN && g 30 chmod 0600 $XIN; }
+    if [ $rc_all = 0 ]; then
+      case $steps in
+        a0) step a0-refusal 1800 vm-a0-refusal.sh || rc_all=3;;
+        relabel) step relabel 1800 vm-relabel.sh || rc_all=3;;
+        sigkill) step sigkill 1800 vm-sigkill.sh || rc_all=3;;
+        a11-a) step a11-a 1800 vm-a11-a.sh || rc_all=3
+               if [ $rc_all = 0 ]; then grep -q '^A11_A_DONE$' "$ev/a11-a.txt" && fetch a11-a.tar a11-a || rc_all=1; fi;;
+        a11-b) if push a11-a.tar; then
+                 step a11-b 2400 vm-a11-b.sh "$cfp" || rc_all=3
+                 if [ $rc_all = 0 ]; then grep -q '^A11_B_DONE$' "$ev/a11-b.txt" && fetch a11-b.tar a11-b || rc_all=1; fi
+               else echo "$(ts) push a11-a.tar failed" >> "$ev/timing.txt"; rc_all=1; fi;;
+        a11-c) if push a11-b.tar; then step a11-c 1200 vm-a11-c.sh "$cfp" || rc_all=3
+               else echo "$(ts) push a11-b.tar failed" >> "$ev/timing.txt"; rc_all=1; fi;;
+      esac
+    fi
+    case $steps in a11-*) g 60 sudo rm -rf $XG $XIN >> "$ev/timing.txt" 2>&1;; esac
+    step 13-cleanup 900 vm-r3-13-cleanup.sh || rc_all=3;;
 esac
+[ -n "$xfer" ] && echo "transfer directory (synthetic test material, not evidence; remove after stage c): $xfer"
 echo "$(ts) e2e end rc_all=$rc_all" >> "$ev/timing.txt"
 echo "evidence: $ev (record the step verdicts with acc_record.py; see README)"
 exit $rc_all

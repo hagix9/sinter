@@ -71,9 +71,10 @@ widening any release build:
    commit carrying the evidence (ADDENDUM-MIG-R1 §3), audited, before the RC.
 4. Equivalence: (a) `check-measure-patch.py git <repo> <gate-commit>^ <gate-commit> <id> <major> <arch>`
    refuses unless the gate commit adds exactly that tuple to the two lists and
-   changes nothing else that may be built into the binary (deny by default:
-   only tests, docs, release scripts and top-level Markdown are allowed, and
-   listed for the auditor). (b) Any product change between the measured base and the gate
+   changes nothing else that may be built into the binary or take part in a
+   release (deny by default: only tests, docs, `release/acceptance/` and
+   top-level Markdown are allowed, and listed for the auditor; the rest of
+   `release/`, `.github/` and `submission/` are refused, R2-1). (b) Any product change between the measured base and the gate
    commit's parent — for example the refusal message in `src/accounts.rs`
    that names "Rocky Linux 10 aarch64", which must be updated in its own
    commit, never in the gate commit — is audited as not affecting MIG
@@ -83,22 +84,23 @@ widening any release build:
    (c) The RC built from it is measured again on that environment
    (`--kind formal`).
 
-## Coverage (status at 93dfe2c7)
+## Coverage (status at 93dfe2c7; OD-PREP rows updated 2026-12-09, not yet run on any host)
 
 | Item | Script | Status |
 |---|---|---|
 | MIG-A1..A9, A12, host keys, residue, sudo I/O | `mig/vm/*` (default steps) | exists (Rocky 10 aarch64 measured); A1 depth 16/17, A4 account checks, A7 disk full, sudo-rs: missing |
-| MIG-A0 (refusal on unmeasured environments) | — | missing: run `discover --secrets preview` on a release build in each guest and expect the "has not been measured" refusal with no command run |
+| MIG-A0 (refusal on unmeasured environments) | `mig/vm/vm-a0-refusal.sh` (`--steps a0`, release build) | written (OD-PREP), not run; recorded as a gate operation check (ADDENDUM-MIG-R1 :10) |
 | MIG-A10 (tunnel) | — | missing: tool list must not contain MIG tools (CT-3 covers it on the pilot) |
-| MIG-A11 (rebuilt host, different host key) | `vm-r1-cases.sh` R1-07 (same host only) | partial: apply on the rebuilt guest and refusal on a third guest missing |
+| MIG-A11 (rebuilt host, different host key) | `vm-r1-cases.sh` R1-07 (same host) + `mig/vm/vm-a11-{a,b,c}.sh` (`--steps a11-a/-b/-c --a11-transfer DIR --a11-console-fp SHA256:...`) | written (OD-PREP), not run; three guest states built serially by the operator; the `--allow-overwrite` choice for the rebuilt host's own key path is for the audit |
 | Backup refusal (#8) | `mig/vm/vm-bs-e2e.sh` (`--steps bs`) | exists (Rocky 10 aarch64); register case (A-01) missing |
-| `--selinux-relabel` | — | missing |
-| SIGKILL residue | — | missing |
+| `--selinux-relabel` | `mig/vm/vm-relabel.sh` (`--steps relabel`, measure-only build) | written (OD-PREP), not run; EL only, Ubuntu recorded N/A with the reason; the plan gives no numeric pass rule (observations compared with the design by the reviewer) |
+| SIGKILL residue | `mig/vm/vm-sigkill.sh` (`--steps sigkill`, measure-only build) | written (OD-PREP), not run; residue compared with the documentation (MIGCLOSE :59); the kill point is a documented choice for the audit |
+| Ubuntu branch of `mig/vm/*` | OS helper in `mig/vm/lib.sh` + 8 step scripts | written (OD-PREP), not run on Ubuntu; expected values unchanged (ADDENDUM-ACCPREP :87) |
 | Environment record | `mig/env-record-mig.sh` | exists (not yet run on a guest; the driver runs it as root) |
-| LOW-3 L1..L14 | — | missing (unit tests only) |
+| LOW-3 L1..L14 | `checks/low3/run-low3.sh` + `checks/low3/guest/*` (see `checks/low3/README.md`) | written (OD-PREP), not run; tests `python3 -m unittest discover -s checks/low3`; L3 plan expectation (exit 5 `approved_plan_mismatch`) vs the code's exit 2 `approval_vars_mismatch` and L5 timing are Owner/audit questions |
 | L15 smoke | `release/tunnel-smoke/` | exists |
 | NB-1 | kit 14 `acceptance-target.sh` | exists |
-| C-1 / C-2 | gate branch adapter | C-1 partial, C-2 (b) commit missing |
+| C-1 / C-2 | gate branch adapter | C-1 partial; C-2 (b) committed locally on the local-gate branch (8e403ab2), rendered diff byte-identical to the audited one; not applied to the shared adapter or the Windows host |
 | CT-1..CT-14 | `checks/ct/` | recipe, restore generator and state comparison exist; ChatGPT steps are manual |
 
 Scripts marked missing are written and audited before the run that needs

@@ -1,0 +1,12 @@
+# LOW-3 L12 (synthetic): a sensitive variable with the synthetic canary of
+# lib-low3.sh; the canary must not appear in any output, log or evidence.
+version: 1
+vars:
+  s:
+    value: SNLOW3_CANARY_NOT_A_SECRET_7f3c
+    sensitive: true
+resources:
+  - id: l12_f
+    type: file
+    sensitive: true
+    with: { path: /var/lib/snlow3/sb/l12/s.conf, mode: "0600", content: "token={{ vars.s }}\n" }

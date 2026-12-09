@@ -1,0 +1,14 @@
+# LOW-3 L6 (synthetic): a hostname change makes facts.hostname stale for the
+# rest of the run (src/facts.rs:205-215); l6_f reads it in its condition.
+# The name is set by g-l6.sh (placeholder SNLOW3_L6_NAME) and the guest's
+# hostname is restored by the harness afterwards.
+version: 1
+resources:
+  - id: l6_h
+    type: hostname
+    with: { name: SNLOW3_L6_NAME }
+  - id: l6_f
+    type: file
+    depends_on: [l6_h]
+    when: facts.hostname == "SNLOW3_L6_NAME"
+    with: { path: /var/lib/snlow3/sb/l6/f.conf, mode: "0644", content: "snlow3 l6\n" }

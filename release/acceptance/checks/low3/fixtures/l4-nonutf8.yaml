@@ -1,0 +1,6 @@
+# LOW-3 L4 (synthetic): a controller source that is not UTF-8 (blob.bin, written by g-l4.sh).
+version: 1
+resources:
+  - id: l4_bin
+    type: file
+    with: { path: /var/lib/snlow3/sb/l4/blob.bin, mode: "0644", source: blob.bin }

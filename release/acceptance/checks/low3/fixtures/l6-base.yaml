@@ -1,0 +1,7 @@
+# LOW-3 L6 (synthetic): approved as is; g-l6.sh then changes the recipe to
+# l6-volatile-when.yaml before the apply.
+version: 1
+resources:
+  - id: l6_v
+    type: file
+    with: { path: /var/lib/snlow3/sb/l6/v.conf, mode: "0644", content: "x\n" }

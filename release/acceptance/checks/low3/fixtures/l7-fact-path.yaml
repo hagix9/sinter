@@ -1,0 +1,7 @@
+# LOW-3 L7 (synthetic): the path is evaluated from facts.hostname; g-l7.sh
+# changes the guest's hostname after the approval (restored afterwards).
+version: 1
+resources:
+  - id: l7_p
+    type: file
+    with: { path: "/var/lib/snlow3/sb/l7/{{ facts.hostname }}.conf", mode: "0644", content: "snlow3 l7\n" }
