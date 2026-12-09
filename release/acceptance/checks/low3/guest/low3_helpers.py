@@ -61,6 +61,67 @@ def count_needles(data, needles):
     return sum(data.count(n) for n in needles if n)
 
 
+# Key names an MCP / public run document must not carry (Owner #68 M-02;
+# the leak tests of src/operate/tests.rs:366-420 and :7077-7134 check the
+# same things: observed content, the approver principal, "owner", boot.id).
+FORBIDDEN_KEY = re.compile(r"(?i)(secret|password|passphrase|token|private|boot_?id|owner|principal|content|value)")
+
+
+def hex64_paths(obj, path="$"):
+    """(path, type, length, class) of every JSON string holding a 64-hex run;
+    class 'whole' (the string is one 64-hex digest) or 'embedded'. Values are
+    never returned (Owner #68 M-02)."""
+    out = []
+    if isinstance(obj, dict):
+        for k in sorted(obj):
+            out += hex64_paths(obj[k], "%s.%s" % (path, k if SAFE_FIELD.fullmatch(str(k)) else "<key>"))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            out += hex64_paths(v, "%s[%d]" % (path, i))
+    elif isinstance(obj, str) and HEX64.search(obj):
+        out.append((path, "string", len(obj), "whole" if HEX64.fullmatch(obj) else "embedded"))
+    return out
+
+
+def forbidden_keys(obj, path="$"):
+    """Paths of keys whose name is in FORBIDDEN_KEY (names only)."""
+    out = []
+    if isinstance(obj, dict):
+        for k in sorted(obj):
+            kp = "%s.%s" % (path, k if SAFE_FIELD.fullmatch(str(k)) else "<key>")
+            if FORBIDDEN_KEY.search(str(k)):
+                out.append(kp)
+            out += forbidden_keys(obj[k], kp)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            out += forbidden_keys(v, "%s[%d]" % (path, i))
+    return out
+
+
+def change_lines(obj):
+    """'id=<id> change=<c>' for every object with an id and a change, status,
+    execution or state field (short identifiers only; anything else is
+    shown as <other>)."""
+    out = []
+    def ident(v):
+        return v if isinstance(v, str) and SAFE_FIELD.fullmatch(v) else ("<other>" if v is not None else None)
+    def walk(o):
+        if isinstance(o, dict):
+            if "id" in o and any(k in o for k in ("change", "status", "execution", "state")):
+                parts = ["id=%s" % ident(o.get("id"))]
+                for k in ("change", "execution", "status", "state"):
+                    if k in o:
+                        parts.append("%s=%s" % (k, ident(o[k]) if not isinstance(o[k], bool) else o[k]))
+                out.append(" ".join(parts))
+            for k in sorted(o):
+                walk(o[k])
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(obj)
+    return out
+
+
 def report_lines(doc):
     """One observation line per resource and handler of a plan/apply JSON
     document (src/output.rs:474-490). The reason of a sensitive resource is

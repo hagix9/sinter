@@ -190,6 +190,51 @@ def systemctl(*args):
     return ts.run(["/usr/bin/systemctl"] + list(args))[1].strip()
 
 
+def unit_marks(unit):
+    """MainPID, NRestarts and ActiveEnterTimestampMonotonic of a unit: equal
+    before and after a run means the run did not restart it (Owner #68 M-02)."""
+    t = ts.run(["/usr/bin/systemctl", "show", "-p", "MainPID,NRestarts,ActiveEnterTimestampMonotonic", unit])[1]
+    return tuple(sorted(l.strip() for l in t.splitlines() if "=" in l))
+
+
+def json_record(c, label, text):
+    """Field paths of 64-hex runs and forbidden key names of one JSON text
+    (Owner #68 M-02: path, type, length, class and counts; never a value)."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        obs(c, "%s json=unparsable hex64=%d" % (label, lh.count_hex64(text)))
+        return None
+    paths = lh.hex64_paths(doc)
+    for p, typ, n, cls in paths:
+        obs(c, "%s hex64 field path=%s type=%s length=%d class=%s" % (label, p, typ, n, cls))
+    fk = lh.forbidden_keys(doc)
+    obs(c, "%s hex64_fields=%d forbidden_key_names=%d%s" % (label, len(paths), len(fk), (" [" + " ".join(fk) + "]") if fk else ""))
+    return doc
+
+
+def runner_ledger(sm, c, digest):
+    """Events of this run in the runner ledger (event names only) and the
+    hash chain check by `sinter runs ledger-head` (src/main.rs:354-356,
+    5710-5719) as the runner account; the head digest is not printed."""
+    ev = []
+    try:
+        for raw in open(os.path.join(sm.store, "ledger", "runner.jsonl")).read().splitlines():
+            try:
+                l = json.loads(raw)
+            except ValueError:
+                ev.append("unparsable")
+                continue
+            if l.get("approval_digest") == digest:
+                ev.append(str(l.get("event")))
+    except OSError as e:
+        obs(c, "runner ledger unreadable: %s" % e.__class__.__name__)
+    obs(c, "runner ledger events of this run: %s" % (" ".join(ev) or "none"))
+    rc, o, e = ts.run(ts.as_user(sm.a.runner_user, ts.home_of(sm.a.runner_user),
+                                 [sm.exe, "runs", "ledger-head", "--store", sm.store]), timeout=120)
+    obs(c, "runs ledger-head rc=%s %s" % (rc, ts.short(lh.redact((o or e).strip()))))
+
+
 # ------------------------------------------------------------------ parts
 def part_l2(sm, a, work, ct_text):
     expect("L2", "Tunnel apply on a real host (signed /3 request, /4 approval, run by the runner): succeeds; "
@@ -230,15 +275,27 @@ def part_l2(sm, a, work, ct_text):
             if not digest:
                 return False
             obs(c, "approval body schema=%s" % json_field(os.path.join(sm.store, "approvals", digest + ".json"), "approval.schema"))
+            m0, f0 = unit_marks("chronyd"), lh.sha256_hex(open(CHRONY, "rb").read())
             sm.run_runner()
             o, events = sm.run_state(digest)
             obs(c, "runner state=%s events=%d reason=[%s]" % (o.get("outcome"), events, lh.redact(o.get("reason") or "")))
+            m1 = unit_marks("chronyd")
+            obs(c, "chronyd restarted_by_this_run=%s (MainPID, NRestarts, ActiveEnterTimestampMonotonic %s) file_changed_by_this_run=%s"
+                % ("no" if m0 == m1 and m0 else ("unknown" if not m0 else "yes"), "equal" if m0 == m1 else "differ",
+                   "no" if lh.sha256_hex(open(CHRONY, "rb").read()) == f0 else "yes"))
             outcome, text = mcp_call(sm, "sinter_get_run", {"run_id": digest[:32]})
             h = keep(work, "%s.get_run.txt" % c, text)
             obs(c, "get_run outcome=%s hex64_in_response=%d" % (outcome, h))
+            doc = json_record(c, "get_run", text)
+            for l in lh.change_lines((doc or {}).get("result") if isinstance(doc, dict) else None):
+                obs(c, "get_run result %s" % l)
             pub = os.path.join(sm.store, "runs", digest[:32], "public")
             for f in sorted(os.listdir(pub)) if os.path.isdir(pub) else []:
-                obs(c, "public/%s hex64=%d" % (f, lh.count_hex64(open(os.path.join(pub, f), errors="replace").read())))
+                t = open(os.path.join(pub, f), errors="replace").read()
+                obs(c, "public/%s hex64=%d" % (f, lh.count_hex64(t)))
+                if f.endswith(".json"):
+                    json_record(c, "public/" + f, t)
+            runner_ledger(sm, c, digest)
             body = open(CHRONY, "rb").read().decode("utf-8", "replace")
             obs(c, "chrony.conf matches_recipe_content=%s chronyd active=%s enabled=%s"
                 % ("yes" if want is not None and body == want else "no", systemctl("is-active", "chronyd"),

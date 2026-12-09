@@ -36,6 +36,29 @@ class Redaction(unittest.TestCase):
         self.assertEqual(lh.count_needles(b"a CAN b CAN", [b"CAN", b""]), 2)
 
 
+class M02FieldRecord(unittest.TestCase):
+    """Owner #68 M-02: where a 64-hex run sits, without its value."""
+    DOC = {"run": {"approval_digest": D64, "request_id": "c" * 32, "state": "succeeded",
+                   "reason": "digest %s inside" % D64B, "hosts": [{"name": "lo", "state": "done"}]},
+           "result": {"resources": [{"id": "chrony_conf", "change": "none"}]}}
+
+    def test_paths_types_lengths_classes_and_no_value(self):
+        p = lh.hex64_paths(self.DOC)
+        self.assertEqual(p, [("$.run.approval_digest", "string", 64, "whole"),
+                             ("$.run.reason", "string", len("digest %s inside" % D64B), "embedded")])
+        self.assertNotIn(D64, repr(p)); self.assertNotIn(D64B, repr(p))
+
+    def test_forbidden_key_names_counted_by_path(self):
+        self.assertEqual(lh.forbidden_keys(self.DOC), [])
+        d = {"run": {"owner": "x", "hosts": [{"boot_id": "y"}]}, "result": {"content": "z"}}
+        self.assertEqual(lh.forbidden_keys(d), ["$.result.content", "$.run.hosts[0].boot_id", "$.run.owner"])
+
+    def test_change_lines_short_identifiers_only(self):
+        self.assertIn("id=chrony_conf change=none", lh.change_lines(self.DOC))
+        d = {"resources": [{"id": "r", "change": "x" * 200}]}
+        self.assertEqual(lh.change_lines(d), ["id=r change=<other>"])
+
+
 class Observations(unittest.TestCase):
     def test_report_lines_name_ids_states_and_redact_reasons(self):
         doc = {"status": "apply_failed", "handlers_pending": ["h"],
