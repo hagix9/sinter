@@ -397,6 +397,37 @@ class A11RecoveryTest(unittest.TestCase):
         self.assertIn("ssh_host_ed25519_key.pub: copy sha256 equal: yes", out)
         self.assertIn("A11_HOSTKEY_STATE=clean", out)
 
+    # --- Owner #69 C68-AUDIT-L01: the source pair is checked before collection
+    def src_pair(self, key):
+        p = subprocess.run([BASH, "-c", 'source "$1"; hk_src_pair "$2" "$3"', "x", LIB, key, self.t],
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_l01_source_pair_ok(self):
+        rc, out = self.src_pair(self.own)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("matches", out)
+        self.assert_no_digest(out)
+
+    def test_l01_source_pair_mismatch(self):
+        shutil.copy(self.a + ".pub", self.own + ".pub")
+        rc, out = self.src_pair(self.own)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("does not match", out)
+
+    def test_l01_source_pair_derivation_fails(self):
+        with open(self.own, "w") as f:
+            f.write("not a key\n")
+        rc, out = self.src_pair(self.own)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("could not be derived", out)
+
+    def test_l01_source_pair_pub_missing(self):
+        os.remove(self.own + ".pub")
+        rc, out = self.src_pair(self.own)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(".pub missing", out)
+
     def test_backup_verification_failure_aborts_before_overwrite(self):
         rc, out, calls = self.run_lib("""
             hk_backup "%s" || exit 3
@@ -671,6 +702,13 @@ class A11ScriptStaticTest(unittest.TestCase):
         b = open(os.path.join(HERE, "vm", "vm-a11-b.sh")).read()
         self.assertIn('"$(cat $B/in/hk-pub-bytes.sha)" "$PUB_MODE $PUB_OWN" "$PUB_CTX"', b)
         self.assertIn("has no record of $HKF.pub", b)
+
+    def test_l01_stage_a_stops_before_collection(self):
+        a = open(os.path.join(HERE, "vm", "vm-a11-a.sh")).read()
+        i, j = a.index("hk_src_pair $HKF $A ||"), a.index("discover snmige-src")
+        self.assertLess(i, j)
+        self.assertIn("exit 3", a[i:a.index("\n", i)])
+        self.assertLess(a.index("hk_src_pair $HKF $A ||"), a.index("mkdir -m 0755 $CD"))
 
     def test_no_host_key_checking_bypass(self):
         for rel in ("vm/vm-a11-a.sh", "vm/vm-a11-b.sh", "vm/vm-a11-c.sh", "vm/a11-hostkey-lib.sh",

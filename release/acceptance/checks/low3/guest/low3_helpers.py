@@ -65,16 +65,50 @@ def count_needles(data, needles):
 # the leak tests of src/operate/tests.rs:366-420 and :7077-7134 check the
 # same things: observed content, the approver principal, "owner", boot.id).
 FORBIDDEN_KEY = re.compile(r"(?i)(secret|password|passphrase|token|private|boot_?id|owner|principal|content|value)")
+# Owner #69 C68-AUDIT-M01: a key, path element or id is printed only when it
+# is a KNOWN public field name (keys) or a short plain identifier without a
+# long hex run (ids); anything else becomes a fixed placeholder. A syntactically
+# valid identifier is not by itself a publishable one.
+PUBLIC_KEYS = frozenset((
+    "schema", "approval_digest", "request_id", "state", "targets", "recipe", "claimed_at",
+    "hosts", "name", "reason", "finished_at", "started_at", "current", "host", "done",
+    "total", "resource", "mismatch", "run", "result", "resources", "id", "change",
+    "execution", "disposition", "unknown", "status", "handlers_pending", "handlers",
+    "events", "event", "type", "class", "outcome", "run_id", "progress", "summary",
+    "changed", "unchanged", "not_run", "code", "category", "handler", "ts", "at", "kind",
+    "warnings", "history", "error", "message"))
+LONG_HEX = re.compile(r"[0-9a-fA-F]{16,}")
+SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def safe_key(k):
+    k = str(k)
+    return k if k in PUBLIC_KEYS else "<key>"
+
+
+def safe_id(v):
+    """A short plain identifier without a long hex run, else <id> (None stays None)."""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return str(v).lower()
+    if isinstance(v, str) and SAFE_ID.fullmatch(v) and not LONG_HEX.search(v):
+        return v
+    return "<id>"
 
 
 def hex64_paths(obj, path="$"):
-    """(path, type, length, class) of every JSON string holding a 64-hex run;
-    class 'whole' (the string is one 64-hex digest) or 'embedded'. Values are
-    never returned (Owner #68 M-02)."""
+    """(path, type, length, class) of every JSON string holding a 64-hex run,
+    in a value or in a key; class 'whole' (the string is one 64-hex digest),
+    'embedded', or 'key' (the key itself holds it). Path elements are known
+    field names or <key>; values and unknown keys are never returned."""
     out = []
     if isinstance(obj, dict):
-        for k in sorted(obj):
-            out += hex64_paths(obj[k], "%s.%s" % (path, k if SAFE_FIELD.fullmatch(str(k)) else "<key>"))
+        for k in sorted(obj, key=str):
+            kp = "%s.%s" % (path, safe_key(k))
+            if HEX64.search(str(k)):
+                out.append((kp, "key", len(str(k)), "key"))
+            out += hex64_paths(obj[k], kp)
     elif isinstance(obj, list):
         for i, v in enumerate(obj):
             out += hex64_paths(v, "%s[%d]" % (path, i))
@@ -84,12 +118,15 @@ def hex64_paths(obj, path="$"):
 
 
 def forbidden_keys(obj, path="$"):
-    """Paths of keys whose name is in FORBIDDEN_KEY (names only)."""
+    """Paths of keys whose name matches FORBIDDEN_KEY; the key is shown as
+    <key:WORD> with WORD from the fixed FORBIDDEN_KEY vocabulary (lower case),
+    never as the raw key."""
     out = []
     if isinstance(obj, dict):
-        for k in sorted(obj):
-            kp = "%s.%s" % (path, k if SAFE_FIELD.fullmatch(str(k)) else "<key>")
-            if FORBIDDEN_KEY.search(str(k)):
+        for k in sorted(obj, key=str):
+            m = FORBIDDEN_KEY.search(str(k))
+            kp = "%s.%s" % (path, ("<key:%s>" % m.group(1).lower().replace("bootid", "boot_id")) if m else safe_key(k))
+            if m:
                 out.append(kp)
             out += forbidden_keys(obj[k], kp)
     elif isinstance(obj, list):
@@ -100,26 +137,55 @@ def forbidden_keys(obj, path="$"):
 
 def change_lines(obj):
     """'id=<id> change=<c>' for every object with an id and a change, status,
-    execution or state field (short identifiers only; anything else is
-    shown as <other>)."""
+    execution or state field; ids and states through safe_id."""
     out = []
-    def ident(v):
-        return v if isinstance(v, str) and SAFE_FIELD.fullmatch(v) else ("<other>" if v is not None else None)
     def walk(o):
         if isinstance(o, dict):
             if "id" in o and any(k in o for k in ("change", "status", "execution", "state")):
-                parts = ["id=%s" % ident(o.get("id"))]
+                parts = ["id=%s" % safe_id(o.get("id"))]
                 for k in ("change", "execution", "status", "state"):
                     if k in o:
-                        parts.append("%s=%s" % (k, ident(o[k]) if not isinstance(o[k], bool) else o[k]))
+                        parts.append("%s=%s" % (k, safe_id(o[k])))
                 out.append(" ".join(parts))
-            for k in sorted(o):
+            for k in sorted(o, key=str):
                 walk(o[k])
         elif isinstance(o, list):
             for v in o:
                 walk(v)
     walk(obj)
     return out
+
+
+UNIT_MARK_KEYS = ("MainPID", "NRestarts", "ActiveEnterTimestampMonotonic")
+
+
+def unit_marks_parse(rc, text):
+    """`systemctl show -p MainPID,NRestarts,ActiveEnterTimestampMonotonic UNIT`
+    -> dict, or None when the observation is not complete and valid (Owner #69
+    C68-AUDIT-M02): non-zero or missing exit code, a key missing or repeated,
+    a value that is not a decimal integer, MainPID 0 (no running main process)
+    or an ActiveEnterTimestampMonotonic of 0 (never active)."""
+    if rc != 0 or not isinstance(text, str):
+        return None
+    got = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        k, sep, v = line.strip().partition("=")
+        if not sep or k not in UNIT_MARK_KEYS or k in got or not re.fullmatch(r"[0-9]{1,20}", v):
+            return None
+        got[k] = int(v)
+    if set(got) != set(UNIT_MARK_KEYS) or got["MainPID"] == 0 or got["ActiveEnterTimestampMonotonic"] == 0:
+        return None
+    return got
+
+
+def unit_marks_compare(before, after):
+    """'no' (same main process, no restart, same activation), 'yes', or
+    'UNKNOWN' when either observation is missing. UNKNOWN is never 'no'."""
+    if not before or not after:
+        return "UNKNOWN"
+    return "no" if before == after else "yes"
 
 
 def report_lines(doc):

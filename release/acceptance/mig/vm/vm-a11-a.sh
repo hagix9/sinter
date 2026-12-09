@@ -39,6 +39,9 @@ trap 'exit 3' HUP INT TERM
 mkdir -m 0700 $A $A/export
 OSL="$( . /etc/os-release; printf '%s %s' "$ID" "$VERSION_ID" ) $(uname -m)"
 echo "== MIG-A11 (a) original host: $OSL"
+# Owner #69 C68-AUDIT-L01: the source pair is a precondition, not a display.
+source "$(dirname "$0")/a11-hostkey-lib.sh" || { echo "ABORT: a11-hostkey-lib.sh missing next to this script"; exit 3; }
+hk_src_pair $HKF $A || { echo "ABORT: the source host key pair does not match or cannot be checked: nothing collected (record NOT VERIFIED / safety stop)"; exit 3; }
 FP_A=$(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}')
 echo "   host key fingerprint (from $HKF.pub on the guest): $FP_A"
 echo "   compare with the console value the operator registered in known_hosts (MIGCLOSE :42)"
@@ -63,7 +66,7 @@ sha256sum < $HKF | cut -c1-64 > $A/export/hk-bytes.sha; echo "   key byte digest
 # the public half is collected and recorded too (Owner #68 M-03): the pair is restored together
 if [ $IS_EL = 1 ]; then stat -c '%a %U:%G %C' $HKF.pub > $A/export/hk-pub-record; else stat -c '%a %U:%G -' $HKF.pub > $A/export/hk-pub-record; fi
 sha256sum < $HKF.pub | cut -c1-64 > $A/export/hk-pub-bytes.sha
-echo "   $HKF.pub mode owner:group context: $(cat $A/export/hk-pub-record) ; pair: private key matches .pub: $([ "$(ssh-keygen -y -f $HKF | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 $HKF.pub)" ] && echo yes || echo NO)"
+echo "   $HKF.pub mode owner:group context: $(cat $A/export/hk-pub-record) (pair checked before the collection)"
 echo "== synthetic canary directory $CD"
 mkdir -m 0755 $CD
 CAN="SNMIGE-A11-CANARY-$(openssl rand -hex 8)"; printf '%s\n' "$CAN" > $A/export/canary.value

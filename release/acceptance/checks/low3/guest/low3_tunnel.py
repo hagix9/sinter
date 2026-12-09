@@ -191,10 +191,15 @@ def systemctl(*args):
 
 
 def unit_marks(unit):
-    """MainPID, NRestarts and ActiveEnterTimestampMonotonic of a unit: equal
-    before and after a run means the run did not restart it (Owner #68 M-02)."""
-    t = ts.run(["/usr/bin/systemctl", "show", "-p", "MainPID,NRestarts,ActiveEnterTimestampMonotonic", unit])[1]
-    return tuple(sorted(l.strip() for l in t.splitlines() if "=" in l))
+    """MainPID, NRestarts and ActiveEnterTimestampMonotonic of a unit, or
+    None when the observation fails (Owner #69 C68-AUDIT-M02: the exit code
+    and every value are checked; None compares as UNKNOWN, never as 'no')."""
+    try:
+        rc, o, _ = ts.run(["/usr/bin/systemctl", "show", "-p", "MainPID,NRestarts,ActiveEnterTimestampMonotonic", unit],
+                          timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return lh.unit_marks_parse(rc, o)
 
 
 def json_record(c, label, text):
@@ -280,8 +285,9 @@ def part_l2(sm, a, work, ct_text):
             o, events = sm.run_state(digest)
             obs(c, "runner state=%s events=%d reason=[%s]" % (o.get("outcome"), events, lh.redact(o.get("reason") or "")))
             m1 = unit_marks("chronyd")
-            obs(c, "chronyd restarted_by_this_run=%s (MainPID, NRestarts, ActiveEnterTimestampMonotonic %s) file_changed_by_this_run=%s"
-                % ("no" if m0 == m1 and m0 else ("unknown" if not m0 else "yes"), "equal" if m0 == m1 else "differ",
+            obs(c, "chronyd restarted_by_this_run=%s (observation before=%s after=%s; MainPID, NRestarts, "
+                   "ActiveEnterTimestampMonotonic compared) file_changed_by_this_run=%s"
+                % (lh.unit_marks_compare(m0, m1), "ok" if m0 else "FAILED", "ok" if m1 else "FAILED",
                    "no" if lh.sha256_hex(open(CHRONY, "rb").read()) == f0 else "yes"))
             outcome, text = mcp_call(sm, "sinter_get_run", {"run_id": digest[:32]})
             h = keep(work, "%s.get_run.txt" % c, text)

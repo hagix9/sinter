@@ -83,6 +83,24 @@ hk_priv_fp() { # PRIVATE OUT_PUB
 }
 hk_pub_fp() { ssh-keygen -l -E sha256 -f "$1" 2>/dev/null | awk '{print $2}'; }
 
+# hk_src_pair KEY WORKDIR: the collection source's key pair must match BEFORE
+# anything is collected (Owner #69 C68-AUDIT-L01). Prints one line; returns 0
+# only when KEY.pub exists, `ssh-keygen -y -f KEY` exits 0 with a well-formed
+# public key line, and its type and key blob equal those of KEY.pub. Any other
+# case (missing .pub, derivation failure, malformed output, mismatch) returns 1.
+hk_src_pair() {
+  local k=$1 d=$2 got want
+  [ -f "$k" ] && [ ! -L "$k" ] || { echo "   source pair: $k is not a regular file: NO"; return 1; }
+  [ -f "$k.pub" ] && [ ! -L "$k.pub" ] || { echo "   source pair: $k.pub missing: NO"; return 1; }
+  ssh-keygen -y -f "$k" > "$d/src-derived.pub" 2>/dev/null || { echo "   source pair: public key could not be derived from $k: NO"; return 1; }
+  got=$(cut -d' ' -f1,2 "$d/src-derived.pub")
+  printf '%s\n' "$got" | grep -Eq '^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+={0,2}$' \
+    || { echo "   source pair: derived public key malformed: NO"; return 1; }
+  want=$(cut -d' ' -f1,2 "$k.pub")
+  [ -n "$want" ] && [ "$got" = "$want" ] || { echo "   source pair: $k does not match $k.pub: NO"; return 1; }
+  echo "   source pair: $k matches $k.pub ($(hk_pub_fp "$k.pub")): yes"
+}
+
 # Manual console recovery (printed on failure and written to the backup dir).
 hk_recovery_text() {
   cat <<EOF

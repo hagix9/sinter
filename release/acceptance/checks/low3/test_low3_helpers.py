@@ -37,26 +37,89 @@ class Redaction(unittest.TestCase):
 
 
 class M02FieldRecord(unittest.TestCase):
-    """Owner #68 M-02: where a 64-hex run sits, without its value."""
+    """Owner #68 M-02 / #69 C68-AUDIT-M01: where a 64-hex run sits, without
+    its value, and nothing of a key or id that is not known to be public."""
     DOC = {"run": {"approval_digest": D64, "request_id": "c" * 32, "state": "succeeded",
                    "reason": "digest %s inside" % D64B, "hosts": [{"name": "lo", "state": "done"}]},
            "result": {"resources": [{"id": "chrony_conf", "change": "none"}]}}
 
-    def test_paths_types_lengths_classes_and_no_value(self):
+    def assert_clean(self, rec):
+        r = repr(rec)
+        for v in (D64, D64B, "c" * 32, "f" * 300):
+            self.assertNotIn(v, r)
+
+    def test_normal_field_and_hex_value(self):
         p = lh.hex64_paths(self.DOC)
         self.assertEqual(p, [("$.run.approval_digest", "string", 64, "whole"),
                              ("$.run.reason", "string", len("digest %s inside" % D64B), "embedded")])
-        self.assertNotIn(D64, repr(p)); self.assertNotIn(D64B, repr(p))
+        self.assert_clean(p)
+        self.assertEqual(lh.hex64_paths({"state": "ok", "id": "x"}), [])
+
+    def test_hex_in_a_key_is_reported_without_the_key(self):
+        d = {"run": {D64: "x", "hosts": [{D64B + "_extra": 1}]}}
+        p = lh.hex64_paths(d)
+        self.assertEqual(p, [("$.run.<key>", "key", 64, "key"), ("$.run.hosts[0].<key>", "key", 70, "key")])
+        self.assert_clean(p)
+        self.assert_clean(lh.forbidden_keys(d))
+
+    def test_resource_id_with_hex_and_odd_ids(self):
+        d = {"resources": [{"id": "res-" + D64, "change": "changed"}, {"id": "r" * 65, "change": "none"},
+                           {"id": "ok_id", "change": "x y"}, {"id": "a" + "0123456789abcdef", "state": True}]}
+        self.assertEqual(lh.change_lines(d), ["id=<id> change=changed", "id=<id> change=none",
+                                              "id=ok_id change=<id>", "id=<id> state=true"])
+        self.assert_clean(lh.change_lines(d))
+
+    def test_nested_arrays_and_unknown_or_long_keys(self):
+        # "f" * 300 is itself a hex run: the long key is reported as a key holding one
+        d = {"result": [{"hosts": [{"f" * 300: {"approval_digest": D64}}]}], "weird key!": [D64B]}
+        p = lh.hex64_paths(d)
+        self.assertEqual(p, [("$.result[0].hosts[0].<key>", "key", 300, "key"),
+                             ("$.result[0].hosts[0].<key>.approval_digest", "string", 64, "whole"),
+                             ("$.<key>[0]", "string", 64, "whole")])
+        self.assert_clean(p)
+
+    def test_long_plain_key_is_a_placeholder(self):
+        d = {"k" * 300: {"approval_digest": D64}}
+        self.assertEqual(lh.hex64_paths(d), [("$.<key>.approval_digest", "string", 64, "whole")])
+        self.assertNotIn("k" * 300, repr(lh.forbidden_keys(d)) + repr(lh.change_lines(d)))
 
     def test_forbidden_key_names_counted_by_path(self):
         self.assertEqual(lh.forbidden_keys(self.DOC), [])
-        d = {"run": {"owner": "x", "hosts": [{"boot_id": "y"}]}, "result": {"content": "z"}}
-        self.assertEqual(lh.forbidden_keys(d), ["$.result.content", "$.run.hosts[0].boot_id", "$.run.owner"])
+        d = {"run": {"owner": "x", "hosts": [{"boot_id": "y"}]}, "result": {"content": "z"},
+             "x_" + D64 + "_token": "v"}
+        f = lh.forbidden_keys(d)
+        self.assertEqual(f, ["$.result.<key:content>", "$.run.hosts[0].<key:boot_id>", "$.run.<key:owner>",
+                             "$.<key:token>"])
+        self.assert_clean(f)
 
-    def test_change_lines_short_identifiers_only(self):
-        self.assertIn("id=chrony_conf change=none", lh.change_lines(self.DOC))
-        d = {"resources": [{"id": "r", "change": "x" * 200}]}
-        self.assertEqual(lh.change_lines(d), ["id=r change=<other>"])
+
+class UnitMarks(unittest.TestCase):
+    """Owner #69 C68-AUDIT-M02: chronyd restart observation fails closed."""
+    OK = "MainPID=812\nNRestarts=0\nActiveEnterTimestampMonotonic=5123456\n"
+
+    def test_normal(self):
+        self.assertEqual(lh.unit_marks_parse(0, self.OK),
+                         {"MainPID": 812, "NRestarts": 0, "ActiveEnterTimestampMonotonic": 5123456})
+
+    def test_no_restart_and_restart(self):
+        m0 = lh.unit_marks_parse(0, self.OK)
+        self.assertEqual(lh.unit_marks_compare(m0, lh.unit_marks_parse(0, self.OK)), "no")
+        for changed in (self.OK.replace("812", "901"), self.OK.replace("NRestarts=0", "NRestarts=1"),
+                        self.OK.replace("5123456", "6123456")):
+            self.assertEqual(lh.unit_marks_compare(m0, lh.unit_marks_parse(0, changed)), "yes")
+
+    def test_failures_are_unknown_never_no(self):
+        bad = [(1, self.OK), (0, ""), (0, "MainPID=812\nNRestarts=0\n"),
+               (0, self.OK.replace("812", "x")), (0, self.OK.replace("NRestarts=0", "NRestarts=-1")),
+               (0, self.OK + "MainPID=813\n"), (0, self.OK.replace("812", "0")),
+               (0, self.OK.replace("5123456", "0")), (None, self.OK)]
+        m0 = lh.unit_marks_parse(0, self.OK)
+        for rc, text in bad:
+            m = lh.unit_marks_parse(rc, text)
+            self.assertIsNone(m, (rc, text))
+            self.assertEqual(lh.unit_marks_compare(m0, m), "UNKNOWN")
+            self.assertEqual(lh.unit_marks_compare(m, m0), "UNKNOWN")
+        self.assertEqual(lh.unit_marks_compare(None, None), "UNKNOWN")
 
 
 class Observations(unittest.TestCase):
