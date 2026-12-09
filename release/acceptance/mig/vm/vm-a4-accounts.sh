@@ -38,9 +38,11 @@ AL4=${P}al
 # uid, and the connection account's own session processes (e.g. its user manager) can outlive the SSH
 # connection for a while (#70 run c70-11-a4). Wait for them (bounded, never signalled); if they remain,
 # userdel -f skips only that busy check, and only when the alias has no home and no mail spool of its
-# own (useradd -M -N: nothing else is removed). Never -r.
+# own (useradd -M -N: nothing else is removed). Never -r. On EL useradd also creates the mail spool
+# (CREATE_MAIL_SPOOL) even with -M; it was absent before the test (checked below), so it is removed here
+# only while it is still a regular, empty file (#70 run c70-11-a4-r2: leftovers 1).
 del_alias() {
-  local u h i
+  local u h i sp=$MAIL_SPOOL/$AL4
   u=$(id -u $AL4 2>/dev/null) || return 0
   for i in $(seq 1 30); do [ -z "$(ps -o pid= -u "$u" 2>/dev/null)" ] && break; sleep 2; done
   echo "   alias uid processes before removal: $(ps -o pid= -u "$u" 2>/dev/null | wc -l)"
@@ -50,6 +52,10 @@ del_alias() {
   else
     userdel $AL4; echo "   userdel $AL4 rc=$?"
   fi
+  if ! getent passwd $AL4 > /dev/null && [ -f "$sp" ] && [ ! -L "$sp" ] && [ ! -s "$sp" ]; then
+    rm -f -- "$sp"; echo "   alias mail spool (created by useradd, empty) removed"
+  fi
+  echo "   alias mail spool left: $([ -e "$sp" ] && echo yes || echo no)"
 }
 cleanup() {
   rm -f $DROPIN; echo "   (trap) drop-in present: $([ -e $DROPIN ] && echo yes || echo no); visudo -c: $(visudo -cq >/dev/null 2>&1 && echo ok || echo FAIL)"
@@ -61,6 +67,7 @@ cleanup() {
 [ -e $A4 ] && { echo "ABORT: $A4 exists before the test"; exit 3; }
 [ -e $DROPIN ] && { echo "ABORT: $DROPIN exists before the test"; exit 3; }
 getent passwd $AL4 > /dev/null && { echo "ABORT: $AL4 exists before the test"; exit 3; }
+[ -e "$MAIL_SPOOL/$AL4" ] && { echo "ABORT: $MAIL_SPOOL/$AL4 exists before the test"; exit 3; }
 getent passwd $SU >/dev/null || { echo "ABORT: $SU missing (run vm-setup.sh first)"; exit 3; }
 trap cleanup EXIT
 mkdir -m 0700 $A4 $A4/secrets

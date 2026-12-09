@@ -211,6 +211,10 @@ class FixtureScope(unittest.TestCase):
         cmds = re.findall(r"^\s*userdel (?:-f )?\$AL4;", src, re.M)
         self.assertEqual(len(cmds), 2, cmds)  # only inside del_alias
         self.assertNotIn("kill", src[src.index("del_alias() {"):src.index("cleanup() {")])
+        # c70-11-a4-r2: the spool goes only when absent before, regular and empty
+        self.assertIn('[ -e "$MAIL_SPOOL/$AL4" ] && { echo "ABORT', src)
+        body = src[src.index("del_alias() {"):src.index("cleanup() {")]
+        self.assertIn('[ -f "$sp" ] && [ ! -L "$sp" ] && [ ! -s "$sp" ]', body)
 
     def test_bs_absent_apply_runs_only_after_a_plan_refusal(self):
         src = open(os.path.join(VM, "vm-bs-e2e.sh")).read()
