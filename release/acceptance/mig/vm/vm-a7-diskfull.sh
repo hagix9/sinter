@@ -91,9 +91,12 @@ cleanup() {
     fi
     if [ -d "$m" ]; then rmdir "$m" 2>/dev/null || stopwhy "$m could not be removed (not empty or busy)"; fi
   done
-  [ "$(findmnt -n -S $SRC 2>/dev/null | wc -l)" -eq 0 ] || stopwhy "a $SRC mount is still listed"
+  mntout=$(findmnt -n -S $SRC 2>/dev/null); mntrc=$?
+  if [ $mntrc -ne 0 ]; then stopwhy "the $SRC mount list could not be obtained (findmnt rc $mntrc)"
+  elif [ -n "$mntout" ]; then stopwhy "a $SRC mount is still listed"; fi
   [ -z "$(ls -d "$M1" "$M2" 2>/dev/null)" ] || stopwhy "a mount directory is still present"
-  echo "   (trap) $SRC mounts left: $(findmnt -n -S $SRC 2>/dev/null | wc -l | tr -d ' '); mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
+  mntleft=unreadable; [ $mntrc -eq 0 ] && mntleft=$(if [ -z "$mntout" ]; then echo 0; else printf '%s\n' "$mntout" | wc -l | tr -d ' '; fi)
+  echo "   (trap) $SRC mounts left: $mntleft; mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
   # the work directory (evidence): only after every mount check passed
   if [ -z "$why" ] && { [ -e "$A7" ] || [ -L "$A7" ]; }; then
     if ! a7_ownwork; then stopwhy "$A7 is not the work directory this run created (left untouched)"
@@ -125,8 +128,10 @@ mkdir -m 0700 $A7 && printf '%s\n' "$A7TOK" > $A7/.snmige-a7-owner && chmod 0400
 dfk() { df -Pk "$1" | awk -v c=$2 'NR==2{print $c}'; }   # POSIX df: 2 = size, 4 = avail (KiB)
 # a7_owned MOUNT: the tmpfs this run mounted (source, type, target, root-owned
 # directory, owner token written at mount time). No token yet = not ours.
-a7_owned() { local m=$1 line
-  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null | awk '{print $1, $2, $3}')
+a7_owned() { local m=$1 line rc
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null); rc=$?
+  [ $rc -eq 0 ] || return 1
+  line=$(printf '%s' "$line" | awk '{$1=$1}1')
   [ "$line" = "$SRC tmpfs $m" ] || return 1
   [ "$(ls -ldn "$m" 2>/dev/null | awk '{print $3}')" = "$OWNER_UID" ] || return 1
   [ -n "${A7TOK:-}" ] && [ "$(cat "$m/.snmige-a7-owner" 2>/dev/null)" = "$A7TOK" ]; }
@@ -186,8 +191,10 @@ a7_scan() { local d p l t rc n=0 hit sx fds f
   [ $n -gt 0 ] || { A7_SCAN=unreadable; return 1; }
   [ -z "$A7_UNCHECKED" ] || { A7_SCAN=incomplete; return 1; }
   return 0; }
-verify_iso() { local m=$1 k=$2 line t sz
-  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m | awk '{print $1, $2, $3}')
+verify_iso() { local m=$1 k=$2 line t sz rc
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m 2>/dev/null); rc=$?
+  [ $rc -eq 0 ] || { echo "ISOLATION CHECK FAILED: findmnt failed for $m (rc $rc)"; return 1; }
+  line=$(printf '%s' "$line" | awk '{$1=$1}1')
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
   t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
   sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }

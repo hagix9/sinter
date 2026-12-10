@@ -38,8 +38,16 @@ STUBS = {
               'rm -rf "$1"/out "$1"/.snmige-a7-owner; rm -f "$A7S/$(basename "$1")"\n',
     "findmnt": '#!/bin/sh\n'
                'case "$*" in\n'
-               '  *" -M "*) for a; do m=$a; done; [ -e "$A7S/$(basename "$m")" ] && printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
-               '  *" -S "*) for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
+               '  *" -M "*) for a; do m=$a; done; [ -e "$A7S/$(basename "$m")" ] || exit 0;\n'
+               '    case "$FMODE" in\n'
+               '      pad) printf "%s  tmpfs\\t%s \\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
+               '      failgood) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m"; exit 1;;\n'
+               '      empty) ;;\n'
+               '      multi) printf "%s tmpfs %s\\n%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m" "${FM_SRC:-snmige-a7}" "$m";;\n'
+               '      wrongtype) printf "%s ext4 %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
+               '      *) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
+               '    esac;;\n'
+               '  *" -S "*) [ "$FMODE" = listfail ] && exit 1; for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
                'esac\nexit 0\n',
     # rm: only the work-directory removal is steered (RM_MODE), everything else is the real rm
     "rm": '#!/bin/sh\nfor a; do last=$a; done\n'
@@ -130,6 +138,43 @@ class A7Cleanup(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.a7), "work directory (evidence) must be kept")
         for call in self.umounts().splitlines():
             self.assertFalse(call.split()[1].startswith("-"), call)   # never an option such as -l / --lazy
+
+    # ---- Owner #74 LOW-01: findmnt output shape and exit-code handling ----
+    def test_findmnt_padded_output_is_owned(self):
+        # multiple spaces, a tab and a trailing space still identify the
+        # mount (the #74 guest observation); cleanup proceeds and is clean
+        p = self.run_cleanup(0, FMODE="pad")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
+
+    def test_findmnt_failure_with_good_output_is_not_owned(self):
+        # a findmnt failure must not be masked by the normalization pipe:
+        # output that looks right but comes with rc=1 is not ownership
+        p = self.run_cleanup(0, FMODE="failgood")
+        self.assert_stop(p)
+        self.assert_nothing_touched()
+
+    def test_findmnt_empty_output_is_not_owned(self):
+        p = self.run_cleanup(0, FMODE="empty")
+        self.assert_stop(p)
+        self.assert_nothing_touched()
+
+    def test_findmnt_multiline_output_is_not_owned(self):
+        p = self.run_cleanup(0, FMODE="multi")
+        self.assert_stop(p)
+        self.assert_nothing_touched()
+
+    def test_findmnt_wrong_fstype_is_not_owned(self):
+        p = self.run_cleanup(0, FMODE="wrongtype")
+        self.assert_stop(p)
+        self.assert_nothing_touched()
+
+    def test_findmnt_mount_list_failure_is_not_zero_mounts(self):
+        # findmnt -S failing must not be misread as "no mounts left": the
+        # cleanup stops and the work directory is kept
+        p = self.run_cleanup(0, FMODE="listfail")
+        self.assert_stop(p)
+        self.assertTrue(os.path.isdir(self.a7))
 
     def test_verified_cleanup_is_clean(self):
         p = self.run_cleanup(0)
