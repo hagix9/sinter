@@ -846,7 +846,7 @@ of plaintext discover is unchanged.
 | hard links | yes (groups) | **no** (independent copies) | reported `not_preserved: hardlink` |
 | POSIX ACL | yes (`getfacl`) | **no** | reported; DESIGN §24.4 keeps refusing replacement of an existing file whose ACL cannot be preserved |
 | xattrs (user.*, trusted.*) | yes | **no** | reported |
-| SELinux label | yes (xattr) | **no** (policy default / inheritance) | reported at collection (`not_preserved: selinux`); optional `--selinux-relabel` emits one `command` resource per restored root running `/usr/sbin/restorecon -R -v -- <root>` with `changed_when: result.stdout != ""` and marks each restored `file`/`directory` resource with `selinux_relabel: true` (Owner #72 revision, §10.1); for marked resources `audit` compares the SELinux **type** with the target policy default and the audit report shows the outcome. The collected source context is never required to match the target context, and no label is copied from the source |
+| SELinux label | yes (xattr) | **no** (policy default / inheritance) | reported at collection (`not_preserved: selinux`); optional `--selinux-relabel` emits one `command` resource per restored root running `/usr/sbin/restorecon -v -- <marked paths under the root>` (non-recursive operand list, Owner #73 revision, §10.1) with `changed_when: result.stdout != ""`, marks each restored `file`/`directory` resource with `selinux_relabel: true`, and the apply confirms each marked path's type reached the policy default afterwards; for marked resources `audit` compares the SELinux **type** with the target policy default and the audit report shows the outcome. The collected source context is never required to match the target context, and no label is copied from the source |
 | file capabilities (`security.capability`) | presence + value | **never** | reported; such entries are restored without capabilities and flagged |
 
 Per-OS expectation (all **NOT VERIFIED** until the E-series tests run; Lima
@@ -867,21 +867,43 @@ group/other-writable, and the owner must match the account that owns the
 home directory after mapping. Violations refuse that entry (report gives the
 rule); the operator corrects the source or edits the candidate.
 
-### 10.1 SELinux label comparison in audit (Owner #72 revision)
+### 10.1 SELinux label comparison in audit (Owner #72 revision; corrected by Owner #73)
 
-Revision record. Before: the table above only said "`audit` and the report
-compare labels", without defining what is compared, for which resources, or
-how unobservable cases report; the implementation compared no label in audit
-(#71 measured: a deliberately drifted restored file audited PASS /
-`no_drift`). After: this subsection defines the comparison, and the product
-was changed to implement it (Owner #72 approved conformance instead of
-deleting the requirement). The #71 FAIL evidence and reports stay in Git
-history and the acceptance record unchanged. Compatibility: recipes without
-the new field behave exactly as before (no label comparison); JSON and text
-audit shapes gain only a drift detail / note for marked resources (existing
-fields, no new exit code). Out of scope: any general SELinux resource,
-policy editing (`semanage fcontext`), forced full-context replacement
-(`chcon`), and changing the collected label restoration rule ("no" above).
+Revision record (#73, independent audit MEDIUM-01/02/03). Before #73:
+(a) a NotApplicable label facet replaced the whole resource result,
+losing a compliant content/metadata verdict; (b) a relabel apply could
+succeed on `restorecon`'s exit code alone even when the type never reached
+the policy default; (c) the generated relabel ran `restorecon -R` over the
+whole restored root, also relabelling files the recipe does not manage.
+Owner #73 corrections, implemented with this revision: (a) the facet adds
+a note and never replaces the resource result; (b) after an executed
+relabel command the engine confirms each managed path's type reached the
+policy default (below), and a mismatch or unobservable state fails the
+resource; (c) newly generated relabel commands name exactly the marked
+paths as non-recursive operands. Marking alone still changes nothing.
+Compatibility: unmarked recipes, hand-written commands, and the
+collection-time report are unchanged; previously generated recipes keep
+their written command meaning (a `-R` command still runs recursively -
+the engine only adds the post-state confirmation for marked paths under
+its root), while newly generated recipes should be regenerated from the
+artifact to get the scoped operand form. Approval/Tunnel binding is
+unchanged (the operand list is recipe text, digest-bound like every
+`with` value). Out of scope: any general SELinux resource, policy editing
+(`semanage fcontext`), forced full-context replacement (`chcon`, no `-F`
+is added anywhere), and changing the collected restoration rule ("no").
+
+Revision record (#72). Before: the table above only said "`audit` and the
+report compare labels", without defining what is compared, for which
+resources, or how unobservable cases report; the implementation compared
+no label in audit (#71 measured: a deliberately drifted restored file
+audited PASS / `no_drift`). After: this subsection defines the
+comparison, and the product was changed to implement it (Owner #72
+approved conformance instead of deleting the requirement). The #71 FAIL
+evidence and reports stay in Git history and the acceptance record
+unchanged. Compatibility: recipes without the new field behave exactly as
+before (no label comparison); JSON and text audit shapes gain only a
+drift detail / note for marked resources (existing fields, no new exit
+code).
 
 Three contexts, never conflated: (1) the source context collected in the
 artifact; (2) the target file's current context; (3) the context the
@@ -897,12 +919,20 @@ marks every kept file/directory entry under a restored root (the same roots
 that get a `relabel_N` command); `link` resources are never marked (a
 symlink's own label is not managed here, and links are never followed).
 An unmarked resource's label is never compared and never changed by this
-feature. Marking never widens the relabel command's existing scope:
-`restorecon -R -v -- <root>` is unchanged, no `-F`/force is added, and
-nothing outside the restored roots is touched. A user's own `chcon`
-customisation inside a marked root is exactly what the relabel command (as
-before) resets when the operator chooses `--selinux-relabel`; audit merely
-reports the drift. Outside marked roots, custom labels are left alone.
+feature. The generated relabel command names its operands explicitly:
+`/usr/sbin/restorecon -v -- <path>...` with exactly the marked targets at
+or below the root, sorted by path, non-recursive (Owner #73 (c)). A
+directory operand labels only the directory itself; its contents are
+operands only when they are marked entries themselves. Unmanaged files
+under a restored root, symlinks, and everything outside the roots are
+therefore untouched, and a symlink is never followed to reach a target.
+Paths are recipe text, passed argv-separated after `--`; the target-side
+safe-path checks of the file machinery are not bypassed (the command runs
+only after its `depends_on` entries were restored by those mechanisms).
+No `-F`/force is added anywhere. A user's own `chcon` customisation of a
+*marked* path is what the relabel command resets when the operator chooses
+`--selinux-relabel`; audit merely reports the drift. Custom labels of
+unmarked paths are left alone, inside or outside a root.
 
 Comparison contract. The compared part is the **type** component of the
 context (the third colon-separated field), mirroring the existing publish
@@ -929,8 +959,8 @@ meaning; the label facet then applies:
 |---|---|
 | Type matches policy default type | Compliant, with a note that the SELinux type matches the policy default |
 | Type differs | Drift, with a `selinux_type` drift detail (observed type, desired policy-default type; redacted like other details on sensitive resources) |
-| SELinux `Disabled` (EL family) | NotApplicable (the label facet does not apply) |
-| Non-EL OS family (e.g. Ubuntu; no SELinux policy) | NotApplicable |
+| SELinux `Disabled` (EL family) | The facet does not apply: the resource keeps its content/metadata verdict (Compliant stays Compliant) and gains a note that the label was not compared (Owner #73 (a)) |
+| Non-EL OS family (e.g. Ubuntu; no SELinux policy) | Same: facet note only, resource verdict unchanged; an unmarked resource is never affected |
 | Mode unknown (no/garbled `getenforce`), tools missing, `matchpathcon` failure, label unobtainable or unparsable, permission failure | Error (observation failure; never Compliant, never `no_drift`) |
 | Path absent or wrong kind | Existing state/type drift, decided before the label facet |
 
@@ -947,18 +977,46 @@ safely (e.g. a symlinked final component reached as a file) follows the
 existing observation-failure path.
 
 Plan/apply/report. Plan does not manage labels (the `relabel_N` command
-stays unknown in plan, as before). Apply is unchanged in behaviour: file
-publication keeps its existing label check (§38.18 step 9), and the
-`relabel_N` command's own result is the apply report's record of the fix
-(exit code from `restorecon`; `changed_when` on its `-v` output; a failed
-`restorecon` fails the resource, never a success). The collection-time
-`restore-report.json` is unchanged and is not a target comparison. The
-audit report (text and JSON, same fields) is where the comparison appears:
-drift detail `selinux_type` with observed/desired types, or the compliant
-note. Approval/Tunnel boundaries are untouched: command resources stay
-non-auditable and Tunnel-restricted, the applied digest still binds the
-whole resource (including the marking), and no approval, signing or runner
-check changes.
+stays unknown in plan, as before) and audit does not execute it. The
+collection-time `restore-report.json` is unchanged and is not a target
+comparison. The audit report (text and JSON, same fields) shows the
+comparison: drift detail `selinux_type` with observed/desired types, the
+compliant note, or the not-applicable note (Owner #73 (a)).
+
+Relabel execution confirms its post-state (Owner #73 (b)). File
+publication keeps its existing label check (§38.18 step 9). When a
+`restorecon` relabel command (the generated `relabel_N` form: program
+`/usr/sbin/restorecon`, `-v` operands after `--`, with or without the
+legacy `-R`) executes successfully in apply, the engine then verifies,
+read-only, each managed path it was asked to relabel (the new form's
+operands that are marked resources; the legacy form's marked resources at
+or below its root operand): the path's current type must equal the policy
+default type under the same type-only contract as audit. Outcomes:
+already-matching and reached-after-relabel both confirm (idempotent -
+`restorecon -v` with no output already reports no change, and confirmation
+passes either way); a type mismatch after the command, an unobservable
+current label, an unobservable policy default, an unknown SELinux mode or
+an unknown OS family fail the command resource (never a success, whatever
+`restorecon` returned). When the facet does not apply (SELinux `Disabled`
+on EL, or a non-EL family) the confirmation is skipped and the command's
+own result stands. Verification observes through the same
+`getfattr`/`matchpathcon` probes as audit; it relabels nothing itself, adds
+no `-F`, edits no policy, and runs no shell. A failed confirmation leaves
+already-relabelled paths relabelled (labels are not rolled back) and
+reports the resource failed; re-applying the same recipe is safe and
+idempotent. Marking alone never triggers any of this: without an executed
+relabel command nothing is confirmed and nothing is changed. Previously
+generated recipes keep their written command meaning - a legacy `-R`
+command still relabels recursively exactly as written (regenerate with
+`restore-recipe` for the scoped operand form) - but for their marked
+paths the confirmation above now applies, which is a tightening: an apply
+that previously reported success without reaching the default type now
+reports the relabel resource failed. Approval/Tunnel boundaries are
+untouched: command resources stay non-auditable and Tunnel-restricted,
+the applied digest still binds the whole resource (including the marking
+and the operand list), and no approval, signing or runner check changes.
+The confirmation is an observation after execution, so it binds no new
+input into the approval digest.
 
 Alternatives considered. (a) Full-context string equality - rejected:
 it contradicts measured `restorecon` behaviour (user preserved) and would
