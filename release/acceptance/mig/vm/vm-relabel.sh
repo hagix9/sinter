@@ -118,12 +118,12 @@ timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/
 chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon rc=$? (drift for RL3)"
 echo "   OBS RL3 drifted: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift.txt 2>&1; echo "   audit72 (drifted, marked recipe): rc=$?"; show_out $RL/audit72-drift.txt
-echo "   OBS RL3 audit72-drift entry_2 status line: $(grep -E '^(DRIFT|PASS|ERROR|NOT_) +entry_2 ' $RL/audit72-drift.txt | sed 's/^/| /')"
+echo "   OBS RL3 audit72-drift entry_3 status line: $(grep -E 'entry_3' $RL/audit72-drift.txt)"
 echo "   OBS RL3 audit72-drift selinux_type detail lines: $(grep -c 'selinux_type' $RL/audit72-drift.txt)"
-echo "   OBS RL3 audit72-drift summary: $(grep -E '^   \| summary:' $RL/audit72-drift.txt)"
+echo "   OBS RL3 audit72-drift summary: $(grep -E 'summary:' $RL/audit72-drift.txt | head -1)"
 echo "   OBS RL3 audit72-drift label unchanged after audit: actual=$(stat -c %C $DST/plain.txt)"
 timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift-plain.txt 2>&1; echo "   audit72 (drifted, plain recipe): rc=$?"; show_out $RL/audit72-drift-plain.txt
-echo "   OBS RL3 audit72-plain summary: $(grep -E '^   \| summary:' $RL/audit72-drift-plain.txt)"
+echo "   OBS RL3 audit72-plain summary: $(grep -E 'summary:' $RL/audit72-drift-plain.txt | head -1)"
 timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72.txt 2>&1; echo "   apply72 (relabel recipe on drift): rc=$?"; show_out $RL/apply72.txt
 echo "   OBS RL3 after apply72: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-fixed.txt 2>&1; echo "   audit72 (after relabel): rc=$?"; show_out $RL/audit72-fixed.txt
@@ -147,10 +147,10 @@ echo "== RL3 local policy (semanage fcontext) probe, fixture path only"
 if command -v semanage > /dev/null 2>&1; then
   printf 'pol\n' > $DST/pol.txt
   echo "   OBS RL3 pol before: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
-  semanage fcontext -a -t httpd_sys_content_t "$DST/pol(/.*)?" > $RL/pol-add.txt 2>&1; echo "   semanage add rc=$? out: $(cat $RL/pol-add.txt)"
+  semanage fcontext -a -t httpd_sys_content_t "$DST/pol.txt" > $RL/pol-add.txt 2>&1; echo "   semanage add rc=$? out: $(cat $RL/pol-add.txt)"
   restorecon -v $DST/pol.txt > $RL/pol-r1.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol-r1.txt)"
   echo "   OBS RL3 pol under local policy: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
-  semanage fcontext -d -t httpd_sys_content_t "$DST/pol(/.*)?" > $RL/pol-del.txt 2>&1; echo "   semanage del rc=$? out: $(cat $RL/pol-del.txt)"
+  semanage fcontext -d -t httpd_sys_content_t "$DST/pol.txt" > $RL/pol-del.txt 2>&1; echo "   semanage del rc=$? out: $(cat $RL/pol-del.txt)"
   restorecon -v $DST/pol.txt > $RL/pol-r2.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol-r2.txt)"
   echo "   OBS RL3 pol restored: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
   rm -f $DST/pol.txt
