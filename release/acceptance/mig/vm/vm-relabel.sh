@@ -158,6 +158,41 @@ else
   echo "   OBS RL3 semanage unavailable on this guest: local-policy probe skipped (unit coverage only)"
 fi
 echo "   EXPECT RL3: audit of the marked recipe reports selinux_type drift on the drifted file (exit 7) and PASS after relabel; the plain recipe does not compare labels; audit changes no label; the unmanaged custom label and all contents/owners/modes are unchanged; re-apply changes nothing [design 10.1]"
+echo "== RL4 managed scope inside the root (Owner #73 MEDIUM-03) and local-policy audit"
+echo "   generated relabel command: $(grep -A2 'type: command' $RL/rr/restore.yaml | grep -m1 'args:' || grep 'restorecon' $RL/rr/restore.yaml)"
+echo "   OBS RL4 recursive flag present: $(grep -c '\"-R\"' $RL/rr/restore.yaml)"
+printf 'unmanaged\n' > $DST/unmanaged.txt; chcon -t httpd_sys_content_t $DST/unmanaged.txt
+mkdir -p $DST/unmanageddir; printf 'inner\n' > $DST/unmanageddir/inner.txt; chcon -t httpd_sys_content_t $DST/unmanageddir/inner.txt
+OUTSIDE=$W/rl-outside.txt; printf 'outside\n' > $OUTSIDE; chcon -t httpd_sys_content_t $OUTSIDE
+ln -s $OUTSIDE $DST/link-out
+for f in $DST/unmanaged.txt $DST/unmanageddir/inner.txt $DST/link-out; do echo "   OBS RL4 pre $f: type=$(stat -c %C $f | cut -d: -f3) sha=$(sha256sum $f | cut -c1-16) mode=$(stat -c %a $f) owner=$(stat -c %U:%G $f)"; done
+echo "   OBS RL4 pre outside target: type=$(stat -c %C $OUTSIDE | cut -d: -f3)"
+chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon managed rc=$? (drift plain.txt again)"
+timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-drift.txt 2>&1; echo "   audit73 (drift, marked): rc=$?"; show_out $RL/audit73-drift.txt
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply73.txt 2>&1; echo "   apply73 (scoped relabel): rc=$?"; show_out $RL/apply73.txt
+echo "   OBS RL4 managed plain.txt after: actual=$(stat -c %C $DST/plain.txt)"
+for f in $DST/unmanaged.txt $DST/unmanageddir/inner.txt; do echo "   OBS RL4 post $f: type=$(stat -c %C $f | cut -d: -f3) sha=$(sha256sum $f | cut -c1-16) mode=$(stat -c %a $f) owner=$(stat -c %U:%G $f)"; done
+echo "   OBS RL4 symlink still a link: $([ -L $DST/link-out ] && echo yes || echo NO) target type=$(stat -c %C $OUTSIDE | cut -d: -f3)"
+timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-fixed.txt 2>&1; echo "   audit73 (after scoped relabel): rc=$?"; show_out $RL/audit73-fixed.txt
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply73b.txt 2>&1; echo "   apply73 re-apply: rc=$?"
+echo "   OBS RL4 re-apply CHANGED lines: $(grep -c '^CHANGED' $RL/apply73b.txt)"
+echo "== RL4 local policy audit (fixture path only)"
+if command -v semanage > /dev/null 2>&1; then
+  semanage fcontext -a -t httpd_sys_content_t "$DST/plain.txt" > $RL/pol73-add.txt 2>&1; echo "   semanage add rc=$? out: $(cat $RL/pol73-add.txt)"
+  echo "   OBS RL4 policy default now: $( $MPC -n $DST/plain.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/plain.txt)"
+  timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-pol.txt 2>&1; echo "   audit73 (local policy expects httpd, file is var): rc=$?"; show_out $RL/audit73-pol.txt
+  restorecon -v $DST/plain.txt > $RL/pol73-r1.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol73-r1.txt)"
+  timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-pol2.txt 2>&1; echo "   audit73 (after policy relabel): rc=$?"; show_out $RL/audit73-pol2.txt
+  semanage fcontext -d -t httpd_sys_content_t "$DST/plain.txt" > $RL/pol73-del.txt 2>&1; echo "   semanage del rc=$? out: $(cat $RL/pol73-del.txt)"
+  restorecon -v $DST/plain.txt > $RL/pol73-r2.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol73-r2.txt)"
+  echo "   OBS RL4 policy restored: default=$( $MPC -n $DST/plain.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/plain.txt)"
+  echo "   OBS RL4 fcontext left for plain.txt: $(semanage fcontext -l 2>/dev/null | grep -cF "$DST/plain.txt")"
+  timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-final.txt 2>&1; echo "   audit73 (final): rc=$?"; show_out $RL/audit73-final.txt
+else
+  echo "   OBS RL4 semanage unavailable: local-policy audit skipped (unit coverage only)"
+fi
+rm -f $OUTSIDE
+echo "   EXPECT RL4: only managed paths are relabeled (no -R in the generated command); unmanaged files/dirs and the symlink target inside the root keep label, content, owner and mode; audit uses the local policy default; re-apply changes nothing [design 10.1]"
 echo "   canary (synthetic, setup) in outputs: $(cat $W/out-rl.txt $RL/*.log $RL/apply*.txt $RL/audit*.txt $RL/*.json 2>/dev/null | grep -cF -- "$(cat $W/canary.txt)")"
 cleanup; trap - EXIT
 echo "   fixtures left: $(ls -d $SRC $DST $RL 2>/dev/null | wc -l)"
