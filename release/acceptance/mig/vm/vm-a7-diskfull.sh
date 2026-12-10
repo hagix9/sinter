@@ -126,7 +126,7 @@ dfk() { df -Pk "$1" | awk -v c=$2 'NR==2{print $c}'; }   # POSIX df: 2 = size, 4
 # a7_owned MOUNT: the tmpfs this run mounted (source, type, target, root-owned
 # directory, owner token written at mount time). No token yet = not ours.
 a7_owned() { local m=$1 line
-  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null)
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null | awk '{print $1, $2, $3}')
   [ "$line" = "$SRC tmpfs $m" ] || return 1
   [ "$(ls -ldn "$m" 2>/dev/null | awk '{print $3}')" = "$OWNER_UID" ] || return 1
   [ -n "${A7TOK:-}" ] && [ "$(cat "$m/.snmige-a7-owner" 2>/dev/null)" = "$A7TOK" ]; }
@@ -187,7 +187,7 @@ a7_scan() { local d p l t rc n=0 hit sx fds f
   [ -z "$A7_UNCHECKED" ] || { A7_SCAN=incomplete; return 1; }
   return 0; }
 verify_iso() { local m=$1 k=$2 line t sz
-  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m)
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m | awk '{print $1, $2, $3}')
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
   t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
   sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
