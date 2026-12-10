@@ -166,7 +166,7 @@ class Scripts(unittest.TestCase):
     def test_a7_fills_only_after_the_isolation_check(self):
         t = read("vm/vm-a7-diskfull.sh")
         f = t[t.index("fill() {"):t.index("CAN=$(cat $W/canary.txt)")]
-        self.assertLess(f.index("verify_iso $m $3 || return 1"), f.index("dd if=/dev/zero"))
+        self.assertLess(f.index('verify_iso "$m" "$3" || return 1'), f.index("dd if=/dev/zero"))
         self.assertIn("mount -t tmpfs -o size=$2", t)
         self.assertNotIn("losetup", t)
         # every dd writes below a verified mount only
