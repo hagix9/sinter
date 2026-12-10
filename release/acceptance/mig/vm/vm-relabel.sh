@@ -120,10 +120,10 @@ echo "   OBS RL3 drifted: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift.txt 2>&1; echo "   audit72 (drifted, marked recipe): rc=$?"; show_out $RL/audit72-drift.txt
 echo "   OBS RL3 audit72-drift entry_3 status line: $(grep -E 'entry_3' $RL/audit72-drift.txt)"
 echo "   OBS RL3 audit72-drift selinux_type detail lines: $(grep -c 'selinux_type' $RL/audit72-drift.txt)"
-echo "   OBS RL3 audit72-drift summary: $(grep -E 'summary:' $RL/audit72-drift.txt | head -1)"
+echo "   OBS RL3 audit72-drift summary: $(grep -m 1 -E 'summary:' $RL/audit72-drift.txt)"
 echo "   OBS RL3 audit72-drift label unchanged after audit: actual=$(stat -c %C $DST/plain.txt)"
 timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift-plain.txt 2>&1; echo "   audit72 (drifted, plain recipe): rc=$?"; show_out $RL/audit72-drift-plain.txt
-echo "   OBS RL3 audit72-plain summary: $(grep -E 'summary:' $RL/audit72-drift-plain.txt | head -1)"
+echo "   OBS RL3 audit72-plain summary: $(grep -m 1 -E 'summary:' $RL/audit72-drift-plain.txt)"
 timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72.txt 2>&1; echo "   apply72 (relabel recipe on drift): rc=$?"; show_out $RL/apply72.txt
 echo "   OBS RL3 after apply72: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-fixed.txt 2>&1; echo "   audit72 (after relabel): rc=$?"; show_out $RL/audit72-fixed.txt
