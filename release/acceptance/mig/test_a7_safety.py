@@ -47,7 +47,7 @@ STUBS = {
                '      wrongtype) printf "%s ext4 %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '      *) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '    esac;;\n'
-               '  *" -S "*) [ "$FMODE" = listfail ] && exit 1; for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
+               '  *" -S "*) [ "$FMODE" = listfail ] && exit 2; [ "$FMODE" = listnone1 ] && [ -z "$(ls "$A7S"/snmige-a7-* 2>/dev/null)" ] && exit 1; for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
                'esac\nexit 0\n',
     # rm: only the work-directory removal is steered (RM_MODE), everything else is the real rm
     "rm": '#!/bin/sh\nfor a; do last=$a; done\n'
@@ -168,6 +168,13 @@ class A7Cleanup(unittest.TestCase):
         p = self.run_cleanup(0, FMODE="wrongtype")
         self.assert_stop(p)
         self.assert_nothing_touched()
+
+    def test_findmnt_no_match_rc1_empty_is_zero_mounts(self):
+        # real findmnt exits 1 with empty output when nothing matches:
+        # that is a successful empty list, so cleanup can finish clean
+        p = self.run_cleanup(0, FMODE="listnone1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("A7_CLEANUP_STATE=clean", p.stdout)
 
     def test_findmnt_mount_list_failure_is_not_zero_mounts(self):
         # findmnt -S failing must not be misread as "no mounts left": the

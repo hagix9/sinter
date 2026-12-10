@@ -92,10 +92,12 @@ cleanup() {
     if [ -d "$m" ]; then rmdir "$m" 2>/dev/null || stopwhy "$m could not be removed (not empty or busy)"; fi
   done
   mntout=$(findmnt -n -S $SRC 2>/dev/null); mntrc=$?
-  if [ $mntrc -ne 0 ]; then stopwhy "the $SRC mount list could not be obtained (findmnt rc $mntrc)"
+  # findmnt exits 1 (with empty output) when nothing matches: that is a
+  # successful empty list, not a failure. Anything else is unobtainable.
+  if [ $mntrc -gt 1 ] || { [ $mntrc -ne 0 ] && [ -n "$mntout" ]; }; then stopwhy "the $SRC mount list could not be obtained (findmnt rc $mntrc)"
   elif [ -n "$mntout" ]; then stopwhy "a $SRC mount is still listed"; fi
   [ -z "$(ls -d "$M1" "$M2" 2>/dev/null)" ] || stopwhy "a mount directory is still present"
-  mntleft=unreadable; [ $mntrc -eq 0 ] && mntleft=$(if [ -z "$mntout" ]; then echo 0; else printf '%s\n' "$mntout" | wc -l | tr -d ' '; fi)
+  mntleft=unreadable; [ $mntrc -le 1 ] && mntleft=$(if [ -z "$mntout" ]; then echo 0; else printf '%s\n' "$mntout" | wc -l | tr -d ' '; fi)
   echo "   (trap) $SRC mounts left: $mntleft; mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
   # the work directory (evidence): only after every mount check passed
   if [ -z "$why" ] && { [ -e "$A7" ] || [ -L "$A7" ]; }; then
