@@ -38,6 +38,12 @@ STUBS = {
               'rm -rf "$1"/out "$1"/.snmige-a7-owner; rm -f "$A7S/$(basename "$1")"\n',
     "findmnt": '#!/bin/sh\n'
                'case "$*" in\n'
+               '  *" -T "*) for a; do m=$a; done; t=${m%/out};\n'
+               '    case "$FMODE" in\n'
+               '      tfailgood) printf "%s\\n" "$t"; exit 1;;\n'
+               '      twrong) printf "%s\\n" "/somewhere/else";;\n'
+               '      *) printf "%s\\n" "$t";;\n'
+               '    esac;;\n'
                '  *" -M "*) for a; do m=$a; done; [ -e "$A7S/$(basename "$m")" ] || exit 0;\n'
                '    case "$FMODE" in\n'
                '      pad) printf "%s  tmpfs\\t%s \\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
@@ -45,10 +51,19 @@ STUBS = {
                '      empty) ;;\n'
                '      multi) printf "%s tmpfs %s\\n%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '      wrongtype) printf "%s ext4 %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
+               '      wrongtarget) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "/elsewhere";;\n'
                '      *) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '    esac;;\n'
                '  *" -S "*) [ "$FMODE" = listfail ] && exit 2; [ "$FMODE" = listnone1 ] && [ -z "$(ls "$A7S"/snmige-a7-* 2>/dev/null)" ] && exit 1; for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
                'esac\nexit 0\n',
+    "df": '#!/bin/sh\n'
+          'case "$DF_MODE" in\n'
+          '  fail) exit 1;;\n'
+          '  failgood) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% /x\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}"; exit 1;;\n'
+          '  garbage) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs abc def ghi 1%% /x\\n";;\n'
+          '  *) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% /x\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}";;\n'
+          'esac\n',
+    "dd": '#!/bin/sh\necho "dd $*" >> "$A7S/dd.log"\nexit 0\n',
     # rm: only the work-directory removal is steered (RM_MODE), everything else is the real rm
     "rm": '#!/bin/sh\nfor a; do last=$a; done\n'
           'if [ -n "$RM_MODE" ] && [ "$last" = "$A7_WORK" ]; then\n'
@@ -94,7 +109,7 @@ class A7Cleanup(unittest.TestCase):
         self.proc_pid(1, cwd="/", exe="/usr/lib/systemd/systemd", fds={"0": "/dev/null"})   # an ordinary process
         t = read("vm/vm-a7-diskfull.sh")
         funcs = (t[t.index("cleanup() {"):t.index("A7TOK=$(od ")]   # the functions only (the token is the test's)
-                 + t[t.index("a7_owned() {"):t.index("verify_iso() {")])
+                 + t[t.index("dfk() {"):t.index("CAN=$(cat")])
         self.lib = os.path.join(self.tmp, "funcs.sh")
         with open(self.lib, "w") as f:
             f.write(funcs)
@@ -182,6 +197,101 @@ class A7Cleanup(unittest.TestCase):
         p = self.run_cleanup(0, FMODE="listfail")
         self.assert_stop(p)
         self.assertTrue(os.path.isdir(self.a7))
+
+    # ---- Owner #75 LOW-01: verify_iso/dfk exit-code and shape handling ----
+    def run_verify(self, **env_over):
+        env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state, A7_WORK=self.a7)
+        env.update(env_over)
+        script = ('set -u; SRC=snmige-a7; A7TOK=tok123; OWNER_UID=%d; . "%s"; '
+                  'verify_iso "%s" 8192' % (os.getuid(), self.lib, self.m1))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+
+    def run_dfk(self, col, **env_over):
+        env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state, A7_WORK=self.a7)
+        env.update(env_over)
+        script = ('set -u; SRC=snmige-a7; A7TOK=tok123; OWNER_UID=%d; . "%s"; '
+                  'dfk "%s" %d' % (os.getuid(), self.lib, self.m1, col))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+
+    def run_fill(self, **env_over):
+        env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state, A7_WORK=self.a7)
+        env.update(env_over)
+        script = ('set -u; SRC=snmige-a7; A7TOK=tok123; OWNER_UID=%d; PROC="%s"; '
+                  '. "%s"; fill "%s" 0 8192' % (os.getuid(), self.proc, self.lib, self.m1))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
+
+    def dd_calls(self):
+        p = os.path.join(self.state, "dd.log")
+        return open(p).read() if os.path.exists(p) else ""
+
+    def test_verify_iso_accepts_good_findmnt_and_df(self):
+        p = self.run_verify()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("isolated:", p.stdout)
+
+    def test_verify_iso_rejects_findmnt_T_failure_with_good_output(self):
+        p = self.run_verify(FMODE="tfailgood")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("findmnt -T failed", p.stdout)
+
+    def test_verify_iso_rejects_wrong_target_from_findmnt_T(self):
+        p = self.run_verify(FMODE="twrong")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_verify_iso_rejects_df_failure(self):
+        p = self.run_verify(DF_MODE="fail")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_verify_iso_rejects_df_failure_with_good_output(self):
+        p = self.run_verify(DF_MODE="failgood")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_verify_iso_rejects_df_garbage_values(self):
+        p = self.run_verify(DF_MODE="garbage")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_verify_iso_rejects_wrong_capacity(self):
+        p = self.run_verify(DF_SIZE="4096")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("expected 8192", p.stdout)
+
+    def test_verify_iso_rejects_wrong_fstype_and_target(self):
+        for mode in ("wrongtype", "wrongtarget"):
+            p = self.run_verify(FMODE=mode)
+            self.assertEqual(p.returncode, 1, (mode, p.stdout + p.stderr))
+
+    def test_dfk_values_and_failures(self):
+        p = self.run_dfk(2)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "8192"), p.stdout + p.stderr)
+        p = self.run_dfk(4)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "8188"), p.stdout + p.stderr)
+        for env in ({"DF_MODE": "fail"}, {"DF_MODE": "failgood"}, {"DF_MODE": "garbage"}):
+            p = self.run_dfk(2, **env)
+            self.assertEqual(p.returncode, 1, (env, p.stdout + p.stderr))
+            self.assertEqual(p.stdout.strip(), "", (env, p.stdout))
+
+    def test_fill_writes_nothing_when_isolation_fails(self):
+        # findmnt -T failure: verify_iso fails inside fill, so dd never runs
+        p = self.run_fill(FMODE="tfailgood")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_fill_writes_nothing_when_df_fails(self):
+        p = self.run_fill(DF_MODE="fail")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_owner_token_mismatch_is_not_owned(self):
+        # The corrupted-token mount is left untouched and the work dir is
+        # kept; the correctly owned mount may still be unmounted (the
+        # per-mount independence the cleanup is built around).
+        with open(os.path.join(self.m1, ".snmige-a7-owner"), "w") as f:
+            f.write("wrong-token\n")
+        p = self.run_cleanup(0)
+        self.assert_stop(p)
+        self.assertTrue(self.mounted(self.m1), "token-mismatched mount must stay mounted")
+        self.assertTrue(os.path.isfile(os.path.join(self.m1, ".snmige-a7-owner")))
+        self.assertTrue(os.path.isdir(self.a7), "work directory (evidence) must be kept")
 
     def test_verified_cleanup_is_clean(self):
         p = self.run_cleanup(0)

@@ -127,7 +127,10 @@ mkdir -m 0700 $A7 && printf '%s\n' "$A7TOK" > $A7/.snmige-a7-owner && chmod 0400
 # verify_iso MOUNT SIZE_KIB: the mount is our tmpfs, of the expected size, and
 # MOUNT/out resolves to it. Returns 1 otherwise (callers abort or decline):
 # nothing is filled.
-dfk() { df -Pk "$1" | awk -v c=$2 'NR==2{print $c}'; }   # POSIX df: 2 = size, 4 = avail (KiB)
+dfk() { local out rc   # POSIX df: 2 = size, 4 = avail (KiB); rc preserved, value validated
+  out=$(df -Pk "$1" 2>/dev/null); rc=$?
+  [ $rc -eq 0 ] || return 1
+  printf '%s' "$out" | awk -v c=$2 'NR==2{v=$c} END{ if (NR!=2 || v !~ /^[0-9]+$/) exit 1; print v }'; }
 # a7_owned MOUNT: the tmpfs this run mounted (source, type, target, root-owned
 # directory, owner token written at mount time). No token yet = not ours.
 a7_owned() { local m=$1 line rc
@@ -193,31 +196,36 @@ a7_scan() { local d p l t rc n=0 hit sx fds f
   [ $n -gt 0 ] || { A7_SCAN=unreadable; return 1; }
   [ -z "$A7_UNCHECKED" ] || { A7_SCAN=incomplete; return 1; }
   return 0; }
-verify_iso() { local m=$1 k=$2 line t sz rc
-  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M $m 2>/dev/null); rc=$?
+verify_iso() { local m=$1 k=$2 line t sz rc av4
+  line=$(findmnt -n -o SOURCE,FSTYPE,TARGET -M "$m" 2>/dev/null); rc=$?
   [ $rc -eq 0 ] || { echo "ISOLATION CHECK FAILED: findmnt failed for $m (rc $rc)"; return 1; }
   line=$(printf '%s' "$line" | awk '{$1=$1}1')
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
-  t=$(findmnt -n -o TARGET -T $m/out); [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
-  sz=$(dfk $m 2); [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
-  echo "   isolated: $line size=${sz}KiB avail=$(dfk $m 4)KiB root-fs=$(findmnt -n -o SOURCE -T /)"; }
+  t=$(findmnt -n -o TARGET -T "$m/out" 2>/dev/null); rc=$?
+  [ $rc -eq 0 ] || { echo "ISOLATION CHECK FAILED: findmnt -T failed for $m/out (rc $rc)"; return 1; }
+  [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
+  sz=$(dfk "$m" 2) || { echo "ISOLATION CHECK FAILED: df failed for $m"; return 1; }
+  [ "$sz" = "$k" ] || { echo "ISOLATION CHECK FAILED: $m size ${sz} KiB, expected $k"; return 1; }
+  av4=$(dfk "$m" 4) || { echo "ISOLATION CHECK FAILED: df avail failed for $m"; return 1; }
+  echo "   isolated: $line size=${sz}KiB avail=${av4}KiB root-fs=$(findmnt -n -o SOURCE -T /)"; }
 mnt() { mkdir -m 0700 $1 && mount -t tmpfs -o size=$2,mode=0700,uid=0,gid=0,nosuid,nodev,noexec $SRC $1 \
   && printf '%s\n' "$A7TOK" > $1/.snmige-a7-owner && chmod 0400 $1/.snmige-a7-owner && install -d -m 0700 -o root -g root $1/out \
-  && echo "   mounted: $(findmnt -n -o SOURCE,FSTYPE,TARGET,OPTIONS -M $1)"; }
+  && echo "   mounted: $(findmnt -n -o SOURCE,FSTYPE,TARGET,OPTIONS -M "$1")"; }
 fill() { # fill MOUNT LEAVE_KIB SIZE_KIB: zero filler on the verified tmpfs only.
   # rc 0 = filled to the target (avail <= LEAVE + 1 MiB, = 0 for LEAVE 0);
   # rc 1 = isolation check failed (nothing written: safety stop);
   # rc 2 = the fill failed or the target was not reached: the case is NOT-RUN,
   #        never an ENOSPC result (M-01).
   local m=$1 leave=$2 av n now
-  verify_iso $m $3 || return 1
-  av=$(dfk $m 4); n=$(( (av - leave) / 1024 ))
+  verify_iso "$m" "$3" || return 1
+  av=$(dfk "$m" 4) || { echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2; }
+  n=$(( (av - leave) / 1024 ))
   if [ $n -gt 0 ]; then
     dd if=/dev/zero of=$m/snmige-a7-fill bs=1024k count=$n status=none 2>/dev/null || { echo "   FILL-FAILED: dd to $m failed before the target"; return 2; }
   fi
   [ "$leave" = 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null   # runs until ENOSPC by design
-  verify_iso $m $3 > /dev/null || return 1
-  now=$(dfk $m 4)
+  verify_iso "$m" "$3" > /dev/null || return 1
+  now=$(dfk "$m" 4) || { echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2; }
   case "$now" in ''|*[!0-9]*) echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2;; esac
   if [ "$leave" = 0 ]; then [ "$now" -eq 0 ] || { echo "   FILL-NOT-REACHED: $m has $now KiB free, wanted 0"; return 2; }
   else [ "$now" -le $((leave + 1024)) ] || { echo "   FILL-NOT-REACHED: $m has $now KiB free, wanted <= $((leave + 1024))"; return 2; }; fi
