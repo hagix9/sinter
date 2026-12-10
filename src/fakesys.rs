@@ -1574,7 +1574,7 @@ impl FakeFs {
                 if code != 0 || self.restorecon_noop {
                     exited(code, String::new(), String::new())
                 } else {
-                    let recursive = args.iter().any(|a| *a == "-R");
+                    let recursive = args.contains(&"-R");
                     let operands: Vec<&str> = match args.iter().position(|a| *a == "--") {
                         Some(i) => args[i + 1..].to_vec(),
                         None => Vec::new(),
