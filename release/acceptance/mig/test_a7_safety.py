@@ -54,14 +54,16 @@ STUBS = {
                '      wrongtarget) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "/elsewhere";;\n'
                '      *) printf "%s tmpfs %s\\n" "${FM_SRC:-snmige-a7}" "$m";;\n'
                '    esac;;\n'
-               '  *" -S "*) [ "$FMODE" = listfail ] && exit 2; [ "$FMODE" = listnone1 ] && [ -z "$(ls "$A7S"/snmige-a7-* 2>/dev/null)" ] && exit 1; for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && echo "x"; done;;\n'
+               '  *" -S "*) [ "$FMODE" = listfail ] && exit 2; [ "$FMODE" = listzero ] && exit 0;'
+               '    [ "$FMODE" = listnone1 ] && [ -z "$(ls "$A7S"/snmige-a7-* 2>/dev/null)" ] && exit 1; found=;'
+               '    for f in "$A7S"/snmige-a7-*; do [ -e "$f" ] && { echo "x"; found=1; }; done; [ -n "$found" ] || exit 1;;\n'
                'esac\nexit 0\n',
-    "df": '#!/bin/sh\n'
+    "df": '#!/bin/sh\nfor a; do last=$a; done\n'
           'case "$DF_MODE" in\n'
           '  fail) exit 1;;\n'
-          '  failgood) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% /x\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}"; exit 1;;\n'
-          '  garbage) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs abc def ghi 1%% /x\\n";;\n'
-          '  *) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% /x\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}";;\n'
+          '  failgood) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% %s\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}" "${DF_MOUNT:-$last}"; exit 1;;\n'
+          '  garbage) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs abc def ghi 1%% %s\\n" "${DF_MOUNT:-$last}";;\n'
+          '  *) printf "Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs %s 4 %s 1%% %s\\n" "${DF_SIZE:-8192}" "${DF_AVAIL:-8188}" "${DF_MOUNT:-$last}";;\n'
           'esac\n',
     "dd": '#!/bin/sh\necho "dd $*" >> "$A7S/dd.log"\nexit 0\n',
     # rm: only the work-directory removal is steered (RM_MODE), everything else is the real rm
@@ -213,11 +215,11 @@ class A7Cleanup(unittest.TestCase):
                   'dfk "%s" %d' % (os.getuid(), self.lib, self.m1, col))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
 
-    def run_fill(self, **env_over):
+    def run_fill(self, uid=None, **env_over):
         env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", A7S=self.state, A7_WORK=self.a7)
         env.update(env_over)
         script = ('set -u; SRC=snmige-a7; A7TOK=tok123; OWNER_UID=%d; PROC="%s"; '
-                  '. "%s"; fill "%s" 0 8192' % (os.getuid(), self.proc, self.lib, self.m1))
+                  '. "%s"; fill "%s" 0 8192' % (os.getuid() if uid is None else uid, self.proc, self.lib, self.m1))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60)
 
     def dd_calls(self):
@@ -251,7 +253,9 @@ class A7Cleanup(unittest.TestCase):
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
 
     def test_verify_iso_rejects_wrong_capacity(self):
-        p = self.run_verify(DF_SIZE="4096")
+        # avail stays within the (wrong) size so dfk's own range check passes
+        # and the failure is the expected-size comparison itself
+        p = self.run_verify(DF_SIZE="4096", DF_AVAIL="4092")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertIn("expected 8192", p.stdout)
 
@@ -280,6 +284,47 @@ class A7Cleanup(unittest.TestCase):
         p = self.run_fill(DF_MODE="fail")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(self.dd_calls(), "")
+
+    # ---- Owner #76: pre-write ownership proof and stricter dfk ----
+    def test_fill_writes_nothing_when_owner_token_missing(self):
+        os.remove(os.path.join(self.m1, ".snmige-a7-owner"))
+        p = self.run_fill()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("ownership", p.stdout)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_fill_writes_nothing_when_owner_token_mismatches(self):
+        with open(os.path.join(self.m1, ".snmige-a7-owner"), "w") as f:
+            f.write("wrong-token\n")
+        p = self.run_fill()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_fill_writes_nothing_when_owner_uid_mismatches(self):
+        p = self.run_fill(uid=os.getuid() + 100000)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_verify_iso_rejects_df_for_another_filesystem(self):
+        p = self.run_verify(DF_MOUNT="/somewhere/else")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_verify_iso_rejects_avail_over_size(self):
+        p = self.run_verify(DF_AVAIL="99999")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_dfk_rejects_huge_values(self):
+        p = self.run_dfk(2, DF_SIZE="99999999999999999999", DF_AVAIL="1")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertEqual(p.stdout.strip(), "")
+
+    def test_cleanup_rc0_empty_mount_list_is_unobtainable(self):
+        # Owner #76 §3.3: only rc=1 with empty output is the normal
+        # no-match; rc=0 with empty output must not read as zero mounts.
+        p = self.run_cleanup(0, FMODE="listzero")
+        self.assert_stop(p)
+        self.assertIn("mount list could not be obtained", p.stdout)
 
     def test_owner_token_mismatch_is_not_owned(self):
         # The corrupted-token mount is left untouched and the work dir is

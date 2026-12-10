@@ -92,12 +92,16 @@ cleanup() {
     if [ -d "$m" ]; then rmdir "$m" 2>/dev/null || stopwhy "$m could not be removed (not empty or busy)"; fi
   done
   mntout=$(findmnt -n -S $SRC 2>/dev/null); mntrc=$?
-  # findmnt exits 1 (with empty output) when nothing matches: that is a
-  # successful empty list, not a failure. Anything else is unobtainable.
-  if [ $mntrc -gt 1 ] || { [ $mntrc -ne 0 ] && [ -n "$mntout" ]; }; then stopwhy "the $SRC mount list could not be obtained (findmnt rc $mntrc)"
+  # findmnt -S contract (Owner #76 §3.3): rc 0 with output lists matches;
+  # rc 1 with empty output is the normal no-match. rc 0 with empty output,
+  # rc 1 with output and rc>=2 are not trustworthy lists and are never read
+  # as zero mounts. (The guest observation behind this: real findmnt exits
+  # 1 with empty output when no $SRC mount remains, commit f83dc4ad.)
+  mntok=0; { [ $mntrc -eq 1 ] && [ -z "$mntout" ]; } || { [ $mntrc -eq 0 ] && [ -n "$mntout" ]; } && mntok=1
+  if [ $mntok = 0 ]; then stopwhy "the $SRC mount list could not be obtained (findmnt rc $mntrc)"
   elif [ -n "$mntout" ]; then stopwhy "a $SRC mount is still listed"; fi
   [ -z "$(ls -d "$M1" "$M2" 2>/dev/null)" ] || stopwhy "a mount directory is still present"
-  mntleft=unreadable; [ $mntrc -le 1 ] && mntleft=$(if [ -z "$mntout" ]; then echo 0; else printf '%s\n' "$mntout" | wc -l | tr -d ' '; fi)
+  mntleft=unreadable; [ $mntok = 1 ] && mntleft=$(if [ -z "$mntout" ]; then echo 0; else printf '%s\n' "$mntout" | wc -l | tr -d ' '; fi)
   echo "   (trap) $SRC mounts left: $mntleft; mount dirs left: $(ls -d "$M1" "$M2" 2>/dev/null | wc -l | tr -d ' ')"
   # the work directory (evidence): only after every mount check passed
   if [ -z "$why" ] && { [ -e "$A7" ] || [ -L "$A7" ]; }; then
@@ -124,13 +128,28 @@ trap 'cleanup $?' EXIT
 trap 'exit 3' INT TERM HUP
 mkdir -m 0700 $A7 && printf '%s\n' "$A7TOK" > $A7/.snmige-a7-owner && chmod 0400 $A7/.snmige-a7-owner || exit 3
 : > $A7/start
-# verify_iso MOUNT SIZE_KIB: the mount is our tmpfs, of the expected size, and
-# MOUNT/out resolves to it. Returns 1 otherwise (callers abort or decline):
-# nothing is filled.
-dfk() { local out rc   # POSIX df: 2 = size, 4 = avail (KiB); rc preserved, value validated
+# verify_iso MOUNT SIZE_KIB: the mount is our tmpfs (source/type/target and,
+# Owner #76 §3.1, the a7_owned ownership proof: root-owned directory and this
+# run's owner token), of the expected size, and MOUNT/out resolves to it.
+# Returns 1 otherwise (callers abort or decline): nothing is filled.
+dfk() { local out rc   # POSIX df -Pk: 1=filesystem 2=size 3=used 4=avail (KiB) 6=mounted-on
+  # Owner #76 §3.2: df's own exit code is preserved; the output must be
+  # exactly a header plus one row that corresponds to the requested path
+  # (mounted-on == $1), with numeric size/used/avail, 0 < avail <= size and
+  # a bounded digit count so later shell arithmetic cannot overflow or
+  # misread a huge value. Any failure returns 1 with nothing printed:
+  # a failed read is never treated as 0 or as a usable value.
   out=$(df -Pk "$1" 2>/dev/null); rc=$?
   [ $rc -eq 0 ] || return 1
-  printf '%s' "$out" | awk -v c=$2 'NR==2{v=$c} END{ if (NR!=2 || v !~ /^[0-9]+$/) exit 1; print v }'; }
+  printf '%s' "$out" | awk -v c=$2 -v p="$1" '
+    NR==1{ if ($0 !~ /^Filesystem/) exit 1; next }
+    NR==2{ mo=""; for (i=6;i<=NF;i++) mo=mo $i (i<NF?" ":"")
+           if (NF<6 || mo!=p) exit 1
+           if ($2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/) exit 1
+           if (length($2)>15 || length($3)>15 || length($4)>15) exit 1
+           if ($2+0<=0 || $4+0>$2+0) exit 1; v=$c; next }
+    { exit 1 }
+    END{ if (NR!=2 || v=="") exit 1; print v }'; }
 # a7_owned MOUNT: the tmpfs this run mounted (source, type, target, root-owned
 # directory, owner token written at mount time). No token yet = not ours.
 a7_owned() { local m=$1 line rc
@@ -201,6 +220,10 @@ verify_iso() { local m=$1 k=$2 line t sz rc av4
   [ $rc -eq 0 ] || { echo "ISOLATION CHECK FAILED: findmnt failed for $m (rc $rc)"; return 1; }
   line=$(printf '%s' "$line" | awk '{$1=$1}1')
   [ "$line" = "$SRC tmpfs $m" ] || { echo "ISOLATION CHECK FAILED: $m is not the isolated tmpfs ($line)"; return 1; }
+  # Owner #76 §3.1: before anything is written, the mount must also pass the
+  # same ownership proof cleanup uses (root-owned directory plus the owner
+  # token this run wrote at mount time), not only the findmnt line shape.
+  a7_owned "$m" || { echo "ISOLATION CHECK FAILED: $m is not the tmpfs this run mounted (ownership)"; return 1; }
   t=$(findmnt -n -o TARGET -T "$m/out" 2>/dev/null); rc=$?
   [ $rc -eq 0 ] || { echo "ISOLATION CHECK FAILED: findmnt -T failed for $m/out (rc $rc)"; return 1; }
   [ "$t" = "$m" ] || { echo "ISOLATION CHECK FAILED: $m/out resolves to $t, not $m"; return 1; }
@@ -246,8 +269,8 @@ expect() { echo "   EXPECT $1: $2 [$3]"; }
 EX5="exit 5, nothing published (no .age, no sidecar, no .sinter-tmp-*), no plaintext temporary file, canary hits 0"
 
 echo "== A7 isolated filesystems"
-mnt $M1 8m || { echo "ABORT: mount $M1 failed"; exit 3; }; verify_iso $M1 8192 || { echo "ABORT"; exit 3; }
-mnt $M2 96m || { echo "ABORT: mount $M2 failed"; exit 3; }; verify_iso $M2 98304 || { echo "ABORT"; exit 3; }
+mnt $M1 8m || { echo "ABORT: mount $M1 failed"; exit 3; }; verify_iso "$M1" 8192 || { echo "ABORT"; exit 3; }
+mnt $M2 96m || { echo "ABORT: mount $M2 failed"; exit 3; }; verify_iso "$M2" 98304 || { echo "ABORT"; exit 3; }
 
 echo "== A7-DF1 output directory on an 8 MiB filesystem (free-space rule)"
 expect A7-DF1 "$EX5; refused before any read" "ADDENDUM-MIG :25; design :687-688"
@@ -275,7 +298,7 @@ feeder() { local i=0
     grep -q '^SINTER_EXIT=' $O2 2>/dev/null && { echo "PROMPT-NOT-SEEN (sinter exited)" > $A7/feed.txt; return 0; }
     sleep 1; i=$((i+1)); done
   [ $i -ge 300 ] && { echo "PROMPT-NOT-SEEN (300 s)" > $A7/feed.txt; return 0; }
-  fill $M2 4096 98304 > $A7/feed.txt 2>&1; local frc=$?
+  fill "$M2" 4096 98304 > $A7/feed.txt 2>&1; local frc=$?
   if [ $frc = 0 ]; then printf 'yes\n%s\n' "$TAILC"
   elif [ $frc = 1 ]; then echo "ISOLATION-FAILED: answered no, nothing filled" >> $A7/feed.txt; printf 'no\n'
   else echo "FILL-INCOMPLETE: answered no (not an ENOSPC case)" >> $A7/feed.txt; printf 'no\n'; fi; }
@@ -291,7 +314,7 @@ fi
 echo "== A7-DF3 restore-recipe output directory on a full filesystem"
 expect A7-DF3 "exit 5, nothing published (no restore.yaml, no secrets/), no plaintext staging left, canary hits 0" "ADDENDUM-MIG :25; design :814-816"
 if [ -n "$SHA0" ] && [ -f $A7/ctrl/df0.age ]; then
-  fill $M1 0 8192; frc=$?
+  fill "$M1" 0 8192; frc=$?
   [ $frc = 1 ] && { echo "   A7_SAFETY_STOP: isolation check failed before DF3"; exit 3; }
 fi
 if [ -n "$SHA0" ] && [ -f $A7/ctrl/df0.age ] && [ "${frc:-2}" = 0 ]; then

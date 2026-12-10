@@ -182,7 +182,7 @@ case "$*" in *" -M "*) printf '%s\n' "$FM_LINE";; *" -T "*) printf '%s\n' "$FM_T
 STUB_DF = r'''#!/bin/sh
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
 if [ -s "$DD_LOG" ]; then a=${DF_AVAIL_AFTER:-$DF_AVAIL}; else a=$DF_AVAIL; fi
-printf 'snmige-a7 %s 0 %s 0%% %s\n' "$DF_SIZE" "$a" "$3"
+printf 'snmige-a7 %s 0 %s 0%% %s\n' "$DF_SIZE" "$a" "${DF_MOUNT:-$2}"
 '''
 STUB_DD = r'''#!/bin/sh
 echo "dd $*" >> "$DD_LOG"
@@ -206,16 +206,29 @@ class A7Isolation(unittest.TestCase):
         funcs = t[t.index("dfk() {"):t.index("mnt() {")] + t[t.index("fill() {"):t.index("CAN=$(cat $W/canary.txt)")]
         self.lib = os.path.join(self.tmp, "funcs.sh")
         with open(self.lib, "w") as f:
-            f.write("SRC=snmige-a7\n" + funcs)
+            f.write("SRC=snmige-a7\nA7TOK=tok76\nOWNER_UID=%d\n" % os.getuid() + funcs)
         self.bin = b
         self.log = os.path.join(self.tmp, "dd.log")
+        # Owner #76 §3.1: verify_iso now requires the a7_owned proof, so the
+        # mount under test is a real directory owned by this user carrying
+        # this run's owner token (the stubbed findmnt reports it mounted).
+        self.m = os.path.join(self.tmp, "snmige-a7-big")
+        os.makedirs(os.path.join(self.m, "out"))
+        with open(os.path.join(self.m, ".snmige-a7-owner"), "w") as f:
+            f.write("tok76\n")
+        self.ms = os.path.join(self.tmp, "snmige-a7-small")
+        os.makedirs(os.path.join(self.ms, "out"))
+        with open(os.path.join(self.ms, ".snmige-a7-owner"), "w") as f:
+            f.write("tok76\n")
 
-    def call(self, line, target, size, avail, mount="/var/tmp/snmige-a7-big", want=98304, leave=4096,
-             after=None, dd_rc=0):
+    def call(self, line, target, size, avail, mount=None, want=98304, leave=4096,
+             after=None, dd_rc=0, df_mount=None):
+        mount = self.m if mount is None else mount
         env = dict(os.environ, PATH=self.bin + ":/usr/bin:/bin", FM_LINE=line, FM_TARGET=target,
                    DF_SIZE=str(size), DF_AVAIL=str(avail), DD_LOG=self.log, DD_RC=str(dd_rc),
+                   DF_MOUNT=df_mount or mount,
                    DF_AVAIL_AFTER=str(leave if after is None else after))
-        script = '. "%s"; fill %s %d %d; echo "rc=$?"' % (self.lib, mount, leave, want)
+        script = '. "%s"; fill "%s" %d %d; echo "rc=$?"' % (self.lib, mount, leave, want)
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
 
     def dd_calls(self):
@@ -225,7 +238,7 @@ class A7Isolation(unittest.TestCase):
             return f.read()
 
     def test_isolated_mount_is_filled(self):
-        m = "/var/tmp/snmige-a7-big"
+        m = self.m
         p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304)
         self.assertIn("rc=0", p.stdout, p.stdout + p.stderr)
         self.assertIn("of=%s/snmige-a7-fill" % m, self.dd_calls())
@@ -234,24 +247,24 @@ class A7Isolation(unittest.TestCase):
 
     # M-01 (Owner #64): a failed fill or a missed target is rc 2 (case NOT-RUN), never an ENOSPC case
     def test_failed_dd_is_not_a_fill(self):
-        m = "/var/tmp/snmige-a7-big"
+        m = self.m
         p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304, dd_rc=1)
         self.assertIn("rc=2", p.stdout, p.stdout + p.stderr)
         self.assertIn("FILL-FAILED", p.stdout)
         self.assertNotIn("FILL-OK", p.stdout)
 
     def test_target_not_reached_is_not_a_fill(self):
-        m = "/var/tmp/snmige-a7-big"
+        m = self.m
         p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304, after=50000)
         self.assertIn("rc=2", p.stdout); self.assertIn("FILL-NOT-REACHED", p.stdout)
-        m = "/var/tmp/snmige-a7-small"
+        m = self.ms
         p = self.call("snmige-a7 tmpfs " + m, m, 8192, 8000, mount=m, want=8192, leave=0, after=8)
         self.assertIn("rc=2", p.stdout); self.assertIn("wanted 0", p.stdout)
         p = self.call("snmige-a7 tmpfs " + m, m, 8192, 8000, mount=m, want=8192, leave=0, after=0)
         self.assertIn("rc=0", p.stdout, p.stdout)
 
     def test_refused_when_not_the_isolated_mount(self):
-        m = "/var/tmp/snmige-a7-big"
+        m = self.m
         for line, target, size in (("/dev/sda1 ext4 /", m, 98304),           # root fs
                                    ("snmige-a7 ext4 " + m, m, 98304),          # not tmpfs
                                    ("other tmpfs " + m, m, 98304),             # foreign source
@@ -264,6 +277,21 @@ class A7Isolation(unittest.TestCase):
             self.assertIn("rc=1", p.stdout, (line, target, size, p.stdout))
             self.assertIn("ISOLATION CHECK FAILED", p.stdout)
             self.assertEqual(self.dd_calls(), "", (line, target, size))
+
+    # Owner #76 §3.1/§3.2: the pre-write ownership proof and df correspondence
+    def test_refused_without_owner_token(self):
+        m = self.m
+        os.remove(os.path.join(m, ".snmige-a7-owner"))
+        p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304)
+        self.assertIn("rc=1", p.stdout, p.stdout + p.stderr)
+        self.assertIn("ownership", p.stdout)
+        self.assertEqual(self.dd_calls(), "")
+
+    def test_refused_when_df_reports_another_filesystem(self):
+        m = self.m
+        p = self.call("snmige-a7 tmpfs " + m, m, 98304, 98304, df_mount="/elsewhere")
+        self.assertIn("rc=1", p.stdout, p.stdout + p.stderr)
+        self.assertEqual(self.dd_calls(), "")
 
 
 if __name__ == "__main__":
