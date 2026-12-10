@@ -846,7 +846,7 @@ of plaintext discover is unchanged.
 | hard links | yes (groups) | **no** (independent copies) | reported `not_preserved: hardlink` |
 | POSIX ACL | yes (`getfacl`) | **no** | reported; DESIGN §24.4 keeps refusing replacement of an existing file whose ACL cannot be preserved |
 | xattrs (user.*, trusted.*) | yes | **no** | reported |
-| SELinux label | yes (xattr) | **no** (policy default / inheritance) | reported; optional `--selinux-relabel` emits one `command` resource per restored root running `/usr/sbin/restorecon -R -v -- <root>` with `changed_when: result.stdout != ""`; `audit` and the report compare labels |
+| SELinux label | yes (xattr) | **no** (policy default / inheritance) | reported at collection (`not_preserved: selinux`); optional `--selinux-relabel` emits one `command` resource per restored root running `/usr/sbin/restorecon -R -v -- <root>` with `changed_when: result.stdout != ""` and marks each restored `file`/`directory` resource with `selinux_relabel: true` (Owner #72 revision, §10.1); for marked resources `audit` compares the SELinux **type** with the target policy default and the audit report shows the outcome. The collected source context is never required to match the target context, and no label is copied from the source |
 | file capabilities (`security.capability`) | presence + value | **never** | reported; such entries are restored without capabilities and flagged |
 
 Per-OS expectation (all **NOT VERIFIED** until the E-series tests run; Lima
@@ -866,6 +866,111 @@ not be group/other-readable, `authorized_keys` and `config` must not be
 group/other-writable, and the owner must match the account that owns the
 home directory after mapping. Violations refuse that entry (report gives the
 rule); the operator corrects the source or edits the candidate.
+
+### 10.1 SELinux label comparison in audit (Owner #72 revision)
+
+Revision record. Before: the table above only said "`audit` and the report
+compare labels", without defining what is compared, for which resources, or
+how unobservable cases report; the implementation compared no label in audit
+(#71 measured: a deliberately drifted restored file audited PASS /
+`no_drift`). After: this subsection defines the comparison, and the product
+was changed to implement it (Owner #72 approved conformance instead of
+deleting the requirement). The #71 FAIL evidence and reports stay in Git
+history and the acceptance record unchanged. Compatibility: recipes without
+the new field behave exactly as before (no label comparison); JSON and text
+audit shapes gain only a drift detail / note for marked resources (existing
+fields, no new exit code). Out of scope: any general SELinux resource,
+policy editing (`semanage fcontext`), forced full-context replacement
+(`chcon`), and changing the collected label restoration rule ("no" above).
+
+Three contexts, never conflated: (1) the source context collected in the
+artifact; (2) the target file's current context; (3) the context the
+target's effective policy expects for the path (`matchpathcon -n`, which
+honours persistent local policy such as `semanage fcontext`). The source
+context (1) is reported at collection only (`not_preserved: selinux`); it
+is never required to equal (2) or (3), because the target policy wins.
+
+Managed scope. Only resources the recipe explicitly marks are compared:
+`selinux_relabel: true` on a `file` or `directory` resource (a literal bool;
+anything else is a schema refusal). `restore-recipe --selinux-relabel`
+marks every kept file/directory entry under a restored root (the same roots
+that get a `relabel_N` command); `link` resources are never marked (a
+symlink's own label is not managed here, and links are never followed).
+An unmarked resource's label is never compared and never changed by this
+feature. Marking never widens the relabel command's existing scope:
+`restorecon -R -v -- <root>` is unchanged, no `-F`/force is added, and
+nothing outside the restored roots is touched. A user's own `chcon`
+customisation inside a marked root is exactly what the relabel command (as
+before) resets when the operator chooses `--selinux-relabel`; audit merely
+reports the drift. Outside marked roots, custom labels are left alone.
+
+Comparison contract. The compared part is the **type** component of the
+context (the third colon-separated field), mirroring the existing publish
+label check for new files (DESIGN §38.18 step 9: "must have the policy
+default type for its path"). User, role and range are not compared:
+`restorecon` in the measured EL behaviour resets the type to the policy
+default while preserving e.g. an `unconfined_u` user on restored files
+(#71 evidence), so a user-only difference is a match under this contract,
+whereas a forced full-context replacement (`chcon --reference`/explicit
+context) is a different operation that Sinter does not perform. A type
+difference against the policy default type is drift, whatever the current
+type is (customizable or not): audit reports it truthfully. If the policy
+default type is a customizable type, `restorecon` may intentionally leave
+an operator's customisation in place; the relabel command is still the
+unforced `restorecon` above, so such a drift can remain after apply and
+audit keeps reporting it (never a success claim). Local persistent policy
+is respected through `matchpathcon` itself, never by editing policy.
+
+Audit judgement (marked resources only; existing audit statuses and exit
+codes, no new code). Content/metadata comparisons run first and keep their
+meaning; the label facet then applies:
+
+| Observation | Audit result |
+|---|---|
+| Type matches policy default type | Compliant, with a note that the SELinux type matches the policy default |
+| Type differs | Drift, with a `selinux_type` drift detail (observed type, desired policy-default type; redacted like other details on sensitive resources) |
+| SELinux `Disabled` (EL family) | NotApplicable (the label facet does not apply) |
+| Non-EL OS family (e.g. Ubuntu; no SELinux policy) | NotApplicable |
+| Mode unknown (no/garbled `getenforce`), tools missing, `matchpathcon` failure, label unobtainable or unparsable, permission failure | Error (observation failure; never Compliant, never `no_drift`) |
+| Path absent or wrong kind | Existing state/type drift, decided before the label facet |
+
+Unknown OS family (facts could not establish it) is Error, not
+NotApplicable. Permissive mode compares normally (labels exist; enforcement
+mode does not change them), as in the publish label check. Observation is
+read-only and structurally so: audit runs on the read-only target with no
+mutation permit, observes the current label through the existing
+`getfattr` probe and the policy default through `matchpathcon -n -- <path>`
+(path-syntax checked, argv-separated, `--` before the path; no shell string
+is built), and runs no `restorecon`/`chcon`/`semanage`, no command
+resource, and creates no temporary file. A path that cannot be observed
+safely (e.g. a symlinked final component reached as a file) follows the
+existing observation-failure path.
+
+Plan/apply/report. Plan does not manage labels (the `relabel_N` command
+stays unknown in plan, as before). Apply is unchanged in behaviour: file
+publication keeps its existing label check (§38.18 step 9), and the
+`relabel_N` command's own result is the apply report's record of the fix
+(exit code from `restorecon`; `changed_when` on its `-v` output; a failed
+`restorecon` fails the resource, never a success). The collection-time
+`restore-report.json` is unchanged and is not a target comparison. The
+audit report (text and JSON, same fields) is where the comparison appears:
+drift detail `selinux_type` with observed/desired types, or the compliant
+note. Approval/Tunnel boundaries are untouched: command resources stay
+non-auditable and Tunnel-restricted, the applied digest still binds the
+whole resource (including the marking), and no approval, signing or runner
+check changes.
+
+Alternatives considered. (a) Full-context string equality - rejected:
+it contradicts measured `restorecon` behaviour (user preserved) and would
+report drift that the sanctioned fix cannot clear. (b) Deriving managed
+paths from the `relabel_N` command's arguments at audit time - rejected:
+fragile string matching, not bound by the approval digest, and silently
+changes meaning if the command is edited. (c) A new SELinux resource type
+- rejected as disproportionate: the marking is one field on resources that
+already exist, reusing the audit engine, the drift-detail report, and the
+publish label-check precedent. Implementation/test mapping is recorded in
+the C72 acceptance addendum (unit tests for each judgement above on a
+scripted target, plus the Rocky Linux 10 measurement).
 
 ## 11. Restore (decision h)
 
@@ -936,7 +1041,9 @@ rule); the operator corrects the source or edits the candidate.
   `password_aging` (§7.3).
 - `depends_on` from each entry to its parent directory resource.
 - No `backup`, no handler, no `validate`, no free command except the
-  optional fixed `restorecon` resource.
+  optional fixed `restorecon` resource; with `--selinux-relabel` every
+  kept `file`/`directory` entry also carries `selinux_relabel: true`
+  (§10.1).
 - `restore-report.json` (0600, schema `sinter-restore-report/1`):
   top-level `artifact_status` (`complete` \| `partial`) and `failed_count`
   from the trailer, `privileged_paths`, then per entry the attributes not
