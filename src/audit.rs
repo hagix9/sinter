@@ -1997,12 +1997,113 @@ fn selinux_label_error(
     Box::new(r)
 }
 
+/// Whether the SELinux type comparison applies (Owner #73, design §10.1):
+/// EL families compare (mode permitting); a non-EL family does not apply;
+/// anything else cannot be determined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelinuxApplicability {
+    Applicable,
+    NotApplicable,
+    Unknown(String),
+}
+
+pub(crate) fn selinux_applicability(
+    family: &str,
+    mode: crate::plugin::publish::SelinuxMode,
+) -> SelinuxApplicability {
+    use crate::plugin::publish::SelinuxMode;
+    match family {
+        "redhat" => match mode {
+            SelinuxMode::Enforcing | SelinuxMode::Permissive => SelinuxApplicability::Applicable,
+            SelinuxMode::Disabled => SelinuxApplicability::NotApplicable,
+            SelinuxMode::Unknown => SelinuxApplicability::Unknown(
+                "the SELinux mode could not be determined".to_string(),
+            ),
+        },
+        "debian" => SelinuxApplicability::NotApplicable,
+        _ => SelinuxApplicability::Unknown(
+            "the OS family is unknown, so SELinux applicability cannot be determined".to_string(),
+        ),
+    }
+}
+
+/// The read-only SELinux **type** verdict for one path (Owner #72/#73,
+/// design §10.1), shared by the audit facet and the post-relabel
+/// confirmation in apply. Only the type is compared (the publish check's
+/// rule): user/role/range differences alone are a match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SelinuxTypeVerdict {
+    Match(String),
+    Mismatch { actual: String, expected: String },
+    NotApplicable,
+    Unobservable(String),
+}
+
+pub(crate) fn selinux_type_verdict(
+    fs: &mut crate::targetfs::TargetFs,
+    family: &str,
+    path: &str,
+) -> SelinuxTypeVerdict {
+    match selinux_applicability(family, fs.selinux_mode()) {
+        SelinuxApplicability::NotApplicable => return SelinuxTypeVerdict::NotApplicable,
+        SelinuxApplicability::Unknown(why) => return SelinuxTypeVerdict::Unobservable(why),
+        SelinuxApplicability::Applicable => {}
+    }
+    let x = match fs.xattrs(path) {
+        Ok(x) => x,
+        Err(e) => {
+            return SelinuxTypeVerdict::Unobservable(format!(
+                "the label could not be read ({})",
+                crate::diff::sanitize_line(&e.message)
+            ))
+        }
+    };
+    if !x.inspected {
+        return SelinuxTypeVerdict::Unobservable(
+            "the security metadata could not be inspected".to_string(),
+        );
+    }
+    let Some(actual) = x
+        .attrs
+        .get("security.selinux")
+        .and_then(|v| crate::targetfs::selinux_label_of(v))
+    else {
+        return SelinuxTypeVerdict::Unobservable(
+            "no readable SELinux label is present".to_string(),
+        );
+    };
+    let policy = match fs.policy_default_label(path) {
+        Ok(v) => v,
+        Err(e) => {
+            return SelinuxTypeVerdict::Unobservable(format!(
+                "the policy default could not be determined ({})",
+                crate::diff::sanitize_line(&e)
+            ))
+        }
+    };
+    let (Some(actual_type), Some(policy_type)) = (
+        crate::plugin::publish::label_type(&actual).map(str::to_string),
+        crate::plugin::publish::label_type(&policy).map(str::to_string),
+    ) else {
+        return SelinuxTypeVerdict::Unobservable(
+            "a label could not be parsed as a security context".to_string(),
+        );
+    };
+    if actual_type == policy_type {
+        SelinuxTypeVerdict::Match(actual_type)
+    } else {
+        SelinuxTypeVerdict::Mismatch {
+            actual: actual_type,
+            expected: policy_type,
+        }
+    }
+}
+
 /// Read-only SELinux **type** comparison for a `selinux_relabel`-marked
 /// file/directory (design §10.1): the current label is read through the
 /// existing `getfattr` probe and the policy default through
 /// `matchpathcon -n -- <path>`; nothing is relabelled, and no command
-/// resource runs. Only the type is compared (the publish check's rule):
-/// user/role/range differences alone are a match.
+/// resource runs.
 fn audit_selinux_facet(
     engine: &mut Engine,
     res: &FrozenResource,
@@ -2013,123 +2114,63 @@ fn audit_selinux_facet(
     if !crate::model::selinux_relabel_marked(&res.with) {
         return Ok(SelinuxFacet::Unmarked);
     }
-    match engine.facts.os_family.as_str() {
-        "redhat" => {}
-        "debian" => return Ok(SelinuxFacet::NotApplicable),
-        _ => {
-            return Err(selinux_label_error(
-                res,
-                sensitive,
-                path,
-                "the OS family is unknown, so SELinux applicability cannot be determined",
-            ))
-        }
-    }
-    use crate::plugin::publish::SelinuxMode;
-    match engine.fs.selinux_mode() {
-        SelinuxMode::Disabled => return Ok(SelinuxFacet::NotApplicable),
-        SelinuxMode::Unknown => {
-            return Err(selinux_label_error(
-                res,
-                sensitive,
-                path,
-                "the SELinux mode could not be determined",
-            ))
-        }
-        SelinuxMode::Enforcing | SelinuxMode::Permissive => {}
-    }
-    let x = obs_or_error(
-        res,
-        sensitive,
-        gated_obs(engine, path, None, |fs| fs.xattrs(path)),
-    )?;
-    if !x.inspected {
-        return Err(selinux_label_error(
-            res,
-            sensitive,
-            path,
-            "the security metadata could not be inspected",
-        ));
-    }
-    let actual = x
-        .attrs
-        .get("security.selinux")
-        .and_then(|v| crate::targetfs::selinux_label_of(v));
-    let Some(actual) = actual else {
-        return Err(selinux_label_error(
-            res,
-            sensitive,
-            path,
-            "no readable SELinux label is present",
-        ));
-    };
-    let policy = match engine.fs.policy_default_label(path) {
+    let family = engine.facts.os_family.clone();
+    let verdict = match gated_obs(engine, path, None, |fs| {
+        Ok::<_, crate::error::SinterError>(selinux_type_verdict(fs, &family, path))
+    }) {
         Ok(v) => v,
         Err(e) => {
             return Err(selinux_label_error(
                 res,
                 sensitive,
                 path,
-                &format!(
-                    "the policy default could not be determined ({})",
-                    crate::diff::sanitize_line(&e)
-                ),
+                &crate::diff::sanitize_line(&e.message),
             ))
         }
     };
-    let (Some(actual_type), Some(policy_type)) = (
-        crate::plugin::publish::label_type(&actual).map(str::to_string),
-        crate::plugin::publish::label_type(&policy).map(str::to_string),
-    ) else {
-        return Err(selinux_label_error(
-            res,
-            sensitive,
-            path,
-            "a label could not be parsed as a security context",
-        ));
-    };
-    if actual_type == policy_type {
-        Ok(SelinuxFacet::CompliantNote(if sensitive {
+    match verdict {
+        SelinuxTypeVerdict::Match(t) => Ok(SelinuxFacet::CompliantNote(if sensitive {
             "SELinux type matches the policy default".to_string()
         } else {
-            format!("SELinux type {actual_type} matches the policy default")
-        }))
-    } else {
-        details.push(AuditDriftDetail::new(
-            "selinux_type",
-            actual_type,
-            policy_type,
-            sensitive,
-        ));
-        Ok(SelinuxFacet::Unmarked)
+            format!("SELinux type {t} matches the policy default")
+        })),
+        SelinuxTypeVerdict::Mismatch { actual, expected } => {
+            details.push(AuditDriftDetail::new(
+                "selinux_type",
+                actual,
+                expected,
+                sensitive,
+            ));
+            Ok(SelinuxFacet::Unmarked)
+        }
+        SelinuxTypeVerdict::NotApplicable => Ok(SelinuxFacet::NotApplicable),
+        SelinuxTypeVerdict::Unobservable(why) => {
+            Err(selinux_label_error(res, sensitive, path, &why))
+        }
     }
 }
 
-/// Fold the SELinux facet into a finished result: a compliant note appends;
-/// NotApplicable replaces only a compliant result (other facets' drift or
-/// error is never masked by an inapplicable label facet).
+/// Fold the SELinux facet into a finished result (Owner #73 (a)): a
+/// compliant note appends; a not-applicable facet only adds a note saying
+/// the label was not compared - it never replaces the resource verdict,
+/// so a compliant content/metadata audit stays Compliant and any Drift or
+/// Error from other facets is preserved.
 fn apply_selinux_facet(
     result: AuditResourceResult,
     facet: SelinuxFacet,
-    res: &FrozenResource,
-    sensitive: bool,
+    _res: &FrozenResource,
+    _sensitive: bool,
 ) -> AuditResourceResult {
     match facet {
         SelinuxFacet::Unmarked => result,
         SelinuxFacet::CompliantNote(note) => append_note(result, Some(note)),
-        SelinuxFacet::NotApplicable => {
-            if result.status == AuditResourceStatus::Compliant {
-                let mut r =
-                    AuditResourceResult::base(res, AuditResourceStatus::NotApplicable, sensitive);
-                r.reason = Some(
-                    "SELinux label comparison does not apply on this target (SELinux disabled or not used)"
-                        .to_string(),
-                );
-                r
-            } else {
-                result
-            }
-        }
+        SelinuxFacet::NotApplicable => append_note(
+            result,
+            Some(
+                "SELinux label comparison does not apply on this target                  (SELinux disabled or not used); the label was not compared"
+                    .to_string(),
+            ),
+        ),
     }
 }
 
@@ -2406,5 +2447,49 @@ fn audit_user(
     match obs_or_error(res, sensitive, compared) {
         Ok(c) => account_audit_result(res, sensitive, c),
         Err(r) => *r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::publish::SelinuxMode as M;
+
+    /// Owner #73 §3.3/§4.4: the applicability matrix behind both the audit
+    /// facet and the post-relabel confirmation.
+    #[test]
+    fn selinux_applicability_matrix() {
+        assert_eq!(
+            selinux_applicability("redhat", M::Enforcing),
+            SelinuxApplicability::Applicable
+        );
+        assert_eq!(
+            selinux_applicability("redhat", M::Permissive),
+            SelinuxApplicability::Applicable
+        );
+        assert_eq!(
+            selinux_applicability("redhat", M::Disabled),
+            SelinuxApplicability::NotApplicable
+        );
+        assert!(matches!(
+            selinux_applicability("redhat", M::Unknown),
+            SelinuxApplicability::Unknown(_)
+        ));
+        assert_eq!(
+            selinux_applicability("debian", M::Enforcing),
+            SelinuxApplicability::NotApplicable
+        );
+        assert_eq!(
+            selinux_applicability("debian", M::Unknown),
+            SelinuxApplicability::NotApplicable
+        );
+        assert!(matches!(
+            selinux_applicability("", M::Enforcing),
+            SelinuxApplicability::Unknown(_)
+        ));
+        assert!(matches!(
+            selinux_applicability("mystery", M::Disabled),
+            SelinuxApplicability::Unknown(_)
+        ));
     }
 }

@@ -432,6 +432,12 @@ pub struct FakeFs {
     /// Owner #72: policy default contexts per path, answered by the modeled
     /// `matchpathcon -n -- <path>`; an unlisted path fails.
     pub policy_labels: BTreeMap<String, String>,
+    /// Owner #73: scripted `restorecon` exit code (default 0).
+    pub restorecon_exit: i32,
+    /// Owner #73: when true the modeled `restorecon` exits with
+    /// `restorecon_exit` but relabels nothing (rc 0 without reaching the
+    /// policy default - the case the apply confirmation must catch).
+    pub restorecon_noop: bool,
 }
 
 impl Default for FakeFs {
@@ -456,6 +462,8 @@ impl Default for FakeFs {
             xattrs: BTreeMap::new(),
             selinux_mode: None,
             policy_labels: BTreeMap::new(),
+            restorecon_exit: 0,
+            restorecon_noop: false,
         };
         for d in [
             "/",
@@ -1556,6 +1564,85 @@ impl FakeFs {
                 Some(ctx) => exited(0, format!("{ctx}\n"), String::new()),
                 None => exited(1, String::new(), format!("matchpathcon: {path}: No such file or directory\n")),
             },
+            // Owner #73: modeled restorecon for the post-state confirmation
+            // tests. Sets each operand's (or, with -R, each node at/below
+            // the operand's) security.selinux xattr to its scripted policy
+            // label and prints the `-v` lines for changes. A scripted
+            // non-zero exit or noop mode relabels nothing.
+            ("restorecon", args) => {
+                let code = self.restorecon_exit;
+                if code != 0 || self.restorecon_noop {
+                    exited(code, String::new(), String::new())
+                } else {
+                    let recursive = args.iter().any(|a| *a == "-R");
+                    let operands: Vec<&str> = match args.iter().position(|a| *a == "--") {
+                        Some(i) => args[i + 1..].to_vec(),
+                        None => Vec::new(),
+                    };
+                    let mut targets: Vec<String> = Vec::new();
+                    for op in &operands {
+                        if recursive {
+                            for p in self.nodes.keys() {
+                                if crate::collect_format::is_at_or_below(p, op) {
+                                    targets.push(p.clone());
+                                }
+                            }
+                        } else if self.nodes.contains_key(*op) {
+                            targets.push((*op).to_string());
+                        }
+                    }
+                    targets.sort();
+                    targets.dedup();
+                    let mut out = String::new();
+                    for p in targets {
+                        let Some(policy) = self.policy_labels.get(&p).cloned() else {
+                            continue;
+                        };
+                        let old = self
+                            .xattrs
+                            .get(&p)
+                            .and_then(|m| m.get("security.selinux"))
+                            .and_then(|v| crate::targetfs::selinux_label_of(v))
+                            .unwrap_or_default();
+                        // Real restorecon sets the policy type and keeps the
+                        // current user/role/range (measured #71/#72).
+                        let policy_type = policy.split(':').nth(2).unwrap_or("");
+                        let newctx = {
+                            let parts: Vec<&str> = old.split(':').collect();
+                            if parts.len() >= 3 && !policy_type.is_empty() {
+                                let mut v: Vec<String> =
+                                    parts.iter().map(|s| s.to_string()).collect();
+                                v[2] = policy_type.to_string();
+                                if v.len() < 4 {
+                                    v.push(
+                                        policy
+                                            .split(':')
+                                            .nth(3)
+                                            .unwrap_or("s0")
+                                            .to_string(),
+                                    );
+                                }
+                                v.join(":")
+                            } else {
+                                policy.clone()
+                            }
+                        };
+                        if old != newctx {
+                            let mut bytes = newctx.as_bytes().to_vec();
+                            bytes.push(0);
+                            let value = format!("0s{}", crate::targetfs::b64_encode(&bytes));
+                            self.xattrs
+                                .entry(p.clone())
+                                .or_default()
+                                .insert("security.selinux".to_string(), value);
+                            out.push_str(&format!(
+                                "Relabeled {p} from {old} to {newctx}\n"
+                            ));
+                        }
+                    }
+                    exited(0, out, String::new())
+                }
+            }
             // v1.18.0 F3 probes: mountinfo and the file system of a path.
             ("head", ["-c", n, "--", "/proc/self/mountinfo"]) => match &self.mountinfo {
                 Some(t) => {

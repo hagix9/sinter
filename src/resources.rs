@@ -3399,6 +3399,99 @@ impl Engine {
     // -----------------------------------------------------------------------
     // command
     // -----------------------------------------------------------------------
+
+    /// Owner #73 (design §10.1): after a generated `restorecon` relabel
+    /// command succeeds, confirm each managed (marked) path it was asked to
+    /// relabel actually carries the policy-default SELinux type. Returns
+    /// `Some(reason)` when confirmation fails (mismatch or unobservable);
+    /// `None` when it passes, does not apply, or this is not a relabel
+    /// command for marked paths. Read-only; changes no label itself.
+    pub(crate) fn verify_relabel_poststate(
+        &mut self,
+        res: &FrozenResource,
+        args: &[String],
+        sensitive: bool,
+    ) -> Option<String> {
+        if res.program.as_deref() != Some("/usr/sbin/restorecon") {
+            return None;
+        }
+        let marked: std::collections::BTreeSet<String> = self
+            .model
+            .resources
+            .iter()
+            .filter(|r| {
+                (r.type_ == "file" || r.type_ == "directory")
+                    && crate::model::selinux_relabel_marked(&r.with)
+            })
+            .filter_map(|r| r.path.clone())
+            .collect();
+        if marked.is_empty() {
+            return None;
+        }
+        let candidates: Vec<String> = if args.first().map(|a| a.as_str()) == Some("-v")
+            && args.get(1).map(|a| a.as_str()) == Some("--")
+        {
+            // New scoped form: operands are the relabel targets; verify
+            // those that are marked resources of this model.
+            args[2..]
+                .iter()
+                .filter(|p| marked.contains(*p))
+                .cloned()
+                .collect()
+        } else if args.first().map(|a| a.as_str()) == Some("-R")
+            && args.get(1).map(|a| a.as_str()) == Some("-v")
+            && args.get(2).map(|a| a.as_str()) == Some("--")
+        {
+            // Legacy recursive form (previously generated recipes): verify
+            // the marked resources at or below each root operand. The
+            // command's own meaning is unchanged.
+            let roots: Vec<String> = args[3..].to_vec();
+            marked
+                .iter()
+                .filter(|p| {
+                    roots
+                        .iter()
+                        .any(|root| crate::collect_format::is_at_or_below(p, root))
+                })
+                .cloned()
+                .collect()
+        } else {
+            return None;
+        };
+        if candidates.is_empty() {
+            return None;
+        }
+        let family = self.facts.os_family.clone();
+        for path in &candidates {
+            match crate::audit::selinux_type_verdict(&mut self.fs, &family, path) {
+                crate::audit::SelinuxTypeVerdict::Match(_)
+                | crate::audit::SelinuxTypeVerdict::NotApplicable => {}
+                crate::audit::SelinuxTypeVerdict::Mismatch { actual, expected } => {
+                    return Some(if sensitive {
+                        "relabel verification failed: a relabeled path did not reach the \
+                         policy-default SELinux type (details redacted)"
+                            .to_string()
+                    } else {
+                        format!(
+                            "relabel verification failed for {path}: SELinux type is {actual}, \
+                             policy default is {expected}"
+                        )
+                    });
+                }
+                crate::audit::SelinuxTypeVerdict::Unobservable(why) => {
+                    return Some(if sensitive {
+                        "relabel verification could not confirm the SELinux type \
+                         (details redacted)"
+                            .to_string()
+                    } else {
+                        format!("relabel verification could not confirm {path}: {why}")
+                    });
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn run_command(
         &mut self,
         res: &FrozenResource,
@@ -3617,6 +3710,33 @@ impl Engine {
                     r.verification = Verification::NotApplicable;
                     r.sensitive = command_sensitive;
                     r.reason = Some(format!("changed_when evaluation failed: {}", err));
+                    return Ok(r);
+                }
+
+                // Owner #73 (design §10.1): a successful relabel command
+                // must have actually reached the policy-default type on
+                // every managed path it was asked to relabel. The check is
+                // read-only; failure here fails the resource even though
+                // restorecon itself succeeded.
+                if let Some(reason) = self.verify_relabel_poststate(res, &args, command_sensitive) {
+                    let map = command_register_map(
+                        true,
+                        Some(&out.completion),
+                        Some(&out),
+                        None,
+                        "failed",
+                        crate::registers::register_limit(res),
+                    );
+                    if let Some(reg) = &res.register {
+                        self.command_registers
+                            .insert(reg.clone(), register_eval(map, command_sensitive));
+                    }
+                    let mut r = changed_result(res);
+                    r.execution = Execution::Failed;
+                    r.change = Change::Possible;
+                    r.verification = Verification::NotApplicable;
+                    r.sensitive = command_sensitive;
+                    r.reason = Some(reason);
                     return Ok(r);
                 }
 

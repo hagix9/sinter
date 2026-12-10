@@ -8806,7 +8806,8 @@ resources:
             rep.resources[0].reason
         );
 
-        // Disabled SELinux (EL facts): the facet does not apply.
+        // Disabled SELinux (EL facts): Owner #73 (a) - the facet does not
+        // apply, but a compliant resource stays Compliant with a note.
         let t = rocky_selinux_target()
             .with_selinux("Disabled")
             .with_selinux_label(
@@ -8816,10 +8817,65 @@ resources:
         let rep = audit_selinux_report(&body, t);
         assert_eq!(
             rep.resources[0].status,
-            S::NotApplicable,
+            S::Compliant,
             "{:?}",
             rep.resources[0].reason
         );
+        assert!(
+            rep.resources[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("does not apply"),
+            "{:?}",
+            rep.resources[0].reason
+        );
+        assert_eq!(rep.summary.drifted, 0);
+        assert_eq!(rep.summary.not_applicable, 0);
+
+        // Disabled + content drift: the drift is preserved (the facet
+        // note never masks other facets).
+        let t = FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_fs_file("/etc/perf/a", "y")
+            .with_selinux("Disabled")
+            .with_policy_label("/etc/perf/a", "system_u:object_r:var_t:s0")
+            .with_selinux_label(
+                "/etc/perf/a",
+                "unconfined_u:object_r:httpd_sys_content_t:s0",
+            );
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Drift,
+            "{:?}",
+            rep.resources[0].reason
+        );
+        assert!(rep.resources[0]
+            .details
+            .iter()
+            .any(|d| d.dimension == "content"));
+
+        // Disabled + metadata (mode) drift: preserved as Drift.
+        let mode_body = "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/perf/a\n      content: x\n      mode: \"0600\"\n      selinux_relabel: true\n";
+        let t = rocky_selinux_target()
+            .with_selinux("Disabled")
+            .with_selinux_label(
+                "/etc/perf/a",
+                "unconfined_u:object_r:httpd_sys_content_t:s0",
+            );
+        let rep = audit_selinux_report(mode_body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Drift,
+            "{:?}",
+            rep.resources[0].reason
+        );
+        assert!(rep.resources[0]
+            .details
+            .iter()
+            .any(|d| d.dimension == "mode"));
 
         // Unknown mode (EL facts, garbled getenforce answer): Error.
         let t = rocky_selinux_target()
@@ -8833,8 +8889,9 @@ resources:
             rep.resources[0].reason
         );
 
-        // Non-EL target (Ubuntu facts): NotApplicable even with probes
-        // scripted, because the family check comes first.
+        // Non-EL target (Ubuntu facts): the facet does not apply even
+        // with probes scripted (family check first), and Owner #73 (a)
+        // keeps the compliant verdict with the note.
         let t = base()
             .with_selinux("Enforcing")
             .with_policy_label("/etc/perf/a", "system_u:object_r:var_t:s0")
@@ -8846,7 +8903,16 @@ resources:
         let rep = audit_selinux_report(&body, t);
         assert_eq!(
             rep.resources[0].status,
-            S::NotApplicable,
+            S::Compliant,
+            "{:?}",
+            rep.resources[0].reason
+        );
+        assert!(
+            rep.resources[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("does not apply"),
             "{:?}",
             rep.resources[0].reason
         );
@@ -8895,6 +8961,174 @@ resources:
             .details
             .iter()
             .any(|d| d.dimension == "selinux_type"));
+    }
+
+    /// Owner #73 (MEDIUM-02): apply a marked file plus its generated-style
+    /// relabel command on a scripted target; returns the run report.
+    fn apply_selinux_report(body: &str, target: FakeTarget) -> sinter::engine::RunReport {
+        let dir = fixture();
+        let r = write(&dir, "r.yaml", body);
+        let source = load_source(std::path::Path::new(&r)).unwrap();
+        let a = target_args(Phase::Apply, &[&r]);
+        FAKE_TARGETS.with(|f| f.borrow_mut().push_back(target));
+        let outcome = execute(
+            Phase::Apply,
+            source.units()[0].model.clone(),
+            &Target {
+                name: "localhost".to_string(),
+                spec: TargetSpec { ssh: None },
+                loopback: false,
+            },
+            &a,
+            None,
+            Arc::new(sinter::progress::NoopSink),
+            None,
+        )
+        .unwrap();
+        FAKE_TARGETS.with(|f| f.borrow_mut().clear());
+        match outcome {
+            Outcome::Run(report) => *report,
+            _ => panic!("expected a run report"),
+        }
+    }
+
+    fn relabel_apply_body(command_extra: &str, args: &str) -> String {
+        format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/perf/a\n      content: x\n      selinux_relabel: true\n  - id: relabel_0\n    type: command\n    depends_on: [f]\n{command_extra}    with:\n      program: \"/usr/sbin/restorecon\"\n      args: {args}\n      changed_when: 'result.stdout != \"\"'\n"
+        )
+    }
+
+    fn relabel_target() -> FakeTarget {
+        FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_fs_file("/etc/perf/a", "x")
+            .with_selinux("Enforcing")
+            .with_policy_label("/etc/perf/a", "system_u:object_r:var_t:s0")
+            .with_restorecon()
+    }
+
+    fn relabel_result(rep: &sinter::engine::RunReport) -> &sinter::result::ResourceResult {
+        rep.resources
+            .iter()
+            .find(|r| r.id == "relabel_0")
+            .expect("relabel_0 result")
+    }
+
+    /// Owner #73 §4.4: post-relabel confirmation on a scripted target.
+    #[test]
+    fn relabel_apply_confirms_the_policy_type_was_reached() {
+        use sinter::engine::AggregateStatus;
+        use sinter::result::{Change, Execution};
+        let scoped = "[\"-v\", \"--\", \"/etc/perf/a\"]";
+
+        // Success: drifted label is relabeled to the policy default.
+        let t = relabel_target().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(relabel_result(&rep).execution, Execution::Succeeded);
+        assert_eq!(relabel_result(&rep).change, Change::Changed);
+        assert_eq!(rep.status, AggregateStatus::Success);
+
+        // Already at the default (user differs only): idempotent success,
+        // no change reported.
+        let t =
+            relabel_target().with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(relabel_result(&rep).execution, Execution::Succeeded);
+        assert_eq!(relabel_result(&rep).change, Change::None);
+        assert_eq!(rep.status, AggregateStatus::Success);
+
+        // restorecon rc != 0: failed (existing path).
+        let t = relabel_target().with_restorecon_exit(1).with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(relabel_result(&rep).execution, Execution::Failed);
+        assert_ne!(rep.status, AggregateStatus::Success);
+
+        // restorecon rc 0 but nothing relabeled: confirmation fails.
+        let t = relabel_target().with_restorecon_noop().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(
+            relabel_result(&rep).execution,
+            Execution::Failed,
+            "{:?}",
+            relabel_result(&rep).reason
+        );
+        assert!(
+            relabel_result(&rep)
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("policy default"),
+            "{:?}",
+            relabel_result(&rep).reason
+        );
+        assert_ne!(rep.status, AggregateStatus::Success);
+
+        // Policy default unobservable (no scripted matchpathcon label):
+        // confirmation cannot pass, so the resource fails.
+        let t = FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_fs_file("/etc/perf/a", "x")
+            .with_selinux("Enforcing")
+            .with_restorecon()
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(
+            relabel_result(&rep).execution,
+            Execution::Failed,
+            "{:?}",
+            relabel_result(&rep).reason
+        );
+
+        // Local policy default respected: the scripted default is a
+        // custom type and relabel reaches it.
+        let t = relabel_target()
+            .with_policy_label("/etc/perf/a", "system_u:object_r:myapp_t:s0")
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = apply_selinux_report(&relabel_apply_body("", scoped), t);
+        assert_eq!(
+            relabel_result(&rep).execution,
+            Execution::Succeeded,
+            "{:?}",
+            relabel_result(&rep).reason
+        );
+        assert_eq!(rep.status, AggregateStatus::Success);
+
+        // Legacy recursive form: confirmation still applies to the marked
+        // resources under its root (noop restorecon must fail).
+        let legacy = "[\"-R\", \"-v\", \"--\", \"/etc/perf\"]";
+        let t = relabel_target().with_restorecon_noop().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = apply_selinux_report(&relabel_apply_body("", legacy), t);
+        assert_eq!(
+            relabel_result(&rep).execution,
+            Execution::Failed,
+            "{:?}",
+            relabel_result(&rep).reason
+        );
+
+        // Sensitive command: the failure reason is redacted (no path/type).
+        let t = relabel_target().with_restorecon_noop().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = apply_selinux_report(&relabel_apply_body("    sensitive: true\n", scoped), t);
+        assert_eq!(relabel_result(&rep).execution, Execution::Failed);
+        let reason = relabel_result(&rep).reason.clone().unwrap_or_default();
+        assert!(reason.contains("redacted"), "{reason}");
+        assert!(!reason.contains("/etc/perf/a"), "{reason}");
     }
 
     /// Owner #72 §7.2: the marking field is a literal bool on file/directory

@@ -4260,6 +4260,34 @@ impl FakeTarget {
         self
     }
 
+    /// Owner #73: enable the modeled `restorecon` (sets operands' labels
+    /// from the scripted policy labels, `-v` lines for changes).
+    pub fn with_restorecon(mut self) -> Self {
+        self.executables.insert("/usr/sbin/restorecon".to_string());
+        self
+    }
+
+    /// Owner #73: script the modeled `restorecon` exit code (the default
+    /// modeled behavior relabels; a non-zero code relabels nothing).
+    pub fn with_restorecon_exit(mut self, code: i32) -> Self {
+        self.executables.insert("/usr/sbin/restorecon".to_string());
+        if let Some(fs) = &mut self.fs {
+            fs.restorecon_exit = code;
+        }
+        self
+    }
+
+    /// Owner #73: script a `restorecon` that exits 0 but relabels nothing
+    /// (the rc-0-without-reaching-the-default case the confirmation must
+    /// catch).
+    pub fn with_restorecon_noop(mut self) -> Self {
+        self.executables.insert("/usr/sbin/restorecon".to_string());
+        if let Some(fs) = &mut self.fs {
+            fs.restorecon_noop = true;
+        }
+        self
+    }
+
     /// Owner #72: script the current SELinux label of a path (the
     /// `security.selinux` xattr `getfattr` reports, base64 as on a real
     /// target).

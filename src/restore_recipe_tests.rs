@@ -1356,6 +1356,10 @@ fn select_overwrite_relabel_and_usage_errors() {
     assert!(y.contains("on_conflict: replace"));
     assert!(y.contains("/usr/sbin/restorecon"));
     assert!(!y.contains("\"/srv/app/conf\""));
+    // Owner #73 (MEDIUM-03): the generated relabel names its managed
+    // operands explicitly and never recurses over the root.
+    assert!(y.contains("args: [\"-v\", \"--\", "), "operand form: {y}");
+    assert!(!y.contains("\"-R\""), "no recursive relabel: {y}");
     // Owner #72 (§10.1): with --selinux-relabel the restored file/directory
     // resources are marked for the audit label comparison; without the
     // flag (the plain generation above in other tests) they are not.

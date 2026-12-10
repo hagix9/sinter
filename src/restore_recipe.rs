@@ -2118,11 +2118,23 @@ impl Output<'_> {
                     .filter(|p| cf::is_at_or_below(&p.target, r))
                     .map(|p| res_id(p))
                     .collect();
+                // Owner #73 (design §10.1): name exactly the managed
+                // (marked, non-link) targets as non-recursive operands, so
+                // unmanaged files under the root are never relabelled.
+                let operands: BTreeSet<String> = kept
+                    .iter()
+                    .filter(|p| cf::is_at_or_below(&p.target, r) && p.entry.kind != Kind::Symlink)
+                    .map(|p| p.target.clone())
+                    .collect();
+                if operands.is_empty() {
+                    continue;
+                }
+                let operand_args: Vec<String> = operands.iter().map(|p| q(p)).collect();
                 y.push_str(&format!(
-                    "  - id: relabel_{}\n    type: command\n    depends_on: [{}]\n    with:\n      program: \"/usr/sbin/restorecon\"\n      args: [\"-R\", \"-v\", \"--\", {}]\n      changed_when: 'result.stdout != \"\"'\n",
+                    "  - id: relabel_{}\n    type: command\n    depends_on: [{}]\n    with:\n      program: \"/usr/sbin/restorecon\"\n      args: [\"-v\", \"--\", {}]\n      changed_when: 'result.stdout != \"\"'\n",
                     i,
                     deps.join(", "),
-                    q(r)
+                    operand_args.join(", ")
                 ));
             }
         }
