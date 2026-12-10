@@ -111,6 +111,53 @@ timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.
 echo "   OBS RL2 re-apply relabel_0 CHANGED lines: $(grep -cE '^CHANGED +relabel_0' $RL/apply-eff3.txt); CHANGED lines total: $(grep -c '^CHANGED' $RL/apply-eff3.txt)"; show_out $RL/apply-eff3.txt
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); es=[e for e in d.get("entries",[]) if "selinux" in e.get("not_preserved",[])]; print("   OBS RL2 restore-report entries with selinux not_preserved:", len(es), "of", len(d.get("entries",[])))' $RL/rr/restore-report.json 2>/dev/null || echo "   OBS RL2 restore-report: (not read)"
 echo "   EXPECT RL2: audit and the apply report compare the label (design migration-collect-restore.md:849): the drifted state is shown as differing before the relabel apply and as matching after it; re-apply changes nothing"
+echo "== RL3 audit label conformance (Owner #72 section 10.1 / design 10.1)"
+# State now: labels correct (after the RL2 idempotent re-apply).
+timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-ok.txt 2>&1; echo "   audit72 (correct labels, marked recipe): rc=$?"; show_out $RL/audit72-ok.txt
+timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-ok-plain.txt 2>&1; echo "   audit72 (correct labels, plain recipe): rc=$?"; show_out $RL/audit72-ok-plain.txt
+chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon rc=$? (drift for RL3)"
+echo "   OBS RL3 drifted: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed)"
+timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift.txt 2>&1; echo "   audit72 (drifted, marked recipe): rc=$?"; show_out $RL/audit72-drift.txt
+echo "   OBS RL3 audit72-drift entry_2 status line: $(grep -E '^(DRIFT|PASS|ERROR|NOT_) +entry_2 ' $RL/audit72-drift.txt | sed 's/^/| /')"
+echo "   OBS RL3 audit72-drift selinux_type detail lines: $(grep -c 'selinux_type' $RL/audit72-drift.txt)"
+echo "   OBS RL3 audit72-drift summary: $(grep -E '^   \| summary:' $RL/audit72-drift.txt)"
+echo "   OBS RL3 audit72-drift label unchanged after audit: actual=$(stat -c %C $DST/plain.txt)"
+timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift-plain.txt 2>&1; echo "   audit72 (drifted, plain recipe): rc=$?"; show_out $RL/audit72-drift-plain.txt
+echo "   OBS RL3 audit72-plain summary: $(grep -E '^   \| summary:' $RL/audit72-drift-plain.txt)"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72.txt 2>&1; echo "   apply72 (relabel recipe on drift): rc=$?"; show_out $RL/apply72.txt
+echo "   OBS RL3 after apply72: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
+timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-fixed.txt 2>&1; echo "   audit72 (after relabel): rc=$?"; show_out $RL/audit72-fixed.txt
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72b.txt 2>&1; echo "   apply72 re-apply (idempotence): rc=$?"
+echo "   OBS RL3 re-apply CHANGED lines: $(grep -c '^CHANGED' $RL/apply72b.txt)"
+echo "== RL3 unmanaged custom label is preserved"
+CUST=$W/custom-label.txt; printf 'custom\n' > $CUST; chcon -t httpd_sys_content_t $CUST; echo "   chcon custom rc=$? actual=$(stat -c %C $CUST)"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72c.txt 2>&1; echo "   apply72 (with custom file nearby): rc=$?"
+echo "   OBS RL3 custom label after apply: actual=$(stat -c %C $CUST) (unchanged if still httpd_sys_content_t); CHANGED lines: $(grep -c '^CHANGED' $RL/apply72c.txt)"; rm -f $CUST
+echo "== RL3 customizable-default restorecon probe (synthetic subdir only)"
+PROBE=/var/www/html/${P}72probe
+if [ -e "$PROBE" ]; then echo "   OBS RL3 probe path pre-exists: skipped cleanup-safely (not touched)"; else
+  mkdir -p $PROBE; printf 'probe\n' > $PROBE/f.txt
+  echo "   OBS RL3 probe default=$( $MPC -n $PROBE/f.txt 2>/dev/null || echo none) initial=$(stat -c %C $PROBE/f.txt)"
+  chcon -t var_t $PROBE/f.txt; echo "   OBS RL3 probe drifted to var_t: actual=$(stat -c %C $PROBE/f.txt)"
+  restorecon -v $PROBE/f.txt > $RL/probe-restorecon.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/probe-restorecon.txt)"
+  echo "   OBS RL3 probe after restorecon: actual=$(stat -c %C $PROBE/f.txt)"
+  rm -rf $PROBE; echo "   OBS RL3 probe removed: $([ -e $PROBE ] && echo NO || echo yes)"
+fi
+echo "== RL3 local policy (semanage fcontext) probe, fixture path only"
+if command -v semanage > /dev/null 2>&1; then
+  printf 'pol\n' > $DST/pol.txt
+  echo "   OBS RL3 pol before: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
+  semanage fcontext -a -t httpd_sys_content_t "$DST/pol(/.*)?" > $RL/pol-add.txt 2>&1; echo "   semanage add rc=$? out: $(cat $RL/pol-add.txt)"
+  restorecon -v $DST/pol.txt > $RL/pol-r1.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol-r1.txt)"
+  echo "   OBS RL3 pol under local policy: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
+  semanage fcontext -d -t httpd_sys_content_t "$DST/pol(/.*)?" > $RL/pol-del.txt 2>&1; echo "   semanage del rc=$? out: $(cat $RL/pol-del.txt)"
+  restorecon -v $DST/pol.txt > $RL/pol-r2.txt 2>&1; echo "   restorecon rc=$? out: $(cat $RL/pol-r2.txt)"
+  echo "   OBS RL3 pol restored: default=$( $MPC -n $DST/pol.txt 2>/dev/null || echo none) actual=$(stat -c %C $DST/pol.txt)"
+  rm -f $DST/pol.txt
+else
+  echo "   OBS RL3 semanage unavailable on this guest: local-policy probe skipped (unit coverage only)"
+fi
+echo "   EXPECT RL3: audit of the marked recipe reports selinux_type drift on the drifted file (exit 7) and PASS after relabel; the plain recipe does not compare labels; audit changes no label; the unmanaged custom label and all contents/owners/modes are unchanged; re-apply changes nothing [design 10.1]"
 echo "   canary (synthetic, setup) in outputs: $(cat $W/out-rl.txt $RL/*.log $RL/apply*.txt $RL/audit*.txt $RL/*.json 2>/dev/null | grep -cF -- "$(cat $W/canary.txt)")"
 cleanup; trap - EXIT
 echo "   fixtures left: $(ls -d $SRC $DST $RL 2>/dev/null | wc -l)"
