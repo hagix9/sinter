@@ -8639,6 +8639,289 @@ resources:
         assert_eq!(w.streams()[0].last().unwrap(), "run end Completed");
     }
 
+    /// Owner #72 (design §10.1): audit of one `selinux_relabel`-marked file
+    /// (or directory) resource on a scripted target. Returns the audit
+    /// report so each judgement case can assert status, drift details and
+    /// the commands audit dispatched.
+    fn audit_selinux_report(body: &str, target: FakeTarget) -> sinter::audit::AuditReport {
+        let dir = fixture();
+        let r = write(&dir, "r.yaml", body);
+        let source = load_source(std::path::Path::new(&r)).unwrap();
+        let a = target_args(Phase::Audit, &[&r]);
+        FAKE_TARGETS.with(|f| f.borrow_mut().push_back(target));
+        let outcome = execute(
+            Phase::Audit,
+            source.units()[0].model.clone(),
+            &Target {
+                name: "localhost".to_string(),
+                spec: TargetSpec { ssh: None },
+                loopback: false,
+            },
+            &a,
+            None,
+            Arc::new(sinter::progress::NoopSink),
+            None,
+        )
+        .unwrap();
+        FAKE_TARGETS.with(|f| f.borrow_mut().clear());
+        match outcome {
+            Outcome::Audit(report) => report,
+            _ => panic!("expected an audit report"),
+        }
+    }
+
+    fn marked_file_recipe(marked: bool) -> String {
+        let mark = if marked {
+            "      selinux_relabel: true\n"
+        } else {
+            ""
+        };
+        format!(
+            "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/perf/a\n      content: x\n{mark}"
+        )
+    }
+
+    fn rocky_selinux_target() -> FakeTarget {
+        FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_fs_file("/etc/perf/a", "x")
+            .with_selinux("Enforcing")
+            .with_policy_label("/etc/perf/a", "system_u:object_r:var_t:s0")
+    }
+
+    /// Owner #72 §7.1/§7.3: the audit judgements for a marked file, on a
+    /// scripted (FakeTarget) target only - never a real Linux result.
+    #[test]
+    fn audit_selinux_label_judgements() {
+        use sinter::audit::AuditResourceStatus as S;
+        let body = marked_file_recipe(true);
+
+        // Match under the type-only contract: the user differs
+        // (unconfined_u vs the policy's system_u) but the type agrees.
+        let t = rocky_selinux_target()
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = audit_selinux_report(&body, t);
+        let f = &rep.resources[0];
+        assert_eq!(f.status, S::Compliant, "{:?}", f.reason);
+        assert!(
+            f.reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("SELinux type var_t matches"),
+            "{:?}",
+            f.reason
+        );
+        assert_eq!(rep.summary.drifted, 0);
+        assert!(
+            rep.commands
+                .iter()
+                .all(|c| !c.program.contains("restorecon")
+                    && !c.program.contains("chcon")
+                    && !c.program.contains("semanage")),
+            "audit dispatched a changing command"
+        );
+
+        // Type mismatch: Drift with a selinux_type detail (never no_drift).
+        let t = rocky_selinux_target().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = audit_selinux_report(&body, t);
+        let f = &rep.resources[0];
+        assert_eq!(f.status, S::Drift, "{:?}", f.reason);
+        assert_eq!(rep.summary.drifted, 1);
+        let d = f
+            .details
+            .iter()
+            .find(|d| d.dimension == "selinux_type")
+            .expect("a selinux_type drift detail");
+        assert_eq!(d.observed, "httpd_sys_content_t");
+        assert_eq!(d.desired, "var_t");
+
+        // Local policy respected: the policy default is the custom type and
+        // the file carries it - a match even though it differs from var_t.
+        let t = rocky_selinux_target()
+            .with_policy_label("/etc/perf/a", "system_u:object_r:myapp_t:s0")
+            .with_selinux_label("/etc/perf/a", "system_u:object_r:myapp_t:s0");
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(rep.resources[0].status, S::Compliant);
+
+        // Customizable policy default still compares: a var_t file where
+        // the (customizable) default is httpd_sys_content_t is drift.
+        let t = rocky_selinux_target()
+            .with_policy_label("/etc/perf/a", "system_u:object_r:httpd_sys_content_t:s0")
+            .with_selinux_label("/etc/perf/a", "system_u:object_r:var_t:s0");
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(rep.resources[0].status, S::Drift);
+
+        // No current label, and no policy default: observation failures are
+        // Error, never Compliant.
+        let rep = audit_selinux_report(&body, rocky_selinux_target());
+        assert_eq!(
+            rep.resources[0].status,
+            S::Error,
+            "{:?}",
+            rep.resources[0].reason
+        );
+        let t = FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_fs_file("/etc/perf/a", "x")
+            .with_selinux("Enforcing")
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Error,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Unparsable current label (garbage xattr value): Error.
+        let mut t = rocky_selinux_target();
+        t.fs.as_mut().unwrap().xattrs.insert(
+            "/etc/perf/a".to_string(),
+            [("security.selinux".to_string(), "not-base64!!".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Error,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Observation tool unavailable (getfattr removed): Error.
+        let mut t = rocky_selinux_target()
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        t.executables.remove("/usr/bin/getfattr");
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Error,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Disabled SELinux (EL facts): the facet does not apply.
+        let t = rocky_selinux_target()
+            .with_selinux("Disabled")
+            .with_selinux_label(
+                "/etc/perf/a",
+                "unconfined_u:object_r:httpd_sys_content_t:s0",
+            );
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::NotApplicable,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Unknown mode (EL facts, garbled getenforce answer): Error.
+        let t = rocky_selinux_target()
+            .with_selinux("BogusMode")
+            .with_selinux_label("/etc/perf/a", "unconfined_u:object_r:var_t:s0");
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Error,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Non-EL target (Ubuntu facts): NotApplicable even with probes
+        // scripted, because the family check comes first.
+        let t = base()
+            .with_selinux("Enforcing")
+            .with_policy_label("/etc/perf/a", "system_u:object_r:var_t:s0")
+            .with_fs_file("/etc/perf/a", "x")
+            .with_selinux_label(
+                "/etc/perf/a",
+                "unconfined_u:object_r:httpd_sys_content_t:s0",
+            );
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::NotApplicable,
+            "{:?}",
+            rep.resources[0].reason
+        );
+
+        // Unmarked resource: the drifted label is not compared at all.
+        let t = rocky_selinux_target().with_selinux_label(
+            "/etc/perf/a",
+            "unconfined_u:object_r:httpd_sys_content_t:s0",
+        );
+        let rep = audit_selinux_report(&marked_file_recipe(false), t);
+        assert_eq!(rep.resources[0].status, S::Compliant);
+
+        // A marked file whose path is now a symlink: the existing
+        // wrong-kind drift stands and no label facet runs on the link.
+        let mut t = rocky_selinux_target();
+        t.fs.as_mut()
+            .unwrap()
+            .put_symlink("/etc/perf/a", "/elsewhere", 0, 0);
+        let rep = audit_selinux_report(&body, t);
+        assert_eq!(rep.resources[0].status, S::Drift);
+        assert!(rep.resources[0]
+            .details
+            .iter()
+            .all(|d| d.dimension != "selinux_type"));
+    }
+
+    /// Owner #72 §7.1/§7.3: a marked directory is compared the same way.
+    #[test]
+    fn audit_selinux_label_directory_judgement() {
+        use sinter::audit::AuditResourceStatus as S;
+        let body = "version: 1\nresources:\n  - id: d\n    type: directory\n    with:\n      path: /etc/perf\n      selinux_relabel: true\n";
+        let t = FakeTarget::rocky9()
+            .with_fake_fs()
+            .with_fs_dir("/etc/perf")
+            .with_selinux("Enforcing")
+            .with_policy_label("/etc/perf", "system_u:object_r:var_t:s0")
+            .with_selinux_label("/etc/perf", "system_u:object_r:httpd_sys_content_t:s0");
+        let rep = audit_selinux_report(body, t);
+        assert_eq!(
+            rep.resources[0].status,
+            S::Drift,
+            "{:?}",
+            rep.resources[0].reason
+        );
+        assert!(rep.resources[0]
+            .details
+            .iter()
+            .any(|d| d.dimension == "selinux_type"));
+    }
+
+    /// Owner #72 §7.2: the marking field is a literal bool on file/directory
+    /// only (a computed string, or the field on a link, is a schema refusal).
+    #[test]
+    fn selinux_relabel_marking_is_a_literal_bool_on_file_and_directory() {
+        let dir = fixture();
+        let bad = write(
+            &dir,
+            "bad.yaml",
+            "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/perf/a\n      content: x\n      selinux_relabel: \"yes\"\n",
+        );
+        let e = load_source(std::path::Path::new(&bad)).unwrap_err();
+        assert!(
+            e.message.contains("selinux_relabel must be true or false"),
+            "{}",
+            e.message
+        );
+        let bad_link = write(
+            &dir,
+            "bad-link.yaml",
+            "version: 1\nresources:\n  - id: l\n    type: link\n    with:\n      path: /etc/perf/l\n      target: /etc/perf/a\n      selinux_relabel: true\n",
+        );
+        let e = load_source(std::path::Path::new(&bad_link)).unwrap_err();
+        assert!(e.message.contains("selinux_relabel"), "{}", e.message);
+    }
+
     #[test]
     fn a_connect_failure_ends_the_run_and_returns_the_unchanged_error() {
         let dir = fixture();

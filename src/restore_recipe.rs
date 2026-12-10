@@ -2077,6 +2077,13 @@ impl Output<'_> {
                     q(&format!("{:04o}", mode))
                 ));
             }
+            // Owner #72 (§10.1): with --selinux-relabel the relabel roots'
+            // file/directory resources are audit-managed for their SELinux
+            // type. The marking fixes nothing by itself; the relabel_N
+            // command below is the only relabel operation.
+            if self.args.selinux_relabel && e.kind != Kind::Symlink {
+                y.push_str("      selinux_relabel: true\n");
+            }
             if p.class == Class::HostIdentity {
                 let fp = self
                     .header

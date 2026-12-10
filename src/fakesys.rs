@@ -426,6 +426,12 @@ pub struct FakeFs {
     /// v1.18.0 MIG-E2: extended attributes per path (name → `0s<base64>`),
     /// printed by `getfattr -d -e base64`.
     pub xattrs: BTreeMap<String, BTreeMap<String, String>>,
+    /// Owner #72: the `getenforce` output for the SELinux label audit
+    /// comparison; `None` makes the modeled `getenforce` fail.
+    pub selinux_mode: Option<String>,
+    /// Owner #72: policy default contexts per path, answered by the modeled
+    /// `matchpathcon -n -- <path>`; an unlisted path fails.
+    pub policy_labels: BTreeMap<String, String>,
 }
 
 impl Default for FakeFs {
@@ -448,6 +454,8 @@ impl Default for FakeFs {
             specials: BTreeMap::new(),
             devices: BTreeMap::new(),
             xattrs: BTreeMap::new(),
+            selinux_mode: None,
+            policy_labels: BTreeMap::new(),
         };
         for d in [
             "/",
@@ -1538,6 +1546,16 @@ impl FakeFs {
                     exited(1, stdout, stderr)
                 }
             }
+            // Owner #72: SELinux observation probes for the label audit
+            // comparison (`getenforce`, `matchpathcon -n -- <path>`).
+            ("getenforce", []) => match &self.selinux_mode {
+                Some(mode) => exited(0, format!("{mode}\n"), String::new()),
+                None => exited(1, String::new(), "getenforce: modeling unavailable\n".to_string()),
+            },
+            ("matchpathcon", ["-n", "--", path]) => match self.policy_labels.get(*path) {
+                Some(ctx) => exited(0, format!("{ctx}\n"), String::new()),
+                None => exited(1, String::new(), format!("matchpathcon: {path}: No such file or directory\n")),
+            },
             // v1.18.0 F3 probes: mountinfo and the file system of a path.
             ("head", ["-c", n, "--", "/proc/self/mountinfo"]) => match &self.mountinfo {
                 Some(t) => {

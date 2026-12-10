@@ -4235,6 +4235,47 @@ impl FakeTarget {
         self
     }
 
+    /// Owner #72: script the SELinux mode `getenforce` reports and enable
+    /// the two SELinux observation probes (the label audit comparison).
+    /// Requires `with_fake_fs` (sets fields on the fake filesystem).
+    pub fn with_selinux(mut self, mode: &str) -> Self {
+        self.executables.insert("/usr/sbin/getenforce".to_string());
+        self.executables
+            .insert("/usr/sbin/matchpathcon".to_string());
+        if let Some(fs) = &mut self.fs {
+            fs.selinux_mode = Some(mode.to_string());
+        }
+        self
+    }
+
+    /// Owner #72: script the policy default context `matchpathcon` reports
+    /// for a path (the local-policy expectation the audit compares with).
+    pub fn with_policy_label(mut self, path: &str, context: &str) -> Self {
+        self.executables
+            .insert("/usr/sbin/matchpathcon".to_string());
+        if let Some(fs) = &mut self.fs {
+            fs.policy_labels
+                .insert(path.to_string(), context.to_string());
+        }
+        self
+    }
+
+    /// Owner #72: script the current SELinux label of a path (the
+    /// `security.selinux` xattr `getfattr` reports, base64 as on a real
+    /// target).
+    pub fn with_selinux_label(mut self, path: &str, label: &str) -> Self {
+        if let Some(fs) = &mut self.fs {
+            let mut bytes = label.as_bytes().to_vec();
+            bytes.push(0);
+            let value = format!("0s{}", crate::targetfs::b64_encode(&bytes));
+            fs.xattrs
+                .entry(path.to_string())
+                .or_default()
+                .insert("security.selinux".to_string(), value);
+        }
+        self
+    }
+
     /// Add a local group (no members).
     pub fn with_group(mut self, name: &str, gid: u32) -> Self {
         self.accounts.groups.push(crate::fakesys::FakeGroup {

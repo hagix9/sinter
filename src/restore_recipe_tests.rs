@@ -1356,6 +1356,10 @@ fn select_overwrite_relabel_and_usage_errors() {
     assert!(y.contains("on_conflict: replace"));
     assert!(y.contains("/usr/sbin/restorecon"));
     assert!(!y.contains("\"/srv/app/conf\""));
+    // Owner #72 (§10.1): with --selinux-relabel the restored file/directory
+    // resources are marked for the audit label comparison; without the
+    // flag (the plain generation above in other tests) they are not.
+    assert!(y.contains("selinux_relabel: true"), "marked: {y}");
     let rep = report(&fx);
     assert!(!rep["may_replace_paths"].as_array().unwrap().is_empty());
     assert!(serde_json::to_string(&rep)

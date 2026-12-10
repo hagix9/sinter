@@ -957,9 +957,18 @@ fn audit_file_impl(
         Ok(n) => n,
         Err(r) => return *r,
     };
-    append_note(
-        finish_drift(res, sensitive, details, "file matches desired state"),
-        note,
+    let facet = match audit_selinux_facet(engine, res, &path, sensitive, &mut details) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    apply_selinux_facet(
+        append_note(
+            finish_drift(res, sensitive, details, "file matches desired state"),
+            note,
+        ),
+        facet,
+        res,
+        sensitive,
     )
 }
 
@@ -1160,7 +1169,16 @@ fn audit_directory(
         Err(r) => return *r,
     };
     compare_metadata(&stat, &meta, sensitive, &mut details);
-    finish_drift(res, sensitive, details, "directory matches desired state")
+    let facet = match audit_selinux_facet(engine, res, &path, sensitive, &mut details) {
+        Ok(f) => f,
+        Err(r) => return *r,
+    };
+    apply_selinux_facet(
+        finish_drift(res, sensitive, details, "directory matches desired state"),
+        facet,
+        res,
+        sensitive,
+    )
 }
 
 fn audit_link(
@@ -1953,6 +1971,168 @@ fn manager_reload_detail(sensitive: bool) -> AuditDriftDetail {
 /// may still hold the removed unit loaded. A stale one (`Need=yes`) is drift;
 /// otherwise the note states what the manager reported instead of letting
 /// the disk state imply manager consistency.
+/// The outcome of the SELinux label facet (Owner #72, migration design
+/// §10.1) for one marked resource: nothing to add, a compliant note, or the
+/// facet does not apply on this target. A mismatch is recorded directly in
+/// `details` (dimension `selinux_type`); an observation failure is an
+/// `Error` result, never a compliant one.
+enum SelinuxFacet {
+    Unmarked,
+    CompliantNote(String),
+    NotApplicable,
+}
+
+fn selinux_label_error(
+    res: &FrozenResource,
+    sensitive: bool,
+    path: &str,
+    what: &str,
+) -> Box<AuditResourceResult> {
+    let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
+    r.reason = Some(if sensitive {
+        format!("SELinux label comparison could not be made: {what} (path redacted)")
+    } else {
+        format!("SELinux label comparison could not be made for {path}: {what}")
+    });
+    Box::new(r)
+}
+
+/// Read-only SELinux **type** comparison for a `selinux_relabel`-marked
+/// file/directory (design §10.1): the current label is read through the
+/// existing `getfattr` probe and the policy default through
+/// `matchpathcon -n -- <path>`; nothing is relabelled, and no command
+/// resource runs. Only the type is compared (the publish check's rule):
+/// user/role/range differences alone are a match.
+fn audit_selinux_facet(
+    engine: &mut Engine,
+    res: &FrozenResource,
+    path: &str,
+    sensitive: bool,
+    details: &mut Vec<AuditDriftDetail>,
+) -> std::result::Result<SelinuxFacet, Box<AuditResourceResult>> {
+    if !crate::model::selinux_relabel_marked(&res.with) {
+        return Ok(SelinuxFacet::Unmarked);
+    }
+    match engine.facts.os_family.as_str() {
+        "redhat" => {}
+        "debian" => return Ok(SelinuxFacet::NotApplicable),
+        _ => {
+            return Err(selinux_label_error(
+                res,
+                sensitive,
+                path,
+                "the OS family is unknown, so SELinux applicability cannot be determined",
+            ))
+        }
+    }
+    use crate::plugin::publish::SelinuxMode;
+    match engine.fs.selinux_mode() {
+        SelinuxMode::Disabled => return Ok(SelinuxFacet::NotApplicable),
+        SelinuxMode::Unknown => {
+            return Err(selinux_label_error(
+                res,
+                sensitive,
+                path,
+                "the SELinux mode could not be determined",
+            ))
+        }
+        SelinuxMode::Enforcing | SelinuxMode::Permissive => {}
+    }
+    let x = obs_or_error(
+        res,
+        sensitive,
+        gated_obs(engine, path, None, |fs| fs.xattrs(path)),
+    )?;
+    if !x.inspected {
+        return Err(selinux_label_error(
+            res,
+            sensitive,
+            path,
+            "the security metadata could not be inspected",
+        ));
+    }
+    let actual = x
+        .attrs
+        .get("security.selinux")
+        .and_then(|v| crate::targetfs::selinux_label_of(v));
+    let Some(actual) = actual else {
+        return Err(selinux_label_error(
+            res,
+            sensitive,
+            path,
+            "no readable SELinux label is present",
+        ));
+    };
+    let policy = match engine.fs.policy_default_label(path) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(selinux_label_error(
+                res,
+                sensitive,
+                path,
+                &format!(
+                    "the policy default could not be determined ({})",
+                    crate::diff::sanitize_line(&e)
+                ),
+            ))
+        }
+    };
+    let (Some(actual_type), Some(policy_type)) = (
+        crate::plugin::publish::label_type(&actual).map(str::to_string),
+        crate::plugin::publish::label_type(&policy).map(str::to_string),
+    ) else {
+        return Err(selinux_label_error(
+            res,
+            sensitive,
+            path,
+            "a label could not be parsed as a security context",
+        ));
+    };
+    if actual_type == policy_type {
+        Ok(SelinuxFacet::CompliantNote(if sensitive {
+            "SELinux type matches the policy default".to_string()
+        } else {
+            format!("SELinux type {actual_type} matches the policy default")
+        }))
+    } else {
+        details.push(AuditDriftDetail::new(
+            "selinux_type",
+            actual_type,
+            policy_type,
+            sensitive,
+        ));
+        Ok(SelinuxFacet::Unmarked)
+    }
+}
+
+/// Fold the SELinux facet into a finished result: a compliant note appends;
+/// NotApplicable replaces only a compliant result (other facets' drift or
+/// error is never masked by an inapplicable label facet).
+fn apply_selinux_facet(
+    result: AuditResourceResult,
+    facet: SelinuxFacet,
+    res: &FrozenResource,
+    sensitive: bool,
+) -> AuditResourceResult {
+    match facet {
+        SelinuxFacet::Unmarked => result,
+        SelinuxFacet::CompliantNote(note) => append_note(result, Some(note)),
+        SelinuxFacet::NotApplicable => {
+            if result.status == AuditResourceStatus::Compliant {
+                let mut r =
+                    AuditResourceResult::base(res, AuditResourceStatus::NotApplicable, sensitive);
+                r.reason = Some(
+                    "SELinux label comparison does not apply on this target (SELinux disabled or not used)"
+                        .to_string(),
+                );
+                r
+            } else {
+                result
+            }
+        }
+    }
+}
+
 fn audit_manager_facet(
     engine: &mut Engine,
     res: &FrozenResource,

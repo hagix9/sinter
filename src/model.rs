@@ -2011,6 +2011,7 @@ fn validate_declaration_shape_inner(
         "file" => {
             validate_with_fields(&d.with, FILE_FIELDS, ctx)?;
             validate_on_conflict(&d.with, ctx)?;
+            validate_selinux_relabel(&d.with, ctx)?;
             crate::restore_recipe::validate_source_host(&d.with, ctx)?;
             validate_path_state(&d.with, "file", ctx)?;
             require_static_string_field(&d.with, "path", ctx, field_sensitive("path"))?;
@@ -2031,6 +2032,7 @@ fn validate_declaration_shape_inner(
         "directory" => {
             validate_with_fields(&d.with, DIR_FIELDS, ctx)?;
             validate_on_conflict(&d.with, ctx)?;
+            validate_selinux_relabel(&d.with, ctx)?;
             validate_path_state(&d.with, "directory", ctx)?;
             // A literal: whether missing parents may be created is decided
             // by the recipe text, never by a value computed at run time.
@@ -3273,6 +3275,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     staged(&mut stage, Stage::ValueFree, || {
                         validate_with_fields(&r.with, FILE_FIELDS, &resource_ctx)?;
                         validate_on_conflict(&r.with, &resource_ctx)?;
+                        validate_selinux_relabel(&r.with, &resource_ctx)?;
                         crate::restore_recipe::validate_source_host(&r.with, &resource_ctx)?;
                         if let Some(v) = r.with.get("validate") {
                             validate_validate_spec(v, &resource_ctx)?;
@@ -3344,7 +3347,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 "directory" => {
                     staged(&mut stage, Stage::ValueFree, || {
                         validate_with_fields(&r.with, DIR_FIELDS, &resource_ctx)?;
-                        validate_on_conflict(&r.with, &resource_ctx)
+                        validate_on_conflict(&r.with, &resource_ctx)?;
+                        validate_selinux_relabel(&r.with, &resource_ctx)
                     })?;
                     let path = staged_field(&mut stage, &tol, "path", || {
                         let path = static_string(
@@ -5815,6 +5819,9 @@ pub const FILE_FIELDS: &[&str] = &[
     // v1.18.0 MIG-E4 (design `migration-collect-restore.md` §11.3, §8.4).
     "on_conflict",
     "source_host",
+    // Owner #72 (design §10.1): audit compares this resource's SELinux type
+    // with the target policy default. Marking only; never a label change.
+    "selinux_relabel",
 ];
 pub const DIR_FIELDS: &[&str] = &[
     "path",
@@ -5824,7 +5831,27 @@ pub const DIR_FIELDS: &[&str] = &[
     "mode",
     "parents",
     "on_conflict",
+    "selinux_relabel",
 ];
+
+/// `selinux_relabel` of `file`/`directory` (Owner #72, design §10.1): absent
+/// or a literal bool. Output like `parents`: a computed value (an
+/// interpolated string) is not a marking the recipe text can be read for.
+pub(crate) fn validate_selinux_relabel(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+    match with.get("selinux_relabel") {
+        None | Some(Value::Null) | Some(Value::Bool(_)) => Ok(()),
+        Some(_) => Err(SinterError::schema(format!(
+            "{}: selinux_relabel must be true or false",
+            ctx
+        ))),
+    }
+}
+
+/// Whether a resource is marked for the SELinux type comparison (validated
+/// at load; absent/false is unmarked).
+pub(crate) fn selinux_relabel_marked(with: &BTreeMap<String, Value>) -> bool {
+    matches!(with.get("selinux_relabel"), Some(Value::Bool(true)))
+}
 pub const LINK_FIELDS: &[&str] = &["path", "target", "state", "on_conflict"];
 
 /// `on_conflict` of `file`, `directory` and `link` (v1.18.0 MIG-E4, design
