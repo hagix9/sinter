@@ -135,7 +135,8 @@ mkdir -m 0700 $A7 && printf '%s\n' "$A7TOK" > $A7/.snmige-a7-owner && chmod 0400
 dfk() { local out rc   # POSIX df -Pk: 1=filesystem 2=size 3=used 4=avail (KiB) 6=mounted-on
   # Owner #76 §3.2: df's own exit code is preserved; the output must be
   # exactly a header plus one row that corresponds to the requested path
-  # (mounted-on == $1), with numeric size/used/avail, 0 < avail <= size and
+  # (mounted-on == $1), with numeric size/used/avail, 0 <= avail <= size
+  # (size itself must be > 0; avail 0 is the valid disk-full state) and
   # a bounded digit count so later shell arithmetic cannot overflow or
   # misread a huge value. Any failure returns 1 with nothing printed:
   # a failed read is never treated as 0 or as a usable value.
@@ -246,7 +247,13 @@ fill() { # fill MOUNT LEAVE_KIB SIZE_KIB: zero filler on the verified tmpfs only
   if [ $n -gt 0 ]; then
     dd if=/dev/zero of=$m/snmige-a7-fill bs=1024k count=$n status=none 2>/dev/null || { echo "   FILL-FAILED: dd to $m failed before the target"; return 2; }
   fi
-  [ "$leave" = 0 ] && dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null   # runs until ENOSPC by design
+  if [ "$leave" = 0 ]; then
+    # Owner #77 §4.2: re-verify ownership/isolation immediately before the
+    # second write too; a failure here is a safety stop (rc 1), never an
+    # ENOSPC case, and the second dd does not run.
+    verify_iso "$m" "$3" > /dev/null || return 1
+    dd if=/dev/zero of=$m/snmige-a7-fill2 bs=4k status=none 2>/dev/null   # runs until ENOSPC by design
+  fi
   verify_iso "$m" "$3" > /dev/null || return 1
   now=$(dfk "$m" 4) || { echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2; }
   case "$now" in ''|*[!0-9]*) echo "   FILL-NOT-REACHED: free space of $m unreadable"; return 2;; esac

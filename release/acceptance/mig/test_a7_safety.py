@@ -41,6 +41,7 @@ STUBS = {
                '  *" -T "*) for a; do m=$a; done; t=${m%/out};\n'
                '    case "$FMODE" in\n'
                '      tfailgood) printf "%s\\n" "$t"; exit 1;;\n'
+               '      tfailafterdd) if [ -s "$A7S/dd.log" ]; then printf "%s\\n" "$t"; exit 1; fi; printf "%s\\n" "$t";;\n'
                '      twrong) printf "%s\\n" "/somewhere/else";;\n'
                '      *) printf "%s\\n" "$t";;\n'
                '    esac;;\n'
@@ -318,6 +319,29 @@ class A7Cleanup(unittest.TestCase):
         p = self.run_dfk(2, DF_SIZE="99999999999999999999", DF_AVAIL="1")
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
         self.assertEqual(p.stdout.strip(), "")
+
+    # ---- Owner #77 LOW-01: avail=0 is valid; re-verify before the 2nd dd ----
+    def test_dfk_accepts_zero_avail(self):
+        p = self.run_dfk(4, DF_AVAIL="0")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "0"), p.stdout + p.stderr)
+        p = self.run_verify(DF_AVAIL="0")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_fill_runs_second_dd_only_after_reverify(self):
+        # the df stub keeps reporting avail=8188, so after both writes the
+        # fill is NOT-REACHED (rc 2); the point here is that the second dd
+        # ran because the immediate re-verification succeeded
+        p = self.run_fill()
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertIn("snmige-a7-fill2", self.dd_calls())
+
+    def test_fill_skips_second_dd_when_reverify_fails(self):
+        # findmnt -T starts failing after the first dd: the re-verification
+        # must stop the second write (rc 1, safety stop, not an ENOSPC case)
+        p = self.run_fill(FMODE="tfailafterdd")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("snmige-a7-fill ", self.dd_calls())
+        self.assertNotIn("snmige-a7-fill2", self.dd_calls())
 
     def test_cleanup_rc0_empty_mount_list_is_unobtainable(self):
         # Owner #76 §3.3: only rc=1 with empty output is the normal
