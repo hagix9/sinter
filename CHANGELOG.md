@@ -396,6 +396,32 @@ All notable changes to Sinter are documented in this file.
   fails (`interpolated value must be a scalar`), like the same interpolation inside other text
   already did.
 
+### Fixed
+
+- **An SSH command killed by a signal, or one that reported no exit at all, is never a success
+  (v1.18.0 A-D1).** When the SSH server named a signal Sinter does not recognise (OpenSSH sends
+  `SIG@openssh.com` for signals outside its table, such as SIGBUS, SIGXFSZ, SIGSYS or SIGXCPU), or
+  closed the channel without an exit status or exit signal, Sinter read libssh2's initial exit
+  status 0 and recorded the command as succeeded: the resource was `changed`, its dependents and
+  handlers ran and `apply` exited 0. Such a command is now `indeterminate` (never `success_codes`,
+  never changed, dependents and handlers do not run, nothing is rerun). The bundled libssh2
+  (`libssh2-sys` 0.3.3, vendored under `vendor/libssh2-sys` and applied with `[patch.crates-io]`)
+  starts a channel's exit status at -1 so that "no exit status received" can be told from exit 0;
+  see `vendor/libssh2-sys/SINTER-PATCH.md`. Affected: every earlier release (v0.1.0 to v1.17.1).
+- **A signed cancellation of a tunnel apply is never lost to a storage failure (v1.18.0 B-D1).**
+  The cancellation's nonce was marked used before the approval was spent and the run record and
+  ledger were written; a write failure in between left the approval claimable and the resent
+  cancellation ignored. The nonce is now marked last, every step is idempotent and retried on the
+  next pass, and the runner claims nothing while a cancellation cannot be processed. A cancellation
+  of a run that has already started still only requests a stop. Affected: v1.17.0, v1.17.1.
+- **An unreadable run record is shown as unknown (v1.18.0 B-D2).** `sinter_get_request`,
+  `sinter_list_runs`, `sinter runs list` and the approver's list showed a request whose run record
+  could not be read as `queued` or `approved`; they now show it as unknown.
+- **A staged-file discard whose exit code and cleanup report disagree is unknown (v1.18.0 C-06).**
+- **`sinter secrets restore-recipe` reports a staging directory it could not remove (v1.18.0
+  C-20).** The failure is added to the error with the directory's path; an interruption says the
+  staging directory was removed only when it was.
+
 ### Security
 
 - **Backups that overlap known secrets are refused (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
