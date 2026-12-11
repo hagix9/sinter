@@ -1141,15 +1141,33 @@ libssh2_packet_add_jump_point1:
                             _libssh2_channel_locate(session, channel);
 
                     if(channelp && (strlen("exit-status") + 14) <= datalen) {
-                        channelp->exit_status =
+                        /* Sinter patch (SINTER-PATCH.md): the field starts
+                           at -1 (no exit-status yet). A second exit-status
+                           that differs from the first makes the outcome
+                           contradictory: -2, which is never success; so is
+                           a reported value of -1 (0xFFFFFFFF), which would
+                           otherwise read as "none received". */
+                        int sinter_new_status = (int)
                             _libssh2_ntohu32(data + 10 +
                                              strlen("exit-status"));
+                        if(sinter_new_status == -1 ||
+                           (channelp->exit_status != -1 &&
+                            channelp->exit_status != sinter_new_status))
+                            channelp->exit_status = -2;
+                        else
+                            channelp->exit_status = sinter_new_status;
                         _libssh2_debug((session, LIBSSH2_TRACE_CONN,
                                        "Exit status %d received for "
                                        "channel %u/%u",
                                        channelp->exit_status,
                                        channelp->local.id,
                                        channelp->remote.id));
+                    }
+                    else if(channelp) {
+                        /* Sinter patch (SINTER-PATCH.md): a malformed
+                           exit-status makes the outcome unknown (-2), even
+                           after a valid one. */
+                        channelp->exit_status = -2;
                     }
 
                 }
@@ -1167,22 +1185,44 @@ libssh2_packet_add_jump_point1:
                             _libssh2_ntohu32(data + 10 +
                                              strlen("exit-signal"));
 
+                        /* Sinter patch (SINTER-PATCH.md): a reported
+                           signal is never lost or left unreadable. The name
+                           is kept only as printable ASCII (any other byte,
+                           NUL included, becomes '?', so the ssh2 crate can
+                           never turn a non-UTF-8 name into "no signal"); a
+                           truncated name is recorded as the empty name; a
+                           previous name is freed only once the new one is
+                           allocated. */
+                        char *sinter_sig = NULL;
                         if(namelen <= UINT_MAX - 1) {
-                            channelp->exit_signal =
+                            sinter_sig =
                                 LIBSSH2_ALLOC(session, namelen + 1);
                         }
-                        else {
-                            channelp->exit_signal = NULL;
-                        }
 
-                        if(!channelp->exit_signal)
+                        if(!sinter_sig)
                             rc = _libssh2_error(session, LIBSSH2_ERROR_ALLOC,
                                                 "memory for signal name");
-                        else if((strlen("exit-signal") + 14 + namelen <=
-                                 datalen)) {
-                            memcpy(channelp->exit_signal,
+                        else if(namelen >
+                                datalen - (strlen("exit-signal") + 14)) {
+                            sinter_sig[0] = '\0';
+                            if(channelp->exit_signal)
+                                LIBSSH2_FREE(session, channelp->exit_signal);
+                            channelp->exit_signal = sinter_sig;
+                        }
+                        else {
+                            uint32_t sinter_i;
+                            memcpy(sinter_sig,
                                    data + 14 + strlen("exit-signal"), namelen);
-                            channelp->exit_signal[namelen] = '\0';
+                            for(sinter_i = 0; sinter_i < namelen; sinter_i++) {
+                                unsigned char sinter_c =
+                                    (unsigned char)sinter_sig[sinter_i];
+                                if(sinter_c < 0x21 || sinter_c > 0x7e)
+                                    sinter_sig[sinter_i] = '?';
+                            }
+                            sinter_sig[namelen] = '\0';
+                            if(channelp->exit_signal)
+                                LIBSSH2_FREE(session, channelp->exit_signal);
+                            channelp->exit_signal = sinter_sig;
                             /* TODO: save error message and language tag */
                             _libssh2_debug((session, LIBSSH2_TRACE_CONN,
                                            "Exit signal %s received for "
@@ -1190,6 +1230,21 @@ libssh2_packet_add_jump_point1:
                                            channelp->exit_signal,
                                            channelp->local.id,
                                            channelp->remote.id));
+                        }
+                    }
+                    else if(channelp) {
+                        /* Sinter patch (SINTER-PATCH.md): a malformed
+                           exit-signal (no name length) is still a signal,
+                           recorded as the empty name. */
+                        char *sinter_sig = LIBSSH2_ALLOC(session, 1);
+                        if(!sinter_sig)
+                            rc = _libssh2_error(session, LIBSSH2_ERROR_ALLOC,
+                                                "memory for signal name");
+                        else {
+                            sinter_sig[0] = '\0';
+                            if(channelp->exit_signal)
+                                LIBSSH2_FREE(session, channelp->exit_signal);
+                            channelp->exit_signal = sinter_sig;
                         }
                     }
                 }

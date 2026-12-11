@@ -915,8 +915,6 @@ dependencies = [
  "libc",
  "libz-sys",
  "openssl-sys",
- "pkg-config",
- "vcpkg",
 ]
 
 [[package]]
@@ -1521,6 +1519,7 @@ dependencies = [
  "age",
  "clap",
  "libc",
+ "libssh2-sys",
  "saphyr-parser",
  "serde",
  "serde_json",

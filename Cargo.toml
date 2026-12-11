@@ -19,6 +19,10 @@ serde_json = "1"
 toml = "0.8"
 saphyr-parser = "0.0.12"
 ssh2 = "0.9"
+# Named directly only to reach the Sinter patch marker of the bundled libssh2
+# (vendor/libssh2-sys, [patch.crates-io] below): Sinter refuses to connect
+# unless the linked libssh2 carries the exit-status patches.
+libssh2-sys = "0.3.3"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 libc = "0.2"
@@ -51,8 +55,10 @@ opt-level = 3
 opt-level = 3
 
 # libssh2-sys 0.3.3 from crates.io (checksum 0f5eb742... in the registry
-# Cargo.lock entry before this patch) with ONE change: a new SSH channel starts
-# with exit_status -1 instead of 0, so "no exit-status received" cannot read as
-# a successful exit (A-D1, Owner #83). See vendor/libssh2-sys/SINTER-PATCH.md.
+# Cargo.lock entry before this patch), patched so that an exit the SSH server
+# did not report, reported twice with different values or reported as a
+# signal Sinter cannot read never looks like a successful exit, and built only
+# from the bundled sources (A-D1, Owner #83 and #84). See
+# vendor/libssh2-sys/SINTER-PATCH.md.
 [patch.crates-io]
 libssh2-sys = { path = "vendor/libssh2-sys" }

@@ -437,6 +437,9 @@ extern "C" {
         langtag_len: *mut size_t,
     ) -> c_int;
     pub fn libssh2_channel_get_exit_status(chan: *mut LIBSSH2_CHANNEL) -> c_int;
+    /// Sinter patch marker (SINTER-PATCH.md): defined only by the bundled,
+    /// patched libssh2; returns the patch level (2).
+    pub fn libssh2_sinter_exit_patch_level() -> c_int;
     pub fn libssh2_channel_open_ex(
         sess: *mut LIBSSH2_SESSION,
         channel_type: *const c_char,

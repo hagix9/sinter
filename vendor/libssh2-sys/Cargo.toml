@@ -50,12 +50,6 @@ default-features = false
 [build-dependencies.cc]
 version = "1.0.25"
 
-[build-dependencies.pkg-config]
-version = "0.3.11"
-
-[target.'cfg(target_env = "msvc")'.build-dependencies.vcpkg]
-version = "0.2"
-
 [target."cfg(unix)".dependencies.openssl-sys]
 version = "0.9.35"
 

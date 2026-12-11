@@ -1377,6 +1377,27 @@ fn read_capped<R: Read + Send + 'static>(
 /// resolution. DESIGN §22 requires every remote operation to be bounded; setup
 /// is a separate finite budget from the per-command operation deadline.
 const SSH_SETUP_BUDGET_SECS: u64 = 60;
+
+/// The patch level of the bundled libssh2 (vendor/libssh2-sys/SINTER-PATCH.md)
+/// that Sinter's exit classification relies on.
+const LIBSSH2_SINTER_PATCH_LEVEL: std::os::raw::c_int = 2;
+
+/// Refuse to use SSH unless the linked libssh2 is the bundled one carrying the
+/// Sinter exit-status patches (A-D1, Owner #84 H-01). An unpatched libssh2
+/// does not define the marker, so it cannot even be linked; a different level
+/// stops the connection before any network traffic.
+fn require_patched_libssh2() -> Result<()> {
+    // SAFETY: a plain C function without arguments or side effects.
+    let level = unsafe { libssh2_sys::libssh2_sinter_exit_patch_level() };
+    if level == LIBSSH2_SINTER_PATCH_LEVEL {
+        Ok(())
+    } else {
+        Err(SinterError::connect(format!(
+            "the linked libssh2 carries Sinter exit-status patch level {}, but {} is required; refusing to use SSH",
+            level, LIBSSH2_SINTER_PATCH_LEVEL
+        )))
+    }
+}
 /// Maximum captured bytes for HOME detection output.
 const DETECT_HOME_MAX: usize = 4096;
 
@@ -1418,6 +1439,7 @@ impl Drop for SshExecutor {
 
 impl SshExecutor {
     pub fn connect(cfg: &SshConfig, sudo: bool) -> Result<Self> {
+        require_patched_libssh2()?;
         let setup_deadline = Instant::now() + Duration::from_secs(SSH_SETUP_BUDGET_SECS);
         let tcp = connect_tcp_bounded(&cfg.host, cfg.port, setup_deadline)?;
         let remaining = setup_remaining(setup_deadline)?;
@@ -1602,7 +1624,7 @@ impl SshExecutor {
             }
         }
         ch.wait_close().ok()?;
-        if ch.exit_status().ok()? != 0 {
+        if closed_channel_completion(&ch) != Completion::Exited(0) {
             return None;
         }
         let text = String::from_utf8(s).ok()?;
@@ -2151,6 +2173,21 @@ fn remote_completion_until(
     }
 }
 
+/// The completion of a closed channel, read in blocking mode (setup probes).
+fn closed_channel_completion(ch: &ssh2::Channel) -> Completion {
+    let signal = ch.exit_signal().map(|s| s.exit_signal).map_err(|e| e.to_string());
+    classify_remote_exit(signal, ch.exit_status().unwrap_or(-1))
+}
+
+/// A short description of a setup probe's completion for error messages.
+fn completion_summary(c: &Completion) -> String {
+    match c {
+        Completion::Exited(code) => format!("exit {}", code),
+        Completion::Signaled(sig) => format!("terminated by signal {}", sig),
+        Completion::Indeterminate { reason, .. } => format!("outcome unknown: {}", reason),
+    }
+}
+
 /// The completion of a remote command from what the closed SSH channel
 /// reported (A-D1, Owner #83). `signal` is the exit-signal name, `None` when
 /// none was reported, or the error met while reading it; `status` is the exit
@@ -2207,6 +2244,11 @@ fn completion_from_exit_status(code: i32) -> Completion {
         Completion::Indeterminate {
             started: true,
             reason: "the SSH channel closed without an exit status or exit signal".to_string(),
+        }
+    } else if code == -2 {
+        Completion::Indeterminate {
+            started: true,
+            reason: "the SSH server reported contradictory exit statuses".to_string(),
         }
     } else {
         Completion::Indeterminate {
@@ -2266,14 +2308,15 @@ fn detect_home(session: &ssh2::Session, user: &str, setup_deadline: Instant) -> 
     }
     ch.wait_close()
         .map_err(|e| SinterError::connect(format!("HOME detection channel close failed: {}", e)))?;
-    let code = ch.exit_status().map_err(|e| {
-        SinterError::connect(format!("HOME detection exit status unavailable: {}", e))
-    })?;
-    if code != 0 {
-        return Err(SinterError::connect(format!(
-            "could not resolve home directory for target user {} (exit {})",
-            user, code
-        )));
+    match closed_channel_completion(&ch) {
+        Completion::Exited(0) => {}
+        other => {
+            return Err(SinterError::connect(format!(
+                "could not resolve home directory for target user {} ({})",
+                user,
+                completion_summary(&other)
+            )))
+        }
     }
     let text = String::from_utf8(s)
         .map_err(|_| SinterError::connect("HOME detection output was not valid UTF-8"))?;
@@ -2333,14 +2376,14 @@ fn detect_uid(session: &ssh2::Session, setup_deadline: Instant) -> Result<u32> {
     ch.wait_close().map_err(|e| {
         SinterError::connect(format!("user id detection channel close failed: {}", e))
     })?;
-    let code = ch.exit_status().map_err(|e| {
-        SinterError::connect(format!("user id detection exit status unavailable: {}", e))
-    })?;
-    if code != 0 {
-        return Err(SinterError::connect(format!(
-            "could not determine the target user id (id -u exit {})",
-            code
-        )));
+    match closed_channel_completion(&ch) {
+        Completion::Exited(0) => {}
+        other => {
+            return Err(SinterError::connect(format!(
+                "could not determine the target user id (id -u {})",
+                completion_summary(&other)
+            )))
+        }
     }
     String::from_utf8_lossy(&s)
         .trim()
@@ -6645,9 +6688,25 @@ mod tests {
         }
     }
 
-    /// A-D1: "no exit status received" is only distinguishable from exit 0
-    /// because the vendored libssh2 starts a channel's exit status at -1.
-    /// Guard the patch, the `[patch.crates-io]` entry and the path source.
+    /// #84 H-01: the libssh2 actually linked into this test binary is the
+    /// bundled, patched one: the marker function exists only there (an
+    /// unpatched library could not even be linked) and returns the level
+    /// Sinter requires; `connect` checks it before any network traffic.
+    #[test]
+    fn the_linked_libssh2_is_the_patched_one() {
+        // SAFETY: a plain C function without arguments or side effects.
+        let level = unsafe { libssh2_sys::libssh2_sinter_exit_patch_level() };
+        assert_eq!(level, LIBSSH2_SINTER_PATCH_LEVEL);
+        assert!(require_patched_libssh2().is_ok());
+    }
+
+    /// A-D1 / #84: "no exit status received", contradictory and malformed
+    /// reports and unreadable signal names are only distinguishable from
+    /// exit 0 because of the vendored libssh2's patches. Guard the patches,
+    /// the build script that refuses any other libssh2, the
+    /// `[patch.crates-io]` entry and the path source. (The behaviour of the
+    /// linked library over real SSH is covered by the M-01 protocol fixture
+    /// and tests/ssh.rs.)
     #[test]
     fn the_libssh2_exit_status_patch_is_in_the_build() {
         let channel_c = include_str!("../vendor/libssh2-sys/libssh2/src/channel.c");
@@ -6657,6 +6716,16 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(channel_c.matches("int libssh2_sinter_exit_patch_level(void)").count(), 2);
+        let packet_c = include_str!("../vendor/libssh2-sys/libssh2/src/packet.c");
+        assert_eq!(packet_c.matches("Sinter patch (SINTER-PATCH.md)").count(), 4);
+        assert_eq!(packet_c.matches("channelp->exit_status = -2;").count(), 2);
+        assert_eq!(packet_c.matches("sinter_sig[sinter_i] = '?';").count(), 1);
+        let build_rs = include_str!("../vendor/libssh2-sys/build.rs");
+        assert!(!build_rs.contains("pkg_config::"), "no system libssh2 lookup");
+        assert!(!build_rs.contains("vcpkg::"), "no vcpkg libssh2 lookup");
+        assert!(!build_rs.contains("submodule"), "no git call from the build");
+        assert!(build_rs.contains("LIBSSH2_SYS_USE_PKG_CONFIG is set, but Sinter links only"));
         let manifest = include_str!("../Cargo.toml");
         assert!(
             manifest.contains("[patch.crates-io]\nlibssh2-sys = { path = \"vendor/libssh2-sys\" }")
@@ -6682,6 +6751,25 @@ mod tests {
         assert_eq!(classify_remote_exit(ok(None), 0), Completion::Exited(0));
         assert_eq!(classify_remote_exit(ok(None), 1), Completion::Exited(1));
         assert_eq!(classify_remote_exit(ok(None), 3), Completion::Exited(3));
+        // Contradictory or malformed exit-status reports (patched libssh2: -2).
+        match classify_remote_exit(ok(None), -2) {
+            Completion::Indeterminate {
+                started: true,
+                reason,
+            } => assert!(reason.contains("contradictory"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // A signal name the patched libssh2 sanitised ('?' for bytes that are
+        // not printable ASCII) or recorded empty is never success.
+        for name in ["??BUS", "??", ""] {
+            assert!(
+                matches!(
+                    classify_remote_exit(ok(Some(name)), 0),
+                    Completion::Indeterminate { started: true, .. }
+                ),
+                "{name:?}"
+            );
+        }
         // No exit-status and no signal (patched libssh2 leaves -1).
         match classify_remote_exit(ok(None), -1) {
             Completion::Indeterminate {

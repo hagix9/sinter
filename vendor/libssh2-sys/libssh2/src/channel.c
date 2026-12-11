@@ -3079,3 +3079,13 @@ libssh2_channel_signal_ex(LIBSSH2_CHANNEL *channel,
                  channel_signal(channel, signame, signame_len));
     return rc;
 }
+
+/* Sinter patch marker (SINTER-PATCH.md). Sinter calls this function before
+   every SSH connection: a libssh2 without the Sinter exit-status patches does
+   not define it, so such a library cannot be linked into Sinter, and a level
+   other than the one Sinter expects stops the connection. */
+int libssh2_sinter_exit_patch_level(void);
+int libssh2_sinter_exit_patch_level(void)
+{
+    return 2;
+}
