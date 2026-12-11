@@ -6,11 +6,11 @@ Source: the crates.io package `libssh2-sys` 0.3.3
 checksum recorded in Sinter's `Cargo.lock` before the patch), extracted
 unchanged except for the single change below, this file, and the removal of
 files the build does not read. `build.rs` compiles only `libssh2/src/*.c` with
-`libssh2/include`; removed from `libssh2/`: `.editorconfig`, `.github`,
+`libssh2/include` and reads `libssh2/libssh2.pc.in`; removed from `libssh2/`: `.editorconfig`, `.github`,
 `.gitignore`, `CMakeLists.txt`, `Makefile.am`, `NEWS`, `README.md`,
 `acinclude.m4`, `appveyor.yml`, `ci`, `cmake`, `config.rpath`, `configure.ac`,
 `docs`, `example`, `get_ver.awk`, `git2news.pl`, `libssh2-style.el`,
-`libssh2.pc.in`, `m4`, `maketgz`, `os400`, `tests` (its OpenSSH test fixtures
+`m4`, `maketgz`, `os400`, `tests` (its OpenSSH test fixtures
 include throwaway private keys), `vms`. Every remaining file is byte-identical
 to the package except `libssh2/src/channel.c`. The PEM header strings in
 `libssh2/src/pem.c`, `wincng.c`, `libgcrypt.c` and `os400qc3.c` are parser
