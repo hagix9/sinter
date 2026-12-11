@@ -5681,7 +5681,11 @@ fn runs_command(a: RunsArgs) -> Result<u8, SinterError> {
             let runs_dir = store.dir(layout::RUNS)?;
             match cmd {
                 RunsCommand::List => {
-                    for s in runs::list(&runs_dir, &acc)? {
+                    let (list, unreadable) = runs::list_with_unreadable(&runs_dir, &acc)?;
+                    for id in &unreadable {
+                        println!("{} unknown (the run record cannot be read)", id);
+                    }
+                    for s in list {
                         println!(
                             "{} {} request={} targets={}",
                             s["run_id"].as_str().unwrap_or("?"),

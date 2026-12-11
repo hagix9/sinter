@@ -846,6 +846,21 @@ pub fn run_state(store: &Store, run_id: &str) -> Option<String> {
     run_state_json(store, run_id).and_then(|v| v["state"].as_str().map(str::to_string))
 }
 
+/// The state of an approval's run for listings (B-D2): "approved" only when
+/// no run record exists; a record (or the runs directory) that cannot be
+/// read is "unknown", never "approved".
+fn run_state_shown(store: &Store, run_id: &str) -> String {
+    const UNKNOWN: &str = "unknown (the run record cannot be read)";
+    let Ok(runs) = store.dir(layout::RUNS) else {
+        return UNKNOWN.into();
+    };
+    match runs.exists(run_id) {
+        Ok(false) => "approved".into(),
+        Ok(true) => run_state(store, run_id).unwrap_or_else(|| UNKNOWN.into()),
+        Err(_) => UNKNOWN.into(),
+    }
+}
+
 fn run_state_json(store: &Store, run_id: &str) -> Option<J> {
     let runs = store.dir(layout::RUNS).ok()?;
     let d = runs.open_dir(run_id).ok()?.open_dir("public").ok()?;
@@ -1255,7 +1270,7 @@ pub fn list(ctx: &Ctx) -> Result<Vec<J>> {
             Ok((_, r)) => {
                 let approved = existing_for_request(&appr, &r.request_id)?;
                 if let Some(d) = approved.last() {
-                    run_state(&ctx.store, &d[..32]).unwrap_or_else(|| "approved".into())
+                    run_state_shown(&ctx.store, &d[..32])
                 } else if reqs.exists(&request::withdrawn_name(&id))? {
                     "withdrawn".into()
                 } else {

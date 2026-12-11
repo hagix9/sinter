@@ -7480,3 +7480,54 @@ fn bd1_restart_after_cancel_spend_finishes_the_cancellation() {
     assert_eq!(st["state"], "cancelled");
     assert_eq!(st["claimed"], false);
 }
+
+/// B-D2 (Owner #83): a run record that cannot be read is shown as unknown,
+/// never as "queued" (MCP) or "approved" (approver list), and is listed.
+#[test]
+fn bd2_unreadable_run_record_is_unknown_not_queued_or_approved() {
+    let e = env();
+    let st = e.mcp();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    // Before any run: queued (MCP) / approved (approver).
+    let g = e.call(&st, "sinter_get_request", json!({"request_id": id}));
+    assert!(g["status"].as_str().unwrap().starts_with("queued"), "{g}");
+    let listed = |e: &Env| -> String {
+        let l = super::approve::list(&e.approver(super::now())).unwrap();
+        l.iter()
+            .find(|x| x["request_id"] == id.as_str())
+            .map(|x| x["state"].as_str().unwrap_or("").to_string())
+            .unwrap_or_default()
+    };
+    assert_eq!(listed(&e), "approved");
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded");
+    // The run's public state becomes unreadable (corrupt).
+    let sp = e.file(&format!("runs/{}/public/state.json", &d[..32]));
+    std::fs::write(&sp, b"{ not json").unwrap();
+    let g = e.call(&st, "sinter_get_request", json!({"request_id": id}));
+    let s = g["status"].as_str().unwrap();
+    assert!(
+        s.starts_with("unknown"),
+        "MCP status must be unknown, got {s}"
+    );
+    assert!(!s.starts_with("queued"));
+    assert!(
+        listed(&e).starts_with("unknown"),
+        "approver list: {}",
+        listed(&e)
+    );
+    let runs = e.call(&st, "sinter_list_runs", json!({}));
+    assert!(
+        runs["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["run_id"] == &d[..32]
+                && r["state"].as_str().unwrap_or("").starts_with("unknown")),
+        "{runs}"
+    );
+    // A request whose re-approval depends on the unreadable run is refused
+    // (fail closed), not approved again.
+    assert!(e.sign(&id, &e.key).is_err());
+}

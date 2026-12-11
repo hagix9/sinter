@@ -194,17 +194,30 @@ pub fn read_public(
     Ok((state, result))
 }
 
-/// Every run's public state, newest first (by update time).
+/// Every run's public state, newest first (by update time). Runs whose
+/// state cannot be read are left out; callers that show or decide something
+/// from the list use `list_with_unreadable` (B-D2).
 pub fn list(runs: &Dir, acc: &super::accounts::Accounts) -> Result<Vec<J>> {
+    Ok(list_with_unreadable(runs, acc)?.0)
+}
+
+/// Every run's public state, newest first, and the ids of the runs whose
+/// state could not be read (they are never shown as an absent run).
+pub fn list_with_unreadable(
+    runs: &Dir,
+    acc: &super::accounts::Accounts,
+) -> Result<(Vec<J>, Vec<String>)> {
     let mut out = Vec::new();
+    let mut unreadable = Vec::new();
     for n in runs.list()? {
         if !super::is_hex(&n, 32) {
             continue;
         }
-        if let Ok((s, _)) = read_public(runs, acc, &n) {
-            out.push(s);
+        match read_public(runs, acc, &n) {
+            Ok((s, _)) => out.push(s),
+            Err(_) => unreadable.push(n),
         }
     }
     out.sort_by_key(|s| std::cmp::Reverse(s["updated_at"].as_u64().unwrap_or(0)));
-    Ok(out)
+    Ok((out, unreadable))
 }

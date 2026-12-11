@@ -343,11 +343,14 @@ pub fn call(
         "sinter_list_runs" => {
             only(args, &[])?;
             let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
-            let list = runs::list(&runs_dir, &ctx.store.acc).map_err(core)?;
+            let (list, unreadable) =
+                runs::list_with_unreadable(&runs_dir, &ctx.store.acc).map_err(core)?;
             Ok(json!({"runs": list.iter().map(|s| json!({
                 "run_id": s["run_id"], "request_id": s["request_id"], "state": s["state"],
                 "updated_at": s["updated_at"], "targets": s["targets"],
-            })).collect::<Vec<_>>()}))
+            })).chain(unreadable.iter().map(|id| json!({
+                "run_id": id, "state": "unknown (the run record cannot be read)",
+            }))).collect::<Vec<_>>()}))
         }
         "sinter_withdraw_request" => {
             only(args, &["request_id"])?;
@@ -742,12 +745,20 @@ fn get_request(ctx: &OperateContext, id: &str) -> Result<J, OpError> {
     let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
     let (_, r) = request::read(&reqs, id, ctx.store.acc.mcp_uid).map_err(core)?;
     let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
-    let run = runs::list(&runs_dir, &ctx.store.acc)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s["request_id"] == id);
+    // B-D2: a run list or run record that cannot be read is "unknown", never
+    // "queued": the request may have a run.
+    let (run, unreadable) = match runs::list_with_unreadable(&runs_dir, &ctx.store.acc) {
+        Ok((list, bad)) => (
+            list.into_iter().find(|s| s["request_id"] == id),
+            !bad.is_empty(),
+        ),
+        Err(_) => (None, true),
+    };
     let status = match &run {
         Some(s) => s["state"].as_str().unwrap_or("unknown").to_string(),
+        None if unreadable => {
+            "unknown (a run record cannot be read; it may belong to this request)".into()
+        }
         None if reqs.exists(&request::withdrawn_name(id)).map_err(core)? => "withdrawn".into(),
         None => "queued (awaiting the Owner's signed approval)".into(),
     };
