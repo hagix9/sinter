@@ -49,3 +49,10 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.hmac]
 opt-level = 3
+
+# libssh2-sys 0.3.3 from crates.io (checksum 0f5eb742... in the registry
+# Cargo.lock entry before this patch) with ONE change: a new SSH channel starts
+# with exit_status -1 instead of 0, so "no exit-status received" cannot read as
+# a successful exit (A-D1, Owner #83). See vendor/libssh2-sys/SINTER-PATCH.md.
+[patch.crates-io]
+libssh2-sys = { path = "vendor/libssh2-sys" }

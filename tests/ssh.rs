@@ -1408,3 +1408,117 @@ fn ssh_exec_failure_classification_exact() {
     );
     executed("T-10 executor");
 }
+
+/// A-D1 (Owner #83), executor level: a remote command killed by any signal is
+/// never a successful exit. OpenSSH names only some signals in exit-signal
+/// (TERM, KILL, ...); for the others (BUS, XFSZ, SYS, XCPU) it sends
+/// "SIG@openssh.com", which v1.18.0 RC 812ac232 turned into exit 0. Plain
+/// exits keep their codes.
+#[test]
+fn ssh_a_d1_signal_exits_are_never_success() {
+    let _s = require_ssh!();
+    let Some(mut ex) = executor_for(&require_ssh!(), false) else {
+        skip_or_fail("could not connect executor");
+        return;
+    };
+    use sinter::executor::Completion;
+    for (script, code) in [("exit 0", 0), ("exit 1", 1), ("exit 3", 3)] {
+        let out = ex.run(&sh_request(script, 10)).expect("exit must complete");
+        assert_eq!(out.completion, Completion::Exited(code), "{script}");
+    }
+    for (sig, n) in [("TERM", 15), ("KILL", 9)] {
+        let out = ex
+            .run(&sh_request(&format!("kill -{sig} $$"), 10))
+            .expect("signal must complete");
+        assert_eq!(out.completion, Completion::Signaled(n), "SIG{sig}");
+    }
+    for sig in ["BUS", "XFSZ", "SYS", "XCPU"] {
+        let out = ex
+            .run(&sh_request(&format!("ulimit -c 0; kill -{sig} $$"), 10))
+            .expect("signal must complete");
+        match &out.completion {
+            Completion::Signaled(_) => {}
+            Completion::Indeterminate { started, reason } => {
+                assert!(*started, "SIG{sig}: {reason}");
+                assert!(reason.contains("does not recognise"), "SIG{sig}: {reason}");
+            }
+            other => panic!("SIG{sig} must not be an exit: {other:?}"),
+        }
+        assert!(!out.is_success(), "SIG{sig}");
+        assert_eq!(out.exit_code(), None, "SIG{sig}");
+    }
+    executed("A-D1 executor");
+}
+
+/// A-D1, engine level: the signal-killed command is not succeeded/changed,
+/// the resource that depends on it does not run, the run is not a success,
+/// and the command is not re-run.
+#[test]
+fn ssh_a_d1_signal_blocks_dependents_and_is_not_rerun() {
+    let _s = require_ssh!();
+    let target_home = target_user_home().expect("target home must resolve");
+    for sig in ["BUS", "XFSZ", "SYS", "XCPU", "TERM"] {
+        let dir = controller_dir(&format!("ssh-ad1-{}", sig.to_ascii_lowercase()));
+        let marker = format!("{}/sinter-ad1-{}-{}", target_home, sig, std::process::id());
+        let hmarker = format!(
+            "{}/sinter-ad1-h-{}-{}",
+            target_home,
+            sig,
+            std::process::id()
+        );
+        let _ = target_run("/bin/rm", &["-f", "--", &marker, &hmarker], false);
+        let recipe = controller_recipe(
+            &dir,
+            &format!(
+                r#"  - id: c
+    type: command
+    with:
+      program: /bin/sh
+      args: ["-c", "ulimit -c 0; kill -{sig} $$"]
+    notify: [h]
+  - id: after
+    type: command
+    with:
+      program: /bin/touch
+      args: ["{marker}"]
+    depends_on: [c]
+handlers:
+  - id: h
+    type: command
+    with:
+      program: /bin/touch
+      args: ["{hmarker}"]"#
+            ),
+        );
+        let r = run_recipe_target(&recipe, Mode::Apply, false, ssh());
+        let c = find(&r, "c");
+        assert!(
+            matches!(c.execution, Execution::Failed | Execution::Indeterminate),
+            "SIG{sig}: {:?}",
+            c.execution
+        );
+        assert_ne!(c.change, Change::Changed, "SIG{sig}");
+        assert_eq!(find(&r, "after").execution, Execution::NotRun, "SIG{sig}");
+        assert_ne!(
+            r.status,
+            sinter::engine::AggregateStatus::Success,
+            "SIG{sig}"
+        );
+        let count = r.commands.iter().filter(|x| x.program == "/bin/sh").count();
+        assert_eq!(count, 1, "SIG{sig}: the command must not be re-run");
+        let (code, _, _) = target_run("/bin/test", &["-e", &marker], false).expect("test runs");
+        assert_eq!(
+            code, 1,
+            "SIG{sig}: the dependent resource must not have run"
+        );
+        let (code, _, _) = target_run("/bin/test", &["-e", &hmarker], false).expect("test runs");
+        assert_eq!(code, 1, "SIG{sig}: the handler must not have run");
+        assert!(
+            r.handlers_run
+                .iter()
+                .all(|h| h.state != sinter::result::HandlerOutcomeState::Succeeded),
+            "SIG{sig}: no handler may succeed"
+        );
+    }
+    executed("A-D1 engine");
+}

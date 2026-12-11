@@ -2135,43 +2135,86 @@ fn remote_completion_until(
             };
         }
         match channel.exit_signal() {
-            Ok(sig) => {
-                if let Some(signal) = sig.exit_signal.as_deref().and_then(parse_signal) {
-                    return Completion::Signaled(signal);
-                }
-                return exit_status_until(channel, fd, deadline);
-            }
             Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => {
                 wait_readable_until(fd, deadline);
             }
-            Err(_) => return exit_status_until(channel, fd, deadline),
+            reported => {
+                let signal = reported
+                    .map(|sig| sig.exit_signal)
+                    .map_err(|e| e.to_string());
+                // `ssh2::Channel::exit_status` never fails; it returns the
+                // field libssh2 keeps (patched to start at -1).
+                let status = channel.exit_status().unwrap_or(-1);
+                return classify_remote_exit(signal, status);
+            }
         }
     }
 }
 
-fn exit_status_until(
-    channel: &mut ssh2::Channel,
-    fd: std::os::raw::c_int,
-    deadline: Instant,
+/// The completion of a remote command from what the closed SSH channel
+/// reported (A-D1, Owner #83). `signal` is the exit-signal name, `None` when
+/// none was reported, or the error met while reading it; `status` is the exit
+/// status libssh2 holds, -1 when no exit-status arrived.
+///
+/// - Any reported signal ends the command abnormally; a signal wins over a
+///   status reported alongside it (contradictory reports are never success).
+/// - A signal that cannot be read leaves the outcome unknown.
+/// - Only a status in 0..=255 with no signal is an exit.
+fn classify_remote_exit(
+    signal: std::result::Result<Option<String>, String>,
+    status: i32,
 ) -> Completion {
-    loop {
-        match channel.exit_status() {
-            Ok(code) => return Completion::Exited(code),
-            Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => {
-                if Instant::now() >= deadline {
-                    return Completion::Indeterminate {
-                        started: true,
-                        reason: "SSH exit-status collection deadline exceeded".to_string(),
-                    };
-                }
-                wait_readable_until(fd, deadline);
+    match signal {
+        Ok(Some(name)) => completion_from_exit_signal(&name),
+        Ok(None) => completion_from_exit_status(status),
+        Err(e) => Completion::Indeterminate {
+            started: true,
+            reason: format!("remote exit signal unavailable: {}", e),
+        },
+    }
+}
+
+/// The completion for an exit-signal the SSH server reported. A known name
+/// is `Signaled`; any other name (unknown, empty, vendor-specific such as
+/// OpenSSH's "SIG@openssh.com") still means the command was terminated
+/// abnormally, but which signal is not known, so the completion is never
+/// success: it is `Indeterminate` (started).
+fn completion_from_exit_signal(name: &str) -> Completion {
+    match parse_signal(name) {
+        Some(signal) => Completion::Signaled(signal),
+        None => {
+            let shown: String = name.chars().take(64).flat_map(char::escape_debug).collect();
+            Completion::Indeterminate {
+                started: true,
+                reason: format!(
+                    "the remote command was terminated by a signal the SSH server reported as \"{}\", which Sinter does not recognise; it did not exit normally",
+                    shown
+                ),
             }
-            Err(e) => {
-                return Completion::Indeterminate {
-                    started: true,
-                    reason: format!("remote exit status unavailable: {}", e),
-                }
-            }
+        }
+    }
+}
+
+/// The completion for the exit status libssh2 holds for a closed channel
+/// that reported no signal. The bundled libssh2 is patched to start the field
+/// at -1 (vendor/libssh2-sys/SINTER-PATCH.md), so -1 means that no
+/// exit-status arrived; any value outside 0..=255 cannot come from a process
+/// exit. Neither is ever success.
+fn completion_from_exit_status(code: i32) -> Completion {
+    if (0..=255).contains(&code) {
+        Completion::Exited(code)
+    } else if code == -1 {
+        Completion::Indeterminate {
+            started: true,
+            reason: "the SSH channel closed without an exit status or exit signal".to_string(),
+        }
+    } else {
+        Completion::Indeterminate {
+            started: true,
+            reason: format!(
+                "the SSH server reported exit status {}, which is outside 0-255",
+                code
+            ),
         }
     }
 }
@@ -6544,6 +6587,134 @@ mod tests {
             ex.run(&local_req("kill -TERM $$", 30)).unwrap().completion,
             Completion::Signaled(libc::SIGTERM)
         );
+    }
+
+    /// A-D1 (Owner #83): every exit-signal the SSH server reports ends the
+    /// command abnormally. Names OpenSSH sends for signals outside its own
+    /// table ("SIG@openssh.com"), empty and unknown names were once passed on
+    /// to the exit status, whose libssh2 default is 0, and became success.
+    #[test]
+    fn every_reported_exit_signal_is_a_failure_never_success() {
+        for (name, n) in [
+            ("TERM", 15),
+            ("KILL", 9),
+            ("BUS", 7),
+            ("XFSZ", 25),
+            ("SYS", 31),
+            ("XCPU", 24),
+            ("SIGSEGV", 11),
+        ] {
+            assert_eq!(
+                completion_from_exit_signal(name),
+                Completion::Signaled(n),
+                "{name}"
+            );
+        }
+        for name in [
+            "SIG@openssh.com",
+            "",
+            " ",
+            "NOSUCH",
+            "SIG",
+            "TERM\u{0}",
+            "\u{1b}[31m",
+            "99",
+        ] {
+            let c = completion_from_exit_signal(name);
+            assert!(
+                matches!(c, Completion::Indeterminate { started: true, .. }),
+                "{name:?} -> {c:?}"
+            );
+            let out = Output {
+                completion: c,
+                stdout: vec![],
+                stderr: vec![],
+                stdout_truncated: false,
+                stderr_truncated: false,
+            };
+            assert!(!out.is_success());
+            assert_eq!(out.exit_code(), None);
+        }
+        // The reason names the reported value without control characters.
+        match completion_from_exit_signal("\u{1b}[31mX") {
+            Completion::Indeterminate { reason, .. } => {
+                assert!(!reason.contains('\u{1b}'), "{reason}");
+                assert!(reason.contains("does not recognise"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A-D1: the classification of everything a closed channel can report.
+    #[test]
+    fn remote_exit_classification_covers_every_report() {
+        let ok = |s: Option<&str>| Ok(s.map(str::to_string));
+        // Plain exits.
+        assert_eq!(classify_remote_exit(ok(None), 0), Completion::Exited(0));
+        assert_eq!(classify_remote_exit(ok(None), 1), Completion::Exited(1));
+        assert_eq!(classify_remote_exit(ok(None), 3), Completion::Exited(3));
+        // No exit-status and no signal (patched libssh2 leaves -1).
+        match classify_remote_exit(ok(None), -1) {
+            Completion::Indeterminate {
+                started: true,
+                reason,
+            } => {
+                assert!(reason.contains("without an exit status"), "{reason}")
+            }
+            other => panic!("{other:?}"),
+        }
+        // Known and unknown signals, with or without a status alongside.
+        assert_eq!(
+            classify_remote_exit(ok(Some("TERM")), -1),
+            Completion::Signaled(15)
+        );
+        assert_eq!(
+            classify_remote_exit(ok(Some("KILL")), 0),
+            Completion::Signaled(9)
+        );
+        assert_eq!(
+            classify_remote_exit(ok(Some("TERM")), 3),
+            Completion::Signaled(15)
+        );
+        for name in ["SIG@openssh.com", "", "NOPE"] {
+            for status in [-1, 0, 3] {
+                let c = classify_remote_exit(ok(Some(name)), status);
+                assert!(
+                    matches!(c, Completion::Indeterminate { started: true, .. }),
+                    "{name:?}/{status}: {c:?}"
+                );
+            }
+        }
+        // The signal could not be read: unknown, whatever the status says.
+        for status in [-1, 0, 1] {
+            let c = classify_remote_exit(Err("alloc".to_string()), status);
+            match c {
+                Completion::Indeterminate {
+                    started: true,
+                    reason,
+                } => {
+                    assert!(reason.contains("exit signal unavailable"), "{reason}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A-D1: an exit status outside 0..=255 cannot come from a process exit.
+    #[test]
+    fn exit_status_outside_the_process_range_is_not_trusted() {
+        assert_eq!(completion_from_exit_status(0), Completion::Exited(0));
+        assert_eq!(completion_from_exit_status(3), Completion::Exited(3));
+        assert_eq!(completion_from_exit_status(255), Completion::Exited(255));
+        for code in [-1, 256, i32::MIN, i32::MAX] {
+            assert!(
+                matches!(
+                    completion_from_exit_status(code),
+                    Completion::Indeterminate { started: true, .. }
+                ),
+                "{code}"
+            );
+        }
     }
 
     /// The timeout path is unchanged: Indeterminate, the whole process group
