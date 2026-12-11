@@ -125,6 +125,11 @@ pub struct Faults {
     pub cancel_ledger_fail: bool,
     /// ... the cancellation's single-use (nonce) marker cannot be created.
     pub cancel_nonce_fail: bool,
+    /// ... the runner dies while spending the approval: the `cancelled`
+    /// used marker's temporary file is written, the marker is not published.
+    pub cancel_spend_crash: bool,
+    /// ... a refusal's run record cannot be written after its marker.
+    pub refusal_record_fail: bool,
 }
 
 /// Content of the used marker a cancellation writes (a claim writes none).
@@ -451,6 +456,10 @@ impl Runner {
         let used = self.used()?;
         let refused = used.open_dir("refused")?;
         refused.create_excl(digest, why.as_bytes(), 0o600, None)?;
+        #[cfg(test)]
+        if self.faults.refusal_record_fail {
+            return Err(err("injected: the refusal record could not be written"));
+        }
         let runs_dir = self.store.dir(layout::RUNS)?;
         let id = runs::run_id_of(digest);
         // The detail (it can name a principal) goes to the full view only;
@@ -477,6 +486,37 @@ impl Runner {
         Ok(Outcome::State(state.to_string()))
     }
 
+    /// #84 A1: a refusal whose marker is durable but whose run record was
+    /// never written (a storage failure or a crash after the marker) gets
+    /// its record now, so the approval is shown as refused instead of as
+    /// approved or queued forever. The approval itself never runs either
+    /// way (the marker is checked first).
+    fn complete_refusal_record(&self, digest: &str) -> Result<()> {
+        let runs_dir = self.store.dir(layout::RUNS)?;
+        let id = runs::run_id_of(digest);
+        if runs_dir.exists(&id)? {
+            return Ok(());
+        }
+        let public = public_reason("refused");
+        let w = RunWriter::create(
+            &runs_dir,
+            &id,
+            self.store.acc.runview_gid,
+            self.store.acc.runner_gid,
+            json!({"schema": "sinter-run-state/1", "approval_digest": digest,
+                   "state": "refused", "reason": public, "record_completed_later": true}),
+        )?;
+        w.results(
+            &json!({"run_id": id, "state": "refused", "reason": public}),
+            &json!({"run_id": id, "state": "refused", "reason": public, "record_completed_later": true}),
+        )?;
+        self.ledger.append(
+            "refused",
+            json!({"run_id": id, "approval_digest": digest, "reason": public, "claimed": false, "record_completed_later": true}),
+        )?;
+        Ok(())
+    }
+
     fn read_approval_file(&self, appr: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
         let (b, st) = appr.read(name, limit)?;
         let shown = format!("{}/{}", appr.shown, name);
@@ -499,7 +539,11 @@ impl Runner {
     /// Process one approval snapshot.
     pub fn handle(&self, appr: &Dir, digest: &str) -> Result<Outcome> {
         let used = self.used()?;
-        if used.exists(digest)? || used.open_dir("refused")?.exists(digest)? {
+        if used.exists(digest)? {
+            return Ok(Outcome::Done);
+        }
+        if used.open_dir("refused")?.exists(digest)? {
+            self.complete_refusal_record(digest)?;
             return Ok(Outcome::Done);
         }
         // A signed cancellation published since the pass started wins over
@@ -1276,10 +1320,11 @@ impl Runner {
     /// running in this process, each idempotent so that a pending
     /// cancellation can be processed again after a failure or a crash:
     ///
-    /// 1. spend the approval: the `cancelled` used marker is created with
-    ///    O_EXCL, the same name a claim creates, so exactly one of the two
-    ///    wins; a marker that already says `cancelled` is ours (an earlier
-    ///    attempt);
+    /// 1. spend the approval: the `cancelled` used marker is published
+    ///    exclusively (complete temporary file, then link; never replaced)
+    ///    under the same name a claim creates with O_EXCL, so exactly one of
+    ///    the two wins; a marker that already says `cancelled` is ours (an
+    ///    earlier attempt);
     /// 2. the run record `cancelled`, `claimed: false` (created, or completed
     ///    when an earlier attempt left it);
     /// 3. the ledger event (at least once: a retry after a ledger failure
@@ -1300,7 +1345,15 @@ impl Runner {
         if self.faults.cancel_spend_fail {
             return Err(err("cancel: simulated storage failure (used marker)"));
         }
-        let ours = used.create_excl(digest, CANCELLED_MARKER, 0o600, None)?
+        #[cfg(test)]
+        if self.faults.cancel_spend_crash {
+            used.create_excl(&format!(".{}.crashtest.tmp", digest), CANCELLED_MARKER, 0o600, None)?;
+            return Err(err("injected: the runner died while spending the approval"));
+        }
+        // Published from a complete temporary file (#84): the marker is
+        // either absent or says `cancelled`; a crash or a failed write can
+        // never leave an empty or partial marker that reads as a claim.
+        let ours = used.publish_excl(digest, CANCELLED_MARKER, 0o600, None)?
             || used_marker_is_cancel(&used, digest)?;
         if !ours {
             self.ledger.append(

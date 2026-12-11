@@ -939,17 +939,28 @@ pub fn sign(
     if !appr.publish_excl(&format!("{}.json", p.digest), &snap, 0o640, gid)? {
         return Err(err("this approval already exists"));
     }
-    ctx.ledger.append(
-        "approved",
-        json!({
-            "request_id": p.request.request_id,
-            "approval_digest": p.digest,
-            "principal": verified[0].principal,
-            "key_sha256": verified[0].fingerprint,
-            "channel": "terminal",
-            "expires_at": p.body["expires_at"],
-        }),
-    )?;
+    #[cfg(test)]
+    if FAIL_APPROVED_APPEND.with(|f| f.get()) {
+        return Err(published_but_unrecorded(
+            "the approval",
+            &p.digest,
+            true,
+            "injected: the ledger could not be written",
+        ));
+    }
+    ctx.ledger
+        .append(
+            "approved",
+            json!({
+                "request_id": p.request.request_id,
+                "approval_digest": p.digest,
+                "principal": verified[0].principal,
+                "key_sha256": verified[0].fingerprint,
+                "channel": "terminal",
+                "expires_at": p.body["expires_at"],
+            }),
+        )
+        .map_err(|e| published_but_unrecorded("the approval", &p.digest, true, &e.message))?;
     Ok(p.digest.clone())
 }
 
@@ -1059,12 +1070,39 @@ pub fn cosign(
     )? {
         return Err(err("a second signature already exists"));
     }
-    ctx.ledger.append(
-        "approved",
-        json!({"request_id": req.request_id, "approval_digest": digest, "principal": v[1].principal,
-               "key_sha256": v[1].fingerprint, "channel": "terminal", "second": true}),
-    )?;
+    ctx.ledger
+        .append(
+            "approved",
+            json!({"request_id": req.request_id, "approval_digest": digest, "principal": v[1].principal,
+                   "key_sha256": v[1].fingerprint, "channel": "terminal", "second": true}),
+        )
+        .map_err(|e| published_but_unrecorded("the second signature", digest, true, &e.message))?;
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test fault (#84 A3): the `approved` ledger append after the approval
+    /// was published fails.
+    pub(crate) static FAIL_APPROVED_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The error for a signature or cancellation that WAS published (so it takes
+/// effect) but whose ledger entry could not be written (#84 A3): it never
+/// reads as "nothing happened", so the Owner is not led to believe that the
+/// approval will not run.
+fn published_but_unrecorded(what: &str, digest: &str, runs: bool, why: &str) -> crate::error::SinterError {
+    err(format!(
+        "{} for approval {} WAS PUBLISHED and takes effect{}; only its ledger entry could not be written ({}). Do not sign again; repair the ledger",
+        what,
+        digest,
+        if runs {
+            ": the runner will execute the approval unless it is cancelled (sinter runs cancel)"
+        } else {
+            ""
+        },
+        why
+    ))
 }
 
 /// Parse a snapshot strictly: (body, request). The digest of the body must
@@ -1209,10 +1247,12 @@ pub fn sign_cancel(
     let gid = Some(ctx.store.acc.runner_gid);
     appr.publish_excl(&format!("cancel-{}.sig", nonce), &sig, 0o640, gid)?;
     appr.publish_excl(&format!("cancel-{}.json", nonce), &msg, 0o640, gid)?;
-    ctx.ledger.append(
-        "cancel_signed",
-        json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "nonce": nonce}),
-    )?;
+    ctx.ledger
+        .append(
+            "cancel_signed",
+            json!({"run_id": run_id, "approval_digest": digest, "principal": v[0].principal, "nonce": nonce}),
+        )
+        .map_err(|e| published_but_unrecorded("the cancellation", &digest, false, &e.message))?;
     Ok(nonce)
 }
 

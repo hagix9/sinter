@@ -7481,6 +7481,174 @@ fn bd1_restart_after_cancel_spend_finishes_the_cancellation() {
     assert_eq!(st["claimed"], false);
 }
 
+/// #84: the runner dies while spending the approval for a cancellation,
+/// after the `cancelled` marker's temporary file is written and before the
+/// marker is published. No used marker exists, so after a restart the sweep
+/// reports nothing, the cancellation is finished as `cancelled` (never
+/// "ignored" as if a claim had won), and the approval never runs.
+#[test]
+fn bd1_crash_while_spending_leaves_no_partial_marker() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_spend_crash = true;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    assert!(
+        !e.file(&format!("used/{}", d)).exists(),
+        "no used marker may exist before it is complete"
+    );
+    drop(r);
+    let r2 = e.runner();
+    let swept = r2.sweep().unwrap();
+    assert!(swept.is_empty(), "nothing was claimed: {swept:?}");
+    let _ = r2.process_once();
+    let _ = r2.process_once();
+    assert_eq!(e.applies(), 0, "the cancelled approval must never run");
+    assert_eq!(e.ledger_count("claimed"), 0);
+    assert_eq!(e.ledger_count("cancel_ignored"), 0);
+    let st = run_state(&e, &d).expect("recorded");
+    assert_eq!(st["state"], "cancelled");
+    assert_eq!(st["claimed"], false);
+    assert_eq!(
+        std::fs::read(e.file(&format!("used/{}", d))).unwrap(),
+        b"cancelled"
+    );
+}
+
+/// #84: a real file-system error, no injected fault: the used directory is
+/// made immutable (`chflags uchg`; its mode is unchanged, so the store's
+/// layout check still accepts it) and the kernel refuses every new entry
+/// (EPERM) while a cancellation spends the approval. Nothing is claimed while
+/// it lasts; once the flag is cleared the cancellation is finished and the
+/// approval never runs. macOS only (Linux needs root for `chattr +i`).
+#[cfg(target_os = "macos")]
+#[test]
+fn bd1_real_fs_error_while_spending_never_lets_the_approval_run() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let used = e.file("used");
+    let flag = |f: &str| {
+        let ok = std::process::Command::new("/usr/bin/chflags")
+            .arg(f)
+            .arg(&used)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "chflags {f}");
+    };
+    let r = e.runner();
+    flag("uchg");
+    let probe = std::fs::write(used.join("probe"), b"x");
+    let _ = r.process_once();
+    let _ = r.process_once();
+    flag("nouchg");
+    assert!(probe.is_err(), "the immutable flag must refuse new entries");
+    assert_eq!(e.applies(), 0, "nothing may run while the cancellation is pending");
+    assert_eq!(e.ledger_count("claimed"), 0);
+    assert!(!e.file(&format!("used/{}", d)).exists());
+    let _ = r.process_once();
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0, "the cancelled approval must never run");
+    assert_eq!(e.ledger_count("claimed"), 0);
+    let st = run_state(&e, &d).expect("recorded");
+    assert_eq!(st["state"], "cancelled");
+    assert_eq!(st["claimed"], false);
+}
+
+/// #84 A1: the refusal marker is durable but the run record could not be
+/// written: the approval never runs, and a later pass completes the record
+/// so that the approval is shown as refused (not approved or queued).
+#[test]
+fn a1_refusal_record_failure_is_completed_later() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    // A snapshot that no longer matches its digest is refused.
+    std::fs::write(e.file(&format!("approvals/{}.json", d)), b"{}").unwrap();
+    let mut r = e.runner();
+    r.faults.refusal_record_fail = true;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    assert!(run_state(&e, &d).is_none(), "the record failed");
+    r.faults.refusal_record_fail = false;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0, "a refused approval never runs");
+    assert_eq!(e.ledger_count("claimed"), 0);
+    let st = run_state(&e, &d).expect("the refusal record is completed");
+    assert_eq!(st["state"], "refused");
+    assert!(e.ledger_count("refused") >= 1);
+}
+
+/// #84 A3, before publication: a real ledger fault (the approver ledger ends
+/// with a partial line, which every append refuses) stops the signing
+/// before anything is published, with a plain error.
+#[test]
+fn a3_ledger_fault_before_publication_publishes_nothing() {
+    let e = env();
+    let id = e.request();
+    drop(e.approver(super::now())); // creates approver-state/
+    let ledger = e.base.join("approver-state/approver-ledger.jsonl");
+    let mut t = std::fs::read(&ledger).unwrap_or_default();
+    t.extend_from_slice(b"{\"partial");
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&ledger)
+            .unwrap();
+        std::io::Write::write_all(&mut f, &t).unwrap();
+    }
+    let er = e.sign(&id, &e.key).expect_err("the ledger append fails");
+    assert!(!er.message.contains("WAS PUBLISHED"), "{}", er.message);
+    assert_eq!(published_approvals(&e).len(), 0);
+    let _ = e.runner().process_once();
+    assert_eq!(e.applies(), 0);
+}
+
+/// #84 A3, after publication (injected fault: the `approved` append fails
+/// once the snapshot and signature are published): the approver is told
+/// that the approval WAS published and will run unless cancelled, never a
+/// plain failure, and the runner does run it.
+#[test]
+fn a3_published_approval_with_ledger_failure_is_reported_as_published() {
+    let e = env();
+    let id = e.request();
+    super::approve::FAIL_APPROVED_APPEND.with(|f| f.set(true));
+    let r = e.sign(&id, &e.key);
+    super::approve::FAIL_APPROVED_APPEND.with(|f| f.set(false));
+    let er = r.expect_err("the ledger append fails");
+    assert!(er.message.contains("WAS PUBLISHED"), "{}", er.message);
+    assert!(er.message.contains("unless it is cancelled"), "{}", er.message);
+    let published = published_approvals(&e);
+    assert_eq!(published.len(), 1, "{published:?}");
+    assert!(er.message.contains(&published[0]), "{}", er.message);
+    // An approver who retries anyway (whatever signing again answers) never
+    // makes the request run twice: one run per request (§11 M-3).
+    let _ = e.sign(&id, &e.key);
+    let r = e.runner();
+    let _ = r.process_once();
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 1, "the published approval runs once, as the message says");
+}
+
+fn published_approvals(e: &Env) -> Vec<String> {
+    std::fs::read_dir(e.file("approvals"))
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .map(|x| x.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.len() == 69 && n.ends_with(".json"))
+        .map(|n| n[..64].to_string())
+        .collect()
+}
+
 /// B-D2 (Owner #83): a run record that cannot be read is shown as unknown,
 /// never as "queued" (MCP) or "approved" (approver list), and is listed.
 #[test]
