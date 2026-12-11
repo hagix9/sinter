@@ -7548,7 +7548,11 @@ fn bd1_real_fs_error_while_spending_never_lets_the_approval_run() {
     let _ = r.process_once();
     flag("nouchg");
     assert!(probe.is_err(), "the immutable flag must refuse new entries");
-    assert_eq!(e.applies(), 0, "nothing may run while the cancellation is pending");
+    assert_eq!(
+        e.applies(),
+        0,
+        "nothing may run while the cancellation is pending"
+    );
     assert_eq!(e.ledger_count("claimed"), 0);
     assert!(!e.file(&format!("used/{}", d)).exists());
     let _ = r.process_once();
@@ -7626,7 +7630,11 @@ fn a3_published_approval_with_ledger_failure_is_reported_as_published() {
     super::approve::FAIL_APPROVED_APPEND.with(|f| f.set(false));
     let er = r.expect_err("the ledger append fails");
     assert!(er.message.contains("WAS PUBLISHED"), "{}", er.message);
-    assert!(er.message.contains("unless it is cancelled"), "{}", er.message);
+    assert!(
+        er.message.contains("unless it is cancelled"),
+        "{}",
+        er.message
+    );
     let published = published_approvals(&e);
     assert_eq!(published.len(), 1, "{published:?}");
     assert!(er.message.contains(&published[0]), "{}", er.message);
@@ -7636,7 +7644,11 @@ fn a3_published_approval_with_ledger_failure_is_reported_as_published() {
     let r = e.runner();
     let _ = r.process_once();
     let _ = r.process_once();
-    assert_eq!(e.applies(), 1, "the published approval runs once, as the message says");
+    assert_eq!(
+        e.applies(),
+        1,
+        "the published approval runs once, as the message says"
+    );
 }
 
 fn published_approvals(e: &Env) -> Vec<String> {

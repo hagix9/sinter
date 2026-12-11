@@ -676,8 +676,14 @@ mod note_tests {
         assert!(red.starts_with("left on the target"), "{red}");
         assert!(!red.contains("/etc/app"), "{red}");
         assert_eq!(note_line("plain detail", false, false), None);
-        assert_eq!(note_line("plain detail", false, true).as_deref(), Some("plain detail"));
-        assert_eq!(note_line("plain detail", true, true).as_deref(), Some("<redacted>"));
+        assert_eq!(
+            note_line("plain detail", false, true).as_deref(),
+            Some("plain detail")
+        );
+        assert_eq!(
+            note_line("plain detail", true, true).as_deref(),
+            Some("<redacted>")
+        );
         assert_eq!(
             note_line("needs root: x", true, false).as_deref(),
             Some("needs root (details redacted)")

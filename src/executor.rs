@@ -2175,7 +2175,10 @@ fn remote_completion_until(
 
 /// The completion of a closed channel, read in blocking mode (setup probes).
 fn closed_channel_completion(ch: &ssh2::Channel) -> Completion {
-    let signal = ch.exit_signal().map(|s| s.exit_signal).map_err(|e| e.to_string());
+    let signal = ch
+        .exit_signal()
+        .map(|s| s.exit_signal)
+        .map_err(|e| e.to_string());
     classify_remote_exit(signal, ch.exit_status().unwrap_or(-1))
 }
 
@@ -6716,15 +6719,29 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(channel_c.matches("int libssh2_sinter_exit_patch_level(void)").count(), 2);
+        assert_eq!(
+            channel_c
+                .matches("int libssh2_sinter_exit_patch_level(void)")
+                .count(),
+            2
+        );
         let packet_c = include_str!("../vendor/libssh2-sys/libssh2/src/packet.c");
-        assert_eq!(packet_c.matches("Sinter patch (SINTER-PATCH.md)").count(), 4);
+        assert_eq!(
+            packet_c.matches("Sinter patch (SINTER-PATCH.md)").count(),
+            4
+        );
         assert_eq!(packet_c.matches("channelp->exit_status = -2;").count(), 2);
         assert_eq!(packet_c.matches("sinter_sig[sinter_i] = '?';").count(), 1);
         let build_rs = include_str!("../vendor/libssh2-sys/build.rs");
-        assert!(!build_rs.contains("pkg_config::"), "no system libssh2 lookup");
+        assert!(
+            !build_rs.contains("pkg_config::"),
+            "no system libssh2 lookup"
+        );
         assert!(!build_rs.contains("vcpkg::"), "no vcpkg libssh2 lookup");
-        assert!(!build_rs.contains("submodule"), "no git call from the build");
+        assert!(
+            !build_rs.contains("submodule"),
+            "no git call from the build"
+        );
         assert!(build_rs.contains("LIBSSH2_SYS_USE_PKG_CONFIG is set, but Sinter links only"));
         let manifest = include_str!("../Cargo.toml");
         assert!(

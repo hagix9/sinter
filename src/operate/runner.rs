@@ -1347,7 +1347,12 @@ impl Runner {
         }
         #[cfg(test)]
         if self.faults.cancel_spend_crash {
-            used.create_excl(&format!(".{}.crashtest.tmp", digest), CANCELLED_MARKER, 0o600, None)?;
+            used.create_excl(
+                &format!(".{}.crashtest.tmp", digest),
+                CANCELLED_MARKER,
+                0o600,
+                None,
+            )?;
             return Err(err("injected: the runner died while spending the approval"));
         }
         // Published from a complete temporary file (#84): the marker is

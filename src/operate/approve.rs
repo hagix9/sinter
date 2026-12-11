@@ -1091,7 +1091,12 @@ thread_local! {
 /// effect) but whose ledger entry could not be written (#84 A3): it never
 /// reads as "nothing happened", so the Owner is not led to believe that the
 /// approval will not run.
-fn published_but_unrecorded(what: &str, digest: &str, runs: bool, why: &str) -> crate::error::SinterError {
+fn published_but_unrecorded(
+    what: &str,
+    digest: &str,
+    runs: bool,
+    why: &str,
+) -> crate::error::SinterError {
     err(format!(
         "{} for approval {} WAS PUBLISHED and takes effect{}; only its ledger entry could not be written ({}). Do not sign again; repair the ledger",
         what,
