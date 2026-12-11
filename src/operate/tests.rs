@@ -7523,7 +7523,7 @@ fn bd2_unreadable_run_record_is_unknown_not_queued_or_approved() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["run_id"] == &d[..32]
+            .any(|r| r["run_id"] == d[..32]
                 && r["state"].as_str().unwrap_or("").starts_with("unknown")),
         "{runs}"
     );
