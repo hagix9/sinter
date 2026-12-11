@@ -6744,6 +6744,16 @@ mod tests {
         assert!(
             header.contains("#define LIBSSH2_VERSION                             \"1.11.2_DEV\"")
         );
+        // #84: the upstream security fixes after 373022ad (SINTER-PATCH.md,
+        // change 6) are in the bundled sources.
+        let kex_c = include_str!("../vendor/libssh2-sys/libssh2/src/kex.c");
+        assert!(kex_c.contains("if(method->exchange_keys &&"));
+        assert!(kex_c.contains("crypt_next"));
+        let transport_c = include_str!("../vendor/libssh2-sys/libssh2/src/transport.c");
+        assert!(transport_c.contains("if(session->fullpacket_payload_len < 1) {"));
+        let knownhost_c = include_str!("../vendor/libssh2-sys/libssh2/src/knownhost.c");
+        assert!(knownhost_c.contains("!memcmp(key, node->key, keylen)"));
+        assert!(knownhost_c.contains("        keylen = nlen;\n"));
         let build_rs = include_str!("../vendor/libssh2-sys/build.rs");
         assert!(
             !build_rs.contains("pkg_config::"),

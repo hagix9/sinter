@@ -452,7 +452,11 @@ All notable changes to Sinter are documented in this file.
   bugs in the transport layer that a malicious SSH server, or a man in the middle before Sinter
   checks the host key, could reach in every earlier release. The other libssh2 fixes in the snapshot
   (password authentication, SFTP, the publickey subsystem and others) cover code Sinter does not
-  use. Sinter's exit-status patches and its build-only-the-bundled-libssh2 rule are re-applied
+  use. Five later upstream fixes in code Sinter reaches are applied unchanged on top: pseudo key
+  exchange methods offered by the server, packets with an empty payload, the known-hosts key
+  comparison, the channel read window on a repeated flush, and a client crash when the server
+  re-keys to another cipher (upstream `22bba2ef`, `441ca6df`, `44cd1c28` with `abd822ee`,
+  `7be4b001`, `5a3462b1`). Sinter's exit-status patches and its build-only-the-bundled-libssh2 rule are re-applied
   unchanged in meaning (`vendor/libssh2-sys/SINTER-PATCH.md`). The algorithms Sinter allows are
   unchanged: the hybrid ML-KEM key exchanges the snapshot adds are not enabled. `ssh2` stays 0.9.6;
   no other dependency changed.

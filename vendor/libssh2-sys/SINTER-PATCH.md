@@ -13,7 +13,7 @@
   `libssh2/`; `libssh2/include/libssh2.h` says version `1.11.2_DEV` (after
   the 1.11.1 release, before the next one). Every file kept under `libssh2/`
   is byte-identical to that commit (checked file by file against the upstream
-  repository).
+  repository), except the Sinter changes and the upstream fixes of change 6.
 - Licences, kept as shipped: the crate `MIT OR Apache-2.0`
   (`LICENSE-MIT`, `LICENSE-APACHE`); libssh2 BSD-3-Clause
   (`libssh2/COPYING`, `libssh2/LICENSES`). The patches are under the same
@@ -35,7 +35,9 @@ from `libssh2/`: `CMakeLists.txt`, `Makefile.am`, `NEWS`, `README.md`,
 `docs`, `example`, `libssh2-style.el`, `m4`, `os400`, `scripts`, `tests`
 (its OpenSSH test fixtures include throwaway private keys), `vms`. Every
 remaining file is byte-identical to the package except `build.rs`,
-`Cargo.toml`, `lib.rs`, `libssh2/src/channel.c` and `libssh2/src/packet.c`.
+`Cargo.toml`, `lib.rs`, `libssh2/src/channel.c`, `libssh2/src/packet.c` and,
+for change 6 only, `libssh2/src/kex.c`, `knownhost.c`, `libssh2_priv.h` and
+`transport.c`.
 The PEM header strings in `libssh2/src/pem.c` and `crypto.h` are parser
 constants, not keys.
 
@@ -91,6 +93,30 @@ dependents and handlers not run, never re-run), never as success
    is a build error, never a silent fallback; missing bundled sources are a
    build error. OpenSSL and zlib are found and linked exactly as upstream
    (`openssl-sys`, `libz-sys`, `DEP_*_INCLUDE`).
+
+6. Upstream security fixes committed to libssh2 master after `373022ad`
+   (#84), taken unchanged (the `src/` part of each commit, applied in this
+   order; the result of the five files equals upstream `373022ad` with these
+   commits cherry-picked), limited to code Sinter reaches:
+   - `22bba2ef` kex: do not match pseudo KEX methods (`ext-info-c`,
+     `kex-strict-*`) sent by the server (GHSA-92x4-f995-pjxq; before host-key
+     verification);
+   - `441ca6df` transport: reject packets with an empty payload (before
+     host-key verification);
+   - `44cd1c28` and its correction `abd822ee` knownhost: compare host keys
+     with an explicit length (GHSA-vcj4-mjh7-vqrr; Sinter checks host keys
+     with libssh2's known-hosts API);
+   - `7be4b001` channel: no double adjustment of the read window on a
+     repeated flush (GHSA-qjch-p85v-2w2r; exec channels);
+   - `5a3462b1` kex: on a re-key, switch cipher / MAC / compression only in
+     `kex_finish` (a server re-keying to another cipher crashed the client).
+   The GHSA advisories were not published when checked (2026-12-12). Not
+   taken: `3bf32257` (custom banner; Sinter sets none); private-key file
+   parsing and signing (`41d8bb69`, `ba116d0e`, `e46fa4be`, `b2816ba7`,
+   `6019f6f0`), whose input is the operator's own key file or a local
+   OpenSSL failure, not the server; SFTP, WinCNG, libgcrypt, the agent reply
+   cap and non-security changes. Remove these with the next `libssh2-sys` that
+   contains them.
 
 A real, single `exit-status` request still sets the field as before; nothing
 else in libssh2 reads it. `exit-signal` names that are printable ASCII are
