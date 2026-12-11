@@ -22,7 +22,7 @@ ssh2 = "0.9"
 # Named directly only to reach the Sinter patch marker of the bundled libssh2
 # (vendor/libssh2-sys, [patch.crates-io] below): Sinter refuses to connect
 # unless the linked libssh2 carries the exit-status patches.
-libssh2-sys = "0.3.3"
+libssh2-sys = "0.3.4"
 clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 libc = "0.2"
@@ -54,11 +54,11 @@ opt-level = 3
 [profile.dev.package.hmac]
 opt-level = 3
 
-# libssh2-sys 0.3.3 from crates.io (checksum 0f5eb742... in the registry
-# Cargo.lock entry before this patch), patched so that an exit the SSH server
-# did not report, reported twice with different values or reported as a
-# signal Sinter cannot read never looks like a successful exit, and built only
-# from the bundled sources (A-D1, Owner #83 and #84). See
+# libssh2-sys 0.3.4 from crates.io (checksum fce5a0b1..., bundling libssh2
+# master 373022ad with the 2026 CVE fixes), patched so that an exit the SSH
+# server did not report, reported twice with different values or reported as
+# a signal Sinter cannot read never looks like a successful exit, and built
+# only from the bundled sources (A-D1, Owner #83 and #84). See
 # vendor/libssh2-sys/SINTER-PATCH.md.
 [patch.crates-io]
 libssh2-sys = { path = "vendor/libssh2-sys" }

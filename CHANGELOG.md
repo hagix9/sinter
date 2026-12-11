@@ -405,7 +405,7 @@ All notable changes to Sinter are documented in this file.
   status 0 and recorded the command as succeeded: the resource was `changed`, its dependents and
   handlers ran and `apply` exited 0. Such a command is now `indeterminate` (never `success_codes`,
   never changed, dependents and handlers do not run, nothing is rerun). The bundled libssh2
-  (`libssh2-sys` 0.3.3, vendored under `vendor/libssh2-sys` and applied with `[patch.crates-io]`)
+  (`libssh2-sys` 0.3.4, vendored under `vendor/libssh2-sys` and applied with `[patch.crates-io]`)
   starts a channel's exit status at -1 so that "no exit status received" can be told from exit 0;
   see `vendor/libssh2-sys/SINTER-PATCH.md`. The same holds when the server reports two different
   exit statuses, a malformed exit status or exit signal, or a signal name that is not printable
@@ -445,6 +445,17 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Bundled libssh2 updated to the upstream snapshot with the 2026 security fixes (v1.18.0).**
+  `libssh2-sys` 0.3.3 → 0.3.4: the bundled libssh2 moves from 1.11.1 plus four backports
+  (`090f23d1`) to upstream master `373022ad` (`1.11.2_DEV`, no newer libssh2 release exists). This
+  fixes, among others, CVE-2026-66033 (AES-GCM) and CVE-2026-66035 (encrypt-then-MAC), memory-safety
+  bugs in the transport layer that a malicious SSH server, or a man in the middle before Sinter
+  checks the host key, could reach in every earlier release. The other libssh2 fixes in the snapshot
+  (password authentication, SFTP, the publickey subsystem and others) cover code Sinter does not
+  use. Sinter's exit-status patches and its build-only-the-bundled-libssh2 rule are re-applied
+  unchanged in meaning (`vendor/libssh2-sys/SINTER-PATCH.md`). The algorithms Sinter allows are
+  unchanged: the hybrid ML-KEM key exchanges the snapshot adds are not enabled. `ssh2` stays 0.9.6;
+  no other dependency changed.
 - **Dependency updates for RustSec advisories (v1.18.0).** `serde_json` 1.0.151 → 1.0.157
   (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), `p521` 0.14.0 → 0.14.1
   (RUSTSEC-2026-0662), and `serde` / `serde_core` / `serde_derive` 1.0.229 (yanked) → 1.0.230. No

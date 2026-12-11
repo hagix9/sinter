@@ -6278,6 +6278,12 @@ mod hostkey_tests {
             "diffie-hellman-group-exchange-sha1",
             "ext-info-c",
             "kex-strict-c-v00@openssh.com",
+            // Hybrid post-quantum KEX added by the libssh2 1.11.2_DEV
+            // snapshot of libssh2-sys 0.3.4 (#84). Not in the policy: adding
+            // algorithms was not part of the #84 dependency update.
+            "mlkem768x25519-sha256",
+            "mlkem768nistp256-sha256",
+            "mlkem1024nistp384-sha384",
             "ssh-rsa",
             "aes256-cbc",
             "rijndael-cbc@lysator.liu.se",
@@ -6728,10 +6734,16 @@ mod tests {
         let packet_c = include_str!("../vendor/libssh2-sys/libssh2/src/packet.c");
         assert_eq!(
             packet_c.matches("Sinter patch (SINTER-PATCH.md)").count(),
-            4
+            3
         );
         assert_eq!(packet_c.matches("channelp->exit_status = -2;").count(), 2);
         assert_eq!(packet_c.matches("sinter_sig[sinter_i] = '?';").count(), 1);
+        // #84: the bundled libssh2 is the libssh2-sys 0.3.4 snapshot (upstream
+        // master 373022ad, with the 2026 CVE fixes), not the older 1.11.1 base.
+        let header = include_str!("../vendor/libssh2-sys/libssh2/include/libssh2.h");
+        assert!(
+            header.contains("#define LIBSSH2_VERSION                             \"1.11.2_DEV\"")
+        );
         let build_rs = include_str!("../vendor/libssh2-sys/build.rs");
         assert!(
             !build_rs.contains("pkg_config::"),
@@ -6752,7 +6764,7 @@ mod tests {
             .split("[[package]]")
             .find(|p| p.contains("name = \"libssh2-sys\""))
             .expect("libssh2-sys in Cargo.lock");
-        assert!(entry.contains("version = \"0.3.3\""), "{entry}");
+        assert!(entry.contains("version = \"0.3.4\""), "{entry}");
         assert!(
             !entry.contains("source ="),
             "libssh2-sys must come from the vendored path: {entry}"
