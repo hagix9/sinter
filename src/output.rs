@@ -142,6 +142,38 @@ pub(crate) fn is_privilege_note(note: &str) -> bool {
     note.starts_with("needs root:")
 }
 
+/// A note that files were left on the target (a staging directory or a
+/// validation tree; #84 A4): shown without --verbose, like a privilege note,
+/// because the Owner must remove them before the next apply.
+pub(crate) fn is_leftover_note(note: &str) -> bool {
+    note.starts_with("left on the target")
+}
+
+/// The text shown for one note of a resource, or `None` when it is hidden.
+/// LED-024: a `needs root` note is shown without --verbose; it is what
+/// explains a plan whose apply would fail for lack of privilege. #84 A4: so
+/// is a note that files were left on the target. Other notes stay
+/// verbose-only. A sensitive resource never shows a note's details.
+fn note_line(n: &str, sensitive: bool, verbose: bool) -> Option<String> {
+    let privilege = is_privilege_note(n);
+    let leftover = is_leftover_note(n);
+    if !verbose && !privilege && !leftover {
+        return None;
+    }
+    Some(if sensitive {
+        if privilege {
+            "needs root (details redacted)".to_string()
+        } else if leftover {
+            "left on the target (paths redacted; the next apply refuses until they are removed)"
+                .to_string()
+        } else {
+            "<redacted>".to_string()
+        }
+    } else {
+        sanitize_line(n)
+    })
+}
+
 fn render_text(
     report: &RunReport,
     opts: &RenderOptions,
@@ -206,21 +238,8 @@ fn render_text(
             }
         }
         for n in &r.notes {
-            // LED-024: a `needs root` note is shown without --verbose; it is
-            // what explains a plan whose apply would fail for lack of
-            // privilege. Other notes stay verbose-only.
-            let privilege = is_privilege_note(n);
-            if !opts.verbose && !privilege {
-                continue;
-            }
-            if r.sensitive {
-                if privilege {
-                    writeln!(out, "    note: needs root (details redacted)")?;
-                } else {
-                    writeln!(out, "    note: <redacted>")?;
-                }
-            } else {
-                writeln!(out, "    note: {}", sanitize_line(n))?;
+            if let Some(line) = note_line(n, r.sensitive, opts.verbose) {
+                writeln!(out, "    note: {}", line)?;
             }
         }
         // MIG-R1-FINAL R3-01: typed public warnings, built only from fixed
@@ -639,5 +658,29 @@ fn human_status(r: &ResourceResult) -> &'static str {
             Execution::Failed => "FAILED",
             Execution::Indeterminate => "INDET",
         },
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::note_line;
+
+    /// #84 A4: files left on the target are reported without --verbose,
+    /// with their paths for an ordinary resource and without them for a
+    /// sensitive one; other notes stay verbose-only.
+    #[test]
+    fn leftover_notes_are_shown_without_verbose() {
+        let n = "left on the target (the next apply refuses until it is removed): /etc/app/.sinter-vtree.x";
+        assert_eq!(note_line(n, false, false).as_deref(), Some(n));
+        let red = note_line(n, true, false).unwrap();
+        assert!(red.starts_with("left on the target"), "{red}");
+        assert!(!red.contains("/etc/app"), "{red}");
+        assert_eq!(note_line("plain detail", false, false), None);
+        assert_eq!(note_line("plain detail", false, true).as_deref(), Some("plain detail"));
+        assert_eq!(note_line("plain detail", true, true).as_deref(), Some("<redacted>"));
+        assert_eq!(
+            note_line("needs root: x", true, false).as_deref(),
+            Some("needs root (details redacted)")
+        );
     }
 }
