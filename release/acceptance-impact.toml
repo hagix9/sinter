@@ -39,7 +39,9 @@ full_scope = [
   "src/engine.rs", "src/model.rs", "src/model/**", "src/resources.rs", "src/accounts.rs", "src/audit.rs", "src/ir.rs",
   "src/document.rs", "src/main.rs", "src/lib.rs",
   # SSH / observation core, platform detection, package-manager core, file-safety core (§6.3 full triggers)
-  "src/executor.rs", "src/obsbatch.rs", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
+  "src/executor.rs", "src/obsbatch.rs",
+  # the vendored, patched libssh2-sys (v1.18.0 A-D1; SSH core, a sensitive crate): every file selects the full scope
+  "vendor/libssh2-sys/**", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
