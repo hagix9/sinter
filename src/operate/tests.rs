@@ -7518,6 +7518,47 @@ fn bd1_crash_while_spending_leaves_no_partial_marker() {
     );
 }
 
+/// #85 §5: the claim and the cancellation of one approval compete for the
+/// same `used/<digest>` entry (claim: O_EXCL create; cancellation: exclusive
+/// link of a complete file). When the claim won, a later cancellation never
+/// replaces its marker, never records the run as cancelled and changes
+/// nothing; replays of it stay ignored.
+#[test]
+fn bd1_cancellation_after_the_claim_never_replaces_the_claim_marker() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    let r = e.runner();
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 1);
+    assert_eq!(e.ledger_count("claimed"), 1);
+    let marker = e.file(&format!("used/{}", d));
+    let claimed = std::fs::read(&marker).unwrap();
+    assert_ne!(claimed, b"cancelled");
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let _ = r.process_once();
+    let _ = r.process_once();
+    assert_eq!(
+        std::fs::read(&marker).unwrap(),
+        claimed,
+        "claim marker kept"
+    );
+    assert!(e.ledger_count("cancel_ignored") >= 1);
+    assert_eq!(e.ledger_count("cancelled"), 0);
+    assert_eq!(e.applies(), 1, "nothing ran again");
+    assert_ne!(run_state(&e, &d).expect("recorded")["state"], "cancelled");
+    let leftovers: Vec<_> = std::fs::read_dir(e.file("used"))
+        .unwrap()
+        .filter_map(|x| x.ok())
+        .map(|x| x.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "no temporary file left: {leftovers:?}"
+    );
+}
+
 /// #84: a real file-system error, no injected fault: the used directory is
 /// made immutable (`chflags uchg`; its mode is unchanged, so the store's
 /// layout check still accepts it) and the kernel refuses every new entry
