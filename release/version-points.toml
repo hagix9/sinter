@@ -200,6 +200,48 @@ paths = ["src/collect.rs", "src/collect_class.rs", "src/collect_format.rs", "src
 owner = "known"
 note = "v1.18.0 MIG collect/restore sources: comments naming the release a rule came with and container fixtures carrying a sinter_version value; reviewed at step 3"
 
+# ---- known: v1.18.0 development files naming the release a fact belongs to ----
+# Registered at the v1.18.0 RC preparation (step 2/3 review): comments, fixtures and
+# examples that name 1.18.0 (or the previous release) as stable facts. A file added
+# later fails the inventory until it is registered here or becomes a version point.
+[[point]]
+id = "H-v1180"
+paths = [
+  "examples/bundles/postgresql-pgdg17/04_initdb.yaml", "examples/migration/README.ja.md", "examples/migration/README.md", "examples/migration/recover-same-host.yaml",
+  "examples/migration/restore-new-host.yaml", "examples/recipes/README.ja.md", "examples/recipes/README.md", "examples/recipes/postgresql-pgdg17.yaml",
+  "plugins/first-party/README.md", "plugins/first-party/catalogs/apache-0.2.0.catalog.toml", "plugins/first-party/catalogs/nginx-0.1.0.catalog.toml", "plugins/first-party/profiles/apache-0.2.0.profile.toml",
+  "plugins/first-party/profiles/nginx-0.1.0.profile.toml", "release/acceptance/OD-MEASURE-HANDOFF.md", "release/acceptance/README.md", "release/acceptance/lib/acc_record.py",
+  "release/acceptance/mig/REQUIRED-FIVE.md", "release/acceptance/mig/test_check_measure_patch.py", "release/acceptance/mig/vm/PROVENANCE.txt", "release/acceptance/mig/vm/vm-a0-refusal.sh",
+  "release/acceptance/mig/vm/vm-a01-register.sh", "release/acceptance/mig/vm/vm-a11-a.sh", "release/acceptance/mig/vm/vm-a11-b.sh", "release/acceptance/mig/vm/vm-relabel.sh",
+  "release/acceptance/mig/vm/vm-sigkill.sh", "release/expected-skips.txt", "release/test-trusted-tmpdir.sh", "release/tunnel-smoke/README.md",
+  "release/verify-local.sh", "release/version-points.toml", "src/accounts.rs", "src/approval_snapshot.rs",
+  "src/approved_plan.rs", "src/audit.rs", "src/backup.rs", "src/bundle.rs",
+  "src/canonical.rs", "src/ctlfile.rs", "src/discover.rs", "src/document.rs",
+  "src/engine.rs", "src/executor.rs", "src/expressions.rs", "src/facts.rs",
+  "src/fakesys.rs", "src/ir.rs", "src/operate/approve.rs", "src/operate/mod.rs",
+  "src/operate/request.rs", "src/operate/tools.rs", "src/output.rs", "src/passwd_hash.rs",
+  "src/plugin/apache.rs", "src/plugin/apache_runtime.rs", "src/plugin/apache_tests.rs", "src/plugin/config_run.rs",
+  "src/plugin/describe.rs", "src/plugin/expand.rs", "src/plugin/fields.rs", "src/plugin/firewalld_020_tests.rs",
+  "src/plugin/include.rs", "src/plugin/install.rs", "src/plugin/manage.rs", "src/plugin/mod.rs",
+  "src/plugin/nginx.rs", "src/plugin/nginx_tests.rs", "src/plugin/osprofile.rs", "src/plugin/probe.rs",
+  "src/plugin/publish.rs", "src/plugin/publish_tests.rs", "src/plugin/reason.rs", "src/plugin/run.rs",
+  "src/plugin/run_tests.rs", "src/plugin/v2.rs", "src/plugin/v2_tests.rs", "src/probes.rs",
+  "src/probes/collect.rs", "src/probes/tests.rs", "src/project.rs", "src/registers.rs",
+  "src/resources.rs", "src/resources/template2.rs", "src/resources/template2_tests.rs", "src/result.rs",
+  "src/risk/approval.rs", "src/risk/engine.rs", "src/risk/p3_tests.rs", "src/risk/p4_tests.rs",
+  "src/risk/tests.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/securefile.rs",
+  "src/skills/tests.rs", "src/targetfs.rs", "src/targets.rs", "src/varschema.rs",
+  "src/varsfile.rs", "src/varsresolve.rs", "src/yaml.rs", "tests/audit.rs",
+  "tests/cli_approval_vars.rs", "tests/cli_backup_secret.rs", "tests/cli_environments.rs", "tests/common/exec_stub.rs",
+  "tests/discover_cli.rs", "tests/example_recipes.rs", "tests/expressions_e0.rs", "tests/facts_f1f4.rs",
+  "tests/fixtures/facts/README.md", "tests/fsvtree_script_real.rs", "tests/plugin_cli.rs", "tests/plugin_describe_cli.rs",
+  "tests/probes_f3.rs", "tests/probes_pg1a.rs", "tests/progress.rs", "tests/register_r1.rs",
+  "tests/remediation_r2.rs", "tests/sr1_snapshot.rs", "tests/template_control.rs", "tests/template_syntax.rs",
+  "tests/when_w1.rs"
+]
+owner = "known"
+note = "v1.18.0 development sources, fixtures, examples and acceptance records: version mentions are stable facts, reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
