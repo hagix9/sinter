@@ -45,3 +45,12 @@ libssh2 reads it.
   by hand at each release until the patch is removed.
 - Remove the patch when an upstream release offers a way to tell whether the
   exit status was received; then drop `[patch.crates-io]` from `Cargo.toml`.
+- The patched copy is what the build uses: `build.rs` links a system libssh2
+  only when `LIBSSH2_SYS_USE_PKG_CONFIG` is set (never set by Sinter's builds;
+  setting it would bypass the patch), and vcpkg only on MSVC targets. Its
+  `git submodule update --init` call, made because `libssh2/.git` is absent,
+  changes nothing (Sinter has no submodules; in a source archive it fails
+  and is ignored).
+- `src/executor.rs` test `the_libssh2_exit_status_patch_is_in_the_build`
+  fails if the patch line, the `[patch.crates-io]` entry or the path source
+  in `Cargo.lock` goes missing.

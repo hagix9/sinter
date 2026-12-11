@@ -6645,6 +6645,35 @@ mod tests {
         }
     }
 
+    /// A-D1: "no exit status received" is only distinguishable from exit 0
+    /// because the vendored libssh2 starts a channel's exit status at -1.
+    /// Guard the patch, the `[patch.crates-io]` entry and the path source.
+    #[test]
+    fn the_libssh2_exit_status_patch_is_in_the_build() {
+        let channel_c = include_str!("../vendor/libssh2-sys/libssh2/src/channel.c");
+        assert_eq!(
+            channel_c
+                .matches("session->open_channel->exit_status = -1;")
+                .count(),
+            1
+        );
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            manifest.contains("[patch.crates-io]\nlibssh2-sys = { path = \"vendor/libssh2-sys\" }")
+        );
+        let lock = include_str!("../Cargo.lock");
+        let entry = lock
+            .split("[[package]]")
+            .find(|p| p.contains("name = \"libssh2-sys\""))
+            .expect("libssh2-sys in Cargo.lock");
+        assert!(entry.contains("version = \"0.3.3\""), "{entry}");
+        assert!(
+            !entry.contains("source ="),
+            "libssh2-sys must come from the vendored path: {entry}"
+        );
+        assert!(!entry.contains("checksum ="), "{entry}");
+    }
+
     /// A-D1: the classification of everything a closed channel can report.
     #[test]
     fn remote_exit_classification_covers_every_report() {
