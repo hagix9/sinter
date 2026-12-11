@@ -7333,3 +7333,150 @@ fn mig_restore_fields_are_classified_by_the_tunnel_policy() {
         r
     );
 }
+
+// ---------------------------------------------------------------------------
+// B-D1 (Owner #83): a signed cancellation of an approval that is not running
+// is never lost to a storage failure, a crash or a replay. Once it is
+// accepted, the approval is never claimed; while it is not finished, no
+// approval is claimed (fail closed); finishing it is retried until done.
+// ---------------------------------------------------------------------------
+
+fn run_state(e: &Env, d: &str) -> Option<J> {
+    let store = e.open();
+    let runs = store.dir(layout::RUNS).unwrap();
+    super::runs::read_public(&runs, &e.acc, &d[..32])
+        .ok()
+        .map(|x| x.0)
+}
+
+/// The approval cannot be spent (ENOSPC/EACCES before the `cancelled` used
+/// marker exists): nothing is claimed in that pass, and the next pass
+/// finishes the cancellation instead of claiming the approval.
+#[test]
+fn bd1_cancel_spend_failure_never_lets_the_approval_run() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_spend_fail = true;
+    let _ = r.process_once();
+    assert_eq!(
+        e.applies(),
+        0,
+        "a cancellation that failed to be recorded must not let the approval run"
+    );
+    assert_eq!(e.ledger_count("claimed"), 0);
+    // The failure is gone: the next pass finishes the cancellation.
+    r.faults.cancel_spend_fail = false;
+    let _ = r.process_once();
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0, "the cancelled approval must never run");
+    assert_eq!(e.ledger_count("claimed"), 0);
+    let st = run_state(&e, &d).expect("the cancellation is recorded");
+    assert_eq!(st["state"], "cancelled");
+    assert_eq!(st["claimed"], false);
+    assert!(e.ledger_count("cancelled") >= 1);
+}
+
+/// The approval was spent but its run record could not be written: the
+/// approval never runs, and the record is completed by a later pass.
+#[test]
+fn bd1_cancel_record_failure_is_completed_later() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_record_fail = true;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    r.faults.cancel_record_fail = false;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    let st = run_state(&e, &d).expect("the cancellation record is completed");
+    assert_eq!(st["state"], "cancelled");
+    assert!(
+        e.ledger_count("cancelled") >= 1,
+        "the ledger records the cancellation"
+    );
+}
+
+/// The ledger could not be written: the cancellation stays effective and its
+/// ledger event is written by a later pass.
+#[test]
+fn bd1_cancel_ledger_failure_is_completed_later() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_ledger_fail = true;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    r.faults.cancel_ledger_fail = false;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    assert_eq!(run_state(&e, &d).expect("recorded")["state"], "cancelled");
+    assert!(
+        e.ledger_count("cancelled") >= 1,
+        "the ledger event is not lost"
+    );
+}
+
+/// The single-use marker of the cancellation could not be created after the
+/// approval was spent: a later pass finishes it once; replays change nothing.
+#[test]
+fn bd1_cancel_nonce_marker_failure_and_replays_are_idempotent() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_nonce_fail = true;
+    let _ = r.process_once();
+    assert_eq!(e.applies(), 0);
+    r.faults.cancel_nonce_fail = false;
+    let _ = r.process_once();
+    let n = e.ledger_count("cancelled");
+    assert!(n >= 1);
+    // Done: further passes (the same cancellation files are still there)
+    // add nothing and never claim.
+    let _ = r.process_once();
+    let _ = r.process_once();
+    assert_eq!(
+        e.ledger_count("cancelled"),
+        n,
+        "a finished cancellation is not processed again"
+    );
+    assert_eq!(e.applies(), 0);
+    assert_eq!(e.ledger_count("claimed"), 0);
+    assert_eq!(run_state(&e, &d).expect("recorded")["state"], "cancelled");
+}
+
+/// The runner "dies" after spending the approval for a cancellation, before
+/// the run record: after a restart the startup sweep does not call it
+/// claimed_no_run, the cancellation is finished, and nothing runs.
+#[test]
+fn bd1_restart_after_cancel_spend_finishes_the_cancellation() {
+    let e = env();
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    put_cancel(&e.file("approvals"), &valid_cancel(&d, &e.key2));
+    let mut r = e.runner();
+    r.faults.cancel_record_fail = true;
+    let _ = r.process_once();
+    drop(r);
+    let r2 = e.runner();
+    let swept = r2.sweep().unwrap();
+    assert!(
+        swept.iter().all(|(_, s)| s != "claimed_no_run"),
+        "a cancellation is not a claim: {swept:?}"
+    );
+    let _ = r2.process_once();
+    assert_eq!(e.applies(), 0);
+    assert_eq!(e.ledger_count("claimed"), 0);
+    let st = run_state(&e, &d).expect("recorded");
+    assert_eq!(st["state"], "cancelled");
+    assert_eq!(st["claimed"], false);
+}

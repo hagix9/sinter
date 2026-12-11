@@ -116,6 +116,25 @@ pub struct Faults {
     /// Recording the end of the resource stage fails (the last progress
     /// record only; every resource event before it is recorded).
     pub stage_end_fail: bool,
+    /// B-D1 storage failures of a signed cancellation (not running): the
+    /// approval's `cancelled` used marker cannot be created ...
+    pub cancel_spend_fail: bool,
+    /// ... the cancelled run record cannot be written ...
+    pub cancel_record_fail: bool,
+    /// ... the ledger `cancelled` append fails ...
+    pub cancel_ledger_fail: bool,
+    /// ... the cancellation's single-use (nonce) marker cannot be created.
+    pub cancel_nonce_fail: bool,
+}
+
+/// Content of the used marker a cancellation writes (a claim writes none).
+const CANCELLED_MARKER: &[u8] = b"cancelled";
+
+/// Whether the used marker of `digest` was written by a cancellation. A
+/// marker that cannot be read is an error (never taken as either).
+fn used_marker_is_cancel(used: &Dir, digest: &str) -> Result<bool> {
+    let (b, _) = used.read(digest, 64)?;
+    Ok(b == CANCELLED_MARKER)
 }
 
 /// A live configuration read for one decision.
@@ -349,6 +368,12 @@ impl Runner {
             }
             let id = runs::run_id_of(&n);
             if runs_dir.exists(&id)? {
+                continue;
+            }
+            // B-D1: a marker a cancellation wrote is not a claim. Its pending
+            // cancellation finishes the record (it is processed again);
+            // nothing was claimed and nothing ran.
+            if used_marker_is_cancel(&used, &n)? {
                 continue;
             }
             RunWriter::create(
@@ -1223,10 +1248,11 @@ impl Runner {
                 return Ok(());
             }
         };
-        // Single use.
-        if !cdir.create_excl(nonce, digest.as_bytes(), 0o600, None)? {
-            return Ok(());
-        }
+        // B-D1 (Owner #83): the single-use (nonce) marker is written LAST,
+        // after every effect of the cancellation is durable. A storage
+        // failure or a crash before it leaves the cancellation pending: the
+        // next pass processes it again, idempotently, and no approval is
+        // claimed meanwhile (`cancelled_before_claim` fails closed).
         let skip = b["skip_handlers"].as_bool().unwrap_or(false);
         if let Some((_, stop)) = running {
             stop.skip_handlers.store(skip, Ordering::SeqCst);
@@ -1235,43 +1261,101 @@ impl Runner {
                 "cancel_requested",
                 json!({"run_id": run_id, "approval_digest": digest, "key_sha256": v[0].fingerprint, "skip_handlers": skip, "nonce": nonce}),
             )?;
-            return Ok(());
-        }
-        let used = self.used()?;
-        if used.create_excl(&digest, b"cancelled", 0o600, None)? {
-            // Approved but not claimed: spent so that it can never run.
-            let runs_dir = self.store.dir(layout::RUNS)?;
-            let reason = "cancelled by the Owner before it was claimed; nothing ran";
-            let w = RunWriter::create(
-                &runs_dir,
-                &run_id,
-                self.store.acc.runview_gid,
-                self.store.acc.runner_gid,
-                json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
-                       "state": "cancelled", "claimed": false, "reason": reason}),
-            )?;
-            // Who cancelled: full view only (audit M-2).
-            w.results(
-                &json!({"run_id": run_id, "state": "cancelled", "reason": reason}),
-                &json!({"run_id": run_id, "state": "cancelled", "reason": reason, "cancelled_by": v[0].principal}),
-            )?;
-            self.ledger.append(
-                "cancelled",
-                json!({"run_id": run_id, "approval_digest": digest, "key_sha256": v[0].fingerprint, "nonce": nonce}),
-            )?;
         } else {
+            self.cancel_unclaimed(&digest, &run_id, &req, &v[0], nonce)?;
+        }
+        #[cfg(test)]
+        if self.faults.cancel_nonce_fail {
+            return Err(err("cancel: simulated storage failure (nonce marker)"));
+        }
+        cdir.create_excl(nonce, digest.as_bytes(), 0o600, None)?;
+        Ok(())
+    }
+
+    /// The effects of a verified cancellation of an approval that is not
+    /// running in this process, each idempotent so that a pending
+    /// cancellation can be processed again after a failure or a crash:
+    ///
+    /// 1. spend the approval: the `cancelled` used marker is created with
+    ///    O_EXCL, the same name a claim creates, so exactly one of the two
+    ///    wins; a marker that already says `cancelled` is ours (an earlier
+    ///    attempt);
+    /// 2. the run record `cancelled`, `claimed: false` (created, or completed
+    ///    when an earlier attempt left it);
+    /// 3. the ledger event (at least once: a retry after a ledger failure
+    ///    writes it again, with the same nonce).
+    ///
+    /// A marker of a claim (anything but `cancelled`) means the run was
+    /// claimed first: the cancellation is ignored, as before.
+    fn cancel_unclaimed(
+        &self,
+        digest: &str,
+        run_id: &str,
+        req: &Request,
+        by: &sshsig::Verified,
+        nonce: &str,
+    ) -> Result<()> {
+        let used = self.used()?;
+        #[cfg(test)]
+        if self.faults.cancel_spend_fail {
+            return Err(err("cancel: simulated storage failure (used marker)"));
+        }
+        let ours = used.create_excl(digest, CANCELLED_MARKER, 0o600, None)?
+            || used_marker_is_cancel(&used, digest)?;
+        if !ours {
             self.ledger.append(
                 "cancel_ignored",
                 json!({"run_id": run_id, "approval_digest": digest, "reason": "the run was already claimed and is not running in this process (finished or interrupted)", "nonce": nonce}),
             )?;
+            return Ok(());
         }
+        // Approved but not claimed: spent so that it can never run.
+        let runs_dir = self.store.dir(layout::RUNS)?;
+        let reason = "cancelled by the Owner before it was claimed; nothing ran";
+        #[cfg(test)]
+        if self.faults.cancel_record_fail {
+            return Err(err("cancel: simulated storage failure (run record)"));
+        }
+        let state = json!({"schema": "sinter-run-state/1", "approval_digest": digest, "request_id": req.request_id,
+                           "state": "cancelled", "claimed": false, "reason": reason});
+        let w = if runs_dir.exists(run_id)? {
+            let w = RunWriter::open(&runs_dir, run_id, self.store.acc.runview_gid)?;
+            if w.state()["state"] != "cancelled" {
+                w.set(state)?;
+            }
+            w
+        } else {
+            RunWriter::create(
+                &runs_dir,
+                run_id,
+                self.store.acc.runview_gid,
+                self.store.acc.runner_gid,
+                state,
+            )?
+        };
+        // Who cancelled: full view only (audit M-2).
+        w.results(
+            &json!({"run_id": run_id, "state": "cancelled", "reason": reason}),
+            &json!({"run_id": run_id, "state": "cancelled", "reason": reason, "cancelled_by": by.principal}),
+        )?;
+        #[cfg(test)]
+        if self.faults.cancel_ledger_fail {
+            return Err(err("cancel: simulated storage failure (ledger)"));
+        }
+        self.ledger.append(
+            "cancelled",
+            json!({"run_id": run_id, "approval_digest": digest, "key_sha256": by.fingerprint, "nonce": nonce}),
+        )?;
         Ok(())
     }
 
     /// Every pending signed cancellation in `approvals/`. Errors are
-    /// reported and never stop the caller.
-    pub fn process_cancels(&self, appr: &Dir, running: Option<(&str, &Arc<StopControl>)>) {
-        let Ok(names) = appr.list() else { return };
+    /// reported and never stop the caller; the result says whether every
+    /// pending cancellation was processed (false: at least one failed or
+    /// `approvals/` could not be listed, and stays pending).
+    pub fn process_cancels(&self, appr: &Dir, running: Option<(&str, &Arc<StopControl>)>) -> bool {
+        let Ok(names) = appr.list() else { return false };
+        let mut clean = true;
         for n in names {
             if let Some(nonce) = n
                 .strip_prefix("cancel-")
@@ -1279,6 +1363,7 @@ impl Runner {
             {
                 if super::is_hex(nonce, 32) {
                     if let Err(e) = self.handle_cancel(appr, nonce, running) {
+                        clean = false;
                         eprintln!(
                             "sinter runner: cancellation {}: {}",
                             nonce,
@@ -1288,12 +1373,19 @@ impl Runner {
                 }
             }
         }
+        clean
     }
 
     /// Process the pending cancellations and say whether `digest` is now
-    /// spent by one (it is then never claimed).
+    /// spent by one (it is then never claimed). Fails closed (B-D1): when a
+    /// pending cancellation could not be processed, its target may be this
+    /// approval, so nothing is claimed in this pass.
     fn cancelled_before_claim(&self, appr: &Dir, digest: &str) -> Result<bool> {
-        self.process_cancels(appr, None);
+        if !self.process_cancels(appr, None) {
+            return Err(err(
+                "a signed cancellation could not be processed; no approval is claimed until it is (nothing was claimed; retried next pass)",
+            ));
+        }
         self.used()?.exists(digest)
     }
 
