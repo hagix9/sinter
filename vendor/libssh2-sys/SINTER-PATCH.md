@@ -30,7 +30,8 @@ The package is extracted unchanged except for the changes listed below, this
 file, and the removal of files the build does not read. `build.rs` compiles
 only `libssh2/src/*.c` with `libssh2/include`, and reads
 `libssh2/src/libssh2_config_cmake.h.in` and `libssh2/libssh2.pc.in`; removed
-from `libssh2/`: `CMakeLists.txt`, `Makefile.am`, `NEWS`, `README.md`,
+from `libssh2/`: `.clang-tidy.yml`, `.editorconfig`, `.github`, `.gitignore`,
+`CMakeLists.txt`, `Makefile.am`, `NEWS`, `README.md`,
 `acinclude.m4`, `appveyor.sh`, `appveyor.yml`, `cmake`, `configure.ac`,
 `docs`, `example`, `libssh2-style.el`, `m4`, `os400`, `scripts`, `tests`
 (its OpenSSH test fixtures include throwaway private keys), `vms`. Every
