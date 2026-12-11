@@ -407,13 +407,34 @@ All notable changes to Sinter are documented in this file.
   never changed, dependents and handlers do not run, nothing is rerun). The bundled libssh2
   (`libssh2-sys` 0.3.3, vendored under `vendor/libssh2-sys` and applied with `[patch.crates-io]`)
   starts a channel's exit status at -1 so that "no exit status received" can be told from exit 0;
-  see `vendor/libssh2-sys/SINTER-PATCH.md`. Affected: every earlier release (v0.1.0 to v1.17.1).
+  see `vendor/libssh2-sys/SINTER-PATCH.md`. The same holds when the server reports two different
+  exit statuses, a malformed exit status or exit signal, or a signal name that is not printable
+  ASCII (the `ssh2` crate read a name that is not UTF-8 as "no signal", so `exit-status 0` next to
+  it was a success); the same rules apply to the probes Sinter runs while connecting. Sinter is
+  built only with the bundled, patched libssh2: `LIBSSH2_SYS_USE_PKG_CONFIG` is a build error, the
+  vcpkg lookup is gone, and Sinter refuses to connect unless the linked libssh2 carries the patch
+  (an unpatched libssh2 cannot be linked). Affected: every earlier release (v0.1.0 to v1.17.1).
 - **A signed cancellation of a tunnel apply is never lost to a storage failure (v1.18.0 B-D1).**
   The cancellation's nonce was marked used before the approval was spent and the run record and
   ledger were written; a write failure in between left the approval claimable and the resent
   cancellation ignored. The nonce is now marked last, every step is idempotent and retried on the
-  next pass, and the runner claims nothing while a cancellation cannot be processed. A cancellation
-  of a run that has already started still only requests a stop. Affected: v1.17.0, v1.17.1.
+  next pass, and the runner claims nothing while a cancellation cannot be processed. The approval is
+  spent with a used marker published from a complete temporary file, so a crash or a failed write
+  can no longer leave an empty or partial marker that read as a claim (the cancellation was then
+  recorded as ignored and the run as claimed without a run, although nothing had been claimed). A
+  cancellation of a run that has already started still only requests a stop. Affected: v1.17.0,
+  v1.17.1.
+- **A refusal whose run record could not be written is completed later (v1.18.0).** The approval
+  was never run, but it was shown as `approved` / `queued` with no `refused` ledger entry; the next
+  runner pass now writes the record and the ledger entry.
+- **A signature or cancellation that was published says so when only its ledger entry fails
+  (v1.18.0).** `sinter approve` reported a plain failure although the approval was published and
+  the runner would execute it; the error now says that it was published, that it will run unless
+  cancelled, and not to sign again (the same for a second signature and a cancellation).
+- **Files left on the target are reported without `--verbose` (v1.18.0).** A staging directory or
+  validation tree a plugin publication could not remove was listed only in verbose output (the
+  next apply still refused until it was removed); it is now always shown, with the paths redacted
+  for a sensitive resource.
 - **An unreadable run record is shown as unknown (v1.18.0 B-D2).** `sinter_get_request`,
   `sinter_list_runs`, `sinter runs list` and the approver's list showed a request whose run record
   could not be read as `queued` or `approved`; they now show it as unknown.
@@ -424,6 +445,12 @@ All notable changes to Sinter are documented in this file.
 
 ### Security
 
+- **Dependency updates for RustSec advisories (v1.18.0).** `serde_json` 1.0.151 → 1.0.157
+  (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659), `p521` 0.14.0 → 0.14.1
+  (RUSTSEC-2026-0662), and `serde` / `serde_core` / `serde_derive` 1.0.229 (yanked) → 1.0.230. No
+  other dependency changed. Sinter does not enable `serde_json`'s `raw_value` feature, has no map
+  with `bool` keys and does not sign with `p521` (it is only reachable through `age`'s HPKE, and
+  `ecdsa` is not in the dependency tree), so the advisories were not reachable in Sinter.
 - **Backups that overlap known secrets are refused (v1.18.0 MIG-BACKUP-SAFETY, DESIGN §4.12).** `plan` and `apply`
   refuse (exit 2, `backup_covers_secret`) a recipe whose `backup.paths` entry is, contains or lies
   inside a known secret, before anything is contacted and before any copy, secret read,
