@@ -79,9 +79,14 @@ dependents and handlers not run, never re-run), never as success
      protocol errors upstream reports are kept;
    - a previous name is freed only once the new one is allocated; on an
      allocation failure the previous name is kept and the session reports the
-     error.
+     error;
+   - (#85, D-85-1, level 3) on an allocation failure the exit status is also
+     set to -2 (unknown). Upstream, and level 2, recorded nothing: when the
+     request had `want_reply` set, the reply sent afterwards overwrote the
+     error code, so an earlier exit-status 0 read as a normal exit although a
+     signal had been reported. -2 is never replaced by a later exit-status.
 4. `libssh2/src/channel.c`: `int libssh2_sinter_exit_patch_level(void)`
-   returns `2`; `lib.rs` declares it. Sinter calls it before every SSH
+   returns `3` (2 before #85 D-85-1); `lib.rs` declares it. Sinter calls it before every SSH
    connection (`src/executor.rs`, `require_patched_libssh2`) and refuses to
    connect unless it returns the level it requires. A libssh2 without these
    patches does not define the function, so Sinter cannot be linked against

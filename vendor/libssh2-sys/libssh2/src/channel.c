@@ -2881,5 +2881,5 @@ int libssh2_channel_signal_ex(LIBSSH2_CHANNEL *channel,
 int libssh2_sinter_exit_patch_level(void);
 int libssh2_sinter_exit_patch_level(void)
 {
-    return 2;
+    return 3;
 }

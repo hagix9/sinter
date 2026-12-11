@@ -1218,9 +1218,16 @@ ssh2_packet_add_jump_point1:
                                       channelp->local.id,
                                       channelp->remote.id));
                         }
-                        else
+                        else {
+                            /* Sinter patch (SINTER-PATCH.md, D-85-1): the
+                               reported signal could not be kept, so the
+                               outcome is unknown (-2) even if the error code
+                               is lost later (a want_reply reply below
+                               overwrites rc) and an exit-status 0 follows. */
+                            channelp->exit_status = -2;
                             rc = ssh2_err(session, LIBSSH2_ERROR_ALLOC,
                                           "exit signal alloc error");
+                        }
                     }
                 }
 

@@ -410,10 +410,12 @@ All notable changes to Sinter are documented in this file.
   see `vendor/libssh2-sys/SINTER-PATCH.md`. The same holds when the server reports two different
   exit statuses, a malformed exit status or exit signal, or a signal name that is not printable
   ASCII (the `ssh2` crate read a name that is not UTF-8 as "no signal", so `exit-status 0` next to
-  it was a success); the same rules apply to the probes Sinter runs while connecting. Sinter is
+  it was a success), or when libssh2 cannot allocate the reported signal name (the reply to a
+  request with `want_reply` set used to hide that error, so an `exit-status 0` from the same
+  server read as success; D-85-1); the same rules apply to the probes Sinter runs while connecting. Sinter is
   built only with the bundled, patched libssh2: `LIBSSH2_SYS_USE_PKG_CONFIG` is a build error, the
   vcpkg lookup is gone, and Sinter refuses to connect unless the linked libssh2 carries the patch
-  (an unpatched libssh2 cannot be linked). Affected: every earlier release (v0.1.0 to v1.17.1).
+  (level 3; an unpatched libssh2 cannot be linked). Affected: every earlier release (v0.1.0 to v1.17.1).
 - **A signed cancellation of a tunnel apply is never lost to a storage failure (v1.18.0 B-D1).**
   The cancellation's nonce was marked used before the approval was spent and the run record and
   ledger were written; a write failure in between left the approval claimable and the resent

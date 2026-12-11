@@ -1380,7 +1380,7 @@ const SSH_SETUP_BUDGET_SECS: u64 = 60;
 
 /// The patch level of the bundled libssh2 (vendor/libssh2-sys/SINTER-PATCH.md)
 /// that Sinter's exit classification relies on.
-const LIBSSH2_SINTER_PATCH_LEVEL: std::os::raw::c_int = 2;
+const LIBSSH2_SINTER_PATCH_LEVEL: std::os::raw::c_int = 3;
 
 /// Refuse to use SSH unless the linked libssh2 is the bundled one carrying the
 /// Sinter exit-status patches (A-D1, Owner #84 H-01). An unpatched libssh2
@@ -6731,12 +6731,42 @@ mod tests {
                 .count(),
             2
         );
+        assert!(
+            channel_c.contains("int libssh2_sinter_exit_patch_level(void)\n{\n    return 3;\n}")
+        );
         let packet_c = include_str!("../vendor/libssh2-sys/libssh2/src/packet.c");
         assert_eq!(
             packet_c.matches("Sinter patch (SINTER-PATCH.md)").count(),
             3
         );
-        assert_eq!(packet_c.matches("channelp->exit_status = -2;").count(), 2);
+        assert_eq!(packet_c.matches("channelp->exit_status = -2;").count(), 3);
+        // D-85-1 (Owner #85): when the signal name cannot be allocated, the
+        // outcome is marked unknown before the error code can be lost (the
+        // want_reply reply overwrites rc), and a later exit-status (even 0)
+        // cannot replace -2 because it differs from the recorded value.
+        let alloc_branch = packet_c
+            .split("Sinter patch (SINTER-PATCH.md, D-85-1)")
+            .nth(1)
+            .expect("D-85-1 patch in packet.c");
+        let mark = alloc_branch
+            .find("channelp->exit_status = -2;")
+            .expect("-2 on allocation failure");
+        let err = alloc_branch
+            .find("\"exit signal alloc error\"")
+            .expect("allocation error kept");
+        assert!(mark < err);
+        assert!(
+            alloc_branch
+                .find("if(want_reply)")
+                .expect("want_reply after")
+                > err
+        );
+        assert_eq!(
+            packet_c
+                .matches("(channelp->exit_status != -1 &&\n                                channelp->exit_status != sinter_new_status))")
+                .count(),
+            1
+        );
         assert_eq!(packet_c.matches("sinter_sig[sinter_i] = '?';").count(), 1);
         // #84: the bundled libssh2 is the libssh2-sys 0.3.4 snapshot (upstream
         // master 373022ad, with the 2026 CVE fixes), not the older 1.11.1 base.
