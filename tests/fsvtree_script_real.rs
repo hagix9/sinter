@@ -202,7 +202,7 @@ fn real_make_put_discard_round_trip() {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, [t.name.clone()]);
+        assert_eq!(names, [t.name.as_str()]);
         let o = discard(&sh, &t);
         assert_eq!(o.code, 0, "{}: {:?}", sh, o.stderr);
         assert_eq!(parse_cleanup(&out_of(&o)), Cleanup::Clean);
