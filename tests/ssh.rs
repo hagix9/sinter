@@ -1412,7 +1412,7 @@ fn ssh_exec_failure_classification_exact() {
 /// A-D1 (Owner #83), executor level: a remote command killed by any signal is
 /// never a successful exit. OpenSSH names only some signals in exit-signal
 /// (TERM, KILL, ...); for the others (BUS, XFSZ, SYS, XCPU) it sends
-/// "SIG@openssh.com", which v1.18.0 RC 812ac232 turned into exit 0. Plain
+/// "SIG@openssh.com", which Sinter used to turn into exit 0 (A-D1). Plain
 /// exits keep their codes.
 #[test]
 fn ssh_a_d1_signal_exits_are_never_success() {
