@@ -1964,3 +1964,37 @@ fn mig_r1_rebuilt_host_recovery_recipe() {
     assert_eq!(exit(&r), 2);
     assert!(err_msg(&r).contains("machine-id"), "{}", err_msg(&r));
 }
+
+/// C-20 (Owner #83): a staging directory that cannot be removed after a
+/// failed restore is reported with the failure, not silently left.
+#[test]
+fn c20_a_staging_directory_that_cannot_be_removed_is_reported() {
+    let fx = fx();
+    let (a, _) = basic(&fx);
+    let ct = std::fs::read(&a).unwrap();
+    // A truncated artifact fails after the staging directory was made.
+    let p = fx.dir.path().join("t.age");
+    crate::securefile::create_exclusive(&p, &ct[..ct.len() - 1], 0o600).unwrap();
+    let (d, _) = cf::sha256_reader(&ct[..ct.len() - 1]).unwrap();
+    super::FAIL_STAGING_REMOVE.with(|f| f.set(true));
+    let r = run(&fx, &args(&fx, &p, Some(&d)));
+    super::FAIL_STAGING_REMOVE.with(|f| f.set(false));
+    assert_eq!(exit(&r), 2);
+    let m = err_msg(&r);
+    assert!(
+        m.contains("could not be removed"),
+        "the cleanup failure is reported: {m}"
+    );
+    assert!(m.contains("remove it by hand"), "{m}");
+    let left = staging_left(&fx);
+    assert_eq!(left.len(), 1, "the report matches what is left: {left:?}");
+    for n in left {
+        std::fs::remove_dir_all(fx.dir.path().join(n)).unwrap();
+    }
+    assert!(!fx.dir.path().join("out").exists());
+    // Without the failure: removed and not mentioned.
+    let r2 = run(&fx, &args(&fx, &p, Some(&d)));
+    assert_eq!(exit(&r2), 2);
+    assert!(!err_msg(&r2).contains("could not be removed"));
+    assert!(staging_left(&fx).is_empty());
+}

@@ -892,16 +892,33 @@ impl Drop for SignalGuard {
     }
 }
 
+/// The error of a handled interruption. Whether the staging directory was
+/// removed is added from its cleanup outcome (C-20), never assumed.
+const INTERRUPTED_MESSAGE: &str = "interrupted; nothing was published";
+
 fn check_interrupted() -> Result<()> {
     if INTERRUPTED.load(Ordering::SeqCst) {
-        return Err(failure(
-            "interrupted; the staging directory was removed and nothing was published",
-        ));
+        return Err(failure(INTERRUPTED_MESSAGE));
     }
     Ok(())
 }
 
-/// The staging directory; removed on drop unless published.
+thread_local! {
+    /// The outcome of the last removal of an unpublished staging directory
+    /// (C-20, Owner #83): `Ok` when it is gone, otherwise what is left.
+    /// Taken by `restore_recipe_with`, which reports it with the result.
+    static STAGING_CLEANUP: std::cell::RefCell<Option<std::result::Result<(), String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the staging directory cannot be removed.
+    pub(crate) static FAIL_STAGING_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The staging directory; removed on drop unless published. The outcome of
+/// the removal is recorded, never dropped (C-20).
 struct Staging {
     path: PathBuf,
     armed: bool,
@@ -910,7 +927,24 @@ struct Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         if self.armed {
-            let _ = std::fs::remove_dir_all(&self.path);
+            #[cfg(test)]
+            let removed = if FAIL_STAGING_REMOVE.with(|f| f.get()) {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::remove_dir_all(&self.path)
+            };
+            #[cfg(not(test))]
+            let removed = std::fs::remove_dir_all(&self.path);
+            let outcome = match removed {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!(
+                    "the staging directory {} could not be removed ({:?}); it may hold restored files and secrets: remove it by hand",
+                    sanitize_line(&self.path.display().to_string()),
+                    e.kind()
+                )),
+            };
+            STAGING_CLEANUP.with(|c| *c.borrow_mut() = Some(outcome));
         }
     }
 }
@@ -1273,11 +1307,34 @@ pub fn restore_recipe(args: &RestoreArgs, io: &mut Io<'_>) -> Result<u8> {
 }
 
 /// [`restore_recipe`] with an explicit allow-list source (crate-private seam).
+/// The result of the restore and the cleanup of its staging directory are
+/// separate facts (C-20): a staging directory that could not be removed is
+/// added to the error, and a handled interruption says whether it was.
 pub(crate) fn restore_recipe_with(
     args: &RestoreArgs,
     io: &mut Io<'_>,
     allow: &AllowListSource,
 ) -> Result<u8> {
+    STAGING_CLEANUP.with(|c| c.borrow_mut().take());
+    let result = restore_recipe_body(args, io, allow);
+    let cleanup = STAGING_CLEANUP.with(|c| c.borrow_mut().take());
+    match (result, cleanup) {
+        (Err(mut e), Some(Err(left))) => {
+            e.message = format!("{}; {}", e.message, left);
+            Err(e)
+        }
+        (Err(mut e), Some(Ok(()))) if e.message == INTERRUPTED_MESSAGE => {
+            e.message = format!("{}; the staging directory was removed", e.message);
+            Err(e)
+        }
+        // A success never leaves an armed staging directory; should one have
+        // been left, the run does not end as a plain success.
+        (Ok(_), Some(Err(left))) => Err(failure(left)),
+        (r, _) => r,
+    }
+}
+
+fn restore_recipe_body(args: &RestoreArgs, io: &mut Io<'_>, allow: &AllowListSource) -> Result<u8> {
     // ---- usage checks, before anything is opened ----
     let exp_sha = match &args.expect_sha256 {
         Some(s) if is_hex(s, 64) => Some(s.to_ascii_lowercase()),
