@@ -168,6 +168,19 @@ pub fn parse_cleanup(out: &Output) -> Cleanup {
     Cleanup::Unknown
 }
 
+/// The cleanup a script reported together with its exit `code` (0 or 5),
+/// trusted only when the two agree (C-06, Owner #83): 5 means a second name
+/// remains or the state is unknown, 0 means neither. A missing, repeated or
+/// unparsable CLEANUP line is already `Unknown` (`parse_cleanup`).
+pub fn agreed_cleanup(code: i32, out: &Output) -> Cleanup {
+    let cleanup = parse_cleanup(out);
+    if (code == 5) != cleanup.needs_attention() {
+        Cleanup::Unknown
+    } else {
+        cleanup
+    }
+}
+
 /// A staging directory the script made and left in place for the next step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Staged {
@@ -419,5 +432,60 @@ mod tests {
         // Control characters are not carried into a message.
         let o = out("", "REJECT: x\u{1b}[31my\n");
         assert!(!reject_reason(&o).unwrap().contains('\u{1b}'));
+    }
+
+    /// C-06 (Owner #83): a discard answer whose exit code and CLEANUP line
+    /// contradict each other, or whose CLEANUP line is missing, repeated,
+    /// truncated or not understood, is never taken as a clean discard.
+    #[test]
+    fn discard_answers_must_agree_with_the_exit_code() {
+        let p = "/srv/.sinter-stage.abcdefgh";
+        // Agreeing answers are taken as they are.
+        assert_eq!(
+            agreed_cleanup(0, &out("CLEANUP:clean\n", "")),
+            Cleanup::Clean
+        );
+        assert_eq!(
+            agreed_cleanup(0, &out(&format!("CLEANUP:left:{p}\n"), "")),
+            Cleanup::Left(p.to_string())
+        );
+        assert_eq!(
+            agreed_cleanup(5, &out(&format!("CLEANUP:link-remains:{p}\n"), "")),
+            Cleanup::LinkRemains(p.to_string())
+        );
+        assert_eq!(
+            agreed_cleanup(5, &out("CLEANUP:unknown\n", "")),
+            Cleanup::Unknown
+        );
+        // Contradictions.
+        assert_eq!(
+            agreed_cleanup(5, &out("CLEANUP:clean\n", "")),
+            Cleanup::Unknown
+        );
+        assert_eq!(
+            agreed_cleanup(5, &out(&format!("CLEANUP:left:{p}\n"), "")),
+            Cleanup::Unknown
+        );
+        assert_eq!(
+            agreed_cleanup(0, &out(&format!("CLEANUP:link-remains:{p}\n"), "")),
+            Cleanup::Unknown
+        );
+        assert_eq!(
+            agreed_cleanup(0, &out("CLEANUP:unknown\n", "")),
+            Cleanup::Unknown
+        );
+        // Missing, repeated, garbled, truncated.
+        assert_eq!(agreed_cleanup(0, &out("", "")), Cleanup::Unknown);
+        assert_eq!(
+            agreed_cleanup(0, &out("CLEANUP:clean\nCLEANUP:clean\n", "")),
+            Cleanup::Unknown
+        );
+        assert_eq!(
+            agreed_cleanup(0, &out("CLEANUP:cleanish\n", "")),
+            Cleanup::Unknown
+        );
+        let mut t = out("CLEANUP:clean\n", "");
+        t.stdout_truncated = true;
+        assert_eq!(agreed_cleanup(0, &t), Cleanup::Unknown);
     }
 }

@@ -1310,9 +1310,11 @@ impl TargetFs {
         let a = crate::fsvtree::discard_args(tree);
         match self.fsvtree_run(&a, None) {
             Ok(out) => match out.completion {
-                Completion::Exited(0) | Completion::Exited(5) => {
-                    crate::fsvtree::parse_cleanup(&out)
-                }
+                // C-06: the exit code and the CLEANUP line must agree.
+                Completion::Exited(c @ (0 | 5)) => match crate::fsstage::agreed_cleanup(c, &out) {
+                    Cleanup::LinkRemains(_) => Cleanup::Unknown,
+                    other => other,
+                },
                 _ => Cleanup::Unknown,
             },
             Err(_) => Cleanup::Unknown,
@@ -3704,9 +3706,8 @@ impl TargetFs {
         ];
         match self.fsstage_run(a, None, staged.sensitive) {
             Ok(out) => match out.completion {
-                Completion::Exited(0) | Completion::Exited(5) => {
-                    crate::fsstage::parse_cleanup(&out)
-                }
+                // C-06: the exit code and the CLEANUP line must agree.
+                Completion::Exited(c @ (0 | 5)) => crate::fsstage::agreed_cleanup(c, &out),
                 _ => Cleanup::Unknown,
             },
             Err(_) => Cleanup::Unknown,
