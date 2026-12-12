@@ -65,33 +65,73 @@ EMULATED = {"qemu", "bochs"}  # systemd-detect-virt: "qemu" = QEMU without KVM a
 
 
 def platform(lines):
-    """local_timing.execution from the '== platform' section, or unknown."""
-    try:
-        n = lines.index("== platform")
-    except ValueError:
-        return {"classification": "unknown", "observed": None,
+    """local_timing.execution from the '== platform' section, or unknown.
+
+    v1.18.1 P2-L03: exactly one section with exactly one non-empty "machine", "vm" and "container"
+    line each and nothing else; a repeated section or key, an extra or malformed line, or a machine
+    that contradicts the '== host' section's `uname -m` makes the classification unknown, with the
+    problems listed. The classification is only what systemd-detect-virt reports: it does not
+    establish how the CPU executes the gate (hardware-assisted or translated) or its performance."""
+    starts = [i for i, line in enumerate(lines) if line == "== platform"]
+    if not starts:
+        return {"classification": "unknown", "observed": None, "problems": [],
                 "source": "the gate log has no '== platform' section (logs before v1.18.1)"}
-    obs = {}
-    for line in lines[n + 1:]:
+    problems, obs = [], {}
+    if len(starts) > 1:
+        problems.append("%d '== platform' sections" % len(starts))
+    for line in lines[starts[0] + 1:]:
         if line.startswith("== "):
             break
-        k, _, v = line.strip().partition(" ")
-        if k in ("machine", "vm", "container") and k not in obs:
-            obs[k] = v.strip() or "unknown"
+        k, sep, v = line.partition(" ")
+        if k not in ("machine", "vm", "container") or not sep:
+            problems.append("unexpected line in the platform section: %r" % line[:80])
+        elif k in obs:
+            problems.append("%s reported twice" % k)
+        elif not re.fullmatch(r"[A-Za-z0-9_.-]+", v):
+            problems.append("%s answer is empty or malformed: %r" % (k, v[:80]))
+            obs[k] = "unknown"
+        else:
+            obs[k] = v
+    for k in ("machine", "vm", "container"):
+        if k not in obs:
+            problems.append("%s not reported" % k)
+    host = host_machine(lines)
+    if host and obs.get("machine") not in (None, "unknown") and obs["machine"] != host:
+        problems.append("machine %s contradicts the host section (%s)" % (obs["machine"], host))
     vm, ct = obs.get("vm", "unknown"), obs.get("container", "unknown")
-    if ct not in ("none", "unknown"):
+    if problems or "unknown" in (vm, ct, obs.get("machine", "unknown")):
+        cls = "unknown"
+    elif ct != "none":
         cls = "container"
-    elif vm == "none" and ct == "none":
+    elif vm == "none":
         cls = "native"
-    elif vm in VIRTUALIZED and ct == "none":
+    elif vm in VIRTUALIZED:
         cls = "virtualized"
-    elif vm in EMULATED and ct == "none":
+    elif vm in EMULATED:
         cls = "emulated"
     else:
         cls = "unknown"
     return {"classification": cls, "observed": {k: obs.get(k, "unknown") for k in ("machine", "vm", "container")},
+            "problems": problems,
             "source": "gate log '== platform' (systemd-detect-virt and uname -m in the gate host)",
+            "cpu_execution": "not determined: systemd-detect-virt reports the detected hypervisor or container only, "
+                             "not whether the CPU is hardware-assisted or translated, nor its performance",
             "note": "the hypervisor's own host architecture is not observable from the gate host"}
+
+
+def host_machine(lines):
+    """the `uname -m` line of the '== host' section (a bare word, not KEY=value), or None."""
+    try:
+        n = lines.index("== host")
+    except ValueError:
+        return None
+    words = []
+    for line in lines[n + 1:]:
+        if line.startswith("== "):
+            break
+        if re.fullmatch(r"[A-Za-z0-9_]+", line):
+            words.append(line)
+    return words[0] if len(words) == 1 else None
 
 
 def tparse(v):

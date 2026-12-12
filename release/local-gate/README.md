@@ -71,7 +71,7 @@ published record exactly. `local_timing.execution` (v1.18.1) is what the log's
 `== platform` section observed in the gate host (`uname -m`,
 `systemd-detect-virt --vm` / `--container`), classified as `native`,
 `virtualized`, `emulated`, `container` or `unknown`; a log without that section
-(every log before v1.18.1) records `unknown`. Nothing is assumed.
+(every log before v1.18.1) records `unknown`. Nothing is assumed. P2-L03: a repeated section or key, a missing, empty, extra or malformed line, or a `machine` that contradicts the `== host` section's `uname -m` records `unknown` with the problems listed. The classification is only what `systemd-detect-virt` reports; it does not establish how the CPU executes the gate or its performance (`cpu_execution: not determined`).
 
 `build`: source → payload → VM up → marker → space → transfer →
 `builder-prepare.sh` → `builder-source-verify.sh` (archive commit id, per-file

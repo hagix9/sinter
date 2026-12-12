@@ -107,18 +107,36 @@ it is not a vulnerability verdict.
    must be the commit's and unchanged after the build, and `builder.txt` must
    name the candidate's Rust toolchain. Any mismatch refuses.
 3. `python3 -I release/third-party/gen_sbom.py verify-finalize --candidate <file>
-   --release <file> [--expect-artifact-sha256 <h>] [--expect-executable-sha256 <h>]
-   [--tools-commit <commit> --repo <dir>] --record <file>` (v1.18.1): the
-   independent re-check of step 2 from the two SBOM files alone. The values the
-   release SBOM records (digests, DT_NEEDED, source sums, ABI, OpenSSL, libssh2
-   patch level) are checked for form and policy, the candidate is re-finalized
-   with them by the same function `finalize` uses, and the result must equal the
-   release SBOM as canonical JSON: any other changed, added or removed field,
-   component or dependency, or a serial number that is not the content hash,
-   fails. `--tools-commit` fails when the running `gen_sbom.py`,
-   `gen_third_party.py` or `elfinfo.py` differs from that commit's (a replaced
-   verifier). The record (never overwritten) holds the SHA-256 of both inputs
-   and of the three tool files. It does not re-read the build evidence.
+   --release <file> [--tools-commit <commit> --repo <dir>] [--record <file>]`
+   (v1.18.1): transformation consistency only, from the two SBOM files alone.
+   The values the release SBOM records (digests, DT_NEEDED, source sums, ABI,
+   OpenSSL, libssh2 patch level) are checked for form and policy, the candidate
+   is re-finalized with them by the same function `finalize` uses, and the
+   result must equal the release SBOM as canonical JSON: any other changed,
+   added or removed field, component or dependency, or a serial number that is
+   not the content hash, fails. Its result is `CONSISTENT` (record mode
+   `consistency`); it is **not a release verification**, because every value it
+   checks comes from the two files themselves.
+4. `python3 -I release/third-party/gen_sbom.py verify-release --candidate <file>
+   --release <file> --expect-candidate-sha256 <h> --expect-release-sha256 <h>
+   --expect-artifact-sha256 <h> --expect-executable-sha256 <h>
+   --expect-source-sums-sha256 <h> --tools-commit <40-hex> [--repo <dir>]
+   --record <file>` (v1.18.1 P2-M02): the release verification. Every value is
+   mandatory and comes from independent evidence (the approval record and the
+   builder's evidence), never from the SBOM: the candidate and release SBOM
+   files must have the given SHA-256, the release SBOM must be consistent with
+   the candidate (step 3), and the artifact, executable and source-sums SHA-256
+   it records must equal the approved ones. `--tools-commit` is a full commit
+   SHA (no names or abbreviations) of the approved verifier; the running
+   `gen_sbom.py`, `gen_third_party.py` and `elfinfo.py` must equal its files. It
+   may differ from the artifact's source commit, which the record keeps
+   separately (`artifact_source_commit`). The check establishes code identity
+   with that commit only, not that the commit is trustworthy or signed. The
+   record (mandatory, written to a temporary file and linked, never
+   overwritten) holds the mode, the expected and observed values, the tool
+   digests and the verdict `RELEASE-VERIFIED`, which is printed only after the
+   record is saved. `gen_sbom.py check-record <record>` exits 0 only for such a
+   record; a consistency record, a failed or an incomplete one is refused.
 
 `gen_sbom.py` checks the document's structure (unique references, every
 dependency reference exists). The CycloneDX JSON schema is not in the

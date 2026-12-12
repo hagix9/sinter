@@ -26,9 +26,10 @@ finalize   Candidate + the release builder's collected evidence (the release
            toolchain) refuses. Only a finalized SBOM describes a release
            artifact.
 
-verify-finalize  (v1.18.1 M-87-2) Re-verifies, from the two SBOM files alone,
-           that a release SBOM is its candidate with exactly the finalize
-           fields set: the values it records (artifact and executable SHA-256,
+verify-finalize  (v1.18.1 M-87-2) Transformation consistency only, NOT a
+           release verification (P2-M02): from the two SBOM files alone, that
+           a release SBOM is its candidate with exactly the finalize fields
+           set: the values it records (artifact and executable SHA-256,
            DT_NEEDED, source sums, ABI, OpenSSL versions, libssh2 patch level)
            are checked for form and policy, the candidate is re-finalized with
            them through the same code finalize uses, and the result must equal
@@ -37,7 +38,31 @@ verify-finalize  (v1.18.1 M-87-2) Re-verifies, from the two SBOM files alone,
            serial number must be the content hash). With --tools-commit the
            running gen_sbom.py, gen_third_party.py and elfinfo.py must equal
            that commit's, so a replaced verifier is detected. It does not
-           re-read the build evidence: that is finalize's own check.
+           re-read the build evidence: that is finalize's own check. Its
+           result is "CONSISTENT" (record mode "consistency"); it is never a
+           release verification, because every value it checks comes from the
+           two files themselves.
+
+verify-release  (v1.18.1 P2-M02) The release verification: the consistency
+           check above plus every binding to independent, trusted evidence,
+           all mandatory: the SHA-256 of the approved candidate SBOM and of
+           the release SBOM file being verified, the approved tarball,
+           executable and source-sums SHA-256 (from the build evidence and the
+           approval record, never from the SBOM), and the full commit SHA of
+           the approved verifier (--tools-commit; it may differ from the
+           artifact's source commit, which is the SBOM's sinter:commit and is
+           recorded separately). The record (--record, mandatory, never
+           overwritten) holds the mode, the expected and observed values, the
+           tool digests and the verdict "RELEASE-VERIFIED"; the verdict line is
+           printed only after the record is saved. The tools-commit check
+           establishes that the running verifier's code is identical to that
+           commit's; it does not establish that the commit is trustworthy or
+           signed.
+
+check-record  (v1.18.1 P2-M02) Exit 0 only for a verify-release record whose
+           verdict is RELEASE-VERIFIED with every expected value equal to the
+           observed one; a consistency record, a failed record or an
+           incomplete one is refused.
 
 A generated SBOM is an inventory, not a vulnerability verdict.
 
@@ -45,8 +70,13 @@ A generated SBOM is an inventory, not a vulnerability verdict.
   gen_sbom.py finalize --candidate FILE --build-evidence DIR --version V
               --commit SHA --source-sums SHA256 [--repo DIR] [--out FILE]
   gen_sbom.py verify-finalize --candidate FILE --release FILE
-              [--expect-artifact-sha256 H] [--expect-executable-sha256 H]
               [--tools-commit SHA [--repo DIR]] [--record FILE]
+  gen_sbom.py verify-release --candidate FILE --release FILE
+              --expect-candidate-sha256 H --expect-release-sha256 H
+              --expect-artifact-sha256 H --expect-executable-sha256 H
+              --expect-source-sums-sha256 H --tools-commit SHA [--repo DIR]
+              --record FILE
+  gen_sbom.py check-record FILE
 Exit 0 = written / verified; 1 = refused or not verified; 64 = usage.
 """
 import argparse
@@ -573,17 +603,29 @@ def main(argv):
     v = sub.add_parser("verify-finalize")
     v.add_argument("--candidate", required=True)
     v.add_argument("--release", required=True)
-    v.add_argument("--expect-artifact-sha256")
-    v.add_argument("--expect-executable-sha256")
     v.add_argument("--tools-commit")
     v.add_argument("--repo", default=".")
     v.add_argument("--record")
+    r = sub.add_parser("verify-release")
+    r.add_argument("--candidate", required=True)
+    r.add_argument("--release", required=True)
+    for n in RELEASE_EXPECT:
+        r.add_argument("--expect-%s-sha256" % n.replace("_", "-"), required=True, dest="expect_" + n)
+    r.add_argument("--tools-commit", required=True)
+    r.add_argument("--repo", default=".")
+    r.add_argument("--record", required=True)
+    k = sub.add_parser("check-record")
+    k.add_argument("record")
     try:
         a = ap.parse_args(argv)
     except SystemExit:
         return 64
     if a.cmd == "verify-finalize":
         return main_verify(a)
+    if a.cmd == "verify-release":
+        return main_verify_release(a)
+    if a.cmd == "check-record":
+        return main_check_record(a.record)
     try:
         if a.cmd == "candidate":
             bom = candidate(os.path.abspath(a.repo), a.target, a.commit)
@@ -606,7 +648,8 @@ def main(argv):
 
 
 def main_verify(a):
-    rec = {"tool": "gen_sbom.py verify-finalize", "verdict": "FAIL"}
+    rec = {"tool": "gen_sbom.py verify-finalize", "mode": "consistency", "verdict": "FAIL",
+           "note": "transformation consistency only; not a release verification"}
     try:
         rec["tools_sha256"] = tool_digests()
         if a.tools_commit:
@@ -618,8 +661,7 @@ def main_verify(a):
             rec["tools_commit"] = None
         raw_c, raw_r = gtp.read(a.candidate), gtp.read(a.release)
         rec["inputs"] = {"candidate_sha256": gtp.sha256(raw_c), "release_sha256": gtp.sha256(raw_r)}
-        rec["established"] = verify_finalize(json.loads(raw_c), json.loads(raw_r), a.expect_artifact_sha256,
-                                             a.expect_executable_sha256)
+        rec["established"] = verify_finalize(json.loads(raw_c), json.loads(raw_r))
         rec["allowed_finalize_fields"] = {
             "metadata.component.properties set": list(FINALIZED_COMPONENT_PROPS),
             "metadata.component.properties added": list(ADDED_COMPONENT_PROPS),
@@ -627,8 +669,9 @@ def main_verify(a):
             "metadata.properties sinter:sbom-kind": "candidate -> release",
             "components": "system:openssl sinter:version, native:zlib and native:libssh2 sinter:linkage",
             "serialNumber": "uuid5 of the content"}
-        rec["verdict"] = "OK"
-        msg = "SBOM VERIFY-FINALIZE OK: release %s = candidate %s re-finalized" % (
+        rec["verdict"] = "CONSISTENT"
+        msg = ("SBOM VERIFY-FINALIZE CONSISTENT: release %s = candidate %s re-finalized "
+               "(transformation only; not a release verification: use verify-release)") % (
             rec["inputs"]["release_sha256"], rec["inputs"]["candidate_sha256"])
     except (gtp.LicenseError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
         rec["error"] = str(e)
@@ -643,7 +686,123 @@ def main_verify(a):
         except OSError as e:
             print("SBOM VERIFY-FINALIZE FAIL: the record cannot be written (%s)" % type(e).__name__)
             return 1
-    return 0 if rec["verdict"] == "OK" else 1
+    return 0 if rec["verdict"] == "CONSISTENT" else 1
+
+
+RELEASE_EXPECT = ("candidate", "release", "artifact", "executable", "source_sums")
+TOOLS_NOTE = ("tools_commit equality establishes that the running verifier's code is identical to that commit's; "
+              "it does not establish that the commit is trustworthy or signed")
+
+
+def write_new(path, rec):
+    """the record to a temporary file in the same directory, synced, then linked to path, which must not
+    exist; None when saved, else the reason (a partial record is never left at path)."""
+    d = os.path.dirname(os.path.abspath(path))
+    tmp = os.path.join(d, ".%s.tmp-%d" % (os.path.basename(path), os.getpid()))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError as e:
+        return "temporary file: %s" % type(e).__name__
+    try:
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as h:
+                json.dump(rec, h, indent=1, sort_keys=True)
+                h.write("\n")
+                h.flush()
+                os.fsync(h.fileno())
+            os.link(tmp, path)
+        except (OSError, ValueError, TypeError) as e:
+            return "%s: %s" % ("exists" if isinstance(e, FileExistsError) else "write", type(e).__name__)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return None
+
+
+def main_verify_release(a):
+    """verify-release (module docstring): every expected value is mandatory and comes from the caller's
+    independent evidence; the verdict line is printed only after the record is saved."""
+    expected = {n: getattr(a, "expect_" + n) for n in RELEASE_EXPECT}
+    rec = {"tool": "gen_sbom.py verify-release", "mode": "release", "verdict": "FAIL", "expected": expected,
+           "tools_commit_requested": a.tools_commit, "tools_note": TOOLS_NOTE}
+    try:
+        for n, v in expected.items():
+            if not re.fullmatch(r"[0-9a-f]{64}", v or ""):
+                raise gtp.LicenseError("--expect-%s-sha256 is not a lowercase SHA-256" % n.replace("_", "-"))
+        if not re.fullmatch(r"[0-9a-f]{40}", a.tools_commit or ""):
+            raise gtp.LicenseError("--tools-commit must be a full lowercase 40-hex commit SHA (no names or abbreviations)")
+        repo = os.path.abspath(a.repo)
+        try:
+            typ = git(repo, "cat-file", "-t", a.tools_commit).decode().strip()
+        except (subprocess.CalledProcessError, gtp.LicenseError):
+            typ = None
+        if typ != "commit":
+            raise gtp.LicenseError("--tools-commit %s is not a commit in %s" % (a.tools_commit, a.repo))
+        rec["tools_sha256"] = tool_digests(repo, a.tools_commit)
+        rec["tools_commit"] = a.tools_commit
+        rec["tools_equal_to_commit"] = True
+        raw_c, raw_r = gtp.read(a.candidate), gtp.read(a.release)
+        observed = {"candidate": gtp.sha256(raw_c), "release": gtp.sha256(raw_r)}
+        rec["observed"] = dict(observed)
+        if observed["candidate"] != expected["candidate"]:
+            raise gtp.LicenseError("the candidate SBOM %s is not the approved candidate %s (replaced candidate)" % (
+                observed["candidate"], expected["candidate"]))
+        if observed["release"] != expected["release"]:
+            raise gtp.LicenseError("the release SBOM %s is not the release SBOM to verify %s" % (
+                observed["release"], expected["release"]))
+        est = verify_finalize(json.loads(raw_c), json.loads(raw_r))
+        observed.update(artifact=est["artifact_sha256"], executable=est["executable_sha256"],
+                        source_sums=est["source_sums_sha256"])
+        rec["observed"] = dict(observed)
+        rec["established"] = est
+        rel = json.loads(raw_r)
+        rec["artifact_source_commit"] = {p["name"]: p["value"] for p in rel["metadata"]["component"]["properties"]}.get(
+            "sinter:commit")
+        for n in ("artifact", "executable", "source_sums"):
+            if observed[n] != expected[n]:
+                raise gtp.LicenseError("the release SBOM records %s-sha256 %s, the approved value is %s" % (
+                    n.replace("_", "-"), observed[n], expected[n]))
+        rec["verdict"] = "RELEASE-VERIFIED"
+    except (gtp.LicenseError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        rec["error"] = str(e)
+    err = write_new(a.record, rec)
+    if err:
+        print("SBOM VERIFY-RELEASE FAIL: the record cannot be written (%s)" % err)
+        return 1
+    if rec["verdict"] != "RELEASE-VERIFIED":
+        print("SBOM VERIFY-RELEASE FAIL: %s" % rec["error"])
+        return 1
+    print("SBOM VERIFY-RELEASE RELEASE-VERIFIED: release %s (candidate %s; artifact %s; executable %s; "
+          "source sums %s; tools %s) record %s" % (
+              rec["observed"]["release"], rec["observed"]["candidate"], rec["observed"]["artifact"],
+              rec["observed"]["executable"], rec["observed"]["source_sums"], rec["tools_commit"], a.record))
+    return 0
+
+
+def main_check_record(path):
+    """exit 0 only for a complete RELEASE-VERIFIED verify-release record (module docstring)."""
+    try:
+        rec = json.loads(gtp.read(path))
+        if rec.get("mode") != "release" or rec.get("tool") != "gen_sbom.py verify-release":
+            raise gtp.LicenseError("mode %r: a %s record is not a release verification" % (
+                rec.get("mode"), rec.get("tool")))
+        if rec.get("verdict") != "RELEASE-VERIFIED":
+            raise gtp.LicenseError("verdict %r" % rec.get("verdict"))
+        exp, obs = rec.get("expected") or {}, rec.get("observed") or {}
+        for n in RELEASE_EXPECT:
+            if not re.fullmatch(r"[0-9a-f]{64}", str(exp.get(n))) or exp.get(n) != obs.get(n):
+                raise gtp.LicenseError("%s: expected %s, observed %s" % (n, exp.get(n), obs.get(n)))
+        if not re.fullmatch(r"[0-9a-f]{40}", str(rec.get("tools_commit"))) or rec.get("tools_equal_to_commit") is not True:
+            raise gtp.LicenseError("the verifier is not bound to a full tools commit")
+        if set(rec.get("tools_sha256") or {}) != set(TOOLS):
+            raise gtp.LicenseError("tool digests incomplete")
+    except (gtp.LicenseError, OSError, ValueError, AttributeError) as e:
+        print("SBOM CHECK-RECORD FAIL: %s" % e)
+        return 1
+    print("SBOM CHECK-RECORD OK: release verification of %s with tools %s" % (rec["observed"]["release"], rec["tools_commit"]))
+    return 0
 
 
 if __name__ == "__main__":

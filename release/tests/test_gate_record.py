@@ -58,12 +58,41 @@ class Platform(unittest.TestCase):
         self.assertIsNone(r["observed"])
         self.assertIn("no '== platform' section", r["source"])
 
-    def test_first_answer_wins_and_the_section_ends_at_the_next_header(self):
+    def test_the_section_ends_at_the_next_header(self):
         lines = log("machine x86_64", "vm none", "container none")
         lines += ["== platform-like", "vm qemu"]
-        self.assertEqual(gr.platform(lines)["classification"], "native")
-        r = self.cls("machine x86_64", "vm none", "vm qemu", "container none")
-        self.assertEqual(r["observed"]["vm"], "none")
+        r = gr.platform(lines)
+        self.assertEqual(r["classification"], "native")
+        self.assertEqual(r["problems"], [])
+
+    # v1.18.1 P2-L03: repeated, missing, malformed or contradictory observations are unknown
+    def test_strict_section(self):
+        ok = ("machine x86_64", "vm none", "container none")
+        cases = [
+            ("key repeated", ("machine x86_64", "vm none", "vm qemu", "container none"), "vm reported twice"),
+            ("machine repeated", ("machine x86_64", "machine x86_64", "vm none", "container none"), "machine reported twice"),
+            ("machine missing", ("vm none", "container none"), "machine not reported"),
+            ("machine empty", ("machine ", "vm none", "container none"), "machine answer is empty"),
+            ("extra line", ok + ("cpu fast",), "unexpected line"),
+            ("bare word", ok + ("garbage",), "unexpected line"),
+            ("malformed answer", ("machine x86_64", "vm none extra", "container none"), "vm answer is empty or malformed"),
+            ("machine contradicts host", ("machine aarch64", "vm none", "container none"), "contradicts the host section"),
+        ]
+        for name, platform, problem in cases:
+            with self.subTest(name):
+                r = self.cls(*platform)
+                self.assertEqual(r["classification"], "unknown")
+                self.assertTrue(any(problem in x for x in r["problems"]), r["problems"])
+        lines = log(*ok) + ["== platform"] + list(ok)
+        r = gr.platform(lines)
+        self.assertEqual(r["classification"], "unknown")
+        self.assertIn("2 '== platform' sections", r["problems"])
+
+    def test_cpu_execution_is_not_asserted(self):
+        for platform in (("machine x86_64", "vm qemu", "container none"), ("machine x86_64", "vm kvm", "container none")):
+            r = self.cls(*platform)
+            self.assertIn("not determined", r["cpu_execution"])
+        self.assertEqual(self.cls("machine x86_64", "vm none", "container none")["problems"], [])
 
     def test_no_fixed_environment_text(self):
         with open(os.path.join(os.path.dirname(HERE), "local-gate", "gate-record.py")) as h:

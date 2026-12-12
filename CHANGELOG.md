@@ -23,6 +23,16 @@ All notable changes to Sinter are documented in this file.
   verdict of a multi-target acceptance run, so a partial run is never reported as all passed
   (L-89-1); `gen_sbom.py verify-finalize` re-verifies a release SBOM against its candidate and
   detects a replaced verifier (M-87-2).
+- Release tooling (v1.18.1 Phase 2-R1, audit remediation; the executable is unchanged):
+  `gen_sbom.py verify-finalize` now reports transformation consistency only (`CONSISTENT`), and the
+  new `verify-release` is the release verification: the approved candidate, release SBOM, tarball,
+  executable and source-sums SHA-256 and the full verifier commit are mandatory, the verdict
+  `RELEASE-VERIFIED` is printed after its never-overwritten record is saved, and `check-record`
+  accepts only such a record (P2-M02). `acceptance_summary.py` reconciles the orchestrator's exit
+  status with the rows (`--orchestrator-rc`, P2-M01), rejects malformed or repeated not-started rows
+  (P2-L01) and prints its verdict only after its JSON is saved (P2-L02). `gate-record.py` records
+  `unknown` for a repeated, incomplete, malformed or contradictory `== platform` section and does
+  not assert the CPU execution mode (P2-L03).
 
 ## [1.18.0] - 2026-12-12
 

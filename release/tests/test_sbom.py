@@ -384,8 +384,11 @@ class VerifyFinalize(FinalizeFixture):
         p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
                             "--record", rec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("CONSISTENT", p.stdout)
+        self.assertIn("not a release verification", p.stdout)
+        self.assertNotIn("RELEASE-VERIFIED", p.stdout)
         r = json.load(open(rec))
-        self.assertEqual(r["verdict"], "OK")
+        self.assertEqual((r["verdict"], r["mode"]), ("CONSISTENT", "consistency"))
         self.assertEqual(r["inputs"]["release_sha256"], sha(open(rf, "rb").read()))
         self.assertEqual(sorted(r["tools_sha256"]), sorted(s.TOOLS))
         # the fixture commit has no release/third-party/: the running verifier cannot be matched -> FAIL
@@ -410,6 +413,173 @@ class VerifyFinalize(FinalizeFixture):
         p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
                             "--record", rec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(p.returncode, 1, p.stdout)
+
+
+class VerifyRelease(FinalizeFixture):
+    """v1.18.1 P2-M02: verify-release binds the release SBOM to independent approved values; a
+    consistency result is never a release verification."""
+
+    TOOL = os.path.join(os.path.dirname(HERE), "third-party", "gen_sbom.py")
+
+    def setUp(self):
+        super().setUp()
+        self.evidence()
+        self.c = self.cand()
+        self.r = self.fin(self.c)
+        self.cf, self.rf = os.path.join(self.tmp, "c.json"), os.path.join(self.tmp, "r.json")
+        for f, b in ((self.cf, self.c), (self.rf, self.r)):
+            with open(f, "w") as h:
+                json.dump(b, h)
+        # a verifier commit holding the running tools (it differs from the artifact's source commit)
+        td = os.path.join(self.repo, "release", "third-party")
+        os.makedirs(td)
+        for t in s.TOOLS:
+            shutil.copy(os.path.join(os.path.dirname(self.TOOL), t), td)
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "tools")
+        self.tools = git(self.repo, "rev-parse", "HEAD")
+        self.exp = {"candidate": sha(open(self.cf, "rb").read()), "release": sha(open(self.rf, "rb").read()),
+                    "artifact": sha(open(os.path.join(self.ev, TAR), "rb").read()), "executable": sha(self.exe),
+                    "source_sums": sha(self.sums)}
+        self.n = 0
+
+    def run_release(self, drop=None, tools=None, **over):
+        exp = dict(self.exp, **over)
+        self.n += 1
+        rec = os.path.join(self.tmp, "release-%d.json" % self.n)
+        cmd = [sys.executable, "-I", self.TOOL, "verify-release", "--candidate", self.cf, "--release", self.rf,
+               "--tools-commit", tools or self.tools, "--repo", self.repo, "--record", rec]
+        for n, v in exp.items():
+            if n != drop:
+                cmd += ["--expect-%s-sha256" % n.replace("_", "-"), v]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return p, rec, (json.load(open(rec)) if os.path.exists(rec) else None)
+
+    def check_record(self, rec):
+        return subprocess.run([sys.executable, "-I", self.TOOL, "check-record", rec],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_release_verified(self):
+        p, rec, r = self.run_release()
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("RELEASE-VERIFIED", p.stdout)
+        self.assertEqual((r["mode"], r["verdict"]), ("release", "RELEASE-VERIFIED"))
+        self.assertEqual(r["expected"], self.exp)
+        self.assertEqual(r["observed"], self.exp)
+        self.assertEqual(r["tools_commit"], self.tools)
+        self.assertEqual(r["artifact_source_commit"], self.commit)  # recorded apart from the tools commit
+        self.assertNotEqual(r["tools_commit"], r["artifact_source_commit"])
+        self.assertIn("does not establish that the commit is trustworthy or signed", r["tools_note"])
+        self.assertEqual(sorted(r["tools_sha256"]), sorted(s.TOOLS))
+        self.assertEqual(self.check_record(rec).returncode, 0)
+
+    def test_every_expected_value_is_mandatory(self):
+        for n in list(self.exp) + ["tools"]:
+            with self.subTest(n):
+                if n == "tools":
+                    cmd = [sys.executable, "-I", self.TOOL, "verify-release", "--candidate", self.cf, "--release", self.rf,
+                           "--record", os.path.join(self.tmp, "x.json")]
+                    for k, v in self.exp.items():
+                        cmd += ["--expect-%s-sha256" % k.replace("_", "-"), v]
+                    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                else:
+                    p, _, _ = self.run_release(drop=n)
+                self.assertEqual(p.returncode, 64, p.stdout)
+        p = subprocess.run([sys.executable, "-I", self.TOOL, "verify-release", "--candidate", self.cf, "--release", self.rf,
+                            "--tools-commit", self.tools, "--repo", self.repo] +
+                           [x for k, v in self.exp.items() for x in ("--expect-%s-sha256" % k.replace("_", "-"), v)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 64, p.stdout)  # no --record
+
+    def refused(self, p, rec, r, msg):
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("SBOM VERIFY-RELEASE FAIL", p.stdout)
+        self.assertIn(msg, p.stdout)
+        self.assertNotIn("RELEASE-VERIFIED", p.stdout)
+        self.assertEqual((r["mode"], r["verdict"]), ("release", "FAIL"))
+        self.assertEqual(self.check_record(rec).returncode, 1)
+
+    def test_mismatches_are_refused(self):
+        z = "0" * 64
+        for n, msg in (("candidate", "replaced candidate"), ("release", "not the release SBOM to verify"),
+                       ("artifact", "artifact-sha256"), ("executable", "executable-sha256"),
+                       ("source_sums", "source-sums-sha256")):
+            with self.subTest(n):
+                self.refused(*self.run_release(**{n: z}), msg)
+
+    def test_malformed_values_are_refused(self):
+        self.refused(*self.run_release(artifact="ABC"), "not a lowercase SHA-256")
+        self.refused(*self.run_release(executable=self.exp["executable"].upper()), "not a lowercase SHA-256")
+        for bad, msg in ((self.tools[:12], "full lowercase 40-hex"), ("HEAD", "full lowercase 40-hex"),
+                         (self.tools.upper(), "full lowercase 40-hex"), ("1" * 40, "is not a commit"),
+                         (git(self.repo, "rev-parse", "HEAD^{tree}"), "is not a commit")):
+            with self.subTest(bad):
+                self.refused(*self.run_release(tools=bad), msg)
+
+    def test_replaced_candidate_file(self):
+        c = json.loads(json.dumps(self.c))
+        c["components"].append({"bom-ref": "pkg:cargo/evil@1", "name": "evil"})
+        with open(self.cf, "w") as h:
+            json.dump(c, h)
+        self.refused(*self.run_release(), "replaced candidate")
+
+    def test_replaced_verifier(self):
+        with open(os.path.join(self.repo, "release", "third-party", "gen_sbom.py"), "a") as h:
+            h.write("# changed\n")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "other")
+        self.refused(*self.run_release(tools=git(self.repo, "rev-parse", "HEAD")), "replaced verifier")
+
+    def test_hashes_rewritten_consistently_in_the_sbom(self):
+        # an SBOM whose artifact hash is rewritten and whose serial is recomputed is still consistent
+        # with its candidate, so verify-finalize accepts it; verify-release refuses it
+        est = s.verify_finalize(self.c, self.r)
+        forged = s.apply_finalize(self.c, "1" * 64, est["executable_sha256"], est["dynamic_libraries"].split(),
+                                  est["source_sums_sha256"], est["max_glibc"], est["openssl"].split(),
+                                  est["libssh2_patch_level"])
+        with open(self.rf, "w") as h:
+            json.dump(forged, h)
+        p = subprocess.run([sys.executable, "-I", self.TOOL, "verify-finalize", "--candidate", self.cf, "--release", self.rf],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("CONSISTENT", p.stdout)
+        self.refused(*self.run_release(), "not the release SBOM to verify")
+        # even with the forged file's own hash supplied, the approved artifact hash does not match
+        self.refused(*self.run_release(release=sha(open(self.rf, "rb").read())), "artifact-sha256")
+
+    def test_consistency_record_is_not_a_release_verification(self):
+        rec = os.path.join(self.tmp, "consistency.json")
+        p = subprocess.run([sys.executable, "-I", self.TOOL, "verify-finalize", "--candidate", self.cf, "--release", self.rf,
+                            "--tools-commit", self.tools, "--repo", self.repo, "--record", rec],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        k = self.check_record(rec)
+        self.assertEqual(k.returncode, 1, k.stdout)
+        self.assertIn("not a release verification", k.stdout)
+        # a consistency record relabelled by hand is still incomplete
+        r = json.load(open(rec))
+        r.update(verdict="RELEASE-VERIFIED")
+        with open(rec, "w") as h:
+            json.dump(r, h)
+        self.assertEqual(self.check_record(rec).returncode, 1)
+        r.update(mode="release", tool="gen_sbom.py verify-release")
+        with open(rec, "w") as h:
+            json.dump(r, h)
+        self.assertEqual(self.check_record(rec).returncode, 1)
+
+    def test_record_is_not_overwritten(self):
+        rec = os.path.join(self.tmp, "kept.json")
+        with open(rec, "w") as h:
+            h.write("earlier\n")
+        cmd = [sys.executable, "-I", self.TOOL, "verify-release", "--candidate", self.cf, "--release", self.rf,
+               "--tools-commit", self.tools, "--repo", self.repo, "--record", rec]
+        for k, v in self.exp.items():
+            cmd += ["--expect-%s-sha256" % k.replace("_", "-"), v]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("cannot be written", p.stdout)
+        self.assertNotIn("RELEASE-VERIFIED", p.stdout)
+        self.assertEqual(open(rec).read(), "earlier\n")
+        self.assertEqual([f for f in os.listdir(self.tmp) if ".tmp-" in f], [])
 
 
 class CandidateSource(unittest.TestCase):

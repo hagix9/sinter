@@ -5,14 +5,30 @@ wrote, never printed unconditionally.
 
     acceptance_summary.py --expected L1,L2,... --results accept-summary.tsv
         [--not-started not-started.tsv] [--na LABEL=REASON ...]
-        [--recovery-marker PATH] [--json OUT]
+        [--recovery-marker PATH] [--orchestrator-rc N] [--json OUT]
 
 results     one row per target that was started, tab-separated:
             label  tier  start  seconds  driver_rc  final  sums
             (sums = ok | FAILED: the run directory's SHA256SUMS check)
-not-started label  reason   (targets the orchestrator stopped before)
+not-started label  reason   (targets the orchestrator stopped before); exactly two
+            columns, a non-empty reason, one row per label. A malformed row,
+            a duplicate or an unexpected label makes the run INDETERMINATE
+            (v1.18.1 P2-L01): a damaged file is not a normal "not run" state.
 --na        a target that is not applicable by contract, with its reason
 --recovery-marker  a file whose presence means a run left recovery state
+--orchestrator-rc  the exit status of the orchestrator run being summarized
+            (v1.18.1 P2-M01). It is recorded as the cause and reconciled with
+            the rows: a verdict the rows support only when the run ended
+            normally is replaced by INDETERMINATE when the status says otherwise
+              0      ALL-PASS, PARTIAL-PASS, NOT-RUN stand
+              1      FAIL stands; anything else -> INDETERMINATE
+              4      NOT-RUN, PARTIAL-PASS stand; anything else -> INDETERMINATE
+              other  (3, a signal, a crash) -> INDETERMINATE
+            A FAIL is never turned into another verdict.
+--json      the JSON summary: written to a temporary file, synced, then linked
+            to OUT, which must not exist (never overwritten). The summary line
+            is printed only after it is saved (json=saved); if it cannot be
+            saved the verdict is INDETERMINATE (json=failed, P2-L02).
 
 Per target: PASS (driver_rc 0, final PASS-NATIVE, sums ok), FAIL (final FAIL*
 or sums FAILED), NOT-RUN (no row: not started or never reached), N/A (--na),
@@ -43,6 +59,39 @@ def rows(path):
         return [line.rstrip("\n").split("\t") for line in h if line.strip()]
 
 
+def not_started_rows(path):
+    """label -> reason, and the problems that make the file unusable (P2-L01)."""
+    out, problems = {}, []
+    for n, r in enumerate(rows(path), 1):
+        if len(r) != 2:
+            problems.append("not-started line %d has %d columns, not 2 (label reason)" % (n, len(r)))
+            if r and r[0]:
+                out.setdefault(r[0], None)
+            continue
+        lb, reason = r
+        if not lb:
+            problems.append("not-started line %d has no label" % n)
+        elif not reason.strip():
+            problems.append("not-started line %d (%s) has no reason" % (n, lb))
+            out.setdefault(lb, None)
+        elif lb in out:
+            problems.append("not-started line %d repeats %s" % (n, lb))
+            out[lb] = None
+        else:
+            out[lb] = reason
+    return out, problems
+
+
+def reconcile(verdict, orch_rc):
+    """the verdict after the orchestrator's exit status is taken into account (P2-M01)."""
+    if orch_rc is None or verdict in ("FAIL", "INDETERMINATE"):
+        return verdict, None
+    allowed = {0: ("ALL-PASS", "PARTIAL-PASS", "NOT-RUN"), 1: ("FAIL",), 4: ("NOT-RUN", "PARTIAL-PASS")}.get(orch_rc, ())
+    if verdict in allowed:
+        return verdict, None
+    return "INDETERMINATE", "orchestrator exit status %d is not consistent with %s" % (orch_rc, verdict)
+
+
 def target(label, results, not_started, na):
     mine = [r for r in results if r[0] == label]
     if label in na:
@@ -54,6 +103,8 @@ def target(label, results, not_started, na):
     if mine and label in not_started:
         return "INDETERMINATE", "both a result row and a not-started entry"
     if not mine:
+        if label in not_started and not_started[label] is None:
+            return "INDETERMINATE", "malformed or repeated not-started entry"
         return "NOT-RUN", not_started.get(label) or "never reached (no result row)"
     if len(mine) > 1:
         return "INDETERMINATE", "%d result rows" % len(mine)
@@ -68,7 +119,7 @@ def target(label, results, not_started, na):
     return "INDETERMINATE", "driver_rc=%s final=%s sums=%s" % (rc, final, sums)
 
 
-def summarize(expected, results, not_started, na, recovery):
+def summarize(expected, results, not_started, na, recovery, input_problems=(), orch_rc=None):
     per = {lb: target(lb, results, not_started, na) for lb in expected}
     extra = sorted({r[0] for r in results if r and r[0] not in expected} |
                    {lb for lb in not_started if lb not in expected} | {lb for lb in na if lb not in expected})
@@ -78,7 +129,7 @@ def summarize(expected, results, not_started, na, recovery):
     applicable = sum(1 for lb in expected if per[lb][0] != "N/A")
     if count["FAIL"]:
         verdict = "FAIL"
-    elif count["INDETERMINATE"] or recovery:
+    elif count["INDETERMINATE"] or recovery or input_problems:
         verdict = "INDETERMINATE"
     elif count["PASS"] and count["PASS"] == applicable:
         verdict = "ALL-PASS"
@@ -86,8 +137,11 @@ def summarize(expected, results, not_started, na, recovery):
         verdict = "PARTIAL-PASS"
     else:
         verdict = "NOT-RUN"
+    rows_verdict = verdict
+    verdict, why = reconcile(verdict, orch_rc)
     return {"verdict": verdict, "exit": EXIT[verdict], "applicable": applicable, "counts": count,
-            "recovery_marker": bool(recovery), "targets": {lb: {"status": s, "detail": d} for lb, (s, d) in per.items()}}
+            "recovery_marker": bool(recovery), "input_problems": list(input_problems),
+            "orchestrator_rc": orch_rc, "verdict_from_rows": rows_verdict, "reconcile": why, "targets": {lb: {"status": s, "detail": d} for lb, (s, d) in per.items()}}
 
 
 def main(argv):
@@ -97,6 +151,7 @@ def main(argv):
     ap.add_argument("--not-started")
     ap.add_argument("--na", action="append", default=[])
     ap.add_argument("--recovery-marker")
+    ap.add_argument("--orchestrator-rc")
     ap.add_argument("--json")
     try:
         a = ap.parse_args(argv)
@@ -106,6 +161,12 @@ def main(argv):
     if not expected or len(set(expected)) != len(expected):
         print("ACCEPTANCE-SUMMARY usage: --expected must list distinct labels")
         return 64
+    orch_rc = None
+    if a.orchestrator_rc is not None:
+        if not a.orchestrator_rc.isdigit() or int(a.orchestrator_rc) > 255:
+            print("ACCEPTANCE-SUMMARY usage: --orchestrator-rc must be an exit status 0-255")
+            return 64
+        orch_rc = int(a.orchestrator_rc)
     na = {}
     for x in a.na:
         lb, sep, reason = x.partition("=")
@@ -115,27 +176,61 @@ def main(argv):
         na[lb] = reason
     try:
         res = rows(a.results)
-        ns = {r[0]: (r[1] if len(r) > 1 else "") for r in rows(a.not_started)}
+        ns, problems = not_started_rows(a.not_started)
     except (OSError, UnicodeDecodeError) as e:
         print("ACCEPTANCE-SUMMARY INDETERMINATE: the result files cannot be read (%s)" % type(e).__name__)
         return EXIT["INDETERMINATE"]
-    s = summarize(expected, res, ns, na, bool(a.recovery_marker and os.path.lexists(a.recovery_marker)))
+    s = summarize(expected, res, ns, na, bool(a.recovery_marker and os.path.lexists(a.recovery_marker)),
+                  problems, orch_rc)
+    saved = "none"
+    if a.json:
+        err = save_json(a.json, s)
+        if err:
+            s = dict(s, verdict="INDETERMINATE", exit=EXIT["INDETERMINATE"], json_error=err)
+            saved = "failed"
+        else:
+            saved = "saved"
+    for p in s["input_problems"]:
+        print("INPUT-PROBLEM %s" % p)
     for lb, t in s["targets"].items():
         print("TARGET %-12s %-13s %s" % (lb, t["status"], t["detail"]))
+    if s.get("reconcile"):
+        print("RECONCILE %s (from the rows: %s)" % (s["reconcile"], s["verdict_from_rows"]))
+    if s.get("json_error"):
+        print("JSON-ERROR %s" % s["json_error"])
     c = s["counts"]
-    print("ACCEPTANCE-SUMMARY %s pass=%d/%d fail=%d not_run=%d na=%d indeterminate=%d recovery_marker=%s" % (
-        s["verdict"], c["PASS"], s["applicable"], c["FAIL"], c["NOT-RUN"], c["N/A"], c["INDETERMINATE"],
-        "yes" if s["recovery_marker"] else "no"))
-    if a.json:
-        try:  # never overwrites an earlier summary
-            fd = os.open(a.json, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-            with os.fdopen(fd, "w") as h:
+    print("ACCEPTANCE-SUMMARY %s pass=%d/%d fail=%d not_run=%d na=%d indeterminate=%d recovery_marker=%s "
+          "orchestrator_rc=%s json=%s" % (
+              s["verdict"], c["PASS"], s["applicable"], c["FAIL"], c["NOT-RUN"], c["N/A"], c["INDETERMINATE"],
+              "yes" if s["recovery_marker"] else "no", "none" if orch_rc is None else orch_rc, saved))
+    return s["exit"]
+
+
+def save_json(path, s):
+    """write the summary to a temporary file in the same directory, sync it, then link it to path,
+    which must not exist; None when saved, else the reason. A partial file is never left at path."""
+    d = os.path.dirname(os.path.abspath(path))
+    tmp = os.path.join(d, ".%s.tmp-%d" % (os.path.basename(path), os.getpid()))
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError as e:
+        return "temporary file: %s" % type(e).__name__
+    try:
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as h:
                 json.dump(s, h, indent=1, sort_keys=True)
                 h.write("\n")
-        except OSError as e:
-            print("ACCEPTANCE-SUMMARY INDETERMINATE: the JSON summary cannot be written (%s)" % type(e).__name__)
-            return EXIT["INDETERMINATE"]
-    return s["exit"]
+                h.flush()
+                os.fsync(h.fileno())
+            os.link(tmp, path)  # fails if path exists: an earlier summary is never overwritten
+        except (OSError, ValueError, TypeError) as e:
+            return "%s: %s" % ("exists" if isinstance(e, FileExistsError) else "write", type(e).__name__)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return None
 
 
 if __name__ == "__main__":
