@@ -10,6 +10,7 @@ of the third-party code compiled into the `sinter` executable:
 | `THIRD-PARTY-LICENSES-rust-std.html` | `share/doc/rust/COPYRIGHT-library.html` of the Rust toolchain the release builder uses (`RUST_TOOLCHAIN` in `release/local-gate/vm/builder-prepare.sh`): the Rust standard library and its dependencies |
 | `policy.json` | The reviewed decisions: accepted licenses in order of preference, the crates whose package ships no license file (`overrides`), the crates that build or link native code, the system libraries that are not distributed, the Rust standard library notice (toolchain, SHA-256) and how the native code is described |
 | `standard/MIT.txt` | The standard MIT permission notice used for an override |
+| `upstream/` | License files of the upstream projects of two overridden crates (`cookie-factory`, `fluent-langneg`), which their crates.io packages do not contain; each is pinned by SHA-256 in `policy.json` (`overrides.<crate>.text`) with the tag or commit it was copied from |
 
 ## What is collected
 
@@ -46,10 +47,14 @@ of the third-party code compiled into the `sinter` executable:
 ## After a dependency, feature, target or toolchain change
 
 1. `python3 release/third-party/gen_third_party.py --check`. If it fails:
-2. For a missing text, read the crate package. Never guess: add an override
-   only when an accepted alternative has a standard text that needs no
-   project-specific notice (Apache-2.0), or record a reconstructed notice with
-   its reason (see `cookie-factory` in `policy.json`).
+2. For a missing text, read the crate package, then the upstream project's
+   license files and NOTICE files (at the release tag when there is one).
+   Never guess. Add an override (`select` and `reason`) and either copy the
+   upstream file to `upstream/` with `text` (`path`, `sha256`, `source` = tag
+   or commit), or, only when upstream has no project-specific notice and no
+   NOTICE file, rely on the standard text (Apache-2.0: `LICENSE-APACHE`). A
+   reconstructed `copyright` line is the last resort and is labelled as such
+   in the document.
 3. For a new crate that builds native code, describe what it compiles in
    `policy.json` `native` (or, for a system library loaded at run time,
    `system_libraries`), and make sure the release builder's `NEEDED` check

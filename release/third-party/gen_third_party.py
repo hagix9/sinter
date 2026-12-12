@@ -59,6 +59,12 @@ def read(path):
         return f.read()
 
 
+def strip_address(author):
+    """An authors entry without e-mail addresses (also malformed or bare ones)."""
+    name = re.sub(r"\S+@\S+", "", re.sub(r"\s*<[^>]*>?", "", author)).strip(" ,;")
+    return name or "(address only)"
+
+
 def text_of(b, what):
     try:
         t = b.decode("utf-8")
@@ -217,13 +223,26 @@ def crate_section(p, repo, policy, texts, checks, used_over):
              "  declared: %s" % p.get("license"),
              "  selected: %s (%s)" % (chosen, reason)]
     if p.get("authors"):
-        lines.append("  authors (Cargo.toml): %s" % "; ".join(p["authors"]))
+        # names only: the addresses are not part of any notice the licenses require
+        lines.append("  authors (Cargo.toml): %s" % "; ".join(strip_address(a) for a in p["authors"]))
     if p.get("repository"):
         lines.append("  repository: %s" % p["repository"])
     refs = []
     for f in used + extra:
         refs.append("%s = [%s]" % (f, texts.ref(found[f])))
-    if over is not None and chosen == over["select"]:
+    if over is not None and chosen == over["select"] and over.get("text"):
+        # the upstream project's own license file (outside the crate package), pinned by SHA-256
+        t = over["text"]
+        if over.get("copyright"):
+            raise LicenseError("%s: override has both an upstream text and a reconstructed notice" % key)
+        data = read(os.path.join(repo, t["path"]))
+        if sha256(data) != t["sha256"]:
+            raise LicenseError("%s: %s does not have the SHA-256 policy.json pins" % (key, t["path"]))
+        up = text_of(data, t["path"])
+        if chosen not in classify(up):
+            raise LicenseError("%s: %s is not a %s text" % (key, t["path"], chosen))
+        refs.append("upstream %s text (%s) = [%s]" % (chosen, t["source"], texts.ref(up)))
+    elif over is not None and chosen == over["select"]:
         std = text_of(read(os.path.join(repo, policy["standard_texts"][chosen])), chosen)
         if over.get("copyright"):
             std = over["copyright"].rstrip("\n") + "\n\n" + std

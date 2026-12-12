@@ -17,28 +17,37 @@
   "overrides": {
     "age 0.13.0": {
       "select": "Apache-2.0",
-      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+      "reason": "the crates.io package ships no license file; the upstream repository (str4d/rage) has LICENSE-APACHE word-identical to the standard Apache License 2.0 text and no NOTICE file (checked at its default branch; no tag for this version)"
     },
     "age-core 0.13.0": {
       "select": "Apache-2.0",
-      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+      "reason": "the crates.io package ships no license file; the upstream repository (str4d/rage) has LICENSE-APACHE word-identical to the standard Apache License 2.0 text and no NOTICE file (checked at its default branch; no tag for this version)"
     },
     "cookie-factory 0.3.3": {
       "select": "MIT",
-      "copyright": "Copyright (c) Geoffroy Couprie, Pierre Chifflier (authors listed in the crate's Cargo.toml)",
-      "reason": "RECONSTRUCTED: the crates.io package ships no license file (its README points to LICENSES/MIT.txt in the upstream repository, which the package does not contain); the MIT permission notice is the standard text and the copyright line is taken from the package's authors field; not verified against the upstream repository file"
+      "reason": "the crates.io package ships no license file; the upstream repository has LICENSES/MIT.txt (REUSE, .reuse/dep5: Files * Copyright 2017-2023 Geoffroy Couprie, License MIT), copied from tag 0.3.3",
+      "text": {
+        "path": "release/third-party/upstream/cookie-factory-0.3.3-LICENSES-MIT.txt",
+        "sha256": "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de",
+        "source": "github.com/rust-bakery/cookie-factory tag 0.3.3 LICENSES/MIT.txt"
+      }
     },
     "fluent-langneg 0.13.1": {
       "select": "Apache-2.0",
-      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+      "reason": "the crates.io package ships no license file; the upstream repository's LICENSE-APACHE carries the filled appendix line 'Copyright 2017 Mozilla' and has no NOTICE file; no release tag for 0.13.1 exists, copied at the commit named in source",
+      "text": {
+        "path": "release/third-party/upstream/fluent-langneg-LICENSE-APACHE.txt",
+        "sha256": "5db2b182453ff32ed40f7da63589c9667a3f8bd8b16b1471b152caae56f77e45",
+        "source": "github.com/projectfluent/fluent-langneg-rs commit 945d2d8cbd1544948963743c327563a3ba834924 LICENSE-APACHE"
+      }
     },
     "intl_pluralrules 7.0.2": {
       "select": "Apache-2.0",
-      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+      "reason": "the crates.io package ships no license file; upstream intl_pluralrules/LICENSE-APACHE is the standard Apache License 2.0 text without the appendix, and the repository has no NOTICE file (checked at its default branch; no tag for this version)"
     },
     "io_tee 0.1.1": {
       "select": "Apache-2.0",
-      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+      "reason": "the crates.io package ships no license file and the upstream repository has none either (nor a NOTICE file; checked at its default branch); the Apache-2.0 alternative is used with the standard Apache License 2.0 text"
     }
   },
   "native_crates": [

@@ -207,6 +207,33 @@ class FailClosed(Base):
         self.r.policy["overrides"]["nofile 1.0.0"]["select"] = "BSD-3-Clause"
         self.fails("not an acceptable alternative")
 
+    def test_override_with_a_pinned_upstream_text(self):
+        self.r.add("nofile", "1.0.0", "MIT", {})
+        self.r.dep(self.r.root_id, "nofile", "1.0.0")
+        up = "Copyright (c) 2001 Upstream Example\n\n" + MIT
+        write(os.path.join(self.r.root, "release/third-party/upstream/nofile.txt"), up.encode())
+        pin = {"path": "release/third-party/upstream/nofile.txt", "sha256": hashlib.sha256(up.encode()).hexdigest(),
+               "source": "example tag 1.0.0"}
+        self.r.policy["overrides"]["nofile 1.0.0"] = {"select": "MIT", "reason": "upstream file", "text": dict(pin)}
+        out = self.r.generate()
+        self.assertIn("upstream MIT text (example tag 1.0.0)", out)
+        self.assertIn("Copyright (c) 2001 Upstream Example", out)
+        self.r.policy["overrides"]["nofile 1.0.0"]["text"]["sha256"] = "0" * 64
+        self.fails("does not have the SHA-256 policy.json pins")
+        self.r.policy["overrides"]["nofile 1.0.0"]["text"] = dict(pin)
+        self.r.policy["overrides"]["nofile 1.0.0"]["copyright"] = "Copyright (c) someone"
+        self.fails("both an upstream text and a reconstructed notice")
+        del self.r.policy["overrides"]["nofile 1.0.0"]["copyright"]
+        other = "Copyright (c) 2001 Upstream Example\n\nAll rights reserved.\n"
+        write(os.path.join(self.r.root, "release/third-party/upstream/nofile.txt"), other.encode())
+        self.r.policy["overrides"]["nofile 1.0.0"]["text"]["sha256"] = hashlib.sha256(other.encode()).hexdigest()
+        self.fails("is not a MIT text")
+
+    def test_author_addresses_are_not_copied(self):
+        self.assertEqual(g.strip_address("A Name <a@example.invalid>"), "A Name")
+        self.assertEqual(g.strip_address("B Name <b@example.invalid"), "B Name")
+        self.assertEqual(g.strip_address("c@example.invalid"), "(address only)")
+
     def test_override_for_a_crate_that_ships_a_text_is_stale(self):
         self.r.add("has", "1.0.0", "MIT", {"LICENSE": MIT})
         self.r.dep(self.r.root_id, "has", "1.0.0")
