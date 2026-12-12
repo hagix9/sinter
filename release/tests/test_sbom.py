@@ -113,7 +113,9 @@ def git(repo, *a):
                           stderr=subprocess.PIPE).stdout.decode().strip()
 
 
-class Finalize(unittest.TestCase):
+class FinalizeFixture(unittest.TestCase):
+    """Synthetic repository, candidate and build evidence (no tests of its own)."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="sbom-")
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -200,6 +202,7 @@ class Finalize(unittest.TestCase):
             self.fin(**kw)
         self.assertIn(msg, str(e.exception))
 
+class Finalize(FinalizeFixture):
     def test_release_sbom_from_matching_evidence(self):
         self.evidence()
         out = self.fin()
@@ -295,7 +298,7 @@ class Finalize(unittest.TestCase):
                 self.refused("%s is missing" % n)
 
 
-class VerifyFinalize(Finalize):
+class VerifyFinalize(FinalizeFixture):
     """v1.18.1 M-87-2: gen_sbom.py verify-finalize re-verifies a release SBOM from the two files."""
 
     def pair(self):
