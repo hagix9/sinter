@@ -1,0 +1,115 @@
+{
+  "comment": "Reviewed inputs of gen_third_party.py (release/third-party/README.md). Changing this file changes THIRD-PARTY-LICENSES; review every change.",
+  "accept": [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense"
+  ],
+  "standard_texts": {
+    "Apache-2.0": "LICENSE-APACHE",
+    "MIT": "release/third-party/standard/MIT.txt"
+  },
+  "overrides": {
+    "age 0.13.0": {
+      "select": "Apache-2.0",
+      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+    },
+    "age-core 0.13.0": {
+      "select": "Apache-2.0",
+      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+    },
+    "cookie-factory 0.3.3": {
+      "select": "MIT",
+      "copyright": "Copyright (c) Geoffroy Couprie, Pierre Chifflier (authors listed in the crate's Cargo.toml)",
+      "reason": "RECONSTRUCTED: the crates.io package ships no license file (its README points to LICENSES/MIT.txt in the upstream repository, which the package does not contain); the MIT permission notice is the standard text and the copyright line is taken from the package's authors field; not verified against the upstream repository file"
+    },
+    "fluent-langneg 0.13.1": {
+      "select": "Apache-2.0",
+      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+    },
+    "intl_pluralrules 7.0.2": {
+      "select": "Apache-2.0",
+      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+    },
+    "io_tee 0.1.1": {
+      "select": "Apache-2.0",
+      "reason": "the crates.io package ships no license file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text, which needs no project-specific notice"
+    }
+  },
+  "native_crates": [
+    "libssh2-sys",
+    "libz-sys",
+    "openssl-sys"
+  ],
+  "system_libraries": [
+    "OpenSSL (libssl.so.3, libcrypto.so.3), through openssl-sys; Sinter does not build or bundle OpenSSL",
+    "the GNU C library (libc.so.6, libm.so.6, ld-linux-x86-64.so.2) and libgcc_s.so.1"
+  ],
+  "rust_std": {
+    "toolchain": "1.98.1",
+    "source": "share/doc/rust/COPYRIGHT-library.html of the Rust 1.98.1 rust-docs component",
+    "sha256": "68129500b616d5838629e68f55ff3aed5e096dacf60ce9eb41bbe599a563afa6"
+  },
+  "native": {
+    "libssh2": {
+      "crate": "libssh2-sys",
+      "title": "1.1 libssh2 (C), compiled by libssh2-sys and linked statically",
+      "identity": [
+        "libssh2 1.11.2_DEV, upstream libssh2/libssh2 commit 373022ad26bb8f6e446fcfe9dbcfee405f25d0bb,",
+        "bundled by libssh2-sys 0.3.4 (crates.io package sha256",
+        "fce5a0b125f6aeac93b304b35f7f1e9f054aad29ddac57091928e41df3ccd233), vendored in",
+        "vendor/libssh2-sys with the upstream commits 22bba2ef, 441ca6df, 44cd1c28,",
+        "abd822ee, 7be4b001, 5a3462b1 and the Sinter changes of",
+        "vendor/libssh2-sys/SINTER-PATCH.md (Sinter changes: MIT OR Apache-2.0)."
+      ],
+      "marker": {
+        "file": "libssh2/src/channel.c",
+        "function": "libssh2_sinter_exit_patch_level",
+        "level": 3,
+        "doc": "SINTER-PATCH.md"
+      },
+      "prefix": "libssh2/src/",
+      "headers": [
+        "libssh2/include",
+        "libssh2/src"
+      ],
+      "documents": [
+        "libssh2/COPYING"
+      ],
+      "license_texts": {
+        "BSD-3-Clause": "libssh2/LICENSES/BSD-3-Clause.txt",
+        "BSD-2-Clause": "libssh2/LICENSES/BSD-2-Clause.txt",
+        "MIT": "libssh2/LICENSES/MIT.txt",
+        "SAX-PD-2.0": "libssh2/LICENSES/SAX-PD-2.0.txt"
+      },
+      "unclassified_ok": [
+        "SAX-PD-2.0"
+      ]
+    },
+    "zlib": {
+      "crate": "libz-sys",
+      "title": "1.2 zlib (C), the copy bundled in libz-sys, compiled and linked statically",
+      "identity": [
+        "zlib 1.4 from libz-sys 1.1.33 (src/zlib). The release builder installs no zlib",
+        "development package, so libz-sys builds this copy (build_zlib) and links it",
+        "statically; build-remote.sh accepts only the NEEDED libraries libc.so.6,",
+        "libcrypto.so.3, libgcc_s.so.1, libm.so.6 and libssl.so.3."
+      ],
+      "build_fn": "build_zlib",
+      "prefix": "src/zlib/",
+      "headers": [
+        "src/zlib"
+      ],
+      "documents": [],
+      "default_license": "Zlib",
+      "license_texts": {
+        "Zlib": "src/zlib/LICENSE"
+      }
+    }
+  }
+}

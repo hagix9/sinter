@@ -11,7 +11,15 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'install.sh'
 
+BASE = ['sinter','README.md','README.ja.md','LICENSE-MIT','LICENSE-APACHE']
+THIRD_PARTY = ['THIRD-PARTY-LICENSES','THIRD-PARTY-LICENSES-rust-std.html']
+
+
 class InstallerTests(unittest.TestCase):
+    VERSION = '0.3.0'  # a release before v1.18: the five-file layout
+    def layout(self):
+        return BASE + (THIRD_PARTY if tuple(map(int, self.VERSION.split('.'))) >= (1, 18, 0) else [])
+
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix='sinter-installer-test-'))
         self.addCleanup(shutil.rmtree, self.root)
@@ -19,9 +27,9 @@ class InstallerTests(unittest.TestCase):
         self.dest = self.root / 'destination'; self.dest.mkdir(mode=0o700)
         self.temp = self.root / 'tmp'; self.temp.mkdir()
         self.fixture = self.root / 'fixture'; self.fixture.mkdir()
-        self.version = 'v0.3.0'
-        self.asset = 'sinter-v0.3.0-linux-x86_64.tar.gz'
-        self.payload = b'#!/bin/sh\nprintf "sinter 0.3.0\\n"\n'
+        self.version = 'v'+self.VERSION
+        self.asset = 'sinter-v%s-linux-x86_64.tar.gz' % self.VERSION
+        self.payload = ('#!/bin/sh\nprintf "sinter %s\\n"\n' % self.VERSION).encode()
         self.make_archive()
         (self.bin / 'uname').write_text('#!/bin/sh\ncase "$1" in -s) echo "${TEST_OS:-Linux}";; -m) echo "${TEST_ARCH:-x86_64}";; esac\n')
         (self.bin / 'curl').write_text('''#!/bin/sh
@@ -31,22 +39,23 @@ while [ $# -gt 0 ]; do
  case "$1" in -o) out=$2; shift 2;; https://*) url=$1; shift;; *) shift;; esac
 done
 case "$url" in
- */releases/latest) printf 'https://github.com/hagix9/sinter/releases/tag/v0.3.0';;
- */v0.3.0/SHA256SUMS) cp "$TEST_FIXTURE/sums" "$out";;
- */v0.3.0/sinter-v0.3.0-linux-x86_64.tar.gz) cp "$TEST_FIXTURE/archive" "$out";;
+ */releases/latest) printf 'https://github.com/hagix9/sinter/releases/tag/v%(v)s';;
+ */v%(v)s/SHA256SUMS) cp "$TEST_FIXTURE/sums" "$out";;
+ */v%(v)s/sinter-v%(v)s-linux-x86_64.tar.gz) cp "$TEST_FIXTURE/archive" "$out";;
  *) exit 22;;
 esac
-''')
+''' % {'v': self.VERSION})
         for p in self.bin.iterdir(): p.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin)+':'+os.environ['PATH'],
                         TEST_FIXTURE=str(self.fixture), TMPDIR=str(self.temp),
                         SINTER_INSTALL_DIR=str(self.dest), SINTER_VERSION=self.version)
 
-    def make_archive(self, kind='normal'):
-        name='sinter-v0.3.0-linux-x86_64'
+    def make_archive(self, kind='normal', files=None):
+        name='sinter-v%s-linux-x86_64' % self.VERSION
+        files = self.layout() if files is None else files
         with tarfile.open(self.fixture/'archive','w:gz',format=tarfile.USTAR_FORMAT) as t:
             m=tarfile.TarInfo(name+'/'); m.type=tarfile.DIRTYPE; m.mode=0o755; t.addfile(m)
-            for f in ['sinter','README.md','README.ja.md','LICENSE-MIT','LICENSE-APACHE']:
+            for f in files:
                 m=tarfile.TarInfo(name+'/'+f); data=self.payload if f=='sinter' else b'fixture\n';m.mode=0o755 if f=='sinter' else 0o644
                 if f=='sinter' and kind=='symlink':m.type=tarfile.SYMTYPE;m.linkname='/etc/passwd';t.addfile(m)
                 elif f=='sinter' and kind=='hardlink':m.type=tarfile.LNKTYPE;m.linkname=name+'/README.md';t.addfile(m)
@@ -135,7 +144,22 @@ esac
     def test_network_failure_preserves_install(self):
         self.run_script(True);self.env['TEST_NETWORK_FAIL']='1';self.run_script()
 
+    def test_layout_of_another_version_or_extra_file_refused(self):
+        self.run_script(True)
+        other = BASE if self.layout() != BASE else BASE + THIRD_PARTY
+        for files in [other, self.layout() + ['NOTES.txt'], [f for f in self.layout() if f != self.layout()[-1]]]:
+            self.make_archive(files=files);self.run_script()
+
     def test_published_script_matches_root(self):
         self.assertEqual(SCRIPT.read_bytes(),(SCRIPT.parent/'docs-site/public/install.sh').read_bytes())
+
+class InstallerV118LayoutTests(InstallerTests):
+    """From v1.18 on the archive also carries the third-party license documents (#86)."""
+    VERSION = '1.%d.0' % 18  # the first such release (not a version point)
+
+
+class InstallerLaterVersionTests(InstallerTests):
+    VERSION = '2.0.0'
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

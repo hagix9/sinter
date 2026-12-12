@@ -53,7 +53,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-STEPS=(env fmt clippy test-build unit-tests installer versions release-tests release-coverage
+STEPS=(env fmt clippy test-build unit-tests installer versions third-party release-tests release-coverage
        gateway-fmt gateway-clippy build public-tree examples-selftest examples
        openstack-secrets tutorial-tests tutorial-commands gateway-tests advisories)
 
@@ -297,6 +297,7 @@ run_step test-build cargo test --locked --all-targets --all-features --no-run
 run_step unit-tests unit_tests
 run_step --linux-only installer python3 tests/installer/test_install.py
 run_step versions versions
+run_step third-party python3 release/third-party/gen_third_party.py --check
 run_step release-tests release_tests
 run_step release-coverage release_coverage
 run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check

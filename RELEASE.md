@@ -799,7 +799,19 @@ sinter-v${VERSION}-<platform>-<arch>/
   README.ja.md
   LICENSE-MIT
   LICENSE-APACHE
+  THIRD-PARTY-LICENSES                 # release/third-party/ (from v1.18 on)
+  THIRD-PARTY-LICENSES-rust-std.html   # release/third-party/ (from v1.18 on)
 ```
+
+`THIRD-PARTY-LICENSES` holds the license texts and copyright notices of the
+third-party code compiled into the executable (Rust crates, the vendored
+libssh2, the zlib that libz-sys builds statically); the Rust standard library's
+notices are the toolchain's `COPYRIGHT-library.html`. Both are generated and
+checked by `release/third-party/gen_third_party.py` from `Cargo.lock`
+(`release/verify-local.sh` step `third-party` fails when they are stale), and
+`release/local-gate/verify-artifact.sh` accepts exactly these eight entries
+with both documents equal to the commit. After a dependency, feature or
+toolchain change, follow `release/third-party/README.md`.
 
 Never include: `.git`, source tree, `target/`, credentials, SSH keys, tokens,
 `opencode.json`, internal audit/remediation/acceptance reports, agent logs,
@@ -816,6 +828,9 @@ target side; the first v0.2.0 pack needed a repack for exactly this reason).
 For every tarball:
 
 - [ ] `tar tzvf` lists expected files only
+- [ ] `THIRD-PARTY-LICENSES` and `THIRD-PARTY-LICENSES-rust-std.html` are present,
+      non-empty and byte-identical to `release/third-party/` at `RC_COMMIT`
+      (`verify-artifact.sh` checks this)
 - [ ] No absolute paths, no `..` traversal
 - [ ] Executable bit preserved on `sinter`
 - [ ] Fresh extraction on the **intended target** succeeds
@@ -1043,7 +1058,8 @@ Publishing requires explicit human review of, in order:
 1. `RELEASE_MANIFEST.md`
 2. `RELEASE_NOTES.md`
 3. `SHA256SUMS`
-4. tarball contents (`tar tzvf`, spot-run `--version`)
+4. tarball contents (`tar tzvf`, spot-run `--version`; the two
+   third-party license documents are present)
 5. the acceptance manifest, the Linux gate record in it, its full-mode
    checker output, and `sinter-v${VERSION}-acceptance-SHA256SUMS` (with the
    tier, each target's level and native/emulated environment, and any

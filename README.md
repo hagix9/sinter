@@ -791,3 +791,8 @@ Sinter is licensed under either of:
 - MIT License ([`LICENSE-MIT`](LICENSE-MIT))
 
 at your option.
+
+The release archive also contains `THIRD-PARTY-LICENSES` and
+`THIRD-PARTY-LICENSES-rust-std.html`: the licenses and notices of the
+third-party code compiled into the `sinter` executable (generated from
+`Cargo.lock`; see [`release/third-party/README.md`](release/third-party/README.md)).

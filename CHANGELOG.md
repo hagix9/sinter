@@ -663,6 +663,20 @@ All notable changes to Sinter are documented in this file.
 
 ### Release engineering
 
+- **The release archive ships the third-party licenses (#86).** Next to
+  `LICENSE-MIT` and `LICENSE-APACHE`, `sinter-v1.18.0-linux-x86_64.tar.gz`
+  now contains `THIRD-PARTY-LICENSES` (the license texts and copyright
+  notices of every Rust crate linked into the executable, of the vendored
+  libssh2 and of the zlib that libz-sys builds statically) and
+  `THIRD-PARTY-LICENSES-rust-std.html` (the Rust standard library's
+  notices). Earlier releases shipped the same kinds of third-party code
+  without these notices. The documents are generated from `Cargo.lock` by
+  `release/third-party/gen_third_party.py`; `release/verify-local.sh` step
+  `third-party` fails when they are stale, and the archive check accepts
+  exactly the eight new entries. `install.sh` expects this layout from
+  v1.18 on and the old five-file layout for earlier versions. A candidate
+  CycloneDX SBOM can be generated with `release/third-party/gen_sbom.py`
+  and finalized from the release builder's evidence.
 - **Built-in Skills no longer name a "current" release.** The built-in
   resource reference (`skills/builtin/sinter-resource-reference/references/resources.json`)
   is the documentation data without its `"version"` field, and the Skill

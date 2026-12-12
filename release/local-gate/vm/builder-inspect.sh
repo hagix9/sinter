@@ -176,6 +176,7 @@ mkdir inspect
 tar xzf "$T" -C inspect
 echo "extracted exe sha: $(sha256sum "inspect/$N/sinter" | cut -d' ' -f1)"
 for f in README.md README.ja.md LICENSE-MIT LICENSE-APACHE; do cmp "inspect/$N/$f" "src/$f" && echo "$f == source"; done
+for f in THIRD-PARTY-LICENSES THIRD-PARTY-LICENSES-rust-std.html; do cmp "inspect/$N/$f" "src/release/third-party/$f" && echo "$f == source"; done
 echo "extracted version: $("inspect/$N/sinter" --version)"
 echo "tarball: $(sha256sum "$T" | cut -d' ' -f1) $(stat -c %s "$T")"
 (cd pkg && sha256sum -c SHA256SUMS) || fail="$fail sums"

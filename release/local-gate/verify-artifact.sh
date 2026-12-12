@@ -4,7 +4,10 @@
 # after the transfer: SHA256SUMS, the archive listing (expected members only,
 # no absolute or `..` path, mode 755 on sinter), a fresh extraction whose
 # executable has the frozen SHA-256, the documentation files byte-identical to
-# the commit, the recorded version and ABI verdict.
+# the commit, the recorded version and ABI verdict. #86 L-1: the archive also
+# holds the third-party license documents of release/third-party/, equal to the
+# commit, generated from the commit's Cargo.lock and policy.json, free of
+# secrets; no other member is accepted.
 #   verify-artifact.sh <build-evidence dir> <VERSION> <repo> <commit>
 # Exit 0 = every check passed; 1 = a check failed; 64 = usage.
 set -u
@@ -23,9 +26,10 @@ frozen=$(sed -n 1p binary.sha256 | cut -d' ' -f1)
 fresh_vm=$(sed -n 's/^fresh_extraction_sha256=//p' binary.sha256)
 printf '%s' "$frozen" | grep -Eq '^[0-9a-f]{64}$' || bad "no frozen executable SHA-256"
 [ -n "$frozen" ] && [ "$frozen" = "$fresh_vm" ] && echo "builder fresh extraction == frozen" || bad "the builder's fresh extraction differs from the frozen executable"
-want=$(printf '%s\n' "$N/" "$N/LICENSE-APACHE" "$N/LICENSE-MIT" "$N/README.ja.md" "$N/README.md" "$N/sinter" | LC_ALL=C sort)
+want=$(printf '%s\n' "$N/" "$N/LICENSE-APACHE" "$N/LICENSE-MIT" "$N/README.ja.md" "$N/README.md" "$N/sinter" \
+  "$N/THIRD-PARTY-LICENSES" "$N/THIRD-PARTY-LICENSES-rust-std.html" | LC_ALL=C sort)
 got=$(tar tzf "$T" | LC_ALL=C sort)
-[ "$got" = "$want" ] && echo "members: exactly the expected 6 entries" || bad "unexpected members: $(printf '%s' "$got" | tr '\n' ' ')"
+[ "$got" = "$want" ] && echo "members: exactly the expected 8 entries" || bad "unexpected members: $(printf '%s' "$got" | tr '\n' ' ')"
 L=$(tar tzf "$T") && [ -n "$L" ] || bad "the archive cannot be listed"
 printf '%s\n' "$L" | grep -Eq '^/|(^|/)\.\.(/|$)' && bad "absolute or .. path" || echo "no absolute or .. path"
 tar tzvf "$T" | awk -v n="$N/sinter" '$NF == n {print $1}' | grep -qx -- '-rwxr-xr-x' && echo "sinter mode -rwxr-xr-x" || bad "sinter is not mode 755"
@@ -39,6 +43,24 @@ echo "extracted executable sha256=$ex"
 for f in README.md README.ja.md LICENSE-MIT LICENSE-APACHE; do
   git -C "$REPO" show "$C:$f" | cmp -s - "$x/$N/$f" && echo "$f == $C:$f" || bad "$f differs from the commit"
 done
+for f in THIRD-PARTY-LICENSES THIRD-PARTY-LICENSES-rust-std.html; do
+  [ -s "$x/$N/$f" ] || bad "$f is empty or missing"
+  git -C "$REPO" show "$C:release/third-party/$f" | cmp -s - "$x/$N/$f" && echo "$f == $C:release/third-party/$f" ||
+    bad "$f differs from the commit"
+done
+# The document names the inputs it was generated from; they must be this commit's
+# (release/verify-local.sh step third-party regenerates it from them).
+h=$(git -C "$REPO" show "$C:Cargo.lock" | python3 "$REPO/release/third-party/gen_third_party.py" --lock-digest -)
+grep -qxF "  Cargo.lock sha256 $h (without the sinter version line)" "$x/$N/THIRD-PARTY-LICENSES" &&
+  echo "THIRD-PARTY-LICENSES names $C:Cargo.lock" || bad "THIRD-PARTY-LICENSES was not generated from $C:Cargo.lock"
+h=$(git -C "$REPO" show "$C:release/third-party/policy.json" | shasum -a 256 | cut -d' ' -f1)
+grep -qxF "  policy.json sha256 $h" "$x/$N/THIRD-PARTY-LICENSES" &&
+  echo "THIRD-PARTY-LICENSES names $C:release/third-party/policy.json" ||
+  bad "THIRD-PARTY-LICENSES was not generated from $C:release/third-party/policy.json"
+s=$(grep -l -E 'BEGIN [A-Z ]*PRIVATE KEY|tunnel_[0-9a-f]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}' \
+  "$x/$N/README.md" "$x/$N/README.ja.md" "$x/$N/LICENSE-MIT" "$x/$N/LICENSE-APACHE" \
+  "$x/$N/THIRD-PARTY-LICENSES" "$x/$N/THIRD-PARTY-LICENSES-rust-std.html" 2> /dev/null | wc -l | tr -d ' ')
+[ "$s" = 0 ] && echo "no secret pattern in the documents" || bad "secret pattern in $s document(s)"
 echo "file: $(file -b "$x/$N/sinter")"
 file -b "$x/$N/sinter" | grep -q 'ELF 64-bit LSB.*x86-64' || bad "not an x86-64 ELF"
 [ "$(cat version.txt)" = "sinter $V" ] && echo "version.txt: sinter $V" || bad "version.txt is not 'sinter $V'"

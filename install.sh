@@ -45,11 +45,18 @@ END { if (count != 1 || bad) exit 1; print hash "  " name }
 (cd "$work" && sha256sum -c selected) || fail 'archive checksum mismatch'
 # GNU tar on supported Linux hosts: reject duplicate entries, links and other types.
 tar -tzf "$work/$asset" > "$work/list" || fail 'invalid archive'
-printf '%s\n' "$name/" "$name/sinter" "$name/README.md" "$name/README.ja.md" "$name/LICENSE-MIT" "$name/LICENSE-APACHE" | sort > "$work/expected"
+# Releases from v1.18 on also carry the third-party license documents; each
+# version has exactly one layout.
+if printf '%s\n' "$version" | awk -F. '{exit !($1 > 1 || ($1 == 1 && $2 >= 18))}'; then
+    printf '%s\n' "$name/" "$name/sinter" "$name/README.md" "$name/README.ja.md" "$name/LICENSE-MIT" "$name/LICENSE-APACHE" "$name/THIRD-PARTY-LICENSES" "$name/THIRD-PARTY-LICENSES-rust-std.html" | sort > "$work/expected"
+else
+    printf '%s\n' "$name/" "$name/sinter" "$name/README.md" "$name/README.ja.md" "$name/LICENSE-MIT" "$name/LICENSE-APACHE" | sort > "$work/expected"
+fi
 sort "$work/list" > "$work/actual"
 cmp -s "$work/expected" "$work/actual" || fail 'unexpected or unsafe archive paths'
 tar -tvzf "$work/$asset" > "$work/types" || fail 'invalid archive headers'
-awk 'NR==1 {if(substr($0,1,1)!="d") exit 1;next} {if(substr($0,1,1)!="-") exit 1} END {if(NR!=6) exit 1}' "$work/types" || fail 'archive contains links or nonregular files'
+members=$(awk 'END {print NR}' "$work/expected")
+awk -v n="$members" 'NR==1 {if(substr($0,1,1)!="d") exit 1;next} {if(substr($0,1,1)!="-") exit 1} END {if(NR!=n) exit 1}' "$work/types" || fail 'archive contains links or nonregular files'
 mkdir "$work/extracted"
 tar --no-same-owner --no-same-permissions -xzf "$work/$asset" -C "$work/extracted" || fail 'archive extraction failed'
 binary=$work/extracted/$name/sinter

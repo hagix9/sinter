@@ -139,6 +139,12 @@ rm -rf ../pkg
 mkdir -p "../pkg/$N"
 install -m 755 "$B" "../pkg/$N/sinter"
 cp README.md README.ja.md LICENSE-MIT LICENSE-APACHE "../pkg/$N/"
+# #86 L-1: the third-party license documents of the executable (release/third-party/README.md);
+# verify-artifact.sh compares them with the commit.
+for f in THIRD-PARTY-LICENSES THIRD-PARTY-LICENSES-rust-std.html; do
+  [ -s "release/third-party/$f" ] && [ ! -L "release/third-party/$f" ] || relv_die 7 "release/third-party/$f is missing or empty"
+  cp "release/third-party/$f" "../pkg/$N/$f"
+done
 (cd ../pkg && tar --owner=0 --group=0 --numeric-owner -czf "$N.tar.gz" "$N" && sha256sum "$N.tar.gz" > SHA256SUMS && sha256sum -c SHA256SUMS) ||
   relv_die 7 "packaging or SHA256SUMS verification failed"
 

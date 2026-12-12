@@ -719,3 +719,8 @@ Sinterは以下のいずれかを選択できるデュアルライセンスで�
 
 - Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE))
 - MIT License ([`LICENSE-MIT`](LICENSE-MIT))
+
+リリースアーカイブには `THIRD-PARTY-LICENSES` と
+`THIRD-PARTY-LICENSES-rust-std.html` も含まれます。`sinter` 実行ファイルに
+組み込まれた第三者コードのライセンスと著作権表示です（`Cargo.lock` から生成。
+[`release/third-party/README.md`](release/third-party/README.md) を参照）。

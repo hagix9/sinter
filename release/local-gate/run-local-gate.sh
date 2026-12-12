@@ -242,9 +242,12 @@ finish() { # finish <RESULT> <exit>: record, evidence sums, teardown already don
   printf '%s\n' "$1" > "$RUN/RESULT"
   state_set RESULT "$1"
   phase "result-$1"
-  (cd "$RUN" && find . -type f ! -name SHA256SUMS ! -path './lima/lima-runs/*/key/*' ! -name '*.tar' ! -name '*.bundle' ! -path './payload/root/*' -print0 |
-    LC_ALL=C sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
+  # #86: the last controller.log line comes first, then nothing writes to the run directory but the sums,
+  # which are read back; a sums failure is exit 9, never the RESULT's exit code.
   echo "RESULT=$1 run=$RUN"
+  exec > /dev/null 2>&1
+  (cd "$RUN" && find . -type f ! -name SHA256SUMS ! -path './lima/lima-runs/*/key/*' ! -name '*.tar' ! -name '*.bundle' ! -path './payload/root/*' -print0 |
+    LC_ALL=C sort -z | xargs -0 shasum -a 256 > SHA256SUMS && shasum -a 256 -c SHA256SUMS > /dev/null) || exit 9
   exit "$2"
 }
 
