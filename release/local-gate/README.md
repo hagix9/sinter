@@ -67,7 +67,11 @@ tooling did), per-step wall times under `local_timing`, and a self-check with
 the candidate's own `release/check_acceptance_manifest.py` (read with
 `git show <commit>:…`): `check_linux_gate`, `root_test_inventory` and
 `check_root_test_log`. On the published v1.16.0 gate log it reproduces the
-published record exactly.
+published record exactly. `local_timing.execution` (v1.18.1) is what the log's
+`== platform` section observed in the gate host (`uname -m`,
+`systemd-detect-virt --vm` / `--container`), classified as `native`,
+`virtualized`, `emulated`, `container` or `unknown`; a log without that section
+(every log before v1.18.1) records `unknown`. Nothing is assumed.
 
 `build`: source → payload → VM up → marker → space → transfer →
 `builder-prepare.sh` → `builder-source-verify.sh` (archive commit id, per-file
@@ -77,9 +81,16 @@ extraction) → `builder-inspect.sh` (source unchanged, B-9, archive) →
 `builder-record.sh` (the RELEASE.md build record; optionally the same ELF
 view of another binary, informational) → `builder-collect.sh` (home redacted
 in `build.log`, manifest on the VM) → collection → `verify-artifact.sh`
-(SHA256SUMS, members, no absolute or `..` path, mode 755, a fresh extraction
-on the controller equal to the frozen SHA-256, docs equal to the commit,
-version and ABI verdict) → VM down.
+(SHA256SUMS, members, no absolute or `..` path, mode 755; before anything is
+extracted, since v1.18.1, the commit's `Cargo.toml` version, `version.txt`,
+`abi.txt` and the executable member read in memory: its SHA-256 equal to the
+frozen one and its ELF class, machine, OS ABI, interpreter, DT_NEEDED,
+RPATH/RUNPATH, GLIBC and OpenSSL versions equal to the policy and to
+`abi.txt`; then a fresh extraction of exactly the eight members with
+`--no-recursion`, GNU tar and bsdtar alike, equal to the frozen SHA-256, docs
+equal to the commit) → VM down. The unverified executable is never run by
+`verify-artifact.sh`; `--version` is checked on the target (Archive
+verification in RELEASE.md).
 
 ## Usage
 

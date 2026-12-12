@@ -10,7 +10,11 @@ pinned step: `test result:` lines summed for cargo steps, `Ran N` / `OK
 (skipped=K)` for unittest steps), but a failed step is recorded as FAIL instead
 of stopping, so a failed gate still yields its record. The log's per-step wall
 times are added under `local_timing` (not a manifest field; emulated timings
-are never product performance).
+are never product performance). v1.18.1 M-90-5: `local_timing.execution` is
+what the log's `== platform` section observed (systemd-detect-virt in the gate
+host), classified as native, virtualized, emulated, container or unknown; a log
+without that section (every log before v1.18.1) records unknown. No execution
+environment is assumed.
 
 Self-check: release/check_acceptance_manifest.py of <commit> (read with git,
 never the working tree) checks the record with check_linux_gate and the
@@ -54,6 +58,40 @@ def find(lines, rx, what):
         if m:
             return i, m
     stop(f"{what}: not found")
+
+
+VIRTUALIZED = {"kvm", "microsoft", "vmware", "oracle", "xen", "amazon", "google", "apple", "parallels", "bhyve"}
+EMULATED = {"qemu", "bochs"}  # systemd-detect-virt: "qemu" = QEMU without KVM acceleration (TCG)
+
+
+def platform(lines):
+    """local_timing.execution from the '== platform' section, or unknown."""
+    try:
+        n = lines.index("== platform")
+    except ValueError:
+        return {"classification": "unknown", "observed": None,
+                "source": "the gate log has no '== platform' section (logs before v1.18.1)"}
+    obs = {}
+    for line in lines[n + 1:]:
+        if line.startswith("== "):
+            break
+        k, _, v = line.strip().partition(" ")
+        if k in ("machine", "vm", "container") and k not in obs:
+            obs[k] = v.strip() or "unknown"
+    vm, ct = obs.get("vm", "unknown"), obs.get("container", "unknown")
+    if ct not in ("none", "unknown"):
+        cls = "container"
+    elif vm == "none" and ct == "none":
+        cls = "native"
+    elif vm in VIRTUALIZED and ct == "none":
+        cls = "virtualized"
+    elif vm in EMULATED and ct == "none":
+        cls = "emulated"
+    else:
+        cls = "unknown"
+    return {"classification": cls, "observed": {k: obs.get(k, "unknown") for k in ("machine", "vm", "container")},
+            "source": "gate log '== platform' (systemd-detect-virt and uname -m in the gate host)",
+            "note": "the hypervisor's own host architecture is not observable from the gate host"}
 
 
 def tparse(v):
@@ -160,7 +198,7 @@ def main():
         chk.check_root_test_log(text, facts, errors)
     gate_s = int((tparse(lv["finished_at"]) - tparse(lv["started_at"])).total_seconds()) if lv["finished_at"] else None
     record = {"linux_validation": lv,
-              "local_timing": {"execution": "emulated x86_64 (QEMU TCG) unless stated otherwise",
+              "local_timing": {"execution": platform(lines),
                                "gate_seconds": gate_s, "steps": timing},
               "self_check": {"checker": f"git:{commit}:release/check_acceptance_manifest.py",
                              "candidate_version": version, "errors": errors}}

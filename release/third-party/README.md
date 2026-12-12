@@ -106,6 +106,19 @@ it is not a vulnerability verdict.
    executable (static) and the libssh2 patch level; the builder's source sums
    must be the commit's and unchanged after the build, and `builder.txt` must
    name the candidate's Rust toolchain. Any mismatch refuses.
+3. `python3 -I release/third-party/gen_sbom.py verify-finalize --candidate <file>
+   --release <file> [--expect-artifact-sha256 <h>] [--expect-executable-sha256 <h>]
+   [--tools-commit <commit> --repo <dir>] --record <file>` (v1.18.1): the
+   independent re-check of step 2 from the two SBOM files alone. The values the
+   release SBOM records (digests, DT_NEEDED, source sums, ABI, OpenSSL, libssh2
+   patch level) are checked for form and policy, the candidate is re-finalized
+   with them by the same function `finalize` uses, and the result must equal the
+   release SBOM as canonical JSON: any other changed, added or removed field,
+   component or dependency, or a serial number that is not the content hash,
+   fails. `--tools-commit` fails when the running `gen_sbom.py`,
+   `gen_third_party.py` or `elfinfo.py` differs from that commit's (a replaced
+   verifier). The record (never overwritten) holds the SHA-256 of both inputs
+   and of the three tool files. It does not re-read the build evidence.
 
 `gen_sbom.py` checks the document's structure (unique references, every
 dependency reference exists). The CycloneDX JSON schema is not in the

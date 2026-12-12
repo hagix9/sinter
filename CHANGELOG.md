@@ -13,6 +13,16 @@ All notable changes to Sinter are documented in this file.
   `restore-recipe --selinux-relabel` writes (the marking and one non-recursive
   `restorecon -v -- <paths>` per restored root, not `restorecon -R`). Documentation only; the
   behaviour is unchanged.
+- Release tooling (v1.18.1 Phase 2; the `sinter` executable is unchanged):
+  `release/local-gate/verify-artifact.sh` extracts the archive with GNU tar as well as bsdtar
+  (`--no-recursion`, M-90-3) and refuses a version or ABI mismatch before anything is extracted
+  (commit version, `version.txt`, `abi.txt`, and the executable read in memory: frozen SHA-256 and
+  ELF class, machine, interpreter, DT_NEEDED, RPATH/RUNPATH, GLIBC and OpenSSL versions, M-87-1);
+  `gate-record.py` records the execution environment the gate log observed instead of a fixed
+  "emulated" text (M-90-5); `release/acceptance/lib/acceptance_summary.py` computes the overall
+  verdict of a multi-target acceptance run, so a partial run is never reported as all passed
+  (L-89-1); `gen_sbom.py verify-finalize` re-verifies a release SBOM against its candidate and
+  detects a replaced verifier (M-87-2).
 
 ## [1.18.0] - 2026-12-12
 

@@ -65,6 +65,13 @@ echo "== cargo environment (names only)"
 env | sed -n 's/^\(CARGO_[A-Z0-9_]*\)=.*/\1=<set>/p' | sort
 echo "== python environment (names only)"
 env | sed -n 's/^\(PYTHON[A-Z0-9_]*\)=.*/\1=<set>/p' | sort
+# v1.18.1 M-90-5: the platform the gate ran on, observed inside the gate host (gate-record.py records it;
+# nothing is assumed). systemd-detect-virt prints "none" (exit 1) when there is no VM / container; a
+# missing tool or no answer is recorded as "unknown".
+echo "== platform"
+echo "machine $(uname -m)"
+pv=$(systemd-detect-virt --vm 2> /dev/null); echo "vm ${pv:-unknown}"
+pc=$(systemd-detect-virt --container 2> /dev/null); echo "container ${pc:-unknown}"
 # P3-R4: the umask of the pinned commands.  RELEASE.md does not fix one; the gate user's session gives 002 on the Ubuntu 24.04
 # gate host (a user-private group), and the v1.9.0 plugin unit tests create their temporary roots with it (775), which the
 # plugin trust check refuses (an ancestor writable by group).  The session value is recorded, then 022 is set for every pinned

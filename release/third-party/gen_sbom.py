@@ -26,12 +26,28 @@ finalize   Candidate + the release builder's collected evidence (the release
            toolchain) refuses. Only a finalized SBOM describes a release
            artifact.
 
+verify-finalize  (v1.18.1 M-87-2) Re-verifies, from the two SBOM files alone,
+           that a release SBOM is its candidate with exactly the finalize
+           fields set: the values it records (artifact and executable SHA-256,
+           DT_NEEDED, source sums, ABI, OpenSSL versions, libssh2 patch level)
+           are checked for form and policy, the candidate is re-finalized with
+           them through the same code finalize uses, and the result must equal
+           the release SBOM byte for byte as canonical JSON (any other changed,
+           added or removed field, component or dependency fails, and the
+           serial number must be the content hash). With --tools-commit the
+           running gen_sbom.py, gen_third_party.py and elfinfo.py must equal
+           that commit's, so a replaced verifier is detected. It does not
+           re-read the build evidence: that is finalize's own check.
+
 A generated SBOM is an inventory, not a vulnerability verdict.
 
   gen_sbom.py candidate --commit SHA [--repo DIR] [--target T] [--out FILE]
   gen_sbom.py finalize --candidate FILE --build-evidence DIR --version V
               --commit SHA --source-sums SHA256 [--repo DIR] [--out FILE]
-Exit 0 = written; 1 = refused; 64 = usage.
+  gen_sbom.py verify-finalize --candidate FILE --release FILE
+              [--expect-artifact-sha256 H] [--expect-executable-sha256 H]
+              [--tools-commit SHA [--repo DIR]] [--record FILE]
+Exit 0 = written / verified; 1 = refused or not verified; 64 = usage.
 """
 import argparse
 import hashlib
@@ -374,19 +390,29 @@ def finalize(cand, ev, version, commit, repo, sums_sha, verify=None):
     tc = props.get("sinter:toolchain")
     if not re.search(r"^rustc %s " % re.escape(tc or "-"), raw["builder.txt"].decode("utf-8"), re.M):
         raise gtp.LicenseError("builder.txt does not record rustc %s" % tc)
+    return apply_finalize(cand, art, frozen.group(1), needed, sums_sha, glibc[-1], ossl, level)
+
+
+FINALIZED_COMPONENT_PROPS = ("sinter:artifact-sha256", "sinter:executable-sha256", "sinter:dynamic-libraries")
+ADDED_COMPONENT_PROPS = ("sinter:source-sums-sha256", "sinter:abi", "sinter:verify-artifact")
+
+
+def apply_finalize(cand, art, exe_sha, needed, sums_sha, glibc_max, ossl, level):
+    """The release SBOM from a candidate and the finalize values: the only fields finalize changes
+    (shared by finalize and verify-finalize, so the two cannot disagree on that set)."""
     out = json.loads(json.dumps(cand))
     for p in out["metadata"]["component"]["properties"]:
         if p["name"] == "sinter:artifact-sha256":
             p["value"] = art
         elif p["name"] == "sinter:executable-sha256":
-            p["value"] = frozen.group(1)
+            p["value"] = exe_sha
         elif p["name"] == "sinter:dynamic-libraries":
             p["value"] = " ".join(needed)
     out["metadata"]["component"]["properties"] += [
         prop("source-sums-sha256", sums_sha),
-        prop("abi", "DT_NEEDED %s; no RPATH/RUNPATH; max %s; %s" % (" ".join(needed), glibc[-1], " ".join(ossl))),
+        prop("abi", "DT_NEEDED %s; no RPATH/RUNPATH; max %s; %s" % (" ".join(needed), glibc_max, " ".join(ossl))),
         prop("verify-artifact", "VERIFY-ARTIFACT OK (verify-artifact.sh of the commit)")]
-    out["metadata"]["component"]["hashes"] = [{"alg": "SHA-256", "content": frozen.group(1)}]
+    out["metadata"]["component"]["hashes"] = [{"alg": "SHA-256", "content": exe_sha}]
     for p in out["metadata"]["properties"]:
         if p["name"] == "sinter:sbom-kind":
             p["value"] = "release"
@@ -405,6 +431,113 @@ def finalize(cand, ev, version, commit, repo, sums_sha, verify=None):
                                   "libssh2_sinter_exit_patch_level returns %d" % level)
     out.pop("serialNumber", None)
     out["serialNumber"] = "urn:uuid:%s" % uuid.uuid5(NS, json.dumps(out, sort_keys=True))
+    return out
+
+
+TOOLS = ("gen_sbom.py", "gen_third_party.py", "elfinfo.py")
+
+
+def _diff(a, b, path="$"):
+    """Paths where two JSON values differ (for the refusal message)."""
+    if type(a) is not type(b):
+        return [path]
+    if isinstance(a, dict):
+        out = []
+        for k in sorted(set(a) | set(b)):
+            out += [path + "." + k] if (k in a) != (k in b) else _diff(a[k], b[k], path + "." + k)
+        return out
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return [path + " (length %d vs %d)" % (len(a), len(b))]
+        out = []
+        for i, (x, y) in enumerate(zip(a, b)):
+            out += _diff(x, y, "%s[%d]" % (path, i))
+        return out
+    return [] if a == b else [path]
+
+
+def verify_finalize(cand, rel, expect_art=None, expect_exe=None):
+    """Re-verify a release SBOM against its candidate (module docstring). Returns the finalize
+    values it established; raises LicenseError on any difference or unknown value."""
+    check(cand)
+    check(rel)
+    kind = lambda b: {p["name"]: p["value"] for p in b["metadata"]["properties"]}.get("sinter:sbom-kind")  # noqa: E731
+    if kind(cand) != "candidate":
+        raise gtp.LicenseError("the candidate SBOM is not kind candidate")
+    if kind(rel) != "release":
+        raise gtp.LicenseError("the release SBOM is not kind release")
+    cp = {p["name"]: p["value"] for p in cand["metadata"]["component"]["properties"]}
+    for n in FINALIZED_COMPONENT_PROPS:
+        if cp.get(n) != UNDETERMINED:
+            raise gtp.LicenseError("the candidate's %s is not undetermined" % n)
+    for n in ADDED_COMPONENT_PROPS:
+        if n in cp:
+            raise gtp.LicenseError("the candidate already has %s" % n)
+    rp = {}
+    for p in rel["metadata"]["component"]["properties"]:
+        if p["name"] in rp:
+            raise gtp.LicenseError("the release SBOM repeats %s" % p["name"])
+        rp[p["name"]] = p["value"]
+    art, exe, sums_sha = rp.get("sinter:artifact-sha256"), rp.get("sinter:executable-sha256"), rp.get("sinter:source-sums-sha256")
+    for n, v in (("artifact-sha256", art), ("executable-sha256", exe), ("source-sums-sha256", sums_sha)):
+        if not re.fullmatch(r"[0-9a-f]{64}", v or ""):
+            raise gtp.LicenseError("the release SBOM's %s is not a SHA-256" % n)
+    if expect_art is not None and art != expect_art:
+        raise gtp.LicenseError("artifact-sha256 %s is not the expected %s" % (art, expect_art))
+    if expect_exe is not None and exe != expect_exe:
+        raise gtp.LicenseError("executable-sha256 %s is not the expected %s" % (exe, expect_exe))
+    needed = (rp.get("sinter:dynamic-libraries") or "").split()
+    if needed != EXPECTED_NEEDED:
+        raise gtp.LicenseError("dynamic-libraries %r is not exactly %s" % (rp.get("sinter:dynamic-libraries"), " ".join(EXPECTED_NEEDED)))
+    m = re.fullmatch(r"DT_NEEDED (.+); no RPATH/RUNPATH; max (GLIBC_[0-9.]+); (.+)", rp.get("sinter:abi") or "")
+    if not m or m.group(1).split() != needed:
+        raise gtp.LicenseError("the release SBOM's abi property is not in the finalize form")
+    glibc_max, ossl = m.group(2), m.group(3).split()
+    key = elfinfo.version_key(glibc_max)
+    if key is None or key > MAX_GLIBC:
+        raise gtp.LicenseError("the abi property records %s (> GLIBC_2.34 or unreadable)" % glibc_max)
+    if ossl != ["OPENSSL_3.0.0"]:
+        raise gtp.LicenseError("the abi property records OpenSSL versions %s, not OPENSSL_3.0.0 only" % ossl)
+    level = None
+    for c in rel.get("components", []):
+        for sub in c.get("components", []):
+            if sub.get("bom-ref") == "native:libssh2":
+                for p in sub.get("properties", []):
+                    mm = re.fullmatch(r"static: libssh2_\* defined in the executable; "
+                                      r"libssh2_sinter_exit_patch_level returns (\d+)", p["value"]) if p["name"] == "sinter:linkage" else None
+                    if mm:
+                        level = int(mm.group(1))
+    want_level = None
+    for c in cand.get("components", []):
+        if c.get("name") == "libssh2-sys":
+            for p in c.get("properties", []):
+                if p["name"] == "sinter:libssh2-patch-level":
+                    want_level = int(p["value"])
+    if level is None or level != want_level:
+        raise gtp.LicenseError("the libssh2 patch level recorded is %s, the candidate's is %s" % (level, want_level))
+    expected = apply_finalize(cand, art, exe, needed, sums_sha, glibc_max, ossl, level)
+    if json.dumps(expected, sort_keys=True) != json.dumps(rel, sort_keys=True):
+        paths = _diff(expected, rel)
+        raise gtp.LicenseError("the release SBOM differs from its re-finalized candidate at %s" % ", ".join(paths[:10] or ["$"]))
+    return {"artifact_sha256": art, "executable_sha256": exe, "source_sums_sha256": sums_sha,
+            "dynamic_libraries": " ".join(needed), "max_glibc": glibc_max, "openssl": " ".join(ossl),
+            "libssh2_patch_level": level, "serialNumber": rel["serialNumber"]}
+
+
+def tool_digests(repo=None, commit=None):
+    """SHA-256 of the running verifier files; with commit, each must equal the commit's blob."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = {}
+    for t in TOOLS:
+        b = gtp.read(os.path.join(here, t))
+        out[t] = gtp.sha256(b)
+        if commit is not None:
+            try:
+                want = git(repo, "show", "%s:release/third-party/%s" % (commit, t))
+            except (subprocess.CalledProcessError, gtp.LicenseError):
+                raise gtp.LicenseError("release/third-party/%s cannot be read at %s" % (t, commit))
+            if want != b:
+                raise gtp.LicenseError("the running %s is not the one of %s (replaced verifier)" % (t, commit))
     return out
 
 
@@ -437,7 +570,20 @@ def main(argv):
     f.add_argument("--source-sums", required=True)
     f.add_argument("--repo", default=".")
     f.add_argument("--out")
-    a = ap.parse_args(argv)
+    v = sub.add_parser("verify-finalize")
+    v.add_argument("--candidate", required=True)
+    v.add_argument("--release", required=True)
+    v.add_argument("--expect-artifact-sha256")
+    v.add_argument("--expect-executable-sha256")
+    v.add_argument("--tools-commit")
+    v.add_argument("--repo", default=".")
+    v.add_argument("--record")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit:
+        return 64
+    if a.cmd == "verify-finalize":
+        return main_verify(a)
     try:
         if a.cmd == "candidate":
             bom = candidate(os.path.abspath(a.repo), a.target, a.commit)
@@ -457,6 +603,47 @@ def main(argv):
     else:
         sys.stdout.write(data.decode("utf-8"))
     return 0
+
+
+def main_verify(a):
+    rec = {"tool": "gen_sbom.py verify-finalize", "verdict": "FAIL"}
+    try:
+        rec["tools_sha256"] = tool_digests()
+        if a.tools_commit:
+            commit, _ = commit_identity(os.path.abspath(a.repo), a.tools_commit)
+            tool_digests(os.path.abspath(a.repo), commit)
+            rec["tools_commit"] = commit
+            rec["tools_equal_to_commit"] = True
+        else:
+            rec["tools_commit"] = None
+        raw_c, raw_r = gtp.read(a.candidate), gtp.read(a.release)
+        rec["inputs"] = {"candidate_sha256": gtp.sha256(raw_c), "release_sha256": gtp.sha256(raw_r)}
+        rec["established"] = verify_finalize(json.loads(raw_c), json.loads(raw_r), a.expect_artifact_sha256,
+                                             a.expect_executable_sha256)
+        rec["allowed_finalize_fields"] = {
+            "metadata.component.properties set": list(FINALIZED_COMPONENT_PROPS),
+            "metadata.component.properties added": list(ADDED_COMPONENT_PROPS),
+            "metadata.component.hashes": "SHA-256 = executable-sha256",
+            "metadata.properties sinter:sbom-kind": "candidate -> release",
+            "components": "system:openssl sinter:version, native:zlib and native:libssh2 sinter:linkage",
+            "serialNumber": "uuid5 of the content"}
+        rec["verdict"] = "OK"
+        msg = "SBOM VERIFY-FINALIZE OK: release %s = candidate %s re-finalized" % (
+            rec["inputs"]["release_sha256"], rec["inputs"]["candidate_sha256"])
+    except (gtp.LicenseError, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
+        rec["error"] = str(e)
+        msg = "SBOM VERIFY-FINALIZE FAIL: %s" % e
+    print(msg)
+    if a.record:
+        try:
+            fd = os.open(a.record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, "w") as h:
+                json.dump(rec, h, indent=1, sort_keys=True)
+                h.write("\n")
+        except OSError as e:
+            print("SBOM VERIFY-FINALIZE FAIL: the record cannot be written (%s)" % type(e).__name__)
+            return 1
+    return 0 if rec["verdict"] == "OK" else 1
 
 
 if __name__ == "__main__":

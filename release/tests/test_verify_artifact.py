@@ -6,6 +6,10 @@ a wrong checksum or an unsafe member fails. #87 M-01: an archive that fails a
 pre-check (checksum, listing, path, duplicate, link, special or wrong-type
 member) is never extracted: a `tar` spy first on PATH records every call and
 the tests assert that no extraction was made.
+v1.18.1 M-87-1: a version or ABI mismatch (the commit's Cargo.toml, version.txt,
+abi.txt, the executable member's SHA-256 and ELF read in memory) is refused
+before extraction too. v1.18.1 M-90-3: the extraction call names the members
+with --no-recursion (GNU tar accepts it; the suite runs on Linux and macOS).
 
 Uses a synthetic build-evidence directory and a temporary git repository
 (no builder, no network). The executable is a minimal x86-64 ELF header.
@@ -16,7 +20,6 @@ import hashlib
 import io
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
@@ -27,7 +30,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 SCRIPT = os.path.join(REPO, "release", "local-gate", "verify-artifact.sh")
 sys.path.insert(0, os.path.join(REPO, "release", "third-party"))
+sys.path.insert(0, HERE)
 import gen_third_party as gtp  # noqa: E402
+from test_sbom import elf as abi_elf  # noqa: E402
 V = "9.9.9"
 N = "sinter-v%s-linux-x86_64" % V
 DOCS = ["README.md", "README.ja.md", "LICENSE-MIT", "LICENSE-APACHE"]
@@ -36,10 +41,8 @@ TP = ["THIRD-PARTY-LICENSES", "THIRD-PARTY-LICENSES-rust-std.html"]
 SECRET = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
 
 
-def elf():
-    h = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
-    h += struct.pack("<HHIQQQIHHHHHH", 2, 0x3E, 1, 0x401000, 64, 0, 0, 64, 56, 0, 64, 0, 0)
-    return h + b"\0" * 64
+ABI_TXT = ("max GLIBC: GLIBC_2.34\nOPENSSL: OPENSSL_3.0.0 \n"
+           "NEEDED (excluding ld-linux): libc.so.6 libcrypto.so.3 libgcc_s.so.1 libm.so.6 libssl.so.3 \nabi_verdict=OK\n")
 
 
 def sha(b):
@@ -57,8 +60,10 @@ class VerifyArtifact(unittest.TestCase):
             with open(os.path.join(REPO, f), "rb") as h:
                 self.files[f] = h.read()
         self.files["release/third-party/policy.json"] = b'{"synthetic": true}\n'
-        with open(os.path.join(REPO, "release", "third-party", "gen_third_party.py"), "rb") as h:
-            self.files["release/third-party/gen_third_party.py"] = h.read()
+        for f in ("gen_third_party.py", "elfinfo.py"):
+            with open(os.path.join(REPO, "release", "third-party", f), "rb") as h:
+                self.files["release/third-party/" + f] = h.read()
+        self.files["Cargo.toml"] = ('[package]\nname = "sinter"\nversion = "%s"\n' % V).encode()
         self.doc = ("THIRD-PARTY LICENSES - Sinter (x86_64-unknown-linux-gnu)\n\nInputs:\n"
                     "  Cargo.lock sha256 %s (without the sinter version line)\n  policy.json sha256 %s\n\nalpha 1.0.0\n"
                     "  texts:    LICENSE-MIT = [T-001]\n\n[T-001]\nCopyright (c) 2020 Example Author\n"
@@ -69,7 +74,9 @@ class VerifyArtifact(unittest.TestCase):
         self.commit = self.git_commit(self.files)
         self.ev = os.path.join(self.tmp, "ev")
         os.makedirs(self.ev)
-        self.exe = elf()
+        self.exe = abi_elf()
+        self.abi = ABI_TXT
+        self.version_txt = "sinter %s\n" % V
 
     def git(self, *a):
         return subprocess.run(["git", "-C", self.repo] + list(a), check=True, stdout=subprocess.PIPE,
@@ -113,9 +120,9 @@ class VerifyArtifact(unittest.TestCase):
         with open(os.path.join(self.ev, "binary.sha256"), "w") as h:
             h.write("%s  sinter\nfresh_extraction_sha256=%s\n" % (fz, fz))
         with open(os.path.join(self.ev, "version.txt"), "w") as h:
-            h.write("sinter %s\n" % V)
+            h.write(self.version_txt)
         with open(os.path.join(self.ev, "abi.txt"), "w") as h:
-            h.write("abi_verdict=OK\n")
+            h.write(self.abi)
 
     def spy(self):
         """A `tar` first on PATH that logs its arguments and runs the real one."""
@@ -171,8 +178,12 @@ class VerifyArtifact(unittest.TestCase):
         self.assertIn("THIRD-PARTY-LICENSES == %s:release/third-party/THIRD-PARTY-LICENSES" % self.commit, out)
         self.assertIn("THIRD-PARTY-LICENSES names %s:Cargo.lock" % self.commit, out)
         self.assertIn("no secret pattern in the documents", out)
+        self.assertIn("executable ABI (pre-extraction): ELF64 LSB x86-64", out)
+        self.assertIn("extracted tree: exactly the 8 expected entries", out)
         self.assertIn("VERIFY-ARTIFACT OK", out)
         self.assertEqual(len(self.extractions()), 1, out)
+        # M-90-3: the members are named with --no-recursion (GNU tar refused "$N/" + its files otherwise)
+        self.assertIn("--no-recursion", self.extractions()[0], out)
 
     def test_missing_license_document(self):
         m = self.expected()
@@ -232,8 +243,49 @@ class VerifyArtifact(unittest.TestCase):
         self.expect_fail("SHA256SUMS does not hold exactly the tarball")
 
     def test_executable_hash_differs_from_the_frozen_one(self):
+        # M-87-1: found in memory, before anything is extracted
         self.build(frozen="1" * 64)
-        self.expect_fail("extracted executable differs from the frozen one")
+        self.expect_refused("the executable member is not the frozen executable (pre-extraction)")
+
+    def test_version_mismatch_is_refused_before_extraction(self):
+        self.build()
+        self.files["Cargo.toml"] = b'[package]\nname = "sinter"\nversion = "9.9.8"\n'
+        self.commit = self.git_commit(self.files)
+        self.expect_refused("has version '9.9.8', not %s" % V)
+        self.files["Cargo.toml"] = ('[package]\nname = "sinter"\nversion = "%s"\n' % V).encode()
+        self.commit = self.git_commit(self.files)
+        self.version_txt = "sinter 9.9.8\n"
+        self.build()
+        self.expect_refused("version.txt is not 'sinter %s'" % V)
+
+    def test_abi_mismatch_is_refused_before_extraction(self):
+        vneed235 = {"libssl.so.3": ["OPENSSL_3.0.0"], "libcrypto.so.3": ["OPENSSL_3.0.0"],
+                    "libc.so.6": ["GLIBC_2.2.5", "GLIBC_2.35"], "libm.so.6": ["GLIBC_2.29"]}
+        cases = [
+            ("aarch64", abi_elf(machine=0xB7), None, "not an x86-64 ELF"),
+            ("32-bit class", abi_elf(cls=1), None, "not a 64-bit little-endian ELF"),
+            ("not an ELF", b"#!/bin/sh\necho sinter\n" + b"\0" * 64, None, "not an ELF file"),
+            ("OS ABI", abi_elf(osabi=9), None, "OS ABI 9 is not SYSV or GNU"),
+            ("ELF type", abi_elf(e_type=1), None, "ELF type 1 is not ET_EXEC or ET_DYN"),
+            ("interpreter", abi_elf(interp="/lib/ld-musl-x86_64.so.1"), None, "interpreter"),
+            ("no interpreter", abi_elf(interp=None), None, "expected exactly one .interp section"),
+            ("GLIBC 2.35", abi_elf(vneed=vneed235), ABI_TXT.replace("GLIBC_2.34", "GLIBC_2.35"),
+             "GLIBC requirement GLIBC_2.35"),
+            ("extra library", abi_elf(needed=["libc.so.6", "libcrypto.so.3", "libgcc_s.so.1", "libm.so.6", "libssl.so.3",
+                                              "libz.so.1"]), None, "DT_NEEDED"),
+            ("RUNPATH", abi_elf(runpath="/opt/lib"), None, "RPATH/RUNPATH present"),
+            ("OpenSSL 3.2", abi_elf(vneed={"libssl.so.3": ["OPENSSL_3.0.0", "OPENSSL_3.2.0"],
+                                           "libcrypto.so.3": ["OPENSSL_3.0.0"], "libc.so.6": ["GLIBC_2.34"]}),
+             None, "OpenSSL versions"),
+            ("abi.txt disagrees", abi_elf(), ABI_TXT.replace("libgcc_s.so.1 ", ""), "abi.txt does not record this DT_NEEDED"),
+            ("abi.txt verdict", abi_elf(), ABI_TXT.replace("abi_verdict=OK", "abi_verdict=STOP: x"), "ABI verdict is not OK"),
+        ]
+        for label, exe, abi, msg in cases:
+            with self.subTest(label):
+                self.exe = exe
+                self.abi = abi if abi is not None else ABI_TXT
+                self.build()
+                self.expect_refused(msg)
 
     def test_unsafe_members(self):
         def dotdot(tf):

@@ -47,8 +47,10 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def elf(needed=NEEDED, vneed=VNEED, syms=SYMS, patch=PATCH3, runpath=None):
-    """A minimal x86-64 ELF with .dynamic, .gnu.version_r, .symtab and .text."""
+def elf(needed=NEEDED, vneed=VNEED, syms=SYMS, patch=PATCH3, runpath=None, interp="/lib64/ld-linux-x86-64.so.2",
+        machine=0x3E, cls=2, osabi=0, e_type=3):
+    """A minimal x86-64 ELF with .interp, .dynamic, .gnu.version_r, .symtab and .text (the keyword
+    arguments make the negative cases of verify-artifact.sh, v1.18.1 M-87-1)."""
     dynstr = bytearray(b"\0")
 
     def ds(t):
@@ -86,6 +88,8 @@ def elf(needed=NEEDED, vneed=VNEED, syms=SYMS, patch=PATCH3, runpath=None):
     secs = [("", 0, b"", 0, 0), (".dynstr", 3, bytes(dynstr), 0, 0), (".dynamic", 6, dyn, 1, 16),
             (".gnu.version_r", 0x6FFFFFFE, vr, 1, 0), (".strtab", 3, bytes(strtab), 0, 0),
             (".symtab", 2, symtab, 4, 24), (".text", 1, text, 0, 0)]
+    if interp is not None:
+        secs.append((".interp", 1, interp.encode() + b"\0", 0, 0))
     sec_names = [nm(x[0]) for x in secs]
     shstr = nm(".shstrtab")
     secs.append((".shstrtab", 3, bytes(names), 0, 0))
@@ -95,8 +99,8 @@ def elf(needed=NEEDED, vneed=VNEED, syms=SYMS, patch=PATCH3, runpath=None):
         offs.append(64 + len(body))
         body += x[2]
     shoff = 64 + len(body)
-    h = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
-    h += struct.pack("<HHIQQQIHHHHHH", 3, 0x3E, 1, 0, 0, shoff, 0, 64, 56, 0, 64, len(secs), len(secs) - 1)
+    h = b"\x7fELF" + bytes([cls, 1, 1, osabi]) + b"\0" * 8
+    h += struct.pack("<HHIQQQIHHHHHH", e_type, machine, 1, 0, 0, shoff, 0, 64, 56, 0, 64, len(secs), len(secs) - 1)
     sh = b""
     for i, x in enumerate(secs):
         addr = TEXT_ADDR if x[0] == ".text" else 0
@@ -289,6 +293,120 @@ class Finalize(unittest.TestCase):
                 self.evidence()
                 os.remove(os.path.join(self.ev, n))
                 self.refused("%s is missing" % n)
+
+
+class VerifyFinalize(Finalize):
+    """v1.18.1 M-87-2: gen_sbom.py verify-finalize re-verifies a release SBOM from the two files."""
+
+    def pair(self):
+        self.evidence()
+        cand = self.cand()
+        return cand, self.fin(cand)
+
+    def bad(self, rel, msg, cand=None, **kw):
+        c = cand if cand is not None else self.cand()
+        with self.assertRaises(gtp.LicenseError) as e:
+            s.verify_finalize(c, rel, **kw)
+        self.assertIn(msg, str(e.exception))
+
+    def test_finalize_output_verifies(self):
+        cand, rel = self.pair()
+        got = s.verify_finalize(cand, rel, sha(open(os.path.join(self.ev, TAR), "rb").read()), sha(self.exe))
+        self.assertEqual(got["dynamic_libraries"], " ".join(s.EXPECTED_NEEDED))
+        self.assertEqual(got["libssh2_patch_level"], 3)
+
+    def test_non_finalize_changes_are_detected(self):
+        cand, rel = self.pair()
+
+        def edit(fn):
+            r = json.loads(json.dumps(rel))
+            fn(r)
+            return r
+        cases = [
+            ("component added", lambda r: r["components"].append({"bom-ref": "pkg:cargo/evil@1", "name": "evil"})),
+            ("component removed", lambda r: r["components"].pop(1)),
+            ("dependency removed", lambda r: r["dependencies"][0]["dependsOn"].pop()),
+            ("component renamed", lambda r: r["components"][0].update(name="libssh2-sys-x")),
+            ("toolchain changed", lambda r: [p.update(value="1.0.0") for p in r["metadata"]["component"]["properties"]
+                                             if p["name"] == "sinter:toolchain"]),
+            ("extra top-level field", lambda r: r.update(note="x")),
+            ("serial number", lambda r: r.update(serialNumber="urn:uuid:" + "1" * 8 + "-1111-1111-1111-" + "1" * 12)),
+        ]
+        for label, fn in cases:
+            with self.subTest(label):
+                self.bad(edit(fn), "differs from its re-finalized candidate")
+
+    def test_finalize_values_are_checked(self):
+        cand, rel = self.pair()
+
+        def setp(name, value):
+            r = json.loads(json.dumps(rel))
+            for p in r["metadata"]["component"]["properties"]:
+                if p["name"] == name:
+                    p["value"] = value
+            return r
+        self.bad(setp("sinter:artifact-sha256", "x"), "artifact-sha256 is not a SHA-256")
+        self.bad(setp("sinter:dynamic-libraries", "libc.so.6"), "dynamic-libraries")
+        abi = "DT_NEEDED %s; no RPATH/RUNPATH; max GLIBC_2.35; OPENSSL_3.0.0" % " ".join(s.EXPECTED_NEEDED)
+        self.bad(setp("sinter:abi", abi), "GLIBC_2.35")
+        abi = "DT_NEEDED %s; no RPATH/RUNPATH; max GLIBC_2.34; OPENSSL_3.0.0 OPENSSL_3.2.0" % " ".join(s.EXPECTED_NEEDED)
+        self.bad(setp("sinter:abi", abi), "OPENSSL_3.0.0 only")
+        self.bad(setp("sinter:abi", "something else"), "not in the finalize form")
+        self.bad(rel, "is not the expected", expect_art="0" * 64)
+        self.bad(rel, "is not the expected", expect_exe="0" * 64)
+
+    def test_kinds_and_candidate_state(self):
+        cand, rel = self.pair()
+        self.bad(cand, "is not kind release")
+        self.bad(rel, "is not kind candidate", cand=rel)
+        c = self.cand(**{"artifact-sha256": "0" * 64})
+        c["metadata"]["component"]["properties"] = [p for p in c["metadata"]["component"]["properties"]
+                                                    if not (p["name"] == "sinter:artifact-sha256" and p["value"] == s.UNDETERMINED)]
+        self.bad(rel, "is not undetermined", cand=c)
+
+    def test_patch_level(self):
+        cand, rel = self.pair()
+        c = self.cand()
+        c["components"][0]["properties"][0]["value"] = "4"
+        self.bad(rel, "libssh2 patch level", cand=c)
+
+    def test_cli_record_and_replaced_verifier(self):
+        cand, rel = self.pair()
+        cf, rf = os.path.join(self.tmp, "c.json"), os.path.join(self.tmp, "r.json")
+        for f, b in ((cf, cand), (rf, rel)):
+            with open(f, "w") as h:
+                json.dump(b, h)
+        tool = os.path.join(os.path.dirname(HERE), "third-party", "gen_sbom.py")
+        rec = os.path.join(self.tmp, "rec.json")
+        p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
+                            "--record", rec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        r = json.load(open(rec))
+        self.assertEqual(r["verdict"], "OK")
+        self.assertEqual(r["inputs"]["release_sha256"], sha(open(rf, "rb").read()))
+        self.assertEqual(sorted(r["tools_sha256"]), sorted(s.TOOLS))
+        # the fixture commit has no release/third-party/: the running verifier cannot be matched -> FAIL
+        p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
+                            "--tools-commit", self.commit, "--repo", self.repo], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("cannot be read at", p.stdout)
+        # a commit whose verifier differs from the running one -> FAIL (replaced verifier)
+        os.makedirs(os.path.join(self.repo, "release", "third-party"))
+        for t in s.TOOLS:
+            with open(os.path.join(self.repo, "release", "third-party", t), "w") as h:
+                h.write("# another verifier\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "tools")
+        p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
+                            "--tools-commit", git(self.repo, "rev-parse", "HEAD"), "--repo", self.repo],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("replaced verifier", p.stdout)
+        # an existing record is never overwritten
+        p = subprocess.run([sys.executable, "-I", tool, "verify-finalize", "--candidate", cf, "--release", rf,
+                            "--record", rec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout)
 
 
 class CandidateSource(unittest.TestCase):

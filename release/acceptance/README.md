@@ -16,6 +16,7 @@ to Sinter.
 | `mig/prepare-measure-source.sh`, `mig/check-measure-patch.py` | Measure-only source for ONE unmeasured environment (see below). Tests: `python3 -m unittest discover -s mig` |
 | `checks/ct/` | ChatGPT -> Secure MCP Tunnel -> Sinter chrony pilot: recipe, restore-recipe generator, state record and comparison, configuration samples |
 | `checks/check-docs-links.py` | Offline internal link and anchor check of a built docs-site |
+| `lib/acceptance_summary.py` | v1.18.1 L-89-1: the overall verdict of a multi-target run from its per-target rows (`label tier start seconds driver_rc final sums`, plus not-started and N/A targets): `ALL-PASS` 0, `FAIL` 1, `PARTIAL-PASS` 2, `INDETERMINATE` 3 (inconsistent row, recovery marker), `NOT-RUN` 4. A partial run is never `ALL-PASS`. A host-specific orchestrator calls it instead of printing a fixed result line. Tests: `python3 -m unittest discover -s lib` |
 
 ## Verdicts
 
