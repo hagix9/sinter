@@ -68,7 +68,8 @@ full_scope = [
   # archive contents, checked by verify-artifact.sh. Explicit paths: a new file there is "unknown" (full scope).
   "release/third-party/THIRD-PARTY-LICENSES", "release/third-party/THIRD-PARTY-LICENSES-rust-std.html",
   "release/third-party/gen_third_party.py",
-  "release/third-party/gen_sbom.py", "release/third-party/policy.json", "release/third-party/standard/MIT.txt",
+  "release/third-party/gen_sbom.py", "release/third-party/elfinfo.py", "release/third-party/policy.json",
+  "release/third-party/standard/MIT.txt",
   "release/third-party/README.md",
   "release/third-party/upstream/cookie-factory-0.3.3-LICENSES-MIT.txt",
   "release/third-party/upstream/fluent-langneg-LICENSE-APACHE.txt",

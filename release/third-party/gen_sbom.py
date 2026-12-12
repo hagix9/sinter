@@ -1,24 +1,36 @@
 #!/usr/bin/env python3
 """CycloneDX 1.5 SBOM of the Sinter release executable, in two stages.
 
-candidate  From the commit alone: the crates, native code and Rust standard
+candidate  From the commit alone (#87 M-02: read from `git archive` of the commit,
+           never from the working tree, so an uncommitted or other input
+           cannot enter it): the crates, native code and Rust standard
            library that THIRD-PARTY-LICENSES lists (the same selection, from
            gen_third_party.py), their Cargo.lock checksums, the dependency
-           graph and the vendored libssh2 pedigree. What only the release
-           builder can establish (the executable's dynamic libraries, the
-           OpenSSL version it binds to, the artifact hashes) is recorded as
+           graph and the vendored libssh2 pedigree. The committed
+           THIRD-PARTY-LICENSES must equal the regeneration. What only the
+           release builder can establish (the executable's dynamic libraries,
+           the OpenSSL version it binds to, the artifact hashes) is recorded as
            undetermined, never guessed.
-finalize   Candidate + the release builder's build evidence (SHA256SUMS,
-           binary.sha256, version.txt, abi.txt): adds the artifact and
-           executable hashes and the recorded dynamic linkage; refuses a
-           candidate of another commit, a failed ABI verdict or missing
-           evidence. Only a finalized SBOM describes a release artifact.
+finalize   Candidate + the release builder's collected evidence (the release
+           tarball, SHA256SUMS, binary.sha256, version.txt, abi.txt,
+           builder.txt, source-sums-remote.txt, source-sums-after.txt), only
+           after the commit's verify-artifact.sh accepted that evidence.
+           finalize then re-derives from the tarball itself: its SHA-256, the
+           executable's SHA-256 (equal to the builder's frozen and fresh
+           values), the license documents (equal to the candidate's), and from
+           the executable's ELF: DT_NEEDED exactly the five expected libraries,
+           no RPATH/RUNPATH, GLIBC <= 2.34, OPENSSL_3.0.0 only, libssh2 and
+           zlib defined in the executable (static) with the libssh2 patch
+           level; the builder's source sums must equal the commit's. Any
+           mismatch with the candidate (commit, tree, version, target,
+           toolchain) refuses. Only a finalized SBOM describes a release
+           artifact.
 
 A generated SBOM is an inventory, not a vulnerability verdict.
 
   gen_sbom.py candidate --commit SHA [--repo DIR] [--target T] [--out FILE]
   gen_sbom.py finalize --candidate FILE --build-evidence DIR --version V
-              --commit SHA [--out FILE]
+              --commit SHA --source-sums SHA256 [--repo DIR] [--out FILE]
 Exit 0 = written; 1 = refused; 64 = usage.
 """
 import argparse
@@ -26,11 +38,20 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_third_party as gtp  # noqa: E402
+import elfinfo  # noqa: E402
+
+EXPECTED_NEEDED = ["libc.so.6", "libcrypto.so.3", "libgcc_s.so.1", "libm.so.6", "libssl.so.3"]
+MAX_GLIBC = (2, 34)
+TP_DOCS = ["THIRD-PARTY-LICENSES", "THIRD-PARTY-LICENSES-rust-std.html"]
 
 UNDETERMINED = "undetermined: set by finalize from the release builder's evidence"
 NS = uuid.UUID("6c1f3a3e-86a1-4c6b-9e55-6b1d7d1e2a86")  # fixed namespace: serial numbers depend on content only
@@ -44,11 +65,79 @@ def purl(p):
     return "pkg:cargo/%s@%s" % (p["name"], p["version"])
 
 
-def candidate(repo, target, commit):
+def git(repo, *args):
+    r = subprocess.run(["git", "-C", repo] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        raise gtp.LicenseError("git %s failed (rc %d)" % (args[0], r.returncode))
+    return r.stdout
+
+
+def commit_identity(repo, commit):
+    """(commit, tree) of a full commit id that names a commit object of repo."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
         raise gtp.LicenseError("--commit must be a full SHA-1")
+    try:
+        got = git(repo, "rev-parse", "--verify", "--quiet", commit + "^{commit}").decode().strip()
+    except gtp.LicenseError:
+        got = None
+    if got != commit:
+        raise gtp.LicenseError("%s is not a commit of %s" % (commit, repo))
+    return commit, git(repo, "rev-parse", "--verify", commit + "^{tree}").decode().strip()
+
+
+def commit_archive(repo, commit):
+    """The `git archive` tar of the commit, refused unless its embedded commit id is the commit."""
+    data = git(repo, "archive", "--format=tar", commit)
+    import io
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
+        if tf.pax_headers.get("comment") != commit:
+            raise gtp.LicenseError("the archive does not carry commit id %s" % commit)
+    return data
+
+
+def archive_files(data):
+    """{path: bytes} of the regular files of a commit archive; links or unsafe paths refuse."""
+    import io
+    out = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
+        for m in tf.getmembers():
+            if m.name.startswith("/") or ".." in m.name.split("/"):
+                raise gtp.LicenseError("unsafe path in the commit archive: %r" % m.name)
+            if m.isdir() or m.type == tarfile.XGLTYPE:
+                continue
+            if not m.isreg():
+                raise gtp.LicenseError("the commit archive holds a non-regular member: %r" % m.name)
+            out[m.name] = tf.extractfile(m).read()
+    return out
+
+
+def source_sums(files):
+    """The builder's source sums record (builder-source-verify.sh: `find . -type f | sort -z | sha256sum`)."""
+    rows = sorted(("./" + p).encode() for p in files)
+    return b"".join(b"%s  %s\n" % (gtp.sha256(files[r[2:].decode()]).encode(), r) for r in rows)
+
+
+def candidate(repo, target, commit):
+    commit, tree = commit_identity(repo, commit)
+    arch = commit_archive(repo, commit)
+    files = archive_files(arch)
+    tmp = tempfile.mkdtemp(prefix="sbom-src-")
+    try:
+        for p, b in files.items():
+            d = os.path.join(tmp, os.path.dirname(p))
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(tmp, p), "wb") as h:
+                h.write(b)
+        return candidate_from(tmp, target, commit, tree, files, gtp.sha256(arch))
+    finally:
+        shutil.rmtree(tmp)
+
+
+def candidate_from(repo, target, commit, tree, files, archive_sha):
     info = {}
     doc = gtp.generate(repo, target, None, info)
+    if files.get("release/third-party/THIRD-PARTY-LICENSES") != doc.encode("utf-8"):
+        raise gtp.LicenseError("the commit's THIRD-PARTY-LICENSES differs from its regeneration")
     meta, policy, root = info["meta"], info["policy"], info["root"]
     pk = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
@@ -127,7 +216,10 @@ def candidate(repo, target, commit):
             "tools": {"components": [{"type": "application", "name": "sinter release/third-party/gen_sbom.py"}]},
             "component": {"type": "application", "bom-ref": purl(rootp), "name": "sinter", "version": rootp["version"],
                           "purl": purl(rootp), "licenses": [{"expression": "MIT OR Apache-2.0"}],
-                          "properties": [prop("commit", commit), prop("target", target),
+                          "properties": [prop("commit", commit), prop("tree", tree), prop("target", target),
+                                         prop("toolchain", info["toolchain"]),
+                                         prop("source", "git archive of the commit (sha256 %s); source sums sha256 %s"
+                                              % (archive_sha, gtp.sha256(source_sums(files)))),
                                          prop("artifact", "sinter-v%s-linux-x86_64.tar.gz" % rootp["version"]),
                                          prop("artifact-sha256", UNDETERMINED),
                                          prop("executable-sha256", UNDETERMINED),
@@ -136,6 +228,8 @@ def candidate(repo, target, commit):
                            prop("cargo-lock-sha256", gtp.sha256(lock)),
                            prop("cargo-lock-third-party-sha256", gtp.lock_digest(lock, rootp["name"])),
                            prop("third-party-licenses-sha256", gtp.sha256(doc.encode("utf-8"))),
+                           prop("third-party-licenses-rust-std-sha256",
+                                gtp.sha256(files["release/third-party/THIRD-PARTY-LICENSES-rust-std.html"])),
                            prop("note", "inventory only; not a vulnerability verdict")]},
         "components": comps,
         "dependencies": deps,
@@ -165,7 +259,9 @@ def check(bom):
         raise gtp.LicenseError("bad serialNumber")
 
 
-def finalize(cand, ev, version, commit):
+def finalize(cand, ev, version, commit, repo, sums_sha, verify=None):
+    """The release SBOM. verify(ev, version, repo, commit) -> (rc, output) runs the commit's
+    verify-artifact.sh (the default); finalize never proceeds without its VERIFY-ARTIFACT OK."""
     props = {p["name"]: p["value"] for p in cand["metadata"]["component"]["properties"]}
     kind = {p["name"]: p["value"] for p in cand["metadata"]["properties"]}
     if kind.get("sinter:sbom-kind") != "candidate":
@@ -174,40 +270,123 @@ def finalize(cand, ev, version, commit):
         raise gtp.LicenseError("the candidate is for commit %s, not %s" % (props.get("sinter:commit"), commit))
     if cand["metadata"]["component"]["version"] != version:
         raise gtp.LicenseError("the candidate is for version %s, not %s" % (cand["metadata"]["component"]["version"], version))
+    if props.get("sinter:target") != "x86_64-unknown-linux-gnu":
+        raise gtp.LicenseError("the candidate is for target %s, not x86_64-unknown-linux-gnu" % props.get("sinter:target"))
+    commit, tree = commit_identity(repo, commit)
+    if props.get("sinter:tree") != tree:
+        raise gtp.LicenseError("the candidate is for tree %s, not %s (tree of %s)" % (props.get("sinter:tree"), tree, commit))
+    if not re.fullmatch(r"[0-9a-f]{64}", sums_sha or ""):
+        raise gtp.LicenseError("--source-sums must be a SHA-256")
 
     def rd(n):
         try:
-            return gtp.read(os.path.join(ev, n)).decode("utf-8")
+            return gtp.read(os.path.join(ev, n))
         except OSError:
             raise gtp.LicenseError("build evidence %s is missing" % n)
-    sums, binsha, ver, abi = rd("SHA256SUMS"), rd("binary.sha256"), rd("version.txt"), rd("abi.txt")
     tar = "sinter-v%s-linux-x86_64.tar.gz" % version
+    names = ["SHA256SUMS", "binary.sha256", "version.txt", "abi.txt", "builder.txt",
+             "source-sums-remote.txt", "source-sums-after.txt", tar]
+    raw = {n: rd(n) for n in names}
+    # 1. the commit's own verify-artifact.sh accepts the evidence (archive pre-checks, members,
+    #    documents equal to the commit, frozen executable hash, version, ABI verdict)
+    rc, vout = (verify or run_verify_artifact)(ev, version, repo, commit)
+    if rc != 0 or not vout.rstrip().endswith("VERIFY-ARTIFACT OK"):
+        raise gtp.LicenseError("verify-artifact.sh did not accept the build evidence (rc %s)" % rc)
+    sums, binsha, ver, abi = (raw[n].decode("utf-8") for n in ("SHA256SUMS", "binary.sha256", "version.txt", "abi.txt"))
+    # 2. the artifact itself: its hash, the executable and the documents it holds
+    art = gtp.sha256(raw[tar])
     m = re.fullmatch(r"([0-9a-f]{64}) [ *]%s\n?" % re.escape(tar), sums)
-    if not m:
-        raise gtp.LicenseError("SHA256SUMS does not hold exactly %s" % tar)
-    exe = re.match(r"([0-9a-f]{64})\b", binsha)
-    if not exe:
-        raise gtp.LicenseError("binary.sha256 has no executable SHA-256")
+    if not m or m.group(1) != art:
+        raise gtp.LicenseError("SHA256SUMS does not hold exactly %s with its SHA-256" % tar)
+    frozen = re.match(r"([0-9a-f]{64})\b", binsha)
+    fresh = re.search(r"^fresh_extraction_sha256=([0-9a-f]{64})$", binsha, re.M)
+    if not frozen or not fresh or frozen.group(1) != fresh.group(1):
+        raise gtp.LicenseError("binary.sha256 has no frozen executable SHA-256 equal to the builder's fresh extraction")
     if ver.strip() != "sinter %s" % version:
         raise gtp.LicenseError("version.txt is not 'sinter %s'" % version)
+    import io
+    n = "sinter-v%s-linux-x86_64" % version
+    with tarfile.open(fileobj=io.BytesIO(raw[tar]), mode="r:gz") as tf:
+        member = {}
+        for x in tf.getmembers():
+            if x.isreg() and x.name in [n + "/sinter"] + [n + "/" + d for d in TP_DOCS]:
+                member[x.name] = tf.extractfile(x).read()
+    exe = member.get(n + "/sinter")
+    if exe is None or gtp.sha256(exe) != frozen.group(1):
+        raise gtp.LicenseError("the executable in %s is not the frozen executable" % tar)
+    docs = {d: gtp.sha256(member.get(n + "/" + d, b"")) for d in TP_DOCS}
+    want = {"THIRD-PARTY-LICENSES": kind.get("sinter:third-party-licenses-sha256"),
+            "THIRD-PARTY-LICENSES-rust-std.html": kind.get("sinter:third-party-licenses-rust-std-sha256")}
+    for d in TP_DOCS:
+        if docs[d] != want[d]:
+            raise gtp.LicenseError("%s in the artifact differs from the candidate's" % d)
+    # 3. the executable's ELF, read from its bytes
+    try:
+        e = elfinfo.Elf(exe)
+        dyn, vneed, syms = e.dynamic(), e.version_needs(), e.symbols()
+        patch = e.symbol_bytes("libssh2_sinter_exit_patch_level")
+    except elfinfo.ElfError as x:
+        raise gtp.LicenseError("executable ELF: %s" % x)
+    needed = sorted(l for l in dyn["NEEDED"] if l != "ld-linux-x86-64.so.2")
+    if needed != EXPECTED_NEEDED:
+        raise gtp.LicenseError("DT_NEEDED is %s, not exactly %s" % (" ".join(needed), " ".join(EXPECTED_NEEDED)))
+    rec = re.search(r"^NEEDED \(excluding ld-linux\): (.*)$", abi, re.M)
+    if not rec or rec.group(1).split() != needed:
+        raise gtp.LicenseError("abi.txt does not record the executable's DT_NEEDED")
     if not re.search(r"^abi_verdict=OK$", abi, re.M):
         raise gtp.LicenseError("the ABI verdict is not OK")
-    needed = re.search(r"^NEEDED \(excluding ld-linux\): (.*)$", abi, re.M)
-    if not needed or not needed.group(1).strip():
-        raise gtp.LicenseError("abi.txt records no NEEDED list")
-    libs = needed.group(1).split()
-    if any(l.startswith("libz.") for l in libs):
-        raise gtp.LicenseError("the executable needs a shared zlib; the candidate says static")
-    ossl = re.search(r"^OPENSSL: (.*)$", abi, re.M)
+    if dyn["RPATH"] or dyn["RUNPATH"]:
+        raise gtp.LicenseError("the executable has an RPATH or RUNPATH")
+    glibc = sorted({v for vs in vneed.values() for v in vs if v.startswith("GLIBC_")}, key=elfinfo.version_key)
+    if not glibc or elfinfo.version_key(glibc[-1]) > MAX_GLIBC:
+        raise gtp.LicenseError("the executable requires %s (> GLIBC_2.34)" % (glibc[-1] if glibc else "no GLIBC"))
+    ossl = sorted(set(vneed.get("libssl.so.3", []) + vneed.get("libcrypto.so.3", [])))
+    if ossl != ["OPENSSL_3.0.0"]:
+        raise gtp.LicenseError("the executable requires OpenSSL versions %s, not OPENSSL_3.0.0 only" % ossl)
+    if not re.search(r"^max GLIBC: %s$" % re.escape(glibc[-1]), abi, re.M):
+        raise gtp.LicenseError("abi.txt does not record the executable's maximum GLIBC version")
+
+    def defined(name):
+        t = syms.get(name)
+        return bool(t) and t[0] == 2 and t[1] != 0
+    for sym in ("libssh2_session_init_ex", "libssh2_init", "inflate", "deflate", "crc32"):
+        if not defined(sym):
+            raise gtp.LicenseError("%s is not defined in the executable (static libssh2/zlib not shown)" % sym)
+    level = None
+    body = patch[4:] if patch.startswith(b"\xf3\x0f\x1e\xfa") else patch
+    if body[:1] == b"\xb8" and body[5:6] == b"\xc3":
+        level = int.from_bytes(body[1:5], "little")
+    lvl = [c for c in cand["components"] if c["name"] == "libssh2-sys"]
+    want_level = None
+    for c in lvl:
+        for p in c.get("properties", []):
+            if p["name"] == "sinter:libssh2-patch-level":
+                want_level = int(p["value"])
+    if level is None or level != want_level:
+        raise gtp.LicenseError("libssh2_sinter_exit_patch_level returns %s, not %s" % (level, want_level))
+    # 4. the builder built the commit's source and the toolchain of the candidate
+    files = archive_files(commit_archive(repo, commit))
+    mine = source_sums(files)
+    if gtp.sha256(raw["source-sums-remote.txt"]) != sums_sha or raw["source-sums-remote.txt"] != mine:
+        raise gtp.LicenseError("the builder's source sums are not the commit's (expected %s)" % sums_sha)
+    if raw["source-sums-after.txt"] != raw["source-sums-remote.txt"]:
+        raise gtp.LicenseError("the builder's source changed during the build")
+    tc = props.get("sinter:toolchain")
+    if not re.search(r"^rustc %s " % re.escape(tc or "-"), raw["builder.txt"].decode("utf-8"), re.M):
+        raise gtp.LicenseError("builder.txt does not record rustc %s" % tc)
     out = json.loads(json.dumps(cand))
     for p in out["metadata"]["component"]["properties"]:
         if p["name"] == "sinter:artifact-sha256":
-            p["value"] = m.group(1)
+            p["value"] = art
         elif p["name"] == "sinter:executable-sha256":
-            p["value"] = exe.group(1)
+            p["value"] = frozen.group(1)
         elif p["name"] == "sinter:dynamic-libraries":
-            p["value"] = " ".join(libs)
-    out["metadata"]["component"]["hashes"] = [{"alg": "SHA-256", "content": exe.group(1)}]
+            p["value"] = " ".join(needed)
+    out["metadata"]["component"]["properties"] += [
+        prop("source-sums-sha256", sums_sha),
+        prop("abi", "DT_NEEDED %s; no RPATH/RUNPATH; max %s; %s" % (" ".join(needed), glibc[-1], " ".join(ossl))),
+        prop("verify-artifact", "VERIFY-ARTIFACT OK (verify-artifact.sh of the commit)")]
+    out["metadata"]["component"]["hashes"] = [{"alg": "SHA-256", "content": frozen.group(1)}]
     for p in out["metadata"]["properties"]:
         if p["name"] == "sinter:sbom-kind":
             p["value"] = "release"
@@ -216,10 +395,30 @@ def finalize(cand, ev, version, commit):
             for p in c["properties"]:
                 if p["name"] == "sinter:version":
                     p["value"] = ("symbol versions required by the executable: %s; the library itself is the "
-                                  "target system's" % (ossl.group(1).strip() if ossl else "not recorded"))
+                                  "target system's" % " ".join(ossl))
+        for sub in c.get("components", []):
+            for p in sub.get("properties", []):
+                if p["name"] == "sinter:linkage" and sub["bom-ref"] == "native:zlib":
+                    p["value"] = "static: no libz in DT_NEEDED; inflate/deflate/crc32 defined in the executable"
+                elif p["name"] == "sinter:linkage" and sub["bom-ref"] == "native:libssh2":
+                    p["value"] = ("static: libssh2_* defined in the executable; "
+                                  "libssh2_sinter_exit_patch_level returns %d" % level)
     out.pop("serialNumber", None)
     out["serialNumber"] = "urn:uuid:%s" % uuid.uuid5(NS, json.dumps(out, sort_keys=True))
     return out
+
+
+def run_verify_artifact(ev, version, repo, commit):
+    """verify-artifact.sh as committed in the commit (not the working tree's)."""
+    script = git(repo, "show", "%s:release/local-gate/verify-artifact.sh" % commit)
+    fd, path = tempfile.mkstemp(prefix="verify-artifact-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "wb") as h:
+            h.write(script)
+        r = subprocess.run(["bash", path, ev, version, repo, commit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return r.returncode, r.stdout.decode("utf-8", "replace")
+    finally:
+        os.unlink(path)
 
 
 def main(argv):
@@ -235,13 +434,16 @@ def main(argv):
     f.add_argument("--build-evidence", required=True)
     f.add_argument("--version", required=True)
     f.add_argument("--commit", required=True)
+    f.add_argument("--source-sums", required=True)
+    f.add_argument("--repo", default=".")
     f.add_argument("--out")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "candidate":
             bom = candidate(os.path.abspath(a.repo), a.target, a.commit)
         else:
-            bom = finalize(json.loads(gtp.read(a.candidate)), a.build_evidence, a.version, a.commit)
+            bom = finalize(json.loads(gtp.read(a.candidate)), a.build_evidence, a.version, a.commit,
+                           os.path.abspath(a.repo), a.source_sums)
         check(bom)
     except (gtp.LicenseError, OSError, ValueError, KeyError) as e:
         print("SBOM FAIL: %s" % e)

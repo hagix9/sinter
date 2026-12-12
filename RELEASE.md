@@ -813,6 +813,14 @@ checked by `release/third-party/gen_third_party.py` from `Cargo.lock`
 with both documents equal to the commit. After a dependency, feature or
 toolchain change, follow `release/third-party/README.md`.
 
+The release SBOM (CycloneDX 1.5, from v1.18 on) is **not** in the archive and
+not in `SHA256SUMS`: `release/third-party/gen_sbom.py` writes a candidate from
+`RC_COMMIT` before the build and finalizes it only after `verify-artifact.sh`
+accepted the frozen artifact (see `release/third-party/README.md`). It is
+published as the separate asset `sinter-v${VERSION}-linux-x86_64.cdx.json`; its
+SHA-256 and its CycloneDX schema validation are recorded in the release
+evidence and carried into the acceptance manifest (step 10).
+
 Never include: `.git`, source tree, `target/`, credentials, SSH keys, tokens,
 `opencode.json`, internal audit/remediation/acceptance reports, agent logs,
 temporary files.

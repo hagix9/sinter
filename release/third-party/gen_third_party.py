@@ -75,20 +75,27 @@ def text_of(b, what):
 
 
 def classify(t):
-    """The license ids a license text holds (content, not the file name)."""
+    """The license ids whose full text t holds (content, not the file name). #87 L-01: a file
+    that only names or points to a license (`licensed under the Apache License, Version 2.0`,
+    a link to another file) is not a license text: each id needs its grant and its conditions
+    or disclaimer."""
     ids = set()
-    low = t.lower()
-    if "permission is hereby granted, free of charge" in low:
+    low = " ".join(t.lower().split())
+    if ("permission is hereby granted, free of charge" in low
+            and "the above copyright notice and this permission notice shall be included" in low
+            and 'the software is provided "as is"' in low):
         ids.add("MIT")
-    if "apache license" in low and "version 2.0" in low:
+    if ("apache license" in low and "version 2.0" in low
+            and "terms and conditions for use, reproduction, and distribution" in low
+            and "end of terms and conditions" in low):
         ids.add("Apache-2.0")
         if "llvm exceptions to the apache 2.0 license" in low:
             ids.add("Apache-2.0 WITH LLVM-exception")
-    if "redistribution and use in source and binary forms" in low:
+    if "redistribution and use in source and binary forms" in low and '"as is"' in low:
         ids.add("BSD-3-Clause" if "neither the name" in low or "names of its" in low else "BSD-2-Clause")
     if "this is free and unencumbered software" in low:
         ids.add("Unlicense")
-    if "unicode license v3" in low:
+    if "unicode license v3" in low and "permission is hereby granted, free of charge" in low:
         ids.add("Unicode-3.0")
     if "this software is provided 'as-is'" in low and "altered source versions" in low:
         ids.add("Zlib")
@@ -230,7 +237,27 @@ def crate_section(p, repo, policy, texts, checks, used_over):
     refs = []
     for f in used + extra:
         refs.append("%s = [%s]" % (f, texts.ref(found[f])))
-    if over is not None and chosen == over["select"] and over.get("text"):
+    if over is not None and chosen == over["select"]:
+        # #87 L-01: the crate's own license-named files that are no license text (a notice that
+        # names or points to the licenses) are reproduced too
+        for f in files:
+            if f not in used + extra:
+                refs.append("%s (notice) = [%s]" % (f, texts.ref(found[f])))
+    if over is not None and chosen == over["select"] and over.get("package_texts"):
+        # #87 L-01: license texts the crate package ships outside its top directory, pinned by SHA-256
+        if over.get("text") or over.get("copyright"):
+            raise LicenseError("%s: override has package texts and an upstream text or notice" % key)
+        for t in over["package_texts"]:
+            if t["path"].startswith("/") or ".." in t["path"].split("/"):
+                raise LicenseError("%s: package text path %r is not inside the package" % (key, t["path"]))
+            data = read(os.path.join(d, t["path"]))
+            if sha256(data) != t["sha256"]:
+                raise LicenseError("%s: %s does not have the SHA-256 policy.json pins" % (key, t["path"]))
+            pt = text_of(data, "%s/%s" % (key, t["path"]))
+            if chosen not in classify(pt):
+                raise LicenseError("%s: %s is not a %s text" % (key, t["path"], chosen))
+            refs.append("%s = [%s]" % (t["path"], texts.ref(pt)))
+    elif over is not None and chosen == over["select"] and over.get("text"):
         # the upstream project's own license file (outside the crate package), pinned by SHA-256
         t = over["text"]
         if over.get("copyright"):

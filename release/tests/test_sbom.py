@@ -1,17 +1,30 @@
-"""release/third-party/gen_sbom.py (#86): finalize turns a candidate SBOM into
-the release SBOM only with the release builder's evidence for the same commit
-and version, and never with a failed ABI verdict, missing evidence or a shared
-zlib; the structural check refuses dangling references.
+"""release/third-party/gen_sbom.py (#86, #87 M-02).
 
-Synthetic candidate and build evidence (no cargo, no builder). The candidate of
-the real tree is produced by `gen_sbom.py candidate` (evidence of #86).
+candidate: read from `git archive` of the commit only; a short, unknown or
+non-commit id refuses, and an uncommitted change of an input does not enter it.
+finalize: the release SBOM only after verify-artifact.sh accepted the build
+evidence, and only when the artifact itself (its SHA-256, the executable equal
+to the builder's frozen hash, the license documents equal to the candidate's),
+the executable's ELF (exact DT_NEEDED, no RPATH/RUNPATH, GLIBC <= 2.34,
+OPENSSL_3.0.0 only, libssh2 and zlib defined, the libssh2 patch level), the
+builder's source sums (equal to the commit's) and the toolchain all agree with
+the candidate. Evidence of another artifact or commit refuses.
+
+Synthetic repository, build evidence and a minimal x86-64 ELF built here (no
+cargo, no builder). The candidate of the real tree is produced by
+`gen_sbom.py candidate` (evidence of #86 and #87).
 
 Run: python3 -m unittest discover -s release/tests
 """
+import hashlib
+import io
 import json
 import os
 import shutil
+import struct
+import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -20,40 +33,161 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "third-party"))
 import gen_sbom as s  # noqa: E402
 import gen_third_party as gtp  # noqa: E402
 
-C = "a" * 40
 V = "9.9.9"
-TAR = "sinter-v%s-linux-x86_64.tar.gz" % V
-ABI = ("max GLIBC: GLIBC_2.34\nOPENSSL: OPENSSL_3.0.0\n"
-       "NEEDED (excluding ld-linux): libc.so.6 libcrypto.so.3 libgcc_s.so.1 libm.so.6 libssl.so.3 \nabi_verdict=OK\n")
+N = "sinter-v%s-linux-x86_64" % V
+TAR = N + ".tar.gz"
+NEEDED = ["libssl.so.3", "libcrypto.so.3", "libgcc_s.so.1", "libm.so.6", "libc.so.6", "ld-linux-x86-64.so.2"]
+VNEED = {"libssl.so.3": ["OPENSSL_3.0.0"], "libcrypto.so.3": ["OPENSSL_3.0.0"],
+         "libc.so.6": ["GLIBC_2.2.5", "GLIBC_2.34"], "libm.so.6": ["GLIBC_2.29"]}
+SYMS = ["libssh2_session_init_ex", "libssh2_init", "inflate", "deflate", "crc32"]
+PATCH3 = b"\xf3\x0f\x1e\xfa\xb8\x03\x00\x00\x00\xc3"
 
 
-def cand():
-    p = lambda n, v: {"name": "sinter:" + n, "value": v}  # noqa: E731
-    return {
-        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "serialNumber": "urn:uuid:" + "0" * 8 + "-0000-0000-0000-" + "0" * 12,
-        "metadata": {"component": {"bom-ref": "pkg:cargo/sinter@" + V, "name": "sinter", "version": V,
-                                   "properties": [p("commit", C), p("artifact-sha256", s.UNDETERMINED),
-                                                  p("executable-sha256", s.UNDETERMINED),
-                                                  p("dynamic-libraries", s.UNDETERMINED)]},
-                     "properties": [p("sbom-kind", "candidate")]},
-        "components": [{"bom-ref": "pkg:cargo/a@1.0.0", "name": "a"},
-                       {"bom-ref": "system:openssl", "name": "openssl", "properties": [p("version", s.UNDETERMINED)]}],
-        "dependencies": [{"ref": "pkg:cargo/sinter@" + V, "dependsOn": ["pkg:cargo/a@1.0.0", "system:openssl"]}],
-    }
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def elf(needed=NEEDED, vneed=VNEED, syms=SYMS, patch=PATCH3, runpath=None):
+    """A minimal x86-64 ELF with .dynamic, .gnu.version_r, .symtab and .text."""
+    dynstr = bytearray(b"\0")
+
+    def ds(t):
+        o = len(dynstr)
+        dynstr.extend(t.encode() + b"\0")
+        return o
+    dyn = b"".join(struct.pack("<qQ", 1, ds(n)) for n in needed)
+    if runpath:
+        dyn += struct.pack("<qQ", 29, ds(runpath))
+    dyn += struct.pack("<qQ", 0, 0)
+    vr = b""
+    libs = list(vneed.items())
+    for i, (lib, vs) in enumerate(libs):
+        aux = b""
+        for j, v in enumerate(vs):
+            aux += struct.pack("<IHHII", 0, 0, 0, ds(v), 16 if j < len(vs) - 1 else 0)
+        nxt = 0 if i == len(libs) - 1 else 16 + len(aux)
+        vr += struct.pack("<HHIII", 1, len(vs), ds(lib), 16, nxt) + aux
+    text = b""
+    strtab = bytearray(b"\0")
+    symtab = b"\0" * 24
+    TEXT_ADDR = 0x1000
+    for n in syms + (["libssh2_sinter_exit_patch_level"] if patch is not None else []):
+        body = patch if n == "libssh2_sinter_exit_patch_level" else b"\xc3"
+        o = len(strtab)
+        strtab.extend(n.encode() + b"\0")
+        symtab += struct.pack("<IBBHQQ", o, 0x12, 0, 6, TEXT_ADDR + len(text), len(body))
+        text += body
+    names = bytearray(b"\0")
+
+    def nm(t):
+        o = len(names)
+        names.extend(t.encode() + b"\0")
+        return o
+    secs = [("", 0, b"", 0, 0), (".dynstr", 3, bytes(dynstr), 0, 0), (".dynamic", 6, dyn, 1, 16),
+            (".gnu.version_r", 0x6FFFFFFE, vr, 1, 0), (".strtab", 3, bytes(strtab), 0, 0),
+            (".symtab", 2, symtab, 4, 24), (".text", 1, text, 0, 0)]
+    sec_names = [nm(x[0]) for x in secs]
+    shstr = nm(".shstrtab")
+    secs.append((".shstrtab", 3, bytes(names), 0, 0))
+    sec_names.append(shstr)
+    body, offs = b"", []
+    for x in secs:
+        offs.append(64 + len(body))
+        body += x[2]
+    shoff = 64 + len(body)
+    h = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\0" * 8
+    h += struct.pack("<HHIQQQIHHHHHH", 3, 0x3E, 1, 0, 0, shoff, 0, 64, 56, 0, 64, len(secs), len(secs) - 1)
+    sh = b""
+    for i, x in enumerate(secs):
+        addr = TEXT_ADDR if x[0] == ".text" else 0
+        sh += struct.pack("<IIQQQQIIQQ", sec_names[i], x[1], 0, addr, offs[i] if i else 0, len(x[2]), x[3], 0, 0, x[4])
+    return h + body + sh
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", repo] + list(a), check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).stdout.decode().strip()
 
 
 class Finalize(unittest.TestCase):
     def setUp(self):
-        self.ev = tempfile.mkdtemp(prefix="sbom-")
-        self.addCleanup(shutil.rmtree, self.ev)
-        self.files = {"SHA256SUMS": "%s  %s\n" % ("b" * 64, TAR), "binary.sha256": "%s  sinter\n" % ("c" * 64),
-                      "version.txt": "sinter %s\n" % V, "abi.txt": ABI}
+        self.tmp = tempfile.mkdtemp(prefix="sbom-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        git(self.repo, "init", "-q")
+        with open(os.path.join(self.repo, "notes.txt"), "w") as h:
+            h.write("synthetic\n")
+        os.makedirs(os.path.join(self.repo, "src"))
+        with open(os.path.join(self.repo, "src", "main.rs"), "w") as h:
+            h.write("fn main() {}\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixture")
+        self.commit = git(self.repo, "rev-parse", "HEAD")
+        self.tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        self.sums = s.source_sums(s.archive_files(s.commit_archive(self.repo, self.commit)))
+        self.ev = os.path.join(self.tmp, "ev")
+        os.makedirs(self.ev)
+        self.doc = b"THIRD-PARTY LICENSES synthetic\n"
+        self.std = b"<html>Rust COPYRIGHT</html>\n"
+        self.exe = elf()
+        self.verify = lambda ev, v, repo, c: (0, "...\nVERIFY-ARTIFACT OK\n")
 
-    def fin(self, c=None, version=V, commit=C):
-        for n, t in self.files.items():
+    def cand(self, **over):
+        p = lambda n, v: {"name": "sinter:" + n, "value": v}  # noqa: E731
+        meta = {"commit": self.commit, "tree": self.tree, "target": "x86_64-unknown-linux-gnu", "toolchain": "1.98.1"}
+        meta.update(over)
+        return {
+            "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+            "serialNumber": "urn:uuid:" + "0" * 8 + "-0000-0000-0000-" + "0" * 12,
+            "metadata": {"component": {"bom-ref": "pkg:cargo/sinter@" + V, "name": "sinter", "version": V,
+                                       "properties": [p(k, v) for k, v in meta.items()] +
+                                       [p("artifact-sha256", s.UNDETERMINED), p("executable-sha256", s.UNDETERMINED),
+                                        p("dynamic-libraries", s.UNDETERMINED)]},
+                         "properties": [p("sbom-kind", "candidate"), p("third-party-licenses-sha256", sha(self.doc)),
+                                        p("third-party-licenses-rust-std-sha256", sha(self.std))]},
+            "components": [
+                {"bom-ref": "pkg:cargo/libssh2-sys@0.3.4", "name": "libssh2-sys",
+                 "properties": [p("libssh2-patch-level", "3")],
+                 "components": [{"bom-ref": "native:libssh2", "name": "libssh2", "properties": [p("linkage", "static")]}]},
+                {"bom-ref": "pkg:cargo/libz-sys@1.1.33", "name": "libz-sys",
+                 "components": [{"bom-ref": "native:zlib", "name": "zlib", "properties": [p("linkage", "static")]}]},
+                {"bom-ref": "system:openssl", "name": "openssl", "properties": [p("version", s.UNDETERMINED)]}],
+            "dependencies": [{"ref": "pkg:cargo/sinter@" + V, "dependsOn": ["pkg:cargo/libssh2-sys@0.3.4", "system:openssl"]}],
+        }
+
+    def evidence(self, exe=None, docs=None, sums=None, frozen=None, abi=None, builder=None, after=None, files=None):
+        exe = self.exe if exe is None else exe
+        members = {"sinter": exe, "THIRD-PARTY-LICENSES": self.doc, "THIRD-PARTY-LICENSES-rust-std.html": self.std}
+        members.update(docs or {})
+        t = os.path.join(self.ev, TAR)
+        with tarfile.open(t, "w:gz", format=tarfile.USTAR_FORMAT) as tf:
+            for name in sorted(members):
+                m = tarfile.TarInfo(N + "/" + name)
+                m.size, m.mode = len(members[name]), 0o755 if name == "sinter" else 0o644
+                tf.addfile(m, io.BytesIO(members[name]))
+        with open(t, "rb") as h:
+            th = sha(h.read())
+        fz = frozen or sha(exe)
+        src = self.sums if sums is None else sums
+        txt = {"SHA256SUMS": "%s  %s\n" % (th, TAR),
+               "binary.sha256": "%s  target/release/sinter\nfresh_extraction_sha256=%s\n" % (fz, fz),
+               "version.txt": "sinter %s\n" % V,
+               "abi.txt": abi if abi is not None else
+               "max GLIBC: GLIBC_2.34\nOPENSSL: OPENSSL_3.0.0 \n"
+               "NEEDED (excluding ld-linux): libc.so.6 libcrypto.so.3 libgcc_s.so.1 libm.so.6 libssl.so.3 \nabi_verdict=OK\n",
+               "builder.txt": builder if builder is not None else "## builder\nrustc 1.98.1 (48a229cea 2026-09-01)\n"}
+        txt.update(files or {})
+        for n, v in txt.items():
             with open(os.path.join(self.ev, n), "w") as h:
-                h.write(t)
-        out = s.finalize(c or cand(), self.ev, version, commit)
+                h.write(v)
+        for n, v in (("source-sums-remote.txt", src), ("source-sums-after.txt", src if after is None else after)):
+            with open(os.path.join(self.ev, n), "wb") as h:
+                h.write(v)
+
+    def fin(self, cand=None, version=V, commit=None, sums_sha=None):
+        out = s.finalize(cand or self.cand(), self.ev, version, commit or self.commit, self.repo,
+                         sums_sha or sha(self.sums), self.verify)
         s.check(out)
         return out
 
@@ -63,49 +197,143 @@ class Finalize(unittest.TestCase):
         self.assertIn(msg, str(e.exception))
 
     def test_release_sbom_from_matching_evidence(self):
+        self.evidence()
         out = self.fin()
         props = {p["name"]: p["value"] for p in out["metadata"]["component"]["properties"]}
-        self.assertEqual(props["sinter:artifact-sha256"], "b" * 64)
-        self.assertEqual(props["sinter:executable-sha256"], "c" * 64)
+        with open(os.path.join(self.ev, TAR), "rb") as h:
+            self.assertEqual(props["sinter:artifact-sha256"], sha(h.read()))
+        self.assertEqual(props["sinter:executable-sha256"], sha(self.exe))
         self.assertEqual(props["sinter:dynamic-libraries"], "libc.so.6 libcrypto.so.3 libgcc_s.so.1 libm.so.6 libssl.so.3")
+        self.assertIn("max GLIBC_2.34", props["sinter:abi"])
         self.assertEqual({p["name"]: p["value"] for p in out["metadata"]["properties"]}["sinter:sbom-kind"], "release")
+        self.assertIn("returns 3", json.dumps(out))
         self.assertNotIn(s.UNDETERMINED, json.dumps(out))
         self.assertEqual(out, self.fin())  # deterministic serial number
 
-    def test_other_commit_or_version(self):
-        self.refused("not %s" % ("d" * 40), commit="d" * 40)
+    def test_candidate_mismatch(self):
+        self.evidence()
+        other = git(self.repo, "commit-tree", self.tree, "-m", "other")
+        self.refused("not %s" % other, commit=other)
         self.refused("not 9.9.8", version="9.9.8")
-
-    def test_not_a_candidate(self):
-        c = cand()
+        self.refused("not x86_64-unknown-linux-gnu", cand=self.cand(target="aarch64-unknown-linux-gnu"))
+        self.refused("is for tree", cand=self.cand(tree="0" * 40))
+        self.refused("does not record rustc 1.98.2", cand=self.cand(toolchain="1.98.2"))
+        c = self.cand()
         c["metadata"]["properties"][0]["value"] = "release"
-        self.refused("not a candidate SBOM", c=c)
+        self.refused("not a candidate SBOM", cand=c)
 
-    def test_failed_or_incomplete_evidence(self):
-        cases = [("abi.txt", ABI.replace("abi_verdict=OK", "abi_verdict=STOP: interpreter"), "ABI verdict is not OK"),
-                 ("abi.txt", ABI.replace("libssl.so.3 ", "libssl.so.3 libz.so.1 "), "needs a shared zlib"),
-                 ("SHA256SUMS", "%s  other.tar.gz\n" % ("b" * 64), "does not hold exactly"),
-                 ("version.txt", "sinter 9.9.8\n", "version.txt is not"),
-                 ("binary.sha256", "none\n", "no executable SHA-256")]
-        for name, text, msg in cases:
-            with self.subTest(name=name, msg=msg):
-                keep = self.files[name]
-                self.files[name] = text
+    def test_verify_artifact_must_accept(self):
+        self.evidence()
+        self.verify = lambda ev, v, repo, c: (1, "FAIL unexpected members\nVERIFY-ARTIFACT FAIL\n")
+        self.refused("verify-artifact.sh did not accept")
+        self.verify = lambda ev, v, repo, c: (0, "no verdict line\n")
+        self.refused("verify-artifact.sh did not accept")
+
+    def test_artifact_and_hash_mismatch(self):
+        self.evidence(frozen="1" * 64)
+        self.refused("is not the frozen executable")
+        self.evidence(docs={"THIRD-PARTY-LICENSES": b"other\n"})
+        self.refused("THIRD-PARTY-LICENSES in the artifact differs")
+        self.evidence(docs={"THIRD-PARTY-LICENSES-rust-std.html": b"<html>other</html>\n"})
+        self.refused("THIRD-PARTY-LICENSES-rust-std.html in the artifact differs")
+        self.evidence(files={"SHA256SUMS": "%s  %s\n" % ("b" * 64, TAR)})
+        self.refused("SHA256SUMS does not hold exactly")
+        self.evidence(files={"binary.sha256": "%s  sinter\n" % sha(self.exe)})
+        self.refused("fresh extraction")
+        self.evidence(files={"version.txt": "sinter 9.9.8\n"})
+        self.refused("version.txt is not")
+
+    def test_abi_mismatch(self):
+        cases = [
+            (dict(exe=elf(needed=NEEDED + ["libz.so.1"])), "DT_NEEDED is"),
+            (dict(exe=elf(needed=NEEDED[1:])), "DT_NEEDED is"),
+            (dict(exe=elf(runpath="/opt/lib")), "RPATH or RUNPATH"),
+            (dict(exe=elf(vneed=dict(VNEED, **{"libc.so.6": ["GLIBC_2.35"]}))), "> GLIBC_2.34"),
+            (dict(exe=elf(vneed=dict(VNEED, **{"libssl.so.3": ["OPENSSL_3.2.0"]}))), "not OPENSSL_3.0.0 only"),
+            (dict(abi="NEEDED (excluding ld-linux): libc.so.6 \nabi_verdict=OK\n"), "does not record the executable's DT_NEEDED"),
+            (dict(abi="max GLIBC: GLIBC_2.34\nNEEDED (excluding ld-linux): libc.so.6 libcrypto.so.3 libgcc_s.so.1 "
+                      "libm.so.6 libssl.so.3 \nabi_verdict=STOP\n"), "ABI verdict is not OK"),
+            (dict(abi="max GLIBC: GLIBC_2.17\nNEEDED (excluding ld-linux): libc.so.6 libcrypto.so.3 libgcc_s.so.1 "
+                      "libm.so.6 libssl.so.3 \nabi_verdict=OK\n"), "maximum GLIBC"),
+        ]
+        for kw, msg in cases:
+            with self.subTest(msg=msg):
+                self.evidence(**kw)
                 self.refused(msg)
-                self.files[name] = keep
-        os.remove(os.path.join(self.ev, "abi.txt")) if os.path.exists(os.path.join(self.ev, "abi.txt")) else None
-        del self.files["abi.txt"]
-        self.refused("abi.txt is missing")
+
+    def test_static_linkage_and_patch_level(self):
+        cases = [(elf(syms=[x for x in SYMS if x != "inflate"]), "inflate is not defined"),
+                 (elf(syms=[x for x in SYMS if x != "libssh2_init"]), "libssh2_init is not defined"),
+                 (elf(patch=None), "libssh2_sinter_exit_patch_level not found"),
+                 (elf(patch=b"\xb8\x02\x00\x00\x00\xc3"), "returns 2, not 3"),
+                 (elf(patch=b"\x31\xc0\xc3"), "returns None"),
+                 (b"MZ not an elf", "not an ELF")]
+        for exe, msg in cases:
+            with self.subTest(msg=msg):
+                self.evidence(exe=exe)
+                self.refused(msg)
+
+    def test_source_and_toolchain_mismatch(self):
+        self.evidence(sums=self.sums + b"0" * 64 + b"  ./extra\n")
+        self.refused("source sums are not the commit's", sums_sha=sha(self.sums + b"0" * 64 + b"  ./extra\n"))
+        self.evidence()
+        self.refused("source sums are not the commit's", sums_sha="2" * 64)
+        self.evidence(after=self.sums + b"x")
+        self.refused("source changed during the build")
+        self.evidence(builder="rustc 1.97.0 (x 2026-01-01)\n")
+        self.refused("does not record rustc 1.98.1")
+
+    def test_missing_evidence(self):
+        for n in ("abi.txt", "builder.txt", "source-sums-remote.txt", "source-sums-after.txt", TAR):
+            with self.subTest(n=n):
+                self.evidence()
+                os.remove(os.path.join(self.ev, n))
+                self.refused("%s is missing" % n)
+
+
+class CandidateSource(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="sbom-c-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp
+        git(self.repo, "init", "-q")
+        with open(os.path.join(self.repo, "Cargo.lock"), "w") as h:
+            h.write("committed\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixture")
+        self.commit = git(self.repo, "rev-parse", "HEAD")
+
+    def test_only_the_commit_is_read(self):
+        with open(os.path.join(self.repo, "Cargo.lock"), "w") as h:
+            h.write("uncommitted change\n")
+        with open(os.path.join(self.repo, "untracked.txt"), "w") as h:
+            h.write("x\n")
+        files = s.archive_files(s.commit_archive(self.repo, self.commit))
+        self.assertEqual(files, {"Cargo.lock": b"committed\n"})
+
+    def test_commit_identity(self):
+        self.assertEqual(s.commit_identity(self.repo, self.commit)[0], self.commit)
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}")
+        for bad, msg in ((self.commit[:12], "full SHA-1"), ("0" * 40, "is not a commit"),
+                         (tree, "is not a commit")):
+            with self.subTest(bad=bad):
+                with self.assertRaises(gtp.LicenseError) as e:
+                    s.commit_identity(self.repo, bad)
+                self.assertIn(msg, str(e.exception))
+
+    def test_source_sums_format(self):
+        files = {"b.txt": b"b", "a/x": b"x"}
+        self.assertEqual(s.source_sums(files), ("%s  ./a/x\n%s  ./b.txt\n" % (sha(b"x"), sha(b"b"))).encode())
 
 
 class Structure(unittest.TestCase):
     def test_dangling_or_duplicate_reference(self):
-        c = cand()
-        c["dependencies"][0]["dependsOn"].append("pkg:cargo/missing@1.0.0")
+        c = {"metadata": {"component": {"bom-ref": "root"}}, "serialNumber": "urn:uuid:" + "0" * 36,
+             "components": [{"bom-ref": "a"}], "dependencies": [{"ref": "root", "dependsOn": ["a", "missing"]}]}
         with self.assertRaises(gtp.LicenseError):
             s.check(c)
-        c = cand()
-        c["components"].append({"bom-ref": "pkg:cargo/a@1.0.0", "name": "a"})
+        c["dependencies"][0]["dependsOn"] = ["a"]
+        c["components"].append({"bom-ref": "a"})
         with self.assertRaises(gtp.LicenseError):
             s.check(c)
 

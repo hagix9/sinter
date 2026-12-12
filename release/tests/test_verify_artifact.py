@@ -2,7 +2,10 @@
 exactly the expected members, including the third-party license documents of
 release/third-party/ equal to the commit and generated from its Cargo.lock and
 policy.json; any other member, a missing, empty or edited document, a secret,
-a wrong checksum or an unsafe member fails.
+a wrong checksum or an unsafe member fails. #87 M-01: an archive that fails a
+pre-check (checksum, listing, path, duplicate, link, special or wrong-type
+member) is never extracted: a `tar` spy first on PATH records every call and
+the tests assert that no extraction was made.
 
 Uses a synthetic build-evidence directory and a temporary git repository
 (no builder, no network). The executable is a minimal x86-64 ELF header.
@@ -114,10 +117,37 @@ class VerifyArtifact(unittest.TestCase):
         with open(os.path.join(self.ev, "abi.txt"), "w") as h:
             h.write("abi_verdict=OK\n")
 
+    def spy(self):
+        """A `tar` first on PATH that logs its arguments and runs the real one."""
+        real = shutil.which("tar")
+        d = os.path.join(self.tmp, "spy")
+        os.makedirs(d, exist_ok=True)
+        self.spylog = os.path.join(self.tmp, "tar-calls.log")
+        with open(os.path.join(d, "tar"), "w") as h:
+            h.write('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' % (self.spylog, real))
+        os.chmod(os.path.join(d, "tar"), 0o755)
+        return d
+
     def run_va(self):
+        env = dict(os.environ, TMPDIR=self.tmp, PATH=self.spy() + os.pathsep + os.environ["PATH"])
+        if os.path.exists(os.path.join(self.tmp, "tar-calls.log")):
+            os.unlink(os.path.join(self.tmp, "tar-calls.log"))
         r = subprocess.run(["bash", SCRIPT, self.ev, V, self.repo, self.commit], stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=self.tmp))
+                           stderr=subprocess.STDOUT, env=env)
         return r.returncode, r.stdout.decode()
+
+    def extractions(self):
+        if not os.path.exists(self.spylog):
+            return []
+        with open(self.spylog) as h:
+            return [line for line in h.read().splitlines() if line.split(" ")[0].lstrip("-").startswith("x")]
+
+    def expect_refused(self, msg):
+        rc, out = self.run_va()
+        self.assertEqual(rc, 1, out)
+        self.assertIn(msg, out)
+        self.assertIn("EXTRACTION REFUSED", out)
+        self.assertEqual(self.extractions(), [], out)
 
     def expect_fail(self, msg):
         rc, out = self.run_va()
@@ -142,6 +172,7 @@ class VerifyArtifact(unittest.TestCase):
         self.assertIn("THIRD-PARTY-LICENSES names %s:Cargo.lock" % self.commit, out)
         self.assertIn("no secret pattern in the documents", out)
         self.assertIn("VERIFY-ARTIFACT OK", out)
+        self.assertEqual(len(self.extractions()), 1, out)
 
     def test_missing_license_document(self):
         m = self.expected()
@@ -218,7 +249,73 @@ class VerifyArtifact(unittest.TestCase):
         for fn, msg in ((dotdot, "absolute or .. path"), (symlink, "non-regular member")):
             with self.subTest(msg=msg):
                 self.build(extra=[fn])
-                self.expect_fail(msg)
+                self.expect_refused(msg)
+
+    def test_refused_before_extraction(self):
+        def member(name, typ=tarfile.REGTYPE, data=b"x", linkname=""):
+            def add(tf):
+                m = tarfile.TarInfo(name)
+                m.type, m.linkname, m.mode = typ, linkname, 0o644
+                m.size = len(data) if typ == tarfile.REGTYPE else 0
+                tf.addfile(m, io.BytesIO(data) if typ == tarfile.REGTYPE else None)
+            return add
+
+        def without(name):
+            m = self.expected()
+            del m[name]
+            return m
+
+        cases = [
+            ("absolute path", None, [member("/tmp/va-escape")], "absolute or .. path"),
+            ("dot-dot path", None, [member(N + "/../va-escape")], "absolute or .. path"),
+            ("extra member", None, [member(N + "/NOTES.txt")], "unexpected member"),
+            ("missing member", without("README.md"), [], "missing member: %s/README.md" % N),
+            ("duplicate member", None, [member(N + "/sinter", data=b"other")], "duplicate member"),
+            ("symlink in place of a document", without("README.md"),
+             [member(N + "/README.md", tarfile.SYMTYPE, linkname="/etc/passwd")], "is not a regular file"),
+            ("hard link in place of a document", without("README.md"),
+             [member(N + "/README.md", tarfile.LNKTYPE, linkname=N + "/sinter")], "is not a regular file"),
+            ("FIFO in place of a document", without("README.md"),
+             [member(N + "/README.md", tarfile.FIFOTYPE)], "is not a regular file"),
+            ("device in place of a document", without("README.md"),
+             [member(N + "/README.md", tarfile.CHRTYPE)], "is not a regular file"),
+        ]
+        for label, members, extra, msg in cases:
+            with self.subTest(label):
+                self.build(members, extra=extra)
+                self.expect_refused(msg)
+
+    def test_top_directory_must_be_a_directory(self):
+        t = os.path.join(self.ev, N + ".tar.gz")
+        self.build()
+        with tarfile.open(t, "w:gz", format=tarfile.USTAR_FORMAT) as tf:
+            m = tarfile.TarInfo(N)
+            m.size = 1
+            tf.addfile(m, io.BytesIO(b"x"))
+        with open(t, "rb") as h:
+            th = sha(h.read())
+        with open(os.path.join(self.ev, "SHA256SUMS"), "w") as h:
+            h.write("%s  %s.tar.gz\n" % (th, N))
+        self.expect_refused("%s is not a directory" % N)
+
+    def test_unreadable_archive_is_refused(self):
+        self.build()
+        t = os.path.join(self.ev, N + ".tar.gz")
+        with open(t, "wb") as h:
+            h.write(b"\x1f\x8b\x08\x00 not a gzip stream")
+        with open(t, "rb") as h:
+            th = sha(h.read())
+        with open(os.path.join(self.ev, "SHA256SUMS"), "w") as h:
+            h.write("%s  %s.tar.gz\n" % (th, N))
+        self.expect_refused("the archive member table cannot be read")
+
+    def test_checksum_or_frozen_hash_failure_is_refused_before_extraction(self):
+        self.build(sums="%s  %s.tar.gz\n" % ("0" * 64, N))
+        self.expect_refused("SHA256SUMS does not hold exactly the tarball")
+        self.build()
+        with open(os.path.join(self.ev, "binary.sha256"), "w") as h:
+            h.write("not a hash  sinter\n")
+        self.expect_refused("no frozen executable SHA-256")
 
 
 if __name__ == "__main__":

@@ -20,8 +20,10 @@ of the third-party code compiled into the `sinter` executable:
   executable and are not listed; procedural macros are listed in their own
   part (their output is compiled in), their own dependencies are not.
 - For each crate the first license of `policy.json` `accept` that the crate's
-  expression allows and whose text the crate ships (by content: an MIT text,
-  an Apache License 2.0 text, ...). `NOTICE` and `COPYRIGHT` files are always
+  expression allows and whose full text the crate ships (by content: the grant
+  and the conditions or disclaimer of an MIT text, the terms and conditions of
+  an Apache License 2.0 text, ...; a file that only names a license or points
+  to another file is no text). `NOTICE` and `COPYRIGHT` files are always
   included. Texts are taken verbatim from the crate source that Cargo.lock
   pins (the local Cargo registry, offline).
 - Native code: the files the crate's `build.rs` compiles, their SPDX
@@ -54,7 +56,12 @@ of the third-party code compiled into the `sinter` executable:
    or commit), or, only when upstream has no project-specific notice and no
    NOTICE file, rely on the standard text (Apache-2.0: `LICENSE-APACHE`). A
    reconstructed `copyright` line is the last resort and is labelled as such
-   in the document.
+   in the document. When the crate package ships its texts outside its top
+   directory (for example `.licenses/`), list them in `package_texts`
+   (`path` inside the package, `sha256`); the package's own license-named
+   files that are no text (a notice) are then reproduced as notices. Check
+   upstream at the commit the package was cut from
+   (`.cargo_vcs_info.json` `git.sha1`) when there is no release tag.
 3. For a new crate that builds native code, describe what it compiles in
    `policy.json` `native` (or, for a system library loaded at run time,
    `system_libraries`), and make sure the release builder's `NEEDED` check
@@ -81,17 +88,34 @@ it is not a vulnerability verdict.
    backported commits, patch level), the zlib that libz-sys builds, the Rust
    standard library and the dependency graph. The archive and executable
    digests and the dynamic libraries are `UNDETERMINED`.
+   The candidate is read from `git archive` of the commit, never from the
+   working tree, and the commit's `THIRD-PARTY-LICENSES` must equal its
+   regeneration.
 2. `python3 release/third-party/gen_sbom.py finalize --candidate <file>
-   --build-evidence <dir> --version <V> --commit <RC commit> --out <file>`:
-   the release SBOM, from the release builder's `build-evidence`
-   (`SHA256SUMS`, `binary.sha256`, `version.txt`, `abi.txt`). It refuses a
-   candidate of another commit, another version, an ABI verdict other than
-   `OK`, a shared zlib, or evidence that does not name exactly one archive.
+   --build-evidence <dir> --version <V> --commit <RC commit>
+   --source-sums <sha256> --out <file>`: the release SBOM, from the release
+   builder's collected evidence (`builder-collect.sh`: the archive,
+   `SHA256SUMS`, `binary.sha256`, `version.txt`, `abi.txt`, `builder.txt`,
+   `source-sums-remote.txt`, `source-sums-after.txt`). It first runs the
+   commit's `release/local-gate/verify-artifact.sh` on that evidence and
+   stops unless it prints `VERIFY-ARTIFACT OK`; then it re-derives from the
+   archive itself the archive and executable digests (equal to the builder's
+   frozen executable), the license documents (equal to the candidate's), and
+   from the executable's ELF the exact `DT_NEEDED`, no RPATH/RUNPATH,
+   GLIBC <= 2.34, OPENSSL_3.0.0 only, libssh2 and zlib defined in the
+   executable (static) and the libssh2 patch level; the builder's source sums
+   must be the commit's and unchanged after the build, and `builder.txt` must
+   name the candidate's Rust toolchain. Any mismatch refuses.
 
 `gen_sbom.py` checks the document's structure (unique references, every
-dependency reference exists); it does not validate it against the CycloneDX
-JSON schema, which is not in the repository. `release/tests/test_sbom.py`
-tests it.
+dependency reference exists). The CycloneDX JSON schema is not in the
+repository; the release process validates both SBOMs against the official
+CycloneDX 1.5 schema (`bom-1.5.schema.json` with `spdx.schema.json` and
+`jsf-0.82.schema.json` of CycloneDX/specification tag `1.5`) and records the
+schema digests and the validator in the release evidence. A schema-valid SBOM
+is not thereby a correct one. The release SBOM is published as the separate
+asset `sinter-v<VERSION>-linux-x86_64.cdx.json`, outside the archive and its
+`SHA256SUMS`. `release/tests/test_sbom.py` tests the tool.
 
 ## Known limits
 

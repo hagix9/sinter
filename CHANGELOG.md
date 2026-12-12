@@ -677,6 +677,18 @@ All notable changes to Sinter are documented in this file.
   v1.18 on and the old five-file layout for earlier versions. A candidate
   CycloneDX SBOM can be generated with `release/third-party/gen_sbom.py`
   and finalized from the release builder's evidence.
+- **Release packaging closure (#87).** The archive check refuses a malformed
+  archive (bad checksum, unreadable listing, absolute or `..` path, extra,
+  missing or duplicate member, link, special file, a directory or file of
+  the wrong type) before anything is extracted. The candidate SBOM is read
+  from `git archive` of the commit only, and the release SBOM is finalized
+  only after the archive check accepted the frozen artifact and its own
+  checks of the archive, the executable's ELF (dynamic libraries, GLIBC and
+  OpenSSL versions, static libssh2 and zlib, libssh2 patch level) and the
+  builder's source agree; it is published as the separate asset
+  `sinter-v1.18.0-linux-x86_64.cdx.json`. The license generator no longer
+  takes a file that only names a license for its text: `saphyr-parser`'s
+  notice is now reproduced with both of its authors' MIT texts.
 - **Built-in Skills no longer name a "current" release.** The built-in
   resource reference (`skills/builtin/sinter-resource-reference/references/resources.json`)
   is the documentation data without its `"version"` field, and the Skill

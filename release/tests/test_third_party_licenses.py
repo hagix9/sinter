@@ -23,11 +23,20 @@ REL = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REL, "third-party"))
 import gen_third_party as g  # noqa: E402
 
+# Abridged synthetic texts that carry what gen_third_party.classify requires of a full text
+# (#87 L-01: the grant and the conditions or disclaimer, not only the license name).
 MIT = ("Copyright (c) 2020 Example Author\n\nPermission is hereby granted, free of charge, to any person\n"
-       "obtaining a copy of this software.\n")
-APACHE = "                                 Apache License\n                           Version 2.0, January 2004\n"
+       "obtaining a copy of this software.\nThe above copyright notice and this permission notice shall be included\n"
+       "in all copies. THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND.\n")
+APACHE = ("                                 Apache License\n                           Version 2.0, January 2004\n"
+          "   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n   END OF TERMS AND CONDITIONS\n")
 BSD3 = ("Copyright (c) Example\nRedistribution and use in source and binary forms, with or without modification,\n"
-        "3. Neither the name of the copyright holder nor the names of its contributors\n")
+        "3. Neither the name of the copyright holder nor the names of its contributors\n"
+        "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS \"AS IS\"\n")
+# A license-named file that only names the licenses and points elsewhere (saphyr-parser 0.0.12)
+POINTER = ("Licensed under either of\n  - [Apache License, Version 2.0](.licenses/A-Apache) "
+           "(http://www.apache.org/licenses/LICENSE-2.0)\n  - [MIT License](.licenses/A-MIT)\n"
+           "Redistributions of this Work must include licenses of both authors.\n")
 HTML = b"<html><body>COPYRIGHT of the Rust standard library</body></html>\n"
 TARGET = "x86_64-unknown-linux-gnu"
 
@@ -47,8 +56,7 @@ class Repo:
         self.pk, self.nodes = [], {}
         write(os.path.join(self.root, "Cargo.lock"), '# lock\nversion = 4\n\n[[package]]\nname = "sinter"\nversion = "1.0.0"\n')
         write(os.path.join(self.root, "LICENSE-APACHE"), APACHE)
-        write(os.path.join(self.root, "release/third-party/standard/MIT.txt"),
-              "Permission is hereby granted, free of charge, to any person\n")
+        write(os.path.join(self.root, "release/third-party/standard/MIT.txt"), MIT.split("\n\n", 1)[1])
         write(os.path.join(self.root, g.BUILDER_PREPARE), "#!/bin/bash\nRUST_TOOLCHAIN=1.98.1\n")
         write(os.path.join(self.root, g.STD_HTML), HTML)
         self.policy = {
@@ -228,6 +236,44 @@ class FailClosed(Base):
         write(os.path.join(self.r.root, "release/third-party/upstream/nofile.txt"), other.encode())
         self.r.policy["overrides"]["nofile 1.0.0"]["text"]["sha256"] = hashlib.sha256(other.encode()).hexdigest()
         self.fails("is not a MIT text")
+
+    def test_a_pointer_notice_is_not_a_license_text(self):
+        """#87 L-01: a LICENSE that only names Apache-2.0/MIT is no text of either; the generator stops."""
+        self.assertEqual(g.classify(POINTER), set())
+        self.assertEqual(g.classify("Licensed under the Apache License, Version 2.0 (the License).\n"), set())
+        self.assertEqual(g.classify("Permission is hereby granted, free of charge, to any person\n"), set())
+        self.assertEqual(g.classify(MIT), {"MIT"})
+        self.assertEqual(g.classify(APACHE), {"Apache-2.0"})
+        self.r.add("ptr", "0.0.12", "MIT OR Apache-2.0", {"LICENSE": POINTER, ".licenses/A-MIT": MIT,
+                                                         ".licenses/B-MIT": MIT.replace("2020 Example Author", "2023 Other")})
+        self.r.dep(self.r.root_id, "ptr", "0.0.12")
+        self.fails("ptr 0.0.12 (MIT OR Apache-2.0): no license text for an acceptable alternative")
+
+    def test_override_with_pinned_package_texts(self):
+        b = MIT.replace("2020 Example Author", "2023 Other")
+        self.r.add("ptr", "0.0.12", "MIT OR Apache-2.0", {"LICENSE": POINTER, ".licenses/A-MIT": MIT, ".licenses/B-MIT": b})
+        self.r.dep(self.r.root_id, "ptr", "0.0.12")
+        pins = [{"path": ".licenses/A-MIT", "sha256": hashlib.sha256(MIT.encode()).hexdigest()},
+                {"path": ".licenses/B-MIT", "sha256": hashlib.sha256(b.encode()).hexdigest()}]
+        self.r.policy["overrides"]["ptr 0.0.12"] = {"select": "MIT", "reason": "pointer notice", "package_texts": pins}
+        out = self.r.generate()
+        self.assertIn("LICENSE (notice) = [", out)
+        self.assertIn(".licenses/A-MIT = [", out)
+        self.assertIn(".licenses/B-MIT = [", out)
+        for t in ("Redistributions of this Work must include licenses of both authors.",
+                  "Copyright (c) 2020 Example Author", "Copyright (c) 2023 Other"):
+            self.assertIn(t, out)
+        bad = [dict(pins[0], sha256="0" * 64), pins[1]]
+        self.r.policy["overrides"]["ptr 0.0.12"]["package_texts"] = bad
+        self.fails("does not have the SHA-256 policy.json pins")
+        self.r.policy["overrides"]["ptr 0.0.12"]["package_texts"] = [dict(pins[0], path="../escape")]
+        self.fails("is not inside the package")
+        self.r.policy["overrides"]["ptr 0.0.12"]["package_texts"] = [
+            {"path": "LICENSE", "sha256": hashlib.sha256(POINTER.encode()).hexdigest()}]
+        self.fails("LICENSE is not a MIT text")
+        self.r.policy["overrides"]["ptr 0.0.12"]["package_texts"] = pins
+        self.r.policy["overrides"]["ptr 0.0.12"]["copyright"] = "Copyright (c) x"
+        self.fails("override has package texts and an upstream text or notice")
 
     def test_author_addresses_are_not_copied(self):
         self.assertEqual(g.strip_address("A Name <a@example.invalid>"), "A Name")
