@@ -423,8 +423,12 @@ Nothing is published before the artifact was read to its end and validated.
 - `--secret-purpose deploy` narrows a `restore` artifact for a new,
   different server: host keys and user password entries are dropped and
   listed. A `deploy` artifact can never be widened to `restore`.
-- `--selinux-relabel` adds one `restorecon -R` command resource per restored
-  root.
+- `--selinux-relabel` marks every restored file and directory with
+  `selinux_relabel: true` and adds one `restorecon -v -- <paths>` command
+  resource per restored root that names exactly those paths (not recursive, so
+  unmanaged files under the root are never relabelled). `apply` then checks
+  that each path reached the policy-default SELinux type, and `audit` keeps
+  comparing it (see [Restore fields](/en/reference/recipe-format/#restore-fields-v1180)).
 - `restore-recipe` exit codes: 0 written; 2 usage, invalid or mismatched
   artifact, missing pin, refused permission; 5 operation failed. Nothing is
   published in either error case.

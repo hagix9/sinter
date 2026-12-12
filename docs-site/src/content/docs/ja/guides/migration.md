@@ -367,8 +367,12 @@ sinter apply --inventory hosts.yaml ./restore-web1/restore.yaml --sudo   # 再�
 - `--secret-purpose deploy` は、`restore` の成果物を別の新しいサーバー向けに狭めます。
   ホスト鍵とユーザーのパスワードのエントリは落として一覧に出します。`deploy` の
   成果物を `restore` に広げることはできません。
-- `--selinux-relabel` は、復元したルートごとに `restorecon -R` の command リソースを
-  1 つ追加します。
+- `--selinux-relabel` は、復元するすべての file と directory に
+  `selinux_relabel: true` を付け、復元したルートごとに、それらのパスだけを指定する
+  `restorecon -v -- <パス>` の command リソースを 1 つ追加します（再帰しないので、
+  ルート配下の管理対象外のファイルのラベルは変更しません）。`apply` は各パスが
+  ポリシー既定の SELinux タイプになったことを確かめ、`audit` も比較を続けます
+  （[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照）。
 - `restore-recipe` の終了コード: 0 書いた。2 使い方の誤り、不正または一致しない成果物、
   pin がない、許可が拒否された。5 操作の失敗。どちらのエラーでも何も公開しません。
 

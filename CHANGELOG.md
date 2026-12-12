@@ -2,6 +2,18 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- `selinux_relabel` of `file` and `directory` is documented (v1.18.1 Phase 1, M-90-4). The field
+  shipped in v1.18.0 but was missing from the built-in resource reference served over MCP, the
+  WebMCP resource metadata and the resource reference pages, so `webmcp:check` failed and the
+  documentation site was not deployed. The migration guide now describes what
+  `restore-recipe --selinux-relabel` writes (the marking and one non-recursive
+  `restorecon -v -- <paths>` per restored root, not `restorecon -R`). Documentation only; the
+  behaviour is unchanged.
+
 ## [1.18.0] - 2026-12-12
 
 ### Added

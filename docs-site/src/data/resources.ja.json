@@ -13,6 +13,7 @@
         "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0644\"）。",
         "validate": "公開前に staging ファイルに対して実行する検証コマンド。program（絶対パス）、args（リスト。v1.5.1 から {{ staged }} で staging ファイルのパスを引数の中に置ける。置かなければ末尾に付く）、timeout_seconds（1〜86400、既定 300）。終了コード 0 のときだけ公開し、本番のパスは渡さない。",
         "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
+        "selinux_relabel": "true にすると、このリソースを読み取り専用の SELinux タイプ確認の対象にする（v1.18.0 から）。false または未指定は対象外。audit は現在のラベルのタイプをポリシーの既定（matchpathcon）と比べ、違いを selinux_type のドリフトとして報告する。同じレシピの /usr/sbin/restorecon の command リソースが成功した後、apply はその command が指定した対象パスがポリシーのタイプになったことを確かめ、なっていなければその command を失敗させる。ラベル自体は変更しない。SELinux が適用されない対象（無効、または EL 以外）ではラベルを比較せず、その旨を注記し判定は変えない。SELinux のモードや OS ファミリーが判定できない場合はエラー。sinter secrets restore-recipe --selinux-relabel が出力する。",
         "source_host": "v1.18.0 から、未公開。content が秘密参照の file だけ。sinter secrets restore-recipe がホストを識別するファイル（SSH ホスト鍵、/etc/krb5.keytab）に書く。同じホスト: { ssh_host_key_sha256, machine_id（秘密参照） }。ターゲットのホスト鍵が記録したものでなく、machine id が一致しなければ plan が拒否する（mismatch と unavailable は拒否）。再構築したホスト: --rebuilt-host-recovery による { ssh_host_key_sha256, machine_id: null, recovery: { target_ssh_host_key_sha256 } }。plan はほかのホスト鍵を拒否し、machine id は比較せず WARNING を表示する。"
       }
     },
@@ -25,7 +26,8 @@
         "group": "ディレクトリのグループ名。",
         "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0755\"）。",
         "parents": "存在しない親ディレクトリも作成します（モード 0755、変更を実行するアカウントの所有）。既存のディレクトリは変更しません。v1.16.0 から。",
-        "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。"
+        "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
+        "selinux_relabel": "true にすると、このリソースを読み取り専用の SELinux タイプ確認の対象にする（v1.18.0 から）。false または未指定は対象外。audit は現在のラベルのタイプをポリシーの既定（matchpathcon）と比べ、違いを selinux_type のドリフトとして報告する。同じレシピの /usr/sbin/restorecon の command リソースが成功した後、apply はその command が指定した対象パスがポリシーのタイプになったことを確かめ、なっていなければその command を失敗させる。ラベル自体は変更しない。SELinux が適用されない対象（無効、または EL 以外）ではラベルを比較せず、その旨を注記し判定は変えない。SELinux のモードや OS ファミリーが判定できない場合はエラー。sinter secrets restore-recipe --selinux-relabel が出力する。"
       }
     },
     "link": {

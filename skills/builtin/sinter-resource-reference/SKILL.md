@@ -57,8 +57,8 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 
 | Type | Since | Purpose | Key fields | Systems | MCP |
 |---|---|---|---|---|---|
-| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate`, `on_conflict` (v1.18.0+) | all | yes (no `source`, no secret) |
-| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+), `on_conflict` (v1.18.0+) | all | yes |
+| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate`, `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes (no `source`, no secret) |
+| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+), `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes |
 | `link` | v1.0.0 | Symbolic link | `path`, `target`, `state`, `on_conflict` (v1.18.0+) | all | yes |
 | `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `syntax` (v1.18.0+), `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
 | `command` | v1.0.0 | Program with exact argv | `program`, `args`, `cwd`, `env`, `timeout_seconds`, `success_codes`, `creates` / `removes`, `changed_when`, `register` | all | yes (never executed) |

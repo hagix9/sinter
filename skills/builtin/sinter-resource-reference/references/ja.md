@@ -48,8 +48,8 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 
 | タイプ | 導入 | 用途 | 主なフィールド | 対象システム | MCP |
 |---|---|---|---|---|---|
-| `file` | v1.0.0 | 通常ファイルの内容とメタデータ | `path`、`state`、`content` / `source`、`owner`、`group`、`mode`、`validate`、`on_conflict`（v1.18.0+） | 全 | 可（`source` とシークレットは不可） |
-| `directory` | v1.0.0 | ディレクトリとメタデータ | `path`、`state`、`owner`、`group`、`mode`、`parents`（v1.16.0+）、`on_conflict`（v1.18.0+） | 全 | 可 |
+| `file` | v1.0.0 | 通常ファイルの内容とメタデータ | `path`、`state`、`content` / `source`、`owner`、`group`、`mode`、`validate`、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可（`source` とシークレットは不可） |
+| `directory` | v1.0.0 | ディレクトリとメタデータ | `path`、`state`、`owner`、`group`、`mode`、`parents`（v1.16.0+）、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可 |
 | `link` | v1.0.0 | シンボリックリンク | `path`、`target`、`state`、`on_conflict`（v1.18.0+） | 全 | 可 |
 | `template` | v1.0.0 | コントローラ側テンプレートの描画 | `path`、`source`、`vars`、`owner`、`group`、`mode`、`validate` | 全 | 実質不可（`source` が拒否される） |
 | `command` | v1.0.0 | 正確な argv でのプログラム実行 | `program`、`args`、`cwd`、`env`、`timeout_seconds`、`success_codes`、`creates` / `removes`、`changed_when`、`register` | 全 | 可（実行はされない） |
