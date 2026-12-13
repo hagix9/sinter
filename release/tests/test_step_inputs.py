@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -534,6 +535,22 @@ class CandidateRun(Fixture):
         raw = gf.gate_log(self.repo, self.c0).replace(b"== linux-only suites\ntests/audit.rs\n", b"", 1)
         self.problem(raw, "no '== linux-only suites' section")
 
+    def test_gateway_test_pass_needs_the_root_binary_record(self):  # P4-N04
+        repo, c0 = self.repo, self.c0
+        h, g = "b" * 64, "c" * 64
+        ok = ["path target/debug/sinter", "after-root-test " + h, "before-gateway-test " + h, "cargo-fresh yes",
+              "after-gateway-test " + h, "verdict ok"]
+        bad = {"missing": None, "changed before": ok[:2] + ["before-gateway-test " + g] + ok[3:],
+               "changed after": ok[:4] + ["after-gateway-test " + g] + ok[5:],
+               "not fresh": ok[:3] + ["cargo-fresh unknown"] + ok[4:], "unknown digest": [x.replace(h, "unknown") for x in ok],
+               "verdict": ok[:5] + ["verdict mismatch"], "extra line": ok + ["x"]}
+        for k, rb in bad.items():
+            with self.subTest(k):
+                rec = self.evaluate(c0, gf.gate_log(repo, c0, root_binary=rb), [])
+                self.assertEqual(rec["verdict"], "INDETERMINATE")
+                self.assertIn("root-binary record", " ".join(rec["candidate"]["problems"]))
+        self.assertEqual(self.evaluate(c0, gf.gate_log(repo, c0, root_binary=ok), [])["verdict"], "PASS")
+
     def test_failed_step_stays_fail_and_later_steps_not_run(self):
         rec = self.evaluate(self.c0, gf.gate_log(self.repo, self.c0, fail="root-test"), [])
         st = self.statuses(rec)
@@ -713,7 +730,7 @@ class GateFactBlocks(unittest.TestCase):
         with open(os.path.join(gf.REL, "local-gate", "vm", "linux-gate.sh")) as h:
             sh = h.read()
         cls.blocks = {}
-        for name in ("packages", "tools", "suites"):
+        for name in ("packages", "tools", "suites", "root-binary"):
             m = re.search(r"(?ms)^# >>> gate-fact %s .*?\n(.*?)^# <<< gate-fact %s$" % (name, name), sh)
             assert m, name
             cls.blocks[name] = m.group(1)
@@ -820,6 +837,47 @@ class GateFactBlocks(unittest.TestCase):
         self.assertEqual(self.suites("exit 1"), [])                              # no file: no line
         self.assertEqual(self.suites("echo tests/a.rs; exit 2"), ["unknown grep-exit-2"])  # partial list dropped
         self.assertEqual(self.suites("exit 127"), ["unknown grep-exit-127"])
+
+    # --- the root binary gateway-test runs (P4-N04)
+    def fresh(self, cargo_body, bin_at=None):
+        mock = os.path.join(self.tmp, "mock-f%d" % len(os.listdir(self.tmp)))
+        os.mkdir(mock)
+        os.symlink(shutil.which("python3"), os.path.join(mock, "python3"))
+        self.tool(mock, "cargo", ("#!/bin/sh\n" + cargo_body + "\n").encode())
+        b = bin_at or os.path.join(self.tmp, "repo", "target", "debug", "sinter")
+        self.tool(os.path.dirname(b), "sinter", b"\x7fELF sinter")
+        r = subprocess.run([self.bash, "-c", "set -uo pipefail\n" + self.blocks["root-binary"] +
+                            'gb_bin=%s\ngb_fresh_check\ngb_sum\n' % shlex.quote(b)],
+                           env={"PATH": mock + ":" + self.utils, "HOME": self.tmp}, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.decode().splitlines()
+
+    def art(self, name="sinter", kind=("bin",), fresh=True, exe=None):
+        b = exe or os.path.join(self.tmp, "repo", "target", "debug", "sinter")
+        return json.dumps({"reason": "compiler-artifact", "target": {"name": name, "kind": list(kind)},
+                           "fresh": fresh, "executable": b})
+
+    def test_root_binary_fresh_check(self):
+        def echo(*lines):
+            return "printf '%s\\n' " + " ".join(shlex.quote(x) for x in lines)
+        lib = self.art(name="sinter", kind=("lib",), exe=None)
+        h = hashlib.sha256(b"\x7fELF sinter").hexdigest()
+        self.assertEqual(self.fresh(echo(lib, self.art())), ["yes", h])                 # fresh, right path
+        cases = {
+            "rebuilt (not fresh)": echo(self.art(fresh=False)),
+            "another target dir": echo(self.art(exe=os.path.join(self.tmp, "other", "sinter"))),
+            "two sinter bins": echo(self.art(), self.art()),
+            "no sinter bin": echo(lib),
+            "fresh as a string": echo(self.art().replace("true", '"true"')),
+        }
+        for k, body in cases.items():
+            with self.subTest(k):
+                self.assertEqual(self.fresh(body)[0], "no")
+        for k, body in {"cargo fails": echo(self.art()) + "; exit 101", "not JSON": "echo garbage",
+                        "cargo absent": "exit 127"}.items():
+            with self.subTest(k):
+                self.assertEqual(self.fresh(body)[0], "unknown")
 
     # --- Rust tools (P3R1-M01)
     def rust(self, mock):

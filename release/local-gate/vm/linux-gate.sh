@@ -30,6 +30,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 . "$here/relv-host-lib.sh"
 
 [ $# -eq 3 ] || [ $# -eq 4 ] || relv_die 64 "usage: linux-gate.sh <repo> <RC_COMMIT> <log> [<steps>]"
+# v1.18.1 Phase 6-A (P4-N04): the gateway tests run SINTER_BIN when it is set; the gate binds them to the
+# root binary this run builds instead, so the variable must not be set.
+[ -z "${SINTER_BIN+x}" ] || relv_die 64 "SINTER_BIN must not be set: the gateway tests run the root binary the gate builds"
 REPO=$1 RC=$2 LOG=$3
 ALL_STEPS="root-fmt root-clippy root-test installer-test checker-test gateway-fmt gateway-clippy gateway-test"
 SELECT=${4:-$(echo $ALL_STEPS | tr ' ' ',')}
@@ -342,11 +345,67 @@ run() {
 run root-fmt cargo fmt --check
 run root-clippy cargo clippy --locked --all-targets --all-features -- -D warnings
 run root-test env SINTER_TEST_STRICT=1 SINTER_TEST_LOCAL_SSHD=1 cargo test --locked --all-targets --all-features
+# P4-N04: the root binary the gateway tests run (../target/debug/sinter) must be the one root-test built in
+# this run from this checkout: the same SHA-256 after root-test, before and after gateway-test, and cargo
+# must report it fresh (its fingerprint covers the sources, Cargo.lock, features, profile and toolchain).
+# A check that cannot be made is not ok: gateway-test does not start and the gate fails.
+gb_bin="$REPO/target/debug/sinter"
+# >>> gate-fact root-binary (v1.18.1 Phase 6-A, P4-N04; extracted verbatim by release/tests/test_step_inputs.py)
+gb_sum() { local h; h=$( (sha256sum "$gb_bin" | cut -d' ' -f1) 2> /dev/null); case "$h" in [0-9a-f]*) [ ${#h} -eq 64 ] && echo "$h" && return 0 ;; esac; echo unknown; }
+gb_fresh_check() { # yes: cargo reports the bin target sinter fresh at $gb_bin; no; unknown
+  local f
+  f=$(cargo build --locked --offline --all-features --bin sinter --message-format=json 2> /dev/null |
+    python3 -I -c '
+import json, os, sys
+want, n, ok = os.path.realpath(sys.argv[1]), 0, False
+for ln in sys.stdin:
+    try:
+        m = json.loads(ln)
+    except ValueError:
+        print("unknown"); sys.exit(0)
+    t = m.get("target") if isinstance(m, dict) and m.get("reason") == "compiler-artifact" else None
+    if isinstance(t, dict) and t.get("name") == "sinter" and isinstance(t.get("kind"), list) and "bin" in t["kind"]:
+        n += 1
+        ok = m.get("fresh") is True and isinstance(m.get("executable"), str) and os.path.realpath(m["executable"]) == want
+print("yes" if n == 1 and ok else "no")
+' "$gb_bin") || f=unknown
+  case "$f" in yes | no) echo "$f" ;; *) echo unknown ;; esac
+}
+# <<< gate-fact root-binary
+gb_root=unknown
+if selected root-test; then gb_root=$(gb_sum); fi
 run installer-test python3 tests/installer/test_install.py
 run checker-test python3 -m unittest discover -s release/tests
 run gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
 run gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
+if selected gateway-test; then
+  gb_before=$(gb_sum)
+  # one compiler-artifact message for the bin target "sinter", fresh, at the path the gateway tests run
+  gb_fresh=$(gb_fresh_check)
+  if [ "$gb_root" = unknown ] || [ "$gb_before" != "$gb_root" ] || [ "$gb_fresh" != yes ] ||
+    [ "$(gb_sum)" != "$gb_root" ]; then
+    echo "== root-binary"
+    printf 'path target/debug/sinter\nafter-root-test %s\nbefore-gateway-test %s\ncargo-fresh %s\nverdict mismatch\n' \
+      "$gb_root" "$gb_before" "$gb_fresh"
+    echo "GATE FAIL: gateway-test would not run the root binary root-test built from this checkout"
+    echo "== gate end $(ts) verdict FAIL"
+    exit 1
+  fi
+fi
 run gateway-test cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+if selected gateway-test; then
+  gb_after=$(gb_sum)
+  echo "== root-binary"
+  printf 'path target/debug/sinter\nafter-root-test %s\nbefore-gateway-test %s\ncargo-fresh %s\nafter-gateway-test %s\n' \
+    "$gb_root" "$gb_before" "$gb_fresh" "$gb_after"
+  if [ "$gb_after" != "$gb_root" ]; then
+    echo "verdict mismatch"
+    echo "GATE FAIL: the root binary changed while gateway-test ran"
+    echo "== gate end $(ts) verdict FAIL"
+    exit 1
+  fi
+  echo "verdict ok"
+fi
 echo "== disk after"
 df -h . | tail -1
 echo "== source after"

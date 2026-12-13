@@ -73,7 +73,11 @@ PREAMBLE = ("host", "source", "platform", "environment", "harness", "host-inputs
             "selection") + NAMES_SECTIONS
 # sections of a v1.18.1 strict gate log that carry no reuse fact (linux-gate.sh)
 OTHER_HEAD = ("umask (the gate user's session, then the pinned commands)", "disk", "linux-only suites")
-POST = ("disk after", "source after")
+POST = ("root-binary", "disk after", "source after")
+# == root-binary (linux-gate.sh, v1.18.1 Phase 6-A, P4-N04): the root binary gateway-test ran is the one
+# root-test built in the same run (same SHA-256 throughout, cargo reports it fresh).
+ROOT_BINARY = re.compile(r"path target/debug/sinter\nafter-root-test ([0-9a-f]{64})\nbefore-gateway-test \1\n"
+                         r"cargo-fresh yes\nafter-gateway-test \1\nverdict ok")
 REQUIRED_SECTIONS = PREAMBLE + ("linux-only suites",)
 # systemd-detect-virt identifiers (systemd.io / man systemd-detect-virt). A value outside these, or
 # "unknown", is not an observation, so it never proves two runs equal (two equal unknown strings are
@@ -547,6 +551,8 @@ def parse_log(raw):
     r["source_clean"] = src is not None and len(src) == 2 and src[1] == "clean checkout of RC_COMMIT"
     sa = post.get("source after")
     r["source_after"] = sa
+    rb = post.get("root-binary")
+    r["root_binary_ok"] = rb is not None and bool(ROOT_BINARY.fullmatch("\n".join(rb)))
     r["gate_fail"] = [ln for ln in lines if ln.startswith("GATE FAIL")]
     host = sec.get("host") or []
     kv = {}
@@ -727,6 +733,8 @@ def run_problems(repo, p, commit, spec, spec_raw):
         if s["status"] == "PASS" and n in ("root-test", "gateway-test") and (
                 not s["results"] or any(x[0] != "ok" or x[2] for x in s["results"])):
             pr.append("step %s ended rc=0 without complete 'test result: ok' lines" % n)
+    if p["steps"]["gateway-test"]["status"] == "PASS" and not p["root_binary_ok"]:
+        pr.append("gateway-test passed without a root-binary record binding it to the binary root-test built")
     post_ok = p["source_after"] == [commit, "0"]
     fails = p["gate_fail"]
     if stopped is not None:

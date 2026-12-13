@@ -174,7 +174,7 @@ log that did not record them are never a basis for reuse.
 - the sections `host`, the three `(names only)` sections, `platform`, `source`, `linux-only suites`,
   `environment`, `harness`, `host-inputs`, `step-inputs` and `selection` before the first step line,
   each once, with known names only, each line of its documented form (§1, §1.1); after the steps only
-  `disk after` and `source after`;
+  `root-binary`, `disk after` and `source after`;
 - `== source` is the commit and `clean checkout of RC_COMMIT`; for a verdict `PASS` / `PASS-SELECTED`
   `== source after` is the commit and `0` changed files and no `GATE FAIL` line exists;
 - `steps <list>` names known steps once each, and never `gateway-test` without `root-test`; every
@@ -187,6 +187,14 @@ log that did not record them are never a basis for reuse.
 - every step that ran used its pinned command; a step with `rc=0` whose output records a failure
   (`test result: FAILED`, `FAILED (`) is a problem; `root-test` and `gateway-test` with `rc=0` must
   have `test result: ok` lines only;
+- (Phase 6-A, P4-N04) a `gateway-test` with `rc=0` needs `== root-binary` exactly as the gate writes it
+  after the step: `path target/debug/sinter`, the same SHA-256 `after-root-test`, `before-gateway-test`
+  and `after-gateway-test`, `cargo-fresh yes` and `verdict ok`. The gateway tests run
+  `../target/debug/sinter`; this binds them to the binary `root-test` built in the same run from the
+  clean checkout (cargo's own fingerprint covers the sources, `Cargo.lock`, features, profile and
+  toolchain, and `--version` is not used as proof). The gate refuses a set `SINTER_BIN`, and when the
+  binary cannot be bound (another target directory, a rebuild, an unreadable file, cargo failing) it
+  does not start `gateway-test` and fails;
 - `== step-inputs` is one JSON line equal to a recomputation from git at the commit (schema,
   commit, tree, spec digest, every step's fingerprint, file count and reason); a gate that found the
   working tree different from the blobs therefore cannot be used.

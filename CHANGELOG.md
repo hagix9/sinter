@@ -87,6 +87,11 @@ All notable changes to Sinter are documented in this file.
   of a partial list (P3R2-N01). The non-Rust tools (`cc`, `ld`, `pkg-config`, ...) are identified like
   the Rust tools: links are followed and a wrapper script is `script`, which refuses the reuse
   (P3R2-N03). `GATE-REUSE.md` states what the host inputs guarantee and what they do not.
+- Release tooling (v1.18.1 Phase 6-A, P4-N04; the executable is unchanged): the Linux gate binds
+  `gateway-test` to the root binary `root-test` built in the same run. It refuses a set `SINTER_BIN`,
+  checks before the step that `target/debug/sinter` has the SHA-256 it had after `root-test` and that
+  cargo reports it fresh for this checkout, checks the digest again after the step, and writes
+  `== root-binary`; a passed `gateway-test` without that record is a problem of the log.
 - Gateway tests (v1.18.1 Phase 4, M-90-2; the gateway and the `sinter` executable are unchanged): the
   `real_process_chain` assembly test requires the root `sinter` binary of the checkout
   (`../target/debug/sinter` or `SINTER_BIN`) and fails at once with the precondition named. It used to
