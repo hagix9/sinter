@@ -30,6 +30,11 @@ pub const SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
 
 /// Cache hints (freshness only; they provide no integrity).
 const TTL_STATIC_MS: u64 = 3_600_000;
+/// `server/discover` and `tools/list`: immediately stale and never shared
+/// across authorization contexts, so a client re-fetches them and a shared
+/// cache never serves one user's list to another.
+const TTL_TOOLS_MS: u64 = 0;
+const SCOPE_TOOLS: &str = "private";
 const PAGE_SIZE: usize = 50;
 
 /// Per-process server state shared by both eras.
@@ -67,8 +72,12 @@ fn complete(mut result: Value) -> Value {
     result
 }
 
-fn cached(mut result: Value, scope: &str) -> Value {
-    result["ttlMs"] = json!(TTL_STATIC_MS);
+fn cached(result: Value, scope: &str) -> Value {
+    cached_for(result, TTL_STATIC_MS, scope)
+}
+
+fn cached_for(mut result: Value, ttl_ms: u64, scope: &str) -> Value {
+    result["ttlMs"] = json!(ttl_ms);
     result["cacheScope"] = json!(scope);
     complete(result)
 }
@@ -219,18 +228,20 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
     }
 
     match method {
-        "server/discover" => Some(ok(cached(
+        "server/discover" => Some(ok(cached_for(
             json!({
                 "supportedVersions": [MODERN_VERSION],
                 "capabilities": capabilities(state),
                 "instructions": instructions_for(state.operate.is_some()),
             }),
-            "public",
+            TTL_TOOLS_MS,
+            SCOPE_TOOLS,
         ))),
         "tools/list" => match cursor(&params) {
-            Ok(0) => Some(ok(cached(
+            Ok(0) => Some(ok(cached_for(
                 json!({ "tools": super::tools_for(state.operate.as_ref(), state.allowed_tools.as_ref()) }),
-                "public",
+                TTL_TOOLS_MS,
+                SCOPE_TOOLS,
             ))),
             Ok(_) => Some(fail(-32602, "invalid params: unknown cursor", None)),
             Err((c, m)) => Some(fail(c, &m, None)),

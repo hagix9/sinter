@@ -148,8 +148,8 @@ fn discover_without_and_with_skills() {
     let res = &r["result"];
     assert_eq!(res["supportedVersions"], json!([MODERN_VERSION]));
     assert_eq!(res["resultType"], "complete");
-    assert!(res["ttlMs"].is_u64());
-    assert_eq!(res["cacheScope"], "public");
+    assert_eq!(res["ttlMs"], 0);
+    assert_eq!(res["cacheScope"], "private");
     assert_eq!(
         res["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
         "sinter-mcp"
@@ -744,4 +744,35 @@ fn no_mcp_argument_can_name_an_arbitrary_host_or_profile() {
             "{extra}"
         );
     }
+}
+
+#[test]
+fn c1_discover_and_tools_list_are_stale_and_private_other_hints_unchanged() {
+    // Without and with the Skills extension: server/discover and tools/list
+    // carry ttlMs 0 and cacheScope private; the Skills results keep theirs.
+    for skills in [None, Some(catalog(2))] {
+        let s = state(skills);
+        for m in ["server/discover", "tools/list"] {
+            let r = one(process_frame(modern(1, m, json!({})), &s));
+            assert_eq!(r["result"]["ttlMs"], 0, "{m}: {r}");
+            assert_eq!(r["result"]["cacheScope"], "private", "{m}: {r}");
+            assert_eq!(r["result"]["resultType"], "complete", "{m}");
+        }
+    }
+    let s = state(Some(catalog(2)));
+    let sl = one(process_frame(modern(2, "skills/list", json!({})), &s));
+    assert_eq!(sl["result"]["ttlMs"], 3_600_000);
+    assert_eq!(sl["result"]["cacheScope"], "private");
+    // The legacy era carries no cache fields at all.
+    let init = one(process_frame(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
+        &s,
+    ));
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    let tl = one(process_frame(
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        &s,
+    ));
+    assert!(tl["result"].get("ttlMs").is_none(), "{tl}");
+    assert!(tl["result"].get("cacheScope").is_none(), "{tl}");
 }

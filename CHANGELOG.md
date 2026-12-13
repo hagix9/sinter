@@ -4,6 +4,15 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- MCP (2026-07-28 era): `server/discover` and `tools/list` now carry `ttlMs: 0` and
+  `cacheScope: "private"` instead of one hour and `public` (v1.18.1 Phase 6-A, C1). A client treats
+  them as immediately stale and re-fetches them after a server change, and no cache shares one
+  authorization context's tool list with another. The tool definitions, annotations, the Skills and
+  resources cache hints and the legacy era are unchanged. This is a cache policy change; it is not
+  known to fix the ChatGPT connection problem of the v1.18.0 connection test.
+
 ### Fixed
 
 - `selinux_relabel` of `file` and `directory` is documented (v1.18.1 Phase 1, M-90-4). The field

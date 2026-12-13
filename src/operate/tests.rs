@@ -7752,3 +7752,49 @@ fn bd2_unreadable_run_record_is_unknown_not_queued_or_approved() {
     // (fail closed), not approved again.
     assert!(e.sign(&id, &e.key).is_err());
 }
+
+#[test]
+fn c1_operate_discover_and_tools_list_are_stale_and_private() {
+    let e = env();
+    let st = e.mcp();
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": crate::mcp::modern::MODERN_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "0"}
+    });
+    let modern = |id: i64, m: &str| json!({"jsonrpc":"2.0","id":id,"method":m,"params":{"_meta": meta.clone()}});
+    for m in ["server/discover", "tools/list"] {
+        let f = crate::mcp::process_frame(modern(1, m), &st);
+        let r = &f.last().unwrap()["result"];
+        assert_eq!(r["ttlMs"], 0, "{m}: {r}");
+        assert_eq!(r["cacheScope"], "private", "{m}: {r}");
+    }
+    // The tool definitions themselves are the same in both eras: only the
+    // modern envelope carries cache fields.
+    let modern_tools =
+        crate::mcp::process_frame(modern(2, "tools/list"), &st)[0]["result"]["tools"].clone();
+    let legacy_tools =
+        crate::mcp::process_frame(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}), &st)[0]
+            ["result"]["tools"]
+            .clone();
+    assert_eq!(modern_tools, legacy_tools);
+    assert_eq!(
+        modern_tools.as_array().unwrap().len(),
+        8 + tools::NAMES.len()
+    );
+    let writes: Vec<&str> = modern_tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == false)
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            "sinter_request_apply",
+            "sinter_withdraw_request",
+            "sinter_request_cancel"
+        ]
+    );
+}

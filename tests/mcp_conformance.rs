@@ -245,6 +245,10 @@ fn modern_client_discover_tools_and_capabilities() {
     let d = s.call(&modern(json!("d"), "server/discover", json!({}), MODERN));
     let res = &d["result"];
     assert_complete_cached(res);
+    // discover and tools/list are immediately stale and per authorization
+    // context, so a client re-fetches them (spec: caching, ttlMs 0).
+    assert_eq!(res["ttlMs"], 0, "{res}");
+    assert_eq!(res["cacheScope"], "private", "{res}");
     assert_eq!(res["supportedVersions"], json!([MODERN]));
     assert_eq!(
         res["capabilities"],
@@ -254,6 +258,8 @@ fn modern_client_discover_tools_and_capabilities() {
 
     let tl = s.call(&modern(json!(2), "tools/list", json!({}), MODERN));
     assert_complete_cached(&tl["result"]);
+    assert_eq!(tl["result"]["ttlMs"], 0);
+    assert_eq!(tl["result"]["cacheScope"], "private");
     assert_eq!(tool_names(&tl["result"]), EIGHT_TOOLS);
     assert!(
         tl["result"].get("nextCursor").is_none(),

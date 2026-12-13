@@ -99,7 +99,7 @@ directory) it runs, otherwise it prints `SKIPPED` and passes.
 |---|---|---|---|
 | Opaque cursor, `nextCursor` | Formal | cursor `o:<n>`; only boundaries this server issued are accepted; 50 entries per page; entries are atomic | `skills_list_pagination_across_pages_through_the_cli`, `hostile_cursors_are_rejected_without_overflow` |
 | Invalid cursor | Formal ("SHOULD" `-32602`) | `-32602` | `skills_client_…`, `modern_client_…` |
-| `resultType`, `ttlMs`, `cacheScope` on list/get/read | Extension (Beta) + Formal | always present; `ttlMs` 1 h for every result (L-2: a shorter TTL for site/ext is not implemented); `cacheScope` `public` for built-in content and `private` when the result includes registry content, except `resources/list`, which is always `private` (L-11, harmless) | `skills_client_…` |
+| `resultType`, `ttlMs`, `cacheScope` on list/get/read | Extension (Beta) + Formal | always present; `server/discover` and `tools/list` carry `ttlMs` 0 and `cacheScope` `private` (v1.18.1 C1); every other result `ttlMs` 1 h (L-2: a shorter TTL for site/ext is not implemented); `cacheScope` `public` for built-in content and `private` when the result includes registry content, except `resources/list`, which is always `private` (L-11, harmless) | `skills_client_…` |
 
 ### 4.4 Skills entries
 
