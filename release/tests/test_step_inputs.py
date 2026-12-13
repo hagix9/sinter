@@ -625,6 +625,9 @@ class HostInputs(Fixture):
         self.refused_by({"tool cc": "b" * 64}, "host_inputs differs")
         self.refused_by({"rustc-vv": "c" * 64}, "host_inputs differs")
         self.refused_by({"tool ld": "unknown"}, "not read")
+        # P3R2-N03: a non-Rust wrapper script refuses, even when both runs have the same one
+        self.refused_by({"tool cc": "script"}, "wrapper scripts", origin_hi={"tool cc": "script"})
+        self.refused_by({"tool pkg-config": "script"}, "wrapper scripts", origin_hi={"tool pkg-config": "script"})
         self.refused_by({"python-site-dirs": "9" * 64}, "host_inputs differs", step="installer-test")
 
     def test_configuration_outside_and_extra_files_in_the_checkout(self):
@@ -710,7 +713,7 @@ class GateFactBlocks(unittest.TestCase):
         with open(os.path.join(gf.REL, "local-gate", "vm", "linux-gate.sh")) as h:
             sh = h.read()
         cls.blocks = {}
-        for name in ("packages", "tools"):
+        for name in ("packages", "tools", "suites"):
             m = re.search(r"(?ms)^# >>> gate-fact %s .*?\n(.*?)^# <<< gate-fact %s$" % (name, name), sh)
             assert m, name
             cls.blocks[name] = m.group(1)
@@ -772,6 +775,51 @@ class GateFactBlocks(unittest.TestCase):
         for k, c in cases.items():
             with self.subTest(k):
                 self.assertEqual(self.packages(c), "packages unknown")
+
+    def test_grep_error_is_not_a_well_formed_package_list(self):  # P3R2-N01
+        q = "printf '%s' '" + self.LIST + "'"
+        for rc in (2, 3, 127):
+            with self.subTest(rc):
+                # grep itself fails (after a partial run or at once): never "no malformed line"
+                c = {"dpkg-query": q, "grep": "cat > /dev/null; exit %d" % rc}
+                self.assertEqual(self.packages(c), "packages unknown")
+        # grep that finds a malformed line (exit 0) is unknown too; a clean list still gives the digest
+        self.assertEqual(self.packages({"rpm": q, "grep": "cat > /dev/null; exit 0"}), "packages unknown")
+        self.assertTrue(self.packages({"rpm": q}).startswith("packages rpm "))
+
+    def test_host_tools_wrapper_scripts_are_script(self):  # P3R2-N03
+        mock = os.path.join(self.tmp, "mock-w")
+        real = self.tool(os.path.join(self.tmp, "real"), "gcc-real", b"\x7fELF gcc 13")
+        self.tool(mock, "cc", b"#!/bin/sh\nexec ccache gcc \"$@\"\n")      # a wrapper script
+        os.symlink(real, os.path.join(mock, "c++"))                            # a link to a binary
+        self.tool(mock, "ld", b"\x7fELF ld 2.41")
+        out = {}
+        for ln in self.run_block("tools", mock):
+            f = ln.split(" ")
+            if len(f) == 3 and f[0] == "tool" and "/" not in f[1]:
+                out[f[1]] = f[2]
+        self.assertEqual(out["cc"], "script")
+        self.assertEqual(out["c++"], hashlib.sha256(b"\x7fELF gcc 13").hexdigest())
+        self.assertEqual(out["ld"], hashlib.sha256(b"\x7fELF ld 2.41").hexdigest())
+
+    # --- Linux-only suites (P3R2-N01)
+    def suites(self, grep_body, files=("a.rs", "b.rs")):
+        mock = os.path.join(self.tmp, "mock-s%d" % len(os.listdir(self.tmp)))
+        os.mkdir(mock)
+        if grep_body is not None:
+            self.tool(mock, "grep", ("#!/bin/sh\n" + grep_body + "\n").encode())
+        t = os.path.join(self.tmp, "tests")
+        os.makedirs(t, exist_ok=True)
+        for f in files:
+            with open(os.path.join(t, f), "w") as h:
+                h.write('#![cfg(target_os = "linux")]\n' if f == "a.rs" else "// any\n")
+        return self.run_block("suites", mock)
+
+    def test_linux_only_suites_list_or_unknown(self):
+        self.assertEqual(self.suites(None), ["tests/a.rs"])                       # the real grep
+        self.assertEqual(self.suites("exit 1"), [])                              # no file: no line
+        self.assertEqual(self.suites("echo tests/a.rs; exit 2"), ["unknown grep-exit-2"])  # partial list dropped
+        self.assertEqual(self.suites("exit 127"), ["unknown grep-exit-127"])
 
     # --- Rust tools (P3R1-M01)
     def rust(self, mock):

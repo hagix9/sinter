@@ -115,7 +115,16 @@ git rev-parse HEAD
 }
 echo "clean checkout of RC_COMMIT"
 echo "== linux-only suites"
-grep -l '^#!\[cfg(target_os = "linux")\]' tests/*.rs
+# >>> gate-fact suites (v1.18.1 Phase 6-A, P3R2-N01; extracted verbatim by release/tests/test_step_inputs.py)
+# grep exits 0 (files listed), 1 (none) or 2 (an error, possibly after a partial list): an error is
+# recorded as "unknown", never as a list, so the checker's comparison with the commit fails it.
+if gf_lo=$(grep -l '^#!\[cfg(target_os = "linux")\]' tests/*.rs); then
+  printf '%s\n' "$gf_lo"
+else
+  gf_rc=$?
+  [ "$gf_rc" -eq 1 ] || echo "unknown grep-exit-$gf_rc"
+fi
+# <<< gate-fact suites
 # v1.18.1 Phase 3: observed environment, harness, input fingerprints, selection (header comment).
 echo "== environment"
 echo "kernel $(uname -r)"
@@ -123,11 +132,18 @@ echo "kernel $(uname -r)"
 # A package-set digest only from a query, a sort and a digest that all succeeded on a complete, well-formed
 # list: a failed query (even with partial output), an empty or malformed list, a failed sort, sha256sum or wc
 # give "packages unknown", which is never equal to anything.
+pkg_lines_ok() { # 0 only when grep ran and found no malformed line (exit 1); a malformed line (exit 0) or
+  # an error of grep itself (exit 2 or more) is not ok (v1.18.1 Phase 6-A, P3R2-N01)
+  local r
+  grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~-]* [^ ]' <<< "$1"
+  r=$?
+  [ "$r" -eq 1 ]
+}
 pkg_set() { # <kind> <query command...>
   local kind=$1 q s h n
   shift
   if q=$("$@" 2> /dev/null) && [ -n "$q" ] && s=$(LC_ALL=C sort <<< "$q") && [ -n "$s" ] &&
-    ! grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~-]* [^ ]' <<< "$s" &&
+    pkg_lines_ok "$s" &&
     h=$(sha256sum <<< "$s" | cut -d' ' -f1) && [[ $h =~ ^[0-9a-f]{64}$ ]] &&
     n=$(wc -l <<< "$s" | tr -d ' ') && [[ $n =~ ^[1-9][0-9]*$ ]]; then
     echo "packages $kind $h $n"
@@ -267,8 +283,10 @@ for t in cc c++ ld ar pkg-config python3 git sh bash tar ssh sshd; do
   hi_p=$(command -v "$t" 2> /dev/null || true)
   case "$hi_p" in /*) ;; *) hi_p="" ;; esac
   [ -n "$hi_p" ] || for hi_d in /usr/sbin /sbin; do [ -x "$hi_d/$t" ] && hi_p="$hi_d/$t" && break; done
+  # P3R2-N03: like the Rust tools, a wrapper script (ccache, a compiler driver script) is "script": what
+  # it starts and reads cannot be identified, so it refuses the reuse; links are followed to the file.
   if [ -n "$hi_p" ] && hi_r=$(readlink -f "$hi_p" 2> /dev/null) && [ -f "$hi_r" ]; then
-    echo "tool $t $(hi_sum "$hi_r")"
+    echo "tool $t $(hi_tool "$hi_r")"
   else
     echo "tool $t absent"
   fi

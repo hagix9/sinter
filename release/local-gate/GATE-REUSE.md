@@ -87,7 +87,7 @@ key or token and no digest of a low-entropy secret:
 | `python-user-site` | `none` | no user site-packages directory |
 | `python-site-dirs` | SHA-256 | of `sys.path`, the names in the site-packages directories, the `.pth` contents and `sitecustomize` / `usercustomize` |
 | `rustc-vv` | SHA-256 | of `rustc -vV` (commit hash, host, LLVM version) |
-| `tool <name>` | SHA-256 or `absent` | the binary `PATH` selects for `cc`, `c++`, `ld`, `ar`, `pkg-config`, `python3`, `git`, `sh`, `bash`, `tar`, `ssh`, `sshd`; `unknown` when it cannot be read (`sudo` is not readable by the gate user: its identity is the package set) |
+| `tool <name>` | SHA-256 or `absent` | the file `PATH` selects for `cc`, `c++`, `ld`, `ar`, `pkg-config`, `python3`, `git`, `sh`, `bash`, `tar`, `ssh`, `sshd`, after following every symbolic link; `script` for an interpreter script (a wrapper such as a ccache or compiler-driver script: what it starts cannot be identified, Phase 6-A, P3R2-N03), `unknown` when it cannot be read (`sudo` is not readable by the gate user: its identity is the package set) |
 | `tool path/<name>` | SHA-256 | (Phase 3-R2, P3R1-M01) the file `PATH` selects for `cargo`, `rustc`, `rustfmt`, `cargo-clippy`, `clippy-driver`, `rustdoc`, `rustup`, after following every symbolic link: a rustup proxy is identified by the rustup binary it is, a wrapper binary by its own content. `script` for an interpreter script (what it starts cannot be identified), `unknown` when unreadable, `absent` when not on `PATH` |
 | `tool rust/<name>` | SHA-256 | the toolchain's `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `clippy-driver`, `rustdoc` in the sysroot `rustc --print sysroot` reports (links followed); `unknown` for all when the sysroot cannot be read |
 
@@ -105,6 +105,18 @@ Not covered, so the conditions above keep these out of reuse or bind them by the
 content of files outside the checkout other than those listed (they are package-managed system
 files, covered by `packages`), Python packages installed outside the package manager are covered
 only by their directory names (a version change renames the `dist-info` directory).
+
+What the host inputs guarantee, and what they do not (Phase 6-A, P3R2-N03). They identify the
+executable files the steps start by name (the tools above, after links, by content) and refuse a
+wrapper script, an unreadable file and an unknown value. They do not trace what a binary loads or
+reads at run time beyond that: shared libraries, compiler and linker configuration and specs files,
+`/etc` files and anything a tool finds through its own search paths are bound only by `packages` (the
+package-manager set: names and versions, not the content of a locally modified file). No claim is
+made that every external input is followed. Reuse is therefore only for runs on gate hosts prepared
+the same way (`gate-host-prepare.sh`, the same base image); when a host may hold a locally changed
+system file, or any input the gate does not record, run the steps instead of reusing them. A log of
+an earlier harness never meets a newer one: the harness digests (`== harness`, `linux-gate.sh`
+included) are an environment fact of every step.
 
 ## 2. Reuse decision (schema `sinter-gate-reuse/3`)
 
