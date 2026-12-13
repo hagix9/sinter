@@ -1,5 +1,5 @@
 {
- "schema": "sinter-step-inputs/2",
+ "schema": "sinter-step-inputs/3",
  "about": "v1.18.1 Phase 3 (M-90-1): the inputs of each strict Linux gate step (release/local-gate/GATE-REUSE.md). step_inputs.py digests the selected files of a commit (path, git mode, SHA-256 of the content) together with this step entry; a step result is reused only when its digest, its pinned command and the listed environment facts of the two gate runs are equal. Rules are matched against repository paths: path = exact path, prefix = directory prefix, suffix = file name ending, name = file name anywhere; the keys of one rule must all match; {\"all\": true} matches every path. An input set that is not proven narrower is the whole tree. Every step also takes the files that select or configure the tools from the checkout: .cargo/ (cargo reads it from the working directory, the repository root, also for --manifest-path gateway/Cargo.toml), rust-toolchain(.toml) (rustup, same directory) and clippy.toml (clippy reads the manifest directory and its parents); configuration outside the checkout, untracked or ignored files, environment variables and the tool binaries are the host_inputs fact of the gate log (GATE-REUSE.md).",
  "always": [
   {"path": "release/local-gate/step_inputs.py"},

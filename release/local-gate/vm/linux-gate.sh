@@ -119,15 +119,30 @@ grep -l '^#!\[cfg(target_os = "linux")\]' tests/*.rs
 # v1.18.1 Phase 3: observed environment, harness, input fingerprints, selection (header comment).
 echo "== environment"
 echo "kernel $(uname -r)"
+# >>> gate-fact packages (v1.18.1 Phase 3-R2, P3R1-M02; extracted verbatim by release/tests/test_step_inputs.py)
+# A package-set digest only from a query, a sort and a digest that all succeeded on a complete, well-formed
+# list: a failed query (even with partial output), an empty or malformed list, a failed sort, sha256sum or wc
+# give "packages unknown", which is never equal to anything.
+pkg_set() { # <kind> <query command...>
+  local kind=$1 q s h n
+  shift
+  if q=$("$@" 2> /dev/null) && [ -n "$q" ] && s=$(LC_ALL=C sort <<< "$q") && [ -n "$s" ] &&
+    ! grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~-]* [^ ]' <<< "$s" &&
+    h=$(sha256sum <<< "$s" | cut -d' ' -f1) && [[ $h =~ ^[0-9a-f]{64}$ ]] &&
+    n=$(wc -l <<< "$s" | tr -d ' ') && [[ $n =~ ^[1-9][0-9]*$ ]]; then
+    echo "packages $kind $h $n"
+  else
+    echo "packages unknown"
+  fi
+}
 if command -v dpkg-query > /dev/null 2>&1; then
-  pk=$(dpkg-query -W -f '${Package} ${Version} ${Architecture}\n' 2> /dev/null | LC_ALL=C sort)
-  [ -n "$pk" ] && echo "packages dpkg $(printf '%s\n' "$pk" | sha256sum | cut -d' ' -f1) $(printf '%s\n' "$pk" | wc -l | tr -d ' ')" || echo "packages unknown"
+  pkg_set dpkg dpkg-query -W -f '${Package} ${Version} ${Architecture}\n'
 elif command -v rpm > /dev/null 2>&1; then
-  pk=$(rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH}\n' 2> /dev/null | LC_ALL=C sort)
-  [ -n "$pk" ] && echo "packages rpm $(printf '%s\n' "$pk" | sha256sum | cut -d' ' -f1) $(printf '%s\n' "$pk" | wc -l | tr -d ' ')" || echo "packages unknown"
+  pkg_set rpm rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH}\n'
 else
   echo "packages unknown"
 fi
+# <<< gate-fact packages
 v=$(python3 --version 2>&1 | head -n 1); echo "python ${v:-unknown}"
 v=$(rustfmt --version 2> /dev/null | head -n 1); echo "rustfmt ${v:-unknown}"
 v=$(cargo clippy --version 2> /dev/null | head -n 1); echo "clippy ${v:-unknown}"
@@ -233,11 +248,19 @@ if hi_v=$(rustc -vV 2> /dev/null) && [ -n "$hi_v" ]; then
 else
   echo "rustc-vv unknown"
 fi
+# >>> gate-fact tools (v1.18.1 Phase 3-R2, P3R1-M01; extracted verbatim by release/tests/test_step_inputs.py)
 hi_sum() { # the SHA-256 of a readable regular file, else "unknown" (never an empty or partial value)
   local h
   h=$( (sha256sum "$1" | cut -d' ' -f1) 2> /dev/null)
   case "$h" in [0-9a-f]*) [ ${#h} -eq 64 ] && echo "$h" && return 0 ;; esac
   echo unknown
+}
+hi_tool() { # <path>: the SHA-256 of the regular file the path names after following every symbolic link;
+  # "script" for an interpreter script (what it starts cannot be identified), "unknown" when unreadable
+  local r
+  r=$(readlink -f "$1" 2> /dev/null) && [ -n "$r" ] && [ -f "$r" ] || { echo unknown; return 0; }
+  [ "$(head -c 2 "$r" 2> /dev/null)" = '#!' ] && { echo script; return 0; }
+  hi_sum "$r"
 }
 # sudo is not readable by the gate user: its identity is the host package set (packages).
 for t in cc c++ ld ar pkg-config python3 git sh bash tar ssh sshd; do
@@ -250,14 +273,26 @@ for t in cc c++ ld ar pkg-config python3 git sh bash tar ssh sshd; do
     echo "tool $t absent"
   fi
 done
-hi_sr=$(rustc --print sysroot 2> /dev/null || true)
-for t in rustc cargo rustfmt cargo-clippy clippy-driver rustdoc; do
-  if [ -n "$hi_sr" ] && [ -f "$hi_sr/bin/$t" ]; then
-    echo "tool rust/$t $(hi_sum "$hi_sr/bin/$t")"
-  else
-    echo "tool rust/$t absent"
-  fi
+# The Rust tools the steps start: first what PATH selects for each name (a rustup proxy, a wrapper or the
+# toolchain binary itself; a proxy and a symbolic link are identified by the file they resolve to), then the
+# binaries of the toolchain rustc reports (its sysroot). A different proxy, wrapper or link target gives a
+# different value even with the same sysroot; an unreadable sysroot gives "unknown".
+for t in cargo rustc rustfmt cargo-clippy clippy-driver rustdoc rustup; do
+  hi_p=$(command -v "$t" 2> /dev/null || true)
+  case "$hi_p" in /*) echo "tool path/$t $(hi_tool "$hi_p")" ;; *) echo "tool path/$t absent" ;; esac
 done
+if hi_sr=$(rustc --print sysroot 2> /dev/null) && [ -n "$hi_sr" ] && [ -d "$hi_sr/bin" ]; then
+  for t in rustc cargo rustfmt cargo-clippy clippy-driver rustdoc; do
+    if [ -e "$hi_sr/bin/$t" ] || [ -L "$hi_sr/bin/$t" ]; then
+      echo "tool rust/$t $(hi_tool "$hi_sr/bin/$t")"
+    else
+      echo "tool rust/$t absent"
+    fi
+  done
+else
+  for t in rustc cargo rustfmt cargo-clippy clippy-driver rustdoc; do echo "tool rust/$t unknown"; done
+fi
+# <<< gate-fact tools
 echo "== step-inputs"
 python3 -I release/local-gate/step_inputs.py fingerprint --repo "$REPO" --commit "$RC" --worktree "$REPO" --json-line
 SIRC=$?

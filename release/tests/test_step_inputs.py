@@ -6,6 +6,7 @@ schemas, circular or missing origins, old logs, a non-reusable step).
 
 Run: python3 -m unittest discover -s release/tests
 """
+import hashlib
 import json
 import os
 import re
@@ -18,6 +19,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gatelog_fixture as gf  # noqa: E402
+
+HEX = re.compile(r"^[0-9a-f]{64}$")
 
 si = gf.si
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -153,7 +156,7 @@ class Fingerprint(Fixture):
         a = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
         b = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
         self.assertEqual(a, b)
-        self.assertEqual(a["schema"], "sinter-step-inputs/2")
+        self.assertEqual(a["schema"], "sinter-step-inputs/3")
         for n in si.STEPS:
             self.assertRegex(a["steps"][n]["fingerprint"], r"^[0-9a-f]{64}$")
         env = dict(os.environ, LC_ALL="C", TZ="UTC")
@@ -380,7 +383,7 @@ class Decision(Fixture):
         c1 = self.commit(empty=True)
         cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
         fp = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
-        fp["schema"] = "sinter-step-inputs/1"  # the Phase 3 schema is refused as well
+        fp["schema"] = "sinter-step-inputs/2"  # the Phase 3-R1 schema is refused as well
         self.refused(c1, cand, self.origin(step_inputs=json.dumps(fp)), "root-fmt", "unknown step-inputs schema")
         old = self.origin(omit=("environment", "harness", "step-inputs", "selection"), not_selected=())
         self.refused(c1, cand, old, "root-fmt", "dry run only")
@@ -503,7 +506,7 @@ class CandidateRun(Fixture):
         self.problem(order, "pinned order")
 
     def test_10_fingerprint_record_missing_or_malformed(self):
-        for bad in ("not json", "[]", '{"schema":"sinter-step-inputs/2"}', "STEP-INPUTS-REFUSED x"):
+        for bad in ("not json", "[]", '{"schema":"sinter-step-inputs/3"}', "STEP-INPUTS-REFUSED x"):
             self.problem(gf.gate_log(self.repo, self.c0, step_inputs=bad), "step-inputs")
         self.problem(gf.gate_log(self.repo, self.c0, omit=("step-inputs",)), "no step-inputs section")
 
@@ -633,6 +636,60 @@ class HostInputs(Fixture):
         self.refused_by({"python-user-site": "present"}, "python-user-site", step="installer-test")
         self.refused_by({"checkout-extra": "unknown"}, "checkout-extra unknown")
 
+    def test_rust_tools_selected_by_path(self):
+        """P3R1-M01: with the same sysroot binaries, the proxy, wrapper or link PATH selects still decides."""
+        self.refused_by({"tool path/cargo": "a" * 64}, "host_inputs differs")                     # 1
+        self.refused_by({"tool path/rustc": "a" * 64}, "host_inputs differs")                     # 2
+        self.refused_by({"tool path/cargo": "script"}, "wrapper scripts",                         # 3
+                        origin_hi={"tool path/cargo": "script"})
+        self.refused_by({"tool path/cargo-clippy": "b" * 64}, "host_inputs differs",             # 4 link target
+                        step="root-clippy")
+        proxy = {"tool path/" + t: "c" * 64 for t in ("cargo", "rustc", "rustfmt", "cargo-clippy", "rustup")}
+        self.refused_by(proxy, "host_inputs differs")                                             # 5 rustup proxy
+        self.refused_by({"tool path/rustfmt": "absent"}, "required tools absent",                 # 6
+                        origin_hi={"tool path/rustfmt": "absent"})
+        self.refused_by({"tool rust/rustdoc": "absent"}, "required tools absent",
+                        origin_hi={"tool rust/rustdoc": "absent"})
+        self.refused_by({"tool path/cargo": "unknown"}, "not read")                               # 7
+        self.refused_by({"tool rust/rustc": "unknown"}, "not read",                               # 8
+                        origin_hi={"tool rust/rustc": "unknown"})
+
+    def test_optional_proxies_absent_in_both_runs(self):
+        c1 = self.commit(empty=True)
+        hi = gf.host_inputs(**{"tool path/rustup": "absent", "tool path/rustdoc": "absent",
+                               "tool path/clippy-driver": "absent"})
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"], facts={"host-inputs": hi})
+        o = self.origin(facts={"host-inputs": hi})
+        self.assertEqual(self.evaluate(c1, cand, [o])["verdict"], "PASS")
+
+    def test_phase3_r1_host_inputs_are_insufficient(self):
+        """9: a Phase 3-R1 log has no path/ lines: as a candidate it is inconsistent, as an origin refused."""
+        old = [x for x in gf.host_inputs() if not x.startswith("tool path/")]
+        c1 = self.commit(empty=True)
+        rec = self.evaluate(c1, gf.gate_log(self.repo, c1, executed=["checker-test"], facts={"host-inputs": old}), [])
+        self.assertEqual(rec["verdict"], "INDETERMINATE")
+        self.assertIn("does not record: tool path/cargo", " ".join(rec["candidate"]["problems"]))
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
+        rec = self.evaluate(c1, cand, [self.origin(facts={"host-inputs": old})])
+        self.assertNotEqual(rec["verdict"], "PASS")
+        self.assertTrue(all(e["status"] != "REUSED" for e in rec["steps"]), json.dumps(rec["steps"]))
+
+    def test_package_set_unknown(self):
+        """P3R1-M02: an unknown package set never equals anything, also when both runs lack it."""
+        def env(v):
+            return {"environment": [x if not x.startswith("packages") else "packages " + v
+                                    for x in gf.default_facts()["environment"]]}
+        c1 = self.commit(empty=True)
+        for cv, ov in (("unknown", "unknown"), ("unknown", "dpkg " + "a" * 64 + " 812")):
+            cand = gf.gate_log(self.repo, c1, executed=["checker-test"], facts=env(cv))
+            rec = self.evaluate(c1, cand, [self.origin(facts=env(ov))])
+            e = next(x for x in rec["steps"] if x["name"] == "root-clippy")
+            self.assertEqual(e["status"], "RERUN-REQUIRED", json.dumps(e))
+            self.assertIn("packages", e["reason"])
+            self.assertNotEqual(rec["verdict"], "PASS")
+        rec = self.evaluate(c1, gf.gate_log(self.repo, c1, executed=["checker-test"], facts=env("rpm xyz 3")), [])
+        self.assertEqual(rec["verdict"], "INDETERMINATE")
+
     def test_malformed_host_inputs_are_log_problems(self):
         c1 = self.commit(empty=True)
         for hi in (gf.host_inputs(env=None), gf.host_inputs() + ["tool cc " + "1" * 64],
@@ -640,6 +697,145 @@ class HostInputs(Fixture):
             rec = self.evaluate(c1, gf.gate_log(self.repo, c1, executed=["checker-test"], facts={"host-inputs": hi}), [])
             self.assertEqual(rec["verdict"], "INDETERMINATE")
             self.assertIn("host-inputs", " ".join(rec["candidate"]["problems"]))
+
+
+class GateFactBlocks(unittest.TestCase):
+    """The gate's own package-set and tool-identity code (linux-gate.sh, extracted verbatim between its
+    >>> / <<< gate-fact markers) run with mock commands on PATH (P3R1-M01 / M02)."""
+
+    UTILS = ("sort", "sha256sum", "cut", "wc", "tr", "grep", "head", "readlink")
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(gf.REL, "local-gate", "vm", "linux-gate.sh")) as h:
+            sh = h.read()
+        cls.blocks = {}
+        for name in ("packages", "tools"):
+            m = re.search(r"(?ms)^# >>> gate-fact %s .*?\n(.*?)^# <<< gate-fact %s$" % (name, name), sh)
+            assert m, name
+            cls.blocks[name] = m.group(1)
+        cls.bash = shutil.which("bash")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="gatefact-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.utils = os.path.join(self.tmp, "utils")
+        os.mkdir(self.utils)
+        for u in self.UTILS:
+            os.symlink(shutil.which(u), os.path.join(self.utils, u))
+
+    def tool(self, d, name, body, mode=0o755):
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, name)
+        with open(p, "wb") as h:
+            h.write(body)
+        os.chmod(p, mode)
+        return p
+
+    def run_block(self, name, mock):
+        r = subprocess.run([self.bash, "-c", "set -uo pipefail\n" + self.blocks[name]],
+                           env={"PATH": mock + ":" + self.utils, "HOME": self.tmp}, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.decode().splitlines()
+
+    # --- packages (P3R1-M02)
+    LIST = "zlib 1:1.3-1 amd64\nbash 5.2.21-2 amd64\ncoreutils 9.4-3 amd64\n"
+
+    def packages(self, cmds):
+        mock = os.path.join(self.tmp, "mock-%d" % len(os.listdir(self.tmp)))
+        os.mkdir(mock)
+        for n, body in cmds.items():
+            self.tool(mock, n, ("#!/bin/sh\n" + body + "\n").encode())
+        out = self.run_block("packages", mock)
+        self.assertEqual(len(out), 1, out)
+        return out[0]
+
+    def test_package_sets_of_complete_queries(self):
+        want = hashlib.sha256(("\n".join(sorted(self.LIST.strip().split("\n"))) + "\n").encode()).hexdigest()
+        q = "printf '%s' '" + self.LIST + "'"
+        self.assertEqual(self.packages({"dpkg-query": q}), "packages dpkg %s 3" % want)
+        self.assertEqual(self.packages({"rpm": q}), "packages rpm %s 3" % want)
+
+    def test_failed_or_partial_package_queries_are_unknown(self):
+        part = "printf 'bash 5.2.21-2 amd64\\n'; exit 1"
+        q = "printf '%s' '" + self.LIST + "'"
+        cases = {
+            "rpm partial output, non-zero exit": {"rpm": part},
+            "dpkg-query partial output, non-zero exit": {"dpkg-query": part},
+            "sort fails": {"dpkg-query": q, "sort": "cat > /dev/null; exit 2"},
+            "sha256sum fails": {"rpm": q, "sha256sum": "cat > /dev/null; exit 1"},
+            "empty output": {"dpkg-query": "exit 0"},
+            "malformed output": {"rpm": "printf ' broken\\nbash\\n'"},
+            "no query command": {},
+        }
+        for k, c in cases.items():
+            with self.subTest(k):
+                self.assertEqual(self.packages(c), "packages unknown")
+
+    # --- Rust tools (P3R1-M01)
+    def rust(self, mock):
+        out = {}
+        for ln in self.run_block("tools", mock):
+            f = ln.split(" ")
+            if len(f) == 3 and f[0] == "tool" and f[1].startswith(("path/", "rust/")):
+                out[f[1]] = f[2]
+        self.assertEqual(sorted(out), sorted(t for t in si.HOST_TOOLS if "/" in t))
+        return out
+
+    def toolchain(self, root, cargo=b"\x7fELF cargo 1", sysroot_ok=True):
+        """A mock PATH: rustup-style proxies (symbolic links to rustup) and a rustc that reports a sysroot."""
+        sysroot = os.path.join(root, "sysroot")
+        for t in ("rustc", "cargo", "rustfmt", "cargo-clippy", "clippy-driver", "rustdoc"):
+            self.tool(os.path.join(sysroot, "bin"), t, b"\x7fELF sysroot " + t.encode())
+        bin_ = os.path.join(root, "bin")
+        self.tool(bin_, "rustup", b"\x7fELF rustup 1")
+        for t in ("cargo-clippy", "rustfmt", "rustdoc", "clippy-driver"):
+            os.symlink("rustup", os.path.join(bin_, t))
+        self.tool(bin_, "cargo", cargo)
+        rep = sysroot if sysroot_ok else os.path.join(root, "missing")
+        # rustc: the one script on this PATH, so that it can report the sysroot (it is then "script")
+        self.tool(bin_, "rustc", ("#!/bin/sh\n[ \"$1 $2\" = '--print sysroot' ] && echo '%s'\n" % rep).encode())
+        return bin_
+
+    def test_path_selection_is_identified_beyond_the_sysroot(self):
+        a = self.rust(self.toolchain(os.path.join(self.tmp, "a")))
+        self.assertTrue(all(HEX.match(a["rust/" + t]) for t in ("rustc", "cargo", "rustdoc")), a)
+        self.assertEqual(a["path/rustc"], "script")
+        self.assertEqual(a["path/rustfmt"], a["path/rustup"])          # a proxy is identified by what it runs
+        b = self.rust(self.toolchain(os.path.join(self.tmp, "b"), cargo=b"\x7fELF cargo 2"))
+        same = [k for k in a if k.startswith("rust/")]
+        self.assertEqual([a[k] for k in same], [b[k] for k in same])  # the same sysroot binaries
+        self.assertNotEqual(a["path/cargo"], b["path/cargo"])          # 1: another cargo on PATH
+
+    def test_link_target_proxy_and_wrapper_changes(self):
+        bin_ = self.toolchain(os.path.join(self.tmp, "a"))
+        a = self.rust(bin_)
+        self.tool(os.path.join(self.tmp, "other"), "rustup2", b"\x7fELF rustup 2")
+        os.unlink(os.path.join(bin_, "rustfmt"))
+        os.symlink(os.path.join(self.tmp, "other", "rustup2"), os.path.join(bin_, "rustfmt"))
+        b = self.rust(bin_)
+        self.assertNotEqual(a["path/rustfmt"], b["path/rustfmt"])      # 4: the link target changed
+        self.tool(bin_, "rustup", b"\x7fELF rustup 3")
+        c = self.rust(bin_)
+        self.assertNotEqual(b["path/cargo-clippy"], c["path/cargo-clippy"])  # 5: the proxy itself changed
+        self.tool(bin_, "cargo", b"#!/bin/sh\nexec /opt/elsewhere/cargo \"$@\"\n")
+        self.assertEqual(self.rust(bin_)["path/cargo"], "script")      # 3: a wrapper script
+        os.unlink(os.path.join(bin_, "cargo"))
+        self.assertEqual(self.rust(bin_)["path/cargo"], "absent")      # 6: missing
+        self.tool(bin_, "cargo", b"\x7fELF cargo", mode=0o311)
+        if os.geteuid() != 0:
+            self.assertEqual(self.rust(bin_)["path/cargo"], "unknown")  # 7: unreadable
+
+    def test_unreadable_sysroot_is_unknown(self):
+        r = self.rust(self.toolchain(os.path.join(self.tmp, "a"), sysroot_ok=False))
+        self.assertEqual({r["rust/" + t] for t in ("rustc", "cargo", "rustfmt", "cargo-clippy", "clippy-driver",
+                                                   "rustdoc")}, {"unknown"})
+        hi = gf.host_inputs(**{"tool " + k: v for k, v in r.items()})
+        notes, probs = {}, []
+        self.assertIsNone(si._host_inputs(hi, probs, notes))
+        self.assertEqual(probs, [])
+        self.assertIn("not read", notes["host_inputs"])
 
 
 class TreeInputs(Fixture):

@@ -8,7 +8,7 @@
     step_inputs.py dry-run --repo R --tools-commit T --origin-commit O --candidate-commit C
                           [--origin-log FILE] --out FILE
 
-fingerprint (schema sinter-step-inputs/2): for every gate step of step-inputs.json, the SHA-256 of
+fingerprint (schema sinter-step-inputs/3): for every gate step of step-inputs.json, the SHA-256 of
 the canonical list (path, git mode, SHA-256 of the content) of the files of commit C that the step's
 rules select, together with the digest of the step's own rule entry. The tree comes from git (never
 from a directory listing), so an added, removed or renamed file, a changed mode (executable bit,
@@ -17,7 +17,7 @@ disk must equal its blob. Submodules (gitlinks) and .gitattributes that change c
 (filter, ident, working-tree-encoding) refuse the digest: the blob would not be what the step read.
 The spec and this tool are read from commit C, and the running tool must be that blob.
 
-decide (schema sinter-gate-reuse/2): given the candidate's gate log (a gate run of commit C, which may
+decide (schema sinter-gate-reuse/3): given the candidate's gate log (a gate run of commit C, which may
 have run only some steps: linux-gate.sh's fourth argument) and origin gate logs, each with the SHA-256
 the caller takes from independent, approved evidence, every step is EXECUTED (ran in the candidate's
 run), REUSED (verified below), RERUN-REQUIRED, FAIL, NOT-RUN or INDETERMINATE. A step is REUSED from
@@ -49,8 +49,8 @@ import re
 import subprocess
 import sys
 
-SCHEMA = "sinter-step-inputs/2"
-DECISION_SCHEMA = "sinter-gate-reuse/2"
+SCHEMA = "sinter-step-inputs/3"
+DECISION_SCHEMA = "sinter-gate-reuse/3"
 DRYRUN_SCHEMA = "sinter-gate-reuse-dry-run/1"
 STEPS = ["root-fmt", "root-clippy", "root-test", "installer-test", "checker-test",
          "gateway-fmt", "gateway-clippy", "gateway-test"]
@@ -97,9 +97,18 @@ FORMAT = {  # observed environment values that are usable facts; anything else i
 # checkout contents. The gate writes names, fixed verdicts and SHA-256 of public binaries only, never the
 # value of a variable. A step result is reused only when every verdict is clean in both runs and the
 # digests are equal; "present", "refused" or "unknown" refuse the reuse (the normal run is not affected).
+# Phase 3-R2 (P3R1-M01): path/<name> is the file PATH selects for a Rust tool name, after following every
+# symbolic link (a rustup proxy resolves to rustup), rust/<name> the toolchain binary in rustc's sysroot.
 HOST_TOOLS = ("cc", "c++", "ld", "ar", "pkg-config", "python3", "git", "sh", "bash", "tar", "ssh", "sshd",
+              "path/cargo", "path/rustc", "path/rustfmt", "path/cargo-clippy", "path/clippy-driver",
+              "path/rustdoc", "path/rustup",
               "rust/rustc", "rust/cargo", "rust/rustfmt", "rust/cargo-clippy", "rust/clippy-driver",
               "rust/rustdoc")
+# The tools the steps start: absent in a run means the step result cannot be bound to a tool, even when the
+# other run lacks it too. A "script" (a wrapper whose target cannot be identified) or "unknown" refuses as well.
+REQUIRED_TOOLS = ("path/cargo", "path/rustc", "path/rustfmt", "path/cargo-clippy",
+                  "rust/rustc", "rust/cargo", "rust/rustfmt", "rust/cargo-clippy", "rust/clippy-driver",
+                  "rust/rustdoc")
 HOST_FLAGS = {"cargo-config-outside": "none", "rustfmt-config-outside": "none",
               "clippy-config-outside": "none", "toolchain-file-outside": "none", "checkout-extra": "none",
               "python-user-site": "none"}
@@ -384,7 +393,7 @@ def _host_inputs(body, problems, notes):
         k, _, v = ln.partition(" ")
         if k == "tool":
             name, _, val = v.partition(" ")
-            if name not in HOST_TOOLS or not (val in ("absent", "unknown") or HEX64.match(val)):
+            if name not in HOST_TOOLS or not (val in ("absent", "unknown", "script") or HEX64.match(val)):
                 problems.append("host-inputs line %r is not recognised" % ln[:60])
                 continue
             if name in tools:
@@ -423,6 +432,12 @@ def _host_inputs(body, problems, notes):
     unk = [t for t in HOST_TOOLS if tools[t] == "unknown"]
     if unk:
         bad.append("tool binaries not read: " + ", ".join(unk))
+    scr = [t for t in HOST_TOOLS if tools[t] == "script"]
+    if scr:
+        bad.append("tools that are wrapper scripts (their target cannot be identified): " + ", ".join(scr))
+    req = [t for t in REQUIRED_TOOLS if tools[t] == "absent"]
+    if req:
+        bad.append("required tools absent: " + ", ".join(req))
     for k in ("rustc-vv", "python-site-dirs"):
         if not HEX64.match(seen[k]):
             if seen[k] != "unknown":

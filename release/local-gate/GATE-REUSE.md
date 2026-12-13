@@ -19,7 +19,7 @@ Files:
 | `gate-record.py` | records a selected-steps run and its `reuse_observation`; self-checks it with the commit's checker |
 | `../check_acceptance_manifest.py` | re-evaluates the decision from the bundle (`linux_validation_reuse`, `--gate-reuse-sha256`) |
 
-## 1. Step inputs (schema `sinter-step-inputs/2`)
+## 1. Step inputs (schema `sinter-step-inputs/3`)
 
 Every step's input set was derived from what the step reads, not from what would maximise reuse.
 Where a narrower set is not proven, the whole tree is the input.
@@ -63,7 +63,10 @@ the names of the strict, cargo and python environment variables, `== platform` (
 `systemd-detect-virt` answers) and `== host-inputs` (below). A fact that the log does not record, or
 records as unknown, is never equal to anything: the step is re-run. Observed values must have their
 documented form (for example `packages dpkg|rpm <sha256> <count>`, `kernel <release>`); a malformed
-value is a problem of the log. The `virtualization` fact (called `execution` in Phase 3) compares the
+value is a problem of the log. The package set is recorded only when the query (`dpkg-query -W` or
+`rpm -qa`) exits 0 with a non-empty list of well-formed lines and the sort, `sha256sum` and line count
+succeed; otherwise, including a query that printed part of the list and failed, the gate writes
+`packages unknown` (Phase 3-R2, P3R1-M02). The `virtualization` fact (called `execution` in Phase 3) compares the
 virtualisation answers only, and only identifiers that `systemd-detect-virt` documents: an unknown
 string in both logs is not an identity. It is not a claim about CPU execution mode (native or
 emulated) or performance.
@@ -84,10 +87,16 @@ key or token and no digest of a low-entropy secret:
 | `python-user-site` | `none` | no user site-packages directory |
 | `python-site-dirs` | SHA-256 | of `sys.path`, the names in the site-packages directories, the `.pth` contents and `sitecustomize` / `usercustomize` |
 | `rustc-vv` | SHA-256 | of `rustc -vV` (commit hash, host, LLVM version) |
-| `tool <name>` | SHA-256 or `absent` | the binary `PATH` selects for `cc`, `c++`, `ld`, `ar`, `pkg-config`, `python3`, `git`, `sh`, `bash`, `tar`, `ssh`, `sshd`, and the toolchain's `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `clippy-driver`, `rustdoc` (sysroot); `unknown` when it cannot be read (`sudo` is not readable by the gate user: its identity is the package set) |
+| `tool <name>` | SHA-256 or `absent` | the binary `PATH` selects for `cc`, `c++`, `ld`, `ar`, `pkg-config`, `python3`, `git`, `sh`, `bash`, `tar`, `ssh`, `sshd`; `unknown` when it cannot be read (`sudo` is not readable by the gate user: its identity is the package set) |
+| `tool path/<name>` | SHA-256 | (Phase 3-R2, P3R1-M01) the file `PATH` selects for `cargo`, `rustc`, `rustfmt`, `cargo-clippy`, `clippy-driver`, `rustdoc`, `rustup`, after following every symbolic link: a rustup proxy is identified by the rustup binary it is, a wrapper binary by its own content. `script` for an interpreter script (what it starts cannot be identified), `unknown` when unreadable, `absent` when not on `PATH` |
+| `tool rust/<name>` | SHA-256 | the toolchain's `rustc`, `cargo`, `rustfmt`, `cargo-clippy`, `clippy-driver`, `rustdoc` in the sysroot `rustc --print sysroot` reports (links followed); `unknown` for all when the sysroot cannot be read |
 
 The `host_inputs` fact exists only when every line is clean, and is equal only when all digests and
-the locale are equal; a `present`, `refused` or `unknown` in either run refuses the reuse (the same
+the locale are equal. Clean excludes any `unknown`, any `script`, and `absent` for a tool the steps
+start (`path/cargo`, `path/rustc`, `path/rustfmt`, `path/cargo-clippy` and all six `rust/` binaries),
+even when the other run lacks it too; `path/clippy-driver`, `path/rustdoc` and `path/rustup` may be
+absent (rustup is not required) and are then compared as absent. The same sysroot therefore does not
+make two runs equal when `PATH` selects another proxy, wrapper or link target; a `present`, `refused` or `unknown` in either run refuses the reuse (the same
 unclean state in both runs is not an identity). This affects reuse only: a gate run with, for
 example, an ignored build directory still runs and records its result as before. A missing,
 repeated or malformed line is a problem of the log.
@@ -97,7 +106,7 @@ content of files outside the checkout other than those listed (they are package-
 files, covered by `packages`), Python packages installed outside the package manager are covered
 only by their directory names (a version change renames the `dist-info` directory).
 
-## 2. Reuse decision (schema `sinter-gate-reuse/2`)
+## 2. Reuse decision (schema `sinter-gate-reuse/3`)
 
 The candidate's own gate run runs at least the steps that cannot be reused (always `checker-test`).
 `step_inputs.py decide` then classifies every step:
@@ -174,7 +183,9 @@ A log of the old format (no `host-inputs`, `step-inputs`, `selection` sections) 
 origin and is only a `dry-run` input. Phase 3-R1 raised both schemas to `/2` (new
 environment facts `virtualization` and `host_inputs`, new always-inputs, link targets, the decision's
 `exit`): a Phase 3 (`/1`) step-inputs record or decision is refused as an unknown schema. The Phase 3
-format was never used for a formal decision.
+format was never used for a formal decision. Phase 3-R2 raised them to `/3` (the `tool path/` lines, the
+required tools, the fail-closed package set): a Phase 3-R1 (`/2`) record is refused as an unknown
+schema, and a Phase 3-R1 log has no `tool path/` lines, which is a problem of the log.
 
 ## 3. Acceptance manifest and checker
 

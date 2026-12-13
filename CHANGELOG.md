@@ -60,6 +60,12 @@ All notable changes to Sinter are documented in this file.
   content, only documented `systemd-detect-virt` identifiers count, and the decision record carries its
   `exit` and is read back before a verdict is printed. Schemas `sinter-step-inputs/2`,
   `sinter-gate-reuse/2`.
+- Release tooling (v1.18.1 Phase 3-R2; the executable is unchanged): `== host-inputs` identifies the
+  Rust tools `PATH` selects (`tool path/<name>`: a rustup proxy or wrapper by the file it resolves to,
+  a wrapper script as `script`), not only the sysroot binaries; a missing required tool, a script or an
+  unknown digest refuses reuse even when both runs agree (P3R1-M01). The package set is digested only
+  from a successful, complete query; partial output of a failed `rpm` / `dpkg-query`, a failed sort or
+  digest give `packages unknown` (P3R1-M02). Schemas `sinter-step-inputs/3`, `sinter-gate-reuse/3`.
 
 ## [1.18.0] - 2026-12-12
 
