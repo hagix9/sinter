@@ -87,6 +87,19 @@ All notable changes to Sinter are documented in this file.
   of a partial list (P3R2-N01). The non-Rust tools (`cc`, `ld`, `pkg-config`, ...) are identified like
   the Rust tools: links are followed and a wrapper script is `script`, which refuses the reuse
   (P3R2-N03). `GATE-REUSE.md` states what the host inputs guarantee and what they do not.
+- Release tooling (v1.18.1 Phase 6-A-R1, P6A-M02; the executable is unchanged): the Linux gate builds
+  only into a build area it creates itself. It refuses a set `CARGO_TARGET_DIR` /
+  `CARGO_BUILD_TARGET_DIR`, a cargo configuration that would build elsewhere and a `target` that already
+  exists or is a link (never deleting it), records `== build-area` (run id, commit, `Cargo.lock` and
+  `rustc -vV` digests) and writes `== root-binary` as schema `root-binary/2`: the same run id and commit,
+  the binary a regular file in that area, which still has its identity and marker. A passed
+  `gateway-test` needs both records; the earlier record form is not accepted as this guarantee. A
+  failing `git rev-parse` / `git status` is no longer taken as a clean checkout, and the end of the gate
+  compares HEAD with the commit.
+- Release tooling (v1.18.1 Phase 6-A-R1, P6A-M01; the executable is unchanged):
+  `release/acceptance/lib/acceptance_seal.py` seals the records of one acceptance orchestrator run (JSON,
+  summary, exit record, log; SHA-256 of every file) after checking that they agree; formal adoption
+  verifies the seal, and an ALL-PASS JSON without a seal that verifies is never adopted.
 - Release tooling (v1.18.1 Phase 6-A, P4-N04; the executable is unchanged): the Linux gate binds
   `gateway-test` to the root binary `root-test` built in the same run. It refuses a set `SINTER_BIN`,
   checks before the step that `target/debug/sinter` has the SHA-256 it had after `root-test` and that
