@@ -415,6 +415,29 @@ class VerifyFinalize(FinalizeFixture):
         self.assertEqual(p.returncode, 1, p.stdout)
 
 
+    def test_isolated_run_writes_no_bytecode_cache(self):
+        # P71-M01: the formal gate sets PYTHONDONTWRITEBYTECODE=1, which `python3 -I` ignores; the tool
+        # imports its sibling modules, so without its own setting their caches are written beside the
+        # sources and the gate's clean-checkout check fails. A fresh copy of the tools has no cache yet.
+        # (A Python with a pycache prefix, such as the macOS Command Line Tools one, never writes beside
+        # the sources: there this passes without the setting too; a Linux CPython detects its removal.)
+        cand, rel = self.pair()
+        cf, rf = os.path.join(self.tmp, "c.json"), os.path.join(self.tmp, "r.json")
+        for f, b in ((cf, cand), (rf, rel)):
+            with open(f, "w") as h:
+                json.dump(b, h)
+        td = os.path.join(self.tmp, "tools")
+        os.makedirs(td)
+        for t in s.TOOLS:
+            shutil.copy(os.path.join(os.path.dirname(HERE), "third-party", t), td)
+        p = subprocess.run([sys.executable, "-I", os.path.join(td, "gen_sbom.py"), "verify-finalize",
+                            "--candidate", cf, "--release", rf], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("CONSISTENT", p.stdout)
+        self.assertEqual(sorted(os.listdir(td)), sorted(s.TOOLS))
+
+
 class ReleaseFixture(FinalizeFixture):
     """A release SBOM, its candidate, the evidence and a verifier commit (VerifyRelease, VerifyRecord)."""
 

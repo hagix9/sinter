@@ -110,6 +110,9 @@ import tarfile
 import tempfile
 import uuid
 
+# Keep the release source tree free of bytecode caches, including when invoked with Python's
+# isolated mode (-I), which ignores PYTHONDONTWRITEBYTECODE (P71-M01).
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_third_party as gtp  # noqa: E402
 import elfinfo  # noqa: E402
