@@ -29,7 +29,7 @@ fn br_bin() -> &'static str {
 /// a `sinter` found on PATH could test another version, and with no binary
 /// at all the bridge exits at its child spawn, the gateway holds the request
 /// inside the controller's online window and the HTTP client times out with
-/// no hint of the cause (v1.18.0 M-90-2).
+/// no hint of the cause (maintenance item M-90-2).
 fn sinter_bin() -> PathBuf {
     let p = match std::env::var_os("SINTER_BIN") {
         Some(p) => PathBuf::from(p),
