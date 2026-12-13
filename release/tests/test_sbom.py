@@ -219,7 +219,7 @@ class Finalize(FinalizeFixture):
 
     def test_candidate_mismatch(self):
         self.evidence()
-        other = git(self.repo, "commit-tree", self.tree, "-m", "other")
+        other = git(self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit-tree", self.tree, "-m", "other")
         self.refused("not %s" % other, commit=other)
         self.refused("not 9.9.8", version="9.9.8")
         self.refused("not x86_64-unknown-linux-gnu", cand=self.cand(target="aarch64-unknown-linux-gnu"))
