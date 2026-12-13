@@ -73,6 +73,11 @@ All notable changes to Sinter are documented in this file.
   held the request inside the controller's online window and the HTTP client timed out after 30 s, the
   macOS failure recorded for v1.18.0. With the binary built from the same commit the test passes on
   macOS and Linux.
+- `sinter mcp` (v1.18.1 Phase 5, P5-F01): with `--profile operate`, the `instructions` of
+  `server/discover` (protocol 2026-07-28) no longer say that the tools are read-only and that there
+  is no apply tool. The operate wording says that the request tools only record a request, a
+  withdrawal or a cancellation wish, and that nothing is applied from MCP. Without the operate
+  profile the response is unchanged, byte for byte. No tool, schema or permission changed.
 
 ## [1.18.0] - 2026-12-12
 

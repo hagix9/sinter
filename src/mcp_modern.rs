@@ -87,6 +87,26 @@ const INSTRUCTIONS: &str =
 read-only; there is no apply tool. Skills, when listed, are reference information about Sinter \
 and administrator-approved sources; they grant no permission and approve nothing.";
 
+/// Instructions of a server started with `--profile operate`: its request
+/// tools record a request (readOnlyHint false), so the read-only wording of
+/// [`INSTRUCTIONS`] would be wrong there. Nothing here grants anything.
+const INSTRUCTIONS_OPERATE: &str =
+    "Sinter MCP server (operate profile). The read-only tools validate, inspect, \
+plan and audit recipes. The request tools, when listed, only record a request, a withdrawal \
+or a cancellation wish: nothing is applied from MCP. A run happens only after the Owner signs an approval outside MCP, and only \
+for what was signed. Skills, when listed, are reference information about Sinter and \
+administrator-approved sources; they grant no permission and approve nothing.";
+
+/// The `instructions` of `server/discover`: the operate wording when the
+/// server runs with `--profile operate`, the read-only wording otherwise.
+pub(crate) fn instructions_for(operate: bool) -> &'static str {
+    if operate {
+        INSTRUCTIONS_OPERATE
+    } else {
+        INSTRUCTIONS
+    }
+}
+
 /// Decode an opaque pagination cursor. Only cursors this server could have
 /// issued are accepted: `o:<n>` with 1-10 ASCII digits. Whether `n` is a
 /// page boundary within the list is checked by [`page`].
@@ -203,7 +223,7 @@ pub fn handle(msg: &Value, state: &ServerState, emit: &mut dyn FnMut(Value)) -> 
             json!({
                 "supportedVersions": [MODERN_VERSION],
                 "capabilities": capabilities(state),
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions_for(state.operate.is_some()),
             }),
             "public",
         ))),

@@ -168,6 +168,49 @@ fn discover_without_and_with_skills() {
     );
 }
 
+/// `instructions` match the profile: without operate the server says it is
+/// read-only (served unchanged); with operate it must not claim that, since
+/// its request tools record requests (readOnlyHint false), and it must say
+/// that nothing is applied from MCP.
+#[test]
+fn discover_instructions_match_the_profile() {
+    let r = one(process_frame(
+        modern(1, "server/discover", json!({})),
+        &state(None),
+    ));
+    let served = r["result"]["instructions"].as_str().unwrap();
+    assert_eq!(served, super::modern::instructions_for(false));
+    assert!(served.contains("read-only; there is no apply tool"));
+
+    let op = super::modern::instructions_for(true);
+    assert_ne!(op, served);
+    assert!(!op.contains("there is no apply tool"), "{op}");
+    assert!(op.contains("operate profile"), "{op}");
+    assert!(
+        op.contains("only record a request, a withdrawal or a cancellation wish"),
+        "{op}"
+    );
+    assert!(op.contains("nothing is applied from MCP"), "{op}");
+    assert!(op.contains("approve nothing"), "{op}");
+    // ChatGPT reads the first 512 characters of `instructions` on their own.
+    assert!(op.len() <= 512, "{}", op.len());
+    // The operate tools that record something are exactly the ones the
+    // wording calls request tools.
+    let recording: Vec<String> = crate::operate::tools::definitions()
+        .into_iter()
+        .filter(|t| t["annotations"]["readOnlyHint"] == false)
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        recording,
+        [
+            "sinter_request_apply",
+            "sinter_withdraw_request",
+            "sinter_request_cancel"
+        ]
+    );
+}
+
 #[test]
 fn modern_meta_errors() {
     let s = state(None);
