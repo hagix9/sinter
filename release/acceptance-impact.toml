@@ -215,7 +215,10 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   "release/acceptance-harness/harness.env.example", "release/expected-skips.txt", "release/version-points.toml",
   # release/local-gate, step-4 gate only (the gate runs on every release; these scripts do not build the binary)
   "release/local-gate/gate-record.py", "release/local-gate/vm/gate-checkout.sh", "release/local-gate/vm/gate-host-prepare.sh",
-  "release/local-gate/vm/gate-host-postreboot-check.sh", "release/local-gate/vm/linux-gate.sh", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
+  "release/local-gate/vm/gate-host-postreboot-check.sh", "release/local-gate/vm/linux-gate.sh",
+  # the step-4 gate reuse decision (v1.18.1 Phase 3, GATE-REUSE.md): read by the gate and by the checker, like
+  # release/*.py; it decides which gate steps run, it does not build or inspect the binary
+  "release/local-gate/step_inputs.py", "release/local-gate/step-inputs.json", "src/*_tests.rs", "src/**/tests.rs", "src/**/*_tests.rs",
   # the Tunnel Apply refusal smoke (LOW-TEST-1): a test of the shipped binary on a disposable guest, no build input
   "release/tunnel-smoke/tunnel_smoke.py", "release/tunnel-smoke/cases.json",
   # v1.18.0 formal acceptance scripts (MIG E2E, LOW-3, CT kit, verdict recorder): run by an operator on

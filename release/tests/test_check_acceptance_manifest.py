@@ -787,11 +787,11 @@ class GateReuse(Base):
         bodies.setdefault("root-test", self.root_body())
         return self.gf.gate_log(REPO, commit, executed=executed, bodies=bodies, **kw)
 
-    def setup_reuse(self, cand_commit, executed, origin=None, decision=None, origins=None):
+    def setup_reuse(self, cand_commit, executed, origin=None, decision=None, origins=None, cand_kw=None):
         """Evidence whose candidate gate run executed `executed`; every other step reused from o1."""
         gf = self.gf
         olog = origin if origin is not None else self.log(self.R0)
-        cand = self.log(cand_commit, executed=executed)
+        cand = self.log(cand_commit, executed=executed, **(cand_kw or {}))
         origins = [("o1", olog, sha(olog))] if origins is None else origins
         rec = gf.si.evaluate(REPO, cand_commit, cand, origins, gf.TOOL_RAW, gf.SPEC_RAW)
         draw = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode() if decision is None else decision(rec)
@@ -867,6 +867,28 @@ class GateReuse(Base):
             return json.dumps(rec).encode()
         self.assertReject(self.run_reuse(self.setup_reuse(self.R1, ["root-fmt"], decision=alter)),
                           "differs from the checker's re-evaluation", "RERUN-REQUIRED")
+
+    def test_inconsistent_candidate_log_is_never_accepted(self):
+        """P3-B01 through the checker: the candidate's selected steps all passed, the run did not."""
+        doc = self.setup_reuse(self.R1, ["checker-test"],
+                               cand_kw={"source_after": [self.R1, "1"], "verdict": "PASS-SELECTED"})
+        self.assertEqual(self.record["verdict"], "INDETERMINATE")
+        self.assertReject(self.run_reuse(doc), "is INDETERMINATE")
+        doc = self.setup_reuse(self.R1, ["checker-test"], cand_kw={"verdict": "FAIL"})
+        self.assertEqual(self.record["verdict"], "FAIL")
+        self.assertReject(self.run_reuse(doc), "is FAIL")
+        doc = self.setup_reuse(self.R1, ["checker-test"],
+                               cand_kw={"facts": {"host-inputs": self.gf.host_inputs(env="refused RUSTFLAGS")}})
+        self.assertEqual(self.record["verdict"], "RERUN-REQUIRED")
+        self.assertReject(self.run_reuse(doc), "is RERUN-REQUIRED")
+
+    def test_decision_exit_altered(self):
+        def alter(rec):
+            rec["exit"] = 0
+            rec["verdict"] = "PASS"
+            return json.dumps(rec).encode()
+        doc = self.setup_reuse(self.R3, ["checker-test"], decision=alter)
+        self.assertReject(self.run_reuse(doc), "differs from the checker's re-evaluation", "never accepted")
 
     def test_changed_product_source_is_never_reused(self):
         doc = self.setup_reuse(self.R3, ["checker-test"])

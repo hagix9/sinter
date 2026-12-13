@@ -45,7 +45,21 @@ def default_facts():
                         "clippy clippy 0.1.98 (48a229cea 2026-09-01)", "git git version 2.43.0", "nproc 4",
                         "mem_kb 6000000"],
         "harness": ["b" * 64 + "  linux-gate.sh", "c" * 64 + "  relv-host-lib.sh"],
+        "host-inputs": host_inputs(),
     }
+
+
+def host_inputs(**over):
+    """A clean == host-inputs section (linux-gate.sh); over replaces lines by key ('tool cc' for a tool)."""
+    lines = {"env": "ok",
+             "locale": "LANG=C.UTF-8 LC_ALL=- LC_CTYPE=- LC_COLLATE=- LC_MESSAGES=- LC_NUMERIC=- LC_TIME=- TZ=-",
+             "cargo-config-outside": "none", "rustfmt-config-outside": "none", "clippy-config-outside": "none",
+             "toolchain-file-outside": "none", "checkout-extra": "none", "python-user-site": "none",
+             "python-site-dirs": "d" * 64, "rustc-vv": "e" * 64}
+    for i, t in enumerate(si.HOST_TOOLS):
+        lines["tool " + t] = "%064x" % (i + 1)
+    lines.update(over)
+    return ["%s %s" % (k, v) for k, v in lines.items() if v is not None]
 
 
 SIMPLE_RESULTS = ["     Running unittests src/lib.rs (target/debug/deps/x-0000)", "", "running 3 tests",
@@ -54,7 +68,7 @@ SIMPLE_RESULTS = ["     Running unittests src/lib.rs (target/debug/deps/x-0000)"
 
 def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="auto", selection="auto",
              verdict="auto", commands=None, bodies=None, omit=(), not_selected="auto", end=True,
-             start_ts="2026-09-01T00:00:00Z", end_ts="2026-09-01T00:30:00Z"):
+             start_ts="2026-09-01T00:00:00Z", end_ts="2026-09-01T00:30:00Z", source_after=None, extra=()):
     """A gate log of `commit` that ran `executed` (default: every step) in the pinned order.
     fail: a step that fails (the run stops there). omit: section names left out (old logs)."""
     executed = list(STEPS) if executed is None else list(executed)
@@ -79,6 +93,7 @@ def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="au
     out += ["== linux-only suites", "tests/audit.rs"]
     section("environment", f["environment"])
     section("harness", f["harness"])
+    section("host-inputs", f["host-inputs"])
     if step_inputs == "auto":
         fp, _ = si.fingerprints(repo, commit, SPEC_RAW)
         step_inputs = json.dumps(fp, sort_keys=True, separators=(",", ":"))
@@ -105,9 +120,16 @@ def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="au
         if rc:
             out.append("GATE FAIL: " + n)
             stopped = True
+    if not stopped:
+        sa = [commit, "0"] if source_after is None else source_after
+        out += ["== disk after", "/dev/vda1 40G 9G 31G 23% /", "== source after"] + list(sa)
+        if sa[1:] != ["0"]:
+            out.append("GATE FAIL: the gate changed the checkout")
+    out.extend(extra)
     if end:
         if verdict == "auto":
-            verdict = "FAIL" if fail else ("PASS" if set(executed) == set(STEPS) else "PASS-SELECTED")
+            verdict = "FAIL" if fail or (source_after is not None and source_after[1:] != ["0"]) else (
+                "PASS" if set(executed) == set(STEPS) else "PASS-SELECTED")
         out.append("== gate end %s verdict %s" % (end_ts, verdict))
     return ("\n".join(out) + "\n").encode()
 

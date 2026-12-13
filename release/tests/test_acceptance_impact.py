@@ -139,8 +139,10 @@ class Table(unittest.TestCase):
                 "vm/builder-record.sh", "vm/builder-collect.sh", "vm/remote-sha256-manifest.sh", "run-local-gate.sh",
                 "vm/relv-host-lib.sh", "vm/lg-step.sh", "vm/lg-exec.sh"]
         gate_only = ["gate-record.py", "vm/gate-checkout.sh", "vm/gate-host-prepare.sh",
-                     "vm/gate-host-postreboot-check.sh", "vm/linux-gate.sh"]
-        self.assertEqual(len(full) + len(gate_only), 20)
+                     "vm/gate-host-postreboot-check.sh", "vm/linux-gate.sh",
+                     # v1.18.1 Phase 3: the gate reuse decision (GATE-REUSE.md)
+                     "step_inputs.py", "step-inputs.json"]
+        self.assertEqual(len(full) + len(gate_only), 22)
         for f in full:
             with self.subTest(f):
                 self.assertTrue(self.sel(["release/local-gate/" + f])["full_scope"])
@@ -149,13 +151,14 @@ class Table(unittest.TestCase):
                 r = self.sel(["release/local-gate/" + f])
                 self.assertFalse(r["full_scope"]); self.assertEqual(r["areas"], ["local"])
         self.assertEqual(self.sel(["release/local-gate/README.md"])["areas"], ["docs"])
+        self.assertEqual(self.sel(["release/local-gate/GATE-REUSE.md"])["areas"], ["docs"])
         # a new script there is unknown (full scope) until it is classified
         r = self.sel(["release/local-gate/vm/new-step.sh"])
         self.assertTrue(r["full_scope"]); self.assertIn("unknown", r["areas"])
         tracked = subprocess.run(["git", "-C", os.path.dirname(REL), "ls-files", "release/local-gate"],
                                  capture_output=True, text=True).stdout.split()
         self.assertEqual(sorted(tracked), sorted(["release/local-gate/" + f for f in full + gate_only]
-                                                 + ["release/local-gate/README.md"]))
+                                                 + ["release/local-gate/README.md", "release/local-gate/GATE-REUSE.md"]))
 
     def test_formal_acceptance_scripts_are_local_by_subdirectory(self):
         # v1.18.0 OD-PREP-R1 (MEDIUM-03): release/acceptance/ (formal acceptance scripts run on disposable

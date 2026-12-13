@@ -173,6 +173,17 @@ class SelectedSteps(unittest.TestCase):
         self.assertEqual(obs["step_inputs"]["commit"], self.commit)
         self.assertIn("NOT-SELECTED", out)
 
+    def test_selected_run_with_an_inconsistent_log(self):
+        """P3-B01/M03: the run rules, not only the step lines (checkout after the steps, source, gate end)."""
+        sel = dict(executed=["root-fmt", "checker-test"], bodies=self.BODIES)
+        for name, kw, needle in (
+                ("after", dict(source_after=[self.commit, "1"], verdict="PASS-SELECTED"), "unchanged commit"),
+                ("hostin", dict(omit=("host-inputs",)), "no '== host-inputs' section"),
+                ("dupstart", dict(extra=["== gate start 2026-09-01T00:29:00Z"]), "gate start line appears 2")):
+            rc, out, rec = self.record(self.gf.gate_log(self.repo, self.commit, **sel, **kw), "inc-" + name)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(needle, out)
+
     def test_selection_must_match_the_steps_run(self):
         raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,
                                selection="root-fmt")
@@ -193,7 +204,7 @@ class SelectedSteps(unittest.TestCase):
                                step_inputs=json.dumps(fp))
         rc, out, _ = self.record(raw, "forged")
         self.assertEqual(rc, 1, out)
-        self.assertIn("differ from their recomputation", out)
+        self.assertIn("differ from a recomputation", out)
 
     def test_failed_selected_run(self):
         raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,

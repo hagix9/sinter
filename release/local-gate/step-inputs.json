@@ -1,10 +1,15 @@
 {
- "schema": "sinter-step-inputs/1",
- "about": "v1.18.1 Phase 3 (M-90-1): the inputs of each strict Linux gate step (release/local-gate/GATE-REUSE.md). step_inputs.py digests the selected files of a commit (path, git mode, SHA-256 of the content) together with this step entry; a step result is reused only when its digest, its pinned command and the listed environment facts of the two gate runs are equal. Rules are matched against repository paths: path = exact path, prefix = directory prefix, suffix = file name ending, name = file name anywhere; the keys of one rule must all match; {\"all\": true} matches every path. An input set that is not proven narrower is the whole tree.",
+ "schema": "sinter-step-inputs/2",
+ "about": "v1.18.1 Phase 3 (M-90-1): the inputs of each strict Linux gate step (release/local-gate/GATE-REUSE.md). step_inputs.py digests the selected files of a commit (path, git mode, SHA-256 of the content) together with this step entry; a step result is reused only when its digest, its pinned command and the listed environment facts of the two gate runs are equal. Rules are matched against repository paths: path = exact path, prefix = directory prefix, suffix = file name ending, name = file name anywhere; the keys of one rule must all match; {\"all\": true} matches every path. An input set that is not proven narrower is the whole tree. Every step also takes the files that select or configure the tools from the checkout: .cargo/ (cargo reads it from the working directory, the repository root, also for --manifest-path gateway/Cargo.toml), rust-toolchain(.toml) (rustup, same directory) and clippy.toml (clippy reads the manifest directory and its parents); configuration outside the checkout, untracked or ignored files, environment variables and the tool binaries are the host_inputs fact of the gate log (GATE-REUSE.md).",
  "always": [
   {"path": "release/local-gate/step_inputs.py"},
   {"path": "release/local-gate/step-inputs.json"},
-  {"name": ".gitattributes"}
+  {"name": ".gitattributes"},
+  {"prefix": ".cargo/"},
+  {"path": "rust-toolchain"},
+  {"path": "rust-toolchain.toml"},
+  {"path": "clippy.toml"},
+  {"path": ".clippy.toml"}
  ],
  "steps": {
   "root-fmt": {
@@ -12,7 +17,7 @@
    "reusable": true,
    "include": [{"suffix": ".rs"}, {"path": "Cargo.toml"}, {"path": "Cargo.lock"}, {"name": "rustfmt.toml"}, {"name": ".rustfmt.toml"}],
    "exclude": [{"prefix": "gateway/"}],
-   "environment": ["os", "arch", "toolchain", "rustfmt", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "toolchain", "rustfmt", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
    "why": "rustfmt reads the Rust sources of the root package (modules are found from the targets of Cargo.toml) and the rustfmt configuration files; gateway/ is a separate package that the root package does not reach (no [workspace], no path dependency on it). Every *.rs outside gateway/ is included, also vendored ones, so no module reached through #[path] is missed."
   },
@@ -21,7 +26,7 @@
    "reusable": true,
    "include": [{"all": true}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "toolchain", "clippy", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "toolchain", "clippy", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
    "why": "compiles every target: build.rs embeds skills/builtin/**, include_str!/include_bytes! read files, the vendored libssh2-sys builds C code with the host compiler and headers (packages); a narrower set is not proven, so the whole tree is the input."
   },
@@ -30,7 +35,7 @@
    "reusable": true,
    "include": [{"all": true}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "toolchain", "python", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "toolchain", "python", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
    "inventory": "root",
    "why": "the tests read files from the whole repository at run time (examples, docs-site, release, plugins, skills, docs, README, CHANGELOG via CARGO_MANIFEST_DIR) and exercise host tools (ssh, sudo, systemd, package managers): the whole tree, the host packages and the kernel are inputs; the root test inventory of both commits must also be equal (check_acceptance_manifest.py)."
@@ -40,7 +45,7 @@
    "reusable": true,
    "include": [{"prefix": "tests/installer/"}, {"path": "install.sh"}, {"path": "docs-site/public/install.sh"}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "python", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "python", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
    "why": "tests/installer/test_install.py runs install.sh with /bin/sh and stub tools from its own fixtures and compares it with docs-site/public/install.sh; it reads nothing else of the repository. The shell, tar and coreutils of the host are package inputs."
   },
@@ -49,34 +54,34 @@
    "reusable": false,
    "include": [{"all": true}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "python", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "python", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
    "why": "commit-bound: release/tests run git against the checkout itself (ls-files, show at commits, the candidate's own history) as well as fixture repositories; that the result depends only on the tree content is not proven, so this step is never reused and always runs in the candidate's gate run."
   },
   "gateway-fmt": {
    "command": "cargo fmt --manifest-path gateway/Cargo.toml --check",
    "reusable": true,
-   "include": [{"prefix": "gateway/", "suffix": ".rs"}, {"path": "gateway/Cargo.toml"}, {"path": "gateway/Cargo.lock"}, {"prefix": "tests/common/"}, {"name": "rustfmt.toml"}, {"name": ".rustfmt.toml"}],
+   "include": [{"prefix": "gateway/", "suffix": ".rs"}, {"path": "gateway/Cargo.toml"}, {"path": "gateway/Cargo.lock"}, {"path": "Cargo.toml"}, {"path": "Cargo.lock"}, {"prefix": "tests/common/"}, {"name": "rustfmt.toml"}, {"name": ".rustfmt.toml"}],
    "exclude": [],
-   "environment": ["os", "arch", "toolchain", "rustfmt", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "toolchain", "rustfmt", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
-   "why": "rustfmt of the gateway package: its sources, Cargo files, the module the gateway tests take from tests/common/ through #[path] (release/tests/test_step_inputs.py checks that every path a gateway source names outside gateway/ is covered) and the rustfmt configuration files."
+   "why": "rustfmt of the gateway package: its sources, Cargo files, the root Cargo.toml and Cargo.lock (cargo looks for a [workspace] above gateway/), the module the gateway tests take from tests/common/ through #[path] (release/tests/test_step_inputs.py checks that every path a gateway source names outside gateway/ is covered) and the rustfmt configuration files."
   },
   "gateway-clippy": {
    "command": "cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings",
    "reusable": true,
-   "include": [{"prefix": "gateway/"}, {"prefix": "tests/common/"}],
+   "include": [{"prefix": "gateway/"}, {"prefix": "tests/common/"}, {"path": "Cargo.toml"}, {"path": "Cargo.lock"}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "toolchain", "clippy", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "toolchain", "clippy", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": [],
-   "why": "compiles the gateway package and its tests: everything under gateway/ (include_str! of its own sources and Cargo.lock) and tests/common/ (#[path] module); the host compiler and libraries are package inputs."
+   "why": "compiles the gateway package and its tests: everything under gateway/ (include_str! of its own sources and Cargo.lock), tests/common/ (#[path] module) and the root Cargo.toml and Cargo.lock (workspace discovery above gateway/); the host compiler and libraries are package inputs."
   },
   "gateway-test": {
    "command": "cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features",
    "reusable": true,
    "include": [{"all": true}],
    "exclude": [],
-   "environment": ["os", "arch", "kernel", "packages", "toolchain", "harness", "env_names", "execution"],
+   "environment": ["os", "arch", "kernel", "packages", "toolchain", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": ["root-test"],
    "why": "the gateway tests run ../target/debug/sinter, the root binary that root-test built earlier in the same gate run, so the whole tree is the input and root-test must have run (and passed) in the same gate run as gateway-test."
   }

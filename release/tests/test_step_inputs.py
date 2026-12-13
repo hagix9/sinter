@@ -153,7 +153,7 @@ class Fingerprint(Fixture):
         a = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
         b = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
         self.assertEqual(a, b)
-        self.assertEqual(a["schema"], "sinter-step-inputs/1")
+        self.assertEqual(a["schema"], "sinter-step-inputs/2")
         for n in si.STEPS:
             self.assertRegex(a["steps"][n]["fingerprint"], r"^[0-9a-f]{64}$")
         env = dict(os.environ, LC_ALL="C", TZ="UTC")
@@ -337,13 +337,13 @@ class Decision(Fixture):
             self.refused(c1, cand, self.origin(), step, "environment fact %s differs" % fact)
         cand = gf.gate_log(self.repo, c1, executed=["checker-test"],
                            facts={"platform": ["machine x86_64", "vm unknown", "container none"]})
-        self.refused(c1, cand, self.origin(), "root-fmt", "environment fact execution was not observed")
+        self.refused(c1, cand, self.origin(), "root-fmt", "environment fact virtualization was not observed")
 
     def test_other_command_is_rerun(self):
         c1 = self.commit(empty=True)
         cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
         org = self.origin(commands={"root-fmt": "cargo fmt"})
-        self.refused(c1, cand, org, "root-fmt", "another command")
+        self.refused(c1, cand, org, "root-fmt", "not the pinned command")
         cand2 = gf.gate_log(self.repo, c1, executed=["root-fmt", "checker-test"], commands={"root-fmt": "cargo fmt"})
         rec = self.evaluate(c1, cand2, [self.origin()])
         self.assertEqual(self.statuses(rec)["root-fmt"], "INDETERMINATE")
@@ -354,7 +354,7 @@ class Decision(Fixture):
         real = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
         real["steps"]["root-fmt"]["fingerprint"] = self.fps(c1)["root-fmt"]["fingerprint"]
         org = self.origin(step_inputs=json.dumps(real, sort_keys=True, separators=(",", ":")))
-        rec = self.refused(c1, cand, org, "root-fmt", "forged or altered")
+        rec = self.refused(c1, cand, org, "root-fmt", "forged, altered")
         self.assertFalse(rec["origins"][0]["usable"])
 
     def test_replaced_or_unapproved_origin_log(self):
@@ -368,18 +368,19 @@ class Decision(Fixture):
         c1 = self.commit(empty=True)
         cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
         self.refused(c1, cand, self.origin(fail="gateway-test"), "root-fmt", "did not pass")
-        self.refused(c1, cand, self.origin(end=False), "root-fmt", "did not pass")
+        self.refused(c1, cand, self.origin(end=False), "root-fmt", "did not end")
         self.refused(c1, cand, self.origin(executed=["root-clippy", "checker-test"]), "root-fmt",
                      "did not execute this step itself")
-        # gateway-test reused only if root-test ran in the same origin run
+        # gateway-test reused only if root-test ran in the same origin run (the gate refuses that selection;
+        # a log that claims it is not a consistent run)
         org = self.origin(executed=[n for n in si.STEPS if n != "root-test"])
-        self.refused(c1, cand, org, "gateway-test", "prerequisite root-test")
+        self.refused(c1, cand, org, "gateway-test", "gateway-test without root-test")
 
     def test_unknown_schema_and_old_logs(self):
         c1 = self.commit(empty=True)
         cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
         fp = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
-        fp["schema"] = "sinter-step-inputs/2"
+        fp["schema"] = "sinter-step-inputs/1"  # the Phase 3 schema is refused as well
         self.refused(c1, cand, self.origin(step_inputs=json.dumps(fp)), "root-fmt", "unknown step-inputs schema")
         old = self.origin(omit=("environment", "harness", "step-inputs", "selection"), not_selected=())
         self.refused(c1, cand, old, "root-fmt", "dry run only")
@@ -427,6 +428,259 @@ class Decision(Fixture):
         self.assertNotIn("REUSED", {self.statuses(rec)[n] for n in ("root-fmt", "root-clippy", "root-test")})
 
 
+class CandidateRun(Fixture):
+    """P3-B01: the candidate's gate log is checked as a whole before any step counts. Every case below
+    has all eight step lines rc=0 (a run that looks fully executed) unless it says otherwise."""
+
+    def decide(self, raw, commit=None, origins=()):
+        c = commit or self.c0
+        rec = self.evaluate(c, raw, list(origins))
+        self.assertNotEqual(rec["verdict"], "PASS", json.dumps(rec["candidate"], indent=1))
+        self.assertEqual(rec["counts"]["EXECUTED"] + rec["counts"]["REUSED"], 0,
+                         "no step counts as executed or reused when the run is unusable")
+        self.assertEqual(rec["exit"], si.EXIT[rec["verdict"]])
+        return rec
+
+    def problem(self, raw, needle, commit=None):
+        rec = self.decide(raw, commit)
+        self.assertEqual(rec["verdict"], "INDETERMINATE")
+        self.assertIn(needle, " ".join(rec["candidate"]["problems"]))
+        return rec
+
+    def test_a_consistent_full_run_is_pass(self):
+        rec = self.evaluate(self.c0, gf.gate_log(self.repo, self.c0), [])
+        self.assertEqual((rec["verdict"], rec["counts"]["EXECUTED"], rec["exit"]), ("PASS", 8, 0))
+        self.assertEqual(rec["candidate"]["problems"], [])
+
+    def test_01_source_commit_differs(self):
+        c1 = self.commit({"README.md": b"# c1\n"})
+        raw = gf.gate_log(self.repo, c1).replace(c1.encode(), self.c0.encode(), 1)
+        self.problem(raw, "not a gate run of", commit=c1)
+        self.problem(gf.gate_log(self.repo, self.c0), "not a gate run of", commit=c1)
+
+    def test_02_fingerprints_differ(self):
+        fp = si.fingerprints(self.repo, self.c0, gf.SPEC_RAW)[0]
+        fp["steps"]["root-test"]["fingerprint"] = "f" * 64
+        self.problem(gf.gate_log(self.repo, self.c0, step_inputs=json.dumps(fp)), "differ from a recomputation")
+
+    def test_03_gate_end_missing(self):
+        self.problem(gf.gate_log(self.repo, self.c0, end=False), "did not end")
+
+    def test_04_gate_verdict_fail(self):
+        rec = self.decide(gf.gate_log(self.repo, self.c0, verdict="FAIL"))
+        self.assertEqual((rec["verdict"], rec["exit"]), ("FAIL", 1))
+        self.assertIn("FAIL without a recorded failure", " ".join(rec["candidate"]["problems"]))
+        self.assertEqual(rec["counts"]["INDETERMINATE"], 8)
+
+    def test_05_duplicated_section(self):
+        raw = gf.gate_log(self.repo, self.c0).replace(b"== harness\n", b"== platform\nmachine x86_64\n== harness\n", 1)
+        self.problem(raw, "appears more than once")
+
+    def test_06_duplicated_gate_start_and_end(self):
+        raw = gf.gate_log(self.repo, self.c0)
+        self.problem(raw.replace(b"== host\n", b"== gate start 2026-09-01T00:00:01Z\n== host\n", 1), "gate start line appears 2")
+        self.problem(raw + b"== gate end 2026-09-01T00:31:00Z verdict PASS\n", "more than once")
+
+    def test_07_bad_selection(self):
+        for sel in ("root-fmt,root-fmt", "nope", "root-fmt;root-clippy", ""):
+            self.problem(gf.gate_log(self.repo, self.c0, selection=sel), "selection")
+        self.problem(gf.gate_log(self.repo, self.c0, selection="root-fmt"), "is not selected but recorded")
+
+    def test_08_unknown_step(self):
+        raw = gf.gate_log(self.repo, self.c0).replace(b"== disk after\n", b"== step extra-test start 2026-09-01T00:03:00Z\n== disk after\n", 1)
+        self.problem(raw, "unrecognised step line")
+
+    def test_09_start_and_end_do_not_pair(self):
+        raw = gf.gate_log(self.repo, self.c0)
+        swapped = raw.replace(b"== step root-clippy start", b"== step root-fmt start", 1)
+        self.problem(swapped, "")
+        no_start = re.sub(rb"(?m)^== step installer-test start \S+\n", b"", raw)
+        self.problem(no_start, "ends without its start")
+        nested = raw.replace(b"== step root-fmt rc=0 end 2026-09-01T00:02:00Z\n", b"", 1)
+        self.problem(nested, "starts before step root-fmt ended")
+        order = raw.replace(b"== step root-fmt ", b"== step tmp-x ", ).replace(b"== step root-clippy ", b"== step root-fmt ") \
+            .replace(b"== step tmp-x ", b"== step root-clippy ")
+        self.problem(order, "pinned order")
+
+    def test_10_fingerprint_record_missing_or_malformed(self):
+        for bad in ("not json", "[]", '{"schema":"sinter-step-inputs/2"}', "STEP-INPUTS-REFUSED x"):
+            self.problem(gf.gate_log(self.repo, self.c0, step_inputs=bad), "step-inputs")
+        self.problem(gf.gate_log(self.repo, self.c0, omit=("step-inputs",)), "no step-inputs section")
+
+    def test_11_final_checkout_check_failed(self):
+        rec = self.decide(gf.gate_log(self.repo, self.c0, source_after=[self.c0, "1"]))
+        self.assertEqual(rec["verdict"], "FAIL")
+        forged = gf.gate_log(self.repo, self.c0, source_after=[self.c0, "1"], verdict="PASS")
+        self.problem(forged, "not recorded as the unchanged commit")
+        no_after = re.sub(rb"(?ms)^== disk after\n.*?(?=^== gate end)", b"", gf.gate_log(self.repo, self.c0))
+        self.problem(no_after, "not recorded as the unchanged commit")
+
+    def test_13_bad_types_json_and_unparseable_logs(self):
+        self.problem(b"\xff\xfe garbage\x00", "not UTF-8")
+        self.problem(b"", "gate start line appears 0")
+        self.problem(gf.gate_log(self.repo, self.c0).replace(b"verdict PASS", b"verdict MAYBE"), "malformed")
+        self.problem(gf.gate_log(self.repo, self.c0, step_inputs="[1, 2]"), "unknown step-inputs schema")
+        self.problem(gf.gate_log(self.repo, self.c0) + b"trailing\n", "lines follow the gate end line")
+
+    def test_14_looks_complete_without_execution_evidence(self):
+        self.problem(gf.gate_log(self.repo, self.c0, bodies={"root-test": ["no results"]}), "without complete")
+        self.problem(gf.gate_log(self.repo, self.c0, commands={"checker-test": "true"}), "not the pinned command")
+        body = gf.SIMPLE_RESULTS + ["test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"]
+        self.problem(gf.gate_log(self.repo, self.c0, bodies={"gateway-test": body}), "records a failure")
+        self.problem(gf.gate_log(self.repo, self.c0, omit=("host-inputs",)), "no '== host-inputs' section")
+        raw = gf.gate_log(self.repo, self.c0).replace(b"== linux-only suites\ntests/audit.rs\n", b"", 1)
+        self.problem(raw, "no '== linux-only suites' section")
+
+    def test_failed_step_stays_fail_and_later_steps_not_run(self):
+        rec = self.evaluate(self.c0, gf.gate_log(self.repo, self.c0, fail="root-test"), [])
+        st = self.statuses(rec)
+        self.assertEqual((rec["verdict"], st["root-test"], st["gateway-test"]), ("FAIL", "FAIL", "NOT-RUN"))
+        self.assertEqual(st["root-fmt"], "INDETERMINATE")  # ran, but the run is FAIL: never EXECUTED-as-pass
+
+    def test_partial_run_and_reuse_still_pass(self):
+        c1 = self.commit({"README.md": b"# c1\n"})
+        run = [n for n in si.STEPS if n not in REUSABLE_ON_README]
+        rec = self.evaluate(c1, gf.gate_log(self.repo, c1, executed=run), [self.origin()])
+        self.assertEqual(rec["verdict"], "PASS", json.dumps(rec, indent=1)[:3000])
+
+
+class OriginRun(Fixture):
+    """P3-M03: the origin's log meets the same run rules as the candidate's."""
+
+    def ref(self, origin_kw, needle, step="root-fmt"):
+        c1 = self.commit(empty=True)
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
+        rec = self.evaluate(c1, cand, [self.origin(**origin_kw)])
+        e = next(x for x in rec["steps"] if x["name"] == step)
+        self.assertEqual(e["status"], "RERUN-REQUIRED", json.dumps(e))
+        self.assertIn(needle, e["reason"])
+        self.assertNotEqual(rec["verdict"], "PASS")
+
+    def test_origin_rules(self):
+        self.ref({"verdict": "FAIL"}, "FAIL without a recorded failure")
+        self.ref({"source_after": [self.c0, "2"], "verdict": "PASS"}, "unchanged commit")
+        self.ref({"selection": "root-fmt"}, "not selected but recorded")
+        self.ref({"bodies": {"root-test": ["nothing"]}}, "without complete", step="root-test")
+        self.ref({"omit": ("platform",)}, "no '== platform' section")
+        self.ref({"facts": {"harness": ["b" * 64 + "  linux-gate.sh", "b" * 64 + "  linux-gate.sh"]}}, "harness section")
+        self.ref({"facts": {"environment": ["kernel 6.8.0", "kernel 6.8.1"]}}, "appears more than once")
+        self.ref({"facts": {"platform": ["machine x86_64", "vm kvm", "vm none", "container none"]}}, "appears more than once")
+
+    def test_a_decision_record_is_never_an_origin(self):
+        c1 = self.commit(empty=True)
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
+        dec = json.dumps(self.evaluate(c1, cand, [self.origin()])).encode()
+        rec = self.evaluate(c1, cand, [("d1", dec, gf.sha(dec))])
+        self.assertFalse(rec["origins"][0]["usable"])
+        self.assertIn("names no commit", rec["origins"][0]["reason"])
+
+    def test_two_equal_unknown_platform_strings_are_no_identity(self):
+        c1 = self.commit(empty=True)
+        odd = {"platform": ["machine x86_64", "vm hypervisor-x", "container none"]}
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"], facts=odd)
+        rec = self.evaluate(c1, cand, [self.origin(facts=odd)])
+        e = next(x for x in rec["steps"] if x["name"] == "root-fmt")
+        self.assertEqual(e["status"], "RERUN-REQUIRED")
+        self.assertIn("virtualization", e["reason"])
+        self.assertIn("does not document", e["reason"])
+
+
+class HostInputs(Fixture):
+    """P3-M01 / P3-M02: environment values, configuration outside the checkout, extra files in the checkout
+    and tool binaries (the == host-inputs section)."""
+
+    def refused_by(self, cand_hi, needle, origin_hi=None, step="root-fmt"):
+        c1 = self.commit(empty=True)
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"], facts={"host-inputs": gf.host_inputs(**cand_hi)})
+        okw = {"facts": {"host-inputs": gf.host_inputs(**origin_hi)}} if origin_hi is not None else {}
+        rec = self.evaluate(c1, cand, [self.origin(**okw)])
+        e = next(x for x in rec["steps"] if x["name"] == step)
+        self.assertEqual(e["status"], "RERUN-REQUIRED", json.dumps(e))
+        self.assertIn(needle, e["reason"])
+        self.assertNotEqual(rec["verdict"], "PASS")
+        return rec
+
+    def test_clean_and_equal_reuses(self):
+        c1 = self.commit(empty=True)
+        cand = gf.gate_log(self.repo, c1, executed=["checker-test"])
+        self.assertEqual(self.evaluate(c1, cand, [self.origin()])["verdict"], "PASS")
+
+    def test_variable_values_and_unknown_settings(self):
+        # same names, other values: the gate compares the allow-listed values itself and reports the name
+        self.refused_by({"env": "refused SINTER_TEST_SSH_PORT"}, "allow-list")
+        self.refused_by({"env": "refused RUSTFLAGS,RUSTC_WRAPPER"}, "RUSTC_WRAPPER")
+        self.refused_by({"env": "refused CARGO_BUILD_TARGET,CC,CFLAGS"}, "CARGO_BUILD_TARGET")
+        self.refused_by({"locale": "LANG=<other> LC_ALL=- LC_CTYPE=- LC_COLLATE=- LC_MESSAGES=- LC_NUMERIC=- LC_TIME=- TZ=-"},
+                        "plain value")
+        self.refused_by({"locale": "LANG=C LC_ALL=- LC_CTYPE=- LC_COLLATE=- LC_MESSAGES=- LC_NUMERIC=- LC_TIME=- TZ=-"},
+                        "host_inputs differs")
+        # the same unclean state in both runs is still no identity
+        self.refused_by({"env": "refused RUSTFLAGS"}, "allow-list", origin_hi={"env": "refused RUSTFLAGS"})
+
+    def test_wrapper_compiler_and_path_selection(self):
+        self.refused_by({"tool rust/rustc": "a" * 64}, "host_inputs differs")
+        self.refused_by({"tool cc": "b" * 64}, "host_inputs differs")
+        self.refused_by({"rustc-vv": "c" * 64}, "host_inputs differs")
+        self.refused_by({"tool ld": "unknown"}, "not read")
+        self.refused_by({"python-site-dirs": "9" * 64}, "host_inputs differs", step="installer-test")
+
+    def test_configuration_outside_and_extra_files_in_the_checkout(self):
+        self.refused_by({"cargo-config-outside": "present"}, "cargo-config-outside present")
+        self.refused_by({"rustfmt-config-outside": "present"}, "rustfmt-config-outside", step="gateway-fmt")
+        self.refused_by({"clippy-config-outside": "present"}, "clippy-config-outside", step="gateway-clippy")
+        self.refused_by({"toolchain-file-outside": "present"}, "toolchain-file-outside")
+        self.refused_by({"checkout-extra": "present 3"}, "checkout-extra present 3")
+        self.refused_by({"python-user-site": "present"}, "python-user-site", step="installer-test")
+        self.refused_by({"checkout-extra": "unknown"}, "checkout-extra unknown")
+
+    def test_malformed_host_inputs_are_log_problems(self):
+        c1 = self.commit(empty=True)
+        for hi in (gf.host_inputs(env=None), gf.host_inputs() + ["tool cc " + "1" * 64],
+                   gf.host_inputs(**{"tool cc": "xyz"}), gf.host_inputs() + ["secret value"]):
+            rec = self.evaluate(c1, gf.gate_log(self.repo, c1, executed=["checker-test"], facts={"host-inputs": hi}), [])
+            self.assertEqual(rec["verdict"], "INDETERMINATE")
+            self.assertIn("host-inputs", " ".join(rec["candidate"]["problems"]))
+
+
+class TreeInputs(Fixture):
+    """P3-M02: files of the checkout that configure the tools, and symbolic links."""
+
+    def test_tool_configuration_in_the_checkout_reaches_every_step(self):
+        for p in (".cargo/config.toml", "rust-toolchain.toml", "clippy.toml"):
+            a = self.git("rev-parse", "HEAD")
+            b = self.commit({p: b"# x\n"})
+            ch = self.changed(a, b)
+            self.assertEqual(ch, set(si.STEPS), p)
+        a = self.git("rev-parse", "HEAD")
+        b = self.commit({"Cargo.toml": BASE_FILES["Cargo.toml"] + b"[workspace]\nmembers = [\"gateway\"]\n"})
+        self.assertTrue({"gateway-fmt", "gateway-clippy", "gateway-test"} <= self.changed(a, b))
+
+    def test_symbolic_link_target_content_is_bound(self):
+        c1 = self.commit({"tests/fixtures/target.txt": b"v1\n"}, symlink=("tests/installer/link", "../fixtures/target.txt"))
+        c2 = self.commit({"tests/fixtures/target.txt": b"v2\n"})  # only the target changes
+        self.assertIn("installer-test", self.changed(c1, c2))
+        self.assertIsNotNone(self.fps(c2)["installer-test"]["fingerprint"])
+
+    def test_symbolic_links_out_of_the_tree_refuse(self):
+        for name, target in (("abs", "/etc/hostname"), ("up", "../../../outside"), ("dir", "../fixtures"),
+                             ("none", "missing.txt")):
+            c = self.commit(symlink=("tests/installer/" + name, target))
+            fp = self.fps(c)["installer-test"]
+            self.assertIsNone(fp["fingerprint"], name)
+            self.assertIn("symbolic link", fp["reason"])
+            self.git("rm", "-q", "tests/installer/" + name)
+            self.git("commit", "-q", "-m", "rm")
+
+    def test_worktree_link_target_must_equal_the_blob(self):
+        self.commit({"tests/fixtures/target.txt": b"v1\n"}, symlink=("tests/installer/link", "../fixtures/target.txt"))
+        c = self.git("rev-parse", "HEAD")
+        with open(os.path.join(self.repo, "tests", "fixtures", "target.txt"), "ab") as h:
+            h.write(b"local\n")
+        fp = si.fingerprints(self.repo, c, gf.SPEC_RAW, worktree=self.repo)[0]["steps"]["installer-test"]
+        self.assertIsNone(fp["fingerprint"])
+        self.assertIn("working tree differs", fp["reason"])
+
+
 class Cli(Fixture):
     def run_tool(self, *a, tool=None):
         p = subprocess.run([sys.executable, "-I", tool or os.path.join(self.repo, "release/local-gate/step_inputs.py")]
@@ -463,6 +717,52 @@ class Cli(Fixture):
         rc, text = self.run_tool("decide", "--repo", self.repo, "--candidate-commit", c1, "--candidate-log", cand2,
                                  "--origin", "o1", org, gf.sha(oraw), "--out", out + "2")
         self.assertEqual(rc, 2, text)
+
+    def test_verdict_record_and_exit_agree(self):
+        """JSON verdict and exit, the printed verdict line and the process exit are one value (P3-B01)."""
+        c1 = self.commit({"README.md": b"# changed\n"})
+        oraw = gf.gate_log(self.repo, self.c0)
+        org = self.write("o1.log", oraw)
+        cases = [(gf.gate_log(self.repo, c1, executed=[n for n in si.STEPS if n not in REUSABLE_ON_README]), "PASS"),
+                 (gf.gate_log(self.repo, c1, executed=["checker-test"]), "RERUN-REQUIRED"),
+                 (gf.gate_log(self.repo, c1, verdict="FAIL"), "FAIL"),
+                 (gf.gate_log(self.repo, c1, end=False), "INDETERMINATE")]
+        for i, (raw, want) in enumerate(cases):
+            cand = self.write("c%d.log" % i, raw)
+            out = os.path.join(self.tmp, "d%d.json" % i)
+            rc, text = self.run_tool("decide", "--repo", self.repo, "--candidate-commit", c1, "--candidate-log", cand,
+                                     "--origin", "o1", org, gf.sha(oraw), "--out", out)
+            with open(out) as h:
+                rec = json.load(h)
+            self.assertEqual((rec["verdict"], rec["exit"], rc), (want, si.EXIT[want], si.EXIT[want]), text)
+            self.assertTrue(text.startswith("GATE-REUSE %s " % want), text)
+
+    def test_record_write_failure_prints_no_verdict(self):
+        c1 = self.commit(empty=True)
+        cand = self.write("cand.log", gf.gate_log(self.repo, c1))
+        out = os.path.join(self.tmp, "no-such-dir", "d.json")
+        rc, text = self.run_tool("decide", "--repo", self.repo, "--candidate-commit", c1, "--candidate-log", cand,
+                                 "--out", out)
+        self.assertEqual(rc, 4, text)
+        self.assertNotIn("GATE-REUSE PASS", text)
+        self.assertNotIn("STEP ", text)
+        self.assertFalse(os.path.exists(out))
+        # a record that does not read back complete and equal is removed, and no verdict is given
+        real = si._write_new
+
+        def truncated(path, rec):
+            err = real(path, rec)
+            with open(path, "r+b") as h:
+                h.truncate(10)
+            return err
+        si._write_new = truncated
+        try:
+            p = os.path.join(self.tmp, "t.json")
+            err = si.write_new(p, {"verdict": "PASS"})
+        finally:
+            si._write_new = real
+        self.assertIn("read back", err)
+        self.assertFalse(os.path.exists(p))
 
     def test_replaced_tool_is_refused(self):
         c1 = self.commit(empty=True)

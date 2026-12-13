@@ -47,6 +47,19 @@ All notable changes to Sinter are documented in this file.
   against the approved record digest, values and tools commit, recomputing the tool digests with git;
   `check-record` is documented as a structure check only (P2R1-N02). `verify-artifact.sh` runs the
   commit's `gen_third_party.py`, not the working tree's (P2-N03).
+- Release tooling (v1.18.1 Phase 3-R1, audit remediation; the executable is unchanged): a reuse
+  decision checks the candidate's whole gate log before any step counts, so a log whose eight steps
+  passed but whose run did not (another source commit, no or a repeated gate end, verdict `FAIL`, a
+  changed checkout, forged step inputs, a malformed selection or step lines) is `FAIL` or
+  `INDETERMINATE`, never `PASS` (P3-B01); origin logs meet the same rules (P3-M03). The gate records
+  `== host-inputs` (allow-listed environment values compared inside the gate, Cargo / rustfmt /
+  clippy / toolchain configuration outside the checkout, ignored and untracked files, Python site
+  directories, SHA-256 of the selected tool binaries; no variable value is logged), and a step is
+  reused only when it is clean and equal in both runs (P3-M01/M02). Tool configuration files of the
+  checkout and the root `Cargo.toml` for the gateway steps are inputs, symbolic links bind their target
+  content, only documented `systemd-detect-virt` identifiers count, and the decision record carries its
+  `exit` and is read back before a verdict is printed. Schemas `sinter-step-inputs/2`,
+  `sinter-gate-reuse/2`.
 
 ## [1.18.0] - 2026-12-12
 

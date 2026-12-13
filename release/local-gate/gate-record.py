@@ -269,25 +269,22 @@ def main():
             si = importlib.util.module_from_spec(spec2)
             spec2.loader.exec_module(si)
             parsed = si.parse_log(raw)
+            # v1.18.1 Phase 3-R1 (P3-B01/M03): the run rules step_inputs.py's decision applies to every
+            # gate log (gate start/end, source before and after, selection, step lines, pinned commands,
+            # verdict, recorded step inputs equal to a recomputation at the commit)
+            try:
+                spec_raw = git(repo, "show", f"{commit}:release/local-gate/step-inputs.json")
+                run_probs, _ = si.run_problems(repo, parsed, commit, si.load_spec(spec_raw), spec_raw)
+            except (subprocess.CalledProcessError, si.Refused) as e:
+                run_probs = [f"the step inputs of {commit} cannot be computed: {e}"]
             observation = {"tool": f"git:{commit}:release/local-gate/step_inputs.py",
                            "selection": parsed["selection"], "not_selected": not_selected,
                            "step_inputs": parsed["step_inputs"], "facts": parsed["facts"],
-                           "problems": parsed["problems"]}
+                           "fact_notes": parsed["fact_notes"], "problems": run_probs}
             if not_selected:
-                # a selected-steps run is only useful with a reuse decision, which needs these
-                for pr in parsed["problems"]:
+                # a selected-steps run is only useful with a reuse decision, which needs a consistent run
+                for pr in run_probs:
                     errors.append(f"selected-steps gate log: {pr}")
-                if parsed["step_inputs"] is None:
-                    errors.append("a selected-steps gate run must record its step inputs (== step-inputs)")
-                else:
-                    try:
-                        spec_raw = git(repo, "show", f"{commit}:release/local-gate/step-inputs.json")
-                        want, _ = si.fingerprints(repo, commit, spec_raw)
-                    except (subprocess.CalledProcessError, si.Refused) as e:
-                        errors.append(f"the step inputs of {commit} cannot be computed: {e}")
-                    else:
-                        if parsed["step_inputs"] != want:
-                            errors.append("the recorded step inputs differ from their recomputation at the commit")
         elif not_selected:
             errors.append("a selected-steps gate run needs release/local-gate/step_inputs.py at the commit")
     gate_s = int((tparse(lv["finished_at"]) - tparse(lv["started_at"])).total_seconds()) if lv["finished_at"] else None

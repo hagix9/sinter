@@ -17,9 +17,11 @@
 # v1.18.1 Phase 3 (release/local-gate/GATE-REUSE.md): before the steps the log records the environment
 # (kernel, host package set digest, python/rustfmt/clippy/git versions), the SHA-256 of the harness
 # scripts that run here, the per-step input fingerprints of the checkout (step_inputs.py) and the step
-# selection. <steps> (optional, comma separated) runs only those pinned steps, in the pinned order;
-# the others are logged "not-selected" and the verdict is PASS-SELECTED, which is never a gate PASS on
-# its own: the other steps must be reused from earlier gate runs under step_inputs.py's decision.
+# selection; v1.18.1 Phase 3-R1 adds == host-inputs (environment allow-list, configuration outside the
+# checkout, ignored and untracked files, Python site directories, tool binaries). <steps> (optional,
+# comma separated) runs only those pinned steps, in the pinned order; the others are logged
+# "not-selected" and the verdict is PASS-SELECTED, which is never a gate PASS on its own: the other steps
+# must be reused from earlier gate runs under step_inputs.py's decision.
 # gateway-test needs root-test in the same run (it runs the root binary root-test built). Without the
 # argument every step runs, exactly as before.
 set -uo pipefail
@@ -134,6 +136,128 @@ echo "nproc $(nproc 2> /dev/null || echo unknown)"
 echo "mem_kb $(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2> /dev/null || echo unknown)"
 echo "== harness"
 (cd "$here" && for f in *.sh *.py; do [ -f "$f" ] && [ ! -L "$f" ] && printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done | LC_ALL=C sort -k2)
+# v1.18.1 Phase 3-R1 (P3-M01/M02, GATE-REUSE.md): what else selects the tools, their configuration and the
+# checkout contents. Only variable NAMES, fixed verdicts and SHA-256 of public binaries are written, never
+# the value of a variable (the SINTER_TEST_SSH_* values are compared here with the values this script set).
+# Anything outside the allow-list makes this run's results non-reusable; it does not change the run.
+echo "== host-inputs"
+hi_bad=""
+for n in $(compgen -e | LC_ALL=C sort); do
+  v=$(printenv "$n" 2> /dev/null) || v=""
+  case "$n" in
+    SINTER_TEST_SSH_HOST) [ "$v" = 127.0.0.1 ] || hi_bad="$hi_bad,$n" ;;
+    SINTER_TEST_SSH_PORT) [ "$v" = 22 ] || hi_bad="$hi_bad,$n" ;;
+    SINTER_TEST_SSH_USER) [ "$v" = sinter ] || hi_bad="$hi_bad,$n" ;;
+    SINTER_TEST_SSH_NOSUDO_USER) [ "$v" = sinter-nosudo ] || hi_bad="$hi_bad,$n" ;;
+    SINTER_TEST_SSH_IDENTITY) [ "$v" = "$HOME/.ssh/id_ed25519" ] || hi_bad="$hi_bad,$n" ;;
+    SINTER_TEST_SSH_KNOWN_HOSTS) [ "$v" = "$HOME/.ssh/known_hosts_gate" ] || hi_bad="$hi_bad,$n" ;;
+    PYTHONDONTWRITEBYTECODE) [ "$v" = 1 ] || hi_bad="$hi_bad,$n" ;;
+    CARGO_HOME) [ "$v" = "$HOME/.cargo" ] || hi_bad="$hi_bad,$n" ;;
+    RUSTUP_HOME) [ "$v" = "$HOME/.rustup" ] || hi_bad="$hi_bad,$n" ;;
+    CARGO* | RUST* | SINTER* | PYTHON* | CLIPPY* | GIT_* | CC | CXX | CPP | LD | AR | AS | NM | RANLIB | CC_* | CXX_* | AR_* | \
+      CFLAGS* | CXXFLAGS* | CPPFLAGS* | LDFLAGS* | LDLIBS | TARGET_* | HOST_* | PKG_CONFIG* | OPENSSL_* | LIBSSH2* | LIBZ* | \
+      ZLIB* | LIBRARY_PATH | LD_LIBRARY_PATH | LD_PRELOAD | LD_AUDIT | CPATH | C_INCLUDE_PATH | CPLUS_INCLUDE_PATH | TMPDIR | \
+      SSH_AUTH_SOCK | XDG_CONFIG_HOME | MAKEFLAGS | MFLAGS | CMAKE* | SOURCE_DATE_EPOCH | DEBUG | OPT_LEVEL | PROFILE | OUT_DIR)
+      hi_bad="$hi_bad,$n" ;;
+  esac
+done
+if [ -z "$hi_bad" ]; then echo "env ok"; else echo "env refused ${hi_bad#,}"; fi
+hi_loc=""
+for n in LANG LC_ALL LC_CTYPE LC_COLLATE LC_MESSAGES LC_NUMERIC LC_TIME TZ; do
+  if v=$(printenv "$n" 2> /dev/null); then
+    case "$v" in '' | *[!A-Za-z0-9_.@:/+-]*) v='<other>' ;; esac
+  else
+    v=-
+  fi
+  hi_loc="$hi_loc $n=$v"
+done
+echo "locale ${hi_loc# }"
+hi_present() {
+  local f
+  for f in "$@"; do
+    if [ -e "$f" ] || [ -L "$f" ]; then echo present; return 0; fi
+  done
+  echo none
+}
+hi_up=() hi_d=$(dirname "$REPO")
+while :; do hi_up+=("$hi_d"); [ "$hi_d" = / ] && break; hi_d=$(dirname "$hi_d"); done
+hi_c=() hi_f=() hi_k=() hi_t=()
+for hi_d in "${hi_up[@]}"; do
+  hi_c+=("$hi_d/.cargo/config" "$hi_d/.cargo/config.toml")
+  hi_f+=("$hi_d/rustfmt.toml" "$hi_d/.rustfmt.toml")
+  hi_k+=("$hi_d/clippy.toml" "$hi_d/.clippy.toml")
+  hi_t+=("$hi_d/rust-toolchain" "$hi_d/rust-toolchain.toml")
+done
+hi_c+=("${CARGO_HOME:-$HOME/.cargo}/config" "${CARGO_HOME:-$HOME/.cargo}/config.toml")
+hi_f+=("${XDG_CONFIG_HOME:-$HOME/.config}/rustfmt/rustfmt.toml" "${XDG_CONFIG_HOME:-$HOME/.config}/rustfmt/.rustfmt.toml")
+echo "cargo-config-outside $(hi_present "${hi_c[@]}")"
+echo "rustfmt-config-outside $(hi_present "${hi_f[@]}")"
+echo "clippy-config-outside $(hi_present "${hi_k[@]}")"
+echo "toolchain-file-outside $(hi_present "${hi_t[@]}")"
+if hi_x=$(git status --porcelain --ignored --untracked-files=all 2> /dev/null | wc -l | tr -d ' '); then
+  if [ "$hi_x" = 0 ]; then echo "checkout-extra none"; else echo "checkout-extra present $hi_x"; fi
+else
+  echo "checkout-extra unknown"
+fi
+if hi_py=$(python3 -c '
+import hashlib, importlib.util, os, site, sys
+h = hashlib.sha256()
+for p in sys.path:
+    h.update(b"P" + p.encode("utf-8", "surrogateescape") + b"\0")
+for d in (site.getsitepackages() if hasattr(site, "getsitepackages") else []):
+    if os.path.isdir(d):
+        for n in sorted(os.listdir(d)):
+            h.update(b"N" + d.encode("utf-8", "surrogateescape") + b"/" + n.encode("utf-8", "surrogateescape") + b"\0")
+            if n.endswith(".pth"):
+                with open(os.path.join(d, n), "rb") as f:
+                    h.update(b"C" + hashlib.sha256(f.read()).digest())
+for m in ("sitecustomize", "usercustomize"):
+    s = importlib.util.find_spec(m)
+    o = getattr(s, "origin", None) if s else None
+    if o and os.path.isfile(o):
+        with open(o, "rb") as f:
+            h.update(b"M" + m.encode() + hashlib.sha256(f.read()).digest())
+    else:
+        h.update(b"M" + m.encode() + b"-")
+u = site.getusersitepackages()
+print("python-user-site " + ("present" if site.ENABLE_USER_SITE and os.path.exists(u) else "none"))
+print("python-site-dirs " + h.hexdigest())
+' 2> /dev/null) && [ "$(printf '%s\n' "$hi_py" | wc -l | tr -d ' ')" = 2 ]; then
+  printf '%s\n' "$hi_py"
+else
+  echo "python-user-site unknown"
+  echo "python-site-dirs unknown"
+fi
+if hi_v=$(rustc -vV 2> /dev/null) && [ -n "$hi_v" ]; then
+  echo "rustc-vv $(printf '%s\n' "$hi_v" | sha256sum | cut -d' ' -f1)"
+else
+  echo "rustc-vv unknown"
+fi
+hi_sum() { # the SHA-256 of a readable regular file, else "unknown" (never an empty or partial value)
+  local h
+  h=$( (sha256sum "$1" | cut -d' ' -f1) 2> /dev/null)
+  case "$h" in [0-9a-f]*) [ ${#h} -eq 64 ] && echo "$h" && return 0 ;; esac
+  echo unknown
+}
+# sudo is not readable by the gate user: its identity is the host package set (packages).
+for t in cc c++ ld ar pkg-config python3 git sh bash tar ssh sshd; do
+  hi_p=$(command -v "$t" 2> /dev/null || true)
+  case "$hi_p" in /*) ;; *) hi_p="" ;; esac
+  [ -n "$hi_p" ] || for hi_d in /usr/sbin /sbin; do [ -x "$hi_d/$t" ] && hi_p="$hi_d/$t" && break; done
+  if [ -n "$hi_p" ] && hi_r=$(readlink -f "$hi_p" 2> /dev/null) && [ -f "$hi_r" ]; then
+    echo "tool $t $(hi_sum "$hi_r")"
+  else
+    echo "tool $t absent"
+  fi
+done
+hi_sr=$(rustc --print sysroot 2> /dev/null || true)
+for t in rustc cargo rustfmt cargo-clippy clippy-driver rustdoc; do
+  if [ -n "$hi_sr" ] && [ -f "$hi_sr/bin/$t" ]; then
+    echo "tool rust/$t $(hi_sum "$hi_sr/bin/$t")"
+  else
+    echo "tool rust/$t absent"
+  fi
+done
 echo "== step-inputs"
 python3 -I release/local-gate/step_inputs.py fingerprint --repo "$REPO" --commit "$RC" --worktree "$REPO" --json-line
 SIRC=$?
