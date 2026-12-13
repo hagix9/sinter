@@ -120,6 +120,7 @@ class SelectedSteps(unittest.TestCase):
         rel = os.path.dirname(HERE)
         files = {
             "Cargo.toml": b'[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n',
+            "Cargo.lock": b"# lock\nversion = 4\n",  # P6A-M02: the build-area record binds the commit's Cargo.lock
             "src/lib.rs": b"pub fn f() {}\n",
             "tests/audit.rs": b'#![cfg(target_os = "linux")]\n#[test]\nfn t() {}\n',
         }

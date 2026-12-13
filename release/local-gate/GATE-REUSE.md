@@ -172,11 +172,14 @@ log that did not record them are never a basis for reuse.
   `== gate end <time> verdict PASS|PASS-SELECTED|FAIL`, with nothing after it; the log is UTF-8
   without NUL bytes;
 - the sections `host`, the three `(names only)` sections, `platform`, `source`, `linux-only suites`,
-  `environment`, `harness`, `host-inputs`, `step-inputs` and `selection` before the first step line,
+  `environment`, `harness`, `host-inputs`, `step-inputs`, `selection` and (Phase 6-A-R1) `build-area`
+  before the first step line,
   each once, with known names only, each line of its documented form (§1, §1.1); after the steps only
   `root-binary`, `disk after` and `source after`;
 - `== source` is the commit and `clean checkout of RC_COMMIT`; for a verdict `PASS` / `PASS-SELECTED`
-  `== source after` is the commit and `0` changed files and no `GATE FAIL` line exists;
+  `== source after` is the commit and `0` changed files and no `GATE FAIL` line exists. (Phase 6-A-R1)
+  A failing `git rev-parse` / `git status` is `unknown`, never a commit or `0`: the gate fails at the
+  start, and at the end it compares HEAD with the commit as well as the count;
 - `steps <list>` names known steps once each, and never `gateway-test` without `root-test`; every
   step line is `start`, `rc=N end` or `not-selected` of a known step; each step appears once, as
   `not-selected` or as one start followed by its own end with no other step line in between, in the
@@ -187,14 +190,27 @@ log that did not record them are never a basis for reuse.
 - every step that ran used its pinned command; a step with `rc=0` whose output records a failure
   (`test result: FAILED`, `FAILED (`) is a problem; `root-test` and `gateway-test` with `rc=0` must
   have `test result: ok` lines only;
-- (Phase 6-A, P4-N04) a `gateway-test` with `rc=0` needs `== root-binary` exactly as the gate writes it
-  after the step: `path target/debug/sinter`, the same SHA-256 `after-root-test`, `before-gateway-test`
-  and `after-gateway-test`, `cargo-fresh yes` and `verdict ok`. The gateway tests run
-  `../target/debug/sinter`; this binds them to the binary `root-test` built in the same run from the
-  clean checkout (cargo's own fingerprint covers the sources, `Cargo.lock`, features, profile and
-  toolchain, and `--version` is not used as proof). The gate refuses a set `SINTER_BIN`, and when the
-  binary cannot be bound (another target directory, a rebuild, an unreadable file, cargo failing) it
-  does not start `gateway-test` and fails;
+- (Phase 6-A-R1, P6A-M02) `== build-area` is exactly `run <32 hex>`, `commit <the commit>`,
+  `cargo-lock <SHA-256 of the commit's Cargo.lock>`, `toolchain <SHA-256 of rustc -vV>`,
+  `target-dir target`, `state created`, `verdict ok`. The gate writes it before the first step: it
+  refuses a set `CARGO_TARGET_DIR` / `CARGO_BUILD_TARGET_DIR` and any cargo configuration that would
+  build elsewhere (cargo metadata's `target_directory` must be the checkout's `target`), refuses a
+  `target` that already exists or is a link (it is never deleted or reused; `gate-checkout.sh` makes a
+  fresh clone, so it is absent there), creates it, writes a marker with the run id and commit into it
+  and keeps its device and inode. Caches of the same run (clippy, root-test) stay allowed;
+- (Phase 6-A, P4-N04; Phase 6-A-R1, P6A-M02) a `gateway-test` with `rc=0` needs `== root-binary` of
+  schema `root-binary/2` exactly as the gate writes it after the step: `schema root-binary/2`, the
+  `run` id and `commit` of the `build-area` record, `binary target/debug/sinter ok` (a regular file, not
+  a link, at `debug/sinter` of the build area this run created, which still has its device, inode and
+  marker), the same SHA-256 `after-root-test`, `before-gateway-test` and `after-gateway-test`,
+  `cargo-fresh yes` and `verdict ok`. The gateway tests run `../target/debug/sinter`; this binds them
+  to the binary `root-test` built in this run, in this run's build area, from the clean checkout.
+  `cargo-fresh` (cargo's own fingerprint of the sources, `Cargo.lock`, features, profile and toolchain)
+  is a supplementary check, not the proof of origin, and `--version` is never used. The P4-N04 record
+  without the schema line is not this guarantee: it never binds a `gateway-test` PASS, and earlier
+  logs are not given the new guarantee afterwards. The gate refuses a set `SINTER_BIN`, and when the
+  binary cannot be bound (another target directory, a link, a replaced build area, a rebuild, an
+  unreadable file, cargo failing) it does not start `gateway-test` and fails;
 - `== step-inputs` is one JSON line equal to a recomputation from git at the commit (schema,
   commit, tree, spec digest, every step's fingerprint, file count and reason); a gate that found the
   working tree different from the blobs therefore cannot be used.

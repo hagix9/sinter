@@ -769,6 +769,7 @@ class GateReuse(Base):
         import gatelog_fixture as gf
         cls.gf = gf
         tools = {k: v.decode("utf-8") for k, v in gf.tool_files().items()}
+        tools["Cargo.lock"] = "# lock\nversion = 4\n"  # P6A-M02: the build-area record binds the commit's Cargo.lock
         cls.R0 = _commit(COMMIT, tools, message="step inputs tool")
         _git("commit", "-q", "--allow-empty", "-m", "release metadata only")
         cls.R1 = _git("rev-parse", "HEAD")

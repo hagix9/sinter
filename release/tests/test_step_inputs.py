@@ -535,21 +535,61 @@ class CandidateRun(Fixture):
         raw = gf.gate_log(self.repo, self.c0).replace(b"== linux-only suites\ntests/audit.rs\n", b"", 1)
         self.problem(raw, "no '== linux-only suites' section")
 
-    def test_gateway_test_pass_needs_the_root_binary_record(self):  # P4-N04
+    def test_gateway_test_pass_needs_the_root_binary_record(self):  # P4-N04, P6A-M02 (schema root-binary/2)
         repo, c0 = self.repo, self.c0
-        h, g = "b" * 64, "c" * 64
-        ok = ["path target/debug/sinter", "after-root-test " + h, "before-gateway-test " + h, "cargo-fresh yes",
-              "after-gateway-test " + h, "verdict ok"]
-        bad = {"missing": None, "changed before": ok[:2] + ["before-gateway-test " + g] + ok[3:],
-               "changed after": ok[:4] + ["after-gateway-test " + g] + ok[5:],
-               "not fresh": ok[:3] + ["cargo-fresh unknown"] + ok[4:], "unknown digest": [x.replace(h, "unknown") for x in ok],
-               "verdict": ok[:5] + ["verdict mismatch"], "extra line": ok + ["x"]}
+        h, g, run = "b" * 64, "c" * 64, "f" * 32
+        ok = gf.root_binary_record(c0, run, h)
+        bad = {"missing": None,
+               "the P4-N04 record (no schema)": ["path target/debug/sinter", "after-root-test " + h,
+                                                 "before-gateway-test " + h, "cargo-fresh yes",
+                                                 "after-gateway-test " + h, "verdict ok"],
+               "unknown schema": ["schema root-binary/1"] + ok[1:],
+               "changed before": ok[:5] + ["before-gateway-test " + g] + ok[6:],
+               "changed after": ok[:7] + ["after-gateway-test " + g] + ok[8:],
+               "not fresh": ok[:6] + ["cargo-fresh unknown"] + ok[7:],
+               "unknown digest": [x.replace(h, "unknown") for x in ok],
+               "verdict": ok[:8] + ["verdict mismatch"],
+               "extra line": ok + ["x"],
+               "line twice": ok[:2] + ok[1:],
+               "binary not in the build area": ok[:3] + ["binary target/debug/sinter no"] + ok[4:],
+               "binary at another path": ok[:3] + ["binary target/release/sinter ok"] + ok[4:],
+               "another run's build area": gf.root_binary_record(c0, "a" * 32, h),             # 14: contradictory
+               "recorded commit is not the run's": gf.root_binary_record("0" * 40, run, h),    # 13
+               "malformed run id": gf.root_binary_record(c0, "F" * 32, h)}
         for k, rb in bad.items():
             with self.subTest(k):
                 rec = self.evaluate(c0, gf.gate_log(repo, c0, root_binary=rb), [])
                 self.assertEqual(rec["verdict"], "INDETERMINATE")
                 self.assertIn("root-binary record", " ".join(rec["candidate"]["problems"]))
+        with self.subTest("root-binary record twice"):
+            raw = gf.gate_log(repo, c0).replace(b"== disk after", ("== root-binary\n" + "\n".join(ok) +
+                                                                   "\n== disk after").encode(), 1)
+            rec = self.evaluate(c0, raw, [])
+            self.assertEqual(rec["verdict"], "INDETERMINATE")
+            self.assertIn("appears more than once", " ".join(rec["candidate"]["problems"]))
         self.assertEqual(self.evaluate(c0, gf.gate_log(repo, c0, root_binary=ok), [])["verdict"], "PASS")
+
+    def test_build_area_record_is_required_and_bound(self):  # P6A-M02 (12, 13)
+        repo, c0 = self.repo, self.c0
+        lock = si.sha(si.show(repo, c0, "Cargo.lock"))
+        ok = ["run " + "f" * 32, "commit " + c0, "cargo-lock " + lock, "toolchain " + "e" * 64,
+              "target-dir target", "state created", "verdict ok"]
+        bad = {"missing": (None, "no '== build-area' section"),
+               "refused": (ok[:6] + ["verdict refused"], "build-area record is malformed"),
+               "target existed": (ok[:5] + ["state existing"] + ok[6:], "build-area record is malformed"),
+               "another target dir": (ok[:4] + ["target-dir /elsewhere"] + ok[5:], "build-area record is malformed"),
+               "another commit": (["run " + "f" * 32, "commit " + "0" * 40] + ok[2:], "build-area record is for commit"),
+               "another Cargo.lock": (ok[:2] + ["cargo-lock " + "1" * 64] + ok[3:], "Cargo.lock digest"),
+               "extra line": (ok + ["x"], "build-area record is malformed")}
+        for k, (ba, why) in bad.items():
+            with self.subTest(k):
+                rec = self.evaluate(c0, gf.gate_log(repo, c0, build_area=ba), [])
+                self.assertEqual(rec["verdict"], "INDETERMINATE")
+                self.assertIn(why, " ".join(rec["candidate"]["problems"]))
+        with self.subTest("a run without gateway-test still needs it"):
+            rec = self.evaluate(c0, gf.gate_log(repo, c0, executed=["root-fmt"], build_area=None), [])
+            self.assertIn("no '== build-area' section", " ".join(rec["candidate"]["problems"]))
+        self.assertEqual(self.evaluate(c0, gf.gate_log(repo, c0, build_area=ok), [])["verdict"], "PASS")
 
     def test_failed_step_stays_fail_and_later_steps_not_run(self):
         rec = self.evaluate(self.c0, gf.gate_log(self.repo, self.c0, fail="root-test"), [])
@@ -942,6 +982,250 @@ class GateFactBlocks(unittest.TestCase):
         self.assertIsNone(si._host_inputs(hi, probs, notes))
         self.assertEqual(probs, [])
         self.assertIn("not read", notes["host_inputs"])
+
+
+class GateBuildArea(unittest.TestCase):
+    """P6A-M02 and R1 section 5: the gate's build-area, root-binary and git-state code (linux-gate.sh,
+    extracted verbatim between its gate-fact markers) run with mock cargo / rustc / git on PATH. Nothing
+    is built; the binary is a stand-in file."""
+
+    UTILS = ("sha256sum", "cut", "wc", "tr", "grep", "od", "mkdir", "cat", "python3", "rm", "ln", "cp", "mv")
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(gf.REL, "local-gate", "vm", "linux-gate.sh")) as h:
+            cls.sh = h.read()
+        cls.blocks = {}
+        for name in ("build-area", "root-binary", "git-state"):
+            m = re.search(r"(?ms)^# >>> gate-fact %s .*?\n(.*?)^# <<< gate-fact %s$" % (name, name), cls.sh)
+            assert m, name
+            cls.blocks[name] = m.group(1)
+        cls.bash = shutil.which("bash")
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="buildarea-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.utils = os.path.join(self.tmp, "utils")
+        os.mkdir(self.utils)
+        for u in self.UTILS:
+            os.symlink(shutil.which(u), os.path.join(self.utils, u))
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        with open(os.path.join(self.repo, "Cargo.lock"), "wb") as h:
+            h.write(b"# lock\n")
+        self.mock = os.path.join(self.tmp, "mock")
+        os.mkdir(self.mock)
+        self.cargo(os.path.join(self.repo, "target"))
+        self.script("rustc", "[ \"$1\" = -vV ] && printf 'rustc 1.98.1\\nhost: x86_64-unknown-linux-gnu\\n'")
+
+    def script(self, name, body):
+        p = os.path.join(self.mock, name)
+        with open(p, "w") as h:
+            h.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(p, 0o755)
+
+    def cargo(self, target_dir, metadata_rc=0, fresh=True):
+        art = json.dumps({"reason": "compiler-artifact", "target": {"name": "sinter", "kind": ["bin"]},
+                          "fresh": fresh, "executable": os.path.join(self.repo, "target", "debug", "sinter")})
+        self.script("cargo", 'case "$1" in\n metadata) printf \'%%s\\n\' %s; exit %d ;;\n'
+                    ' build) printf \'%%s\\n\' %s ;;\nesac' % (shlex.quote(json.dumps({"target_directory": target_dir})),
+                                                          metadata_rc, shlex.quote(art)))
+
+    def bash_run(self, body, env=None):
+        e = {"PATH": self.mock + ":" + self.utils, "HOME": self.tmp}
+        e.update(env or {})
+        prog = "set -uo pipefail\nREPO=%s RC=%s\ngb_bin=\"$REPO/target/debug/sinter\"\n" % (
+            shlex.quote(self.repo), "a" * 40)
+        prog += self.blocks["build-area"] + self.blocks["root-binary"] + body
+        r = subprocess.run([self.bash, "-c", prog], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           cwd=self.tmp)
+        return r.returncode, r.stdout.decode().splitlines(), r.stderr.decode()
+
+    def build(self, content=b"\x7fELF sinter built here"):
+        d = os.path.join(self.repo, "target", "debug")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "sinter"), "wb") as h:
+            h.write(content)
+
+    # ba_create, then a stand-in "root-test" build, then a step (a shell snippet) before the checks
+    FLOW = ('ba_create "$REPO" "$RC" > ba.out || { cat ba.out; echo CREATE-REFUSED; exit 0; }\n'
+            'cat ba.out\n'
+            'printf "\\177ELF sinter built here" > "$BA_DIR/../target/debug/sinter" 2> /dev/null || '
+            '{ mkdir -p "$BA_DIR/debug"; printf "\\177ELF sinter built here" > "$BA_DIR/debug/sinter"; }\n'
+            '%s\n'
+            'gb_root=$(gb_sum); gb_root_at=$(gb_where)\n'
+            '%s\n'
+            'if gb_before_check; then echo BEFORE-OK; else echo BEFORE-REFUSED; fi\n'
+            '%s\n'
+            'if gb_after_check; then echo AFTER-OK; else echo AFTER-REFUSED; fi\n'
+            'gb_print "$gb_after"\n')
+
+    def reset(self):  # the test's own cleanup between two gate runs on the same fixture checkout
+        t = os.path.join(self.repo, "target")
+        if os.path.islink(t):
+            os.unlink(t)
+        elif os.path.isdir(t):
+            shutil.rmtree(t)
+
+    def flow(self, at_root="", before="", during="", env=None):
+        rc, out, err = self.bash_run(self.FLOW % (at_root, before, during), env)
+        self.assertEqual(rc, 0, err)
+        return out
+
+    def test_15_normal_same_run(self):
+        out = self.flow()
+        self.assertIn("verdict ok", out)
+        self.assertIn("state created", out)
+        self.assertIn("cargo-lock " + hashlib.sha256(b"# lock\n").hexdigest(), out)
+        run = [x for x in out if x.startswith("run ")][0][4:]
+        self.assertRegex(run, r"^[0-9a-f]{32}$")
+        self.assertEqual(out[-10:-8], ["BEFORE-OK", "AFTER-OK"])
+        self.assertEqual(out[-8:-4], ["schema root-binary/2", "run " + run, "commit " + "a" * 40,
+                                       "binary target/debug/sinter ok"])
+        self.assertTrue(os.path.isfile(os.path.join(self.repo, "target", ".sinter-gate-build-area")))
+        # the record the gate writes is the one the checker accepts
+        rec = "\n".join(out[-8:] + ["verdict ok"])
+        self.assertTrue(si.ROOT_BINARY.fullmatch(rec), rec)
+
+    def refused(self, out, why=""):
+        self.assertIn("CREATE-REFUSED", out)
+        self.assertIn("verdict refused", out)
+        self.assertTrue(any(x.startswith("GATE FAIL: build area: " + why) for x in out), out)
+
+    def test_existing_target_is_refused_not_deleted(self):  # 1: an old binary of another commit
+        self.build(b"\x7fELF sinter of another commit")
+        out = self.flow()
+        self.refused(out, "target exists before the gate")
+        with open(os.path.join(self.repo, "target", "debug", "sinter"), "rb") as h:
+            self.assertEqual(h.read(), b"\x7fELF sinter of another commit")   # left as it was
+
+    def test_target_link_is_refused(self):  # 5
+        ext = os.path.join(self.tmp, "external-target")
+        os.makedirs(os.path.join(ext, "debug"))
+        os.symlink(ext, os.path.join(self.repo, "target"))
+        self.refused(self.flow(), "target exists before the gate")
+        self.assertTrue(os.path.islink(os.path.join(self.repo, "target")))
+        os.unlink(os.path.join(self.repo, "target"))
+        os.symlink(os.path.join(self.tmp, "missing"), os.path.join(self.repo, "target"))   # a dangling link
+        self.refused(self.flow(), "target exists before the gate")
+
+    def test_target_dir_variables_are_refused(self):  # 7
+        for v in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"):
+            with self.subTest(v):
+                self.refused(self.flow(env={v: os.path.join(self.tmp, "elsewhere")}), "CARGO_TARGET_DIR")
+                self.refused(self.flow(env={v: ""}), "CARGO_TARGET_DIR")       # set, even empty
+                self.assertFalse(os.path.exists(os.path.join(self.repo, "target")))
+
+    def test_cargo_configured_elsewhere_is_refused(self):  # 7: target-dir in a cargo configuration
+        self.cargo(os.path.join(self.tmp, "shared-cache"))
+        self.refused(self.flow(), "cargo would not build")
+        self.cargo(os.path.join(self.repo, "target"), metadata_rc=101)
+        self.refused(self.flow(), "cargo would not build")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "target")))
+
+    def test_missing_inputs_are_refused(self):
+        os.unlink(os.path.join(self.repo, "Cargo.lock"))
+        self.refused(self.flow(), "Cargo.lock")
+        shutil.rmtree(os.path.join(self.repo, "target"))
+        with open(os.path.join(self.repo, "Cargo.lock"), "wb") as h:
+            h.write(b"# lock\n")
+        self.script("rustc", "exit 1")
+        self.refused(self.flow(), "rustc -vV")
+
+    def check_refused(self, out, stage="BEFORE"):
+        self.assertIn(stage + "-REFUSED", out)
+        self.assertNotIn("verdict ok", out[-9:])
+
+    def test_binary_replaced_after_root_test(self):  # 3, 10: same version string, another build
+        self.check_refused(self.flow(before='printf "\\177ELF sinter 1.18.1 rebuilt" > "$gb_bin"'))
+
+    def test_no_root_test_artifact(self):  # 9
+        out = self.flow(at_root='rm -f "$gb_bin"')
+        self.check_refused(out)
+        self.assertIn("after-root-test unknown", out)
+
+    def test_binary_link_to_external(self):  # 6
+        ext = os.path.join(self.tmp, "external-sinter")
+        with open(ext, "wb") as h:
+            h.write(b"\x7fELF sinter built here")                       # the same bytes
+        out = self.flow(at_root='rm -f "$gb_bin"; ln -s %s "$gb_bin"' % shlex.quote(ext))
+        self.check_refused(out)
+        self.assertIn("binary target/debug/sinter no", out)
+        self.reset()
+        out = self.flow(at_root='rm -rf "$BA_DIR/debug"; mkdir %s; cp %s %s/sinter; ln -s %s "$BA_DIR/debug"' % (
+            (shlex.quote(ext + "-d"),) + (shlex.quote(ext), shlex.quote(ext + "-d"), shlex.quote(ext + "-d"))))
+        self.check_refused(out)
+
+    def test_cargo_fresh_but_origin_not_this_area(self):  # 4: the area itself replaced (fresh says yes)
+        out = self.flow(before='mv "$BA_DIR" "$BA_DIR.moved"; mkdir "$BA_DIR"; cp -R "$BA_DIR.moved/." "$BA_DIR"')
+        self.check_refused(out)
+        self.assertIn("binary target/debug/sinter no", out)
+        self.reset()
+        out = self.flow(before='printf "run x\\n" > "$BA_DIR/.sinter-gate-build-area"')     # the marker rewritten
+        self.check_refused(out)
+
+    def test_not_fresh_is_refused(self):  # cargo-fresh stays a required (supplementary) check
+        self.cargo(os.path.join(self.repo, "target"), fresh=False)
+        out = self.flow()
+        self.check_refused(out)
+        self.assertIn("cargo-fresh no", out)
+
+    def test_changed_while_gateway_test_ran(self):  # 11
+        out = self.flow(during='printf "\\177ELF other" > "$gb_bin"')
+        self.assertIn("BEFORE-OK", out)
+        self.check_refused(out, "AFTER")
+        self.reset()
+        out = self.flow(during='mv "$BA_DIR" "$BA_DIR.x"; cp -R "$BA_DIR.x" "$BA_DIR"')
+        self.check_refused(out, "AFTER")
+
+    def test_root_binary_record_cannot_be_rebound(self):  # 2, 13: the record says what this run built
+        out = self.flow()
+        rec = out[-8:] + ["verdict ok"]
+        self.assertTrue(si.ROOT_BINARY.fullmatch("\n".join(rec)))
+        other = [x.replace("commit " + "a" * 40, "commit " + "b" * 40) for x in rec]
+        self.assertTrue(si.ROOT_BINARY.fullmatch("\n".join(other)))     # well formed, but run_problems binds it
+        self.assertNotEqual(rec, other)
+
+    # --- git state (R1 section 5): a failing git is never clean, never a HEAD
+    def git_state(self, git_body):
+        self.script("git", git_body)
+        prog = "set -uo pipefail\n" + self.blocks["git-state"] + "gs_head\ngs_count\n"
+        r = subprocess.run([self.bash, "-c", prog], env={"PATH": self.mock + ":" + self.utils}, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, cwd=self.tmp)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.decode().splitlines()
+
+    def test_git_state_fails_closed(self):
+        c = "c" * 40
+        self.assertEqual(self.git_state('[ "$1" = rev-parse ] && echo %s; exit 0' % c), [c, "0"])
+        self.assertEqual(self.git_state('[ "$1" = rev-parse ] && echo %s; [ "$1" = status ] && '
+                                        'printf " M a\\n?? b\\n"; exit 0' % c), [c, "2"])
+        self.assertEqual(self.git_state("exit 128"), ["unknown", "unknown"])          # git fails: not 0
+        self.assertEqual(self.git_state('[ "$1" = rev-parse ] && echo %s; [ "$1" = status ] && exit 128; exit 0' % c),
+                         [c, "unknown"])
+        self.assertEqual(self.git_state('[ "$1" = rev-parse ] && echo %s; exit 0' % c[:39]), ["unknown", "0"])
+        self.assertEqual(self.git_state('[ "$1" = status ] && { printf " M a\\n"; exit 1; }; exit 0'),
+                         ["unknown", "unknown"])                                       # partial output, then failure
+
+    def test_gate_uses_the_checks(self):
+        sh = self.sh
+        self.assertIn('gs_n=$(gs_count)\n[ "$gs_n" = 0 ] ||', sh)
+        self.assertIn('[ "$gs_h" = "$RC" ] && [ "$n" = 0 ] ||', sh)
+        self.assertNotIn('[ -z "$(git status --short)" ]', sh)
+        self.assertNotIn("n=$(git status --short | wc -l", sh)
+        i = sh.index('ba_create "$REPO" "$RC" ||')
+        self.assertLess(sh.index('echo "== host-inputs"'), i)       # after the checkout-extra observation
+        self.assertLess(i, sh.index("run root-fmt cargo fmt --check"))
+        self.assertIn('if selected gateway-test && ! gb_before_check; then', sh)
+
+    def test_sinter_bin_and_target_dir_refused_by_the_gate(self):  # 8, 7: before anything runs
+        gate = os.path.join(gf.REL, "local-gate", "vm", "linux-gate.sh")
+        for env, why in (({"SINTER_BIN": "/opt/old/sinter"}, "SINTER_BIN must not be set"),):
+            e = dict(os.environ, **env)
+            r = subprocess.run([self.bash, gate, "/work/sinter", "a" * 40, "/work/gate.log"], env=e,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.tmp)
+            self.assertEqual(r.returncode, 64, r.stdout)
+            self.assertIn(why, r.stdout.decode())
 
 
 class TreeInputs(Fixture):

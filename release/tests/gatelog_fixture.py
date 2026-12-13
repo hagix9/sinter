@@ -66,10 +66,17 @@ SIMPLE_RESULTS = ["     Running unittests src/lib.rs (target/debug/deps/x-0000)"
                   "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", ""]
 
 
+def root_binary_record(commit, run_id="f" * 32, h="b" * 64):
+    """the == root-binary record (schema root-binary/2) of a gate run whose gateway-test ran h"""
+    return ["schema root-binary/2", "run " + run_id, "commit " + commit, "binary target/debug/sinter ok",
+            "after-root-test " + h, "before-gateway-test " + h, "cargo-fresh yes", "after-gateway-test " + h,
+            "verdict ok"]
+
+
 def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="auto", selection="auto",
              verdict="auto", commands=None, bodies=None, omit=(), not_selected="auto", end=True,
              start_ts="2026-09-01T00:00:00Z", end_ts="2026-09-01T00:30:00Z", source_after=None, extra=(),
-             root_binary="auto"):
+             root_binary="auto", build_area="auto", run_id="f" * 32):
     """A gate log of `commit` that ran `executed` (default: every step) in the pinned order.
     fail: a step that fails (the run stops there). omit: section names left out (old logs)."""
     executed = list(STEPS) if executed is None else list(executed)
@@ -102,6 +109,13 @@ def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="au
     if selection == "auto":
         selection = ",".join(executed)
     section("selection", ["steps " + selection])
+    if build_area == "auto":  # the record linux-gate.sh writes before the first step (P6A-M02)
+        lock = si.show(repo, commit, "Cargo.lock")
+        build_area = ["run " + run_id, "commit " + commit,
+                      "cargo-lock " + (si.sha(lock) if lock is not None else "0" * 64), "toolchain " + "e" * 64,
+                      "target-dir target", "state created", "verdict ok"]
+    if build_area is not None:
+        section("build-area", build_area)
     stopped = False
     for n in STEPS:
         if stopped:
@@ -122,11 +136,8 @@ def gate_log(repo, commit, executed=None, fail=None, facts=None, step_inputs="au
             out.append("GATE FAIL: " + n)
             stopped = True
     if not stopped:
-        if root_binary == "auto":  # the record linux-gate.sh writes after gateway-test (P4-N04)
-            h = "b" * 64
-            root_binary = (["path target/debug/sinter", "after-root-test " + h, "before-gateway-test " + h,
-                            "cargo-fresh yes", "after-gateway-test " + h, "verdict ok"]
-                           if "gateway-test" in executed else None)
+        if root_binary == "auto":  # the record linux-gate.sh writes after gateway-test (P4-N04, P6A-M02)
+            root_binary = root_binary_record(commit, run_id) if "gateway-test" in executed else None
         if root_binary is not None:
             out += ["== root-binary"] + list(root_binary)
         sa = [commit, "0"] if source_after is None else source_after

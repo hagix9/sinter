@@ -107,13 +107,25 @@ echo "pinned $(umask)"
 echo "== disk"
 df -h . | tail -1
 echo "== source"
-git rev-parse HEAD
-[ "$(git rev-parse HEAD)" = "$RC" ] || {
+# >>> gate-fact git-state (v1.18.1 Phase 6-A-R1, R1 section 5; extracted verbatim by release/tests/test_step_inputs.py)
+# a failing git is never a clean checkout or a HEAD: gs_head prints the commit or "unknown", gs_count the
+# number of changed paths or "unknown" (git status failed), never 0 for a failure.
+gs_head() { local h; h=$(git rev-parse HEAD 2> /dev/null) || h=; if printf '%s' "$h" | grep -Eqx '[0-9a-f]{40}'; then echo "$h"; else echo unknown; fi; }
+gs_count() {
+  local st
+  st=$(git status --short 2> /dev/null) || { echo unknown; return 0; }
+  if [ -z "$st" ]; then echo 0; else printf '%s\n' "$st" | wc -l | tr -d ' '; fi
+}
+# <<< gate-fact git-state
+gs_h=$(gs_head)
+echo "$gs_h"
+[ "$gs_h" = "$RC" ] || {
   echo "GATE FAIL: HEAD is not RC_COMMIT"
   exit 1
 }
-[ -z "$(git status --short)" ] || {
-  echo "GATE FAIL: checkout is not clean"
+gs_n=$(gs_count)
+[ "$gs_n" = 0 ] || {
+  echo "GATE FAIL: checkout is not clean (changed paths: $gs_n)"
   exit 1
 }
 echo "clean checkout of RC_COMMIT"
@@ -324,6 +336,57 @@ if [ "$SIRC" -ne 0 ] && [ "$NSEL" -ne 8 ]; then
   echo "== gate end $(ts) verdict FAIL"
   exit 1
 fi
+# P6A-M02: the build area of this run. The cargo steps build into $REPO/target, which this run creates:
+# cargo must use it (no CARGO_TARGET_DIR or CARGO_BUILD_TARGET_DIR, no target-dir in a cargo configuration:
+# cargo metadata reports the directory it will use) and it must not exist before the gate. An existing
+# directory or link is refused, never deleted or reused (gate-checkout.sh makes a fresh clone, so it is
+# absent there). A marker with this run's id and commit is written into it and its device and inode are
+# kept, so that the root-binary record can show that the binary it hashes was built in this directory.
+echo "== build-area"
+# >>> gate-fact build-area (v1.18.1 Phase 6-A-R1, P6A-M02; extracted verbatim by release/tests/test_step_inputs.py)
+ba_fail() { echo "verdict refused"; echo "GATE FAIL: build area: $*"; return 1; }
+ba_stat() { python3 -I -c 'import os, sys; s = os.lstat(sys.argv[1]); print("%d:%d" % (s.st_dev, s.st_ino))' "$1" 2> /dev/null; }
+ba_real() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1" 2> /dev/null; }
+ba_create() { # REPO COMMIT: sets BA_DIR BA_RUN BA_ID BA_MARK and prints the build-area record; 1 when refused
+  local repo=$1 commit=$2 td want lock tc
+  BA_DIR= BA_RUN= BA_ID= BA_MARK=
+  if [ -n "${CARGO_TARGET_DIR+x}" ] || [ -n "${CARGO_BUILD_TARGET_DIR+x}" ]; then
+    ba_fail "CARGO_TARGET_DIR or CARGO_BUILD_TARGET_DIR is set"; return 1
+  fi
+  want=$(ba_real "$repo") && [ -n "$want" ] || { ba_fail "the checkout path cannot be resolved"; return 1; }
+  td=$(cd "$repo" && cargo metadata --locked --offline --no-deps --format-version 1 2> /dev/null |
+    python3 -I -c 'import json, sys; t = json.load(sys.stdin).get("target_directory"); print(t if isinstance(t, str) else "")') || td=
+  [ "$td" = "$repo/target" ] || [ "$td" = "$want/target" ] || { ba_fail "cargo would not build into the checkout's target directory"; return 1; }
+  if [ -e "$repo/target" ] || [ -L "$repo/target" ]; then
+    ba_fail "target exists before the gate (an earlier build or a link): refused, never reused or deleted"; return 1
+  fi
+  mkdir "$repo/target" 2> /dev/null && [ -d "$repo/target" ] && [ ! -L "$repo/target" ] &&
+    [ "$(ba_real "$repo/target")" = "$want/target" ] || { ba_fail "target cannot be created as a directory of the checkout"; return 1; }
+  BA_DIR=$want/target
+  BA_RUN=$(od -An -N16 -tx1 /dev/urandom 2> /dev/null | tr -d ' \n') || BA_RUN=
+  printf '%s' "$BA_RUN" | grep -Eqx '[0-9a-f]{32}' || { ba_fail "no run id"; return 1; }
+  lock=$( (cd "$repo" && sha256sum Cargo.lock | cut -d' ' -f1) 2> /dev/null) || lock=
+  printf '%s' "$lock" | grep -Eqx '[0-9a-f]{64}' || { ba_fail "Cargo.lock cannot be read"; return 1; }
+  tc=$( (cd "$repo" && rustc -vV | sha256sum | cut -d' ' -f1) 2> /dev/null) || tc=
+  printf '%s' "$tc" | grep -Eqx '[0-9a-f]{64}' || { ba_fail "rustc -vV cannot be read"; return 1; }
+  (set -C; printf 'run %s\ncommit %s\n' "$BA_RUN" "$commit" > "$BA_DIR/.sinter-gate-build-area") 2> /dev/null ||
+    { ba_fail "the run marker cannot be written"; return 1; }
+  BA_MARK=$(sha256sum "$BA_DIR/.sinter-gate-build-area" 2> /dev/null | cut -d' ' -f1) || BA_MARK=
+  BA_ID=$(ba_stat "$BA_DIR")
+  [ ${#BA_MARK} -eq 64 ] && [ -n "$BA_ID" ] || { ba_fail "the build area cannot be identified"; return 1; }
+  printf 'run %s\ncommit %s\ncargo-lock %s\ntoolchain %s\ntarget-dir target\nstate created\nverdict ok\n' \
+    "$BA_RUN" "$commit" "$lock" "$tc"
+}
+ba_same() { # 0: the build area is still the directory this run created, with its marker unchanged
+  [ -n "${BA_DIR:-}" ] && [ -d "$BA_DIR" ] && [ ! -L "$BA_DIR" ] && [ "$(ba_stat "$BA_DIR")" = "$BA_ID" ] &&
+    [ ! -L "$BA_DIR/.sinter-gate-build-area" ] &&
+    [ "$(sha256sum "$BA_DIR/.sinter-gate-build-area" 2> /dev/null | cut -d' ' -f1)" = "$BA_MARK" ]
+}
+# <<< gate-fact build-area
+ba_create "$REPO" "$RC" || {
+  echo "== gate end $(ts) verdict FAIL"
+  exit 1
+}
 run() {
   local name=$1
   shift
@@ -348,6 +411,9 @@ run root-test env SINTER_TEST_STRICT=1 SINTER_TEST_LOCAL_SSHD=1 cargo test --loc
 # P4-N04: the root binary the gateway tests run (../target/debug/sinter) must be the one root-test built in
 # this run from this checkout: the same SHA-256 after root-test, before and after gateway-test, and cargo
 # must report it fresh (its fingerprint covers the sources, Cargo.lock, features, profile and toolchain).
+# P6A-M02: and it is a regular file (not a link) at debug/sinter of the build area this run created, which
+# is still that directory with its marker (ba_same); the record (schema root-binary/2) carries the run id
+# and commit of the build-area record. cargo-fresh is a supplementary check, not the proof of origin.
 # A check that cannot be made is not ok: gateway-test does not start and the gate fails.
 gb_bin="$REPO/target/debug/sinter"
 # >>> gate-fact root-binary (v1.18.1 Phase 6-A, P4-N04; extracted verbatim by release/tests/test_step_inputs.py)
@@ -371,36 +437,54 @@ print("yes" if n == 1 and ok else "no")
 ' "$gb_bin") || f=unknown
   case "$f" in yes | no) echo "$f" ;; *) echo unknown ;; esac
 }
+gb_where() { # ok: gb_bin is a regular file, not a link, at debug/sinter of the build area of this run; else no
+  local rp
+  ba_same && [ -f "$gb_bin" ] && [ ! -L "$gb_bin" ] && [ ! -L "$BA_DIR/debug" ] || { echo no; return 0; }
+  rp=$(ba_real "$gb_bin") && [ "$rp" = "$BA_DIR/debug/sinter" ] && echo ok || echo no
+}
+gb_before_check() { # sets gb_before gb_fresh gb_at; 0 when gateway-test may start (gb_root, gb_root_at: after root-test)
+  gb_before=$(gb_sum)
+  # one compiler-artifact message for the bin target "sinter", fresh, at the path the gateway tests run
+  gb_fresh=$(gb_fresh_check)
+  gb_at=$(gb_where)
+  [ "$gb_root_at" = ok ] || gb_at=no
+  [ "$gb_root" != unknown ] && [ "$gb_before" = "$gb_root" ] && [ "$gb_fresh" = yes ] &&
+    [ "$(gb_sum)" = "$gb_root" ] && [ "$gb_at" = ok ]
+}
+gb_after_check() { # sets gb_after gb_at; 0 when the binary and its build area did not change while gateway-test ran
+  gb_after=$(gb_sum)
+  [ "$gb_at" != ok ] || gb_at=$(gb_where)
+  [ "$gb_after" = "$gb_root" ] && [ "$gb_at" = ok ]
+}
+gb_print() { # [AFTER-GATEWAY-TEST]: the root-binary record (schema root-binary/2) without its verdict line
+  printf 'schema root-binary/2\nrun %s\ncommit %s\nbinary target/debug/sinter %s\n' "$BA_RUN" "$RC" "$gb_at"
+  printf 'after-root-test %s\nbefore-gateway-test %s\ncargo-fresh %s\n' "$gb_root" "$gb_before" "$gb_fresh"
+  [ $# -eq 0 ] || printf 'after-gateway-test %s\n' "$1"
+}
 # <<< gate-fact root-binary
-gb_root=unknown
-if selected root-test; then gb_root=$(gb_sum); fi
+gb_root=unknown gb_root_at=no
+if selected root-test; then gb_root=$(gb_sum); gb_root_at=$(gb_where); fi
 run installer-test python3 tests/installer/test_install.py
 run checker-test python3 -m unittest discover -s release/tests
 run gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
 run gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
-if selected gateway-test; then
-  gb_before=$(gb_sum)
-  # one compiler-artifact message for the bin target "sinter", fresh, at the path the gateway tests run
-  gb_fresh=$(gb_fresh_check)
-  if [ "$gb_root" = unknown ] || [ "$gb_before" != "$gb_root" ] || [ "$gb_fresh" != yes ] ||
-    [ "$(gb_sum)" != "$gb_root" ]; then
-    echo "== root-binary"
-    printf 'path target/debug/sinter\nafter-root-test %s\nbefore-gateway-test %s\ncargo-fresh %s\nverdict mismatch\n' \
-      "$gb_root" "$gb_before" "$gb_fresh"
-    echo "GATE FAIL: gateway-test would not run the root binary root-test built from this checkout"
-    echo "== gate end $(ts) verdict FAIL"
-    exit 1
-  fi
+if selected gateway-test && ! gb_before_check; then
+  echo "== root-binary"
+  gb_print
+  echo "verdict mismatch"
+  echo "GATE FAIL: gateway-test would not run the root binary root-test built from this checkout"
+  echo "== gate end $(ts) verdict FAIL"
+  exit 1
 fi
 run gateway-test cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
 if selected gateway-test; then
-  gb_after=$(gb_sum)
+  gb_after_check
+  gb_ok=$?
   echo "== root-binary"
-  printf 'path target/debug/sinter\nafter-root-test %s\nbefore-gateway-test %s\ncargo-fresh %s\nafter-gateway-test %s\n' \
-    "$gb_root" "$gb_before" "$gb_fresh" "$gb_after"
-  if [ "$gb_after" != "$gb_root" ]; then
+  gb_print "$gb_after"
+  if [ "$gb_ok" -ne 0 ]; then
     echo "verdict mismatch"
-    echo "GATE FAIL: the root binary changed while gateway-test ran"
+    echo "GATE FAIL: the root binary or its build area changed while gateway-test ran"
     echo "== gate end $(ts) verdict FAIL"
     exit 1
   fi
@@ -409,11 +493,12 @@ fi
 echo "== disk after"
 df -h . | tail -1
 echo "== source after"
-git rev-parse HEAD
-n=$(git status --short | wc -l | tr -d ' ')
+gs_h=$(gs_head)
+n=$(gs_count)
+echo "$gs_h"
 echo "$n"
-[ "$n" = 0 ] || {
-  echo "GATE FAIL: the gate changed the checkout"
+[ "$gs_h" = "$RC" ] && [ "$n" = 0 ] || {
+  echo "GATE FAIL: the gate changed the checkout (HEAD $gs_h, changed paths $n)"
   echo "== gate end $(ts) verdict FAIL"
   exit 1
 }

@@ -83,7 +83,7 @@
    "exclude": [],
    "environment": ["os", "arch", "kernel", "packages", "toolchain", "harness", "env_names", "virtualization", "host_inputs"],
    "same_run": ["root-test"],
-   "why": "the gateway tests run ../target/debug/sinter, the root binary that root-test built earlier in the same gate run, so the whole tree is the input and root-test must have run (and passed) in the same gate run as gateway-test."
+   "why": "the gateway tests run ../target/debug/sinter, the root binary that root-test built earlier in the same gate run, so the whole tree is the input and root-test must have run (and passed) in the same gate run as gateway-test, in the build area that run created (== build-area, == root-binary schema root-binary/2)."
   }
  }
 }
