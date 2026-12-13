@@ -2,7 +2,7 @@
 
 All notable changes to Sinter are documented in this file.
 
-## [Unreleased]
+## [1.18.1] - 2026-12-13
 
 ### Changed
 
@@ -49,6 +49,11 @@ All notable changes to Sinter are documented in this file.
   `unknown` for a repeated, incomplete, malformed or contradictory `== platform` section and does
   not assert the CPU execution mode (P2-L03).
 
+- Linux gate evidence reuse is not used for the v1.18.1 release decision (Owner decision
+  2026-12-13): the decision mechanism below is implemented and its refusal paths are tested, but a
+  reuse between two real gate runs of the current Hyper-V gate kit has not been shown (the kit's
+  per-run job wrapper is part of the `== harness` digest, so every pair of its runs is refused,
+  P71R1-K01). The v1.18.1 release candidate runs all eight gate steps.
 - Release tooling (v1.18.1 Phase 3; the executable is unchanged): Linux gate results can be reused
   per step instead of per commit (M-90-1, `release/local-gate/GATE-REUSE.md`).
   `release/local-gate/step_inputs.py` with `step-inputs.json` computes a fingerprint of each pinned
@@ -117,6 +122,13 @@ All notable changes to Sinter are documented in this file.
   is no apply tool. The operate wording says that the request tools only record a request, a
   withdrawal or a cancellation wish, and that nothing is applied from MCP. Without the operate
   profile the response is unchanged, byte for byte. No tool, schema or permission changed.
+- Release tests (v1.18.1 Phase 7-1, P6AR1-N05; the executable is unchanged): the
+  `test_sbom` finalize test gives its `git commit-tree` an explicit identity, so it no longer fails
+  on a host whose name has no domain.
+- Release tooling (v1.18.1 Phase 7-1-R1, P71-M01; the executable is unchanged): `gen_sbom.py`
+  writes no bytecode cache (`release/third-party/__pycache__/`), also when started with
+  `python3 -I`, which ignores `PYTHONDONTWRITEBYTECODE`. A cache in the checkout made the Linux
+  gate's unchanged-checkout check fail.
 
 ## [1.18.0] - 2026-12-12
 

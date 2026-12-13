@@ -242,6 +242,20 @@ paths = [
 owner = "known"
 note = "v1.18.0 development sources, fixtures, examples and acceptance records: version mentions are stable facts, reviewed at step 3"
 
+# ---- known: v1.18.1 development files naming the release a fact belongs to ----
+# Registered at the v1.18.1 RC preparation (step 2/3 review): comments naming the release a
+# rule came with (v1.18.1 Phase 2-7) and a dependency whose own version happens to read 1.18.1
+# (aws-lc-rs in gateway/Cargo.lock). A file added later fails the inventory until it is
+# registered here or becomes a version point.
+[[point]]
+id = "H-v1181"
+paths = [
+  "gateway/Cargo.lock", "release/acceptance/lib/acceptance_seal.py", "release/acceptance/lib/acceptance_summary.py", "release/acceptance/lib/test_acceptance_summary.py",
+  "release/third-party/README.md", "release/third-party/gen_sbom.py"
+]
+owner = "known"
+note = "v1.18.1 development sources and a dependency version: version mentions are stable facts, reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
