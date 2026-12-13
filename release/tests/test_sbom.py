@@ -415,9 +415,8 @@ class VerifyFinalize(FinalizeFixture):
         self.assertEqual(p.returncode, 1, p.stdout)
 
 
-class VerifyRelease(FinalizeFixture):
-    """v1.18.1 P2-M02: verify-release binds the release SBOM to independent approved values; a
-    consistency result is never a release verification."""
+class ReleaseFixture(FinalizeFixture):
+    """A release SBOM, its candidate, the evidence and a verifier commit (VerifyRelease, VerifyRecord)."""
 
     TOOL = os.path.join(os.path.dirname(HERE), "third-party", "gen_sbom.py")
 
@@ -458,6 +457,12 @@ class VerifyRelease(FinalizeFixture):
     def check_record(self, rec):
         return subprocess.run([sys.executable, "-I", self.TOOL, "check-record", rec],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+
+class VerifyRelease(ReleaseFixture):
+    """v1.18.1 P2-M02: verify-release binds the release SBOM to independent approved values; a
+    consistency result is never a release verification."""
 
     def test_release_verified(self):
         p, rec, r = self.run_release()
@@ -580,6 +585,108 @@ class VerifyRelease(FinalizeFixture):
         self.assertNotIn("RELEASE-VERIFIED", p.stdout)
         self.assertEqual(open(rec).read(), "earlier\n")
         self.assertEqual([f for f in os.listdir(self.tmp) if ".tmp-" in f], [])
+
+
+class VerifyRecord(ReleaseFixture):
+    """v1.18.1 Phase 3 (P2R1-N02): check-record is a structure check only; verify-record trusts a saved
+    record only through independent evidence (the approved record digest, values and tools commit)."""
+
+    def setUp(self):
+        super().setUp()
+        p, self.rec, self.r = self.run_release()
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.rsha = sha(open(self.rec, "rb").read())
+
+    def vrec(self, rec=None, rsha=None, tools=None, drop=None, **over):
+        exp = dict(self.exp, **over)
+        cmd = [sys.executable, "-I", self.TOOL, "verify-record", rec or self.rec, "--repo", self.repo]
+        if drop != "record":
+            cmd += ["--expect-record-sha256", rsha or self.rsha]
+        if drop != "tools":
+            cmd += ["--expect-tools-commit", tools or self.tools]
+        for n, v in exp.items():
+            if n != drop:
+                cmd += ["--expect-%s-sha256" % n.replace("_", "-"), v]
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def forge(self, edit):
+        r = json.load(open(self.rec))
+        edit(r)
+        f = os.path.join(self.tmp, "forged-%d.json" % self.n)
+        self.n += 1
+        with open(f, "w") as h:
+            json.dump(r, h)
+        return f, sha(open(f, "rb").read())
+
+    def test_verified_against_independent_evidence(self):
+        p = self.vrec()
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("SBOM VERIFY-RECORD VERIFIED", p.stdout)
+        self.assertIn("not a signature", p.stdout)
+
+    def test_check_record_says_it_is_structure_only(self):
+        p = self.check_record(self.rec)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("structure only", p.stdout)
+
+    def test_every_independent_value_is_mandatory(self):
+        for d in ["record", "tools"] + list(self.exp):
+            p = self.vrec(drop=d)
+            self.assertEqual(p.returncode, 64, (d, p.stdout))
+
+    def test_record_not_the_approved_one(self):
+        p = self.vrec(rsha="0" * 64)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("not the approved record", p.stdout)
+
+    def test_record_values_differ_from_the_approved_ones(self):
+        for n in self.exp:
+            p = self.vrec(**{n: "e" * 64})
+            self.assertEqual(p.returncode, 1, (n, p.stdout))
+            self.assertIn("is not the approved", p.stdout)
+
+    def test_forged_record_with_its_own_digest(self):
+        """A record rewritten consistently passes check-record but not verify-record."""
+        def edit(r):
+            for k in ("expected", "observed"):
+                r[k]["artifact"] = "a" * 64
+        f, fsha = self.forge(edit)
+        self.assertEqual(self.check_record(f).returncode, 0)  # the structure is fine
+        p = self.vrec(rec=f, rsha=fsha)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("artifact value", p.stdout)
+
+    def test_forged_and_invalid_tool_digests(self):
+        f, fsha = self.forge(lambda r: r["tools_sha256"].update({"gen_sbom.py": "b" * 64}))
+        p = self.vrec(rec=f, rsha=fsha)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("forged tool digest", p.stdout)
+        f, fsha = self.forge(lambda r: r["tools_sha256"].update({"gen_sbom.py": "not-a-digest"}))
+        self.assertEqual(self.check_record(f).returncode, 1)
+        p = self.vrec(rec=f, rsha=fsha)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("not a lowercase SHA-256", p.stdout)
+
+    def test_other_tools_commit(self):
+        p = self.vrec(tools=self.commit)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("not the approved", p.stdout)
+        p = self.vrec(tools="ABC")
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("full lowercase 40-hex", p.stdout)
+        f, fsha = self.forge(lambda r: r.update(tools_commit=self.commit))
+        p = self.vrec(rec=f, rsha=fsha, tools=self.commit)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("cannot be read at", p.stdout)
+
+    def test_incomplete_or_consistency_record(self):
+        f, fsha = self.forge(lambda r: r.pop("tools_sha256"))
+        p = self.vrec(rec=f, rsha=fsha)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        f, fsha = self.forge(lambda r: r.update(mode="consistency", verdict="CONSISTENT"))
+        p = self.vrec(rec=f, rsha=fsha)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("not a release verification", p.stdout)
 
 
 class CandidateSource(unittest.TestCase):

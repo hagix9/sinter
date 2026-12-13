@@ -190,7 +190,11 @@ for f in THIRD-PARTY-LICENSES THIRD-PARTY-LICENSES-rust-std.html; do
 done
 # The document names the inputs it was generated from; they must be this commit's
 # (release/verify-local.sh step third-party regenerates it from them).
-h=$(git -C "$REPO" show "$C:Cargo.lock" | python3 "$REPO/release/third-party/gen_third_party.py" --lock-digest -)
+# v1.18.1 Phase 3 (P2-N03): the digest tool is the commit's gen_third_party.py, not the working tree's.
+git -C "$REPO" show "$C:release/third-party/gen_third_party.py" > "$x/gen_third_party.py" 2> /dev/null ||
+  bad "release/third-party/gen_third_party.py cannot be read at $C"
+h=$(git -C "$REPO" show "$C:Cargo.lock" | python3 -I "$x/gen_third_party.py" --lock-digest -)
+echo "gen_third_party.py == $C:release/third-party/gen_third_party.py sha256=$(sha "$x/gen_third_party.py" | cut -d' ' -f1)"
 grep -qxF "  Cargo.lock sha256 $h (without the sinter version line)" "$x/$N/THIRD-PARTY-LICENSES" &&
   echo "THIRD-PARTY-LICENSES names $C:Cargo.lock" || bad "THIRD-PARTY-LICENSES was not generated from $C:Cargo.lock"
 h=$(git -C "$REPO" show "$C:release/third-party/policy.json" | shasum -a 256 | cut -d' ' -f1)

@@ -185,6 +185,24 @@ class VerifyArtifact(unittest.TestCase):
         # M-90-3: the members are named with --no-recursion (GNU tar refused "$N/" + its files otherwise)
         self.assertIn("--no-recursion", self.extractions()[0], out)
 
+    def test_digest_tool_comes_from_the_commit(self):
+        """P2-N03 (v1.18.1 Phase 3): the working tree's gen_third_party.py is never run."""
+        with open(os.path.join(self.repo, "release", "third-party", "gen_third_party.py"), "w") as h:
+            h.write("import sys\nprint('0' * 64)\n")  # a working-tree tool that would claim any digest
+        self.build()
+        rc, out = self.run_va()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("gen_third_party.py == %s:release/third-party/gen_third_party.py" % self.commit, out)
+        self.assertIn("THIRD-PARTY-LICENSES names %s:Cargo.lock" % self.commit, out)
+
+    def test_digest_tool_missing_at_the_commit(self):
+        files = dict(self.files)
+        del files["release/third-party/gen_third_party.py"]
+        os.remove(os.path.join(self.repo, "release", "third-party", "gen_third_party.py"))
+        self.commit = self.git_commit(files)
+        self.build()
+        self.expect_fail("gen_third_party.py cannot be read at")
+
     def test_missing_license_document(self):
         m = self.expected()
         del m["THIRD-PARTY-LICENSES"]

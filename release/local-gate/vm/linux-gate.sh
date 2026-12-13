@@ -12,14 +12,33 @@
 # local sshd suites are enabled with SINTER_TEST_LOCAL_SSHD=1.
 #
 # Usage (as the gate user, after gate-host-postreboot-check.sh):
-#   RELV_HOST_CONFIRM=<short host name> linux-gate.sh /work/sinter <RC_COMMIT> /work/linux-gate.log
+#   RELV_HOST_CONFIRM=<short host name> linux-gate.sh /work/sinter <RC_COMMIT> /work/linux-gate.log [<steps>]
+#
+# v1.18.1 Phase 3 (release/local-gate/GATE-REUSE.md): before the steps the log records the environment
+# (kernel, host package set digest, python/rustfmt/clippy/git versions), the SHA-256 of the harness
+# scripts that run here, the per-step input fingerprints of the checkout (step_inputs.py) and the step
+# selection. <steps> (optional, comma separated) runs only those pinned steps, in the pinned order;
+# the others are logged "not-selected" and the verdict is PASS-SELECTED, which is never a gate PASS on
+# its own: the other steps must be reused from earlier gate runs under step_inputs.py's decision.
+# gateway-test needs root-test in the same run (it runs the root binary root-test built). Without the
+# argument every step runs, exactly as before.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=relv-host-lib.sh
 . "$here/relv-host-lib.sh"
 
-[ $# -eq 3 ] || relv_die 64 "usage: linux-gate.sh <repo> <RC_COMMIT> <log>"
+[ $# -eq 3 ] || [ $# -eq 4 ] || relv_die 64 "usage: linux-gate.sh <repo> <RC_COMMIT> <log> [<steps>]"
 REPO=$1 RC=$2 LOG=$3
+ALL_STEPS="root-fmt root-clippy root-test installer-test checker-test gateway-fmt gateway-clippy gateway-test"
+SELECT=${4:-$(echo $ALL_STEPS | tr ' ' ',')}
+printf '%s' "$SELECT" | grep -Eq '^[a-z-]+(,[a-z-]+)*$' || relv_die 64 "steps must be a comma-separated list of step names"
+for s in $(printf '%s' "$SELECT" | tr ',' ' '); do
+  case " $ALL_STEPS " in *" $s "*) ;; *) relv_die 64 "unknown step $s" ;; esac
+done
+[ -z "$(printf '%s\n' "$SELECT" | tr ',' '\n' | LC_ALL=C sort | uniq -d)" ] || relv_die 64 "a step is listed twice"
+selected() { case ",$SELECT," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+if selected gateway-test && ! selected root-test; then relv_die 64 "gateway-test needs root-test in the same run"; fi
+NSEL=$(printf '%s\n' "$SELECT" | awk -F, '{print NF}')
 relv_abspath "$REPO" && relv_abspath "$LOG" || relv_die 64 "repo and log must be plain absolute paths"
 case "$REPO/" in /home/* | /root/*) relv_die 64 "the checkout must be outside any home directory (RELEASE.md)" ;; esac
 relv_hex40 "$RC" || relv_die 64 "RC_COMMIT must be a full 40-character commit hash"
@@ -95,9 +114,43 @@ git rev-parse HEAD
 echo "clean checkout of RC_COMMIT"
 echo "== linux-only suites"
 grep -l '^#!\[cfg(target_os = "linux")\]' tests/*.rs
+# v1.18.1 Phase 3: observed environment, harness, input fingerprints, selection (header comment).
+echo "== environment"
+echo "kernel $(uname -r)"
+if command -v dpkg-query > /dev/null 2>&1; then
+  pk=$(dpkg-query -W -f '${Package} ${Version} ${Architecture}\n' 2> /dev/null | LC_ALL=C sort)
+  [ -n "$pk" ] && echo "packages dpkg $(printf '%s\n' "$pk" | sha256sum | cut -d' ' -f1) $(printf '%s\n' "$pk" | wc -l | tr -d ' ')" || echo "packages unknown"
+elif command -v rpm > /dev/null 2>&1; then
+  pk=$(rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE} %{ARCH}\n' 2> /dev/null | LC_ALL=C sort)
+  [ -n "$pk" ] && echo "packages rpm $(printf '%s\n' "$pk" | sha256sum | cut -d' ' -f1) $(printf '%s\n' "$pk" | wc -l | tr -d ' ')" || echo "packages unknown"
+else
+  echo "packages unknown"
+fi
+v=$(python3 --version 2>&1 | head -n 1); echo "python ${v:-unknown}"
+v=$(rustfmt --version 2> /dev/null | head -n 1); echo "rustfmt ${v:-unknown}"
+v=$(cargo clippy --version 2> /dev/null | head -n 1); echo "clippy ${v:-unknown}"
+v=$(git --version 2> /dev/null | head -n 1); echo "git ${v:-unknown}"
+echo "nproc $(nproc 2> /dev/null || echo unknown)"
+echo "mem_kb $(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2> /dev/null || echo unknown)"
+echo "== harness"
+(cd "$here" && for f in *.sh *.py; do [ -f "$f" ] && [ ! -L "$f" ] && printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"; done | LC_ALL=C sort -k2)
+echo "== step-inputs"
+python3 -I release/local-gate/step_inputs.py fingerprint --repo "$REPO" --commit "$RC" --worktree "$REPO" --json-line
+SIRC=$?
+echo "== selection"
+echo "steps $SELECT"
+if [ "$SIRC" -ne 0 ] && [ "$NSEL" -ne 8 ]; then
+  echo "GATE FAIL: the input fingerprints are required for a selected-steps run"
+  echo "== gate end $(ts) verdict FAIL"
+  exit 1
+fi
 run() {
   local name=$1
   shift
+  if ! selected "$name"; then
+    echo "== step $name not-selected"
+    return 0
+  fi
   echo "== step $name start $(ts)"
   echo "\$ $*"
   "$@"
@@ -128,4 +181,4 @@ echo "$n"
   echo "== gate end $(ts) verdict FAIL"
   exit 1
 }
-echo "== gate end $(ts) verdict PASS"
+if [ "$NSEL" -eq 8 ]; then echo "== gate end $(ts) verdict PASS"; else echo "== gate end $(ts) verdict PASS-SELECTED"; fi

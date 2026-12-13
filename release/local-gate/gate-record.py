@@ -22,9 +22,18 @@ root-test section with root_test_inventory + check_root_test_log, as at step
 12. Only the bundle-reference bookkeeping is skipped (there is no bundle yet),
 and the "finished before acceptance" ordering uses a far-future start.
 
-Exit 0 = the record is complete, the gate verdict is PASS and the self-check
-found nothing; 1 = a gate step failed or the self-check found errors; 2 = the
-log cannot be parsed.
+v1.18.1 Phase 3 (GATE-REUSE.md): a selected-steps run (linux-gate.sh's fourth
+argument, verdict PASS-SELECTED) records only the steps it ran; the self-check
+then uses the commit's checker with those steps allowed to be missing, and the
+record's `reuse_observation` holds what step_inputs.py (read from the commit,
+never the working tree) parses from the log: the selection, the recorded input
+fingerprints and the environment facts. A selected-steps record is never an
+acceptance record on its own: check_acceptance_manifest.py needs the reuse
+decision for the missing steps.
+
+Exit 0 = the record is complete, the gate verdict is PASS (or PASS-SELECTED with
+every selected step passed) and the self-check found nothing; 1 = a gate step
+failed or the self-check found errors; 2 = the log cannot be parsed.
 """
 import datetime
 import hashlib
@@ -178,10 +187,13 @@ def main():
         if line.strip():
             suites.append(line.strip())
     lv["linux_only_suites"] = suites
-    steps, timing = [], []
+    steps, timing, not_selected = [], [], []
     for name in STEPS:
         rx = r"(?ms)^== step %s start (\S+)\n(.*?)^== step %s rc=(\d+) end (\S+)$" % (re.escape(name), re.escape(name))
         ms = re.search(rx, text)
+        if not ms and re.search(r"(?m)^== step %s not-selected$" % re.escape(name), text):
+            not_selected.append(name)
+            continue
         if not ms:
             if re.search(r"(?m)^== step %s start " % re.escape(name), text):
                 steps.append({"name": name, "command": None, "result": "INCOMPLETE", "passed": 0, "failed": 0, "ignored": 0})
@@ -230,18 +242,62 @@ def main():
         spec.loader.exec_module(chk)
         facts = {"version": version}
         refs = {}
-        chk.check_linux_gate(lv, commit, "9999-12-31T23:59:59Z", False, errors, refs, facts)
+        if not_selected or gate_verdict == "PASS-SELECTED":
+            try:
+                chk.check_linux_gate(lv, commit, "9999-12-31T23:59:59Z", False, errors, refs, facts,
+                                     reuse=set(not_selected))
+            except TypeError:
+                errors.append("the checker at the commit does not support selected-steps gate runs")
+        else:
+            chk.check_linux_gate(lv, commit, "9999-12-31T23:59:59Z", False, errors, refs, facts)
         try:
             facts["root_inventory"] = chk.root_test_inventory(repo, commit)
         except chk.Invalid as e:
             errors.append(str(e))
-        chk.check_root_test_log(text, facts, errors)
+        if "root-test" not in not_selected:
+            chk.check_root_test_log(text, facts, errors)
+        observation = None
+        try:
+            tool = git(repo, "show", f"{commit}:release/local-gate/step_inputs.py")
+        except subprocess.CalledProcessError:
+            tool = None
+        if tool is not None:
+            p2 = os.path.join(td, "lg_step_inputs.py")
+            with open(p2, "wb") as f2:
+                f2.write(tool)
+            spec2 = importlib.util.spec_from_file_location("lg_step_inputs", p2)
+            si = importlib.util.module_from_spec(spec2)
+            spec2.loader.exec_module(si)
+            parsed = si.parse_log(raw)
+            observation = {"tool": f"git:{commit}:release/local-gate/step_inputs.py",
+                           "selection": parsed["selection"], "not_selected": not_selected,
+                           "step_inputs": parsed["step_inputs"], "facts": parsed["facts"],
+                           "problems": parsed["problems"]}
+            if not_selected:
+                # a selected-steps run is only useful with a reuse decision, which needs these
+                for pr in parsed["problems"]:
+                    errors.append(f"selected-steps gate log: {pr}")
+                if parsed["step_inputs"] is None:
+                    errors.append("a selected-steps gate run must record its step inputs (== step-inputs)")
+                else:
+                    try:
+                        spec_raw = git(repo, "show", f"{commit}:release/local-gate/step-inputs.json")
+                        want, _ = si.fingerprints(repo, commit, spec_raw)
+                    except (subprocess.CalledProcessError, si.Refused) as e:
+                        errors.append(f"the step inputs of {commit} cannot be computed: {e}")
+                    else:
+                        if parsed["step_inputs"] != want:
+                            errors.append("the recorded step inputs differ from their recomputation at the commit")
+        elif not_selected:
+            errors.append("a selected-steps gate run needs release/local-gate/step_inputs.py at the commit")
     gate_s = int((tparse(lv["finished_at"]) - tparse(lv["started_at"])).total_seconds()) if lv["finished_at"] else None
     record = {"linux_validation": lv,
               "local_timing": {"execution": platform(lines),
                                "gate_seconds": gate_s, "steps": timing},
               "self_check": {"checker": f"git:{commit}:release/check_acceptance_manifest.py",
-                             "candidate_version": version, "errors": errors}}
+                             "candidate_version": version, "errors": errors,
+                             "mode": "selected-steps" if not_selected else "full-gate"},
+              "reuse_observation": observation}
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w") as f:
         json.dump(record, f, indent=1)
@@ -255,7 +311,13 @@ def main():
     for e in errors:
         print("SELF-CHECK-ERROR " + e)
     print(f"SELF-CHECK errors={len(errors)}")
-    ok = gate_verdict == "PASS" and not errors and len(steps) == len(STEPS) and all(s["result"] == "PASS" for s in steps)
+    for name in not_selected:
+        print("STEP %-15s %-10s" % (name, "NOT-SELECTED"))
+    full = gate_verdict == "PASS" and not not_selected and len(steps) == len(STEPS)
+    subset = (gate_verdict == "PASS-SELECTED" and not_selected and len(steps) + len(not_selected) == len(STEPS)
+              and observation is not None and observation["selection"] is not None
+              and set(observation["selection"]) == {s["name"] for s in steps})
+    ok = (full or subset) and not errors and all(s["result"] == "PASS" for s in steps)
     sys.exit(0 if ok else 1)
 
 

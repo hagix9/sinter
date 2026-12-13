@@ -72,6 +72,7 @@ Exit 0 = valid (verdict GO), 1 = invalid, 2 = usage error,
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import io
 import ipaddress
 import json
@@ -180,6 +181,16 @@ PATH_CHARS = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 MANIFEST_IN_BUNDLE = "acceptance-manifest.json"
 LINUX_GATE_LOG = "validation/linux-gate.log"
+# v1.18.1 Phase 3 (release/local-gate/GATE-REUSE.md): optional reuse of gate step results. The
+# candidate's own gate run may run only some steps (verdict PASS-SELECTED); every other step must be
+# REUSED under a step_inputs.py decision that this checker re-evaluates from the bundle with the
+# step_inputs.py and step-inputs.json of candidate.source_commit, and the operator acknowledges the
+# decision with --gate-reuse-sha256. An origin is always a gate execution log, never a reuse record.
+REUSE_DECISION = "validation/gate-reuse.json"
+REUSE_ORIGIN = "validation/reuse/{}/linux-gate.log"
+REUSE_ORIGIN_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+STEP_INPUTS_TOOL = "release/local-gate/step_inputs.py"
+STEP_INPUTS_SPEC = "release/local-gate/step-inputs.json"
 MAX_FILE_BYTES = 64 << 20
 MAX_TOTAL_BYTES = 256 << 20
 MAX_MEMBERS = 10000
@@ -594,7 +605,12 @@ def check(doc, template, errors, refs):
         ordered(run_start, run_end, "run: started_at is after finished_at", errors)
 
     lv = req(doc, "linux_validation", dict, "$", errors) or {}
-    check_linux_gate(lv, commit, run_start, template, errors, refs, facts)
+    lvr = doc.get("linux_validation_reuse")
+    facts["run_start"] = run_start
+    check_linux_gate(lv, commit, run_start, template, errors, refs, facts,
+                     reuse=set(LINUX_GATE_STEPS) if lvr is not None else None)
+    if lvr is not None:
+        check_reuse_block(lvr, template, errors, refs, facts)
 
     rep = v2 and facts.get("scope") == "representative"
     if rep and not template and not any(isinstance(f, dict) and f.get("path") == PROFILES_PATH for f in files):
@@ -1227,7 +1243,9 @@ def pinned_command(name, version):
     return LINUX_GATE_STEPS[name][0]
 
 
-def check_linux_gate(lv, commit, run_start, template, errors, refs, facts):
+def check_linux_gate(lv, commit, run_start, template, errors, refs, facts, reuse=None):
+    """The candidate's gate record. reuse (v1.18.1 Phase 3): the steps that may be missing because a
+    reuse decision covers them (checked by check_gate_reuse); such a run's verdict is PASS-SELECTED."""
     w = "linux_validation"
     for k in ("os_name", "os_version", "rustc", "cargo"):
         req(lv, k, str, w, errors)
@@ -1274,14 +1292,19 @@ def check_linux_gate(lv, commit, run_start, template, errors, refs, facts):
             facts["root_test_counts"] = counts
     if template:
         return
-    for name in LINUX_GATE_STEPS:
-        if name not in seen:
+    missing = [name for name in LINUX_GATE_STEPS if name not in seen]
+    for name in missing:
+        if reuse is None or name not in reuse:
             errors.append(f"{w}.steps: required step {name} is missing")
+    facts["gate_missing"] = missing
     if arch != "x86_64":
         errors.append(f"{w}.arch: must be x86_64 (macOS or other hosts are not a substitute)")
     if src != commit:
         errors.append(f"{w}.source_commit: must equal candidate.source_commit")
-    if verdict != "PASS":
+    if reuse is not None and missing:
+        if verdict != "PASS-SELECTED":
+            errors.append(f"{w}.verdict: must be PASS-SELECTED for a gate run that did not execute every step")
+    elif verdict != "PASS":
         errors.append(f"{w}.verdict: must be PASS (a failed Linux gate blocks acceptance)")
     ordered(start, end, f"{w}: started_at is after finished_at", errors)
     ordered(end, run_start, f"{w}: must finish before acceptance starts", errors)
@@ -1293,6 +1316,159 @@ def check_linux_gate(lv, commit, run_start, template, errors, refs, facts):
     facts["linux_suites"] = [s for s in suites if isinstance(s, str)]
     facts["commit"] = commit
     check_ref(lp, ls, f"{w}.log", errors, refs, exact=LINUX_GATE_LOG)
+
+
+def check_reuse_block(lvr, template, errors, refs, facts):
+    """Structure of linux_validation_reuse (the decision and the origin gate logs it uses)."""
+    w = "linux_validation_reuse"
+    if not isinstance(lvr, dict):
+        errors.append(f"{w}: must be an object")
+        return
+    for k in sorted(set(lvr) - {"decision", "origins"}):
+        errors.append(f"{w}.{k}: unknown key")
+    d = req(lvr, "decision", dict, w, errors) or {}
+    dp = req(d, "path", str, f"{w}.decision", errors)
+    ds = req(d, "sha256", str, f"{w}.decision", errors)
+    match(ds, HEX64, f"{w}.decision.sha256", errors, template)
+    origins = req(lvr, "origins", list, w, errors) or []
+    if not origins and not template:
+        errors.append(f"{w}.origins: must list the origin gate runs")
+    seen, out = set(), []
+    for i, o in enumerate(origins):
+        ow = f"{w}.origins[{i}]"
+        if not isinstance(o, dict):
+            errors.append(f"{ow}: must be an object")
+            continue
+        oid = req(o, "id", str, ow, errors)
+        lg = req(o, "log", dict, ow, errors) or {}
+        lp = req(lg, "path", str, f"{ow}.log", errors)
+        ls = req(lg, "sha256", str, f"{ow}.log", errors)
+        match(ls, HEX64, f"{ow}.log.sha256", errors, template)
+        if template or oid is None:
+            continue
+        if not REUSE_ORIGIN_ID.match(oid) or oid in seen:
+            errors.append(f"{ow}.id: must be unique and match {REUSE_ORIGIN_ID.pattern}")
+            continue
+        seen.add(oid)
+        want = REUSE_ORIGIN.format(oid)
+        if lp != want:
+            errors.append(f"{ow}.log.path: an origin is a gate execution log at {want} (a reuse record is never an origin)")
+            continue
+        check_ref(lp, ls, f"{ow}.log", errors, refs, exact=want)
+        out.append((oid, lp, ls))
+    if template:
+        return
+    check_ref(dp, ds, f"{w}.decision", errors, refs, exact=REUSE_DECISION)
+    if not facts.get("gate_missing"):
+        errors.append(f"{w}: the candidate's gate run executed every step; nothing is reused")
+    facts["reuse"] = {"decision": (dp, ds), "origins": out}
+
+
+def load_step_inputs(repo, commit):
+    """step_inputs.py and step-inputs.json of the candidate commit (read with git, never the working tree)."""
+    tool = rc_file(repo, commit, STEP_INPUTS_TOOL)
+    spec = rc_file(repo, commit, STEP_INPUTS_SPEC)
+    if tool is None or spec is None:
+        raise Invalid(f"linux_validation_reuse: {STEP_INPUTS_TOOL} and {STEP_INPUTS_SPEC} must exist at "
+                      "candidate.source_commit")
+    with tempfile.TemporaryDirectory(prefix="sinter-step-inputs-") as td:
+        p = os.path.join(td, "candidate_step_inputs.py")
+        with open(p, "wb") as f:
+            f.write(tool)
+        spec_m = importlib.util.spec_from_file_location("candidate_step_inputs", p)
+        mod = importlib.util.module_from_spec(spec_m)
+        spec_m.loader.exec_module(mod)
+    return mod, tool, spec
+
+
+def check_linux_suites_ran(text, facts, errors, where):
+    # Each Linux-only suite must have actually executed tests on the gate
+    # host. On a non-Linux host cargo still prints "Running tests/x.rs"
+    # but the cfg-gated suite reports "0 passed", which is rejected.
+    blocks = re.split(r"(?m)^\s*Running ", text)
+    for s in facts.get("linux_suites", []):
+        ran = False
+        for b in blocks[1:]:
+            if b.startswith(s + " ") or b.startswith(s + "\n"):
+                m = re.search(r"test result: ok\. (\d+) passed; 0 failed", b)
+                ran = bool(m and int(m.group(1)) > 0)
+                break
+        if not ran:
+            errors.append(f"{where}: Linux-only suite {s} did not run tests on the gate host")
+
+
+def check_gate_reuse(args, files, facts, errors):
+    """Re-evaluate the reuse decision from the bundle (module comment at REUSE_DECISION)."""
+    r = facts.get("reuse")
+    commit = facts.get("commit")
+    if not r or not (commit and HEX40.match(commit)):
+        return
+    w = "linux_validation_reuse"
+    if args.gate_reuse_sha256 != r["decision"][1]:
+        errors.append(f"{w}: the manifest reuses Linux gate results; acknowledge exactly that decision with "
+                      "--gate-reuse-sha256 <its sha256>")
+    cand, dec_raw = files.get(LINUX_GATE_LOG), files.get(r["decision"][0])
+    origins = [(oid, files.get(p), s) for oid, p, s in r["origins"]]
+    if cand is None or dec_raw is None or any(b is None for _, b, _ in origins):
+        return  # reported as missing from the bundle
+    try:
+        mod, tool, spec = load_step_inputs(args.repo, commit)
+    except Invalid as e:
+        errors.append(str(e))
+        return
+    try:
+        fresh = mod.evaluate(args.repo, commit, cand, origins, tool, spec)
+    except mod.Refused as e:
+        errors.append(f"{w}: the reuse decision cannot be evaluated ({e})")
+        return
+    try:
+        dec = json.loads(dec_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        errors.append(f"{REUSE_DECISION}: not valid JSON")
+        return
+    if not isinstance(dec, dict) or dec.get("schema") != mod.DECISION_SCHEMA or dec.get("mode") != "formal":
+        errors.append(f"{w}: {REUSE_DECISION} is not a formal {mod.DECISION_SCHEMA} decision "
+                      "(a dry run is never a reuse decision)")
+        return
+    if dec != fresh:
+        errors.append(f"{w}: {REUSE_DECISION} differs from the checker's re-evaluation (altered or stale decision)")
+    if fresh["verdict"] != "PASS":
+        bad = ", ".join(f"{e['name']} {e['status']}" for e in fresh["steps"] if e["status"] not in ("EXECUTED", "REUSED"))
+        errors.append(f"{w}: the reuse decision is {fresh['verdict']} ({bad}); a step that is not executed or "
+                      "reused is never accepted")
+    executed = {e["name"] for e in fresh["steps"] if e["status"] == "EXECUTED"}
+    if executed != set(LINUX_GATE_STEPS) - set(facts.get("gate_missing") or []):
+        errors.append(f"{w}: the steps of the candidate's gate run differ from linux_validation.steps")
+    reused = [e for e in fresh["steps"] if e["status"] == "REUSED"]
+    used = {e["origin"] for e in reused}
+    by_id = {oid: b for oid, b, _ in origins}
+    for oid, p, _ in r["origins"]:
+        if oid not in used:
+            errors.append(f"{w}.origins: {oid} is not the origin of any reused step")
+            continue
+        text = by_id[oid].decode("utf-8", "replace")
+        if "test result: FAILED" in text:
+            errors.append(f"{p}: records a failed test run")
+        end = mod.parse_log(by_id[oid])["end"]
+        ordered(end[0] if end else None, facts.get("run_start"), f"{p}: must finish before acceptance starts", errors)
+    facts["reused_steps"] = [e["name"] for e in reused]
+    rt = next(e for e in fresh["steps"] if e["name"] == ROOT_TEST_STEP)
+    if rt["status"] == "REUSED":
+        raw = by_id[rt["origin"]]
+        where = REUSE_ORIGIN.format(rt["origin"])
+        try:
+            oinv = root_test_inventory(args.repo, rt["origin_commit"])
+        except Invalid as e:
+            errors.append(str(e))
+            oinv = None
+        if oinv is not None and facts.get("root_inventory") is not None and oinv != facts["root_inventory"]:
+            errors.append(f"{w}: root-test is reused but the root test inventory of the origin commit differs")
+        res = mod.parse_log(raw)["steps"][ROOT_TEST_STEP].get("results") or []
+        facts["root_test_counts"] = {"passed": sum(x[1] for x in res), "failed": sum(x[2] for x in res),
+                                     "ignored": sum(x[3] for x in res)}
+        text = raw.decode("utf-8", "replace")
+        check_linux_suites_ran(text, facts, errors, where)
+        check_root_test_log(text, facts, errors)
 
 
 def extract_plain_members(tar, dest):
@@ -1625,20 +1801,10 @@ def check_bundle(files, manifest_raw, refs, facts, errors):
         text = gate.decode("utf-8", "replace")
         if "test result: FAILED" in text:
             errors.append(f"{LINUX_GATE_LOG}: records a failed test run")
-        # Each Linux-only suite must have actually executed tests on the gate
-        # host. On a non-Linux host cargo still prints "Running tests/x.rs"
-        # but the cfg-gated suite reports "0 passed", which is rejected.
-        blocks = re.split(r"(?m)^\s*Running ", text)
-        for s in facts.get("linux_suites", []):
-            ran = False
-            for b in blocks[1:]:
-                if b.startswith(s + " ") or b.startswith(s + "\n"):
-                    m = re.search(r"test result: ok\. (\d+) passed; 0 failed", b)
-                    ran = bool(m and int(m.group(1)) > 0)
-                    break
-            if not ran:
-                errors.append(f"{LINUX_GATE_LOG}: Linux-only suite {s} did not run tests on the gate host")
-        check_root_test_log(text, facts, errors)
+        # a reused root-test is checked on its origin's log (check_gate_reuse)
+        if ROOT_TEST_STEP not in (facts.get("gate_missing") or []):
+            check_linux_suites_ran(text, facts, errors, LINUX_GATE_LOG)
+            check_root_test_log(text, facts, errors)
 
 
 def check_artifact(path, facts, errors):
@@ -1775,6 +1941,9 @@ def run(args):
         files, berrs = load_bundle_dir(args.bundle)
     errors.extend(berrs)
     check_bundle(files, raw, refs, facts, errors)
+    check_gate_reuse(args, files, facts, errors)
+    if args.gate_reuse_sha256 and not facts.get("reuse"):
+        errors.append("--gate-reuse-sha256: the manifest reuses no Linux gate results")
     scan("\n".join(sorted(files)), "bundle paths", allowed, labels, errors)
     for p in sorted(files):
         t = decode_text(files[p], p, errors)
@@ -1834,6 +2003,9 @@ def main(argv):
     ap.add_argument("--owner-exceptions-sha256", metavar="HEX",
                     help="acknowledge the Owner decision recorded in the manifest (owner_exceptions.sha256); "
                          "the verdict is then GO_WITH_OWNER_EXCEPTIONS (exit 3), never GO")
+    ap.add_argument("--gate-reuse-sha256", metavar="HEX",
+                    help="acknowledge the Linux gate reuse decision recorded in the manifest "
+                         "(linux_validation_reuse.decision.sha256; release/local-gate/GATE-REUSE.md)")
     ap.add_argument("--repo", metavar="DIR", default=DEFAULT_REPO,
                     help="Sinter repository containing the candidate commit (default: this checkout)")
     args = ap.parse_args(argv)
@@ -1862,6 +2034,10 @@ def main(argv):
         names = ", ".join(lb for lb, _ in facts.get("not_run") or [])
         print(f"OK {args.manifest} (verdict {VERDICT_EXCEPTIONS}; NOT-RUN under the Owner decision: {names})")
         return EXIT_EXCEPTIONS
+    if facts.get("reused_steps"):
+        print(f"OK {args.manifest} (verdict GO; Linux gate steps reused under the acknowledged decision, "
+              f"not run for this candidate: {', '.join(facts['reused_steps'])})")
+        return 0
     print(f"OK {args.manifest} (verdict GO)")
     return 0
 

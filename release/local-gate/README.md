@@ -134,6 +134,14 @@ record: precheck, instance YAML, host-key pin, serial log, eligibility),
 `verify-local.txt` (build), `RESULT`, `SHA256SUMS`. The client key is removed
 by `down`; the SSH test inputs of the gate never leave the VM.
 
+## Step reuse (v1.18.1)
+
+`vm/linux-gate.sh` records the environment, the harness digests and the step
+input fingerprints before the first step, and runs a selected subset when
+`SINTER_LG_GATE_STEPS` is set (verdict `PASS-SELECTED`). Which steps may be
+reused from an earlier gate run, and how the checker verifies that, is in
+`GATE-REUSE.md`.
+
 ## Limits
 
 Measured in the first dry runs (4 vCPU, emulated; functional reference only):

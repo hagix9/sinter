@@ -61,8 +61,23 @@ verify-release  (v1.18.1 P2-M02) The release verification: the consistency
 
 check-record  (v1.18.1 P2-M02) Exit 0 only for a verify-release record whose
            verdict is RELEASE-VERIFIED with every expected value equal to the
-           observed one; a consistency record, a failed record or an
-           incomplete one is refused.
+           observed one and well-formed tool digests; a consistency record, a
+           failed record or an incomplete one is refused. This is a structure
+           check only (v1.18.1 Phase 3, P2R1-N02): everything it reads is what
+           the record itself claims, so it never establishes that a record is
+           authentic. A formal use of a record (a release decision, a reuse
+           decision) uses verify-record.
+
+verify-record  (v1.18.1 Phase 3, P2R1-N02) The trust check of a saved
+           verify-release record against independent evidence, all mandatory:
+           the record file's SHA-256 as approved (--expect-record-sha256, from
+           the approval record or SHA256SUMS, never from the record), the five
+           approved SHA-256 values and the approved tools commit. The record's
+           expected and observed values must equal them, its tools_commit must
+           be that commit, and every tool digest it lists must equal the
+           SHA-256 of that tool recomputed from the commit with git (the
+           record's own digests are never trusted). A missing, malformed or
+           different value is refused.
 
 A generated SBOM is an inventory, not a vulnerability verdict.
 
@@ -77,6 +92,10 @@ A generated SBOM is an inventory, not a vulnerability verdict.
               --expect-source-sums-sha256 H --tools-commit SHA [--repo DIR]
               --record FILE
   gen_sbom.py check-record FILE
+  gen_sbom.py verify-record FILE --expect-record-sha256 H
+              --expect-candidate-sha256 H --expect-release-sha256 H
+              --expect-artifact-sha256 H --expect-executable-sha256 H
+              --expect-source-sums-sha256 H --expect-tools-commit SHA [--repo DIR]
 Exit 0 = written / verified; 1 = refused or not verified; 64 = usage.
 """
 import argparse
@@ -616,6 +635,13 @@ def main(argv):
     r.add_argument("--record", required=True)
     k = sub.add_parser("check-record")
     k.add_argument("record")
+    t = sub.add_parser("verify-record")
+    t.add_argument("record")
+    t.add_argument("--expect-record-sha256", required=True)
+    for n in RELEASE_EXPECT:
+        t.add_argument("--expect-%s-sha256" % n.replace("_", "-"), required=True, dest="expect_" + n)
+    t.add_argument("--expect-tools-commit", required=True)
+    t.add_argument("--repo", default=".")
     try:
         a = ap.parse_args(argv)
     except SystemExit:
@@ -626,6 +652,8 @@ def main(argv):
         return main_verify_release(a)
     if a.cmd == "check-record":
         return main_check_record(a.record)
+    if a.cmd == "verify-record":
+        return main_verify_record(a)
     try:
         if a.cmd == "candidate":
             bom = candidate(os.path.abspath(a.repo), a.target, a.commit)
@@ -781,27 +809,81 @@ def main_verify_release(a):
     return 0
 
 
+def record_structure(rec):
+    """check-record's structure rules (raises LicenseError): what the record itself claims."""
+    if not isinstance(rec, dict):
+        raise gtp.LicenseError("not a record object")
+    if rec.get("mode") != "release" or rec.get("tool") != "gen_sbom.py verify-release":
+        raise gtp.LicenseError("mode %r: a %s record is not a release verification" % (
+            rec.get("mode"), rec.get("tool")))
+    if rec.get("verdict") != "RELEASE-VERIFIED":
+        raise gtp.LicenseError("verdict %r" % rec.get("verdict"))
+    exp, obs = rec.get("expected") or {}, rec.get("observed") or {}
+    for n in RELEASE_EXPECT:
+        if not re.fullmatch(r"[0-9a-f]{64}", str(exp.get(n))) or exp.get(n) != obs.get(n):
+            raise gtp.LicenseError("%s: expected %s, observed %s" % (n, exp.get(n), obs.get(n)))
+    if not re.fullmatch(r"[0-9a-f]{40}", str(rec.get("tools_commit"))) or rec.get("tools_equal_to_commit") is not True:
+        raise gtp.LicenseError("the verifier is not bound to a full tools commit")
+    td = rec.get("tools_sha256")
+    if not isinstance(td, dict) or set(td) != set(TOOLS):
+        raise gtp.LicenseError("tool digests incomplete")
+    for t in TOOLS:
+        if not isinstance(td[t], str) or not re.fullmatch(r"[0-9a-f]{64}", td[t]):
+            raise gtp.LicenseError("tool digest of %s is not a lowercase SHA-256" % t)
+    if not re.fullmatch(r"[0-9a-f]{40}", str(rec.get("artifact_source_commit"))):
+        raise gtp.LicenseError("artifact_source_commit is not a full commit SHA")
+
+
+def main_verify_record(a):
+    """verify-record (module docstring): the record is trusted only through independent evidence."""
+    try:
+        want = {n: getattr(a, "expect_" + n) for n in RELEASE_EXPECT}
+        for n, v in list(want.items()) + [("record", a.expect_record_sha256)]:
+            if not re.fullmatch(r"[0-9a-f]{64}", v or ""):
+                raise gtp.LicenseError("--expect-%s-sha256 is not a lowercase SHA-256" % n.replace("_", "-"))
+        if not re.fullmatch(r"[0-9a-f]{40}", a.expect_tools_commit or ""):
+            raise gtp.LicenseError("--expect-tools-commit must be a full lowercase 40-hex commit SHA")
+        raw = gtp.read(a.record)
+        if gtp.sha256(raw) != a.expect_record_sha256:
+            raise gtp.LicenseError("the record %s is not the approved record %s (replaced or altered record)" % (
+                gtp.sha256(raw), a.expect_record_sha256))
+        rec = json.loads(raw)
+        record_structure(rec)
+        for n in RELEASE_EXPECT:
+            if rec["expected"][n] != want[n]:
+                raise gtp.LicenseError("the record's %s value %s is not the approved %s" % (n, rec["expected"][n], want[n]))
+        if rec["tools_commit"] != a.expect_tools_commit:
+            raise gtp.LicenseError("the record was made with tools %s, not the approved %s" % (
+                rec["tools_commit"], a.expect_tools_commit))
+        repo = os.path.abspath(a.repo)
+        for t in TOOLS:
+            try:
+                blob = git(repo, "show", "%s:release/third-party/%s" % (a.expect_tools_commit, t))
+            except (subprocess.CalledProcessError, gtp.LicenseError):
+                raise gtp.LicenseError("release/third-party/%s cannot be read at %s" % (t, a.expect_tools_commit))
+            if gtp.sha256(blob) != rec["tools_sha256"][t]:
+                raise gtp.LicenseError("the record's digest of %s is not the one of %s (forged tool digest)" % (
+                    t, a.expect_tools_commit))
+    except (gtp.LicenseError, OSError, ValueError, KeyError, TypeError) as e:
+        print("SBOM VERIFY-RECORD FAIL: %s" % e)
+        return 1
+    print("SBOM VERIFY-RECORD VERIFIED: record %s = the approved digest; release %s, candidate %s, artifact %s, "
+          "executable %s, source sums %s; tool digests recomputed at %s (code identity, not a signature)" % (
+              a.expect_record_sha256, want["release"], want["candidate"], want["artifact"], want["executable"],
+              want["source_sums"], a.expect_tools_commit))
+    return 0
+
+
 def main_check_record(path):
-    """exit 0 only for a complete RELEASE-VERIFIED verify-release record (module docstring)."""
+    """exit 0 only for a complete RELEASE-VERIFIED verify-release record (module docstring); structure only."""
     try:
         rec = json.loads(gtp.read(path))
-        if rec.get("mode") != "release" or rec.get("tool") != "gen_sbom.py verify-release":
-            raise gtp.LicenseError("mode %r: a %s record is not a release verification" % (
-                rec.get("mode"), rec.get("tool")))
-        if rec.get("verdict") != "RELEASE-VERIFIED":
-            raise gtp.LicenseError("verdict %r" % rec.get("verdict"))
-        exp, obs = rec.get("expected") or {}, rec.get("observed") or {}
-        for n in RELEASE_EXPECT:
-            if not re.fullmatch(r"[0-9a-f]{64}", str(exp.get(n))) or exp.get(n) != obs.get(n):
-                raise gtp.LicenseError("%s: expected %s, observed %s" % (n, exp.get(n), obs.get(n)))
-        if not re.fullmatch(r"[0-9a-f]{40}", str(rec.get("tools_commit"))) or rec.get("tools_equal_to_commit") is not True:
-            raise gtp.LicenseError("the verifier is not bound to a full tools commit")
-        if set(rec.get("tools_sha256") or {}) != set(TOOLS):
-            raise gtp.LicenseError("tool digests incomplete")
+        record_structure(rec)
     except (gtp.LicenseError, OSError, ValueError, AttributeError) as e:
         print("SBOM CHECK-RECORD FAIL: %s" % e)
         return 1
-    print("SBOM CHECK-RECORD OK: release verification of %s with tools %s" % (rec["observed"]["release"], rec["tools_commit"]))
+    print("SBOM CHECK-RECORD OK (structure only; not proof that the record is authentic: use verify-record): "
+          "release verification of %s with tools %s" % (rec["observed"]["release"], rec["tools_commit"]))
     return 0
 
 

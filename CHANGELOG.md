@@ -34,6 +34,20 @@ All notable changes to Sinter are documented in this file.
   `unknown` for a repeated, incomplete, malformed or contradictory `== platform` section and does
   not assert the CPU execution mode (P2-L03).
 
+- Release tooling (v1.18.1 Phase 3; the executable is unchanged): Linux gate results can be reused
+  per step instead of per commit (M-90-1, `release/local-gate/GATE-REUSE.md`).
+  `release/local-gate/step_inputs.py` with `step-inputs.json` computes a fingerprint of each pinned
+  step's actual inputs (files, modes, symlinks, the tool and specification) and decides, from gate
+  logs whose SHA-256 values come from approved evidence, which steps of a candidate may be reused:
+  only a passed step of an execution log with equal fingerprints, command and recorded environment;
+  `checker-test` is never reused, and anything unknown is re-run. `linux-gate.sh` records the
+  environment, harness and step inputs and can run selected steps (`PASS-SELECTED`);
+  `check_acceptance_manifest.py` re-evaluates a `linux_validation_reuse` decision and needs
+  `--gate-reuse-sha256`. `gen_sbom.py verify-record` checks a saved release-verification record
+  against the approved record digest, values and tools commit, recomputing the tool digests with git;
+  `check-record` is documented as a structure check only (P2R1-N02). `verify-artifact.sh` runs the
+  commit's `gen_third_party.py`, not the working tree's (P2-N03).
+
 ## [1.18.0] - 2026-12-12
 
 ### Added

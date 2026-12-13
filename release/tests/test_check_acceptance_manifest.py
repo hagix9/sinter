@@ -760,6 +760,171 @@ class LinuxGate(Base):
         self.assertReject(self.check(lambda d: d["candidate"]["build"].pop("cargo")), "candidate.build.cargo: missing")
 
 
+class GateReuse(Base):
+    """v1.18.1 Phase 3: Linux gate steps reused under a step_inputs.py decision (GATE-REUSE.md)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, HERE)
+        import gatelog_fixture as gf
+        cls.gf = gf
+        tools = {k: v.decode("utf-8") for k, v in gf.tool_files().items()}
+        cls.R0 = _commit(COMMIT, tools, message="step inputs tool")
+        _git("commit", "-q", "--allow-empty", "-m", "release metadata only")
+        cls.R1 = _git("rev-parse", "HEAD")
+        cls.R2 = _commit(cls.R0, {"README.md": "# docs only\n"}, message="docs")
+        cls.R3 = _commit(cls.R0, {"src/lib.rs": "pub fn f2() {}\n"}, message="product change")
+
+    def root_body(self):
+        lines = []
+        for label, n in ROOT_BLOCKS:
+            lines += [f"     Running {label} (target/debug/deps/x-0000)", "", f"running {n} tests",
+                      f"test result: ok. {n} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out", ""]
+        return lines
+
+    def log(self, commit, executed=None, **kw):
+        bodies = kw.pop("bodies", {})
+        bodies.setdefault("root-test", self.root_body())
+        return self.gf.gate_log(REPO, commit, executed=executed, bodies=bodies, **kw)
+
+    def setup_reuse(self, cand_commit, executed, origin=None, decision=None, origins=None):
+        """Evidence whose candidate gate run executed `executed`; every other step reused from o1."""
+        gf = self.gf
+        olog = origin if origin is not None else self.log(self.R0)
+        cand = self.log(cand_commit, executed=executed)
+        origins = [("o1", olog, sha(olog))] if origins is None else origins
+        rec = gf.si.evaluate(REPO, cand_commit, cand, origins, gf.TOOL_RAW, gf.SPEC_RAW)
+        draw = (json.dumps(rec, indent=1, sort_keys=True) + "\n").encode() if decision is None else decision(rec)
+        self.ev.files["validation/linux-gate.log"] = cand
+        self.ev.files["validation/reuse/o1/linux-gate.log"] = olog
+        self.ev.files["validation/gate-reuse.json"] = draw
+        self.decision_sha = sha(draw)
+        self.record = rec
+
+        def doc(d):
+            d["candidate"]["source_commit"] = cand_commit
+            lv = d["linux_validation"]
+            lv["source_commit"] = cand_commit
+            lv["steps"] = [s for s in lv["steps"] if s["name"] in executed]
+            lv["verdict"] = "PASS-SELECTED"
+            lv["log"]["sha256"] = sha(cand)
+            d["linux_validation_reuse"] = {
+                "decision": {"path": "validation/gate-reuse.json", "sha256": self.decision_sha},
+                "origins": [{"id": "o1", "log": {"path": "validation/reuse/o1/linux-gate.log", "sha256": sha(olog)}}],
+            }
+        return doc
+
+    def run_reuse(self, doc, ack="auto", more=None):
+        m, a, _ = self.ev.write(doc)
+        b = self.ev.archive()
+        args = [m, "--bundle-archive", b, "--artifact", a]
+        if ack == "auto":
+            ack = self.decision_sha
+        if ack:
+            args += ["--gate-reuse-sha256", ack]
+        if more:
+            more(args)
+        return run_checker(*args)
+
+    def test_every_step_but_the_commit_bound_one_reused(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+        self.assertEqual(self.record["verdict"], "PASS")
+        rc, out, err = self.run_reuse(doc)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("reused under the acknowledged decision", out)
+        self.assertIn("root-test", out)
+
+    def test_mixed_executed_and_reused(self):
+        run = ["root-clippy", "root-test", "checker-test", "gateway-test"]
+        doc = self.setup_reuse(self.R2, run)
+        self.assertEqual(self.record["verdict"], "PASS", json.dumps(self.record["steps"]))
+        rc, out, err = self.run_reuse(doc)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("root-fmt, installer-test, gateway-fmt, gateway-clippy", out)
+
+    def test_acknowledgment_is_required_and_exact(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+        self.assertReject(self.run_reuse(doc, ack=None), "acknowledge exactly that decision")
+        self.assertReject(self.run_reuse(doc, ack="0" * 64), "acknowledge exactly that decision")
+
+    def test_acknowledgment_without_reuse(self):
+        m, a, _ = self.ev.write()
+        self.assertReject(run_checker(m, "--bundle-archive", self.ev.archive(), "--artifact", a,
+                                      "--gate-reuse-sha256", "0" * 64), "reuses no Linux gate results")
+
+    def test_altered_decision(self):
+        def alter(rec):
+            rec["steps"][0]["reason"] = "trust me"
+            return json.dumps(rec).encode()
+        self.assertReject(self.run_reuse(self.setup_reuse(self.R1, ["checker-test"], decision=alter)),
+                          "differs from the checker's re-evaluation")
+
+    def test_non_reusable_step_registered_as_reused(self):
+        def alter(rec):
+            for e in rec["steps"]:
+                if e["name"] == "checker-test":
+                    e["status"] = "REUSED"
+            return json.dumps(rec).encode()
+        self.assertReject(self.run_reuse(self.setup_reuse(self.R1, ["root-fmt"], decision=alter)),
+                          "differs from the checker's re-evaluation", "RERUN-REQUIRED")
+
+    def test_changed_product_source_is_never_reused(self):
+        doc = self.setup_reuse(self.R3, ["checker-test"])
+        self.assertEqual(self.record["verdict"], "RERUN-REQUIRED")
+        self.assertReject(self.run_reuse(doc), "is RERUN-REQUIRED", "never accepted")
+
+    def test_failed_origin(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"], origin=self.log(self.R0, fail="gateway-test"))
+        self.assertReject(self.run_reuse(doc), "RERUN-REQUIRED")
+
+    def test_origin_must_be_an_execution_log(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+
+        def point(d):
+            doc(d)
+            d["linux_validation_reuse"]["origins"][0]["log"]["path"] = "validation/gate-reuse.json"
+        self.assertReject(self.run_reuse(point), "a reuse record is never an origin")
+
+    def test_origin_not_in_the_bundle_is_unreachable(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+
+        def drop(d):
+            doc(d)
+            d["linux_validation_reuse"]["origins"] = []
+        self.assertReject(self.run_reuse(drop), "must list the origin gate runs")
+
+    def test_replaced_origin_log(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+        self.ev.files["validation/reuse/o1/linux-gate.log"] += b"# appended\n"
+        self.assertReject(self.run_reuse(doc), "validation/reuse/o1/linux-gate.log")
+
+    def test_dry_run_is_not_a_decision(self):
+        def dry(rec):
+            return json.dumps(dict(rec, mode="dry-run")).encode()
+        self.assertReject(self.run_reuse(self.setup_reuse(self.R1, ["checker-test"], decision=dry)),
+                          "a dry run is never a reuse decision")
+
+    def test_full_gate_run_reuses_nothing(self):
+        doc = self.setup_reuse(self.R1, [n for n, _, _ in GATE_STEPS])
+
+        def full(d):
+            doc(d)
+            d["linux_validation"]["verdict"] = "PASS"
+        self.assertReject(self.run_reuse(full), "nothing is reused")
+
+    def test_selected_run_needs_its_verdict(self):
+        doc = self.setup_reuse(self.R1, ["checker-test"])
+
+        def pass_(d):
+            doc(d)
+            d["linux_validation"]["verdict"] = "PASS"
+        self.assertReject(self.run_reuse(pass_), "must be PASS-SELECTED")
+
+    def test_missing_step_without_reuse_still_blocks(self):
+        self.assertReject(self.check(lambda d: d["linux_validation"]["steps"].pop(0)),
+                          "required step root-fmt is missing")
+
+
 # Synthetic sensitive values. Each is an obvious fixture; credential shapes
 # are assembled at run time.
 _B64 = lambda s: base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")

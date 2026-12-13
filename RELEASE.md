@@ -506,6 +506,14 @@ emulation: §Gate host), from a clean checkout of exactly
 `RC_COMMIT`. Use a checkout path outside any home directory (for example
 `/work/sinter`) so the log contains no user paths.
 
+Step reuse (v1.18.1, `release/local-gate/GATE-REUSE.md`): a step whose
+recorded inputs, command and environment are proven equal to those of a
+passed step of an approved earlier gate run of another commit may be reused
+instead of run again; the gate then runs only the other steps (verdict
+`PASS-SELECTED`), `checker-test` always runs, and step 12 needs the reuse
+decision and `--gate-reuse-sha256`. Without that decision every step runs
+for `RC_COMMIT` as described here.
+
 Why Ubuntu 24.04: the gate runs the root test suite in strict mode, where
 every integration test must either run or fail. Some of those tests need a
 Debian-family host: `tests/package_service.rs` installs and removes packages
@@ -956,6 +964,10 @@ python3 release/check_acceptance_manifest.py \
   --artifact sinter-v${VERSION}-linux-x86_64.tar.gz \
   --sums sinter-v${VERSION}-acceptance-SHA256SUMS
 ```
+
+When `linux_validation_reuse` is in the manifest (step reuse, §Step 4), add
+`--gate-reuse-sha256 <decision sha256>`; the checker re-evaluates the decision
+and names the reused steps in its `OK` line.
 
 A Tier P manifest (`acceptance_scope: patch`) also needs
 `--full-reference <reference Tier F or Tier R manifest>`; the checker verifies

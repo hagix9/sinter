@@ -100,5 +100,107 @@ class Platform(unittest.TestCase):
         self.assertNotIn("QEMU TCG) unless stated otherwise", src)
 
 
+
+class SelectedSteps(unittest.TestCase):
+    """v1.18.1 Phase 3: a selected-steps gate run (PASS-SELECTED) is recorded with only the steps it
+    ran, self-checked with the commit's checker and step_inputs.py (read with git)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        import subprocess
+        import sys
+        import tempfile
+        sys.path.insert(0, HERE)
+        import gatelog_fixture as gf
+        cls.gf, cls.sp, cls.sys = gf, subprocess, sys
+        cls.td = tempfile.mkdtemp(prefix="gr-sel-")
+        cls.addClassCleanup(shutil.rmtree, cls.td)
+        cls.repo = os.path.join(cls.td, "repo")
+        rel = os.path.dirname(HERE)
+        files = {
+            "Cargo.toml": b'[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": b"pub fn f() {}\n",
+            "tests/audit.rs": b'#![cfg(target_os = "linux")]\n#[test]\nfn t() {}\n',
+        }
+        with open(os.path.join(rel, "check_acceptance_manifest.py"), "rb") as h:
+            files["release/check_acceptance_manifest.py"] = h.read()
+        files.update(gf.tool_files())
+        os.makedirs(cls.repo)
+        for p, b in files.items():
+            full = os.path.join(cls.repo, *p.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as h:
+                h.write(b)
+        cls.git("init", "-q")
+        cls.git("add", "-A")
+        cls.git("commit", "-q", "-m", "fixture")
+        cls.commit = cls.git("rev-parse", "HEAD")
+
+    @classmethod
+    def git(cls, *a):
+        return cls.sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                           "commit.gpgsign=false", "-C", cls.repo] + list(a), check=True,
+                          stdout=cls.sp.PIPE, stderr=cls.sp.PIPE).stdout.decode().strip()
+
+    def record(self, raw, name):
+        log = os.path.join(self.td, name + ".log")
+        out = os.path.join(self.td, name + ".json")
+        with open(log, "wb") as h:
+            h.write(raw)
+        p = self.sp.run([self.sys.executable, "-I", os.path.join(os.path.dirname(HERE), "local-gate", "gate-record.py"),
+                         log, self.repo, self.commit, out], stdout=self.sp.PIPE, stderr=self.sp.STDOUT)
+        rec = None
+        if os.path.exists(out):
+            with open(out) as h:
+                import json
+                rec = json.load(h)
+        return p.returncode, p.stdout.decode(), rec
+
+    BODIES = {"checker-test": ["Ran 5 tests in 0.1s", "", "OK"]}
+
+    def test_selected_run_is_recorded_with_its_observation(self):
+        raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES)
+        rc, out, rec = self.record(raw, "sel")
+        self.assertEqual(rc, 0, out)
+        lv = rec["linux_validation"]
+        self.assertEqual([s["name"] for s in lv["steps"]], ["root-fmt", "checker-test"])
+        self.assertEqual(lv["verdict"], "PASS-SELECTED")
+        self.assertEqual(rec["self_check"]["mode"], "selected-steps")
+        obs = rec["reuse_observation"]
+        self.assertEqual(obs["selection"], ["root-fmt", "checker-test"])
+        self.assertEqual(sorted(obs["not_selected"]), sorted(set(gr.STEPS) - {"root-fmt", "checker-test"}))
+        self.assertEqual(obs["step_inputs"]["commit"], self.commit)
+        self.assertIn("NOT-SELECTED", out)
+
+    def test_selection_must_match_the_steps_run(self):
+        raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,
+                               selection="root-fmt")
+        rc, out, _ = self.record(raw, "mismatch")
+        self.assertEqual(rc, 1, out)
+
+    def test_selected_run_without_step_inputs(self):
+        raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,
+                               omit=("step-inputs",))
+        rc, out, _ = self.record(raw, "nosi")
+        self.assertEqual(rc, 1, out)
+
+    def test_selected_run_with_forged_step_inputs(self):
+        import json
+        fp, _ = self.gf.si.fingerprints(self.repo, self.commit, self.gf.SPEC_RAW)
+        fp["steps"]["root-fmt"]["fingerprint"] = "0" * 64
+        raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,
+                               step_inputs=json.dumps(fp))
+        rc, out, _ = self.record(raw, "forged")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("differ from their recomputation", out)
+
+    def test_failed_selected_run(self):
+        raw = self.gf.gate_log(self.repo, self.commit, executed=["root-fmt", "checker-test"], bodies=self.BODIES,
+                               fail="checker-test")
+        rc, out, rec = self.record(raw, "fail")
+        self.assertEqual(rc, 1, out)
+        self.assertNotEqual(rec["linux_validation"]["verdict"] if rec else "FAIL", "PASS-SELECTED")
+
 if __name__ == "__main__":
     unittest.main()

@@ -40,6 +40,8 @@
 #   Sizes:    SINTER_LG_GATE_CPUS (4) SINTER_LG_GATE_MEM_GIB (6) SINTER_LG_GATE_DISK_GIB (40)
 #             SINTER_LG_BUILD_CPUS (4) SINTER_LG_BUILD_MEM_GIB (4) SINTER_LG_BUILD_DISK_GIB (30)
 #   SINTER_LG_GATE_SWAP_GIB (0)  a swap file of that size on the gate VM before the preparation
+#   SINTER_LG_GATE_STEPS  optional comma-separated gate steps: only those run (verdict PASS-SELECTED; the
+#                         others need a step_inputs.py reuse decision, release/local-gate/GATE-REUSE.md)
 #             (for a gate VM smaller than 6 GiB; recorded; the builder makes its own 4 GiB swap)
 #   Timeouts (seconds): SINTER_LG_TMO_PREPARE (5400) SINTER_LG_TMO_GATE (43200)
 #             SINTER_LG_TMO_BPREPARE (5400) SINTER_LG_TMO_BUILD (10800) SINTER_LG_TMO_SHORT (3600)
@@ -458,7 +460,12 @@ echo '/swapfile none swap sw 0 0' | sudo -n tee -a /etc/fstab > /dev/null; sudo 
   if ! done_p reboot; then phase reboot; p_reboot || fail INFRA_FAILURE 3 "reboot"; mark_done reboot; fi
   if ! done_p postboot; then phase postboot; step postboot "$TMO_SHORT" root bash "$OPT/gate-host-postreboot-check.sh"; judge postboot $? INFRA_FAILURE 3; fi
   if ! done_p checkout; then phase checkout; step checkout "$TMO_SHORT" root bash "$OPT/gate-checkout.sh" "$OPT" "$COMMIT" "$TREE" "$SUMS" "$WK"; judge checkout $? INFRA_FAILURE 3; fi
-  if ! done_p gate; then phase gate; WATCH=$GLOG step linux-gate "$TMO_GATE" sinter bash "$OPT/linux-gate.sh" "$WK" "$COMMIT" "$GLOG"; GRC=$?; state_set GATE_RC "$GRC"
+  GSEL=()
+  if [ -n "${SINTER_LG_GATE_STEPS:-}" ]; then
+    printf '%s' "$SINTER_LG_GATE_STEPS" | grep -Eq '^[a-z-]+(,[a-z-]+)*$' || fail INFRA_FAILURE 3 "SINTER_LG_GATE_STEPS must be a comma-separated list of step names"
+    GSEL=("$SINTER_LG_GATE_STEPS")
+  fi
+  if ! done_p gate; then phase gate; WATCH=$GLOG step linux-gate "$TMO_GATE" sinter bash "$OPT/linux-gate.sh" "$WK" "$COMMIT" "$GLOG" ${GSEL[@]+"${GSEL[@]}"}; GRC=$?; state_set GATE_RC "$GRC"
     [ "$GRC" = 75 ] && fail DETACHED 75 "gate: VM not observable"
     mark_done gate; fi
   GRC=$(state_get GATE_RC)
