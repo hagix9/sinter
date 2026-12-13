@@ -22,15 +22,26 @@ fn br_bin() -> &'static str {
     env!("CARGO_BIN_EXE_sinter-bridge")
 }
 
+/// The root `sinter` binary of this checkout: `SINTER_BIN`, else
+/// `../target/debug/sinter` (built by `cargo build` in the repo root, the
+/// `build` step before `gateway-tests`, `root-test` before `gateway-test`).
+/// A missing binary fails here, with the precondition named: a fallback to
+/// a `sinter` found on PATH could test another version, and with no binary
+/// at all the bridge exits at its child spawn, the gateway holds the request
+/// inside the controller's online window and the HTTP client times out with
+/// no hint of the cause (v1.18.0 M-90-2).
 fn sinter_bin() -> PathBuf {
-    if let Ok(p) = std::env::var("SINTER_BIN") {
-        return PathBuf::from(p);
-    }
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sinter");
-    if p.exists() {
-        return p;
-    }
-    PathBuf::from("sinter")
+    let p = match std::env::var_os("SINTER_BIN") {
+        Some(p) => PathBuf::from(p),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/debug/sinter"),
+    };
+    assert!(
+        p.is_file(),
+        "root sinter binary not found at {}: build it from this commit with `cargo build` \
+         in the repository root (or set SINTER_BIN) before the gateway tests",
+        p.display()
+    );
+    p
 }
 
 fn wait_port(port: u16, dur: Duration) {
@@ -263,7 +274,6 @@ fn real_process_chain() {
 
     // --- bridge process: outbound only, fixed sinter mcp child ---
     let sinter = sinter_bin();
-    assert!(sinter.exists() || sinter.to_str() == Some("sinter"));
     let mut br = Proc(
         Command::new(br_bin())
             .env_clear()

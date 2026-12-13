@@ -66,6 +66,13 @@ All notable changes to Sinter are documented in this file.
   unknown digest refuses reuse even when both runs agree (P3R1-M01). The package set is digested only
   from a successful, complete query; partial output of a failed `rpm` / `dpkg-query`, a failed sort or
   digest give `packages unknown` (P3R1-M02). Schemas `sinter-step-inputs/3`, `sinter-gate-reuse/3`.
+- Gateway tests (v1.18.1 Phase 4, M-90-2; the gateway and the `sinter` executable are unchanged): the
+  `real_process_chain` assembly test requires the root `sinter` binary of the checkout
+  (`../target/debug/sinter` or `SINTER_BIN`) and fails at once with the precondition named. It used to
+  fall back to a `sinter` on `PATH`; with none there the bridge exited at its child spawn, the gateway
+  held the request inside the controller's online window and the HTTP client timed out after 30 s, the
+  macOS failure recorded for v1.18.0. With the binary built from the same commit the test passes on
+  macOS and Linux.
 
 ## [1.18.0] - 2026-12-12
 
