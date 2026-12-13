@@ -50,6 +50,39 @@ relay、OAuth サーバー、アカウントデータベースは存在しませ
   `known_hosts` が必要）。
 - ChatGPT 側で、接続先をこの tunnel にしたカスタム MCP アプリ（ご自身で追加）。
 
+## ChatGPT でアプリをつなぐ
+
+2026-12-13 に読んだ OpenAI の公式ページの内容です（変わることがあるので、
+ご自身でも確認してください）:
+[Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)、
+[Connect to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt)、
+[Secure MCP Tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)、
+[Add a custom MCP server](https://developers.openai.com/api/docs/guides/developer-mode)。
+
+- **プランと設定。** ヘルプ記事が挙げているのは web 版の ChatGPT Business と
+  Enterprise/Edu で、Plus と Pro には触れていません。workspace の設定、役割
+  （RBAC）、管理者の選択によって、カスタムアプリを作れない、または使えない
+  ことがあります。Plus のアカウントで新しいカスタム MCP アプリを作って使える
+  かどうかは確定していません。Sinter はそれを保証せず、不可能だとも言いません。
+- **Developer Mode。** 現在の Plugins の手順では、サーバーを Plugins から直接
+  追加します。ヘルプ記事には、先に Developer Mode を有効にする必要はないと
+  あります。
+- **Tunnel の関連付け。** Tunnel は ChatGPT の workspace に関連付ける必要が
+  あり、アプリを作る人には Tunnels の Read と Use の権限が必要です。
+- **サーバー側を変えた後**（Sinter の新しい版、profile やツール一覧の変更）:
+  Plugins でその接続を開いて **Refresh** を選び、ツール一覧が変わったことを
+  確かめてから、**新しい会話**でもう一度試します。Sinter は `server/discover`
+  と `tools/list` を即座に古いもの（`ttlMs` 0、`cacheScope` private）として
+  返すので、client はそれらを取り直せます。それでも ChatGPT は、Refresh する
+  まで自分の snapshot を使い続けることがあります。
+- **アプリの作り直しに頼らない。** アプリを削除して追加し直すことは、確実な
+  解決策ではありません。正常に動いているアプリを削除する必要もありません。
+- **Tunnel がつながっても、ツール呼び出しが成功したとは限らない。**
+  `tunnel-client` が接続し、ChatGPT がサーバーを発見してツール一覧を取得した
+  ことは、ChatGPT がツールを呼び出すことを示しません。実際の呼び出しは別に
+  確かめてください。新しい会話で `sinter_get_version` を頼み、client の
+  `/metrics`（`request_method="tools/call"` の `command_end_to_end_latency_milliseconds_count`）を見ます。
+
 ## 誰が使えるか
 
 stdio サーバーには、ユーザー、ワークスペース、接続の識別情報が届きません。

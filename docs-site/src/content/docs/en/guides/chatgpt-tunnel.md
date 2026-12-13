@@ -51,6 +51,40 @@ gateway, relay, OAuth server or account database.
   hosts ChatGPT may plan and audit, each with a `known_hosts` file.
 - In ChatGPT, a custom MCP app whose connection is the tunnel, added by you.
 
+## Connect the app in ChatGPT
+
+What OpenAI's pages said when read on 2026-12-13 (they may change; check them
+yourself):
+[Connecting custom MCP servers in ChatGPT](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt),
+[Connect to ChatGPT](https://developers.openai.com/plugins/deploy/connect-chatgpt),
+[Secure MCP Tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels),
+[Add a custom MCP server](https://developers.openai.com/api/docs/guides/developer-mode).
+
+- **Plans and settings.** The help article names ChatGPT Business and
+  Enterprise/Edu on the web; it does not mention Plus or Pro. Workspace
+  settings, roles (RBAC) and admin choices can stop you from creating or using
+  a custom app. Whether a Plus account can create and use a new custom MCP
+  app is not settled: Sinter neither guarantees it nor says that it is
+  impossible.
+- **Developer Mode.** The current Plugins flow adds the server directly from
+  Plugins; the help article says Developer Mode does not need to be turned on
+  first.
+- **Tunnel association.** The tunnel must be associated with the ChatGPT
+  workspace, and the person creating the app needs Tunnels Read and Use.
+- **After a change on the server** (a new Sinter version, a profile or tool
+  list change): open the connection under Plugins, select **Refresh**, check
+  that the tool list changed, then start a **new conversation** and test again.
+  Sinter marks `server/discover` and `tools/list` as immediately stale
+  (`ttlMs` 0, `cacheScope` private), so a client may re-fetch them; ChatGPT
+  may still keep its own snapshot until you refresh.
+- **Do not count on re-creating the app.** Deleting and adding the app again
+  is not a reliable fix, and you do not need to remove an app that works.
+- **A working tunnel is not a working tool call.** That `tunnel-client` is
+  connected, and that ChatGPT discovered the server and listed its tools, does
+  not show that ChatGPT will call a tool. Check a real call separately: in a
+  new conversation, ask for `sinter_get_version`, and watch the client's
+  `/metrics` (`command_end_to_end_latency_milliseconds_count` with `request_method="tools/call"`).
+
 ## Who can use it
 
 A stdio server receives no user, workspace or connection identity. Anyone who

@@ -44,7 +44,7 @@ ChatGPT
 | Sinter | v0.5.1 以降（`sinter mcp`）。[インストール](/ja/getting-started/installation/)参照 |
 | sinter-bridge | 本リポジトリの `gateway/` crate からビルド（リリースアーカイブには未同梱）。Rust toolchain が必要 |
 | bridge ホスト | Linux x86_64（リリースアーカイブ）、または Sinter をソースからビルドする他の Unix 系マシン（例: macOS）。`https://gateway.fulltrust.co.jp` へ外向き HTTPS（443）で到達でき、Plugin 利用中は起動し続けていること |
-| ChatGPT | apps / plugins を利用できる ChatGPT プラン。プレビュー期間中はアプリ追加に developer mode が必要 |
+| ChatGPT | カスタム MCP アプリを使える ChatGPT のプランと workspace の設定（OpenAI のヘルプは Business と Enterprise/Edu を挙げる。[ChatGPT でアプリをつなぐ](/ja/guides/chatgpt-tunnel/#chatgpt-でアプリをつなぐ) を参照）。現在の Plugins の手順では、先に Developer Mode を有効にする必要はない |
 | サインインアカウント | 運用者によって Sinter アカウントの対応付けが設定されたアカウント |
 | 任意 | `sinter_plan_host` / `sinter_audit_host` を使う場合は targets ファイル（`--targets-file` 形式） |
 
@@ -99,7 +99,7 @@ ChatGPT
    ./target/release/sinter-bridge           # "bridge polling https://gateway.fulltrust.co.jp/" を出力
    ```
 
-6. **ChatGPT にアプリを追加**（プレビュー期間中は developer mode）:
+6. **ChatGPT にアプリを追加**（Plugins から。以前の画面では developer mode）:
    - MCP サーバーの URL: `https://gateway.fulltrust.co.jp/mcp`
    - 認証: OAuth
 

@@ -45,7 +45,7 @@ ChatGPT
 | Sinter | v0.5.1 or later (`sinter mcp`); see [Installation](/en/getting-started/installation/) |
 | sinter-bridge | Built from this repository's `gateway/` crate (not yet in release archives); needs a Rust toolchain |
 | Bridge host | Linux x86_64 (release archive) or another Unix-like machine where you build Sinter from source (for example macOS); it must reach `https://gateway.fulltrust.co.jp` over outbound HTTPS (443) and stay online while you use the plugin |
-| ChatGPT | A ChatGPT plan that can use apps/plugins; developer mode to add the app while the plugin is in preview |
+| ChatGPT | A ChatGPT plan and workspace settings that allow custom MCP apps (OpenAI's help names Business and Enterprise/Edu; see [Connect the app in ChatGPT](/en/guides/chatgpt-tunnel/#connect-the-app-in-chatgpt)); the current Plugins flow does not need Developer Mode first |
 | Sign-in account | A Sinter sign-in account whose account mapping has been set by the operator |
 | Optional | A targets file (`--targets-file` format) if you want `sinter_plan_host` / `sinter_audit_host` |
 
@@ -102,7 +102,7 @@ ChatGPT
    ./target/release/sinter-bridge           # logs "bridge polling https://gateway.fulltrust.co.jp/"
    ```
 
-6. **Add the app in ChatGPT** (developer mode while in preview): create a
+6. **Add the app in ChatGPT** (from Plugins; older interfaces used developer mode): create a
    new app with
    - MCP server URL: `https://gateway.fulltrust.co.jp/mcp`
    - Authentication: OAuth

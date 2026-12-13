@@ -12,6 +12,12 @@ All notable changes to Sinter are documented in this file.
   authorization context's tool list with another. The tool definitions, annotations, the Skills and
   resources cache hints and the legacy era are unchanged. This is a cache policy change; it is not
   known to fix the ChatGPT connection problem of the v1.18.0 connection test.
+- Documentation: the ChatGPT tunnel guide has a "Connect the app in ChatGPT" section (v1.18.1
+  Phase 6-A, C4) with what OpenAI's pages said on 2026-12-13: the help article names Business and
+  Enterprise/Edu and does not mention Plus or Pro (Plus is neither guaranteed nor ruled out), the
+  Plugins flow needs no Developer Mode first, the tunnel must be associated with the workspace,
+  Refresh and a new conversation after a server change, re-creating an app is not a reliable fix,
+  and a connected tunnel or a listed tool does not show that a tool call reaches the server.
 
 ### Fixed
 
