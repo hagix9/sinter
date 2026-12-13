@@ -10,7 +10,7 @@
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/hagix9/sinter?quickstart=1)
 
-Try Sinter v1.18.0 in a disposable Ubuntu container in your browser — nothing to
+Try Sinter v1.18.1 in a disposable Ubuntu container in your browser — nothing to
 install locally, no SSH, no servers. See the [start guide](examples/start/README.md).
 
 Sinter is a lightweight, agentless configuration-management tool inspired by Itamae.
@@ -84,8 +84,8 @@ inventory (hosts, flat groups, explicit per-recipe `targets`) — see
 
 ## Install
 
-Sinter **v1.18.0** is the current release, published as one
-`sinter-v1.18.0-linux-x86_64.tar.gz` artifact covering every supported Linux
+Sinter **v1.18.1** is the current release, published as one
+`sinter-v1.18.1-linux-x86_64.tar.gz` artifact covering every supported Linux
 x86_64 platform line: Ubuntu, Rocky Linux, RHEL 9 / 10, and AlmaLinux 9 / 10.
 
 ```sh
@@ -93,10 +93,10 @@ curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 $HOME/.local/bin/sinter --version
 ```
 
-Acceptance-tested point releases (v1.18.0 release artifact, full scope):
+Acceptance-tested point releases (v1.18.1 release artifact, full scope):
 Ubuntu 24.04, Ubuntu 26.04, Rocky Linux 9.9, Rocky Linux 10.3, AlmaLinux 9.9
-and AlmaLinux 10.3, all x86_64. **RHEL 9 and RHEL 10 were not run for v1.18.0** (published under a
-time-limited Owner exception until 2027-01-31); RHEL-specific behaviour and
+and AlmaLinux 10.3, all x86_64. **RHEL 9 and RHEL 10 were not run for v1.18.1** (published under an
+Owner exception limited to this release); RHEL-specific behaviour and
 compatibility are not verified for this release. Other point releases have
 not each been independently accepted. See [Supported platforms](#supported-platforms).
 
@@ -428,8 +428,8 @@ Managed targets:
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1 and v1.18.0 |
-| RHEL 10 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1 and v1.18.0 |
+| RHEL 9 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1, v1.18.0 and v1.18.1 |
+| RHEL 10 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1, v1.18.0 and v1.18.1 |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
@@ -458,7 +458,7 @@ dnf-automatic and yum on dnf targets, but **not** PackageKit, `microdnf` or a
 hand-run `rpm`. Exercised on real hosts, including dependency refusal, lock
 contention and failures: Ubuntu 24.04, Rocky Linux 9.8 and 10.2. On Ubuntu 26.04
 and AlmaLinux 9/10 only the release acceptance's removal of one package was
-verified (v1.18.0); on RHEL 9/10 that removal was last verified in the v1.16.0
+verified (v1.18.1); on RHEL 9/10 that removal was last verified in the v1.16.0
 release acceptance. **Not** verified: Oracle Linux, Rocky Linux 8. On dnf targets a removal takes seconds to a couple of minutes on small
 VMs. Details, failure modes and the dpkg `deinstall ok installed` caveat:
 [package reference](docs-site/src/content/docs/en/reference/resources/package.md).
@@ -470,20 +470,21 @@ the change impact ([release runbook](RELEASE.md)): the full scope (every check
 on every supported target) or, when no full-scope trigger applies, a
 representative scope with a compatibility profile on AlmaLinux and RHEL.
 
-The v1.18.0 release passed the Linux x86_64 validation gate and was then
+The v1.18.1 release passed the Linux x86_64 validation gate and was then
 acceptance-tested as its exact release artifact
-(`sinter-v1.18.0-linux-x86_64.tar.gz`) with the **full scope**: every check on
+(`sinter-v1.18.1-linux-x86_64.tar.gz`) with the **full scope**: every check on
 Ubuntu 24.04, Ubuntu 26.04, Rocky Linux 9.9, Rocky Linux 10.3, AlmaLinux 9.9 and
 AlmaLinux 10.3, each on a fresh local x86_64 virtual machine (native hardware
 virtualization, not emulation). v1.16.0 ran the same full scope on eight cloud
-x86_64 hosts including RHEL; v1.17.0, v1.17.1 and v1.18.0 differ in two ways:
+x86_64 hosts including RHEL; v1.17.0, v1.17.1, v1.18.0 and v1.18.1 differ in two ways:
 
 - **Six targets, not eight. RHEL 9 and RHEL 10 were not run**: no approved Red
-  Hat subscription path was available for the acceptance. The release is
-  published under a written, time-limited Owner exception (until 2027-01-31)
-  that names both targets. The Rocky Linux and AlmaLinux results are not RHEL
+  Hat subscription path was available for the acceptance. Each release is
+  published under a written Owner exception that names both targets (until
+  2027-01-31 for v1.17.0 to v1.18.0; limited to the release artifact for
+  v1.18.1). The Rocky Linux and AlmaLinux results are not RHEL
   results: **RHEL-specific behaviour and compatibility are not verified for
-  v1.18.0.**
+  v1.18.1.**
 - **Local virtual machines** instead of cloud hosts.
 
 On every target the tarball and the extracted binary were verified
@@ -500,9 +501,9 @@ stdio with the `2025-03-26` and `2026-07-28` protocols and the built-in Skills,
 the `timeout_seconds` value of `package` (validation only), several installed
 `kernel-core` versions, and SSH observation batching in `plan` and `audit`.
 The per-target results, with the checks that were not applicable and why, are
-in the [v1.18.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.18.0)
-and its [manifest](release/evidence/v1.18.0/acceptance-manifest.json).
-v1.18.0 ran the same scenario on the same six targets (656 of 672 checks passed, 0 failed, 16 not applicable); v1.17.1, a security fix release for Tunnel Apply, passed it with the same counts. Known limitations of the v1.18.0 release evidence: the Linux x86_64 validation gate ran on an earlier release-candidate commit with identical product inputs (source, dependencies and Rust tests), so the published manifest fails the release checker on the gate commit (recorded as a scoped Owner exception). The ChatGPT connection through Secure MCP Tunnel did not complete its formal acceptance test; treat it as a preview in an isolated, single-owner setup.
+in the [v1.18.1 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.18.1)
+and its [manifest](release/evidence/v1.18.1/acceptance-manifest.json).
+v1.18.1 ran the same scenario on the same six targets (656 of 672 checks passed, 0 failed, 16 not applicable); v1.18.0 and v1.17.1 (a security fix release for Tunnel Apply) passed it with the same counts. Known limitations of the v1.18.1 release: RHEL 9 and RHEL 10 were not run (Owner exception limited to this release), and the ChatGPT connection through Secure MCP Tunnel did not complete its formal acceptance test, so it is not verified end to end; treat it as a preview in an isolated, single-owner setup. The v1.18.0 release evidence has a known limitation of its own: its Linux x86_64 validation gate ran on an earlier release-candidate commit with identical product inputs (source, dependencies and Rust tests), so its published manifest fails the release checker on the gate commit (recorded as a scoped Owner exception).
 The release acceptance does not verify: a real ChatGPT connection or the
 official Secure MCP Tunnel client, Tunnel Apply (`sinter runner`, signed
 approvals, FIDO2 hardware keys), named multi-tunnel profiles, Skills import,
@@ -516,7 +517,10 @@ firewalld 0.2.0 plugin without applying its rules, and it does not exercise
 `recipe_paths`, the `inventory.*` names) or in v1.10.0 (selectors, inventory
 detection, the project file, several variables files, the backup store, partial
 runs); see the
-[v1.18.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.18.0).
+[v1.18.1 release notes](https://github.com/hagix9/sinter/releases/tag/v1.18.1).
+Sinter v1.18.0 passed the same six-target full-scope acceptance (656 of 672 checks, 0 failed, 16 not applicable;
+[v1.18.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.18.0) and its
+[manifest](release/evidence/v1.18.0/acceptance-manifest.json)).
 Sinter v1.17.1 passed the same six-target full-scope acceptance (656 of 672 checks, 0 failed, 16 not applicable;
 [v1.17.1 evidence](https://github.com/hagix9/sinter/releases/tag/v1.17.1) and its
 [manifest](release/evidence/v1.17.1/acceptance-manifest.json)).
