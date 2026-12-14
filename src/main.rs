@@ -165,6 +165,14 @@ enum Command {
     /// not load back, 5 a file could not be written (the message says which
     /// exists).
     Discover(DiscoverArgs),
+    /// Check, explain and render a discover snapshot offline (v1.19.0).
+    ///
+    /// `verify` checks a snapshot written by `sinter discover --snapshot`,
+    /// `explain` summarizes it, and `render` writes a candidate recipe from
+    /// it. None of them contacts a host, decrypts an artifact or applies
+    /// anything; a discover snapshot is unrelated to the Skills snapshots of
+    /// `sinter skills`.
+    Snapshot(sinter::snapshot_cli::SnapshotArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1856,6 +1864,7 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Runner(a) => runner_command(a),
         Command::Runs(a) => runs_command(a),
         Command::Discover(a) => discover_command(a),
+        Command::Snapshot(a) => sinter::snapshot_cli::run(a, &mut std::io::stdout().lock()),
         Command::Serve(a) => serve_command(a),
         Command::Mcp(a) => {
             // Load once, fail closed: a missing/unreadable/malformed targets
