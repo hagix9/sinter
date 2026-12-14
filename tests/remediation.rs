@@ -2563,7 +2563,29 @@ fn sensitive_package_name_not_in_command_log_or_reason() {
             sentinel
         ),
     );
-    let r = run_recipe(&recipe, Mode::Apply, true);
+    // Host precondition: passwordless `sudo -n` (or root) and a real package
+    // manager. Without it the engine refuses fail-closed; the test then FAILS
+    // with a marker naming the unmet precondition. It is never skipped and
+    // never passes on such a host (B2-A-L01: it runs in the dedicated test VM).
+    let r = match try_run_recipe(&recipe, Mode::Apply, true) {
+        Ok(r) => r,
+        Err(e) => {
+            let text = format!("{e:?}");
+            assert!(
+                !text.contains(sentinel),
+                "sensitive package name in the run error"
+            );
+            if e.kind == sinter::error::ErrorKind::Connect && text.contains("sudo -n") {
+                panic!(
+                    "SINTER_TEST_REQUIRED: host precondition not met: this test needs passwordless \
+                     `sudo -n` (or root) and a real package manager (apt-get or dnf); it is not \
+                     skipped and does not pass without them, run it in the dedicated test VM; \
+                     engine refusal: {text}"
+                );
+            }
+            panic!("run failed: {text}");
+        }
+    };
     for rec in &r.commands {
         let joined = format!("{} {:?}", rec.program, rec.args);
         assert!(

@@ -2201,6 +2201,80 @@ class RawVerdictOnSectionLogs(unittest.TestCase):
         self.assertEqual((rc, v), (1, "FAIL"))
 
 
+CUT_TAIL_MIN = 8   # a cut test-environment path shorter than this is left as it is
+
+
+def test_env_prefixes(r):
+    """The paths that come from this test's own environment, each with the placeholder it stands for.
+
+    On a target the section's paths are the host's own (V6ROOT is empty) and the work directory is
+    /var/tmp/sinter-acceptance; the stand-in's temporary prefixes (r.prefixes) stand for those. The
+    repository checkout and TMPDIR of the machine running this test are test-environment paths too.
+    Only these exact strings (and the forms the section itself derives from them) are mapped."""
+    base = dict(r.prefixes)
+    base.setdefault(REPO, "<repo>")
+    base.setdefault(tempfile.gettempdir(), "/tmp")
+    return env_pairs(base)
+
+
+def env_pairs(base):
+    """{path: placeholder} -> [(form, placeholder)], longest first, with the forms the section derives."""
+    pairs = {}
+    for k, v in base.items():
+        if not k:
+            continue
+        for form in (k, os.path.realpath(k)):
+            pairs.setdefault(form, v)
+            # the section writes some values through `tr -s ' ' _`
+            pairs.setdefault(re.sub(" +", "_", form), v)
+    return sorted(pairs.items(), key=lambda kv: (-len(kv[0]), kv[0]))
+
+
+def map_test_env_paths(text, pairs):
+    """Replace test-environment paths by their placeholders before the release scan.
+
+    1. Every whole occurrence of a test-environment path (longest first).
+    2. A test-environment path that the section cut at a fixed width (`cut -c1-80`, for example the
+       v116-dd observation's symlink_err) ends its line with only the start of the path, so step 1
+       cannot see it: such a line end is mapped when it is exactly a leading part (at least
+       CUT_TAIL_MIN characters) of a test-environment path and starts at a path boundary. The
+       shortest test-environment path that covers the cut part gives the placeholder.
+    Nothing else is changed and no line is dropped: a value that is not a test-environment path
+    (for example a real project in the product's output) still reaches the scan as it was."""
+    for k, v in pairs:
+        text = text.replace(k, v)
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        best = None
+        for k, v in pairs:
+            for n in range(min(len(k) - 1, len(line)), CUT_TAIL_MIN - 1, -1):
+                if line.endswith(k[:n]) and (n == len(line) or not re.match(r"[\w./ -]", line[-n - 1])):
+                    if best is None or n > best[0] or (n == best[0] and len(k) < best[1]):
+                        best = (n, len(k), v)
+                    break
+        if best is not None:
+            lines[i] = line[:-best[0]] + best[2]
+    return "\n".join(lines)
+
+
+def sanitized_scan(cam, label, out, pairs):
+    """The published path of a label's log: test-environment mapping, sanitize.py, the release scan."""
+    with tempfile.TemporaryDirectory() as t:
+        raw, dst = os.path.join(t, "raw.log"), os.path.join(t, "out.log")
+        with open(raw, "w") as f:
+            f.write(map_test_env_paths(out, pairs))
+        env = dict(os.environ, SINTER_PROJECT="synthetic-project-0001", SINTER_ZONE="synthetic-zone-1a",
+                   SINTER_SPECS="fixture-vm:%s:no:no" % label)
+        p = subprocess.run([sys.executable, os.path.join(HARNESS, "sanitize.py"), label, raw, dst],
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 0, p.stderr
+        with open(dst) as f:
+            clean = f.read()
+    errors = []
+    cam.scan(clean, "logs/%s.log" % label, set(), set(LABELS), errors)
+    return clean, errors
+
+
 class SanitizedLogsPassTheReleaseScan(unittest.TestCase):
     """Audit G B-1: every label's log, after sanitize.py, has no finding in the release checker's scan."""
 
@@ -2216,27 +2290,72 @@ class SanitizedLogsPassTheReleaseScan(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
             runs = list(ex.map(one, cases))
         for label, r in runs:
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as t:
-                # on a target the section's paths are the host's own (V6ROOT is empty) and the work
-                # directory is /var/tmp/sinter-acceptance; the stand-in's temporary prefixes stand for those
-                text = r.out
-                for k, v in sorted(r.prefixes.items(), key=lambda kv: -len(kv[0])):
-                    text = text.replace(k, v)
-                raw, out = os.path.join(t, "raw.log"), os.path.join(t, "out.log")
-                with open(raw, "w") as f:
-                    f.write(text)
-                env = dict(os.environ, SINTER_PROJECT="synthetic-project-0001", SINTER_ZONE="synthetic-zone-1a",
-                           SINTER_SPECS="fixture-vm:%s:no:no" % label)
-                p = subprocess.run([sys.executable, os.path.join(HARNESS, "sanitize.py"), label, raw, out],
-                                   capture_output=True, text=True, env=env)
-                self.assertEqual(p.returncode, 0, p.stderr)
-                with open(out) as f:
-                    clean = f.read()
-                errors = []
-                cam.scan(clean, "logs/%s.log" % label, set(), set(LABELS), errors)
+            with self.subTest(label=label):
+                clean, errors = sanitized_scan(cam, label, r.out, test_env_prefixes(r))
                 self.assertEqual(errors, [], "\n".join(clean.splitlines()[int(e.split(":")[1]) - 1] for e in errors[:5]))
                 self.assertIn("V116_CARRY_RESTORE sinteracc_accounts=", clean)
                 self.assertRegex(clean, r"V116_NO_RESIDUE .* names=ok .* accounts=ok ")
+
+
+class TestEnvPathMappingKeepsRealFindings(unittest.TestCase):
+    """B2-A-L01: the mapping covers only this test's own paths; a real value is still reported."""
+
+    TMP = "/srv/example/projects/sinter/run-20261215-0001-synthetic-long-name/tmp"   # a synthetic shared work area
+    WORK = TMP + "/v1160-abcdefgh"
+
+    def pairs(self, tmp=TMP, work=WORK):
+        m = {work + "/root": "", work: "/var/tmp/sinter-acceptance", "/opt/some dir/t/v1160-x": "/var/tmp/sinter-acceptance"}
+        if tmp:
+            m[tmp] = "/tmp"
+        return env_pairs(m)
+
+    def dd_line(self, path):
+        # the section's own derivation: tr -s ' ' _ | cut -c1-80
+        v = re.sub(" +", "_", "dd: failed to open '%s/var/tmp/v116w/.v116-link': Too many levels of symbolic links" % path)[:80]
+        return "== observe v116-dd symlink_rc=1 fifo_rc=0 big_bytes=262144 symlink_err=" + v
+
+    def test_cut_paths_of_the_test_environment_are_mapped(self):
+        short_tmp = "/srv/example/projects/sinter/run-0001/tmp"
+        short_work = short_tmp + "/v1160-abcdefghijklmnopqrstuvwxyz"
+        for path, pairs, end in (
+                (self.WORK + "/root", self.pairs(), "'/tmp"),                                   # cut inside TMPDIR
+                (short_work + "/root", self.pairs(short_tmp, short_work), "'/tmp" + short_work[len(short_tmp):60]),  # cut inside the work dir name
+                (short_work + "/root", self.pairs(None, short_work), "'/var/tmp/sinter-acceptance")):  # the same, the work dir alone
+            with self.subTest(path=path, end=end):
+                line = self.dd_line(path)
+                self.assertIn("projects/sinter", line)
+                self.assertNotIn(path, line)   # really cut
+                got = map_test_env_paths(line + "\nnext\n", pairs)
+                self.assertNotIn("projects/", got)
+                first = got.split("\n")[0]
+                self.assertTrue(first.startswith("== observe v116-dd symlink_rc=1 ") and first.endswith(end), got)
+                self.assertEqual(got.split("\n")[1:], ["next", ""])   # no line dropped
+        # the blank-to-underscore form of a test-environment path, whole
+        got = map_test_env_paths("x=/opt/some_dir/t/v1160-x/a\n", self.pairs())
+        self.assertEqual(got, "x=/var/tmp/sinter-acceptance/a\n")
+
+    def test_other_values_stay(self):
+        lines = ["image projects/real-gcp-proj/global/images/x",
+                 "symlink_err=dd:_failed_to_open_'/srv/example/projects/real-gcp-proj/run",     # cut, but not a test path
+                 "p=/srv/example/projects/sinter-other/run-20261215",                            # not a leading part
+                 "p=x/srv/example/projects/sinter/run-20261215",                                 # not at a path boundary
+                 "p=/da"]                                                                 # shorter than CUT_TAIL_MIN
+        for line in lines:
+            self.assertEqual(map_test_env_paths(line, self.pairs()), line)
+
+    def test_injected_project_in_the_product_output_is_still_reported(self):
+        cam = load_module(os.path.join(RELEASE, "check_acceptance_manifest.py"), "cam_v1160_neg")
+        r = run_section("rocky9")
+        pairs = test_env_prefixes(r)
+        clean, errors = sanitized_scan(cam, "rocky9", r.out, pairs)
+        self.assertEqual(errors, [])
+        n = len(r.out.splitlines())
+        for leak in ("   sinter: image projects/real-gcp-proj/global/images/base",
+                     "   symlink_err=dd:_failed_to_open_'/srv/projects/real-gcp-proj/"):
+            with self.subTest(leak=leak):
+                clean, errors = sanitized_scan(cam, "rocky9", r.out.rstrip("\n") + "\n" + leak + "\n", pairs)
+                self.assertEqual(errors, ["logs/rocky9.log:%d: sensitive content (cloud resource ID)" % (n + 1)])
+                self.assertIn("projects/real-gcp-proj", clean.splitlines()[n])
 
 
 class ManifestCheckerProofs(unittest.TestCase):
