@@ -158,7 +158,7 @@ step_commands() {
       echo "python3 release/check_versions.py --skills"
       echo "python3 release/check_versions.py --inventory" ;;
     advisories)
-      echo "osv-scanner scan source --lockfile Cargo.lock --lockfile gateway/Cargo.lock   (osv-scanner 2.6.0, OSV_SCANNER or PATH)" ;;
+      echo "release/osv-scan.sh <osv-scanner>   (osv-scanner 2.6.0, OSV_SCANNER or PATH; lockfiles: release/osv-scan.sh --list)" ;;
   esac
 }
 
@@ -282,12 +282,12 @@ unit_tests() {
 # reason (never a silent pass).
 advisories() {
   local want="2.6.0" bin="${OSV_SCANNER:-$(command -v osv-scanner || true)}"
+  # release/osv-scan.sh checks the version and holds the lockfile list
   if [ -z "$bin" ]; then
     echo "osv-scanner $want not found (set OSV_SCANNER=/path, or dispatch advisories.yml)"
     return 1
   fi
-  "$bin" --version 2>&1 | grep -q "$want" || { echo "osv-scanner is not version $want"; return 1; }
-  "$bin" scan source --lockfile Cargo.lock --lockfile gateway/Cargo.lock
+  release/osv-scan.sh "$bin"
 }
 
 run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version 2>/dev/null || echo "node: not installed (tutorial steps need it)"'

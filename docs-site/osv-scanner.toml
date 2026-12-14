@@ -1,0 +1,11 @@
+# osv-scanner configuration for docs-site/package-lock.json (the documentation
+# site's build dependencies). It does not apply to the Cargo lockfiles, which
+# have their own osv-scanner.toml. Used by release/osv-scan.sh
+# (.github/workflows/advisories.yml and release/verify-local.sh).
+#
+# No advisory is excepted. The css-what advisories (GHSA-9j36-46c5-8qff,
+# GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4; fixed in 8.1.0) are resolved by the
+# css-what override in package.json (V19-SEC-02), not by an exception. A new
+# exception needs an IgnoredVulns table-array entry with id, ignoreUntil
+# (exclusive: the scan fails from that date on) and reason, and an Owner
+# decision; an exception is never extended automatically.
