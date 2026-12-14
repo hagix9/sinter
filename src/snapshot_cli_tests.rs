@@ -953,33 +953,262 @@ fn diff_refuses_two_hosts_or_platforms_without_cross_host() {
     );
 }
 
+/// The result of every output form: (exit of text, json, quiet; JSON doc).
+fn diff_all(old: &J, new: &J) -> (u8, String, J) {
+    let (t_code, t) = run_diff(old, new, false, diff::DiffOutput::Text).unwrap();
+    let (j_code, j) = run_diff(old, new, false, diff::DiffOutput::Json).unwrap();
+    let (q_code, q) = run_diff(old, new, false, diff::DiffOutput::Quiet).unwrap();
+    assert_eq!((t_code, j_code), (q_code, q_code), "text/json/quiet exits");
+    assert_eq!(q, "");
+    let doc: J = serde_json::from_str(&j).unwrap();
+    assert_eq!(doc["exit_code"], json!(q_code));
+    assert_eq!(
+        doc["determined"],
+        json!(doc["result"] != "not_determined"),
+        "{doc}"
+    );
+    (q_code, format!("{t}\n{j}"), doc)
+}
+
+/// Asserts a `not_determined` result: exit 7, never "no differences", and the
+/// area counted as not comparable.
+fn assert_not_determined(old: &J, new: &J, area: &str, count: usize) -> (String, J) {
+    let (code, both, j) = diff_all(old, new);
+    assert_eq!(code, diff::EXIT_DIFFERENT, "{both}");
+    assert_eq!(j["result"], "not_determined");
+    assert_eq!(j["determined"], false);
+    assert_eq!(j["different"], false);
+    assert_eq!(j["items"], json!([]));
+    let u = j["not_comparable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["area"] == area)
+        .unwrap()
+        .clone();
+    assert_eq!(u["count"], json!(count), "{u}");
+    assert_eq!(j["summary"]["not_comparable"], json!(count));
+    assert!(!both.contains("summary: no differences"), "{both}");
+    assert!(
+        both.contains("result: not_determined (exit 7): not reported as the same"),
+        "{both}"
+    );
+    (both, j)
+}
+
 #[test]
-fn diff_never_decrypts_artifacts_and_does_not_count_them() {
+fn diff_never_decrypts_artifacts_and_equal_ones_only_by_id_and_digest() {
     let a = "1".repeat(64);
     let b = "2".repeat(64);
-    let (code, t) = run_diff(
-        &with_artifact("x.age", &a),
-        &with_artifact("x.age", &a),
-        false,
-        diff::DiffOutput::Text,
-    )
-    .unwrap();
-    assert_eq!(code, 0);
-    assert!(t.contains("not compared (encrypted; 1 in OLD, 1 in NEW, 1 with the same id and ciphertext SHA-256)"), "{t}");
-    let (code, j) = run_diff(
+    let (code, t, j) = diff_all(&with_artifact("x.age", &a), &with_artifact("x.age", &a));
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(j["result"], "same");
+    assert!(
+        t.contains("encrypted artifacts: 1 in OLD, 1 in NEW, all the same (by artifact id and ciphertext SHA-256; never decrypted)"),
+        "{t}"
+    );
+    assert_eq!(j["not_compared"]["artifacts"]["identical_ciphertext"], 1);
+    assert_eq!(j["not_compared"]["artifacts"]["reason"], "encrypted");
+
+    // Another ciphertext under the same id: not decrypted, so not determined.
+    let (t, j) = assert_not_determined(
         &with_artifact("x.age", &a),
         &with_artifact("x.age", &b),
-        false,
-        diff::DiffOutput::Json,
-    )
-    .unwrap();
-    assert_eq!(
-        code, 0,
-        "an encrypted artifact is not compared, so it is not a difference"
+        "artifacts",
+        1,
     );
-    let j: J = serde_json::from_str(&j).unwrap();
+    assert!(
+        t.contains("  ~ artifact 0123456789abcdef0123456789abcdef: ciphertext SHA-256 differs (not decrypted)"),
+        "{t}"
+    );
     assert_eq!(j["not_compared"]["artifacts"]["identical_ciphertext"], 0);
-    assert_eq!(j["not_compared"]["artifacts"]["reason"], "encrypted");
+    let e = &j["not_comparable"][0]["entries"][0];
+    assert_eq!(e["change"], "changed");
+    assert_eq!(e["old"]["ciphertext_sha256"], json!(a));
+    assert_eq!(e["new"]["ciphertext_sha256"], json!(b));
+
+    // An artifact on one side only, in either direction.
+    let none = snapshot_json();
+    let (t, _) = assert_not_determined(&none, &with_artifact("x.age", &a), "artifacts", 1);
+    assert!(
+        t.contains("  + artifact 0123456789abcdef0123456789abcdef (only in NEW; not decrypted)"),
+        "{t}"
+    );
+    let (t, _) = assert_not_determined(&with_artifact("x.age", &a), &none, "artifacts", 1);
+    assert!(
+        t.contains("  - artifact 0123456789abcdef0123456789abcdef (only in OLD; not decrypted)"),
+        "{t}"
+    );
+    // The file name is a location, not the artifact: same id and digest is equal.
+    let (code, _, _) = diff_all(&with_artifact("x.age", &a), &with_artifact("y.age", &a));
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn diff_compares_items_not_taken_in_by_content_not_count() {
+    let old = snapshot_json();
+    // Same count (2), one entry replaced.
+    let new = changed_snapshot(|d| {
+        d.unsupported[1] = Unsupported {
+            kind: "file".into(),
+            key: "/etc/other.conf".into(),
+            reason: "excluded: credential assignment".into(),
+        };
+    });
+    let (t, j) = assert_not_determined(&old, &new, "not_taken_in", 2);
+    assert!(
+        t.contains("items not taken in: 2 in OLD, 2 in NEW, 1 the same (by kind, key and reason; their state is in neither snapshot); 2 not comparable"),
+        "{t}"
+    );
+    assert!(
+        t.contains("  - file /etc/app.conf: excluded: credential assignment\n  + file /etc/other.conf: excluded: credential assignment\n"),
+        "{t}"
+    );
+    let u = &j["not_comparable"][1];
+    assert_eq!(
+        (u["old"].clone(), u["new"].clone(), u["same"].clone()),
+        (json!(2), json!(2), json!(1))
+    );
+    assert_eq!(u["entries"][0]["old"]["key"], "/etc/app.conf");
+    assert_eq!(u["entries"][1]["new"]["key"], "/etc/other.conf");
+    // Only the reason differs: still not the same entry.
+    let reason = changed_snapshot(|d| d.unsupported[0].reason = "excluded: another reason".into());
+    assert_not_determined(&old, &reason, "not_taken_in", 2);
+    // A duplicated entry is counted with its multiplicity.
+    let dup = changed_snapshot(|d| {
+        let first = d.unsupported[0].clone();
+        d.unsupported[1] = first;
+    });
+    assert_not_determined(&old, &dup, "not_taken_in", 2);
+}
+
+#[test]
+fn diff_compares_warnings_by_text() {
+    let old = snapshot_json();
+    let new = changed_snapshot(|d| d.warnings = vec!["another synthetic warning".into()]);
+    let (t, j) = assert_not_determined(&old, &new, "warnings", 2);
+    assert!(
+        t.contains("warnings: 1 in OLD, 1 in NEW, 0 the same (by text); 2 not comparable\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains("  - a synthetic warning\n  + another synthetic warning\n"),
+        "{t}"
+    );
+    assert_eq!(
+        j["not_comparable"][2]["entries"][1]["new"],
+        "another synthetic warning"
+    );
+}
+
+#[test]
+fn diff_compares_associations_and_fails_closed_on_fields_it_does_not_read() {
+    // Identical association records: the reader does not keep their reason,
+    // handler candidate and source key, so they are not known to be equal.
+    let a = assoc_snapshot();
+    let (t, j) = assert_not_determined(&a, &a, "associations", 2);
+    assert!(
+        t.contains("configuration associations: 2 in OLD, 2 in NEW, 2 the same (by kind, owner, path, role, state and candidate); 2 not comparable\n"),
+        "{t}"
+    );
+    assert!(t.contains("  ? 2 matched, but their stored reason"), "{t}");
+    assert_eq!(j["not_comparable"][3]["unverified"], 2);
+    // A record on one side only.
+    let (t, j) = assert_not_determined(&snapshot_json(), &a, "associations", 2);
+    assert!(
+        t.contains("  + unit httpd.service -> /etc/systemd/system/httpd.service.d/10-limits.conf: drop_in, unconfirmed\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains("  + package httpd -> -: environment_file, unconfirmed\n"),
+        "{t}"
+    );
+    assert_eq!(j["not_comparable"][3]["unverified"], 0);
+    assert_eq!(j["not_comparable"][3]["entries"][0]["change"], "added");
+}
+
+#[test]
+fn diff_states_scope_and_not_in_scope_every_time() {
+    let v = snapshot_json();
+    let (code, t, j) = diff_all(&v, &v);
+    assert_eq!(code, 0);
+    assert_eq!(
+        (j["result"].clone(), j["determined"].clone()),
+        (json!("same"), json!(true))
+    );
+    for line in [
+        "compared:\n  packages: presence\n  units: presence\n  groups: presence, gid\n",
+        "  files: presence, kind, mode, owner, group, whether the content differs\n",
+        "encrypted artifacts: none in either snapshot\n",
+        "items not taken in: 2 in OLD, 2 in NEW, all the same (by kind, key and reason; their state is in neither snapshot)\n",
+        "warnings: 1 in OLD, 1 in NEW, all the same (by text)\n",
+        "configuration associations: none in either snapshot\n",
+        "not in scope: package versions, unit preset, unit runtime state, file §5.2 state (never stored in a snapshot, so observed in neither; does not decide the result)\n",
+        "summary: no differences (7 items unchanged)\nresult: same (exit 0)\n",
+    ] {
+        assert!(t.contains(line), "missing {line:?} in\n{t}");
+    }
+    assert_eq!(j["not_in_scope"]["affects_result"], false);
+    assert_eq!(
+        j["not_in_scope"]["items"],
+        json!([
+            "package versions",
+            "unit preset",
+            "unit runtime state",
+            "file §5.2 state"
+        ])
+    );
+    assert_eq!(j["compared_scope"].as_array().unwrap().len(), 7);
+    let areas: Vec<&str> = j["not_comparable"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["area"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        areas,
+        ["artifacts", "not_taken_in", "warnings", "associations"]
+    );
+
+    // A compared difference wins over what could not be compared.
+    let new = changed_snapshot(|d| {
+        every_change(d);
+        d.warnings.clear();
+    });
+    let (code, t, j) = diff_all(&v, &new);
+    assert_eq!(code, diff::EXIT_DIFFERENT);
+    assert_eq!(
+        (j["result"].clone(), j["determined"].clone()),
+        (json!("different"), json!(true))
+    );
+    assert_eq!(j["summary"]["not_comparable"], 1);
+    assert!(t.contains("result: different (exit 7)\n"), "{t}");
+    assert!(t.contains("not in scope: package versions"), "{t}");
+}
+
+#[test]
+fn diff_never_shows_content_or_secret_like_values_of_uncompared_entries() {
+    let old = snapshot_json();
+    let new = changed_snapshot(|d| {
+        d.warnings = vec!["password=SINTERCANARY-diff-warning-5c1e".into()];
+        d.unsupported[0].key = "/etc/token=SINTERCANARY-diff-key-77aa".into();
+        for r in d.resources.iter_mut() {
+            if r.id == "file-etc-motd" {
+                set(r, "content", st("hello SINTERCANARY plain body\n"));
+            }
+        }
+    });
+    let (code, t, _) = diff_all(&old, &new);
+    assert_eq!(code, diff::EXIT_DIFFERENT);
+    assert!(!t.contains("SINTERCANARY") && !t.contains("Welcome"), "{t}");
+    assert!(t.contains("<withheld: secret-like text>"), "{t}");
+    // Without the content change the result is not_determined, still withheld.
+    let new = changed_snapshot(|d| {
+        d.warnings = vec!["password=SINTERCANARY-diff-warning-5c1e".into()];
+    });
+    let (t, _) = assert_not_determined(&old, &new, "warnings", 2);
+    assert!(!t.contains("SINTERCANARY"), "{t}");
+    assert!(t.contains("  + <withheld: secret-like text>\n"), "{t}");
 }
 
 #[test]

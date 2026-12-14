@@ -1,22 +1,31 @@
 //! `sinter snapshot diff OLD NEW` (V19-MIG-08, design D2 §8 of the discover
 //! design `discover-enroll-and-secrets.md`; batch note `snapshot-batch2.md`
-//! of the current design directory).
+//! of the current design directory, §5 for the result rule).
 //!
 //! Compares two discover snapshots offline: observed state against observed
 //! state, with no recipe and no host contact. Both files go through exactly
 //! the read-time checks of `verify` (`super::load`). The comparison is by
 //! identity key (package or unit name, account name, path) and by the fields
-//! the snapshot stores; package versions are not stored and so never
-//! compared. File content is compared but never printed; encrypted artifacts
-//! are never decrypted: an artifact present in both snapshots with the same
-//! id and ciphertext SHA-256 is unchanged, any other is "not compared
-//! (encrypted)" and is not counted as a difference. Every value shown goes
-//! through the `explain` text rule (terminal-safe, secret-like text
-//! withheld).
+//! the snapshot stores. File content is compared but never printed. Every
+//! value shown goes through the `explain` text rule (terminal-safe,
+//! secret-like text withheld).
 //!
-//! Exit: 0 no difference, 7 differences (the existing drift code, OD-DSC-3
-//! proposal), 2 invalid input, or two hosts / two platforms without
-//! `--cross-host`.
+//! The collections that are not resources are matched entry by entry, never
+//! by count alone: items not taken in (kind, key, reason), warnings (text),
+//! configuration associations (the fields the reader keeps) and encrypted
+//! artifacts (never decrypted: equal only when the id and the ciphertext
+//! SHA-256 are equal). An entry that is not matched could not be compared.
+//! What a snapshot never stores (package versions, unit preset and runtime
+//! state, file §5.2 state) is listed as not in scope every time; it is
+//! observed in neither snapshot and does not by itself decide the result.
+//!
+//! Result (B2-A-M01, OD-DSC-3 settled by the Owner): `same` (exit 0) when no
+//! compared field differs and every entry of those collections matched;
+//! `different` (exit 7) when a compared field differs; `not_determined`
+//! (exit 7) when nothing compared differs but an entry could not be
+//! compared. Exit 2 invalid input, or two hosts / two platforms without
+//! `--cross-host`; 5 a file could not be read. Text, JSON and `-q` give the
+//! same exit code.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -99,6 +108,88 @@ pub struct Item {
     pub new: J,
 }
 
+/// One entry of a collection outside the compared fields that is not
+/// matched on the other side. Values are already shown (`shown_text`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// `removed` (only in OLD), `added` (only in NEW) or `changed` (an
+    /// artifact id in both with another ciphertext SHA-256).
+    pub change: &'static str,
+    /// One line of text, shown.
+    pub text: String,
+    pub old: J,
+    pub new: J,
+}
+
+/// A collection that is not a compared field: matched entry by entry on a
+/// stated basis; every entry that is not matched could not be compared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Uncompared {
+    /// JSON key: `artifacts`, `not_taken_in`, `warnings` or `associations`.
+    pub area: &'static str,
+    /// Text label.
+    pub label: &'static str,
+    /// How two entries are matched.
+    pub basis: &'static str,
+    /// Why an entry that is not matched cannot be compared.
+    pub reason: &'static str,
+    pub old: usize,
+    pub new: usize,
+    /// Entries matched on both sides.
+    pub same: usize,
+    /// The entries that are not matched, in a fixed order.
+    pub entries: Vec<Entry>,
+    /// Matched entries that still hold stored fields the reader does not
+    /// keep, so they are not known to be equal (associations only).
+    pub unverified: usize,
+    pub unverified_reason: Option<&'static str>,
+}
+
+impl Uncompared {
+    /// Entries that could not be compared.
+    pub fn count(&self) -> usize {
+        self.entries.len() + self.unverified
+    }
+}
+
+/// The result of a comparison (OD-DSC-3 as settled by the Owner).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// No compared field differs and every other entry matched.
+    Same,
+    /// At least one compared field differs.
+    Different,
+    /// Nothing compared differs, but an entry could not be compared.
+    NotDetermined,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Outcome::Same => "same",
+            Outcome::Different => "different",
+            Outcome::NotDetermined => "not_determined",
+        }
+    }
+
+    /// 0 only for `same`: an undetermined comparison never exits 0.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Outcome::Same => 0,
+            Outcome::Different | Outcome::NotDetermined => EXIT_DIFFERENT,
+        }
+    }
+}
+
+/// What a snapshot never stores: listed every time, observed in neither
+/// snapshot, so it does not by itself make the result `not_determined`.
+pub const NOT_IN_SCOPE: &[&str] = &[
+    "package versions",
+    "unit preset",
+    "unit runtime state",
+    "file §5.2 state",
+];
+
 /// What the comparison found, before rendering.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
@@ -109,12 +200,256 @@ pub struct Comparison {
     pub artifacts_new: usize,
     /// Artifacts with the same id and ciphertext SHA-256 in both.
     pub artifacts_identical: usize,
+    /// Artifacts, items not taken in, warnings, associations (this order).
+    pub uncompared: Vec<Uncompared>,
 }
 
 impl Comparison {
     fn count(&self, change: &str) -> usize {
         self.items.iter().filter(|i| i.change == change).count()
     }
+
+    /// Entries that could not be compared, over all collections.
+    pub fn not_comparable(&self) -> usize {
+        self.uncompared.iter().map(Uncompared::count).sum()
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        if !self.items.is_empty() {
+            Outcome::Different
+        } else if self.not_comparable() > 0 {
+            Outcome::NotDetermined
+        } else {
+            Outcome::Same
+        }
+    }
+}
+
+/// Match two multisets: (matched, only in `old`, only in `new`), each side in
+/// key order with its multiplicity.
+fn match_entries<K: Ord + Clone>(old: Vec<K>, new: Vec<K>) -> (usize, Vec<K>, Vec<K>) {
+    let tally = |v: Vec<K>| {
+        let mut m: BTreeMap<K, usize> = BTreeMap::new();
+        for k in v {
+            *m.entry(k).or_insert(0) += 1;
+        }
+        m
+    };
+    let (o, n) = (tally(old), tally(new));
+    let mut same = 0;
+    let mut only_old = Vec::new();
+    let mut only_new = Vec::new();
+    for (k, &c) in &o {
+        let d = n.get(k).copied().unwrap_or(0);
+        same += c.min(d);
+        only_old.extend(std::iter::repeat_n(k.clone(), c.saturating_sub(d)));
+    }
+    for (k, &d) in &n {
+        let c = o.get(k).copied().unwrap_or(0);
+        only_new.extend(std::iter::repeat_n(k.clone(), d.saturating_sub(c)));
+    }
+    (same, only_old, only_new)
+}
+
+/// Removed entries then added entries, built by `show` (`(text, json)`).
+fn side_entries<K>(
+    only_old: Vec<K>,
+    only_new: Vec<K>,
+    show: impl Fn(&K) -> (String, J),
+) -> Vec<Entry> {
+    let mut v = Vec::new();
+    for k in &only_old {
+        let (text, j) = show(k);
+        v.push(Entry {
+            change: "removed",
+            text,
+            old: j,
+            new: J::Null,
+        });
+    }
+    for k in &only_new {
+        let (text, j) = show(k);
+        v.push(Entry {
+            change: "added",
+            text,
+            old: J::Null,
+            new: j,
+        });
+    }
+    v
+}
+
+fn artifacts_uncompared(old: &Snapshot, new: &Snapshot) -> (Uncompared, usize) {
+    // `verify` keeps artifact ids unique within a snapshot.
+    let o: BTreeMap<&str, &str> = old
+        .artifacts
+        .iter()
+        .map(|a| (a.artifact_id.as_str(), a.ciphertext_sha256.as_str()))
+        .collect();
+    let n: BTreeMap<&str, &str> = new
+        .artifacts
+        .iter()
+        .map(|a| (a.artifact_id.as_str(), a.ciphertext_sha256.as_str()))
+        .collect();
+    let mut ids: Vec<&str> = o.keys().chain(n.keys()).copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let meta = |id: &str, sha: &str| json!({"artifact_id": id, "ciphertext_sha256": sha});
+    let mut same = 0;
+    let mut entries = Vec::new();
+    for id in ids {
+        match (o.get(id), n.get(id)) {
+            (Some(a), Some(b)) if a == b => same += 1,
+            (Some(a), Some(b)) => entries.push(Entry {
+                change: "changed",
+                text: format!(
+                    "artifact {}: ciphertext SHA-256 differs (not decrypted)",
+                    id
+                ),
+                old: meta(id, a),
+                new: meta(id, b),
+            }),
+            (Some(a), None) => entries.push(Entry {
+                change: "removed",
+                text: format!("artifact {} (only in OLD; not decrypted)", id),
+                old: meta(id, a),
+                new: J::Null,
+            }),
+            (None, Some(b)) => entries.push(Entry {
+                change: "added",
+                text: format!("artifact {} (only in NEW; not decrypted)", id),
+                old: J::Null,
+                new: meta(id, b),
+            }),
+            (None, None) => {}
+        }
+    }
+    // Ids are 32 hex digits and digests 64 hex digits (checked by `verify`).
+    let u = Uncompared {
+        area: "artifacts",
+        label: "encrypted artifacts",
+        basis: "by artifact id and ciphertext SHA-256; never decrypted",
+        reason: "encrypted: the content is never decrypted, so an artifact is equal only \
+                 with the same id and ciphertext SHA-256",
+        old: o.len(),
+        new: n.len(),
+        same,
+        entries,
+        unverified: 0,
+        unverified_reason: None,
+    };
+    (u, same)
+}
+
+/// The collections that are not compared fields, in output order.
+fn uncompared(old: &Snapshot, new: &Snapshot) -> (Vec<Uncompared>, usize) {
+    let (arts, identical) = artifacts_uncompared(old, new);
+
+    let unsup = |s: &Snapshot| {
+        s.unsupported
+            .iter()
+            .map(|u| (u.kind.clone(), u.key.clone(), u.reason.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (same, oo, on) = match_entries(unsup(old), unsup(new));
+    let not_taken_in = Uncompared {
+        area: "not_taken_in",
+        label: "items not taken in",
+        basis: "by kind, key and reason; their state is in neither snapshot",
+        reason: "not taken in: the item's state is not in the snapshot, so a change of \
+                 what was not taken in cannot be compared",
+        old: old.unsupported.len(),
+        new: new.unsupported.len(),
+        same,
+        entries: side_entries(oo, on, |(k, key, r)| {
+            (
+                format!("{} {}: {}", shown_text(k), shown_text(key), shown_text(r)),
+                json!({"kind": shown_text(k), "key": shown_text(key), "reason": shown_text(r)}),
+            )
+        }),
+        unverified: 0,
+        unverified_reason: None,
+    };
+
+    let (same, oo, on) = match_entries(old.warnings.clone(), new.warnings.clone());
+    let warnings = Uncompared {
+        area: "warnings",
+        label: "warnings",
+        basis: "by text",
+        reason: "a collection warning that is not on both sides means the collection \
+                 itself differed",
+        old: old.warnings.len(),
+        new: new.warnings.len(),
+        same,
+        entries: side_entries(oo, on, |w| {
+            let t = shown_text(w);
+            (t.clone(), J::String(t))
+        }),
+        unverified: 0,
+        unverified_reason: None,
+    };
+
+    let assoc = |s: &Snapshot| {
+        s.associations
+            .iter()
+            .map(|a| {
+                (
+                    a.kind.clone(),
+                    a.owner.clone(),
+                    a.path.clone(),
+                    a.role.clone(),
+                    a.state.clone(),
+                    a.candidate,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (same, oo, on) = match_entries(assoc(old), assoc(new));
+    // The snapshot reader checks but does not keep `reason`,
+    // `handler_candidate` and `source_key` of an association, so a matched
+    // record is not known to be equal as stored: fail closed.
+    let associations = Uncompared {
+        area: "associations",
+        label: "configuration associations",
+        basis: "by kind, owner, path, role, state and candidate",
+        reason: "an association is a record, not a resource; a record that is not on \
+                 both sides cannot be compared",
+        old: old.associations.len(),
+        new: new.associations.len(),
+        same,
+        entries: side_entries(oo, on, |(k, o, p, r, st, c)| {
+            let path = if p.is_empty() {
+                "-".to_string()
+            } else {
+                shown_text(p)
+            };
+            (
+                format!(
+                    "{} {} -> {}: {}, {}{}",
+                    shown_text(k),
+                    shown_text(o),
+                    path,
+                    shown_text(r),
+                    shown_text(st),
+                    if *c { ", candidate" } else { "" }
+                ),
+                json!({
+                    "kind": shown_text(k),
+                    "owner": shown_text(o),
+                    "path": shown_text(p),
+                    "role": shown_text(r),
+                    "state": shown_text(st),
+                    "candidate": c,
+                }),
+            )
+        }),
+        unverified: same,
+        unverified_reason: Some(
+            "their stored reason, handler candidate and source key are not kept by the \
+             snapshot reader, so they are not known to be equal",
+        ),
+    };
+    (vec![arts, not_taken_in, warnings, associations], identical)
 }
 
 /// A shown scalar of a resource field (content is never shown).
@@ -235,22 +570,14 @@ pub fn compare(old: &Snapshot, new: &Snapshot) -> std::result::Result<Comparison
     let rank = |a: &str| AREAS.iter().position(|(x, _)| *x == a).unwrap_or(0);
     // Stable: within one key the field order of `fields()` is kept.
     items.sort_by(|x, y| (rank(x.area), &x.key).cmp(&(rank(y.area), &y.key)));
-    let old_arts: BTreeMap<&str, &str> = old
-        .artifacts
-        .iter()
-        .map(|a| (a.artifact_id.as_str(), a.ciphertext_sha256.as_str()))
-        .collect();
-    let artifacts_identical = new
-        .artifacts
-        .iter()
-        .filter(|a| old_arts.get(a.artifact_id.as_str()) == Some(&a.ciphertext_sha256.as_str()))
-        .count();
+    let (uncompared, artifacts_identical) = uncompared(old, new);
     Ok(Comparison {
         items,
         unchanged,
         artifacts_old: old.artifacts.len(),
         artifacts_new: new.artifacts.len(),
         artifacts_identical,
+        uncompared,
     })
 }
 
@@ -364,6 +691,60 @@ fn item_line(i: &Item) -> String {
     }
 }
 
+/// What is compared, per area (the identity key and presence always).
+fn compared_scope(area: &str) -> &'static str {
+    match area {
+        "packages" => "presence",
+        "units" => "presence",
+        "groups" => "presence, gid",
+        "users" => "presence, uid, group, home, shell",
+        "files" => "presence, kind, mode, owner, group, whether the content differs",
+        "directories" => "presence, kind, mode, owner, group",
+        _ => "presence, kind, target",
+    }
+}
+
+const NOT_IN_SCOPE_REASON: &str =
+    "never stored in a snapshot, so observed in neither; does not decide the result";
+
+/// The text block of one collection outside the compared fields.
+fn uncompared_lines(u: &Uncompared, t: &mut String) {
+    if u.old + u.new == 0 {
+        t.push_str(&format!("{}: none in either snapshot\n", u.label));
+        return;
+    }
+    if u.count() == 0 {
+        t.push_str(&format!(
+            "{}: {} in OLD, {} in NEW, all the same ({})\n",
+            u.label, u.old, u.new, u.basis
+        ));
+        return;
+    }
+    t.push_str(&format!(
+        "{}: {} in OLD, {} in NEW, {} the same ({}); {} not comparable\n",
+        u.label,
+        u.old,
+        u.new,
+        u.same,
+        u.basis,
+        u.count()
+    ));
+    if !u.entries.is_empty() {
+        t.push_str(&format!("  reason: {}\n", u.reason));
+    }
+    for e in &u.entries {
+        let sign = match e.change {
+            "removed" => '-',
+            "added" => '+',
+            _ => '~',
+        };
+        t.push_str(&format!("  {} {}\n", sign, e.text));
+    }
+    if let (n @ 1.., Some(why)) = (u.unverified, u.unverified_reason) {
+        t.push_str(&format!("  ? {} matched, but {}\n", n, why));
+    }
+}
+
 /// Run `snapshot diff`. Both snapshots are verified first; nothing is
 /// written and nothing is contacted.
 pub fn diff(
@@ -389,11 +770,8 @@ pub fn diff(
             "snapshot diff: {e}; the snapshot is invalid: write a new one with sinter discover --snapshot"
         ))
     })?;
-    let code = if c.items.is_empty() {
-        0
-    } else {
-        EXIT_DIFFERENT
-    };
+    let outcome = c.outcome();
+    let code = outcome.exit_code();
     match output {
         DiffOutput::Quiet => {}
         DiffOutput::Json => {
@@ -402,6 +780,9 @@ pub fn diff(
                 "old": side_json(old_path, &old),
                 "new": side_json(new_path, &new),
                 "cross_host": cross_host_reason(&old, &new).is_some(),
+                "result": outcome.as_str(),
+                "determined": outcome != Outcome::NotDetermined,
+                "exit_code": code,
                 "different": !c.items.is_empty(),
                 "summary": {
                     "differences": c.items.len(),
@@ -409,7 +790,12 @@ pub fn diff(
                     "removed": c.count("removed"),
                     "changed": c.count("changed"),
                     "unchanged": c.unchanged,
+                    "not_comparable": c.not_comparable(),
                 },
+                "compared_scope": AREAS.iter().map(|(a, _)| json!({
+                    "area": a,
+                    "compared": compared_scope(a),
+                })).collect::<Vec<_>>(),
                 "items": c.items.iter().map(|i| json!({
                     "area": i.area,
                     "key": shown_text(&i.key),
@@ -428,6 +814,27 @@ pub fn diff(
                     "not_taken_in": "listed by sinter snapshot explain",
                     "warnings": "listed by sinter snapshot explain",
                     "associations": "listed by sinter snapshot explain",
+                },
+                "not_comparable": c.uncompared.iter().map(|u| json!({
+                    "area": u.area,
+                    "basis": u.basis,
+                    "reason": u.reason,
+                    "old": u.old,
+                    "new": u.new,
+                    "same": u.same,
+                    "count": u.count(),
+                    "entries": u.entries.iter().map(|e| json!({
+                        "change": e.change,
+                        "old": e.old,
+                        "new": e.new,
+                    })).collect::<Vec<_>>(),
+                    "unverified": u.unverified,
+                    "unverified_reason": u.unverified_reason,
+                })).collect::<Vec<_>>(),
+                "not_in_scope": {
+                    "items": NOT_IN_SCOPE,
+                    "reason": NOT_IN_SCOPE_REASON,
+                    "affects_result": false,
                 },
             });
             let text = serde_json::to_string_pretty(&doc)
@@ -472,34 +879,48 @@ pub fn diff(
                 }
             }
             t.push('\n');
-            if c.artifacts_old + c.artifacts_new > 0 {
-                t.push_str(&format!(
-                    "encrypted artifacts: not compared (encrypted; {} in OLD, {} in NEW, {} with the \
-                     same id and ciphertext SHA-256)\n",
-                    c.artifacts_old, c.artifacts_new, c.artifacts_identical
-                ));
+            t.push_str("compared:\n");
+            for (area, _) in AREAS {
+                t.push_str(&format!("  {}: {}\n", area, compared_scope(area)));
+            }
+            for u in &c.uncompared {
+                uncompared_lines(u, &mut t);
             }
             t.push_str(&format!(
-                "not compared: items not taken in ({} in OLD, {} in NEW), warnings and \
-                 associations (sinter snapshot explain lists them)\n",
-                old.unsupported.len(),
-                new.unsupported.len()
+                "not in scope: {} ({})\n",
+                NOT_IN_SCOPE.join(", "),
+                NOT_IN_SCOPE_REASON
             ));
-            if c.items.is_empty() {
-                t.push_str(&format!(
-                    "summary: no differences ({} items unchanged)\n",
-                    c.unchanged
-                ));
-            } else {
-                t.push_str(&format!(
+            match outcome {
+                Outcome::Different => t.push_str(&format!(
                     "summary: {} differences ({} added, {} removed, {} changed), {} items unchanged\n",
                     c.items.len(),
                     c.count("added"),
                     c.count("removed"),
                     c.count("changed"),
                     c.unchanged
-                ));
+                )),
+                Outcome::Same => t.push_str(&format!(
+                    "summary: no differences ({} items unchanged)\n",
+                    c.unchanged
+                )),
+                Outcome::NotDetermined => t.push_str(&format!(
+                    "summary: nothing compared differs ({} items unchanged), but {} entries \
+                     could not be compared\n",
+                    c.unchanged,
+                    c.not_comparable()
+                )),
             }
+            t.push_str(&format!(
+                "result: {} (exit {}){}\n",
+                outcome.as_str(),
+                code,
+                if outcome == Outcome::NotDetermined {
+                    ": not reported as the same, because something could not be compared"
+                } else {
+                    ""
+                }
+            ));
             out.write_all(t.as_bytes()).map_err(out_err)?;
         }
     }
