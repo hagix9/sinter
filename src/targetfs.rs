@@ -50,6 +50,13 @@ pub(crate) enum DiscoverQuery {
     /// v1.18.0 MIG-E5: `dnf -C -q repoquery --userinstalled --qf
     /// '%{name}\n'` (cache only), used only on measured OS versions.
     DnfUserinstalled,
+    /// v1.19.0 MIG-03: `dpkg-query -S -- <path>` (owner of one path). The
+    /// path passed [`crate::discover::valid_include_path`] and holds no glob
+    /// character (`dpkg-query -S` reads its operand as a pattern).
+    DpkgOwner(String),
+    /// v1.19.0 MIG-03: `dpkg-query -W -f=${Conffiles}\n -- <package>` (the
+    /// configuration files of one package and their recorded MD5).
+    DpkgConffiles(String),
 }
 
 impl DiscoverQuery {
@@ -2331,6 +2338,31 @@ impl TargetFs {
             DiscoverQuery::DnfUserinstalled => {
                 let a = q.argv();
                 ("/usr/bin/dnf", a[1..].to_vec())
+            }
+            DiscoverQuery::DpkgOwner(path) => {
+                if !crate::discover::valid_include_path(path) || path.contains(['*', '?', '[']) {
+                    return Err(SinterError::apply("internal error: not a dpkg-query path"));
+                }
+                (
+                    "/usr/bin/dpkg-query",
+                    vec!["-S".into(), "--".into(), path.clone()],
+                )
+            }
+            DiscoverQuery::DpkgConffiles(name) => {
+                if !crate::discover::valid_package_name(name) {
+                    return Err(SinterError::apply(
+                        "internal error: not a discover package name",
+                    ));
+                }
+                (
+                    "/usr/bin/dpkg-query",
+                    vec![
+                        "-W".into(),
+                        "-f=${Conffiles}\\n".into(),
+                        "--".into(),
+                        name.clone(),
+                    ],
+                )
             }
             DiscoverQuery::Read(path) => {
                 if !crate::discover::valid_include_path(path) {
