@@ -13,6 +13,15 @@
 //!   sources (`baseurl`, `mirrorlist`, `metalink`), is refused unless the
 //!   section has an explicit true `gpgcheck` afterwards.
 //!
+//! v1.19.0 adds options that change which packages a repository offers and
+//! how they are fetched (`excludepkgs`, `includepkgs`, `priority`, `cost`,
+//! `module_hotfixes`, `skip_if_unavailable`, `metadata_expire`, `countme`,
+//! `timeout`, `retries`, `proxy`). Each is managed only when declared, so a
+//! recipe without them behaves exactly as before. Credentials (`username`,
+//! `password`, `proxy_username`, `proxy_password`, client keys) are never
+//! accepted, and a `proxy` URL with a user or password is refused. Writing
+//! `proxy` counts as changing the package source.
+//!
 //! No message built here quotes a declared value or file content: both can
 //! hold credentials.
 
@@ -35,6 +44,17 @@ pub const FIELDS: &[&str] = &[
     "gpgcheck",
     "repo_gpgcheck",
     "gpgkey",
+    "excludepkgs",
+    "includepkgs",
+    "priority",
+    "cost",
+    "module_hotfixes",
+    "skip_if_unavailable",
+    "metadata_expire",
+    "countme",
+    "timeout",
+    "retries",
+    "proxy",
 ];
 
 /// The fields that become keys of the section (everything but the
@@ -48,7 +68,53 @@ const KEY_FIELDS: &[&str] = &[
     "gpgcheck",
     "repo_gpgcheck",
     "gpgkey",
+    "excludepkgs",
+    "includepkgs",
+    "priority",
+    "cost",
+    "module_hotfixes",
+    "skip_if_unavailable",
+    "metadata_expire",
+    "countme",
+    "timeout",
+    "retries",
+    "proxy",
 ];
+
+/// The options added in v1.19.0, in the order a new section gets them
+/// (after [`MANAGED_KEYS`]). Unlike those, they are compared with the
+/// section's keys (letter case, aliases) only when declared, so a file that
+/// was accepted before is accepted unchanged.
+const OPTION_KEYS: [&str; 11] = [
+    "excludepkgs",
+    "includepkgs",
+    "priority",
+    "cost",
+    "module_hotfixes",
+    "skip_if_unavailable",
+    "metadata_expire",
+    "countme",
+    "timeout",
+    "retries",
+    "proxy",
+];
+
+/// Fields that would hold a credential or name one. They are refused with
+/// their own message, never written.
+const CREDENTIAL_FIELDS: [&str; 6] = [
+    "username",
+    "password",
+    "proxy_username",
+    "proxy_password",
+    "sslclientkey",
+    "sslclientcert",
+];
+
+/// DNF's other names for an option this type writes under its own name: a
+/// section that uses the other name would hold two values for one option.
+const ALIASES: [(&str, &str); 1] = [("excludepkgs", "exclude")];
+
+const MAX_PACKAGE_PATTERNS: usize = 256;
 
 /// The section keys this type can manage, in the order a new section gets
 /// them.
@@ -199,6 +265,143 @@ pub struct RepoSpec {
     /// `Some(true)` or undeclared; `false` is refused.
     pub repo_gpgcheck: Option<bool>,
     pub gpgkey: Option<Vec<String>>,
+    /// The declared v1.19.0 options (key of [`OPTION_KEYS`], checked value).
+    pub options: BTreeMap<&'static str, OptValue>,
+}
+
+/// How an option is compared with the section and written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptKind {
+    /// Package patterns: entries separated by spaces or commas, written on
+    /// one line separated by one space; an empty list is `key=`.
+    Packages,
+    /// An integer, compared by value.
+    Int,
+    /// A boolean, compared by meaning (`observed_bool`).
+    Bool,
+    /// `metadata_expire`: seconds, `<n>s|m|h|d`, `never` or `-1`, compared
+    /// as seconds.
+    Expire,
+    /// Text compared as written.
+    Text,
+}
+
+/// A checked option value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptValue {
+    pub kind: OptKind,
+    /// The entries (packages) or the one value as written to the file.
+    pub values: Vec<String>,
+}
+
+fn opt_kind(key: &str) -> OptKind {
+    match key {
+        "excludepkgs" | "includepkgs" => OptKind::Packages,
+        "priority" | "cost" | "timeout" | "retries" => OptKind::Int,
+        "module_hotfixes" | "skip_if_unavailable" | "countme" => OptKind::Bool,
+        "metadata_expire" => OptKind::Expire,
+        _ => OptKind::Text,
+    }
+}
+
+/// The inclusive range of an integer option.
+fn int_range(key: &str) -> (i64, i64) {
+    match key {
+        "priority" => (1, 99),
+        "cost" => (0, 1_000_000),
+        "timeout" => (1, 86_400),
+        _ => (0, 1_000),
+    }
+}
+
+/// A package pattern of `excludepkgs` / `includepkgs`: 1-256 bytes of
+/// `[A-Za-z0-9_.+*?:~^@[]-]` (a name, a glob, an NEVRA form). No space or
+/// comma (DNF splits there) and nothing a reader could take for a comment.
+pub fn valid_package_pattern(s: &str) -> bool {
+    (1..=256).contains(&s.len())
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'.'
+                        | b'+'
+                        | b'*'
+                        | b'?'
+                        | b':'
+                        | b'~'
+                        | b'^'
+                        | b'@'
+                        | b'['
+                        | b']'
+                        | b'-'
+                )
+        })
+}
+
+/// `metadata_expire` in seconds: a number of seconds, `<n>` followed by
+/// `s`, `m`, `h` or `d`, or `never` / `-1` (`Some(-1)`). Anything else is
+/// `None`.
+pub fn expire_seconds(s: &str) -> Option<i64> {
+    if s.eq_ignore_ascii_case("never") || s == "-1" {
+        return Some(-1);
+    }
+    let (digits, unit) = match s.char_indices().last() {
+        Some((i, c)) if matches!(c, 's' | 'm' | 'h' | 'd') => (&s[..i], c),
+        _ => (s, 's'),
+    };
+    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: i64 = digits.parse().ok()?;
+    Some(
+        n * match unit {
+            'm' => 60,
+            'h' => 3_600,
+            'd' => 86_400,
+            _ => 1,
+        },
+    )
+}
+
+/// Check a `proxy` value: `_none_` (no proxy for this repository) or an
+/// `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` URL with a
+/// host and without a user or password. The refusal names the rule only.
+pub fn check_proxy(s: &str) -> std::result::Result<(), &'static str> {
+    if s == "_none_" {
+        return Ok(());
+    }
+    if s.is_empty() {
+        return Err("must not be empty (use _none_ for no proxy)");
+    }
+    if s.len() > MAX_URL_BYTES {
+        return Err("is longer than 2048 bytes");
+    }
+    if !s.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("may hold only printable ASCII without spaces (no whitespace, control character or line break)");
+    }
+    if s.contains('\\') || s.contains(',') {
+        return Err("may not contain a backslash or a comma");
+    }
+    let Some(rest) = [
+        "http://",
+        "https://",
+        "socks4://",
+        "socks4a://",
+        "socks5://",
+        "socks5h://",
+    ]
+    .iter()
+    .find_map(|p| s.strip_prefix(p)) else {
+        return Err("must be _none_ or start with http://, https://, socks4://, socks4a://, socks5:// or socks5h://");
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return Err("contains credentials (user or user:password before the host); proxy credentials are not supported");
+    }
+    if authority.is_empty() {
+        return Err("has no host");
+    }
+    Ok(())
 }
 
 fn interpolated(v: &Value) -> bool {
@@ -252,6 +455,22 @@ impl RepoSpec {
         literal_only: bool,
     ) -> Result<Option<RepoSpec>> {
         for k in map.keys() {
+            if CREDENTIAL_FIELDS.contains(&k.as_str()) {
+                return Err(bad(
+                    ctx,
+                    &format!(
+                        "{} is not supported: Sinter never writes repository credentials; \
+                         manage a repository that needs them as a file resource with a secret",
+                        k
+                    ),
+                ));
+            }
+            if let Some((own, _)) = ALIASES.iter().find(|(_, alias)| *alias == k.as_str()) {
+                return Err(bad(
+                    ctx,
+                    &format!("has unknown field {} (the option is written as {})", k, own),
+                ));
+            }
             if !FIELDS.contains(&k.as_str()) {
                 return Err(bad(ctx, &format!("has unknown field {}", k)));
             }
@@ -363,6 +582,105 @@ impl RepoSpec {
         let enabled = boolean("enabled")?;
         let gpgcheck = boolean("gpgcheck")?;
         let repo_gpgcheck = boolean("repo_gpgcheck")?;
+        let mut options: BTreeMap<&'static str, OptValue> = BTreeMap::new();
+        for key in OPTION_KEYS {
+            let kind = opt_kind(key);
+            let v = match map.get(key) {
+                None | Some(Value::Null) => continue,
+                Some(v) if literal_only && interpolated(v) => {
+                    deferred = true;
+                    continue;
+                }
+                Some(v) => v,
+            };
+            let values = match (kind, v) {
+                (OptKind::Bool, Value::Bool(b)) => vec![if *b { "1" } else { "0" }.to_string()],
+                (OptKind::Bool, _) => {
+                    return Err(bad(ctx, &format!("{} must be a boolean", key)));
+                }
+                (OptKind::Int, Value::Int(n)) => {
+                    let (lo, hi) = int_range(key);
+                    if !(lo..=hi).contains(n) {
+                        return Err(bad(
+                            ctx,
+                            &format!("{} must be an integer from {} to {}", key, lo, hi),
+                        ));
+                    }
+                    vec![n.to_string()]
+                }
+                (OptKind::Int, _) => {
+                    let (lo, hi) = int_range(key);
+                    return Err(bad(
+                        ctx,
+                        &format!("{} must be an integer from {} to {}", key, lo, hi),
+                    ));
+                }
+                (OptKind::Expire, Value::Int(n)) if (-1..=i64::from(i32::MAX)).contains(n) => {
+                    vec![n.to_string()]
+                }
+                (OptKind::Expire, Value::Str(t)) if expire_seconds(t).is_some() => {
+                    vec![t.clone()]
+                }
+                (OptKind::Expire, _) => {
+                    return Err(bad(
+                        ctx,
+                        "metadata_expire must be a number of seconds (-1 for never), a number \
+                         followed by s, m, h or d, or never",
+                    ));
+                }
+                (OptKind::Packages, v) => {
+                    let items: Vec<&Value> = match v {
+                        Value::Str(_) => vec![v],
+                        Value::List(items) => items.iter().collect(),
+                        _ => {
+                            return Err(bad(
+                                ctx,
+                                &format!("{} must be a string or a list of strings", key),
+                            ))
+                        }
+                    };
+                    if items.len() > MAX_PACKAGE_PATTERNS {
+                        return Err(bad(
+                            ctx,
+                            &format!("{} has more than {} entries", key, MAX_PACKAGE_PATTERNS),
+                        ));
+                    }
+                    let mut out = Vec::new();
+                    for item in items {
+                        match item {
+                            item if literal_only && interpolated(item) => deferred = true,
+                            Value::Str(p) if valid_package_pattern(p) => out.push(p.clone()),
+                            Value::Str(_) => {
+                                return Err(bad(
+                                    ctx,
+                                    &format!(
+                                        "{} entries must be package names or patterns of \
+                                         1-256 characters of [A-Za-z0-9_.+*?:~^@[]-] (no space \
+                                         or comma; give several as a list)",
+                                        key
+                                    ),
+                                ))
+                            }
+                            _ => {
+                                return Err(bad(
+                                    ctx,
+                                    &format!("{} must be a string or a list of strings", key),
+                                ))
+                            }
+                        }
+                    }
+                    out
+                }
+                (OptKind::Text, Value::Str(t)) => {
+                    check_proxy(t).map_err(|why| bad(ctx, &format!("{} {}", key, why)))?;
+                    vec![t.clone()]
+                }
+                (OptKind::Text, _) => {
+                    return Err(bad(ctx, &format!("{} must be a string", key)));
+                }
+            };
+            options.insert(key, OptValue { kind, values });
+        }
         for (key, v) in [("gpgcheck", gpgcheck), ("repo_gpgcheck", repo_gpgcheck)] {
             if v == Some(false) {
                 return Err(bad(
@@ -383,7 +701,8 @@ impl RepoSpec {
             return Err(bad(
                 ctx,
                 "declares nothing to manage: set at least one of description, baseurl, \
-                 mirrorlist, metalink, enabled, gpgcheck, repo_gpgcheck, gpgkey (or state: absent)",
+                 mirrorlist, metalink, enabled, gpgcheck, repo_gpgcheck, gpgkey or an option \
+                 such as excludepkgs or priority (or state: absent)",
             ));
         }
         if deferred {
@@ -403,6 +722,7 @@ impl RepoSpec {
             gpgcheck,
             repo_gpgcheck,
             gpgkey,
+            options,
         }))
     }
 
@@ -411,34 +731,39 @@ impl RepoSpec {
         self.baseurl.is_some() || self.mirrorlist.is_some() || self.metalink.is_some()
     }
 
-    /// The declared keys as `(section key, values, is a list)`, in the order
-    /// a new section gets them.
-    fn declared_keys(&self) -> Vec<(&'static str, Vec<String>, bool)> {
+    /// The declared keys as `(section key, values, how compared)`, in the
+    /// order a new section gets them.
+    fn declared_keys(&self) -> Vec<(&'static str, Vec<String>, Cmp)> {
         let flag = |b: bool| vec![if b { "1" } else { "0" }.to_string()];
         let mut out = Vec::new();
         if let Some(d) = &self.description {
-            out.push(("name", vec![d.clone()], false));
+            out.push(("name", vec![d.clone()], Cmp::Text));
         }
         if let Some(b) = &self.baseurl {
-            out.push(("baseurl", b.clone(), true));
+            out.push(("baseurl", b.clone(), Cmp::Urls));
         }
         if let Some(m) = &self.mirrorlist {
-            out.push(("mirrorlist", vec![m.clone()], false));
+            out.push(("mirrorlist", vec![m.clone()], Cmp::Text));
         }
         if let Some(m) = &self.metalink {
-            out.push(("metalink", vec![m.clone()], false));
+            out.push(("metalink", vec![m.clone()], Cmp::Text));
         }
         if let Some(e) = self.enabled {
-            out.push(("enabled", flag(e), false));
+            out.push(("enabled", flag(e), Cmp::Opt(OptKind::Bool)));
         }
         if let Some(g) = self.gpgcheck {
-            out.push(("gpgcheck", flag(g), false));
+            out.push(("gpgcheck", flag(g), Cmp::Opt(OptKind::Bool)));
         }
         if let Some(g) = self.repo_gpgcheck {
-            out.push(("repo_gpgcheck", flag(g), false));
+            out.push(("repo_gpgcheck", flag(g), Cmp::Opt(OptKind::Bool)));
         }
         if let Some(k) = &self.gpgkey {
-            out.push(("gpgkey", k.clone(), true));
+            out.push(("gpgkey", k.clone(), Cmp::Urls));
+        }
+        for key in OPTION_KEYS {
+            if let Some(o) = self.options.get(key) {
+                out.push((key, o.values.clone(), Cmp::Opt(o.kind)));
+            }
         }
         out
     }
@@ -453,6 +778,51 @@ impl RepoSpec {
             .into_iter()
             .map(|(key, values, _)| format!("{}: {}", field_of(key), values.join(" ")))
             .collect()
+    }
+}
+
+/// How a declared key is compared with the section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cmp {
+    /// The value as one text.
+    Text,
+    /// A URL list: whitespace-separated entries.
+    Urls,
+    Opt(OptKind),
+}
+
+/// The entries of a package list as DNF reads them: separated by spaces,
+/// tabs, line breaks or commas.
+fn package_entries(k: &inifile::Key) -> Vec<String> {
+    k.pieces
+        .iter()
+        .flat_map(|p| p.split([' ', '\t', ',']))
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether the section's key `k` holds the declared `values`.
+fn same(k: &inifile::Key, values: &[String], cmp: Cmp) -> bool {
+    match cmp {
+        Cmp::Text => k.text() == values[0],
+        Cmp::Urls => k.entries() == values,
+        Cmp::Opt(OptKind::Bool) => observed_bool(&k.text()) == Some(values[0] == "1"),
+        Cmp::Opt(OptKind::Packages) => package_entries(k) == values,
+        Cmp::Opt(OptKind::Int) => k.text().parse::<i64>().ok() == values[0].parse::<i64>().ok(),
+        Cmp::Opt(OptKind::Expire) => {
+            expire_seconds(&k.text()).is_some()
+                && expire_seconds(&k.text()) == expire_seconds(&values[0])
+        }
+        Cmp::Opt(OptKind::Text) => k.text() == values[0],
+    }
+}
+
+/// The values as written to the section: a package list on one line.
+fn written(values: Vec<String>, cmp: Cmp) -> Vec<String> {
+    match cmp {
+        Cmp::Opt(OptKind::Packages) => vec![values.join(" ")],
+        _ => values,
     }
 }
 
@@ -509,9 +879,28 @@ fn read<'a>(
     if let Some(sec) = &section {
         // A key that differs from a managed key only in letter case would
         // make it unclear which of the two a reader uses.
+        let declared: Vec<&str> = OPTION_KEYS
+            .iter()
+            .copied()
+            .filter(|o| spec.options.contains_key(o))
+            .collect();
         for k in &sec.keys {
+            if let Some((own, _)) = ALIASES
+                .iter()
+                .find(|(own, alias)| declared.contains(own) && alias.eq_ignore_ascii_case(&k.name))
+            {
+                return Err(format!(
+                    "{} is not read: section [{}] sets {} under another name DNF also reads \
+                     (line {}); remove that key or manage the repository as a file resource",
+                    spec.file,
+                    spec.name,
+                    own,
+                    k.first + 1
+                ));
+            }
             if MANAGED_KEYS
                 .iter()
+                .chain(declared.iter())
                 .any(|m| *m != k.name && m.eq_ignore_ascii_case(&k.name))
             {
                 return Err(format!(
@@ -533,26 +922,19 @@ fn read<'a>(
 fn compare(spec: &RepoSpec, sec: &Section) -> (Vec<Drift>, Vec<(String, Vec<String>)>) {
     let mut drift = Vec::new();
     let mut sets = Vec::new();
-    for (key, values, is_list) in spec.declared_keys() {
+    for (key, values, cmp) in spec.declared_keys() {
         let found = sec.get(key);
-        let same = match found {
-            None => false,
-            Some(k) if is_list => k.entries() == values,
-            Some(k) if matches!(key, "enabled" | "gpgcheck" | "repo_gpgcheck") => {
-                observed_bool(&k.text()) == Some(values[0] == "1")
-            }
-            Some(k) => k.text() == values[0],
-        };
-        if same {
+        if found.is_some_and(|k| same(k, &values, cmp)) {
             continue;
         }
         let observed = match found {
             None => NOT_SET.to_string(),
-            Some(k) if is_list => k.entries().join(" "),
+            Some(k) if cmp == Cmp::Urls => k.entries().join(" "),
+            Some(k) if cmp == Cmp::Opt(OptKind::Packages) => package_entries(k).join(" "),
             Some(k) => k.text().replace('\n', " "),
         };
         drift.push((field_of(key).to_string(), observed, values.join(" ")));
-        sets.push((key.to_string(), values));
+        sets.push((key.to_string(), written(values, cmp)));
     }
     (drift, sets)
 }
@@ -657,7 +1039,7 @@ fn create(
     let declared: BTreeMap<&str, Vec<String>> = spec
         .declared_keys()
         .into_iter()
-        .map(|(key, values, _)| (key, values))
+        .map(|(key, values, cmp)| (key, written(values, cmp)))
         .collect();
     let mut keys: Vec<(String, Vec<String>)> = Vec::new();
     for key in MANAGED_KEYS {
@@ -667,6 +1049,11 @@ fn create(
                 keys.push((key.to_string(), vec!["1".to_string()]))
             }
             None => {}
+        }
+    }
+    for key in OPTION_KEYS {
+        if let Some(values) = declared.get(key) {
+            keys.push((key.to_string(), values.clone()));
         }
     }
     d.drift
@@ -689,7 +1076,7 @@ fn edit(
     let enables = spec.enabled == Some(true) && enabled_now != Some(true);
     let writes_source = sets
         .iter()
-        .any(|(k, _)| matches!(k.as_str(), "baseurl" | "mirrorlist" | "metalink"));
+        .any(|(k, _)| matches!(k.as_str(), "baseurl" | "mirrorlist" | "metalink" | "proxy"));
     if !checked_after && (enables || writes_source) {
         return Err(format!(
             "refusing to {} the repository {} in {}: its section has no gpgcheck=1; declare \
@@ -1289,6 +1676,252 @@ mod tests {
         let text = format!("[example]\npassword={secret}\npassword={secret}\n");
         let e = decide(&spec(&[("enabled", Value::Bool(false))]), Some(&text)).unwrap_err();
         assert!(!e.contains(secret), "{e}");
+    }
+
+    fn int(n: i64) -> Value {
+        Value::Int(n)
+    }
+
+    fn list(items: &[&str]) -> Value {
+        Value::List(items.iter().map(|i| s(i)).collect())
+    }
+
+    #[test]
+    fn option_rules() {
+        for (pairs, want) in [
+            (vec![("priority", int(0))], "from 1 to 99"),
+            (vec![("priority", int(100))], "from 1 to 99"),
+            (vec![("priority", s("10"))], "from 1 to 99"),
+            (vec![("cost", int(-1))], "from 0 to 1000000"),
+            (vec![("timeout", int(0))], "from 1 to 86400"),
+            (vec![("retries", int(1001))], "from 0 to 1000"),
+            (vec![("module_hotfixes", s("1"))], "must be a boolean"),
+            (vec![("skip_if_unavailable", int(1))], "must be a boolean"),
+            (vec![("countme", s("yes"))], "must be a boolean"),
+            (
+                vec![("metadata_expire", s("6 hours"))],
+                "metadata_expire must be",
+            ),
+            (
+                vec![("metadata_expire", int(-2))],
+                "metadata_expire must be",
+            ),
+            (
+                vec![("metadata_expire", s("1w"))],
+                "metadata_expire must be",
+            ),
+            (vec![("excludepkgs", s("a b"))], "no space"),
+            (vec![("excludepkgs", s("a,b"))], "no space"),
+            (
+                vec![("includepkgs", list(&["ok", "bad\nline"]))],
+                "no space",
+            ),
+            (vec![("excludepkgs", int(1))], "string or a list"),
+            (
+                vec![("proxy", s("ftp://proxy.example.invalid/"))],
+                "must be _none_ or start with",
+            ),
+            (
+                vec![(
+                    "proxy",
+                    s("http://user:synthetic-password@proxy.example.invalid:3128"),
+                )],
+                "proxy credentials are not supported",
+            ),
+            (
+                vec![("proxy", s("http://user@proxy.example.invalid"))],
+                "credentials",
+            ),
+            (vec![("proxy", s("http://"))], "no host"),
+            (vec![("proxy", s(""))], "must not be empty"),
+            (
+                vec![("proxy", s("http://p.example.invalid/ x"))],
+                "printable ASCII",
+            ),
+            (vec![("proxy", int(1))], "must be a string"),
+            (vec![("exclude", s("x"))], "written as excludepkgs"),
+        ] {
+            let mut all = vec![("name", s("x"))];
+            all.extend(pairs);
+            let e = err(&all);
+            assert!(e.contains(want), "{all:?}: {e}");
+            assert!(!e.contains("synthetic-password"), "{e}");
+        }
+        let many: Vec<String> = (0..257).map(|i| format!("p{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert!(err(&[("name", s("x")), ("excludepkgs", list(&many))]).contains("more than 256"));
+        for key in CREDENTIAL_FIELDS {
+            let e = err(&[("name", s("x")), (key, s("synthetic-password"))]);
+            assert!(
+                e.contains("never writes repository credentials"),
+                "{key}: {e}"
+            );
+            assert!(!e.contains("synthetic-password"), "{e}");
+        }
+        // Options alone are something to manage; state absent refuses them.
+        assert!(
+            RepoSpec::check(&map(&[("name", s("x")), ("priority", int(5))]), "r", true).is_ok()
+        );
+        assert!(err(&[
+            ("name", s("x")),
+            ("state", s("absent")),
+            ("priority", int(5))
+        ])
+        .contains("state absent allows only name and file"));
+        // Accepted values.
+        let sp = spec(&[
+            (
+                "excludepkgs",
+                list(&["kernel*", "php-[0-9]*", "foo-1.2-3.el9.x86_64"]),
+            ),
+            ("includepkgs", s("nginx")),
+            ("priority", int(10)),
+            ("cost", int(0)),
+            ("timeout", int(30)),
+            ("retries", int(0)),
+            ("module_hotfixes", Value::Bool(true)),
+            ("skip_if_unavailable", Value::Bool(false)),
+            ("countme", Value::Bool(false)),
+            ("metadata_expire", s("6h")),
+            ("proxy", s("socks5h://[2001:db8::1]:1080")),
+        ]);
+        assert_eq!(sp.options.len(), 11);
+        for (v, want) in [
+            ("never", -1),
+            ("-1", -1),
+            ("90", 90),
+            ("90s", 90),
+            ("2m", 120),
+            ("1h", 3600),
+            ("2d", 172800),
+        ] {
+            assert_eq!(expire_seconds(v), Some(want), "{v}");
+        }
+        for v in ["", "h", "1.5h", "1 h", "-2", "1234567890"] {
+            assert_eq!(expire_seconds(v), None, "{v}");
+        }
+        assert_eq!(check_proxy("_none_"), Ok(()));
+        assert!(spec(&[("metadata_expire", int(-1))])
+            .options
+            .contains_key("metadata_expire"));
+        assert!(
+            spec(&[("excludepkgs", Value::List(vec![]))]).options["excludepkgs"]
+                .values
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn options_are_compared_by_meaning_and_written_in_place() {
+        let text = "# c\n[example]\nname=Example\nbaseurl=https://r.example.invalid/\ngpgcheck=1\nexcludepkgs=kernel*, php*\n  nodejs\npriority=010\nmodule_hotfixes=True\nmetadata_expire=1h\n\n[other]\nexclude=x\nPriority=1\n";
+        let sp = spec(&[
+            ("excludepkgs", list(&["kernel*", "php*", "nodejs"])),
+            ("priority", int(10)),
+            ("module_hotfixes", Value::Bool(true)),
+            ("metadata_expire", s("3600")),
+        ]);
+        let d = go(&sp, Some(text));
+        assert!(d.drift.is_empty(), "{:?}", d.drift);
+        assert_eq!(d.new_content, None);
+        assert!(audit(&sp, Some(text)).unwrap().drift.is_empty());
+        let sp = spec(&[
+            ("excludepkgs", list(&["kernel*"])),
+            ("priority", int(20)),
+            ("cost", int(500)),
+            ("skip_if_unavailable", Value::Bool(true)),
+        ]);
+        let d = go(&sp, Some(text));
+        assert_eq!(
+            d.new_content.as_deref(),
+            Some("# c\n[example]\nname=Example\nbaseurl=https://r.example.invalid/\ngpgcheck=1\nexcludepkgs=kernel*\npriority=20\nmodule_hotfixes=True\nmetadata_expire=1h\ncost=500\nskip_if_unavailable=1\n\n[other]\nexclude=x\nPriority=1\n")
+        );
+        assert_eq!(
+            d.drift,
+            vec![
+                (
+                    "excludepkgs".to_string(),
+                    "kernel* php* nodejs".to_string(),
+                    "kernel*".to_string()
+                ),
+                ("priority".to_string(), "010".to_string(), "20".to_string()),
+                (
+                    "cost".to_string(),
+                    "(not set)".to_string(),
+                    "500".to_string()
+                ),
+                (
+                    "skip_if_unavailable".to_string(),
+                    "(not set)".to_string(),
+                    "1".to_string()
+                ),
+            ]
+        );
+        // Converges.
+        let after = d.new_content.unwrap();
+        assert_eq!(go(&sp, Some(&after)).new_content, None);
+        assert!(audit(&sp, Some(&after)).unwrap().drift.is_empty());
+        // An empty list is written as an empty value and reads back as empty.
+        let sp = spec(&[("excludepkgs", Value::List(vec![]))]);
+        let out = go(&sp, Some(&after)).new_content.unwrap();
+        assert!(out.contains("\nexcludepkgs=\n"), "{out}");
+        assert_eq!(go(&sp, Some(&out)).new_content, None);
+    }
+
+    #[test]
+    fn a_new_section_gets_the_options_after_the_classic_keys() {
+        let sp = spec(&[
+            ("baseurl", s(URL)),
+            ("gpgcheck", Value::Bool(true)),
+            ("proxy", s("http://proxy.example.invalid:3128")),
+            ("excludepkgs", list(&["a*", "b"])),
+            ("priority", int(5)),
+        ]);
+        let d = go(&sp, None);
+        assert_eq!(
+            d.new_content.as_deref(),
+            Some("[example]\nbaseurl=https://repo.example.invalid/el$releasever/$basearch/\nenabled=1\ngpgcheck=1\nexcludepkgs=a* b\npriority=5\nproxy=http://proxy.example.invalid:3128\n")
+        );
+    }
+
+    #[test]
+    fn option_aliases_and_letter_case_twins_are_refused_only_when_declared() {
+        let text = "[example]\ngpgcheck=1\nexclude=a\nPriority=3\n";
+        // Not declared: the file is accepted as before.
+        assert!(decide(&spec(&[("enabled", Value::Bool(false))]), Some(text)).is_ok());
+        let e = decide(&spec(&[("excludepkgs", s("b"))]), Some(text)).unwrap_err();
+        assert!(
+            e.contains("under another name") && e.contains("line 3"),
+            "{e}"
+        );
+        let e = decide(&spec(&[("priority", int(4))]), Some(text)).unwrap_err();
+        assert!(e.contains("letter case") && e.contains("line 4"), "{e}");
+        assert!(audit(&spec(&[("excludepkgs", s("b"))]), Some(text)).is_err());
+    }
+
+    #[test]
+    fn writing_a_proxy_requires_an_explicit_gpgcheck() {
+        let text = "[example]\nbaseurl=https://r.example.invalid/\nenabled=1\n";
+        let e = decide(
+            &spec(&[("proxy", s("http://p.example.invalid:3128"))]),
+            Some(text),
+        )
+        .unwrap_err();
+        assert!(e.contains("no gpgcheck=1"), "{e}");
+        let d = go(
+            &spec(&[
+                ("proxy", s("http://p.example.invalid:3128")),
+                ("gpgcheck", Value::Bool(true)),
+            ]),
+            Some(text),
+        );
+        assert!(d
+            .new_content
+            .unwrap()
+            .contains("proxy=http://p.example.invalid:3128\n"));
+        // Other options do not touch the package source: a note only.
+        let d = go(&spec(&[("priority", int(5))]), Some(text));
+        assert!(d.notes.iter().any(|n| n == NOTE_UNCHECKED));
+        assert!(d.new_content.unwrap().contains("priority=5\n"));
     }
 
     #[test]
