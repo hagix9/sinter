@@ -305,6 +305,40 @@ thread_local! {
     // later calls succeed. TEST_WRITE_CALLS counts the calls of a run.
     pub(crate) static TEST_WRITE_FAIL_CALL: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     pub(crate) static TEST_WRITE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // V19-MIG-20 F-10: a scripted stop signal seen from the n-th signal
+    // check of a run on (1-based), without touching the process-wide
+    // STOP_SIGNAL that other tests share. TEST_SIGNAL_CHECKS counts them.
+    pub(crate) static TEST_SIGNAL_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_SIGNAL_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // V19-MIG-20 F-09: the final flush of the buffered ciphertext file fails
+    // (ENOSPC): the bytes still in the buffer reach the file only there,
+    // outside the write calls that TEST_WRITE_FAIL_CALL counts.
+    pub(crate) static TEST_FLUSH_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a stop signal was received (design §8.5, §12.1). V19-MIG-20 F-10:
+/// checked between the preflight steps and around the confirmation too, not
+/// only while the body is written.
+fn stop_requested() -> bool {
+    #[cfg(test)]
+    {
+        let n = TEST_SIGNAL_CHECKS.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        if TEST_SIGNAL_AT.with(|c| c.get()).is_some_and(|at| n >= at) {
+            return true;
+        }
+    }
+    STOP_SIGNAL.load(Ordering::SeqCst) != 0
+}
+
+/// The refusal of a run stopped by a signal before the artifact exists.
+fn check_stop() -> Result<()> {
+    if stop_requested() {
+        return Err(failed("interrupted by a signal"));
+    }
+    Ok(())
 }
 
 struct Clock {
@@ -322,9 +356,7 @@ impl Clock {
         {
             return Err(failed("interrupted"));
         }
-        if STOP_SIGNAL.load(Ordering::SeqCst) != 0 {
-            return Err(failed("interrupted by a signal"));
-        }
+        check_stop()?;
         if self.started.elapsed().as_secs() > cf::RUN_LIMIT_SECS {
             return Err(failed("the run limit of 4 hours was reached"));
         }
@@ -361,6 +393,10 @@ impl Write for FileOut<'_> {
         Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if TEST_FLUSH_FAIL.with(|c| c.get()) {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        }
         self.f.flush()
     }
 }
@@ -1942,7 +1978,9 @@ impl Engine {
         if cfg.mode == SecretsMode::Encrypt {
             self.recording_check()?;
         }
+        check_stop()?;
         let mut plan = self.collect_plan(cfg, v)?;
+        check_stop()?;
         let mut outcome = CollectOutcome::default();
         for i in &plan.items {
             if let Decision::Exclude { reason, failed } = &i.decision {
@@ -2020,6 +2058,9 @@ impl Engine {
         // MIG-R1 F-08: a host identity is collected only with the source
         // machine-id recorded (the same-host binding of restore needs it).
         self.confirm(cfg, &plan, prompter, fingerprint.as_deref())?;
+        // F-10: a signal received while the operator was asked (the read
+        // restarts under SA_RESTART) ends the run before anything is read.
+        check_stop()?;
         let machine_id = self.machine_id();
         if plan.perm.1 && machine_id.is_none() {
             return Err(preflight(

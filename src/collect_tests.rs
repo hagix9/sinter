@@ -1507,6 +1507,81 @@ fn a_write_error_at_any_point_publishes_nothing() {
     );
 }
 
+/// V19-MIG-20 F-09 (MIG-E audit B-3): a failure after the last write call,
+/// at the flush of the buffered file, the sync before publication or the
+/// no-replace rename, is fatal like a write error: exit 5 (Apply), nothing
+/// published, no temporary file left, no plaintext in the message.
+#[test]
+fn a_flush_sync_or_rename_failure_publishes_nothing() {
+    use crate::securefile::{PublishStep, FAIL_PUBLISH_STEP};
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    TEST_FLUSH_FAIL.with(|c| c.set(true));
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    TEST_FLUSH_FAIL.with(|c| c.set(false));
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Apply, "{}", e.message);
+    assert!(!e.message.contains(CANARY));
+    empty_dir(d.path());
+    for step in [PublishStep::Sync, PublishStep::Rename] {
+        FAIL_PUBLISH_STEP.with(|c| c.set(Some(step)));
+        let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+        let armed = FAIL_PUBLISH_STEP.with(|c| c.replace(None));
+        assert!(
+            armed.is_none(),
+            "{step:?}: the injection point was not reached"
+        );
+        let e = res.result.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Apply, "{step:?}: {}", e.message);
+        assert!(
+            e.message.contains("could not be published"),
+            "{step:?}: {}",
+            e.message
+        );
+        assert!(!e.message.contains(CANARY));
+        empty_dir(d.path());
+    }
+    // Without an injection the same run publishes.
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    assert_eq!(res.result.unwrap().exit, 0);
+}
+
+/// V19-MIG-20 F-10 (MIG-E audit B-4): a stop signal received during the
+/// preflight or while the operator is asked ends the run before anything is
+/// read or written (it was checked only while the body was written).
+#[test]
+fn a_signal_before_or_at_the_confirmation_reads_nothing() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    // Checks: 1 before the preflight, 2 after it, 3 after the confirmation.
+    for (at, asked) in [(1u64, false), (2, false), (3, true)] {
+        TEST_SIGNAL_CHECKS.with(|c| c.set(0));
+        TEST_SIGNAL_AT.with(|c| c.set(Some(at)));
+        let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+        TEST_SIGNAL_AT.with(|c| c.set(None));
+        let e = res.result.as_ref().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Apply, "check {at}: {}", e.message);
+        assert!(
+            e.message.contains("interrupted by a signal"),
+            "{}",
+            e.message
+        );
+        assert_eq!(!res.prompts.is_empty(), asked, "check {at}");
+        assert!(
+            !res.log.iter().any(|c| c.sensitive),
+            "check {at}: a secret was read"
+        );
+        if at == 1 {
+            // Not even the preflight ran.
+            assert!(!res.log.iter().any(|c| c.program == "/usr/bin/find"));
+        }
+        empty_dir(d.path());
+    }
+    TEST_SIGNAL_CHECKS.with(|c| c.set(0));
+}
+
 #[test]
 fn disk_full_timeout_and_interrupt_publish_nothing() {
     let (_g, r, d, out) = setup();
