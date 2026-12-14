@@ -19,6 +19,8 @@ Development line of v1.19.0 (batches 1 and 2); not released, not independently a
 
 ### Changed
 
+- `sinter snapshot diff` reports `same` (exit 0) only when everything was compared; when no compared field differs but something cannot be compared (encrypted artifacts with another ciphertext or on one side only, not-taken-in entries, warnings, associations) the result is `not_determined` (exit 7), never "no differences".
+- Encrypted collection checks the forbidden set (shadow family, configured host keys) with the connection's privilege and each collected file with the file's read identity, so a host key in a root-only directory no longer makes a user's file unreadable; a forbidden-set check that cannot be completed stops the run.
 - Encrypted collection with `--allow-private-keys` refuses when the running sshd does not offer exactly the HostKey set of `sshd -T`; a HostKey path without a file is skipped as sshd skips it; when the keyscan gets no answer it waits 30 s and retries once, after checking that nothing changed meanwhile.
 - `restore-recipe` no longer creates a uid-0 alias account; plan and apply warn about changes below privileged paths; a stop request during the collection preflight reads nothing.
 - docs-site: `css-what` resolved to 8.1 (three moderate advisories).
