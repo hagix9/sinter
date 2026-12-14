@@ -2220,6 +2220,9 @@ fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
     std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
     // Configured (a drop-in not yet reloaded) but not offered.
     let mut t = host();
+    t.fs.as_mut()
+        .unwrap()
+        .put_file(extra, b"sinter-synthetic-test private key\n", 0o600, 0, 0);
     t.program_outputs
         .insert("/usr/sbin/sshd".to_string(), sshd_t(&[stock, extra]));
     serve_host_keys(&mut t, &[stock, extra], &[stock]);
@@ -2292,6 +2295,40 @@ fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
         no_secret_read(&res);
         assert!(!out.exists(), "case {case}");
     }
+    // A default HostKey path `sshd -T` lists but no file exists for (sshd
+    // skips it): not a configured key, collection proceeds; ssh-keygen is
+    // never asked for it.
+    let missing = "/etc/ssh/ssh_host_rsa_key";
+    let mut t = host();
+    t.program_outputs
+        .insert("/usr/sbin/sshd".to_string(), sshd_t(&[missing, stock]));
+    serve_host_keys(&mut t, &[stock], &[stock]);
+    let res = run(t, &cfg);
+    assert_eq!(
+        res.result.as_ref().map(|r| r.exit).ok(),
+        Some(0),
+        "{:?}",
+        res.result.as_ref().err()
+    );
+    assert!(!res.log.iter().any(|c| c.program == "/usr/bin/ssh-keygen"
+        && c.args.last().map(String::as_str) == Some(missing)));
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // Every listed path missing while the daemon offers a key: refused.
+    let mut t = host();
+    t.program_outputs
+        .insert("/usr/sbin/sshd".to_string(), sshd_t(&[missing]));
+    serve_host_keys(&mut t, &[], &[stock]);
+    let res = run(t, &cfg);
+    let e = res.result.as_ref().unwrap_err();
+    assert!(
+        e.message
+            .contains("0 configured but not offered, 1 offered but not configured"),
+        "{}",
+        e.message
+    );
+    no_secret_read(&res);
+    assert!(!out.exists());
     // Without --allow-private-keys neither command runs.
     let cfg0 = config(&["/srv/app"], &[], &out, &r);
     let res = run(host(), &cfg0);

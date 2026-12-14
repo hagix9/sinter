@@ -1568,6 +1568,16 @@ impl Engine {
         let (addr, port) = parse_sshd_listener(o).map_err(|e| refuse(format!("sshd -T: {}", e)))?;
         let mut configured = BTreeSet::new();
         for p in &paths {
+            // `sshd -T` also lists the default HostKey paths when no key file
+            // exists there; sshd itself skips a missing file and serves the
+            // rest. A path that does not exist is therefore not a key the
+            // daemon can serve (measured on Rocky 10 x86_64, cloud-init
+            // ed25519 only). A path that exists but yields no public key is
+            // still a refusal, and a key the daemon serves without a file is
+            // still "offered but not configured".
+            if self.stat_one(p, ReadAs::Connection)?.is_none() {
+                continue;
+            }
             let k = self.observe(&Q::HostKeyPublic(p.clone()), ReadAs::Connection)?;
             let key = parse_keygen_public(&k)
                 .map_err(|e| refuse(format!("the HostKey {}: {}", show(p), e)))?;
