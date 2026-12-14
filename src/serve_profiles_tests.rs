@@ -582,7 +582,15 @@ fn init_and_rotate_key_of_a_named_profile() {
     assert_eq!(p.cfg.profile.enabled, Some(false));
     assert_eq!(p.cfg.api_key_file, e.p("tunnels/keys/prod/runtime-key"));
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&dir.profile_path("prod")), 0o644);
+    // Without a service user (this non-root path) the profile is created
+    // with mode 0644 under the caller's umask, which may only take bits
+    // away: 0644 under umask 022, 0600 under umask 077 (v1.18.1 P75-N03).
+    // Either way it is owner-readable and -writable, has no other bit than
+    // 0644 and is not group/other writable (the load check). The root path
+    // sets 0644 exactly through the descriptor (`publish_new_owned`).
+    let profile_mode = mode(&dir.profile_path("prod"));
+    assert_eq!(profile_mode & 0o600, 0o600, "{profile_mode:o}");
+    assert_eq!(profile_mode & !0o644, 0, "{profile_mode:o}");
     assert_eq!(mode(&e.p("tunnels/keys/prod/runtime-key")), 0o600);
     assert_eq!(mode(&e.p("tunnels/keys/prod")), 0o700);
     assert_eq!(mode(&e.p("tunnels/keys")), 0o755);
