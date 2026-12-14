@@ -180,6 +180,15 @@ sinter discover web1 --sudo \
   ホームディレクトリの所有者と一致すること。違反したエントリは拒否します。
 - 対象外: SSH agent のソケット、実行中のセッション、メモリ上の鍵、ハードウェア
   トークン内部の鍵。
+- *v1.19.0 から*、`--allow-private-keys` は、sshd の設定が示すホスト鍵と、稼働中の sshd が
+  提示する鍵が完全に一致することも確かめます（ターゲット上の `ssh-keygen -y` で公開鍵を
+  導き、`sshd -T` が示す待ち受けに `ssh-keyscan` で問い合わせます）。設定にあるのに
+  提示されない鍵（HostKey を変えたあと sshd を reload していない）や、提示されるのに設定に
+  ない鍵があれば、何も読む前に収集を拒否します。sshd を reload してからやり直してください。
+  OpenSSH 9.8 以降では、直前の問い合わせでコントローラのアドレスが `PerSourcePenalties`
+  の対象になることがあります。問い合わせに応答がなければ、30 秒待ち、何も変わっていない
+  ことを確かめてから 1 回だけ問い合わせ直し、それでも応答がなければ拒否します。この
+  再試行は実機ではまだ確認していません。
 
 ## SSH ホスト鍵（同じサーバーに限る）
 
@@ -352,6 +361,11 @@ sinter apply --inventory hosts.yaml ./restore-web1/restore.yaml --sudo   # 再�
   **NEW PRIVILEGED PATHS**（`/root`、`/etc/sudoers*`、`authorized_keys*`、`/etc/ssh`、
   `/etc/pam.d`、`/etc/systemd`、cron、`/etc/profile.d`、`/etc/ld.so.*` の下のパスと
   uid 0 のユーザー）が並びます。まずここを確認してください。
+  *v1.19.0 から*、名前が `root` でない uid 0 のアカウントを通常のユーザーとして出力する
+  ことはありません。`ACCOUNTS NOT RESTORED` の下、stderr、レポート
+  （`uid0_alias_not_restored`）に示します。また、どのレシピでも `plan` と `apply` は、
+  こうした特権のある場所の下の変更と、特権グループへのユーザーの追加ごとに警告を出します。
+  警告はパスではなく場所（例: `/etc/sudoers.d`）を示します。
 - **既存のデータを守ります。** ファイル、ディレクトリ、リンクはすべて
   `on_conflict: refuse` で出力します。ターゲットに異なる対象が既にあると、`plan` は
   競合を報告し、`apply` はそれを変更しません。`--allow-overwrite` を付けると

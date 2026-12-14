@@ -1,6 +1,6 @@
 ---
 title: CLI Reference
-description: sinter validate, plan, apply, audit, mcp, serve, secrets, skills, plugin, approve, approvals, discover — flags and exit codes.
+description: sinter validate, plan, apply, audit, mcp, serve, secrets, skills, plugin, approve, approvals, discover, snapshot — flags and exit codes.
 ---
 
 ```text
@@ -16,9 +16,13 @@ Commands:
   secrets    Encrypt, decrypt and list secret files (standard age format)
   skills     Manage the local Skills registry served by `sinter mcp --skills`
   plugin     Show, check, install and remove the Resource Plugins of this controller
+  vars       Show where each variable of a run comes from (DESIGN §19.6). Read-only
   approve    Approve an approval request on this terminal (DESIGN §43.4)
   approvals  List approvals of this controller account and their state
-  discover   Read one host's state into a candidate recipe (DESIGN §46). Read-only
+  runner     Execute approved tunnel applies (ADR 0005 W2; Linux with systemd)
+  runs       Show runs of the operate store, sign cancellations, export the ledger head (ADR 0005 §4.5, §6)
+  discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
+  snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
   help       Print this message or the help of the given subcommand(s)
 ```
 
@@ -31,8 +35,10 @@ subcommand, and [Resource Plugins](/en/reference/resource-plugins/#install-a-plu
 [ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/), and its named
 profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
 in [Multiple tunnels](/en/guides/multi-tunnel/); `approve` and
-`approvals` (from v1.15.0), `discover` (from v1.15.0) and `skills` (since v1.17.0)
-have their own sections below. `help` prints the list above or the help of a
+`approvals` (from v1.15.0), `discover` (from v1.15.0), `snapshot` (since v1.19.0)
+and `skills` (since v1.17.0) have their own sections below. `vars`, `runner` and
+`runs` are described with [environments](#environments-and-command-line-variables)
+and in [Tunnel apply](/en/guides/tunnel-apply/). `help` prints the list above or the help of a
 subcommand.
 
 `sinter --version` prints the version (e.g. `sinter 1.18.1`).
@@ -171,6 +177,19 @@ types are unchanged.
   terminal and asks for the first 16 hex digits of its content digest. It
   writes one approval per request (default 30 minutes, at most 24 hours) and
   prints its id. It refuses without a terminal.
+  *Since v1.19.0* the value to type is shown on its own line after the full
+  digest:
+
+  ```text
+  content digest: 0123456789abcdef…(64 hex digits)
+  confirmation value: 0123456789abcdef (the first 16 hex digits of the content digest shown in full above)
+  type the confirmation value (the first 16 hex digits of the content digest) to approve:
+  ```
+
+  Showing the value approves nothing: you still type it, and the comparison,
+  the approval record and JSON output are unchanged. `sinter approve --sign`,
+  `--cosign` and `--show` of [Tunnel apply](/en/guides/tunnel-apply/) print
+  the same `confirmation value:` line after the rendering.
 - `sinter apply <recipe> --approval <id>` (one per host) checks and spends the
   approvals before contacting any host, re-plans read-only, and stops before
   any change if the result differs from what was approved.
@@ -234,7 +253,7 @@ Recovery after a cut connection is never guaranteed.
 
 ## discover (since v1.15.0)
 
-`sinter discover (--host H | <selector>) --output <file.yaml> [--include-path <abs path>]… [--profile packages,units,accounts,files] [--sudo] [connection options]`
+`sinter discover (--host H | <selector>) --output <file.yaml> [--include-path <abs path>]… [--profile packages,units,accounts,files[,unit-config,package-config]] [--snapshot <file.json>] [--inventory-candidate <file.yaml>] [--sudo] [connection options]`
 
 Reads one host's state into a **candidate** recipe. It never plans or
 applies: the connection is read-only (no mutation is possible), and the
@@ -294,6 +313,26 @@ candidate is not applied anywhere. Review it, then run `validate`, `plan` and
 - Not an MCP tool. Real-host forms (apt-mark, systemctl, getent, login.defs,
   dd) are not measured yet.
 
+### Configuration of units and packages, inventory candidate (*since v1.19.0*)
+
+Two opt-in profiles and one option. The default run (`--profile` left out,
+which means `packages,units,accounts,files`) is unchanged: these run only when
+you name them, for example `--profile packages,units,files,unit-config,package-config`.
+
+| Option | What it adds |
+|---|---|
+| `--profile …,unit-config` | Needs `units`. For each service or timer the `units` profile took in, `systemctl show --property=FragmentPath,DropInPaths` (read-only). A unit file in `/etc/systemd/system/` and a drop-in directly in `/etc/systemd/system/<unit>.d/*.conf` become `file` candidates, through the same secret and size checks as `--include-path`. Vendor (`/usr/lib/systemd/system`), runtime (`/run/systemd`) and other places are recorded, not taken in. No handler is generated: the provenance names a `handler_candidate` ("systemctl daemon-reload, then restart the unit") for you to add if you want it. `EnvironmentFile=` is not followed (one `unconfirmed` record and a warning per unit). |
+| `--profile …,package-config` | Needs `packages` or `files`. **Debian and Ubuntu only.** Reads each manual package's conffiles (`dpkg-query -W` with `${Conffiles}`) and the owner of each `--include-path` (`dpkg-query -S`); Sinter compares the file with the package's recorded digest in memory and takes in only a conffile **changed from the package** (`package_modified`). Anything it cannot decide is `unconfirmed`, never "unchanged". Secret-like names and files others cannot read are not read at all. On Rocky Linux, RHEL and AlmaLinux the profile is reported unsupported and runs no `rpm` or `dpkg` command. |
+| `--inventory-candidate <file>` | Writes a one-host inventory YAML for review (mode 0600, must not exist): the host label and only what you gave (`--host` / inventory address, `--port`, `--user`); nothing from `~/.ssh/config`, no `identity_files`, `known_hosts` or secret; OS facts as comments. It is loaded back before it is written and never used by any command until you name it with `--inventory`. Not with `--secrets preview`. |
+
+With an association profile, the provenance and the snapshot get one more
+top-level key, `associations` (kind, owner, path, role, state, whether a
+candidate was made, and why not; never file content or digests). The RPM list
+of user-installed packages is still not collected on the Red Hat family
+(`unsupported profile packages`). Not measured on real hosts yet: the
+`dpkg-query` answers on Debian 12/13 and Ubuntu 24.04/26.04, the
+`systemctl show` answers for vendor, linked and masked units.
+
 ### Encrypted collection (*v1.18.0+*)
 
 *Released in v1.18.0. On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)).* With `--secrets encrypt`,
@@ -318,7 +357,7 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 | `--include-secret <abs path>` | A file or a directory (walked recursively, depth ≤ 16); repeatable, ≤ 128. UTF-8, spaces and non-ASCII allowed, no globs. |
 | `--exclude-secret <glob>` | Relative to the roots (`*`, `?`, `[…]` inside one component, `**` as a whole component); repeatable, ≤ 128; exclusion wins. |
 | `--include-password-hash <user>` | A local user whose password hash and aging fields are collected (one `getent -s files shadow` record); repeatable, ≤ 64. |
-| `--allow-private-keys` | Permit private keys (SSH user keys and other private-key files). Without it a named key refuses the run and a key inside a directory is excluded. Needs a root login or `--sudo`: the sshd host key set is read with `sshd -T`, and the run is refused when it cannot be read. |
+| `--allow-private-keys` | Permit private keys (SSH user keys and other private-key files). Without it a named key refuses the run and a key inside a directory is excluded. Needs a root login or `--sudo`: the sshd host key set is read with `sshd -T`, and the run is refused when it cannot be read. *Since v1.19.0* the configured host keys must also be exactly the keys the running sshd offers (`ssh-keygen -y` on the target, `ssh-keyscan` of the listener `sshd -T` names); otherwise the run is refused before anything is read (reload sshd after a HostKey change). If the keyscan gets no answer at all, Sinter waits 30 seconds, checks that nothing changed, and asks once more. |
 | `--allow-host-keys` | Permit SSH host private keys; also needs `--allow-private-keys`, `--secret-purpose restore` and an inventory host name (not `--host`). Same-server migration or recovery only. |
 | `--secret-purpose restore\|deploy` | Required with `preview` and `encrypt`. `restore`: the same server (migration or recovery). `deploy`: a new, different server; its artifact never yields host-key or user password entries at restore. |
 | `--recipient <age1…>`, `--recipients-file <file>` | Explicit age recipients only, 1–16 (no `recipients.txt` search). For every encrypted collection every recipient must be listed in the root-owned `/etc/sinter/discover-recipients` (macOS `/private/etc/sinter/discover-recipients`); without the file the run is refused before contact. |
@@ -341,6 +380,38 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
   artifact's directory for `restore-recipe --expect-sha256`.
 - Not an MCP tool, not reachable through `sinter serve`, the tunnel or Tunnel
   apply.
+
+## snapshot (since v1.19.0)
+
+```sh
+sinter snapshot verify  <FILE>
+sinter snapshot explain <FILE> [--format text|json]
+sinter snapshot render  <FILE> --output <PATH>
+```
+
+Work with a snapshot written by `sinter discover --snapshot <FILE>` (schema
+`sinter-discover-snapshot/1`) **without contacting any host**. None of the
+three decrypts an artifact or applies anything, and none is an MCP tool. A
+discover snapshot is unrelated to the Skills snapshots of `sinter skills`.
+
+Every command first checks the file strictly: a regular file you own, not
+writable by group or others, one link, at most 64 MiB, not a symbolic link
+(final component); strict JSON (no duplicate keys, no trailing data); the
+schema first (a snapshot of another schema is refused: use the Sinter version
+that wrote it, or write a new one); every resource checked again as discover
+checks it (names, paths, modes, link targets, template syntax, secret-like
+names, and the secret classifier on file content), because a snapshot is
+untrusted input once it leaves discover. Fix the mode with `chmod 600 FILE`.
+
+| Command | What it does | Exit |
+|---|---|---|
+| `verify FILE` | The checks above, then each linked encrypted artifact found **beside the snapshot**: the age header (no decryption), the ciphertext SHA-256 and the sidecar. An artifact stored elsewhere is reported `NOT CHECKED` with the value for `restore-recipe --expect-sha256`. Writes nothing. | 0 valid, 2 invalid or refused, 5 read failure |
+| `explain FILE [--format text\|json]` | A summary: schema, the Sinter version that wrote it, the SHA-256, host label (never an address), collection time, OS facts, packages, units, groups, users, files (mode, owner and content size only, never content), directories, links, what was not taken in and why (with counts), warnings, linked artifacts by id, and the next step. Text that looks secret is shown as `<withheld: secret-like text>`. JSON schema `sinter-discover-snapshot-explain/1`. | 0 shown, 2 invalid, 5 read failure |
+| `render FILE --output PATH` | Writes the candidate recipe with the same writer as `discover --output`, headed as a candidate that was not applied, with the snapshot's SHA-256 and one comment line per linked artifact (restore it with `sinter secrets restore-recipe --expect-sha256`). The text is loaded back before it is written; the file is new (mode 0600) and nothing is ever overwritten. No `.age` file is copied. | 0 written, 2 invalid snapshot or output refused, 4 did not load back (nothing written), 5 write failure |
+
+A snapshot is not signed: its SHA-256 detects damage or substitution only if
+you keep the digest somewhere else. Several snapshots at once, `--output-dir`,
+a comparison (`diff`) and a Japanese `explain` are not available.
 
 ## secrets
 
@@ -604,10 +675,46 @@ sinter audit nginx.yaml @web,@db
 | `web01`, `host:web01` | the host `web01`, never a group |
 | `@web`, `group:web` | the hosts of the group `web`, never a host |
 | `web01 @db`, `web01,@db` | both; a host reached twice runs once |
+| `@all` | every host of the inventory (*since v1.19.0*) |
 
 A name that is both a host and a group is exit 2 without a prefix. There are no
 patterns, exclusions or implicit "all": use
-[`--limit`](#limiting-a-run) for patterns. What it does depends on the recipe:
+[`--limit`](#limiting-a-run) for patterns.
+
+**Every host: `@all`.** *Since v1.19.0.* Only the exact item `@all` selects
+every host of the inventory; leaving the selector out never does.
+
+```sh
+sinter plan  site.yaml @all
+sinter apply site.yaml @all
+```
+
+| Written | Meaning |
+|---------|---------|
+| `@all` | every inventory host |
+| `all`, `host:all` | the host called `all` (exit 2 if there is none; for `all` the message suggests `@all`) |
+| `group:all` | the group called `all` |
+| `@ALL`, `@All` | a group of that name (names compare exactly) |
+| `@all*`, `@*`, `*` | refused (no patterns) |
+| no selector, empty, `,` | unchanged: no host is selected by a selector |
+
+`@all` follows every other selector rule below: with `targets` it narrows to
+them and never widens, a bundle's recipe without `targets` is still exit 2,
+and `@all` with `--host` or `--limit` is exit 2. If the inventory defines a
+group named `all`, `@all` is refused as ambiguous (exit 2); write `group:all`
+for that group, or rename it to use `@all`. A project file's
+`default_target` may not contain `@all`: every host is selected only by a
+command line that says so. `discover` (one host) and `--limit` do not take
+`@all`.
+
+**Several selector arguments.** The first argument is always the recipe; every
+further argument is a selector (`sinter plan site.yaml @web @db web01`). An
+item that looks like a recipe file (`other.yaml`) and is not an inventory host
+is refused with the hint "only the first argument is a recipe, every further
+argument is a selector"; run several recipes as a [bundle](#bundles). An
+unknown name close to a defined one gets `did you mean web01?`.
+
+What it does depends on the recipe:
 
 | Recipe | Result |
 |--------|--------|
@@ -1276,6 +1383,47 @@ environment variables are not expanded.
 
 What is in effect is shown first (`config:`, `recipe:`, `inventory:`, `vars:`, `backup store:`), on
 stderr with `--format json`, whose document has a `resolved` object.
+
+### Defaults for options
+
+*Since v1.19.0.* A `defaults` map (TOML: a `[defaults]` table) sets a few
+options you would otherwise repeat:
+
+```text
+# sinter.yaml
+version: 1
+inventory: ./hosts.yaml
+defaults:
+  user: deploy          # SSH login name
+  port: 2222            # 1-65535
+  no_ssh_config: true
+  format: json          # text or json
+  verbose: true
+  strict_vars: true     # the same as the top-level strict_vars (keep one)
+```
+
+- **Only these six keys.** They apply to `validate`, `plan`, `apply`,
+  `audit` and `vars explain` where the option exists. Anything that grants
+  privilege, approves, names keys or host keys, selects hosts, an environment
+  or a recipe, or loosens a check cannot be a default: `sudo`, `yes`,
+  `approval`, `identity`, `known_hosts`, `host`, `limit`, `selector`, `env`,
+  `var`, `vars_file` and the like are refused, each with what to use instead
+  (`inventory` is the top-level field, `selector` is `default_target`). Any
+  other key, a wrong type or value, or `strict_vars` both at the top level and
+  in `defaults` is exit 2 before anything is read or contacted.
+- **Precedence**, strongest first: the option on the command line (`-u`,
+  `-p`, `--no-ssh-config`, `--format`, also `--format text`, `--verbose`,
+  `--strict-vars`); for `user` and `port`, the inventory host's own `user` /
+  `port`; `defaults`; the OpenSSH client configuration (`ssh -G`, unless
+  `no_ssh_config`); built-in defaults. A project-wide default never overrides
+  what the inventory says about one host.
+- A boolean default can only switch an option on; there is no `--no-verbose`
+  or similar. To run with the built-in values, use `--no-config` (it ignores
+  the whole project file, defaults included).
+- The defaults a run took are shown first, with the other settings:
+  `defaults: user=deploy, port=2222 (defaults of the project file; …)`, on
+  stderr with `--format json`, where `resolved.defaults` holds them (string
+  values) only when one is in effect.
 
 ## Partial runs
 

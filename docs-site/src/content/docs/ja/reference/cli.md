@@ -1,6 +1,6 @@
 ---
 title: CLI リファレンス
-description: sinter validate、plan、apply、audit、mcp、serve、secrets、skills、plugin、approve、approvals、discover — フラグと終了コード。
+description: sinter validate、plan、apply、audit、mcp、serve、secrets、skills、plugin、approve、approvals、discover、snapshot — フラグと終了コード。
 ---
 
 ```text
@@ -16,9 +16,13 @@ Commands:
   secrets    Encrypt, decrypt and list secret files (standard age format)
   skills     Manage the local Skills registry served by `sinter mcp --skills`
   plugin     Show, check, install and remove the Resource Plugins of this controller
+  vars       Show where each variable of a run comes from (DESIGN §19.6). Read-only
   approve    Approve an approval request on this terminal (DESIGN §43.4)
   approvals  List approvals of this controller account and their state
-  discover   Read one host's state into a candidate recipe (DESIGN §46). Read-only
+  runner     Execute approved tunnel applies (ADR 0005 W2; Linux with systemd)
+  runs       Show runs of the operate store, sign cancellations, export the ledger head (ADR 0005 §4.5, §6)
+  discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
+  snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
   help       Print this message or the help of the given subcommand(s)
 ```
 
@@ -27,8 +31,8 @@ Commands:
 `sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）、`describe`（v1.18.0 から）については
 [Resource Plugins](/ja/reference/resource-plugins/#プラグインをインストールする)を参照してください。
 `sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
-`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`skills`（v1.17.0 から）は
-このページの下の各節で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
+`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot`（v1.19.0 から）、`skills`（v1.17.0 から）は
+このページの下の各節で説明します。`vars`、`runner`、`runs` は [環境とコマンドラインの変数](#環境とコマンドラインの変数) と [Tunnel apply](/ja/guides/tunnel-apply/) で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
 `sinter --version` はバージョンを表示します（例: `sinter 1.18.1`）。
 
@@ -152,6 +156,15 @@ compliant または drift です。そこにあるシンボリックリンクや
 
 - `sinter plan <recipe> --approval-request <dir>` は、ホストごとに `<dir>/<host>.request.json` を書きます。
 - `sinter approve <request> [--expires <分>]` は、端末に要求を表示し、内容の digest の先頭 16 桁を入力させます。要求 1 つにつき承認を 1 つ書き（既定 30 分、最大 24 時間）、その id を表示します。端末が無ければ拒否します。
+  *v1.19.0 から*、入力する値を、digest の全体の後に独立した行で示します。
+
+  ```text
+  content digest: 0123456789abcdef…(64 hex digits)
+  confirmation value: 0123456789abcdef (the first 16 hex digits of the content digest shown in full above)
+  type the confirmation value (the first 16 hex digits of the content digest) to approve:
+  ```
+
+  値を表示しても承認したことにはなりません。入力は従来どおり必要で、照合、承認の記録、JSON の出力は変わりません。[Tunnel apply](/ja/guides/tunnel-apply/) の `sinter approve --sign`、`--cosign`、`--show` も、表示の後に同じ `confirmation value:` の行を出します。
 - `sinter apply <recipe> --approval <id>`（ホストごとに 1 つ）は、どのホストにも接続する前に承認を検査して使用済みにし、読み取り専用で plan をやり直し、承認した内容と違えば何も変えずに止まります。
 - *v1.18.0 から*、すべての承認は、plan のオプションに関係なく、環境とホストのすべての変数（レシピの既定値、bundle の `vars`、環境ファイルと変数ファイル、`--var`。使われない変数も含む。鍵付きの digest だけ）と、読んだ変数ファイルを拘束します。違う値・層・ファイル（コメントだけの編集も）・環境での `apply --approval` は、接続の前に exit 2 `approval_vars_mismatch` になり、承認は使われずに残ります。メッセージは違った sensitive でない変数の名前だけを示し、値は示しません。レシピの既定値と同じ値の `--var` も由来が違うので、plan と承認のやり直しが必要です。古い Sinter の承認と要求は拒否します。
 - *v1.18.0（AB1）から*、承認は資源ごとに、適用する内容（評価後の値と型、パスや名前、template の描画結果、`source` と秘密のバイト、読んだ facts）と変更の有無も拘束します。`apply --approval` は各資源の変更の直前に照合し、違えば値を示さずに exit 5 `approved_plan_mismatch: <id>: <分類>` で止まります（その資源には何も変更しません）。承認時に不明だった資源は実行せず、変更なしで承認された資源は変更せず、承認されていない handler は動きません。標準エラーと承認の ledger の `approved_plan_mismatch` は変更済み（`changed`）と未実行（`not_run`）を分けて示し、未実行を成功とは示しません（JSON では拒否された資源が失敗、後の資源が未実行として出ます）。
@@ -164,7 +177,7 @@ compliant または drift です。そこにあるシンボリックリンクや
 
 ## discover（v1.15.0 から）
 
-`sinter discover (--host H | <selector>) --output <file.yaml> [--include-path <abs path>]… [--profile packages,units,accounts,files] [--sudo] [接続オプション]`
+`sinter discover (--host H | <selector>) --output <file.yaml> [--include-path <abs path>]… [--profile packages,units,accounts,files[,unit-config,package-config]] [--snapshot <file.json>] [--inventory-candidate <file.yaml>] [--sudo] [接続オプション]`
 
 1 台のホストの状態を読み取り、**候補**のレシピを作ります。plan も apply も
 実行しません。接続は読み取り専用（変更はできない）で、候補はどこにも適用
@@ -214,6 +227,18 @@ compliant または drift です。そこにあるシンボリックリンクや
 - MCP のツールではありません。実機での形式（apt-mark、systemctl、getent、
   login.defs、dd）はまだ測定していません。
 
+### unit とパッケージの設定、インベントリ候補（*v1.19.0 から*）
+
+opt-in のプロファイル 2 つとオプション 1 つです。既定の実行（`--profile` を省略すると `packages,units,accounts,files`）は変わりません。名前を指定したときだけ動きます（例: `--profile packages,units,files,unit-config,package-config`）。
+
+| オプション | 追加されるもの |
+|---|---|
+| `--profile …,unit-config` | `units` が必要です。`units` プロファイルが取り込んだ service と timer ごとに、`systemctl show --property=FragmentPath,DropInPaths`（読み取り専用）を実行します。`/etc/systemd/system/` の unit ファイルと、`/etc/systemd/system/<unit>.d/*.conf` の直下の drop-in は、`--include-path` と同じ秘密情報・サイズの検査を通して `file` の候補になります。vendor（`/usr/lib/systemd/system`）、runtime（`/run/systemd`）、その他の場所は記録だけで、取り込みません。handler は生成しません。provenance に `handler_candidate`（「systemctl daemon-reload, then restart the unit」）を示すので、必要なら自分で追加します。`EnvironmentFile=` はたどりません（unit ごとに `unconfirmed` の記録と警告を 1 つ出します）。 |
+| `--profile …,package-config` | `packages` か `files` が必要です。**Debian と Ubuntu だけ**です。手動インストールのパッケージごとに conffile（`dpkg-query -W` の `${Conffiles}`）を、`--include-path` ごとに所有パッケージ（`dpkg-query -S`）を読みます。Sinter はファイルとパッケージに記録された digest をメモリ上で比べ、**パッケージから変更された** conffile（`package_modified`）だけを取り込みます。判定できないものは「変更なし」ではなく `unconfirmed` です。秘密情報らしい名前のファイルと、others が読めないファイルは読みもしません。Rocky Linux、RHEL、AlmaLinux ではこのプロファイルを unsupported と報告し、`rpm` や `dpkg` のコマンドは実行しません。 |
+| `--inventory-candidate <file>` | 確認用に、1 台分のインベントリ YAML を書きます（モード 0600、存在してはならない）。ホストのラベルと、指定したもの（`--host` かインベントリのアドレス、`--port`、`--user`）だけを書きます。`~/.ssh/config` の内容、`identity_files`、`known_hosts`、秘密情報は書きません。OS の facts はコメントで書きます。書く前に読み直して検査し、`--inventory` で指定するまで、どのコマンドも使いません。`--secrets preview` とは併用できません。 |
+
+関連付けのプロファイルを使うと、provenance と snapshot の最上位に `associations` キーが 1 つ増えます（種類、所有者、パス、役割、状態、候補にしたか、しなかった理由。ファイルの内容や digest は入りません）。Red Hat 系でユーザーがインストールした RPM の一覧は、引き続き収集しません（`unsupported profile packages`）。実機ではまだ測定していません: Debian 12/13 と Ubuntu 24.04/26.04 での `dpkg-query` の応答、vendor・link・masked の unit での `systemctl show` の応答。
+
 ### 暗号化収集（*v1.18.0 から*）
 
 *v1.18.0 で公開。公開している linux-x86_64 版では、暗号化収集と失効の柵は、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。* `--secrets encrypt` を付けると、discover は指定した
@@ -236,7 +261,7 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 | `--include-secret <abs path>` | ファイルまたはディレクトリ（再帰的に走査、深さ 16 まで）。繰り返し指定可、最大 128。UTF-8、空白と非 ASCII 可、glob は不可。 |
 | `--exclude-secret <glob>` | ルートからの相対（1 つの成分の中の `*`、`?`、`[…]`、成分全体としての `**`）。繰り返し指定可、最大 128。除外が優先。 |
 | `--include-password-hash <user>` | パスワードハッシュと有効期限の欄を収集するローカルユーザー（`getent -s files shadow` の 1 レコード）。繰り返し指定可、最大 64。 |
-| `--allow-private-keys` | 秘密鍵（SSH のユーザー鍵とその他の秘密鍵ファイル）を許可します。ないと、明示した鍵は実行を拒否し、ディレクトリ内の鍵は除外します。root でのログインか `--sudo` が必要です（sshd のホスト鍵の集合を `sshd -T` で読み、読めなければ実行を拒否します）。 |
+| `--allow-private-keys` | 秘密鍵（SSH のユーザー鍵とその他の秘密鍵ファイル）を許可します。ないと、明示した鍵は実行を拒否し、ディレクトリ内の鍵は除外します。root でのログインか `--sudo` が必要です（sshd のホスト鍵の集合を `sshd -T` で読み、読めなければ実行を拒否します）。*v1.19.0 から*、設定したホスト鍵が、稼働中の sshd が提示する鍵と完全に一致することも必要です（ターゲット上の `ssh-keygen -y` と、`sshd -T` が示す待ち受けへの `ssh-keyscan`）。一致しなければ、何も読む前に拒否します（HostKey を変えたら sshd を reload してください）。keyscan がまったく応答しなかった場合は、30 秒待ち、何も変わっていないことを確かめてから、もう 1 回だけ問い合わせます。 |
 | `--allow-host-keys` | SSH ホスト秘密鍵を許可します。`--allow-private-keys`、`--secret-purpose restore`、インベントリのホスト名（`--host` は不可）も必要です。同じサーバーの移行・復旧専用。 |
 | `--secret-purpose restore\|deploy` | `preview` と `encrypt` で必須。`restore`: 同じサーバー（移行・復旧）。`deploy`: 別の新しいサーバー。その成果物から復元時にホスト鍵やユーザーのパスワードのエントリが出ることはありません。 |
 | `--recipient <age1…>`、`--recipients-file <file>` | 明示した age recipient だけ（1–16。`recipients.txt` は探しません）。すべての暗号化収集で、すべての recipient が root 所有の `/etc/sinter/discover-recipients`（macOS は `/private/etc/sinter/discover-recipients`）に載っている必要があります。ファイルがなければ接続前に拒否します。 |
@@ -255,6 +280,26 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 - 成果物の暗号文の SHA-256 を表示します。`restore-recipe --expect-sha256` のために、
   成果物のディレクトリとは別の場所に記録してください。
 - MCP のツールではなく、`sinter serve`、トンネル、Tunnel apply からも使えません。
+
+## snapshot（v1.19.0 から）
+
+```sh
+sinter snapshot verify  <FILE>
+sinter snapshot explain <FILE> [--format text|json]
+sinter snapshot render  <FILE> --output <PATH>
+```
+
+`sinter discover --snapshot <FILE>` が書いた snapshot（スキーマ `sinter-discover-snapshot/1`）を、**どのホストにも接続せずに** 扱います。3 つとも成果物を復号せず、何も適用せず、MCP のツールでもありません。discover の snapshot は、`sinter skills` の Skills の snapshot とは別物です。
+
+どのコマンドも、最初にファイルを厳格に検査します。自分が所有する通常ファイルで、group と others が書き込めず、リンクは 1 つ、64 MiB 以下、シンボリックリンクでないこと（最後の成分）。厳格な JSON（重複キーや後続のデータは不可）。スキーマを最初に検査します（別のスキーマの snapshot は拒否します。書いた版の Sinter を使うか、新しく書き直してください）。discover の外に出た snapshot は信頼できない入力なので、すべてのリソースを discover と同じ規則で検査し直します（名前、パス、モード、リンク先、テンプレート構文、秘密情報らしい名前、ファイル内容への秘密情報の判定）。モードは `chmod 600 FILE` で直します。
+
+| コマンド | 内容 | 終了コード |
+|---|---|---|
+| `verify FILE` | 上の検査のあと、**snapshot と同じディレクトリにある** 暗号化成果物を検査します（age ヘッダ（復号はしない）、暗号文の SHA-256、sidecar）。別の場所に置いた成果物は `NOT CHECKED` と表示し、`restore-recipe --expect-sha256` に使う値を示します。何も書きません。 | 0 正しい、2 不正または拒否、5 読み取りの失敗 |
+| `explain FILE [--format text\|json]` | 要約を表示します。スキーマ、書いた Sinter の版、SHA-256、ホストのラベル（アドレスは出さない）、収集時刻、OS の facts、パッケージ、unit、グループ、ユーザー、ファイル（モード、所有者、内容のサイズだけ。内容は出さない）、ディレクトリ、リンク、取り込まなかったものと理由（件数つき）、警告、成果物の id、次の手順。秘密情報らしい文字列は `<withheld: secret-like text>` と表示します。JSON のスキーマは `sinter-discover-snapshot-explain/1`。出力は英語だけです。 | 0 表示した、2 不正、5 読み取りの失敗 |
+| `render FILE --output PATH` | `discover --output` と同じ生成処理でレシピ候補を書きます。先頭に、適用していない候補であること、snapshot の SHA-256、成果物ごとのコメント行（`sinter secrets restore-recipe --expect-sha256` で復元する）を書きます。書く前に読み直して検査し、新しいファイル（モード 0600）として書きます。上書きはしません。`.age` ファイルはコピーしません。 | 0 書いた、2 snapshot が不正または出力先を拒否、4 読み直しに失敗（何も書かない）、5 書き込みの失敗 |
+
+snapshot には署名がありません。SHA-256 で破損や差し替えを検出できるのは、その値を別の場所に記録しておいた場合だけです。複数の snapshot の一括処理、`--output-dir`、比較（`diff`）、日本語の `explain` はありません。
 
 ## secrets
 
@@ -513,9 +558,32 @@ sinter audit nginx.yaml @web,@db
 | `web01`、`host:web01` | ホスト `web01`。グループにはなりません |
 | `@web`、`group:web` | グループ `web` のホスト。ホストにはなりません |
 | `web01 @db`、`web01,@db` | その両方。同じホストは 1 回だけ実行します |
+| `@all` | インベントリのすべてのホスト（*v1.19.0 から*） |
 
 ホストとグループの両方にある名前は、接頭辞がなければ exit 2 です。パターン、除外、暗黙の「全台」はありません。パターンは
-[`--limit`](#実行の絞り込み) を使います。動作はレシピによって変わります。
+[`--limit`](#実行の絞り込み) を使います。
+
+**すべてのホスト: `@all`。** *v1.19.0 から。* インベントリのすべてのホストを選ぶのは、ちょうど `@all` と書いた項目だけです。selector を省略しても全台にはなりません。
+
+```sh
+sinter plan  site.yaml @all
+sinter apply site.yaml @all
+```
+
+| 書き方 | 意味 |
+|--------|------|
+| `@all` | インベントリのすべてのホスト |
+| `all`、`host:all` | `all` という名前のホスト（無ければ exit 2。`all` のときはメッセージが `@all` を案内します） |
+| `group:all` | `all` という名前のグループ |
+| `@ALL`、`@All` | その名前のグループ（名前は大文字小文字を区別します） |
+| `@all*`、`@*`、`*` | 拒否（パターンはありません） |
+| selector なし、空、`,` | 従来どおり。selector でホストは選ばれません |
+
+`@all` も下のほかの規則に従います。`targets` があればその範囲に絞り込み、広げません。バンドル内の `targets` なしのレシピは従来どおり exit 2、`--host` や `--limit` との併用も exit 2 です。インベントリに `all` という名前のグループがあると、`@all` は曖昧なので拒否します（exit 2）。そのグループは `group:all` と書くか、名前を変えると `@all` が使えます。プロジェクトファイルの `default_target` には `@all` を書けません。全台を選ぶのは、それを明示したコマンドラインだけです。`discover`（1 台だけ）と `--limit` は `@all` を受け付けません。
+
+**selector を複数の引数で書く。** 最初の引数は常にレシピで、2 番目以降の引数はすべて selector です（`sinter plan site.yaml @web @db web01`）。レシピファイルに見える項目（`other.yaml`）がインベントリのホストでなければ、「only the first argument is a recipe, every further argument is a selector」という案内付きで拒否します。複数のレシピは [バンドル](#バンドル) にまとめて実行します。定義済みの名前に近い未定義の名前には `did you mean web01?` と案内します。
+
+動作はレシピによって変わります。
 
 | レシピ | 結果 |
 |--------|------|
@@ -1135,6 +1203,28 @@ strict_vars: false
 
 有効な設定は最初に表示します（`config:`、`recipe:`、`inventory:`、`vars:`、`backup store:`）。`--format json` では stderr に出し、
 ドキュメントの `resolved` に入ります。
+
+### オプションの既定値
+
+*v1.19.0 から。* `defaults`（TOML では `[defaults]` テーブル）に、毎回書くオプションの一部を既定値として書けます。
+
+```text
+# sinter.yaml
+version: 1
+inventory: ./hosts.yaml
+defaults:
+  user: deploy          # SSH のログイン名
+  port: 2222            # 1-65535
+  no_ssh_config: true
+  format: json          # text か json
+  verbose: true
+  strict_vars: true     # 最上位の strict_vars と同じ（どちらか一方だけ）
+```
+
+- **使えるのはこの 6 つのキーだけです。** `validate`、`plan`、`apply`、`audit`、`vars explain` のうち、そのオプションがあるコマンドに効きます。権限を与えるもの、承認するもの、鍵やホスト鍵を指定するもの、ホスト・環境・レシピを選ぶもの、検査を緩めるものは既定値にできません。`sudo`、`yes`、`approval`、`identity`、`known_hosts`、`host`、`limit`、`selector`、`env`、`var`、`vars_file` などは、代わりに使うものを示して拒否します（`inventory` は最上位のフィールド、`selector` は `default_target` を使います）。それ以外のキー、型や値の誤り、最上位と `defaults` の両方の `strict_vars` は、何かを読む前、接続する前に exit 2 です。
+- **優先順位**（強い順）: コマンドラインのオプション（`-u`、`-p`、`--no-ssh-config`、`--format`（`--format text` も）、`--verbose`、`--strict-vars`）、`user` と `port` ではインベントリのホスト自身の `user` / `port`、`defaults`、OpenSSH のクライアント設定（`ssh -G`。`no_ssh_config` なら使わない）、組み込みの既定値。プロジェクト全体の既定値が、インベントリに書いたホストごとの値を上書きすることはありません。
+- boolean の既定値はオプションを有効にすることしかできません。`--no-verbose` のようなオプションはありません。組み込みの値で実行するには `--no-config` を使います（既定値を含め、プロジェクトファイル全体を無視します）。
+- 実行で使った既定値は、ほかの設定と一緒に最初に表示します（`defaults: user=deploy, port=2222 (defaults of the project file; …)`）。`--format json` では stderr に出し、既定値が効いているときだけ `resolved.defaults`（値は文字列）に入ります。
 
 ## 部分実行
 
