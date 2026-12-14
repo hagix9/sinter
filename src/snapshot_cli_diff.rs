@@ -1,6 +1,6 @@
-//! `sinter snapshot diff OLD NEW` (V19-MIG-08, design D2 §8 of
-//! `docs/design/v1.18.0/discover-enroll-and-secrets.md`; batch note
-//! `docs/design/v1.19.0/snapshot-batch2.md`).
+//! `sinter snapshot diff OLD NEW` (V19-MIG-08, design D2 §8 of the discover
+//! design `discover-enroll-and-secrets.md`; batch note `snapshot-batch2.md`
+//! of the current design directory).
 //!
 //! Compares two discover snapshots offline: observed state against observed
 //! state, with no recipe and no host contact. Both files go through exactly
@@ -144,25 +144,36 @@ fn shown_item(r: &IrResource) -> J {
     J::Object(m)
 }
 
+type Index = BTreeMap<(bool, String), IrResource>;
+
+/// The resources of a snapshot by identity. Path types share one key space;
+/// named types are keyed by their type too (a group and a user may share a
+/// name). `verify` keeps `source_key` unique, which still allows one path as
+/// two kinds; that would hide a difference, so it is refused here.
+fn index(s: &Snapshot) -> std::result::Result<Index, String> {
+    let mut m = Index::new();
+    for r in &s.resources {
+        let space = if is_path_type(&r.type_) {
+            (true, key_of(r).to_string())
+        } else {
+            (false, format!("{}\u{0}{}", r.type_, key_of(r)))
+        };
+        if m.insert(space, r.clone()).is_some() {
+            return Err(format!(
+                "path {} is recorded as two kinds; discover never writes that",
+                shown_text(key_of(r))
+            ));
+        }
+    }
+    Ok(m)
+}
+
 /// Compare two verified snapshots. Deterministic: items are ordered by area
-/// (the order of [`AREAS`]), then key, then field.
-pub fn compare(old: &Snapshot, new: &Snapshot) -> Comparison {
-    let index = |s: &Snapshot| -> BTreeMap<(bool, String), IrResource> {
-        s.resources
-            .iter()
-            .map(|r| {
-                // Path types share one key space; named types are keyed by
-                // their type too (a group and a user may share a name).
-                let space = if is_path_type(&r.type_) {
-                    (true, key_of(r).to_string())
-                } else {
-                    (false, format!("{}\u{0}{}", r.type_, key_of(r)))
-                };
-                (space, r.clone())
-            })
-            .collect()
-    };
-    let (o, n) = (index(old), index(new));
+/// (the order of [`AREAS`]), then key, then field. Fails only for a snapshot
+/// that names one path as two kinds.
+pub fn compare(old: &Snapshot, new: &Snapshot) -> std::result::Result<Comparison, String> {
+    let o = index(old).map_err(|e| format!("OLD: {e}"))?;
+    let n = index(new).map_err(|e| format!("NEW: {e}"))?;
     let mut items = Vec::new();
     let mut unchanged = 0;
     let mut keys: Vec<&(bool, String)> = o.keys().chain(n.keys()).collect();
@@ -234,13 +245,13 @@ pub fn compare(old: &Snapshot, new: &Snapshot) -> Comparison {
         .iter()
         .filter(|a| old_arts.get(a.artifact_id.as_str()) == Some(&a.ciphertext_sha256.as_str()))
         .count();
-    Comparison {
+    Ok(Comparison {
         items,
         unchanged,
         artifacts_old: old.artifacts.len(),
         artifacts_new: new.artifacts.len(),
         artifacts_identical,
-    }
+    })
 }
 
 /// Why two snapshots are not comparable without `--cross-host`, if they are
@@ -373,7 +384,11 @@ pub fn diff(
             why
         )));
     }
-    let c = compare(&old, &new);
+    let c = compare(&old, &new).map_err(|e| {
+        SinterError::schema(format!(
+            "snapshot diff: {e}; the snapshot is invalid: write a new one with sinter discover --snapshot"
+        ))
+    })?;
     let code = if c.items.is_empty() {
         0
     } else {

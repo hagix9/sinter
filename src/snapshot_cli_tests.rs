@@ -1005,3 +1005,27 @@ fn diff_checks_both_inputs_like_verify() {
         e.message
     );
 }
+
+#[test]
+fn diff_refuses_one_path_as_two_kinds() {
+    // `verify` accepts it (distinct source keys); the comparison would hide a
+    // difference, so diff refuses it.
+    let forged = changed_snapshot(|d| {
+        d.resources.push(res(
+            "link-srv-app",
+            "link",
+            "files.readlink:/srv/app",
+            "link:/srv/app",
+            &[("path", st("/srv/app")), ("target", st("/data/app"))],
+        ));
+        d.collectors.push(coll("files.readlink:/srv/app"));
+    });
+    let e = run_diff(&snapshot_json(), &forged, false, diff::DiffOutput::Text).unwrap_err();
+    assert_eq!(e.kind.exit_code(), 2);
+    assert!(
+        e.message
+            .contains("NEW: path /srv/app is recorded as two kinds"),
+        "{}",
+        e.message
+    );
+}
