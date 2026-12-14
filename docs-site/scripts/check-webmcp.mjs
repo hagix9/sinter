@@ -113,6 +113,7 @@ if (resources) {
     postgresql_role: ['src/pgrole.rs', 'PGROLE_FIELDS'],
     nm_connection: ['src/nm.rs', 'NM_FIELDS'],
     file_merge: ['src/filemerge.rs', 'FIELDS'],
+    ini_file: ['src/ini_file.rs', 'FIELDS'],
     dnf_repository: ['src/dnf_repository.rs', 'FIELDS'],
     dnf_module: ['src/dnfmod.rs', 'FIELDS'],
     crypto_policy: ['src/cryptopol.rs', 'FIELDS'],

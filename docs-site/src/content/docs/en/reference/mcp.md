@@ -200,6 +200,7 @@ commands actually sent (against a scripted target, not a real host).
 | `nm_connection` | offered (v1.17.0) | `nmcli -t -e yes -f … connection show` / `device` and NetworkManager's read-only D-Bus calls (introspection, `GetPermissions`, `GetDeviceByIpIface`); no secret settings are read; NetworkManager must already be running |
 | `systemd_timer` | refused | `systemd-analyze calendar` is not yet confirmed read-only (DESIGN §42.4) |
 | `file_merge` | refused | plan and audit would disclose the current value of a key, or whether an exact line is present, in any file the target account can read |
+| `ini_file` | refused | plan and audit would disclose the current value of a managed key in any file the target account can read |
 | `crypto_policy` | refused | `update-crypto-policies --show` is not yet confirmed read-only on real hosts |
 | `hostname` | refused | `hostnamectl` asks systemd-hostnamed over D-Bus, which can start that service (bus activation) |
 | `kernel_module` | refused | that `modprobe -n` changes nothing is not proven on every supported OS |
