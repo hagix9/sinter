@@ -2784,9 +2784,20 @@ impl Engine {
         }
     }
 
-    /// One entry check (design §5.1): `stat` of the entry and the forbidden
-    /// set. Forbidden objects replaced since the last check are followed.
-    /// `Ok(None)` when the entry is gone or the check failed.
+    /// One entry check (design §5.1): `stat` of the entry, then the
+    /// forbidden set again. Forbidden objects replaced since the last check
+    /// are followed. `Ok(None)` when the entry is gone or its `stat` failed.
+    ///
+    /// F-B2-1 (batch 2 audit B2-A-M02): the entry is stat'ed under its own
+    /// reading identity `as_` only; the forbidden set is re-checked under the
+    /// connection identity, as the preflight took it (v1.18.0 design §5.1
+    /// table: "the forbidden set is stat'ed as root"). A reading account
+    /// cannot stat a HostKey in a root-only directory, and the combined call
+    /// turned every entry of that account into `unreadable`. The re-check
+    /// runs after the entry's `stat`, so the forbidden inodes the caller
+    /// compares with are at least as recent as the entry record. A re-check
+    /// that fails or is incomplete is never "nothing forbidden": it ends the
+    /// run (nothing published).
     fn entry_stat(
         &mut self,
         plan: &Plan,
@@ -2794,23 +2805,58 @@ impl Engine {
         as_: ReadAs,
         forbidden: &mut BTreeSet<(u64, u64)>,
     ) -> Result<Option<StatRec>> {
-        let mut ops = vec![path.to_string()];
-        ops.extend(plan.forbidden_ops.iter().filter(|p| *p != path).cloned());
+        let ops = vec![path.to_string()];
         let may: BTreeSet<String> = ops.iter().cloned().collect();
         let o = self.observe(&Q::Stat(ops.clone()), as_)?;
         if !matches!(o.completion, Completion::Exited(_)) {
             return Err(failed("the connection was lost during an entry check"));
         }
-        let recs = match parse_stat(&o, &ops, &may) {
-            Ok(r) => r,
-            Err(_) => return Ok(None),
-        };
-        for (p, r) in &recs {
-            if p != path && !plan.host_keys.contains(&(r.dev, r.ino)) {
+        let entry = parse_stat(&o, &ops, &may)
+            .ok()
+            .and_then(|recs| recs.get(path).cloned());
+        self.forbidden_recheck(plan, path, forbidden)?;
+        Ok(entry)
+    }
+
+    /// The forbidden set of [`Self::forbidden_set`] stat'ed again under the
+    /// connection identity (F-B2-1). Every object found that is not a
+    /// classified host key (`plan.host_keys`) is added to `forbidden`, so a
+    /// replaced forbidden object is followed by its new inode. Any failure
+    /// is an error: an unusable answer never shrinks or skips the set.
+    fn forbidden_recheck(
+        &mut self,
+        plan: &Plan,
+        path: &str,
+        forbidden: &mut BTreeSet<(u64, u64)>,
+    ) -> Result<()> {
+        let ops: Vec<String> = plan
+            .forbidden_ops
+            .iter()
+            .filter(|p| *p != path)
+            .cloned()
+            .collect();
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let may: BTreeSet<String> = ops.iter().cloned().collect();
+        let o = self.observe(&Q::Stat(ops.clone()), ReadAs::Connection)?;
+        if !matches!(o.completion, Completion::Exited(_)) {
+            return Err(failed("the connection was lost during an entry check"));
+        }
+        let recs = parse_stat(&o, &ops, &may).map_err(|e| {
+            failed(format!(
+                "the forbidden set could not be checked again before or after reading {} ({}); \
+                 no entry is taken without that check",
+                show(path),
+                e
+            ))
+        })?;
+        for r in recs.values() {
+            if !plan.host_keys.contains(&(r.dev, r.ino)) {
                 forbidden.insert((r.dev, r.ino));
             }
         }
-        Ok(recs.get(path).cloned())
+        Ok(())
     }
 
     /// Read one regular file through the secret sink and write it.
@@ -2855,7 +2901,15 @@ impl Engine {
                 "a read did not complete (connection lost or timeout)",
             ));
         }
-        let after = self.entry_stat(plan, path, item.as_, forbidden)?;
+        // A failed check after the read ends the run; the bytes read are
+        // discarded first (the sink also zeroizes on drop).
+        let after = match self.entry_stat(plan, path, item.as_, forbidden) {
+            Ok(a) => a,
+            Err(e) => {
+                sink.clear();
+                return Err(e);
+            }
+        };
         let grew = sink.grew() || run.overflow;
         let read_ok = run.is_success() && sink.len() as u64 == size;
         let verdict = match after {

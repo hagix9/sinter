@@ -2830,3 +2830,247 @@ fn mig14_r1_keyscan_retry_is_narrow_rechecked_and_stoppable() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// F-B2-1 (batch 2 audit B2-A-M02): the entry check stats the entry under its
+// reading identity and re-checks the forbidden set under the connection's.
+
+/// Every collection `stat` of the log: (run through `setpriv`, operands).
+fn collection_stats(res: &Run) -> Vec<(bool, Vec<String>)> {
+    let fmt = crate::targetfs::COLLECT_STAT_FORMAT;
+    res.log
+        .iter()
+        .filter_map(|c| {
+            let i = c.args.iter().position(|a| a == fmt)?;
+            if c.args.get(i + 1).map(String::as_str) != Some("--") {
+                return None;
+            }
+            Some((c.program.ends_with("setpriv"), c.args[i + 2..].to_vec()))
+        })
+        .collect()
+}
+
+/// A custom HostKey in a root-only (0700) directory, and the home of an
+/// ordinary user read as that user (`setpriv`).
+fn root_only_host_key_host() -> FakeTarget {
+    let hk = "/srv/hk/custom_host_key";
+    let mut t = host().with_fs_dir("/srv/hk").with_fs_dir("/home/alice");
+    t.program_outputs.insert(
+        "/usr/sbin/sshd".to_string(),
+        sshd_t(&["/etc/ssh/ssh_host_ed25519_key", hk]),
+    );
+    let both = ["/etc/ssh/ssh_host_ed25519_key", hk];
+    serve_host_keys(&mut t, &both, &both);
+    let fs = t.fs.as_mut().unwrap();
+    {
+        let n = fs.nodes.get_mut("/srv/hk").unwrap();
+        n.mode = 0o700;
+        n.uid = 0;
+        n.gid = 0;
+    }
+    {
+        let n = fs.nodes.get_mut("/home/alice").unwrap();
+        n.mode = 0o700;
+        n.uid = 1001;
+        n.gid = 1001;
+    }
+    fs.put_file(
+        hk,
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n-----END OPENSSH PRIVATE KEY-----\n",
+        0o600,
+        0,
+        0,
+    );
+    fs.put_file(
+        "/home/alice/notes.txt",
+        format!("note = {}\n", CANARY).as_bytes(),
+        0o600,
+        1001,
+        1001,
+    );
+    t
+}
+
+#[test]
+fn f_b2_1_a_root_only_host_key_does_not_make_user_files_unreadable() {
+    let (g, r, _d, out) = setup();
+    let hk = "/srv/hk/custom_host_key";
+    let mut cfg = config(&["/home/alice"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let res = run(root_only_host_key_host(), &cfg);
+    no_leak(&res);
+    let o = res.result.as_ref().unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    assert_eq!(
+        a.data["/home/alice/notes.txt"],
+        format!("note = {}\n", CANARY).into_bytes()
+    );
+    assert!(a.exclusions.is_empty(), "{:?}", a.exclusions);
+    // The identity of every check: the reading account stats only its own
+    // entry, one operand per call; the forbidden set (the root-only HostKey
+    // included) is stat'ed only as the connection.
+    let stats = collection_stats(&res);
+    let forbidden = [
+        "/etc/shadow",
+        "/etc/gshadow",
+        hk,
+        "/etc/ssh/ssh_host_ed25519_key",
+    ];
+    let as_user: Vec<&Vec<String>> = stats.iter().filter(|s| s.0).map(|s| &s.1).collect();
+    assert!(!as_user.is_empty(), "nothing was stat'ed as alice");
+    for ops in &as_user {
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(ops[0].starts_with("/home/alice/"), "{ops:?}");
+        assert!(!forbidden.iter().any(|f| ops.contains(&f.to_string())));
+    }
+    // Before and after the read of notes.txt: two entry stats as alice, and
+    // each is followed by a re-check of the forbidden set as the connection.
+    let first_user = stats.iter().position(|s| s.0).unwrap();
+    let rechecks = stats[first_user..]
+        .iter()
+        .filter(|s| !s.0 && forbidden.iter().all(|f| s.1.contains(&f.to_string())))
+        .count();
+    assert!(rechecks >= 2, "{stats:?}");
+    for w in stats.windows(2) {
+        if w[0].0 && w[0].1 == ["/home/alice/notes.txt"] {
+            assert!(!w[1].0 && w[1].1.contains(&hk.to_string()), "{w:?}");
+        }
+    }
+}
+
+#[test]
+fn f_b2_1_a_failed_or_incomplete_forbidden_recheck_publishes_nothing() {
+    let p = "/srv/app/conf/app.conf";
+    let mut reads: Vec<(usize, usize)> = Vec::new();
+    // `/etc/shadow` is in the preflight's forbidden set stat (0), the re-check
+    // before the read (1) and the re-check after it (2).
+    for (what, nth, code, stderr) in [
+        (
+            "denied before the read",
+            1usize,
+            1,
+            "stat: cannot statx '/etc/shadow': Permission denied\n",
+        ),
+        ("incomplete before the read", 1, 0, ""),
+        (
+            "denied after the read",
+            2,
+            1,
+            "stat: cannot statx '/etc/shadow': Permission denied\n",
+        ),
+        ("incomplete after the read", 2, 0, ""),
+    ] {
+        let (_g, r, d, out) = setup();
+        let t = host().with_fs_event(
+            "stat",
+            "/etc/shadow",
+            nth,
+            vec![FsEventAction::FailCommand {
+                code,
+                stderr: stderr.to_string(),
+            }],
+        );
+        let cfg = config(&[p], &[], &out, &r);
+        let res = run(t, &cfg);
+        no_leak(&res);
+        let e = res
+            .result
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("{what}: not refused"));
+        assert_eq!(e.kind, ErrorKind::Apply, "{what}");
+        assert!(
+            e.message
+                .contains("the forbidden set could not be checked again"),
+            "{what}: {}",
+            e.message
+        );
+        assert!(e.message.contains("nothing was published"), "{what}");
+        assert!(!e.message.contains(CANARY), "{what}");
+        empty_dir(d.path());
+        // Secret reads are recorded redacted: count them (the machine-id
+        // read and, after the read, the entry's).
+        reads.push((nth, res.log.iter().filter(|c| c.sensitive).count()));
+    }
+    // Refused before the read: the entry was never read; after the read:
+    // exactly one read more, and its bytes were discarded with the run.
+    assert_eq!(reads[0].1, reads[1].1);
+    assert_eq!(reads[2].1, reads[3].1);
+    assert_eq!(reads[2].1, reads[0].1 + 1, "{reads:?}");
+}
+
+#[test]
+fn f_b2_1_forbidden_objects_replaced_around_the_split_check_are_refused() {
+    let p = "/srv/app/conf/app.conf";
+    let new_shadow = |extra: Vec<FsEventAction>| {
+        let mut v = vec![
+            FsEventAction::Remove {
+                path: "/etc/shadow".into(),
+            },
+            FsEventAction::PutFile {
+                path: "/etc/shadow".into(),
+                data: b"root:!*:19001::::::\n".to_vec(),
+                mode: 0o000,
+                uid: 0,
+                gid: 0,
+            },
+        ];
+        v.extend(extra);
+        v
+    };
+    let link = || FsEventAction::PutHardlink {
+        src: "/etc/shadow".into(),
+        dst: p.into(),
+    };
+    for (what, t) in [
+        // Between the entry's `stat` and the re-check before the read: the
+        // shadow file is replaced (a new inode) and linked over the entry;
+        // the read takes the new object.
+        (
+            "between the entry stat and the re-check",
+            host().with_fs_event("stat", "/etc/shadow", 1, new_shadow(vec![link()])),
+        ),
+        // After the re-check, right before the read.
+        (
+            "right before the read",
+            host().with_fs_event("dd", &format!("if={}", p), 0, new_shadow(vec![link()])),
+        ),
+        // After the read, before the entry's second `stat`: the new inode is
+        // known only from the re-check that follows that `stat`.
+        (
+            "after the read",
+            host().with_fs_event("stat", p, 1, new_shadow(vec![link()])),
+        ),
+    ] {
+        // One explicit entry, so that every counted call is its own; the
+        // refusal of an explicit entry is a failure (exit 4).
+        let (g, r, _d, out) = setup();
+        let cfg = config(&[p], &[], &out, &r);
+        let res = run(t, &cfg);
+        no_leak(&res);
+        let o = res.result.as_ref().unwrap();
+        assert_eq!(o.exit, 4, "{what}: {:?}", o.notes);
+        let a = open(&out, &g);
+        assert_eq!(reason_of(&a, p), Some(Reason::ForbiddenInode), "{what}");
+        assert!(!a.data.contains_key(p), "{what}");
+        assert!(
+            !a.data.values().any(|d| d.starts_with(b"root:")),
+            "{what}: shadow content collected"
+        );
+    }
+    // A replaced forbidden object alone (not linked anywhere) does not
+    // refuse an unrelated entry, and a host key's inode is never forbidden.
+    let (g, r, _d, out) = setup();
+    let t = host().with_fs_event("stat", "/etc/shadow", 1, new_shadow(vec![]));
+    let mut cfg = config(&["/srv/app", "/etc/ssh"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    cfg.allow_host_keys = true;
+    let (_al, allow) = allow_list(&r);
+    let res = run_with(t, false, &cfg, &allow, Answers::yes(&r));
+    let o = res.result.as_ref().unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    assert!(a.data.contains_key(p));
+    assert!(a.data.contains_key("/etc/ssh/ssh_host_ed25519_key"));
+}
