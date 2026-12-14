@@ -292,6 +292,47 @@ pub(crate) fn parse_keyscan(o: &Output) -> std::result::Result<BTreeSet<String>,
     Ok(out)
 }
 
+/// The wait before the one keyscan retry (V19-MIG-14, Owner decision
+/// 2026-12-15). OpenSSH 9.8 and later penalize a source address that opens
+/// connections without authenticating (`PerSourcePenalties`, on by default);
+/// the keyscan of one collection can put 127.0.0.1 under such a penalty and
+/// the next collection's keyscan is then refused (16 s measured on Rocky 10
+/// x86_64, OpenSSH 9.9). One retry after this wait; never more.
+pub(crate) const KEYSCAN_RETRY_WAIT_SECS: u64 = 30;
+
+/// The keyscan gave no answer (the command failed, or it printed no host key
+/// line): the only case retried. A truncated output, a malformed line or a
+/// key set that differs is not retried.
+pub(crate) fn keyscan_unanswered(o: &Output) -> bool {
+    if o.stdout_truncated {
+        return false;
+    }
+    if o.completion != Completion::Exited(0) {
+        return true;
+    }
+    !String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+}
+
+/// The wait before the keyscan retry, in one-second steps so that a stop
+/// request (Ctrl-C) ends it before anything is read (V19-MIG-20 F-10).
+fn keyscan_retry_wait() -> Result<()> {
+    #[cfg(test)]
+    {
+        TEST_KEYSCAN_WAITS.with(|c| c.set(c.get() + 1));
+        check_stop()
+    }
+    #[cfg(not(test))]
+    {
+        for _ in 0..KEYSCAN_RETRY_WAIT_SECS {
+            check_stop()?;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        check_stop()
+    }
+}
+
 /// The keyscan decision (V19-MIG-14, RR-MIG-01, design §23.8 candidate G):
 /// the public keys of the `sshd -T` HostKey set must be exactly the keys the
 /// running daemon offers. Compared by key type and blob (an RSA key is the
@@ -452,6 +493,9 @@ pub fn install_stop_handlers() {
 thread_local! {
     // A scripted stop request (unit tests only).
     pub(crate) static TEST_STOP_AFTER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    // The keyscan retry waits requested in this thread (unit tests do not
+    // sleep; V19-MIG-14 PerSourcePenalties retry).
+    pub(crate) static TEST_KEYSCAN_WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // A scripted write limit of the ciphertext file (disk full, unit tests only).
     pub(crate) static TEST_WRITE_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     // A scripted transient write failure (P0 audit MEDIUM-1): the n-th
@@ -1583,8 +1627,26 @@ impl Engine {
                 .map_err(|e| refuse(format!("the HostKey {}: {}", show(p), e)))?;
             configured.insert(key);
         }
-        let k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
-        let offered = parse_keyscan(&k).map_err(|e| refuse(e.to_string()))?;
+        let mut k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
+        let mut retried = false;
+        if keyscan_unanswered(&k) {
+            keyscan_retry_wait()?;
+            k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
+            retried = true;
+        }
+        let offered = parse_keyscan(&k).map_err(|e| {
+            if retried {
+                refuse(format!(
+                    "{} (also on one retry {} s later; OpenSSH 9.8 and later penalize \
+                     unauthenticated connections per source address (PerSourcePenalties), so \
+                     a collection right after another one can be refused: wait and run the \
+                     collection again)",
+                    e, KEYSCAN_RETRY_WAIT_SECS
+                ))
+            } else {
+                refuse(e.to_string())
+            }
+        })?;
         keyscan_decision(&configured, &offered).map_err(refuse)
     }
 

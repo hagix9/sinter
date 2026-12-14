@@ -83,6 +83,26 @@ The two argv forms are new. The v1.18.0 observation used `ssh-keyscan
 127.0.0.1` on Rocky 10.2 aarch64, not this exact product form. They are NOT
 VERIFIED on a real host until the runbook of §4 runs them (item K below).
 
+### 2.1 Findings of the Rocky 10 x86_64 measure-only run (2026-12-14)
+
+- K-0 (fixed in 8ea760f4): `sshd -T` lists the default HostKey paths even
+  when no key file exists there (a cloud-init host with an ed25519 key only).
+  sshd skips a missing file, so the check now skips a listed path that does
+  not exist. A path that exists but yields no public key still refuses, and
+  a key the daemon offers without a file is still "offered but not
+  configured".
+- PerSourcePenalties (Owner decision 2026-12-15: wait, then retry once).
+  OpenSSH 9.8 and later penalize a source address that opens connections
+  without authenticating; the keyscan of one collection put 127.0.0.1 under
+  a penalty (16 s measured, OpenSSH 9.9) and the next collection's keyscan
+  was refused. When the keyscan gives no answer (the command fails, or it
+  prints no host key line), the check waits `KEYSCAN_RETRY_WAIT_SECS` (30 s,
+  in one-second steps that honour a stop request) and asks once more. A
+  truncated output, a malformed line or a key set that differs is never
+  retried, and there is never a second retry. When the retry gives no answer
+  either, the refusal names the PerSourcePenalties cause. The retry is NOT
+  VERIFIED on a real host (the measurement ran before it).
+
 ## 3. Derived refusal wording (approved condition 5)
 
 `collect::measured_env_text(list)` renders a measured list as

@@ -2262,14 +2262,16 @@ fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
         let mut t = host();
         match case {
             0 => {
-                t.observation_overrides
-                    .insert("ssh-keyscan".into(), vec![fail.clone()].into());
-            }
-            1 => {
+                // No answer, and none on the one retry either.
                 t.observation_overrides.insert(
                     "ssh-keyscan".into(),
-                    vec![ok_out("# 127.0.0.1:22 SSH-2.0-OpenSSH\n".into())].into(),
+                    vec![fail.clone(), fail.clone()].into(),
                 );
+            }
+            1 => {
+                let none = ok_out("# 127.0.0.1:22 SSH-2.0-OpenSSH\n".into());
+                t.observation_overrides
+                    .insert("ssh-keyscan".into(), vec![none.clone(), none].into());
             }
             2 => {
                 t.path_observation_overrides.insert(
@@ -2292,8 +2294,67 @@ fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
             "case {case}: {}",
             e.message
         );
+        if case < 2 {
+            assert!(
+                e.message.contains("also on one retry"),
+                "case {case}: {}",
+                e.message
+            );
+            assert!(
+                e.message.contains("PerSourcePenalties"),
+                "case {case}: {}",
+                e.message
+            );
+        }
         no_secret_read(&res);
         assert!(!out.exists(), "case {case}");
+    }
+    // PerSourcePenalties (Owner decision 2026-12-15): a keyscan with no
+    // answer is retried once after the wait, and the run continues when the
+    // retry answers with the configured keys.
+    let waits = || TEST_KEYSCAN_WAITS.with(|c| c.get());
+    let mut t = host();
+    t.observation_overrides.insert(
+        "ssh-keyscan".into(),
+        vec![
+            fail.clone(),
+            ok_out(format!("127.0.0.1 {}\n", synth_pub(stock))),
+        ]
+        .into(),
+    );
+    let before = waits();
+    let res = run(t, &cfg);
+    assert_eq!(
+        res.result.as_ref().map(|r| r.exit).ok(),
+        Some(0),
+        "{:?}",
+        res.result.as_ref().err()
+    );
+    assert_eq!(waits(), before + 1);
+    let scans = |res: &Run| {
+        res.log
+            .iter()
+            .filter(|c| c.program == "/usr/bin/ssh-keyscan")
+            .count()
+    };
+    assert_eq!(scans(&res), 2);
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // A key set that differs, or a malformed line, is never retried.
+    for scan in [
+        format!("127.0.0.1 {}\n", synth_pub(extra)),
+        "127.0.0.1 not-a-key\n".to_string(),
+    ] {
+        let mut t = host();
+        t.observation_overrides
+            .insert("ssh-keyscan".into(), vec![ok_out(scan)].into());
+        let before = waits();
+        let res = run(t, &cfg);
+        assert!(res.result.is_err());
+        assert_eq!(waits(), before, "no wait without a retry");
+        assert_eq!(scans(&res), 1);
+        no_secret_read(&res);
+        assert!(!out.exists());
     }
     // A default HostKey path `sshd -T` lists but no file exists for (sshd
     // skips it): not a configured key, collection proceeds; ssh-keygen is
