@@ -53,6 +53,21 @@ use zeroize::Zeroizing;
 pub(crate) const BACKUP_SECRET_NOTE: &str =
     "plan and apply refuse a declared backup.paths entry that covers a restored secret file (it would copy the secret in plaintext into the backup store)";
 
+/// V19-MIG-20 F-12 (MIG-E audit C L-3): the refusal of an account with uid 0
+/// under a name other than `root`. uid 0 cannot be declared in a `user`
+/// resource, so emitting it would create an ordinary account of that name on
+/// the target; the account is not emitted and its hash is not carried.
+pub(crate) const UID0_ALIAS_REFUSAL: &str = "uid0_alias_not_restored";
+
+/// The explanation of [`UID0_ALIAS_REFUSAL`] (recipe header, stderr).
+pub(crate) const UID0_ALIAS_NOTE: &str = "uid 0 under a name other than root is not restored (it \
+     would be created as an ordinary account); create it by hand on the target if it is needed";
+
+/// An account with uid 0 that is not `root` (F-12).
+fn uid0_alias(a: &cf::Account) -> bool {
+    a.uid == 0 && a.name != "root"
+}
+
 /// Constant-time equality of two byte strings (the lengths are not secret).
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -273,9 +288,16 @@ fn pseudo_fs(path: &str) -> bool {
 /// Privileged locations listed first under "NEW PRIVILEGED PATHS" (design
 /// §8.4, R1 M-5).
 pub(crate) fn privileged_path(path: &str) -> bool {
+    privileged_root(path).is_some()
+}
+
+/// The privileged location (design §8.4, R1 M-5) `path` lies at or below, as
+/// a fixed label: plan names it in a typed warning (V19-MIG-20 F-13) without
+/// showing the path itself.
+pub(crate) fn privileged_root(path: &str) -> Option<&'static str> {
     let base = path.rsplit('/').next().unwrap_or(path);
     if base.starts_with("authorized_keys") {
-        return true;
+        return Some("authorized_keys*");
     }
     for r in [
         "/root",
@@ -290,17 +312,20 @@ pub(crate) fn privileged_path(path: &str) -> bool {
         "/etc/profile.d",
     ] {
         if cf::is_at_or_below(path, r) {
-            return true;
+            return Some(r);
         }
     }
     // /etc/cron* and /etc/ld.so.* (prefix of the component below /etc).
     if let Some(rest) = path.strip_prefix("/etc/") {
         let first = rest.split('/').next().unwrap_or("");
-        if first.starts_with("cron") || first.starts_with("ld.so.") {
-            return true;
+        if first.starts_with("cron") {
+            return Some("/etc/cron*");
+        }
+        if first.starts_with("ld.so.") {
+            return Some("/etc/ld.so.*");
         }
     }
-    false
+    None
 }
 
 /// Path-based class at restore: the one path rule of collection
@@ -1568,7 +1593,8 @@ fn restore_recipe_body(args: &RestoreArgs, io: &mut Io<'_>, allow: &AllowListSou
                 let c = ctx
                     .as_ref()
                     .ok_or_else(|| usage("the artifact is invalid: no header"))?;
-                if c.purpose == Purpose::Restore && !existing_only {
+                if c.purpose == Purpose::Restore && !existing_only && !uid0_alias(&users[i].account)
+                {
                     // The carried hash must be one `password_hash` accepts
                     // (no lock prefix: the lock travels as `locked`).
                     crate::passwd_hash::parse_secret(&h).map_err(|_| {
@@ -1647,8 +1673,9 @@ fn restore_recipe_body(args: &RestoreArgs, io: &mut Io<'_>, allow: &AllowListSou
             }
         }
     }
+    // F-12: a uid 0 account under another name than root is never emitted.
     let kept_users: Vec<&PlannedUser> = if purpose == Purpose::Restore && !existing_only {
-        users.iter().collect()
+        users.iter().filter(|u| !uid0_alias(&u.account)).collect()
     } else {
         Vec::new()
     };
@@ -1801,6 +1828,17 @@ fn restore_recipe_body(args: &RestoreArgs, io: &mut Io<'_>, allow: &AllowListSou
             ),
         );
     }
+    if purpose == Purpose::Restore && !existing_only {
+        for u in users.iter().filter(|u| uid0_alias(&u.account)) {
+            line(
+                io,
+                &format!(
+                    "not restored account {}: {}: {}",
+                    u.account.name, UID0_ALIAS_REFUSAL, UID0_ALIAS_NOTE
+                ),
+            );
+        }
+    }
     let kept = planned.iter().filter(|p| p.dropped.is_none()).count();
     note(
         io,
@@ -1948,6 +1986,19 @@ impl Output<'_> {
             .collect()
     }
 
+    /// F-12: the uid 0 accounts not named root that a restore recipe in
+    /// create mode leaves out.
+    fn refused_uid0_aliases(&self) -> Vec<String> {
+        if self.purpose != Purpose::Restore || self.existing_only {
+            return Vec::new();
+        }
+        self.all_users
+            .iter()
+            .filter(|u| uid0_alias(&u.account))
+            .map(|u| u.account.name.clone())
+            .collect()
+    }
+
     fn render(&self) -> (String, String, Vec<String>) {
         let kept: Vec<&Planned> = self
             .planned
@@ -1982,6 +2033,13 @@ impl Output<'_> {
         }
         for p in &privileged {
             y.push_str(&format!("#   {}\n", cmt(p)));
+        }
+        let aliases = self.refused_uid0_aliases();
+        if !aliases.is_empty() {
+            y.push_str(&format!("# ACCOUNTS NOT RESTORED ({}):\n", UID0_ALIAS_NOTE));
+            for a in &aliases {
+                y.push_str(&format!("#   user {} (uid 0)\n", cmt(a)));
+            }
         }
         y.push_str("#\n# Sinter candidate restore recipe (generated by `sinter secrets restore-recipe`).\n");
         y.push_str(
@@ -2272,14 +2330,18 @@ impl Output<'_> {
         let users_json: Vec<serde_json::Value> = self
             .all_users
             .iter()
-            .enumerate()
-            .map(|(i, u)| {
+            .map(|u| {
                 let a = &u.account;
-                let emitted = self.users.iter().any(|k| std::ptr::eq(*k, u));
+                // The recipe numbers the emitted users (`user_N`), which F-12
+                // makes a subset of the artifact's accounts.
+                let pos = self.users.iter().position(|k| std::ptr::eq(*k, u));
+                let emitted = pos.is_some();
                 serde_json::json!({
                     "name": a.name,
                     "uid": a.uid,
-                    "resource": if emitted { Some(format!("user_{}", i)) } else { None },
+                    "resource": pos.map(|i| format!("user_{}", i)),
+                    "refused": (uid0_alias(a) && self.purpose == Purpose::Restore && !self.existing_only)
+                        .then_some(UID0_ALIAS_REFUSAL),
                     "state": state_str(a.state),
                     "password": match (a.state, emitted && u.secret.is_some()) {
                         (AccountState::Hash, true) => "hash restored under the expiry fence",

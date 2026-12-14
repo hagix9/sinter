@@ -184,6 +184,16 @@ pub enum RecoveryKeyState {
 /// a warning can never be shown through this path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicWarning {
+    /// V19-MIG-20 F-13 (design §8.4 "plan repeats the list"): a `file`,
+    /// `directory` or `link` that would be created, replaced or removed
+    /// below a privileged location. `root` is one of the fixed labels of
+    /// `restore_recipe::privileged_root`; the path itself is not shown (it
+    /// may belong to a sensitive resource).
+    PrivilegedPath { root: &'static str },
+    /// V19-MIG-20 F-13: a `user` that would be created or changed with a
+    /// membership-relevant group (`group` or `groups`), one of
+    /// `operate::policy::PRIVILEGED_GROUPS`.
+    PrivilegedAccount { group: &'static str },
     /// A host identity file restored on the rebuilt-host recovery path.
     RebuiltHostRecovery {
         pinned: SshFingerprint,
@@ -196,11 +206,23 @@ impl PublicWarning {
     pub fn kind(&self) -> &'static str {
         match self {
             PublicWarning::RebuiltHostRecovery { .. } => "rebuilt_host_recovery",
+            PublicWarning::PrivilegedPath { .. } => "privileged_path",
+            PublicWarning::PrivilegedAccount { .. } => "privileged_account",
         }
     }
 
     pub fn text(&self) -> String {
         match self {
+            PublicWarning::PrivilegedPath { root } => format!(
+                "WARNING: privileged path: this resource creates, replaces or removes a path \
+                 below {}; review it before apply",
+                root
+            ),
+            PublicWarning::PrivilegedAccount { group } => format!(
+                "WARNING: privileged account: this user is created or changed with membership \
+                 of the group {}; review it before apply",
+                group
+            ),
             PublicWarning::RebuiltHostRecovery {
                 pinned,
                 current,
@@ -232,6 +254,16 @@ impl PublicWarning {
 
     pub fn to_json(&self) -> serde_json::Value {
         match self {
+            PublicWarning::PrivilegedPath { root } => serde_json::json!({
+                "kind": self.kind(),
+                "privileged_root": root,
+                "text": self.text(),
+            }),
+            PublicWarning::PrivilegedAccount { group } => serde_json::json!({
+                "kind": self.kind(),
+                "group": group,
+                "text": self.text(),
+            }),
             PublicWarning::RebuiltHostRecovery {
                 pinned,
                 current,

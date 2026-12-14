@@ -93,6 +93,12 @@ fn host() -> FakeTarget {
         "/usr/sbin/sshd".to_string(),
         sshd_t(&["/etc/ssh/ssh_host_ed25519_key"]),
     );
+    // V19-MIG-14: the running daemon offers exactly that key.
+    serve_host_keys(
+        &mut t,
+        &["/etc/ssh/ssh_host_ed25519_key"],
+        &["/etc/ssh/ssh_host_ed25519_key"],
+    );
     let fs = t.fs.as_mut().unwrap();
     fs.put_file("/etc/shadow", b"root:!*:19000::::::\n", 0o000, 0, 0);
     fs.put_file("/etc/gshadow", b"root:::\n", 0o000, 0, 0);
@@ -148,9 +154,46 @@ fn host() -> FakeTarget {
     t
 }
 
+/// The synthetic public key of the HostKey at `path` (sinter-synthetic-test:
+/// a made-up blob, unique per path, not a real key).
+fn synth_pub(path: &str) -> String {
+    let tag: String = path.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("ssh-ed25519 AAAAC3NzaC1sinterSyntheticTest{}", tag)
+}
+
+fn ok_out(stdout: String) -> crate::executor::Output {
+    crate::executor::Output {
+        completion: crate::executor::Completion::Exited(0),
+        stdout: stdout.into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+/// V19-MIG-14: `ssh-keygen -y` answers the public key of every path in
+/// `listed`, and `ssh-keyscan` of the local listener answers the keys of
+/// `offered` (the running daemon).
+fn serve_host_keys(t: &mut FakeTarget, listed: &[&str], offered: &[&str]) {
+    for p in listed {
+        t.path_observation_overrides.insert(
+            ("ssh-keygen".to_string(), p.to_string()),
+            vec![ok_out(format!("{} root@synthetic\n", synth_pub(p)))].into(),
+        );
+    }
+    let scan: String = offered
+        .iter()
+        .map(|p| format!("127.0.0.1 {}\n", synth_pub(p)))
+        .collect();
+    t.observation_overrides
+        .insert("ssh-keyscan".to_string(), vec![ok_out(scan)].into());
+}
+
 /// A synthetic `sshd -T` output listing `keys` as HostKey.
 fn sshd_t(keys: &[&str]) -> crate::executor::Output {
-    let mut out = String::from("port 22\naddressfamily any\n");
+    let mut out = String::from(
+        "port 22\naddressfamily any\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n",
+    );
     for k in keys {
         out.push_str(&format!("hostkey {}\n", k));
     }
@@ -1507,6 +1550,81 @@ fn a_write_error_at_any_point_publishes_nothing() {
     );
 }
 
+/// V19-MIG-20 F-09 (MIG-E audit B-3): a failure after the last write call,
+/// at the flush of the buffered file, the sync before publication or the
+/// no-replace rename, is fatal like a write error: exit 5 (Apply), nothing
+/// published, no temporary file left, no plaintext in the message.
+#[test]
+fn a_flush_sync_or_rename_failure_publishes_nothing() {
+    use crate::securefile::{PublishStep, FAIL_PUBLISH_STEP};
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    TEST_FLUSH_FAIL.with(|c| c.set(true));
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    TEST_FLUSH_FAIL.with(|c| c.set(false));
+    let e = res.result.unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Apply, "{}", e.message);
+    assert!(!e.message.contains(CANARY));
+    empty_dir(d.path());
+    for step in [PublishStep::Sync, PublishStep::Rename] {
+        FAIL_PUBLISH_STEP.with(|c| c.set(Some(step)));
+        let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+        let armed = FAIL_PUBLISH_STEP.with(|c| c.replace(None));
+        assert!(
+            armed.is_none(),
+            "{step:?}: the injection point was not reached"
+        );
+        let e = res.result.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Apply, "{step:?}: {}", e.message);
+        assert!(
+            e.message.contains("could not be published"),
+            "{step:?}: {}",
+            e.message
+        );
+        assert!(!e.message.contains(CANARY));
+        empty_dir(d.path());
+    }
+    // Without an injection the same run publishes.
+    let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+    assert_eq!(res.result.unwrap().exit, 0);
+}
+
+/// V19-MIG-20 F-10 (MIG-E audit B-4): a stop signal received during the
+/// preflight or while the operator is asked ends the run before anything is
+/// read or written (it was checked only while the body was written).
+#[test]
+fn a_signal_before_or_at_the_confirmation_reads_nothing() {
+    let (_g, r, d, out) = setup();
+    let cfg = config(&["/srv/app"], &["alice"], &out, &r);
+    let (_al, allow) = allow_list(&r);
+    // Checks: 1 before the preflight, 2 after it, 3 after the confirmation.
+    for (at, asked) in [(1u64, false), (2, false), (3, true)] {
+        TEST_SIGNAL_CHECKS.with(|c| c.set(0));
+        TEST_SIGNAL_AT.with(|c| c.set(Some(at)));
+        let res = run_with(host(), false, &cfg, &allow, Answers::yes(&r));
+        TEST_SIGNAL_AT.with(|c| c.set(None));
+        let e = res.result.as_ref().unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Apply, "check {at}: {}", e.message);
+        assert!(
+            e.message.contains("interrupted by a signal"),
+            "{}",
+            e.message
+        );
+        assert_eq!(!res.prompts.is_empty(), asked, "check {at}");
+        assert!(
+            !res.log.iter().any(|c| c.sensitive),
+            "check {at}: a secret was read"
+        );
+        if at == 1 {
+            // Not even the preflight ran.
+            assert!(!res.log.iter().any(|c| c.program == "/usr/bin/find"));
+        }
+        empty_dir(d.path());
+    }
+    TEST_SIGNAL_CHECKS.with(|c| c.set(0));
+}
+
 #[test]
 fn disk_full_timeout_and_interrupt_publish_nothing() {
     let (_g, r, d, out) = setup();
@@ -1947,6 +2065,8 @@ fn mig_r1_custom_host_keys_are_host_identities() {
         "/usr/sbin/sshd".to_string(),
         sshd_t(&["/etc/ssh/ssh_host_ed25519_key", "/srv/hk/custom_host_key"]),
     );
+    let both = ["/etc/ssh/ssh_host_ed25519_key", "/srv/hk/custom_host_key"];
+    serve_host_keys(&mut t, &both, &both);
     {
         let fs = t.fs.as_mut().unwrap();
         fs.put_file(
@@ -2068,6 +2188,158 @@ fn mig_r1_an_undeterminable_host_key_set_refuses_private_keys() {
     assert!(!res.log.iter().any(|c| c.program == "/usr/sbin/sshd"));
 }
 
+/// V19-MIG-14 (RR-MIG-01, design §23.8 candidate G): with
+/// --allow-private-keys the HostKey set of `sshd -T` must be exactly the
+/// keys the running sshd offers (ssh-keyscan of its own listener). A key
+/// configured but not offered (no reload after a HostKey change), a key
+/// offered but not configured (-h / -f, another configuration) or any
+/// undeterminable step refuses before any secret is read.
+#[test]
+fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
+    let (_g, r, _d, out) = setup();
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let stock = "/etc/ssh/ssh_host_ed25519_key";
+    let extra = "/srv/hk/new_host_key";
+    let no_secret_read = |res: &Run| {
+        assert!(!res.log.iter().any(|c| c.sensitive), "a secret was read");
+    };
+    // Agreement: collected, and both commands ran with the fixed argv.
+    let res = run(host(), &cfg);
+    assert_eq!(res.result.as_ref().unwrap().exit, 0);
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keygen" && c.args == ["-y", "-P", "", "-f", stock]));
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keyscan"
+            && c.args == ["-T", "10", "-p", "22", "127.0.0.1"]));
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // Configured (a drop-in not yet reloaded) but not offered.
+    let mut t = host();
+    t.program_outputs
+        .insert("/usr/sbin/sshd".to_string(), sshd_t(&[stock, extra]));
+    serve_host_keys(&mut t, &[stock, extra], &[stock]);
+    let res = run(t, &cfg);
+    let e = res.result.as_ref().unwrap_err();
+    assert!(e.message.contains("preflight refused"), "{}", e.message);
+    assert!(
+        e.message
+            .contains("1 configured but not offered, 0 offered but not configured"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("private keys are not collected"));
+    no_secret_read(&res);
+    assert!(!out.exists());
+    // Offered but not configured (the daemon runs another HostKey).
+    let mut t = host();
+    serve_host_keys(&mut t, &[stock], &[stock, extra]);
+    let res = run(t, &cfg);
+    let e = res.result.as_ref().unwrap_err();
+    assert!(
+        e.message
+            .contains("0 configured but not offered, 1 offered but not configured"),
+        "{}",
+        e.message
+    );
+    no_secret_read(&res);
+    // Undeterminable: keyscan fails, prints nothing, or keygen fails.
+    let fail = crate::executor::Output {
+        completion: crate::executor::Completion::Exited(1),
+        stdout: Vec::new(),
+        stderr: b"synthetic failure\n".to_vec(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    for case in 0..4 {
+        let mut t = host();
+        match case {
+            0 => {
+                t.observation_overrides
+                    .insert("ssh-keyscan".into(), vec![fail.clone()].into());
+            }
+            1 => {
+                t.observation_overrides.insert(
+                    "ssh-keyscan".into(),
+                    vec![ok_out("# 127.0.0.1:22 SSH-2.0-OpenSSH\n".into())].into(),
+                );
+            }
+            2 => {
+                t.path_observation_overrides.insert(
+                    ("ssh-keygen".into(), stock.into()),
+                    vec![fail.clone()].into(),
+                );
+            }
+            _ => {
+                // No listenaddress: never a guessed listener.
+                t.program_outputs.insert(
+                    "/usr/sbin/sshd".to_string(),
+                    ok_out(format!("port 22\nhostkey {}\n", stock)),
+                );
+            }
+        }
+        let res = run(t, &cfg);
+        let e = res.result.as_ref().unwrap_err();
+        assert!(
+            e.message.contains("could not be confirmed"),
+            "case {case}: {}",
+            e.message
+        );
+        no_secret_read(&res);
+        assert!(!out.exists(), "case {case}");
+    }
+    // Without --allow-private-keys neither command runs.
+    let cfg0 = config(&["/srv/app"], &[], &out, &r);
+    let res = run(host(), &cfg0);
+    assert!(res.result.is_ok());
+    assert!(!res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keyscan" || c.program == "/usr/bin/ssh-keygen"));
+}
+
+/// V19-MIG-14: the listener and key parsers (pure).
+#[test]
+fn v19_mig14_listener_and_key_parsers() {
+    use std::net::IpAddr;
+    let l = |t: &str| parse_sshd_listener(&ok_out(t.to_string()));
+    assert_eq!(
+        l("listenaddress [::]:22\nlistenaddress 0.0.0.0:22\n").unwrap(),
+        ("127.0.0.1".parse::<IpAddr>().unwrap(), 22)
+    );
+    assert_eq!(
+        l("listenaddress [::]:2222\n").unwrap(),
+        ("::1".parse::<IpAddr>().unwrap(), 2222)
+    );
+    assert_eq!(
+        l("listenaddress 192.0.2.10:22 rdomain x\n").unwrap(),
+        ("192.0.2.10".parse::<IpAddr>().unwrap(), 22)
+    );
+    assert!(l("port 22\n").is_err());
+    assert!(l("listenaddress host.example:22\n").is_err());
+    assert!(l("listenaddress 0.0.0.0\n").is_err());
+    let k = |t: &str| parse_keygen_public(&ok_out(t.to_string()));
+    assert!(k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsynthetic comment\n").is_ok());
+    assert!(k("").is_err());
+    assert!(k("ssh-ed25519\n").is_err());
+    assert!(k("ssh-ed25519 AAAA$(x)AAAAAAAAAAAAAA\n").is_err());
+    assert!(k("a AAAAAAAAAAAAAAAAAAAA\nb AAAAAAAAAAAAAAAAAAAA\n").is_err());
+    let s = |t: &str| parse_keyscan(&ok_out(t.to_string()));
+    let got =
+        s("# 127.0.0.1:22 SSH-2.0-OpenSSH_9.9\n127.0.0.1 ssh-rsa AAAAB3NzaC1yc2EAAAAsynthetic\n")
+            .unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(s("127.0.0.1 ssh-rsa\n").is_err());
+    assert!(s("\n").is_err());
+    let a: BTreeSet<String> = ["t AAAAAAAAAAAAAAAAAAAA".to_string()].into();
+    assert!(keyscan_decision(&a, &a).is_ok());
+    assert!(keyscan_decision(&a, &BTreeSet::new()).is_err());
+}
+
 /// MIG-R1 F-08: host identity is collected only with the machine-id.
 #[test]
 fn mig_r1_host_identity_needs_the_machine_id() {
@@ -2142,4 +2414,28 @@ fn mig_r1_unmeasured_environments_are_refused() {
         );
         assert!(!out.exists());
     }
+}
+
+/// Approved condition 5: the measured-environment wording is derived from
+/// the list; the current lists give the text the refusals showed before, and
+/// a further tuple would appear without a wording change.
+#[test]
+fn measured_env_text_is_derived_from_the_list() {
+    assert_eq!(
+        measured_env_text(COLLECT_MEASURED),
+        "Rocky Linux 10 aarch64"
+    );
+    assert_eq!(
+        measured_env_text(crate::accounts::FENCE_MEASURED_OS),
+        "Rocky Linux 10 aarch64"
+    );
+    assert_eq!(
+        measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),
+        "Rocky Linux 10 aarch64, Rocky Linux 9 x86_64"
+    );
+    assert_eq!(
+        measured_env_text(&[("ubuntu", "24", "x86_64"), ("someos", "1", "riscv64")]),
+        "Ubuntu 24 x86_64, someos 1 riscv64"
+    );
+    assert_eq!(measured_env_text(&[]), "none");
 }

@@ -192,6 +192,133 @@ pub(crate) fn parse_sshd_host_keys(o: &Output) -> std::result::Result<Vec<String
     Ok(out)
 }
 
+/// The listener of `sshd -T` that the keyscan check asks (V19-MIG-14): the
+/// first IPv4 `listenaddress` (a wildcard as 127.0.0.1), else the first IPv6
+/// one (a wildcard as ::1). Fail closed: no usable `listenaddress` line is
+/// an error, never a guessed default.
+pub(crate) fn parse_sshd_listener(
+    o: &Output,
+) -> std::result::Result<(std::net::IpAddr, u16), &'static str> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    if o.completion != Completion::Exited(0) || o.stdout_truncated {
+        return Err("sshd -T did not succeed");
+    }
+    let text = std::str::from_utf8(&o.stdout).map_err(|_| "the output is not UTF-8")?;
+    let mut v4: Option<(IpAddr, u16)> = None;
+    let mut v6: Option<(IpAddr, u16)> = None;
+    for l in text.lines() {
+        let mut it = l.split_whitespace();
+        if it.next() != Some("listenaddress") {
+            continue;
+        }
+        // `ADDR:PORT` or `[ADDR6]:PORT`, possibly followed by `rdomain …`.
+        let sa: SocketAddr = it
+            .next()
+            .and_then(|a| a.parse().ok())
+            .ok_or("a listenaddress is not an address and port")?;
+        if sa.port() == 0 {
+            return Err("a listenaddress has no port");
+        }
+        let ip = match sa.ip() {
+            IpAddr::V4(a) if a.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(a) if a.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            ip => ip,
+        };
+        let slot = if ip.is_ipv4() { &mut v4 } else { &mut v6 };
+        if slot.is_none() {
+            *slot = Some((ip, sa.port()));
+        }
+    }
+    v4.or(v6).ok_or("no listenaddress is listed")
+}
+
+/// One public key line (`TYPE BASE64 [comment]`) as `TYPE BASE64`: the key
+/// type is a short token, the blob standard base64. Anything else is `None`.
+fn public_key_token(ty: &str, blob: &str) -> Option<String> {
+    let ty_ok = !ty.is_empty()
+        && ty.len() <= 64
+        && ty
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'@' | b'.'));
+    let blob_ok = blob.len() >= 16
+        && blob.len() <= 16 * 1024
+        && blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    (ty_ok && blob_ok).then(|| format!("{} {}", ty, blob))
+}
+
+/// The public key `ssh-keygen -y` printed for one HostKey (V19-MIG-14).
+pub(crate) fn parse_keygen_public(o: &Output) -> std::result::Result<String, &'static str> {
+    if o.completion != Completion::Exited(0) || o.stdout_truncated {
+        return Err("its public key could not be derived (ssh-keygen -y)");
+    }
+    let text = std::str::from_utf8(&o.stdout).map_err(|_| "the output is not UTF-8")?;
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let (Some(l), None) = (lines.next(), lines.next()) else {
+        return Err("ssh-keygen -y did not print exactly one public key");
+    };
+    let mut it = l.split_whitespace();
+    let (Some(ty), Some(blob)) = (it.next(), it.next()) else {
+        return Err("ssh-keygen -y did not print a public key");
+    };
+    public_key_token(ty, blob).ok_or("ssh-keygen -y did not print a public key")
+}
+
+/// The public keys `ssh-keyscan` received from the running sshd
+/// (V19-MIG-14): `HOST TYPE BASE64` lines on standard output (comments and
+/// the banner lines on standard error are ignored). At least one key.
+pub(crate) fn parse_keyscan(o: &Output) -> std::result::Result<BTreeSet<String>, &'static str> {
+    if o.completion != Completion::Exited(0) || o.stdout_truncated {
+        return Err("ssh-keyscan did not succeed against the local listener");
+    }
+    let text = std::str::from_utf8(&o.stdout).map_err(|_| "the output is not UTF-8")?;
+    let mut out = BTreeSet::new();
+    for l in text.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() != 3 {
+            return Err("ssh-keyscan printed a line that is not a host key");
+        }
+        let k = public_key_token(f[1], f[2]).ok_or("ssh-keyscan printed an unusable key")?;
+        out.insert(k);
+    }
+    if out.is_empty() {
+        return Err("the running sshd offered no host key");
+    }
+    Ok(out)
+}
+
+/// The keyscan decision (V19-MIG-14, RR-MIG-01, design §23.8 candidate G):
+/// the public keys of the `sshd -T` HostKey set must be exactly the keys the
+/// running daemon offers. Compared by key type and blob (an RSA key is the
+/// same blob whatever signature algorithm it is offered with). A configured
+/// key not offered (no reload after a HostKey change, two keys of one type,
+/// a HostKeyAlgorithms restriction) or an offered key not configured (a
+/// daemon started with `-h` / `-f` or from another configuration) refuses:
+/// which private key the daemon really uses is then not determinable.
+pub(crate) fn keyscan_decision(
+    configured: &BTreeSet<String>,
+    offered: &BTreeSet<String>,
+) -> std::result::Result<(), String> {
+    let missing = configured.difference(offered).count();
+    let extra = offered.difference(configured).count();
+    if missing == 0 && extra == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "the host keys the running sshd offers differ from the HostKey set of sshd -T (the \
+         configuration on disk): {} configured but not offered, {} offered but not configured. \
+         Reload sshd after a HostKey change and run the collection again (a daemon started \
+         with -h or -f, from another configuration, with two keys of one type or with \
+         HostKeyAlgorithms restricting them cannot be checked)",
+        missing, extra
+    ))
+}
+
 /// MIG-R1 F-03 (Owner #6 D-2): the environments on which every fixed argv
 /// of encrypted collection was measured (Rocky Linux 10.2 aarch64 in a Lima
 /// VM with native virtualization, not bare metal) — the walk and stat
@@ -207,6 +334,33 @@ pub(crate) fn parse_sshd_host_keys(o: &Output) -> std::result::Result<Vec<String
 /// list is a code change
 /// made only with the real-host evidence of that environment (F-06 matrix).
 pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
+
+/// The measured environments of `measured` for a message, derived from the
+/// list itself so that adding a tuple needs no wording change (V19-MIG,
+/// approved condition 5): each as "<OS name> <major> <arch>", joined with
+/// ", ". An `ID` without a known name is shown as the `ID`.
+pub(crate) fn measured_env_text(measured: &[(&str, &str, &str)]) -> String {
+    let name = |id: &str| -> String {
+        match id {
+            "rocky" => "Rocky Linux".to_string(),
+            "almalinux" => "AlmaLinux".to_string(),
+            "rhel" => "Red Hat Enterprise Linux".to_string(),
+            "centos" => "CentOS Stream".to_string(),
+            "fedora" => "Fedora".to_string(),
+            "ubuntu" => "Ubuntu".to_string(),
+            "debian" => "Debian".to_string(),
+            other => other.to_string(),
+        }
+    };
+    if measured.is_empty() {
+        return "none".to_string();
+    }
+    measured
+        .iter()
+        .map(|(i, v, a)| format!("{} {} {}", name(i), v, a))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 /// Whether (`os_id`, `os_version`, `arch`) is in `measured`. `Err` names why
 /// not: undeterminable or malformed facts are refused like an unmeasured
@@ -305,6 +459,40 @@ thread_local! {
     // later calls succeed. TEST_WRITE_CALLS counts the calls of a run.
     pub(crate) static TEST_WRITE_FAIL_CALL: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     pub(crate) static TEST_WRITE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // V19-MIG-20 F-10: a scripted stop signal seen from the n-th signal
+    // check of a run on (1-based), without touching the process-wide
+    // STOP_SIGNAL that other tests share. TEST_SIGNAL_CHECKS counts them.
+    pub(crate) static TEST_SIGNAL_AT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_SIGNAL_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // V19-MIG-20 F-09: the final flush of the buffered ciphertext file fails
+    // (ENOSPC): the bytes still in the buffer reach the file only there,
+    // outside the write calls that TEST_WRITE_FAIL_CALL counts.
+    pub(crate) static TEST_FLUSH_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a stop signal was received (design §8.5, §12.1). V19-MIG-20 F-10:
+/// checked between the preflight steps and around the confirmation too, not
+/// only while the body is written.
+fn stop_requested() -> bool {
+    #[cfg(test)]
+    {
+        let n = TEST_SIGNAL_CHECKS.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        if TEST_SIGNAL_AT.with(|c| c.get()).is_some_and(|at| n >= at) {
+            return true;
+        }
+    }
+    STOP_SIGNAL.load(Ordering::SeqCst) != 0
+}
+
+/// The refusal of a run stopped by a signal before the artifact exists.
+fn check_stop() -> Result<()> {
+    if stop_requested() {
+        return Err(failed("interrupted by a signal"));
+    }
+    Ok(())
 }
 
 struct Clock {
@@ -322,9 +510,7 @@ impl Clock {
         {
             return Err(failed("interrupted"));
         }
-        if STOP_SIGNAL.load(Ordering::SeqCst) != 0 {
-            return Err(failed("interrupted by a signal"));
-        }
+        check_stop()?;
         if self.started.elapsed().as_secs() > cf::RUN_LIMIT_SECS {
             return Err(failed("the run limit of 4 hours was reached"));
         }
@@ -361,6 +547,10 @@ impl Write for FileOut<'_> {
         Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        #[cfg(test)]
+        if TEST_FLUSH_FAIL.with(|c| c.get()) {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        }
         self.f.flush()
     }
 }
@@ -1274,6 +1464,7 @@ impl Engine {
     fn forbidden_set(&mut self, cfg: &CollectConfig, plan: &mut Plan) -> Result<()> {
         let mut ops: Vec<String> = cc::FORBIDDEN_FIXED.iter().map(|s| s.to_string()).collect();
         let mut keys = Vec::new();
+        let mut sshd_t: Option<Output> = None;
         for (q, dir) in [
             (Q::ListShadowBackups, cc::BACKUPS_DIR),
             (Q::ListHostKeys, cc::SSH_DIR),
@@ -1325,6 +1516,7 @@ impl Engine {
                     ops.push(p);
                 }
             }
+            sshd_t = Some(o);
         }
         let may: BTreeSet<String> = ops.iter().cloned().collect();
         let o = self.observe(&Q::Stat(ops.clone()), ReadAs::Connection)?;
@@ -1350,7 +1542,40 @@ impl Engine {
             }
         }
         plan.forbidden_ops = ops;
+        if cfg.allow_private_keys {
+            self.keyscan_check(&sshd_t)?;
+        }
         Ok(())
+    }
+
+    /// V19-MIG-14 (RR-MIG-01): with `--allow-private-keys`, the HostKey set
+    /// of `sshd -T` is trusted only when the running sshd offers exactly its
+    /// public keys; otherwise, or when that cannot be determined, private
+    /// keys are not collected (fail closed). Only public keys are compared;
+    /// the private keys stay on the target (`ssh-keygen -y` runs there).
+    fn keyscan_check(&mut self, sshd_t: &Option<Output>) -> Result<()> {
+        let refuse = |why: String| {
+            preflight(format!(
+                "the HostKey set of the running sshd could not be confirmed: {}; private keys \
+                 are not collected",
+                why
+            ))
+        };
+        let o = sshd_t
+            .as_ref()
+            .ok_or_else(|| refuse("sshd -T was not taken".to_string()))?;
+        let paths = parse_sshd_host_keys(o).map_err(|e| refuse(e.to_string()))?;
+        let (addr, port) = parse_sshd_listener(o).map_err(|e| refuse(format!("sshd -T: {}", e)))?;
+        let mut configured = BTreeSet::new();
+        for p in &paths {
+            let k = self.observe(&Q::HostKeyPublic(p.clone()), ReadAs::Connection)?;
+            let key = parse_keygen_public(&k)
+                .map_err(|e| refuse(format!("the HostKey {}: {}", show(p), e)))?;
+            configured.insert(key);
+        }
+        let k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
+        let offered = parse_keyscan(&k).map_err(|e| refuse(e.to_string()))?;
+        keyscan_decision(&configured, &offered).map_err(refuse)
     }
 
     fn name_maps(&mut self, plan: &mut Plan) -> Result<()> {
@@ -1942,7 +2167,9 @@ impl Engine {
         if cfg.mode == SecretsMode::Encrypt {
             self.recording_check()?;
         }
+        check_stop()?;
         let mut plan = self.collect_plan(cfg, v)?;
+        check_stop()?;
         let mut outcome = CollectOutcome::default();
         for i in &plan.items {
             if let Decision::Exclude { reason, failed } = &i.decision {
@@ -2020,6 +2247,9 @@ impl Engine {
         // MIG-R1 F-08: a host identity is collected only with the source
         // machine-id recorded (the same-host binding of restore needs it).
         self.confirm(cfg, &plan, prompter, fingerprint.as_deref())?;
+        // F-10: a signal received while the operator was asked (the read
+        // restarts under SA_RESTART) ends the run before anything is read.
+        check_stop()?;
         let machine_id = self.machine_id();
         if plan.perm.1 && machine_id.is_none() {
             return Err(preflight(

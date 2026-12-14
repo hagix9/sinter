@@ -197,6 +197,61 @@ fn file_res(content: &str, extra: &str) -> String {
     )
 }
 
+/// V19-MIG-20 F-13 (design §8.4 "plan repeats the list", MIG-E audit C L-4):
+/// plan names every changing entry below a privileged location with a typed
+/// warning (fixed root label, never the path), shown without --verbose and
+/// also for a sensitive resource; an unchanged or ordinary entry has none.
+#[test]
+fn plan_repeats_the_privileged_entries_as_typed_warnings() {
+    use crate::result::PublicWarning;
+    let fx = fx();
+    fx.put("k.age", b"sinter-synthetic-test key\n");
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_dir("/etc/sudoers.d")
+        .with_fs_dir("/srv")
+        .with_fs_file("/etc/cron.d/same", "x\n");
+    let r = fx.recipe(
+        "resources:\n  - id: s\n    type: file\n    sensitive: true\n    with:\n      path: /etc/sudoers.d/90-secretname\n      content: { secret: secrets/k.age }\n      owner: root\n      group: root\n      mode: \"0440\"\n  - id: d\n    type: directory\n    with:\n      path: /etc/cron.d\n      owner: root\n      group: root\n      mode: \"0755\"\n  - id: o\n    type: file\n    with:\n      path: /srv/app.conf\n      content: \"x\\n\"\n      owner: root\n      group: root\n      mode: \"0644\"\n",
+    );
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    assert_ne!(res(&rep, "s").change, Change::None, "{}", text(&rep));
+    assert_eq!(
+        res(&rep, "s").warnings,
+        vec![PublicWarning::PrivilegedPath {
+            root: "/etc/sudoers.d"
+        }]
+    );
+    assert!(res(&rep, "o").warnings.is_empty());
+    let out = render(&rep, crate::output::OutputFormat::Text, false);
+    assert!(
+        out.contains("WARNING: privileged path: this resource creates, replaces or removes a path below /etc/sudoers.d"),
+        "{out}"
+    );
+    assert!(!out.contains("90-secretname"), "{out}");
+    let j = render(&rep, crate::output::OutputFormat::Json, false);
+    assert!(
+        j.contains("\"privileged_root\": \"/etc/sudoers.d\"")
+            || j.contains("\"privileged_root\":\"/etc/sudoers.d\""),
+        "{j}"
+    );
+    assert!(!j.contains("90-secretname"), "{j}");
+    // A user with a membership-relevant group.
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: newadm\n      uid: 1600\n      groups: [wheel]\n",
+    );
+    let t = t.with_group("wheel", 10);
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    assert_ne!(res(&rep, "u").change, Change::None, "{}", text(&rep));
+    assert_eq!(
+        res(&rep, "u").warnings,
+        vec![PublicWarning::PrivilegedAccount { group: "wheel" }],
+        "{}",
+        text(&rep)
+    );
+}
+
 #[test]
 fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
     let fx = fx();
@@ -990,6 +1045,48 @@ fn a_failed_fence_step_leaves_the_account_expired_and_the_user_failed() {
     }
 }
 
+/// V19-MIG-20 F-11 (MIG-E audit C L-2): without `password_aging` a re-run
+/// would restore the fence's own expiry, so the failure note does not claim
+/// that running apply again recovers; it names the declared aging instead.
+#[test]
+fn a_failed_fence_step_without_aging_does_not_promise_recovery_by_rerun() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(&fx, "app", "      password_locked: true\n");
+    let mut t = app_target().with_shadow("app", &sha(2));
+    t.accounts.fail_nth.insert("usermod".to_string(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed, "{}", text(&rep));
+    let why = u.reason.as_deref().unwrap_or("");
+    assert!(why.contains("fence step 3"), "{}", why);
+    assert!(why.contains("left expired"), "{}", why);
+    assert!(why.contains("declares no password_aging"), "{}", why);
+    assert!(
+        !why.contains("ends with the recorded lock and expiry"),
+        "{}",
+        why
+    );
+    // With the aging declared the note keeps the re-run procedure.
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let mut t = app_target().with_shadow("app", &sha(2));
+    t.accounts.fail_nth.insert("usermod".to_string(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let why = res(&rep, "u").reason.clone().unwrap_or_default();
+    assert!(
+        why.contains("ends with the recorded lock and expiry"),
+        "{}",
+        why
+    );
+}
+
 #[test]
 fn a_new_account_is_always_fenced() {
     let fx = fx();
@@ -1134,6 +1231,15 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
         .with_shadow("app", &sha(2));
     refused(&fx, &r, Mode::Plan, &t, "not measured");
     refused(&fx, &r, Mode::Apply, &t, "not measured");
+    // The measured list in the refusal is derived from FENCE_MEASURED_OS;
+    // with the current list the text is unchanged.
+    refused(
+        &fx,
+        &r,
+        Mode::Plan,
+        &t,
+        "password_locked/password_aging are supported only where the chage and usermod -L forms were measured (Rocky Linux 10 aarch64); this platform is not measured: ubuntu 24 on x86_64 has not been measured for this feature",
+    );
     assert!(calls(&t).is_empty());
     // MIG-R1 F-36: Rocky 10 on an unmeasured architecture (x86_64).
     let t = FakeTarget::rocky10()

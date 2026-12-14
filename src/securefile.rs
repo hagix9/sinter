@@ -265,6 +265,26 @@ impl Drop for StreamTemp {
 #[cfg(test)]
 thread_local! {
     pub(crate) static FORCE_LINK_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // V19-MIG-20 F-09: make the next publication fail at the sync (EIO) or
+    // at the rename (ENOSPC), so the failure path of each step is tested.
+    pub(crate) static FAIL_PUBLISH_STEP: std::cell::Cell<Option<PublishStep>> = const { std::cell::Cell::new(None) };
+}
+
+/// The steps of [`StreamTemp::publish_noreplace`] a test can make fail.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublishStep {
+    Sync,
+    Rename,
+}
+
+#[cfg(test)]
+fn injected(step: PublishStep, errno: i32) -> std::io::Result<()> {
+    if FAIL_PUBLISH_STEP.with(|c| c.get()) == Some(step) {
+        FAIL_PUBLISH_STEP.with(|c| c.set(None));
+        return Err(std::io::Error::from_raw_os_error(errno));
+    }
+    Ok(())
 }
 
 impl StreamTemp {
@@ -311,9 +331,13 @@ impl StreamTemp {
         }
         {
             let f = self.file.as_ref().expect("open until published");
+            #[cfg(test)]
+            injected(PublishStep::Sync, libc::EIO)?;
             f.flush_all()?;
         }
         self.file = None;
+        #[cfg(test)]
+        injected(PublishStep::Rename, libc::ENOSPC)?;
         let method = rename_noreplace(&self.path, out)?;
         // Published: from here on the final name holds the content. With the
         // hard-link method the temporary name is removed (a failure to remove
