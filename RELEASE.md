@@ -156,6 +156,14 @@ From v1.18.0 (`docs/design/v1.18.0/release-hardening.md` §7):
   Skill wording allow-list, the shard-record tests and the impact-table
   coverage test) and `cargo test` green with the separate-process stub writer
   (`tests/common/exec_stub.rs`).
+- **Step 1, measured-environment report** (from v1.19.0) — run
+  `python3 -I release/feature_platform_report.py` on `SOURCE_CANDIDATE` and
+  compare which features are usable on which supported OS of the released
+  architecture (`COLLECT_MEASURED`, `FENCE_MEASURED_OS`, `RPM_FORM_MEASURED`,
+  first-party plugin OS profiles) with the design and the Owner's decisions;
+  every `FLAG no-released-arch` must be a decided, documented limitation
+  (README, CHANGELOG) before the RC. It is a report (exit 0); `--strict`
+  exits 1 on a flag.
 - **Step 2** — right after `RC_COMMIT` is made, and before anything else:
 
   ```sh
