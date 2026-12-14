@@ -95,4 +95,4 @@ state = "blacklisted"
 
 Ubuntu 24.04 と 26.04、Rocky Linux、RHEL、AlmaLinux の 9 と 10。
 
-このリソースは Sinter のスクリプト化したターゲットでのみテストしている。Rocky Linux 10.2 を読み取り専用で調べたところ、`/etc/modules-load.d` は空で、`/sys/module/loop` はあり、未知のモジュールの `/sys/module/<名前>` はなかった。`modprobe -n -v` は、利用できるモジュールでは終了コード 0 と `insmod …` の行を返し、未知のモジュールでは終了コード 1 と `FATAL: Module … not found` を返した。**実ホストでは検証していないもの:** `modprobe -n` がどの OS でも何も変えないこと。読み込みそのものとその終了コード。各 OS とカーネルで組み込みモジュールが `/sys/module` にどう現れるか。起動時に systemd-modules-load と modprobe が Sinter のファイルを読むこと。Ubuntu、EL 9、RHEL、AlmaLinux のすべて。
+v1.18.1 のリリース受入（2026-12-13）で、Rocky Linux 9・10、AlmaLinux 9・10、Ubuntu 24.04・26.04 の x86_64 仮想マシンに対し、`dummy` モジュールと既定の `present`（`runtime` と `persist`）で実測した。`modprobe -n -v` は終了コード 0 だった。`plan` は変更ありを報告し、`apply` は `/etc/modules-load.d/sinter-dummy.conf` を期待どおりの内容で書き、2 回目の `apply` は何も変えず、`audit` は compliant、`state: absent` はファイルを削除してモジュールは読み込まれたまま残した。どのホストでも `dummy` は実行前から読み込まれていたため、読み込みそのもの（`modprobe -- <name>` とその終了コード）はここでは実行されていない。**実ホストでは検証していないもの:** 読み込まれていないモジュールの読み込み。`blacklisted`。各カーネルで組み込みモジュールが `/sys/module` にどう現れるか。起動時に systemd-modules-load と modprobe が Sinter のファイルを読むこと（再起動は試験していない）。RHEL。

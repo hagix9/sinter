@@ -156,6 +156,11 @@ policy_digest, created_at, expires_at}`
      class), the targets with host key fingerprints, the operation kind and
      the expiry, asks for the first 16 hex of the digest, then invokes
      `ssh-keygen -Y sign` (so a FIDO2 key prompts for a touch).
+     (v1.19.0 batch 1, text only: after the rendering, which ends in
+     `approval digest: …`, a separate line `confirmation value: <first 16
+     hex digits> (…)` names the value to type; `--show` prints it too,
+     before "(shown only; nothing was signed)". The comparison, the
+     signature and every signed byte are unchanged; DESIGN §43.4.)
   2. **Detached (client has no approval UI, Owner away from the
      controller)**: `sinter approve --export <request-id>` writes a
      self-contained review bundle (normalized recipes, full plan, targets,

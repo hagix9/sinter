@@ -54,8 +54,8 @@ never changed and never audited.
 | `create_home` | no | boolean | `false` | Create the home directory (`useradd -m`). Create-time only. With `false`, `-M` is passed explicitly. |
 | `system` | no | boolean | `false` | Create a system user (`useradd --system`). Create-time only; never audited or changed later. |
 | `password_hash` | no | `{ secret: <path> }` | unmanaged | The password **hash** (not the password), kept as an encrypted secret. See [Password hash](#password-hash). |
-| `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+ (not released).* Requires `password_hash`. `true`: the account ends locked; Sinter never unlocks an account. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
-| `password_aging` | no | map | unmanaged | *v1.18.0+ (not released).* Requires `password_hash`. Shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; Rocky Linux 10 aarch64 only so far. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+.* Requires `password_hash`. `true`: the account ends locked; Sinter never unlocks an account. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `password_aging` | no | map | unmanaged | *v1.18.0+.* Requires `password_hash`. Shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; Rocky Linux 10 aarch64 only so far. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 
 Unknown fields are schema errors. There are no plaintext password, SSH key, `move_home`, `remove_home`, `force` or `non_unique` fields:
 those are not part of this resource.
@@ -167,7 +167,7 @@ How it is applied and observed:
   at the next `apply`.
 - **Locked accounts:** an account locked with a *different* password hash
   (`!<hash>`) is **refused**, because `chpasswd -e` replaces the field and
-  would silently unlock it. From v1.18.0 (not released), `password_locked:
+  would silently unlock it. From v1.18.0, `password_locked:
   true` sets the hash under the expiry fence and keeps the account locked;
   `password_locked: false` never unlocks it (see
   [Restore fields](/en/reference/recipe-format/#restore-fields-v1180)). An account with no

@@ -3,7 +3,7 @@ title: Migration and recovery (encrypted collection and restore)
 description: Collect selected files, directories and password hashes from an existing server into one age-encrypted artifact with sinter discover, and restore them onto the same or another server with sinter secrets restore-recipe, plan, apply and audit.
 ---
 
-*New in v1.18.0 (not released yet; the v1.18.0 development line).* Encrypted
+*New in v1.18.0 (released). On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS; see [Supported platforms](#supported-platforms).* Encrypted
 collection and restore take an existing server under Sinter's management and
 move what it needs — configuration, application secrets, SSH user keys,
 selected password hashes and, for the same server only, its SSH host keys —
@@ -208,6 +208,16 @@ automatic retry.
   that entry.
 - Out of scope: SSH agent sockets, live sessions, keys in memory and keys
   inside hardware tokens.
+- *Since v1.19.0*, `--allow-private-keys` also checks that the host keys the
+  sshd configuration names are exactly the keys the running sshd offers
+  (`ssh-keygen -y` on the target derives each public key; `ssh-keyscan` asks
+  the listener `sshd -T` names). A key configured but not offered (sshd not
+  reloaded after a HostKey change) or offered but not configured refuses the
+  collection before anything is read: reload sshd and run again. With OpenSSH
+  9.8 or later a previous scan can put the controller's address under
+  `PerSourcePenalties`; when the scan gets no answer, Sinter waits 30 seconds,
+  checks that nothing changed and asks once more, then refuses. This retry is
+  not yet verified on a real host.
 
 ## SSH host keys (same server only)
 
@@ -405,6 +415,12 @@ Nothing is published before the artifact was read to its end and validated.
   `/etc/sudoers*`, `authorized_keys*`, `/etc/ssh`, `/etc/pam.d`,
   `/etc/systemd`, cron, `/etc/profile.d`, `/etc/ld.so.*` and uid 0 users);
   review those first.
+  *Since v1.19.0*, an account with uid 0 whose name is not `root` is never
+  emitted as an ordinary user: it is listed under `ACCOUNTS NOT RESTORED`,
+  on stderr and in the report (`uid0_alias_not_restored`). `plan` and
+  `apply` of any recipe also print a warning for each change below such a
+  privileged location and for each user added to a privileged group; the
+  warning names the location (for example `/etc/sudoers.d`), not the path.
 - **Existing data is protected.** Every file, directory and link is emitted
   with `on_conflict: refuse`: when the target object exists and differs,
   `plan` reports a conflict and `apply` changes nothing for it. Give

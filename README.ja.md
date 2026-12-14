@@ -235,6 +235,11 @@ sinter apply nginx.yaml --inventory hosts.yaml
   見つかるのは 1 つでなければなりません。`inventory.yaml` を使うために `sinter.yaml` は必要ありません。
   これらの場所に 2 つ以上あるとき（`hosts.yaml` と `inventory.yaml` が並んでいる場合や、Ansible の
   `inventory.yml` がある場合も）はエラーになります。使うファイルを `--inventory` か `sinter.yaml` で指定してください。
+- v1.19.0 から: `sinter apply site.yaml @all` でインベントリのすべてのホストを選べます。全台を選ぶのは
+  `@all` と書いたときだけで、selector の省略、`all`、`@ALL` では全台になりません。インベントリに `all` という
+  グループがあると `@all` は拒否します。プロジェクトファイルの `defaults` に `user`、`port`、`no_ssh_config`、
+  `format`、`verbose`、`strict_vars` の既定値を書けます。コマンドラインのオプションが優先し、`user` と `port` は
+  インベントリのホスト自身の値も `defaults` より優先します。`--sudo`、承認、鍵、ホストの選択は既定値にできません。
 - v1.12.0 から: プロジェクトファイルの `recipe_vars` で、各レシピにそれぞれの変数ファイルを
   与えられます。レシピは自分向けの値だけを受け取り、ほかのレシピの変数について警告されることもなくなります。
 
@@ -336,6 +341,12 @@ SSH 秘密鍵には `--allow-private-keys`、SSH ホスト鍵にはさらに `--
 実測していない OS とアーキテクチャをすべて拒否し、リリース成果物は x86_64 だけなので、
 リリース版のバイナリではサポート対象のどのプラットフォームでも拒否されます（`inspect` と
 `restore-recipe` はオフラインで動きます）。`examples/migration/` とガイド「移行と復旧」を参照してください。
+
+v1.19.0 から: `sinter snapshot verify|explain|render` で、`discover --snapshot` のファイルを、ホストに接続
+せずに検査・要約し、レシピ候補にできます。`discover` には opt-in のプロファイル `unit-config`（unit
+ファイルと管理者の drop-in）と `package-config`（Debian と Ubuntu。パッケージから変更された conffile）、
+`--inventory-candidate` が加わりました。Red Hat 系ではパッケージの一覧を収集せず、`package-config` も
+unsupported です。手順はチュートリアル「既存サーバーを Sinter の管理下へ移す」を参照してください。
 
 最小構成のrecipe例:
 

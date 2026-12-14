@@ -31,9 +31,9 @@ description: 通常ファイルの内容とメタデータを管理する。
 | `group` | いいえ | string | — | グループ名。 |
 | `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。例: `"0644"`。 |
 | `validate` | いいえ | map | — | 公開前に staging ファイルへ実行する検証コマンド（`program`、`args`、`timeout_seconds`）。（`{{ staged }}` で staging ファイルのパスを引数の中に置ける。v1.5.1 から） |
-| `on_conflict` | いいえ | string（リテラル） | `replace` | *v1.18.0 から（未公開）。* `refuse`: 対象が既に存在して異なると、`plan` が競合を報告し、`apply` は何も変更する前にこのリソースを失敗させます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
+| `on_conflict` | いいえ | string（リテラル） | `replace` | *v1.18.0 から。* `refuse`: 対象が既に存在して異なると、`plan` が競合を報告し、`apply` は何も変更する前にこのリソースを失敗させます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
 | `selinux_relabel` | いいえ | boolean（リテラル） | `false` | *v1.18.0 から。* `true` にすると、このファイルを読み取り専用の SELinux タイプ確認の対象にします。`audit` は現在のラベルのタイプをポリシーの既定と比べ、違いを `selinux_type` のドリフトとして報告します。同じレシピの `/usr/sbin/restorecon` の command の後、`apply` は対象パスがポリシーのタイプになったことを確かめます。ラベル自体は変更しません。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
-| `source_host` | いいえ | map | — | *v1.18.0 から（未公開）。* `content` が秘密参照の `file` だけ。`sinter secrets restore-recipe` が SSH ホスト鍵に書きます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
+| `source_host` | いいえ | map | — | *v1.18.0 から。* `content` が秘密参照の `file` だけ。`sinter secrets restore-recipe` が SSH ホスト鍵に書きます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
 
 ## 期待される動作
 

@@ -28,7 +28,7 @@ group, and mode.
 | `group` | no | string | — | Group name. |
 | `mode` | no | string | — | Quoted four-digit octal, e.g. `"0755"`. |
 | `parents` | no | boolean (literal) | `false` | Also create the missing parent directories. See [Missing parents](#missing-parents). |
-| `on_conflict` | no | string (literal) | `replace` | *v1.18.0+ (not released).* `refuse`: when the object exists and differs, `plan` reports a conflict and `apply` fails this resource before any change. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `on_conflict` | no | string (literal) | `replace` | *v1.18.0+.* `refuse`: when the object exists and differs, `plan` reports a conflict and `apply` fails this resource before any change. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 | `selinux_relabel` | no | boolean (literal) | `false` | *v1.18.0+.* `true` marks the directory for a read-only SELinux type check: `audit` compares the type of the current label with the policy default and reports a difference as drift on `selinux_type`; after a `/usr/sbin/restorecon` command of the same recipe, `apply` checks that the marked paths reached the policy type. Never changes a label by itself. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 
 ## Expected behavior

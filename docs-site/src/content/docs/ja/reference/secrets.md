@@ -23,8 +23,8 @@ sinter secrets decrypt [-i, --identity IDENTITY] <FILE>
 sinter secrets list [--format text|json] [--recipe FILE ...] [PATH ...]
 sinter secrets keygen -o, --output OUT [--passphrase]
 sinter secrets keygen -y IDENTITY
-sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          （v1.18.0 から、未公開）
-sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    （v1.18.0 から、未公開）
+sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          （v1.18.0 から）
+sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    （v1.18.0 から）
 ```
 
 これらがフラグのすべてで、ここに示した短い形と長い形以外の別名はありません。
@@ -367,7 +367,7 @@ recipient`、`no valid age identity was found`）。元の大文字・小文字�
 
 ## 暗号化収集の成果物（*v1.18.0 から*）
 
-*未公開（v1.18.0 の開発ライン）。* `sinter discover --secrets encrypt` は、平文が Sinter の
+*v1.18.0 で公開。公開している linux-x86_64 版では、暗号化収集と失効の柵は、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。* `sinter discover --secrets encrypt` は、平文が Sinter の
 コンテナ（`sinter-collect/1`）である標準の age ファイル（X25519 の recipient）を 1 つと、
 平文の sidecar `<file>.age.meta.json`（成果物 ID、recipient、暗号文の SHA-256。ホスト、
 パス、ユーザー名、平文の digest は含まない）を書きます。緊急時には成果物を
