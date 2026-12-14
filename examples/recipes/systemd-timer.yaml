@@ -1,0 +1,61 @@
+# A periodic job as a systemd service plus timer, on Ubuntu 24.04 / 26.04 and
+# Rocky Linux, RHEL and AlmaLinux 9 / 10.
+#
+# The service unit is a plain `file` (Type=oneshot: it runs and exits); the
+# timer is a `systemd_timer`, which writes /etc/systemd/system/<name>.timer,
+# runs `systemctl daemon-reload` automatically after a unit file changed, and
+# enables and starts the timer (not the service: the timer starts it). The
+# timer is declared after the service file and depends on it, so the unit it
+# activates exists when the timer is started; otherwise the timer resource
+# fails without enabling or starting anything.
+#
+# The job itself is a harmless example (disk usage into the journal); replace
+# ExecStart with your own program. Read the result with
+# `journalctl -u disk-usage-report.service` and the schedule with
+# `systemctl list-timers disk-usage-report.timer`.
+#
+# Notes:
+# - `on_calendar` is checked on the target with `systemd-analyze calendar`
+#   before anything changes.
+# - `persistent: true` runs a missed job at the next boot.
+# - `randomized_delay_sec` spreads the start over many hosts.
+# - A vendor timer of the same name, a masked timer and timer drop-ins are
+#   refused; the `--user` manager is not supported.
+# - To remove: `state: absent` on the timer (it allows only `name`) and
+#   `state: absent` on the service file.
+# - `systemd_timer` is not available through MCP.
+#
+#   sinter apply examples/recipes/systemd-timer.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: report_service
+    type: file
+    with:
+      path: /etc/systemd/system/disk-usage-report.service
+      content: |
+        [Unit]
+        Description=Disk usage report (Sinter example)
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/bin/df --human-readable --local
+        NoNewPrivileges=yes
+        PrivateTmp=yes
+        ProtectSystem=strict
+        ProtectHome=read-only
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: report_timer
+    type: systemd_timer
+    depends_on: [report_service]
+    with:
+      name: disk-usage-report
+      description: Daily disk usage report (Sinter example)
+      on_calendar: "*-*-* 03:00:00"
+      persistent: true
+      randomized_delay_sec: 15min
+      state: running
+      enabled: true

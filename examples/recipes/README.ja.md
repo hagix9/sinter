@@ -1,4 +1,4 @@
-# RHEL 系のレシピ（v1.5.1）
+# 公式レシピ（RHEL 系は v1.5.1 から、プラットフォームに依存しないものは v1.19.0 から）
 
 Rocky Linux / RHEL 8、9、10 向けの完成したレシピです。各ファイルの冒頭のコメントに、
 何をするのかと、その理由を書いています。リリースごとの手順は
@@ -14,6 +14,14 @@ Rocky Linux / RHEL 8、9、10 向けの完成したレシピです。各ファ�
 | `epel-crb.yaml` | EPEL と CRB / PowerTools、それぞれのパッケージ |
 | `signed-repo.yaml` | 任意の署名付き RPM リポジトリ（先に鍵と URL を置き換える） |
 | `apache-htpasswd.yaml` | シークレットの htpasswd による Basic 認証付きの httpd |
+
+プラットフォームに依存しないレシピ（v1.19.0。Ubuntu 24.04 / 26.04 と RHEL 系 9 / 10、
+既存のリソースタイプだけを使用）:
+
+| ファイル | 内容 |
+|----------|------|
+| `kernel-module-deny.yaml` | カーネルモジュール 1 つの読み込みを厳格に防ぐ。`/etc/modprobe.d` のファイルに `install <module> /bin/false` と `blacklist <module>` を書く。`kernel_module` の `state: blacklisted` は `blacklist` の行だけを書くので、明示的な `modprobe`、依存による読み込み、読み込み済みのモジュールは止められない。どちらでもできないこと（アンロード、`insmod`、initramfs）はファイル冒頭のコメントに記載 |
+| `systemd-timer.yaml` | 定期ジョブ。`file` で書く oneshot の `.service` と、有効化して開始する `systemd_timer`（毎日の `OnCalendar`、`Persistent`、ランダムな遅延） |
 
 シークレットは同梱していません。apply の前に作ってください。
 

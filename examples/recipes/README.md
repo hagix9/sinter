@@ -1,4 +1,4 @@
-# RHEL-family recipes (v1.5.1)
+# Official recipes (RHEL family since v1.5.1; platform-neutral since v1.19.0)
 
 Complete recipes for Rocky Linux / RHEL 8, 9 and 10. Each file starts with a
 comment that explains what it does and why; `facts.os.version_major` selects
@@ -13,6 +13,14 @@ Ubuntu). File resources need the `attr` package on the target.
 | `epel-crb.yaml` | EPEL + CRB/PowerTools and packages from each |
 | `signed-repo.yaml` | Any signed RPM repository (replace the key and URL first) |
 | `apache-htpasswd.yaml` | httpd with Basic authentication from a secret htpasswd file |
+
+Platform-neutral recipes (v1.19.0; Ubuntu 24.04 / 26.04 and the RHEL family
+9 / 10, existing resource types only):
+
+| File | What it sets up |
+|------|-----------------|
+| `kernel-module-deny.yaml` | Strict prevention of loading one kernel module: an `/etc/modprobe.d` file with `install <module> /bin/false` and `blacklist <module>`. `kernel_module` with `state: blacklisted` writes only the `blacklist` line, which does not stop an explicit `modprobe`, a dependency load or an already loaded module; the comment lists what neither does (unloading, `insmod`, the initramfs) |
+| `systemd-timer.yaml` | A periodic job: a oneshot `.service` written by `file` and a `systemd_timer` (daily `OnCalendar`, `Persistent`, randomized delay) that is enabled and started |
 
 `../bundles/postgresql-pgdg17/` builds the same PGDG server as a bundle of
 seven small recipes (repository, module, package, initdb, directory, config,
