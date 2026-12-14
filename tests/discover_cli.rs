@@ -371,3 +371,72 @@ fn main_uses_the_tty_prompter_and_the_fixed_allow_list() {
             || sc[at.saturating_sub(200)..at].contains("#[cfg(test)]")
     );
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 batch 1: association profiles and the inventory candidate; every
+// refusal is before contact.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn association_profiles_and_inventory_candidate_refusals_before_contact() {
+    let d = private_dir();
+    std::fs::write(d.path().join("inv.yaml"), "keep").unwrap();
+    for args in [
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--profile",
+            "unit-config",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--profile",
+            "accounts,package-config",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--inventory-candidate",
+            "inv.yaml",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--output",
+            "r.yaml",
+            "--inventory-candidate",
+            ".hidden.yaml",
+        ],
+        vec![
+            "discover",
+            "web01",
+            "--secrets",
+            "preview",
+            "--secret-purpose",
+            "restore",
+            "--include-secret",
+            "/srv/app",
+            "--inventory-candidate",
+            "new.yaml",
+        ],
+    ] {
+        let (code, _, err) = sinter(d.path(), &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("inv.yaml")).unwrap(),
+        "keep"
+    );
+    assert!(!d.path().join("r.yaml").exists());
+    assert!(!d.path().join("new.yaml").exists());
+    let (code, out, _) = sinter(d.path(), &["discover", "--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("--inventory-candidate") && out.contains("unit-config"));
+}

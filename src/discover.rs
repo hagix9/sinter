@@ -39,6 +39,13 @@ pub enum Profile {
     Units,
     Accounts,
     Files,
+    /// v1.19.0 MIG-04 (opt-in): unit file and drop-ins of the collected
+    /// units. Needs `units`.
+    UnitConfig,
+    /// v1.19.0 MIG-03 (opt-in, Debian family): conffiles of the collected
+    /// manual packages and the owner of every `--include-path`. Needs
+    /// `packages` or `files`.
+    PackageConfig,
 }
 
 impl Profile {
@@ -50,9 +57,11 @@ impl Profile {
                 "units" => Profile::Units,
                 "accounts" => Profile::Accounts,
                 "files" => Profile::Files,
+                "unit-config" => Profile::UnitConfig,
+                "package-config" => Profile::PackageConfig,
                 _ => {
                     return Err(SinterError::schema(format!(
-                        "--profile: unknown profile {:?} (packages, units, accounts, files)",
+                        "--profile: unknown profile {:?} (packages, units, accounts, files, unit-config, package-config)",
                         p
                     )))
                 }
@@ -64,7 +73,32 @@ impl Profile {
                 )));
             }
         }
+        Self::check_set(&out)?;
         Ok(out)
+    }
+
+    /// The opt-in association profiles need the collectors they read.
+    pub fn check_set(set: &BTreeSet<Profile>) -> Result<()> {
+        if set.contains(&Profile::UnitConfig) && !set.contains(&Profile::Units) {
+            return Err(SinterError::schema(
+                "--profile: unit-config needs the units profile",
+            ));
+        }
+        if set.contains(&Profile::PackageConfig)
+            && !set.contains(&Profile::Packages)
+            && !set.contains(&Profile::Files)
+        {
+            return Err(SinterError::schema(
+                "--profile: package-config needs the packages or the files profile",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether an association profile is in the set (the `associations`
+    /// key of the provenance and the snapshot is written only then).
+    pub fn has_associations(set: &BTreeSet<Profile>) -> bool {
+        set.contains(&Profile::UnitConfig) || set.contains(&Profile::PackageConfig)
     }
 
     pub fn all() -> BTreeSet<Profile> {
@@ -140,6 +174,8 @@ pub struct Discovery {
     pub collectors: Vec<CollectorRun>,
     pub unsupported: Vec<Unsupported>,
     pub warnings: Vec<String>,
+    /// v1.19.0 MIG-03/04: configuration associations (opt-in profiles).
+    pub associations: Vec<assoc::Association>,
 }
 
 impl Discovery {
@@ -1079,6 +1115,7 @@ impl Engine {
                 "internal error: discover needs a read-only engine",
             ));
         }
+        Profile::check_set(&cfg.profiles)?;
         let mut d = Discovery::default();
         if cfg.profiles.contains(&Profile::Packages) {
             self.collect_packages(&mut d);
@@ -1093,6 +1130,17 @@ impl Engine {
             for p in &cfg.include_paths {
                 self.collect_file(&mut d, p);
             }
+        }
+        if cfg.profiles.contains(&Profile::PackageConfig) {
+            let paths: &[String] = if cfg.profiles.contains(&Profile::Files) {
+                &cfg.include_paths
+            } else {
+                &[]
+            };
+            self.collect_package_config(&mut d, paths);
+        }
+        if cfg.profiles.contains(&Profile::UnitConfig) {
+            self.collect_unit_config(&mut d);
         }
         unique_ids(&mut d.resources);
         Ok(d)
@@ -1206,7 +1254,7 @@ pub fn render_yaml(d: &Discovery, cfg: &DiscoverConfig) -> String {
 
 /// The provenance document (DESIGN §46.5).
 pub fn provenance(d: &Discovery, cfg: &DiscoverConfig) -> J {
-    json!({
+    let mut doc = json!({
         "schema": PROVENANCE_SCHEMA,
         "sinter_version": env!("CARGO_PKG_VERSION"),
         "host": cfg.host_label,
@@ -1232,7 +1280,22 @@ pub fn provenance(d: &Discovery, cfg: &DiscoverConfig) -> J {
             "reason": u.reason,
         })).collect::<Vec<_>>(),
         "warnings": d.warnings,
-    })
+    });
+    add_associations(&mut doc, d, cfg);
+    doc
+}
+
+/// v1.19.0: the additive `associations` key, only when an association
+/// profile ran (documents of other runs are byte-identical to v1.18).
+fn add_associations(doc: &mut J, d: &Discovery, cfg: &DiscoverConfig) {
+    if Profile::has_associations(&cfg.profiles) {
+        if let Some(m) = doc.as_object_mut() {
+            m.insert(
+                "associations".into(),
+                J::Array(d.associations.iter().map(|a| a.to_json()).collect()),
+            );
+        }
+    }
 }
 
 /// Parse the generated text back with the recipe loader (`document` and
@@ -1530,7 +1593,7 @@ pub fn snapshot(
     facts: &crate::facts::Facts,
     artifacts: &[crate::collect::ArtifactInfo],
 ) -> J {
-    json!({
+    let mut doc = json!({
         "schema": SNAPSHOT_SCHEMA,
         "sinter_version": env!("CARGO_PKG_VERSION"),
         "host": cfg.host_label,
@@ -1566,7 +1629,9 @@ pub fn snapshot(
             "file_name": a.path.file_name().map(|n| n.to_string_lossy().into_owned()),
             "ciphertext_sha256": a.ciphertext_sha256,
         })).collect::<Vec<_>>(),
-    })
+    });
+    add_associations(&mut doc, d, cfg);
+    doc
 }
 
 /// The migration/recovery procedure (English with a Japanese section) from
@@ -1656,6 +1721,16 @@ pub struct RunAll {
     pub secrets: Option<crate::collect::CollectOutcome>,
     pub snapshot: Option<PathBuf>,
     pub procedure: Option<PathBuf>,
+    /// v1.19.0 MIG-18: the inventory candidate written, if requested.
+    pub inventory_candidate: Option<PathBuf>,
+}
+
+/// v1.19.0: outputs of a combined run beyond those of v1.18.0.
+#[derive(Debug, Default)]
+pub struct ExtraOutputs<'a> {
+    /// `--inventory-candidate FILE` and the connection values the operator
+    /// stated.
+    pub inventory_candidate: Option<(&'a Path, inventory_candidate::HostRequest)>,
 }
 
 /// The requested encrypted collection of a combined run.
@@ -1677,6 +1752,28 @@ pub fn run_all(
     snapshot_out: Option<&Path>,
     procedure_out: Option<&Path>,
 ) -> Result<RunAll> {
+    run_all_with(
+        opts,
+        cfg,
+        out,
+        secrets,
+        snapshot_out,
+        procedure_out,
+        ExtraOutputs::default(),
+    )
+}
+
+/// [`run_all`] with the v1.19.0 outputs. The inventory candidate is written
+/// last, after every other output, and only when the run got that far.
+pub fn run_all_with(
+    opts: RunOptions,
+    cfg: &DiscoverConfig,
+    out: Option<&Path>,
+    secrets: Option<SecretsRequest<'_>>,
+    snapshot_out: Option<&Path>,
+    procedure_out: Option<&Path>,
+    extra: ExtraOutputs<'_>,
+) -> Result<RunAll> {
     if opts.mode != Mode::Plan {
         return Err(SinterError::schema(
             "internal error: discover runs only a plan-mode engine",
@@ -1691,7 +1788,16 @@ pub fn run_all(
     if let Some(p) = procedure_out {
         check_new_output(p, "--procedure")?;
     }
+    if let Some((p, _)) = &extra.inventory_candidate {
+        check_new_output(p, "--inventory-candidate")?;
+    }
     let mut engine = Engine::new(empty_model(), opts)?;
+    // Rendered (and loaded back) before anything is collected or written: a
+    // candidate that does not load publishes nothing.
+    let inventory_text = match &extra.inventory_candidate {
+        Some((_, req)) => Some(inventory_candidate::render(cfg, &engine.facts, req)?),
+        None => None,
+    };
     let mut all = RunAll::default();
     if out.is_some() || snapshot_out.is_some() {
         all.discovery = engine.discover(cfg)?;
@@ -1737,8 +1843,27 @@ pub fn run_all(
         })?;
         all.procedure = Some(p.to_path_buf());
     }
+    if let (Some((p, _)), Some(text)) = (&extra.inventory_candidate, &inventory_text) {
+        crate::securefile::publish_new(p, text.as_bytes(), 0o600).map_err(|e| {
+            SinterError::apply(format!(
+                "discover: the inventory candidate {} was not written ({}); the other outputs are complete",
+                p.display(),
+                e
+            ))
+        })?;
+        all.inventory_candidate = Some(p.to_path_buf());
+    }
     Ok(all)
 }
+
+#[path = "discover_assoc.rs"]
+pub mod assoc;
+
+#[path = "discover_md5.rs"]
+mod md5;
+
+#[path = "discover_inventory.rs"]
+pub mod inventory_candidate;
 
 #[cfg(test)]
 #[path = "discover_tests.rs"]
@@ -1747,3 +1872,7 @@ mod tests;
 #[cfg(test)]
 #[path = "discover_e5_tests.rs"]
 mod e5_tests;
+
+#[cfg(test)]
+#[path = "discover_assoc_tests.rs"]
+mod assoc_tests;
