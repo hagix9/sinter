@@ -228,7 +228,11 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   # is classified. (Not the R2-1 measure-only build rule of release/acceptance/mig/check-measure-patch.py.)
   "release/acceptance/lib/**", "release/acceptance/mig/**", "release/acceptance/checks/ct/**",
   "release/acceptance/checks/low3/**", "release/acceptance/checks/check-docs-links.py",
-  "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**"]
+  "src/fake_*.rs", "src/fakepkg.rs", "src/fakesys.rs", "osv-scanner.toml", ".gitignore", "gateway/**",
+  # v1.19.0 release-process checks (V19-SEC-03, V19-REL-04/07): the shared advisory scan and the Pages image
+  # check with its public ledger subset; run by workflows and operators, not in the binary, not build inputs
+  "release/osv-scan.sh", "release/public-images/check-public-images.py", "release/public-images/make_public_ledger.py",
+  "release/public-images/public-image-ledger.json"]
 areas = ["local"]
 
 [[path]]
