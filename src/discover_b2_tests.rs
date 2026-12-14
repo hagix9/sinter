@@ -1,8 +1,10 @@
 //! v1.19.0 batch 2: the RPM side of the package-config association
-//! (MIG-03, behind the `RPM_FORM_MEASURED` gate), against the scripted
-//! target. Synthetic data only.
+//! (MIG-03, behind the `RPM_FORM_MEASURED` gate) and the exclusion report
+//! of plain discover (MIG-23), against the scripted target. Synthetic data
+//! only.
 
 use super::assoc::Association;
+use super::hints::{exclusion_report, hint_class, HintClass, MAX_NAMED_PATHS};
 use super::rpm::*;
 use super::*;
 use crate::engine::{Engine, Mode, RunOptions, TargetSpec};
@@ -553,4 +555,180 @@ fn rpm_argv_is_fixed_and_refuses_unusable_operands() {
         .discover_observe(&Q::RpmOwner("/etc/*".into()))
         .is_err());
     assert_eq!(e.fs.log().len(), before);
+}
+
+// ---------------------------------------------------------------------------
+// MIG-23: exclusion report of plain discover
+// ---------------------------------------------------------------------------
+
+fn ubuntu_with(files: &[(&str, &[u8], u32)]) -> FakeTarget {
+    let mut t = FakeTarget::ubuntu2404()
+        .as_root()
+        .with_fake_fs()
+        .with_fs_dir("/etc/app");
+    if let Some(fs) = t.fs.as_mut() {
+        for (p, b, m) in files {
+            fs.put_file(p, b, *m, 0, 0);
+        }
+    }
+    t
+}
+
+#[test]
+fn exclusion_report_names_reasons_paths_and_next_steps() {
+    let db = format!("password = {}\n", CANARY);
+    let t = ubuntu_with(&[
+        ("/etc/app/app.conf", b"listen = 8080\n", 0o644),
+        ("/etc/app/db.conf", db.as_bytes(), 0o644),
+        ("/etc/app/local.conf", b"workers = 4\n", 0o600),
+        ("/etc/app/api.key", CANARY.as_bytes(), 0o644),
+        ("/etc/ssh/ssh_host_ed25519_key", CANARY.as_bytes(), 0o600),
+        ("/etc/shadow", CANARY.as_bytes(), 0o000),
+    ]);
+    let c = cfg(
+        &[Profile::Files],
+        &[
+            "/etc/app/app.conf",
+            "/etc/app/db.conf",
+            "/etc/app/local.conf",
+            "/etc/app/api.key",
+            "/etc/ssh/ssh_host_ed25519_key",
+            "/etc/shadow",
+        ],
+    );
+    let (d, _) = collect(t, &c);
+    assert!(has_resource(&d, "file:/etc/app/app.conf"));
+    let w = &d.warnings;
+    let summary = &w[0];
+    assert!(
+        summary.starts_with("excluded 5 file(s) from the plain recipe"),
+        "{summary}"
+    );
+    assert!(summary.contains("secret-bearing name 3"));
+    assert!(summary.contains("credential assignment 1"));
+    assert!(summary.contains("not readable by others 1"));
+    let line = |needle: &str| {
+        w.iter()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle}: {w:#?}"))
+    };
+    let plain = line("/etc/app/db.conf");
+    assert!(plain.contains("/etc/app/local.conf"));
+    assert!(plain.contains("--secrets preview"));
+    assert!(plain.contains("--include-secret PATH"));
+    assert!(plain.contains("--secrets encrypt"));
+    assert!(!plain.contains("--allow-private-keys"));
+    let key = line("/etc/app/api.key");
+    assert!(key.contains("--allow-private-keys") && !key.contains("--allow-host-keys"));
+    let host = line("/etc/ssh/ssh_host_ed25519_key");
+    assert!(host.contains("--allow-host-keys") && host.contains("--secret-purpose restore"));
+    let shadow = line("/etc/shadow");
+    assert!(shadow.contains("never collected") && shadow.contains("--include-password-hash"));
+    assert_eq!(w.len(), 5);
+    // No content, and every line survives the secret classifier (so
+    // `snapshot explain` shows it instead of withholding it).
+    let text = format!(
+        "{}{}",
+        serde_json::to_string(&provenance(&d, &c)).unwrap(),
+        render_yaml(&d, &c)
+    );
+    assert!(!text.contains(CANARY));
+    for l in w {
+        assert!(classify_content(l.as_bytes()).is_ok(), "{l}");
+    }
+    assert!(text.contains("--include-secret PATH"));
+}
+
+#[test]
+fn exclusion_report_is_empty_without_exclusions_and_withholds_secret_like_paths() {
+    let (d, _) = collect(
+        ubuntu_with(&[("/etc/app/app.conf", b"listen = 8080\n", 0o644)]),
+        &cfg(
+            &[Profile::Files],
+            &["/etc/app/app.conf", "/etc/app/absent.conf"],
+        ),
+    );
+    // "absent" is not an exclusion of content: no report.
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    // A path that itself looks like a token is withheld.
+    let tokenish = "/etc/app/Zq8XwP3rLm7KtV2nBy6HcJ4dFs9GaE1u.key";
+    let mut d = Discovery::default();
+    d.unsupported.push(Unsupported {
+        kind: "file".into(),
+        key: tokenish.into(),
+        reason: "excluded: secret-bearing name".into(),
+    });
+    let r = exclusion_report(&d);
+    assert!(r
+        .iter()
+        .all(|l| !l.contains("Zq8XwP3rLm7KtV2nBy6HcJ4dFs9GaE1u")));
+    assert!(r.iter().any(|l| l.contains("<withheld path>")));
+    // Long lists are cut and point at the unsupported list.
+    let mut d = Discovery::default();
+    for i in 0..(MAX_NAMED_PATHS + 3) {
+        d.unsupported.push(Unsupported {
+            kind: "file".into(),
+            key: format!("/etc/app/f{}.conf", i),
+            reason: "excluded: not readable by others".into(),
+        });
+    }
+    let r = exclusion_report(&d);
+    assert!(
+        r[1].contains("and 3 more (see the unsupported list)"),
+        "{}",
+        r[1]
+    );
+    assert!(!r[1].contains("/etc/app/f10.conf"));
+    // Very long paths are not named; every line stays far below the 8 KiB
+    // text limit of the snapshot reader.
+    let mut d = Discovery::default();
+    for i in 0..(MAX_NAMED_PATHS + 1) {
+        d.unsupported.push(Unsupported {
+            kind: "file".into(),
+            key: format!("/etc/{}/f{}.conf", "d".repeat(4000), i),
+            reason: "excluded: not readable by others".into(),
+        });
+    }
+    let r = exclusion_report(&d);
+    assert!(r[1].contains("<long path>"));
+    assert!(
+        r.iter().all(|l| l.len() < 4096),
+        "{:?}",
+        r.iter().map(|l| l.len()).collect::<Vec<_>>()
+    );
+    // Non-file and non-exclusion entries are not reported.
+    let mut d = Discovery::default();
+    for (kind, reason) in [
+        ("file", "larger than 64 KiB"),
+        ("conffile", "excluded: secret-bearing name"),
+        ("package", "unreadable package name"),
+    ] {
+        d.unsupported.push(Unsupported {
+            kind: kind.into(),
+            key: "/etc/x".into(),
+            reason: reason.into(),
+        });
+    }
+    assert!(exclusion_report(&d).is_empty());
+}
+
+#[test]
+fn hint_classes_follow_the_collection_path_rules() {
+    assert_eq!(hint_class("/etc/app/app.conf"), HintClass::Plain);
+    assert_eq!(
+        hint_class("/etc/pki/tls/private/web.key"),
+        HintClass::PrivateKey
+    );
+    assert_eq!(hint_class("/root/.ssh/id_ed25519"), HintClass::PrivateKey);
+    assert_eq!(
+        hint_class("/etc/ssh/ssh_host_rsa_key"),
+        HintClass::HostIdentity
+    );
+    assert_eq!(hint_class("/etc/shadow"), HintClass::Shadow);
+    assert_eq!(hint_class("/etc/gshadow-"), HintClass::Shadow);
+    assert_eq!(
+        hint_class("/var/lib/samba/private/passdb.tdb"),
+        HintClass::Never
+    );
+    assert_eq!(hint_class("/run/app/token"), HintClass::Never);
 }

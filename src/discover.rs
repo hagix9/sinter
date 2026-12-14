@@ -1143,6 +1143,10 @@ impl Engine {
         if cfg.profiles.contains(&Profile::UnitConfig) {
             self.collect_unit_config(&mut d);
         }
+        // V19-MIG-23: what was excluded and how to carry it over (warnings
+        // only when a file was excluded; nothing else changes).
+        let report = hints::exclusion_report(&d);
+        d.warnings.extend(report);
         unique_ids(&mut d.resources);
         Ok(d)
     }
@@ -1872,6 +1876,9 @@ pub fn run_all_with(
 
 #[path = "discover_assoc.rs"]
 pub mod assoc;
+
+#[path = "discover_hints.rs"]
+pub mod hints;
 
 #[path = "discover_rpm.rs"]
 pub mod rpm;
