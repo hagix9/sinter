@@ -387,11 +387,12 @@ sinter discover (--host H | <selector>) --secrets encrypt|preview \
 sinter snapshot verify  <FILE>
 sinter snapshot explain <FILE> [--format text|json]
 sinter snapshot render  <FILE> --output <PATH>
+sinter snapshot diff    <OLD> <NEW> [--format text|json] [-q] [--cross-host]
 ```
 
 Work with a snapshot written by `sinter discover --snapshot <FILE>` (schema
 `sinter-discover-snapshot/1`) **without contacting any host**. None of the
-three decrypts an artifact or applies anything, and none is an MCP tool. A
+four decrypts an artifact or applies anything, and none is an MCP tool. A
 discover snapshot is unrelated to the Skills snapshots of `sinter skills`.
 
 Every command first checks the file strictly: a regular file you own, not
@@ -408,10 +409,12 @@ untrusted input once it leaves discover. Fix the mode with `chmod 600 FILE`.
 | `verify FILE` | The checks above, then each linked encrypted artifact found **beside the snapshot**: the age header (no decryption), the ciphertext SHA-256 and the sidecar. An artifact stored elsewhere is reported `NOT CHECKED` with the value for `restore-recipe --expect-sha256`. Writes nothing. | 0 valid, 2 invalid or refused, 5 read failure |
 | `explain FILE [--format text\|json]` | A summary: schema, the Sinter version that wrote it, the SHA-256, host label (never an address), collection time, OS facts, packages, units, groups, users, files (mode, owner and content size only, never content), directories, links, what was not taken in and why (with counts), warnings, linked artifacts by id, and the next step. Text that looks secret is shown as `<withheld: secret-like text>`. JSON schema `sinter-discover-snapshot-explain/1`. | 0 shown, 2 invalid, 5 read failure |
 | `render FILE --output PATH` | Writes the candidate recipe with the same writer as `discover --output`, headed as a candidate that was not applied, with the snapshot's SHA-256 and one comment line per linked artifact (restore it with `sinter secrets restore-recipe --expect-sha256`). The text is loaded back before it is written; the file is new (mode 0600) and nothing is ever overwritten. No `.age` file is copied. | 0 written, 2 invalid snapshot or output refused, 4 did not load back (nothing written), 5 write failure |
+| `diff OLD NEW [--format text\|json] [-q] [--cross-host]` | Compares two snapshots (both get the checks above; nothing is written). Compared: packages and units (present or not), groups (gid), users (uid, group, home, shell), files (kind, mode, owner, group, and whether the content differs; content is never shown), directories (kind, mode, owner, group) and links (target). Matched entry by entry, never by count alone: encrypted artifacts by id and ciphertext SHA-256 (never decrypted), items not taken in by kind, key and reason, warnings by text, configuration associations by their full stored record; an entry that is not matched could not be compared and is listed with its reason. Package versions, unit preset and runtime state, and file §5.2 state are never stored in a snapshot: they are listed every time as not in scope and do not decide the result. The result is `same`, `different` (a compared field differs) or `not_determined` (nothing compared differs, but something could not be compared). Snapshots of two hosts, OS versions or architectures are compared only with `--cross-host`. `-q` prints nothing. JSON schema `sinter-discover-diff/1` with `result` and `determined`. | 0 same, 7 different or not determined (also with `-q` and JSON), 2 invalid or refused, 5 read failure |
 
 A snapshot is not signed: its SHA-256 detects damage or substitution only if
 you keep the digest somewhere else. Several snapshots at once, `--output-dir`,
-a comparison (`diff`) and a Japanese `explain` are not available.
+decrypting artifacts for `diff`, and a Japanese `explain` or `diff` are not
+available.
 
 ## secrets
 

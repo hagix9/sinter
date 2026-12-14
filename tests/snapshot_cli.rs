@@ -244,3 +244,73 @@ fn diff_exit_codes_and_quiet() {
     let (code, _, _) = sinter(d.path(), &["snapshot", "diff", "a.json", "absent.json"]);
     assert_eq!(code, 2);
 }
+
+/// B2-A-M01: nothing compared differs, but an entry outside the compared
+/// fields does (same count): `not_determined`, exit 7 in every form.
+#[test]
+fn diff_not_determined_exits_7_in_text_json_and_quiet() {
+    let d = private_dir();
+    let base = snapshot("sinter-discover-snapshot/1");
+    write(d.path(), "a.json", &base);
+    let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+    v["unsupported"][0]["key"] = serde_json::json!("/etc/gshadow");
+    write(
+        d.path(),
+        "u.json",
+        &serde_json::to_string_pretty(&v).unwrap(),
+    );
+    let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+    v["artifacts"] = serde_json::json!([{
+        "artifact_id": "0123456789abcdef0123456789abcdef",
+        "file_name": "web01.age",
+        "ciphertext_sha256": "1".repeat(64),
+    }]);
+    write(
+        d.path(),
+        "art1.json",
+        &serde_json::to_string_pretty(&v).unwrap(),
+    );
+    v["artifacts"][0]["ciphertext_sha256"] = serde_json::json!("2".repeat(64));
+    write(
+        d.path(),
+        "art2.json",
+        &serde_json::to_string_pretty(&v).unwrap(),
+    );
+
+    for (o, n) in [
+        ("a.json", "u.json"),
+        ("art1.json", "art2.json"),
+        ("a.json", "art1.json"),
+    ] {
+        let (code, out, err) = sinter(d.path(), &["snapshot", "diff", o, n]);
+        assert_eq!(code, 7, "{o} {n}: {err}");
+        assert!(!out.contains("summary: no differences"), "{out}");
+        assert!(out.contains("result: not_determined (exit 7)"), "{out}");
+        assert!(out.contains("not in scope: package versions"), "{out}");
+        let (code, out, _) = sinter(d.path(), &["snapshot", "diff", "-q", o, n]);
+        assert_eq!((code, out.as_str()), (7, ""));
+        let (code, out, _) = sinter(d.path(), &["snapshot", "diff", "--format", "json", o, n]);
+        assert_eq!(code, 7);
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(j["result"], "not_determined");
+        assert_eq!(j["determined"], false);
+        assert_eq!(j["exit_code"], 7);
+    }
+    // The identical pair is `same` in every form.
+    write(d.path(), "b.json", &base);
+    let (code, out, _) = sinter(
+        d.path(),
+        &["snapshot", "diff", "--format", "json", "a.json", "b.json"],
+    );
+    assert_eq!(code, 0);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (j["result"].as_str(), j["determined"].as_bool()),
+        (Some("same"), Some(true))
+    );
+    let (code, out, _) = sinter(
+        d.path(),
+        &["snapshot", "diff", "-q", "art1.json", "art1.json"],
+    );
+    assert_eq!((code, out.as_str()), (0, ""));
+}
