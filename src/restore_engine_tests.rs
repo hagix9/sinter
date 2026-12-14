@@ -1045,6 +1045,48 @@ fn a_failed_fence_step_leaves_the_account_expired_and_the_user_failed() {
     }
 }
 
+/// V19-MIG-20 F-11 (MIG-E audit C L-2): without `password_aging` a re-run
+/// would restore the fence's own expiry, so the failure note does not claim
+/// that running apply again recovers; it names the declared aging instead.
+#[test]
+fn a_failed_fence_step_without_aging_does_not_promise_recovery_by_rerun() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(&fx, "app", "      password_locked: true\n");
+    let mut t = app_target().with_shadow("app", &sha(2));
+    t.accounts.fail_nth.insert("usermod".to_string(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed, "{}", text(&rep));
+    let why = u.reason.as_deref().unwrap_or("");
+    assert!(why.contains("fence step 3"), "{}", why);
+    assert!(why.contains("left expired"), "{}", why);
+    assert!(why.contains("declares no password_aging"), "{}", why);
+    assert!(
+        !why.contains("ends with the recorded lock and expiry"),
+        "{}",
+        why
+    );
+    // With the aging declared the note keeps the re-run procedure.
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let mut t = app_target().with_shadow("app", &sha(2));
+    t.accounts.fail_nth.insert("usermod".to_string(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let why = res(&rep, "u").reason.clone().unwrap_or_default();
+    assert!(
+        why.contains("ends with the recorded lock and expiry"),
+        "{}",
+        why
+    );
+}
+
 #[test]
 fn a_new_account_is_always_fenced() {
     let fx = fx();

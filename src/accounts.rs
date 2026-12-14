@@ -433,11 +433,23 @@ pub(crate) const FENCE_ACCOUNT_REFUSAL: &str = "the expiry fence cannot be appli
 pub(crate) const NEVER_UNLOCKS_NOTE: &str =
     "password_locked: not applied: account is locked; Sinter never unlocks";
 
-/// The note of a failed fence step (design §7.3).
+/// The note of a failed fence step (design §7.3) when `password_aging` is
+/// declared: a re-run sets the declared expiry at step 5.
 const FENCE_LEFT_EXPIRED: &str = "the account was left expired (expiry fence up) and cannot log \
      in; fix the cause and run apply again, which repeats the fence and ends with the recorded \
      lock and expiry. Do not lift the fence by hand with chage -E -1: the new hash might be left \
      unlocked";
+
+/// The note of a failed fence step without `password_aging` (V19-MIG-20
+/// F-11, MIG-E audit C L-2): step 5 restores the expiry observed just before
+/// step 1, which on a re-run is the fence's own, so a re-run alone keeps the
+/// account expired. Only a hand-written recipe can lack the aging
+/// (restore-recipe always emits it).
+const FENCE_LEFT_EXPIRED_NO_AGING: &str = "the account was left expired (expiry fence up) and \
+     cannot log in; the recipe declares no password_aging, so running apply again keeps the \
+     expiry it observes, which is now the fence's: fix the cause, declare password_aging with \
+     the intended expire_date and run apply again. Do not lift the fence by hand with chage -E \
+     -1: the new hash might be left unlocked";
 
 // ---------------------------------------------------------------------------
 // desired state
@@ -2217,7 +2229,13 @@ impl Engine {
             } else {
                 format!(
                     "fence step {} ({}) failed: {}",
-                    step, verb, FENCE_LEFT_EXPIRED
+                    step,
+                    verb,
+                    if pw.aging.is_some() {
+                        FENCE_LEFT_EXPIRED
+                    } else {
+                        FENCE_LEFT_EXPIRED_NO_AGING
+                    }
                 )
             });
             r
