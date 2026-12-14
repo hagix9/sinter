@@ -3580,6 +3580,7 @@ No existing type, field, exit code or JSON key changes. `systemd_timer` is added
 - Deviation from §42.5: `NextElapseUSecRealtime` and `LastTriggerUSec` are not shown in audit in v1.15.0 P1 (information only; no decision depends on them).
 - A timer unit whose `UnitFileState` is `static` (no `[Install]` section, which Sinter never writes) cannot be disabled; `state: absent` on it fails through the `service` code with nothing changed.
 - NOT VERIFIED on a real host: that `systemd-analyze calendar` changes nothing; the real FragmentPath/DropInPaths answers; enabling through `timers.target`; daemon-reload of the written unit. Recorded for the P8 Tier F acceptance.
+- Real-host status (updated 2026-12-15, V19-DOC-01): the v1.17.0 and v1.18.1 release acceptances (v1.18.1: Rocky Linux 9 and 10, AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, x86_64 virtual machines, 2026-12-13) passed `timer-create` (unit written, daemon-reload, `LoadState` loaded, which runs the FragmentPath/DropInPaths check on Sinter's own unit), `timer-running` (enabled and active), `timer-idempotent`, `timer-calendar-invalid` (refused by plan and apply, no file written), `service-timer-name` and `timer-absent`. Still NOT VERIFIED there: that `systemd-analyze calendar` changes nothing (not observed separately), FragmentPath/DropInPaths answers for vendor or drop-in units, that the timer fires on schedule, and RHEL.
 
 43. Connection-risk control and approvals (v1.15.0)
 
@@ -5066,6 +5067,8 @@ Exercised against the scripted target only, plus the read-only measurement of 62
 - `modprobe -- <name>` as root loads the module and exits 0; exits non-zero for an unknown module and as a non-root user.
 - `/sys/module/<name>` appears after a load; how built-in modules appear there on each kernel.
 - systemd-modules-load reads `/etc/modules-load.d/sinter-<name>.conf` at boot, and modprobe honours `/etc/modprobe.d/sinter-blacklist-<name>.conf`; the parent walk of §23 over `/sys` and `/sys/module` (sysfs) behaves like other root-owned directories.
+
+Update 2026-12-15 (V19-DOC-01): the v1.18.1 release acceptance (2026-12-13; Rocky Linux 9 and 10, AlmaLinux 9 and 10, Ubuntu 24.04 and 26.04, x86_64 virtual machines) measured the `dummy` module with `present`, `runtime` and `persist`: `modprobe -n -v` exited 0, plan reported a change, apply wrote Sinter's boot-time file with the exact content, a second apply and audit reported nothing to do, and `absent` removed the file and left the module loaded. The module was already loaded before the run on every host, so the load itself was not exercised. Still not verified: loading a module that is not loaded and its exit codes, `blacklisted`, built-in modules in `/sys/module` per kernel, the boot-time reading of Sinter's files (no reboot), RHEL.
 
 63. Parents other accounts can write to: `allow_writable_parents` and read-only audit (released in v1.16.0)
 
