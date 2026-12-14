@@ -772,6 +772,70 @@ fn privileged_paths_and_uid0_users_are_listed_first() {
     assert!(y.contains("password_aging: { last_change: 20000"));
 }
 
+/// V19-MIG-20 F-12 (MIG-E audit C L-3): a uid 0 account under a name other
+/// than root is neither emitted as an ordinary account nor carries its hash;
+/// it is flagged in the recipe header, the report and stderr. root itself and
+/// ordinary accounts are unchanged, and the report's `user_N` ids match the
+/// recipe's.
+#[test]
+fn a_uid0_alias_account_is_not_emitted_as_an_ordinary_account() {
+    let fx = fx();
+    let mut h = header(&fx, &["/srv/app"]);
+    h.selections.users = vec!["root".into(), "toor".into(), "alice".into()];
+    let (a, sha) = artifact(&fx, "alias.age", &h, |w| {
+        w.entry(&entry(0, "/srv/app", Kind::Dir, None)).unwrap();
+        let mut root = account("root", 0, AccountState::Hash);
+        root.home = "/root".into();
+        w.account(&root).unwrap();
+        w.hash(synthetic_hash().as_bytes()).unwrap();
+        // sinter-synthetic-test: an alias of uid 0 with its own hash.
+        let mut toor = account("toor", 0, AccountState::Hash);
+        toor.home = "/root".into();
+        w.account(&toor).unwrap();
+        w.hash(synthetic_hash().as_bytes()).unwrap();
+        w.account(&account("alice", 1000, AccountState::Hash))
+            .unwrap();
+        w.hash(synthetic_hash().as_bytes()).unwrap();
+    });
+    let allow = allow_with(&fx, &[&fx.re.recipient]);
+    let r = run_with(&fx, &args(&fx, &a, Some(&sha)), &allow);
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+    let y = recipe(&fx);
+    let names: Vec<&str> = y
+        .lines()
+        .filter(|l| l.trim_start().starts_with("name:"))
+        .collect();
+    assert!(names.iter().any(|l| l.contains("root")), "{y}");
+    assert!(!names.iter().any(|l| l.contains("toor")), "{y}");
+    assert!(y.contains("# ACCOUNTS NOT RESTORED ("), "{y}");
+    assert!(y.contains("#   user toor (uid 0)"), "{y}");
+    // Only two accounts are emitted, numbered user_0 and user_1.
+    assert!(y.contains("id: user_0") && y.contains("id: user_1") && !y.contains("id: user_2"));
+    let rep = report(&fx);
+    let users = rep["users"].as_array().unwrap();
+    let by = |n: &str| users.iter().find(|u| u["name"] == n).unwrap().clone();
+    assert_eq!(by("toor")["refused"], UID0_ALIAS_REFUSAL);
+    assert!(by("toor")["resource"].is_null());
+    assert_eq!(by("toor")["password"], "hash not restored");
+    assert!(by("root")["refused"].is_null());
+    assert_eq!(by("root")["resource"], "user_0");
+    assert_eq!(by("alice")["resource"], "user_1");
+    assert!(r
+        .stderr
+        .contains("not restored account toor: uid0_alias_not_restored"));
+    // The alias's hash was not re-encrypted: two hash secrets only.
+    let n = rep["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["file"].as_str().unwrap().starts_with("secrets/user-"))
+        .count();
+    assert_eq!(n, 2);
+    for (p, b) in all_bytes(&fx.dir.path().join("out")) {
+        assert!(!contains(&b, b"$6$"), "hash in {:?}", p);
+    }
+}
+
 #[test]
 fn the_allow_list_gates_keys_and_hashes() {
     let fx = fx();
