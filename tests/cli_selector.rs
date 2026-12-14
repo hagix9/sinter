@@ -435,8 +435,13 @@ fn a_wrong_selector_is_exit_2_with_nothing_evaluated_or_contacted() {
         ("free.yaml", "@"),
         ("free.yaml", "*"),
         ("free.yaml", "web*"),
+        // `all` is a host name like any other; only `@all` means every host.
         ("free.yaml", "all"),
-        ("free.yaml", "@all"),
+        ("free.yaml", "@ALL"),
+        ("free.yaml", "@all*"),
+        ("free.yaml", "group:all"),
+        // `@all` still narrows a recipe's targets: it cannot widen a bundle.
+        ("bundle.yaml", "@all"),
         ("free.yaml", "host:nosuch"),
         ("free.yaml", "group:nosuch"),
         ("free.yaml", "host:"),
@@ -1094,4 +1099,107 @@ fn help_lists_the_short_options_and_the_selector() {
     // `secrets decrypt -i` keeps its own meaning.
     let o = f.run(&["secrets", "decrypt", "--help"]);
     assert!(text(&o.stdout).contains("-i, --identity"));
+}
+
+// --- v1.19.0 V19-UX-03: `@all` and several selector arguments ---------------
+
+#[test]
+fn at_all_selects_every_inventory_host_only_when_written() {
+    let (f, _ports) = project();
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        // A plain recipe without targets: every inventory host.
+        ("free.yaml", &["@all"], &["db01", "web01", "web02"]),
+        ("free.yaml", &["@all", "web01"], &["db01", "web01", "web02"]),
+        ("free.yaml", &["@all,@web"], &["db01", "web01", "web02"]),
+        // A recipe with targets: only what they select, never more.
+        ("web.yaml", &["@all"], &["web01", "web02"]),
+        // The Owner's space-separated union, with the comma form mixed in.
+        (
+            "free.yaml",
+            &["@web", "@db", "web01"],
+            &["db01", "web01", "web02"],
+        ),
+        ("free.yaml", &["@db", "web02,web02"], &["db01", "web02"]),
+    ];
+    for (recipe, selectors, want) in cases {
+        for phase in PHASES {
+            let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+            let mut args = vec![phase, recipe];
+            args.extend_from_slice(selectors);
+            args.extend_from_slice(&["--format", "json"]);
+            let o = f.run(&args);
+            assert_eq!(o.status.code(), Some(3), "{args:?}: {}", text(&o.stderr));
+            assert_eq!(executed(&o), *want, "{args:?}");
+            assert_eq!(f.ssh_log().len(), want.len(), "{args:?}: {:?}", f.ssh_log());
+        }
+        let mut args = vec!["validate", recipe];
+        args.extend_from_slice(selectors);
+        let o = f.run(&args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o.stderr));
+    }
+    // The selector document shows what was written.
+    let o = f.run(&["plan", "free.yaml", "@all", "--format", "json"]);
+    assert_eq!(json(&o)["selector"], serde_json::json!(["@all"]));
+    // No selector still means no detection and the local target; nothing
+    // here selects every host without `@all`.
+    let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+    let o = f.run(&["validate", "free.yaml", "--format", "json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert!(json(&o).get("selector").is_none());
+    assert!(f.ssh_log().is_empty(), "{:?}", f.ssh_log());
+}
+
+#[test]
+fn at_all_is_refused_when_the_inventory_has_a_group_named_all() {
+    let f = Fx::new();
+    let ports = common::ClosedPorts::reserve(2);
+    f.write(
+        "hosts.yaml",
+        &format!(
+            "hosts:\n  a: {{ address: 127.0.0.1, port: {}, user: u }}\n  b: {{ address: 127.0.0.1, port: {}, user: u }}\ngroups:\n  all:\n    hosts: [a]\n",
+            ports.port(0),
+            ports.port(1)
+        ),
+    );
+    f.write("free.yaml", FREE);
+    for phase in ALL {
+        let o = f.run(&[phase, "free.yaml", "@all"]);
+        assert_eq!(o.status.code(), Some(2), "{phase}");
+        let err = text(&o.stderr);
+        assert!(
+            err.contains("ambiguous") && err.contains("group:all"),
+            "{err}"
+        );
+    }
+    assert!(f.ssh_log().is_empty(), "{:?}", f.ssh_log());
+    // The group stays reachable by its explicit form.
+    let o = f.run(&["plan", "free.yaml", "group:all", "--format", "json"]);
+    assert_eq!(executed(&o), ["a"]);
+}
+
+#[test]
+fn wrong_selectors_say_what_to_do_next() {
+    let (f, _ports) = project();
+    f.write("other.yaml", FREE);
+    for (args, want) in [
+        (&["plan", "free.yaml", "all"][..], "write @all"),
+        (&["plan", "free.yaml", "web1"][..], "did you mean web01?"),
+        (
+            &["plan", "free.yaml", "other.yaml"][..],
+            "only the first argument is a recipe",
+        ),
+        (
+            &["plan", "free.yaml", "./other.yaml"][..],
+            "only the first argument is a recipe",
+        ),
+    ] {
+        let o = f.run(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            text(&o.stderr).contains(want),
+            "{args:?}: {}",
+            text(&o.stderr)
+        );
+    }
+    assert!(f.ssh_log().is_empty(), "{:?}", f.ssh_log());
 }
