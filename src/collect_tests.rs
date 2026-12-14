@@ -93,6 +93,12 @@ fn host() -> FakeTarget {
         "/usr/sbin/sshd".to_string(),
         sshd_t(&["/etc/ssh/ssh_host_ed25519_key"]),
     );
+    // V19-MIG-14: the running daemon offers exactly that key.
+    serve_host_keys(
+        &mut t,
+        &["/etc/ssh/ssh_host_ed25519_key"],
+        &["/etc/ssh/ssh_host_ed25519_key"],
+    );
     let fs = t.fs.as_mut().unwrap();
     fs.put_file("/etc/shadow", b"root:!*:19000::::::\n", 0o000, 0, 0);
     fs.put_file("/etc/gshadow", b"root:::\n", 0o000, 0, 0);
@@ -148,9 +154,46 @@ fn host() -> FakeTarget {
     t
 }
 
+/// The synthetic public key of the HostKey at `path` (sinter-synthetic-test:
+/// a made-up blob, unique per path, not a real key).
+fn synth_pub(path: &str) -> String {
+    let tag: String = path.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("ssh-ed25519 AAAAC3NzaC1sinterSyntheticTest{}", tag)
+}
+
+fn ok_out(stdout: String) -> crate::executor::Output {
+    crate::executor::Output {
+        completion: crate::executor::Completion::Exited(0),
+        stdout: stdout.into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+/// V19-MIG-14: `ssh-keygen -y` answers the public key of every path in
+/// `listed`, and `ssh-keyscan` of the local listener answers the keys of
+/// `offered` (the running daemon).
+fn serve_host_keys(t: &mut FakeTarget, listed: &[&str], offered: &[&str]) {
+    for p in listed {
+        t.path_observation_overrides.insert(
+            ("ssh-keygen".to_string(), p.to_string()),
+            vec![ok_out(format!("{} root@synthetic\n", synth_pub(p)))].into(),
+        );
+    }
+    let scan: String = offered
+        .iter()
+        .map(|p| format!("127.0.0.1 {}\n", synth_pub(p)))
+        .collect();
+    t.observation_overrides
+        .insert("ssh-keyscan".to_string(), vec![ok_out(scan)].into());
+}
+
 /// A synthetic `sshd -T` output listing `keys` as HostKey.
 fn sshd_t(keys: &[&str]) -> crate::executor::Output {
-    let mut out = String::from("port 22\naddressfamily any\n");
+    let mut out = String::from(
+        "port 22\naddressfamily any\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n",
+    );
     for k in keys {
         out.push_str(&format!("hostkey {}\n", k));
     }
@@ -2022,6 +2065,8 @@ fn mig_r1_custom_host_keys_are_host_identities() {
         "/usr/sbin/sshd".to_string(),
         sshd_t(&["/etc/ssh/ssh_host_ed25519_key", "/srv/hk/custom_host_key"]),
     );
+    let both = ["/etc/ssh/ssh_host_ed25519_key", "/srv/hk/custom_host_key"];
+    serve_host_keys(&mut t, &both, &both);
     {
         let fs = t.fs.as_mut().unwrap();
         fs.put_file(
@@ -2141,6 +2186,158 @@ fn mig_r1_an_undeterminable_host_key_set_refuses_private_keys() {
     let res = run(host(), &cfg0);
     assert!(res.result.is_ok());
     assert!(!res.log.iter().any(|c| c.program == "/usr/sbin/sshd"));
+}
+
+/// V19-MIG-14 (RR-MIG-01, design §23.8 candidate G): with
+/// --allow-private-keys the HostKey set of `sshd -T` must be exactly the
+/// keys the running sshd offers (ssh-keyscan of its own listener). A key
+/// configured but not offered (no reload after a HostKey change), a key
+/// offered but not configured (-h / -f, another configuration) or any
+/// undeterminable step refuses before any secret is read.
+#[test]
+fn v19_mig14_a_host_key_set_the_daemon_does_not_serve_refuses_private_keys() {
+    let (_g, r, _d, out) = setup();
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let stock = "/etc/ssh/ssh_host_ed25519_key";
+    let extra = "/srv/hk/new_host_key";
+    let no_secret_read = |res: &Run| {
+        assert!(!res.log.iter().any(|c| c.sensitive), "a secret was read");
+    };
+    // Agreement: collected, and both commands ran with the fixed argv.
+    let res = run(host(), &cfg);
+    assert_eq!(res.result.as_ref().unwrap().exit, 0);
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keygen" && c.args == ["-y", "-P", "", "-f", stock]));
+    assert!(res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keyscan"
+            && c.args == ["-T", "10", "-p", "22", "127.0.0.1"]));
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+    // Configured (a drop-in not yet reloaded) but not offered.
+    let mut t = host();
+    t.program_outputs
+        .insert("/usr/sbin/sshd".to_string(), sshd_t(&[stock, extra]));
+    serve_host_keys(&mut t, &[stock, extra], &[stock]);
+    let res = run(t, &cfg);
+    let e = res.result.as_ref().unwrap_err();
+    assert!(e.message.contains("preflight refused"), "{}", e.message);
+    assert!(
+        e.message
+            .contains("1 configured but not offered, 0 offered but not configured"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("private keys are not collected"));
+    no_secret_read(&res);
+    assert!(!out.exists());
+    // Offered but not configured (the daemon runs another HostKey).
+    let mut t = host();
+    serve_host_keys(&mut t, &[stock], &[stock, extra]);
+    let res = run(t, &cfg);
+    let e = res.result.as_ref().unwrap_err();
+    assert!(
+        e.message
+            .contains("0 configured but not offered, 1 offered but not configured"),
+        "{}",
+        e.message
+    );
+    no_secret_read(&res);
+    // Undeterminable: keyscan fails, prints nothing, or keygen fails.
+    let fail = crate::executor::Output {
+        completion: crate::executor::Completion::Exited(1),
+        stdout: Vec::new(),
+        stderr: b"synthetic failure\n".to_vec(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    for case in 0..4 {
+        let mut t = host();
+        match case {
+            0 => {
+                t.observation_overrides
+                    .insert("ssh-keyscan".into(), vec![fail.clone()].into());
+            }
+            1 => {
+                t.observation_overrides.insert(
+                    "ssh-keyscan".into(),
+                    vec![ok_out("# 127.0.0.1:22 SSH-2.0-OpenSSH\n".into())].into(),
+                );
+            }
+            2 => {
+                t.path_observation_overrides.insert(
+                    ("ssh-keygen".into(), stock.into()),
+                    vec![fail.clone()].into(),
+                );
+            }
+            _ => {
+                // No listenaddress: never a guessed listener.
+                t.program_outputs.insert(
+                    "/usr/sbin/sshd".to_string(),
+                    ok_out(format!("port 22\nhostkey {}\n", stock)),
+                );
+            }
+        }
+        let res = run(t, &cfg);
+        let e = res.result.as_ref().unwrap_err();
+        assert!(
+            e.message.contains("could not be confirmed"),
+            "case {case}: {}",
+            e.message
+        );
+        no_secret_read(&res);
+        assert!(!out.exists(), "case {case}");
+    }
+    // Without --allow-private-keys neither command runs.
+    let cfg0 = config(&["/srv/app"], &[], &out, &r);
+    let res = run(host(), &cfg0);
+    assert!(res.result.is_ok());
+    assert!(!res
+        .log
+        .iter()
+        .any(|c| c.program == "/usr/bin/ssh-keyscan" || c.program == "/usr/bin/ssh-keygen"));
+}
+
+/// V19-MIG-14: the listener and key parsers (pure).
+#[test]
+fn v19_mig14_listener_and_key_parsers() {
+    use std::net::IpAddr;
+    let l = |t: &str| parse_sshd_listener(&ok_out(t.to_string()));
+    assert_eq!(
+        l("listenaddress [::]:22\nlistenaddress 0.0.0.0:22\n").unwrap(),
+        ("127.0.0.1".parse::<IpAddr>().unwrap(), 22)
+    );
+    assert_eq!(
+        l("listenaddress [::]:2222\n").unwrap(),
+        ("::1".parse::<IpAddr>().unwrap(), 2222)
+    );
+    assert_eq!(
+        l("listenaddress 192.0.2.10:22 rdomain x\n").unwrap(),
+        ("192.0.2.10".parse::<IpAddr>().unwrap(), 22)
+    );
+    assert!(l("port 22\n").is_err());
+    assert!(l("listenaddress host.example:22\n").is_err());
+    assert!(l("listenaddress 0.0.0.0\n").is_err());
+    let k = |t: &str| parse_keygen_public(&ok_out(t.to_string()));
+    assert!(k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsynthetic comment\n").is_ok());
+    assert!(k("").is_err());
+    assert!(k("ssh-ed25519\n").is_err());
+    assert!(k("ssh-ed25519 AAAA$(x)AAAAAAAAAAAAAA\n").is_err());
+    assert!(k("a AAAAAAAAAAAAAAAAAAAA\nb AAAAAAAAAAAAAAAAAAAA\n").is_err());
+    let s = |t: &str| parse_keyscan(&ok_out(t.to_string()));
+    let got =
+        s("# 127.0.0.1:22 SSH-2.0-OpenSSH_9.9\n127.0.0.1 ssh-rsa AAAAB3NzaC1yc2EAAAAsynthetic\n")
+            .unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(s("127.0.0.1 ssh-rsa\n").is_err());
+    assert!(s("\n").is_err());
+    let a: BTreeSet<String> = ["t AAAAAAAAAAAAAAAAAAAA".to_string()].into();
+    assert!(keyscan_decision(&a, &a).is_ok());
+    assert!(keyscan_decision(&a, &BTreeSet::new()).is_err());
 }
 
 /// MIG-R1 F-08: host identity is collected only with the machine-id.

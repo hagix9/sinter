@@ -100,6 +100,14 @@ pub(crate) enum CollectQuery {
     /// `sshd -T`: the effective sshd configuration, of which only the
     /// `hostkey` lines are used (MIG-R1 F-07). Run as root only.
     SshdHostKeys,
+    /// `ssh-keygen -y -P "" -f <HostKey path>`: the public half of one
+    /// HostKey of `sshd -T`, derived from the private key on the target (the
+    /// private key never leaves it). Run as root only (V19-MIG-14).
+    HostKeyPublic(String),
+    /// `ssh-keyscan -T 10 -p <port> <address>`: the public keys the running
+    /// sshd offers on its own listener (V19-MIG-14, RR-MIG-01). The address
+    /// is an IP literal taken from `sshd -T` (a wildcard as loopback).
+    Keyscan { addr: std::net::IpAddr, port: u16 },
     /// `cat -- /etc/sudo.conf`.
     SudoConf,
     /// `grep -r -l -s -E '^[[:space:]]*\[session_recording\]' /etc/sssd`.
@@ -249,6 +257,28 @@ fn collect_argv(q: &CollectQuery) -> Result<(&'static str, Vec<String>)> {
             ]),
         ),
         CollectQuery::SshdHostKeys => ("/usr/sbin/sshd", v(&["-T"])),
+        CollectQuery::HostKeyPublic(p) => {
+            path_ok(p)?;
+            // An absolute path is never taken as an option.
+            let mut a = v(&["-y", "-P", "", "-f"]);
+            a.push(p.clone());
+            ("/usr/bin/ssh-keygen", a)
+        }
+        CollectQuery::Keyscan { addr, port } => {
+            if *port == 0 {
+                return Err(SinterError::apply("internal error: no keyscan port"));
+            }
+            (
+                "/usr/bin/ssh-keyscan",
+                vec![
+                    "-T".into(),
+                    "10".into(),
+                    "-p".into(),
+                    port.to_string(),
+                    addr.to_string(),
+                ],
+            )
+        }
         CollectQuery::SudoConf => ("/usr/bin/cat", v(&["--", "/etc/sudo.conf"])),
         CollectQuery::SssdRecording => (
             "/usr/bin/grep",
