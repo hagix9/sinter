@@ -1,5 +1,5 @@
 //! A strict, closed reader and editor for one section of an INI-style text
-//! file (`dnf_repository`).
+//! file (`dnf_repository`, `ini_file`).
 //!
 //! Pure: no target access. The file is handled as lines that keep their own
 //! line ending, so everything an edit does not touch is reproduced byte for
@@ -289,25 +289,53 @@ impl<'a> Doc<'a> {
     /// key line, in the order given. Every other line is copied unchanged.
     /// The caller passes only keys whose value differs.
     pub fn set_keys(&self, sec: &Section, sets: &[(String, Vec<String>)]) -> String {
+        self.edit_section(sec, sets, &[], false)
+    }
+
+    /// The file with `sets` applied to `sec` and the keys named in `removes`
+    /// taken out of it (the key line and its continuation lines; a key that
+    /// is not there is no change). An existing key's lines are replaced in
+    /// place, a missing key is added after the section's last key line, in
+    /// the order given. Every other line is copied unchanged. The caller
+    /// passes only keys whose value differs and never one name in both.
+    ///
+    /// With `keep_separator`, a replaced key keeps the separator it was
+    /// written with when that was ` = ` (one space on both sides), and an
+    /// added key uses the separator of the section's first key in the same
+    /// way; every other key is written `key=value`. Without it every key it
+    /// writes is `key=value`.
+    pub fn edit_section(
+        &self,
+        sec: &Section,
+        sets: &[(String, Vec<String>)],
+        removes: &[String],
+        keep_separator: bool,
+    ) -> String {
+        let spaced = |k: &Key| {
+            keep_separator && body(self.lines[k.first])[k.name.len()..].starts_with(" = ")
+        };
+        let add_spaced = sec.keys.first().is_some_and(spaced);
         let mut out = String::new();
         let appended: String = sets
             .iter()
             .filter(|(name, _)| sec.get(name).is_none())
-            .map(|(name, values)| render_key(name, values))
+            .map(|(name, values)| render_key_with(name, values, add_spaced))
             .collect();
         let mut i = 0;
         while i < self.lines.len() {
             if i == sec.body_end {
                 push_lines(&mut out, &appended);
             }
-            let replaced = sec
-                .keys
-                .iter()
-                .find(|k| k.first == i)
-                .and_then(|k| sets.iter().find(|(n, _)| *n == k.name).map(|s| (k, s)));
+            let key = sec.keys.iter().find(|k| k.first == i);
+            if let Some(k) = key.filter(|k| removes.contains(&k.name)) {
+                i = k.end;
+                continue;
+            }
+            let replaced =
+                key.and_then(|k| sets.iter().find(|(n, _)| *n == k.name).map(|s| (k, s)));
             match replaced {
                 Some((k, (name, values))) => {
-                    let mut text = render_key(name, values);
+                    let mut text = render_key_with(name, values, spaced(k));
                     // A replaced last line without a line feed stays without.
                     if !self.lines[k.end - 1].ends_with('\n') {
                         text.pop();
@@ -374,9 +402,19 @@ fn push_lines(out: &mut String, lines: &str) {
 /// `key=value`, or for several values one per line with the later ones
 /// indented (a continuation).
 pub fn render_key(name: &str, values: &[String]) -> String {
+    render_key_with(name, values, false)
+}
+
+/// [`render_key`], with ` = ` between key and value when `spaced`.
+fn render_key_with(name: &str, values: &[String], spaced: bool) -> String {
     let mut s = String::new();
     s.push_str(name);
-    s.push('=');
+    s.push_str(match (spaced, values.iter().all(|v| v.is_empty())) {
+        (false, _) => "=",
+        // No trailing space after an empty value.
+        (true, true) => " =",
+        (true, false) => " = ",
+    });
     for (i, v) in values.iter().enumerate() {
         if i > 0 {
             s.push_str("        ");
@@ -651,6 +689,73 @@ mod tests {
             d.set_keys(&s, &sets(&[("enabled", &["1"])])),
             "[r]\nenabled=1\n[z]\nx=1\n"
         );
+    }
+
+    #[test]
+    fn removing_keys_takes_their_continuations_and_keeps_every_other_byte() {
+        let text = "# top\n[a]\nx=1\n[r]\n; about r\nkeep = 1\ngone=a\n  b\n\tc\n# between\nalso=2\nlast=3\n\n# z\n[z]\ngone=9\n";
+        let d = Doc::parse(text).unwrap();
+        let s = d.section("r").unwrap().unwrap();
+        let out = d.edit_section(&s, &[], &["gone".to_string(), "last".to_string()], true);
+        assert_eq!(
+            out,
+            "# top\n[a]\nx=1\n[r]\n; about r\nkeep = 1\n# between\nalso=2\n\n# z\n[z]\ngone=9\n"
+        );
+        // A key that is not there is no change.
+        assert_eq!(d.edit_section(&s, &[], &["nope".to_string()], true), text);
+        // Nothing to do: byte-identical, with or without keep_separator.
+        assert_eq!(d.edit_section(&s, &[], &[], true), text);
+        assert_eq!(d.edit_section(&s, &[], &[], false), text);
+        // The last line without a line feed.
+        let d = Doc::parse("[r]\na=1\nb=2").unwrap();
+        let s = d.section("r").unwrap().unwrap();
+        assert_eq!(d.edit_section(&s, &[], &["b".to_string()], true), "[r]\na=1\n");
+        assert_eq!(d.edit_section(&s, &[], &["a".to_string()], true), "[r]\nb=2");
+    }
+
+    #[test]
+    fn keep_separator_keeps_the_spaced_form_of_a_key_and_its_section() {
+        let text = "[r]\nfirst = 1\nplain=2\nwide  =  3\n";
+        let d = Doc::parse(text).unwrap();
+        let s = d.section("r").unwrap().unwrap();
+        let out = d.edit_section(
+            &s,
+            &sets(&[
+                ("first", &["9"]),
+                ("plain", &["8"]),
+                ("wide", &["7"]),
+                ("new", &["6"]),
+                ("empty", &[""]),
+            ]),
+            &[],
+            true,
+        );
+        assert_eq!(
+            out,
+            "[r]\nfirst = 9\nplain=8\nwide=7\nnew = 6\nempty =\n"
+        );
+        // Without keep_separator (dnf_repository): key=value throughout.
+        assert_eq!(
+            d.edit_section(&s, &sets(&[("first", &["9"]), ("new", &["6"])]), &[], false),
+            d.set_keys(&s, &sets(&[("first", &["9"]), ("new", &["6"])]))
+        );
+        assert_eq!(
+            d.set_keys(&s, &sets(&[("first", &["9"]), ("new", &["6"])])),
+            "[r]\nfirst=9\nplain=2\nwide  =  3\nnew=6\n"
+        );
+        // A section whose first key is plain adds plain keys.
+        let d = Doc::parse("[r]\na=1\nb = 2\n").unwrap();
+        let s = d.section("r").unwrap().unwrap();
+        assert_eq!(
+            d.edit_section(&s, &sets(&[("c", &["3"])]), &[], true),
+            "[r]\na=1\nb = 2\nc=3\n"
+        );
+        // Set and remove together; the result reads back as declared.
+        let out = d.edit_section(&s, &sets(&[("b", &["x"])]), &["a".to_string()], true);
+        assert_eq!(out, "[r]\nb = x\n");
+        let s2 = section(&out, "r");
+        assert!(s2.get("a").is_none());
+        assert_eq!(s2.get("b").unwrap().text(), "x");
     }
 
     #[test]
