@@ -12,7 +12,7 @@
 //!
 //! The collections that are not resources are matched entry by entry, never
 //! by count alone: items not taken in (kind, key, reason), warnings (text),
-//! configuration associations (the fields the reader keeps) and encrypted
+//! configuration associations (the full stored record) and encrypted
 //! artifacts (never decrypted: equal only when the id and the ciphertext
 //! SHA-256 are equal). An entry that is not matched could not be compared.
 //! What a snapshot never stores (package versions, unit preset and runtime
@@ -139,16 +139,12 @@ pub struct Uncompared {
     pub same: usize,
     /// The entries that are not matched, in a fixed order.
     pub entries: Vec<Entry>,
-    /// Matched entries that still hold stored fields the reader does not
-    /// keep, so they are not known to be equal (associations only).
-    pub unverified: usize,
-    pub unverified_reason: Option<&'static str>,
 }
 
 impl Uncompared {
     /// Entries that could not be compared.
     pub fn count(&self) -> usize {
-        self.entries.len() + self.unverified
+        self.entries.len()
     }
 }
 
@@ -335,8 +331,6 @@ fn artifacts_uncompared(old: &Snapshot, new: &Snapshot) -> (Uncompared, usize) {
         new: n.len(),
         same,
         entries,
-        unverified: 0,
-        unverified_reason: None,
     };
     (u, same)
 }
@@ -367,8 +361,6 @@ fn uncompared(old: &Snapshot, new: &Snapshot) -> (Vec<Uncompared>, usize) {
                 json!({"kind": shown_text(k), "key": shown_text(key), "reason": shown_text(r)}),
             )
         }),
-        unverified: 0,
-        unverified_reason: None,
     };
 
     let (same, oo, on) = match_entries(old.warnings.clone(), new.warnings.clone());
@@ -385,14 +377,24 @@ fn uncompared(old: &Snapshot, new: &Snapshot) -> (Vec<Uncompared>, usize) {
             let t = shown_text(w);
             (t.clone(), J::String(t))
         }),
-        unverified: 0,
-        unverified_reason: None,
     };
 
+    // The full stored record: every key of an association the reader keeps.
+    type Rec = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let assoc = |s: &Snapshot| {
         s.associations
             .iter()
-            .map(|a| {
+            .map(|a| -> Rec {
                 (
                     a.kind.clone(),
                     a.owner.clone(),
@@ -400,38 +402,50 @@ fn uncompared(old: &Snapshot, new: &Snapshot) -> (Vec<Uncompared>, usize) {
                     a.role.clone(),
                     a.state.clone(),
                     a.candidate,
+                    a.source_key.clone(),
+                    a.reason.clone(),
+                    a.handler_candidate.clone(),
                 )
             })
             .collect::<Vec<_>>()
     };
     let (same, oo, on) = match_entries(assoc(old), assoc(new));
-    // The snapshot reader checks but does not keep `reason`,
-    // `handler_candidate` and `source_key` of an association, so a matched
-    // record is not known to be equal as stored: fail closed.
+    let opt = |v: &Option<String>| v.as_deref().map(shown_text);
     let associations = Uncompared {
         area: "associations",
         label: "configuration associations",
-        basis: "by kind, owner, path, role, state and candidate",
+        basis: "by the full stored record",
         reason: "an association is a record, not a resource; a record that is not on \
                  both sides cannot be compared",
         old: old.associations.len(),
         new: new.associations.len(),
         same,
-        entries: side_entries(oo, on, |(k, o, p, r, st, c)| {
+        entries: side_entries(oo, on, |(k, o, p, r, st, c, sk, why, h)| {
             let path = if p.is_empty() {
                 "-".to_string()
             } else {
                 shown_text(p)
             };
+            let mut extra = String::new();
+            if let Some(v) = opt(sk) {
+                extra.push_str(&format!(", source key {}", v));
+            }
+            if let Some(v) = opt(why) {
+                extra.push_str(&format!(", reason {}", v));
+            }
+            if let Some(v) = opt(h) {
+                extra.push_str(&format!(", handler candidate {}", v));
+            }
             (
                 format!(
-                    "{} {} -> {}: {}, {}{}",
+                    "{} {} -> {}: {}, {}{}{}",
                     shown_text(k),
                     shown_text(o),
                     path,
                     shown_text(r),
                     shown_text(st),
-                    if *c { ", candidate" } else { "" }
+                    if *c { ", candidate" } else { "" },
+                    extra
                 ),
                 json!({
                     "kind": shown_text(k),
@@ -440,14 +454,12 @@ fn uncompared(old: &Snapshot, new: &Snapshot) -> (Vec<Uncompared>, usize) {
                     "role": shown_text(r),
                     "state": shown_text(st),
                     "candidate": c,
+                    "source_key": opt(sk),
+                    "reason": opt(why),
+                    "handler_candidate": opt(h),
                 }),
             )
         }),
-        unverified: same,
-        unverified_reason: Some(
-            "their stored reason, handler candidate and source key are not kept by the \
-             snapshot reader, so they are not known to be equal",
-        ),
     };
     (vec![arts, not_taken_in, warnings, associations], identical)
 }
@@ -729,9 +741,7 @@ fn uncompared_lines(u: &Uncompared, t: &mut String) {
         u.basis,
         u.count()
     ));
-    if !u.entries.is_empty() {
-        t.push_str(&format!("  reason: {}\n", u.reason));
-    }
+    t.push_str(&format!("  reason: {}\n", u.reason));
     for e in &u.entries {
         let sign = match e.change {
             "removed" => '-',
@@ -739,9 +749,6 @@ fn uncompared_lines(u: &Uncompared, t: &mut String) {
             _ => '~',
         };
         t.push_str(&format!("  {} {}\n", sign, e.text));
-    }
-    if let (n @ 1.., Some(why)) = (u.unverified, u.unverified_reason) {
-        t.push_str(&format!("  ? {} matched, but {}\n", n, why));
     }
 }
 
@@ -828,8 +835,6 @@ pub fn diff(
                         "old": e.old,
                         "new": e.new,
                     })).collect::<Vec<_>>(),
-                    "unverified": u.unverified,
-                    "unverified_reason": u.unverified_reason,
                 })).collect::<Vec<_>>(),
                 "not_in_scope": {
                     "items": NOT_IN_SCOPE,

@@ -94,10 +94,17 @@ pub enum SnapshotCommand {
     /// whether the content differs; content is never shown), directories
     /// (mode, owner, group) and symbolic links (target). Package versions
     /// are not in a snapshot and are not compared. Encrypted artifacts are
-    /// never decrypted: they are listed as not compared. Snapshots of two
-    /// hosts, or of two OS versions or architectures, are compared only with
-    /// --cross-host. Exit: 0 no difference, 7 differences, 2 invalid input
-    /// or refused comparison, 5 a file could not be read.
+    /// never decrypted: equal only with the same id and ciphertext SHA-256.
+    /// Items not taken in, warnings and configuration associations are
+    /// matched entry by entry; an entry that is not matched (or an artifact
+    /// that is not equal) could not be compared. Package versions, unit
+    /// preset and file §5.2 state are never stored and are listed as not in
+    /// scope. Result: same, different (a compared field differs) or
+    /// not_determined (nothing compared differs, but something could not be
+    /// compared). Snapshots of two hosts, or of two OS versions or
+    /// architectures, are compared only with --cross-host. Exit: 0 same, 7
+    /// different or not determined, 2 invalid input or refused comparison, 5
+    /// a file could not be read.
     Diff(DiffArgs),
 }
 
@@ -134,7 +141,8 @@ pub struct DiffArgs {
     /// Output format: text or json (schema sinter-discover-diff/1).
     #[arg(long, default_value = "text")]
     pub format: String,
-    /// Print nothing; the exit code tells (0 same, 7 different, 2 error).
+    /// Print nothing; the exit code tells (0 same, 7 different or not
+    /// determined, 2 invalid, 5 read failure).
     #[arg(short = 'q', long, conflicts_with = "format")]
     pub quiet: bool,
     /// Allow comparing snapshots of different hosts, OS versions or
@@ -209,6 +217,10 @@ pub struct AssocRef {
     pub role: String,
     pub state: String,
     pub candidate: bool,
+    /// Present exactly when `candidate` (checked to name a resource).
+    pub source_key: Option<String>,
+    pub reason: Option<String>,
+    pub handler_candidate: Option<String>,
 }
 
 /// A verified snapshot.
@@ -851,8 +863,8 @@ fn parse_associations(v: &J, keys: &BTreeSet<String>) -> PResult<Vec<AssocRef>> 
                 ))
             }
         }
-        opt_text(&m["reason"], &format!("{}.reason", at))?;
-        opt_text(
+        let reason = opt_text(&m["reason"], &format!("{}.reason", at))?;
+        let handler_candidate = opt_text(
             &m["handler_candidate"],
             &format!("{}.handler_candidate", at),
         )?;
@@ -863,6 +875,9 @@ fn parse_associations(v: &J, keys: &BTreeSet<String>) -> PResult<Vec<AssocRef>> 
             role,
             state,
             candidate,
+            source_key,
+            reason,
+            handler_candidate,
         });
     }
     Ok(out)

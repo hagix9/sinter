@@ -70,19 +70,23 @@ compared**: it does not count as a difference, but it makes the result
 | encrypted artifacts | artifact id and ciphertext SHA-256 (the file name is a location and is ignored); never decrypted | another ciphertext under the same id, or an id on one side only |
 | not taken in (`unsupported`) | kind, key and reason, as a multiset | an entry on one side only (also when the counts are equal) |
 | warnings | text, as a multiset | a warning on one side only |
-| associations | kind, owner, path, role, state, candidate, as a multiset | a record on one side only |
+| associations | the full stored record (kind, owner, path, role, state, candidate, source_key, reason, handler_candidate), as a multiset | a record on one side only, or any one stored field differs |
 
-The snapshot reader checks but does not keep the `reason`,
-`handler_candidate` and `source_key` of an association (`AssocRef` in
-`src/snapshot_cli.rs`). A record matched on the fields above is therefore
-not known to be equal as stored and is counted as `unverified` (not
-comparable): fail closed. Two snapshots that both hold association records
-are `not_determined` until the reader keeps those fields (reported to the
-integrator; `src/snapshot_cli.rs` is not owned by stream D1).
+The snapshot reader keeps every stored key of an association (`AssocRef` in
+`src/snapshot_cli.rs`, extended in batch 3; the strict checks are unchanged),
+so identical association records are `same` and a record with any field
+changed is `not_determined`. Associations stay outside the compared areas:
+they are unconfirmed configuration records written by an opt-in profile, not
+resources, and none becomes a resource of the candidate recipe.
 
-An entry that matches on both sides (for example the same item not taken in,
-with the same reason) is observed in neither snapshot and does not by itself
-make the result `not_determined`; the count is shown.
+Interpretations accepted by the coordinator (batch 3):
+
+- An entry that matches on both sides (for example the same item not taken
+  in, with the same kind, key and reason) is observed in neither snapshot
+  and does not by itself make the result `not_determined`; the count is
+  shown.
+- Collector records (argv, exit status, output digest) are provenance and
+  are not compared.
 
 Not in scope, listed every time (text and JSON `not_in_scope`): package
 versions, unit preset, unit runtime state and file §5.2 state. D2 §8 lists
@@ -103,7 +107,7 @@ users, files, directories, links) lines `+ key (fields)`, `- key (fields)`,
 shown)`, then the compared scope per area (`compared:`), one line per
 collection of §3 (`none in either snapshot`, `all the same (basis)`, or the
 counts with `N not comparable`, the reason, and one `-`/`+`/`~` line per
-entry that is not matched, `? N matched, but ...` for unverified records), the
+entry that is not matched), the
 `not in scope:` line, and
 
 ```text
@@ -132,8 +136,7 @@ for compatibility). Added in batch 3: `result` (`same`, `different`,
 `exit_code`, `summary.not_comparable`, `compared_scope[]` (`area`,
 `compared`), `not_comparable[]` in the order artifacts, not_taken_in,
 warnings, associations (`area`, `basis`, `reason`, `old`, `new`, `same`,
-`count`, `entries[]` with `change`/`old`/`new`, `unverified`,
-`unverified_reason`), and `not_in_scope` (`items`, `reason`,
+`count`, `entries[]` with `change`/`old`/`new`), and `not_in_scope` (`items`, `reason`,
 `affects_result: false`). `different` keeps its meaning: a compared field
 differs.
 
@@ -165,7 +168,6 @@ undetermined comparison never exits 0.
 | unit preset deviation, file §5.2 state | not in the snapshot format; not compared |
 | several snapshots / multi-host (D3) | not implemented |
 | OD-DSC-3 confirmation | settled (B2-A-M01): same 0, different 7, not_determined 7 |
-| association fields `reason`, `handler_candidate`, `source_key` | not kept by the reader; matched records are `unverified` (fail closed) |
 
 ## 7. Tests
 
@@ -178,8 +180,10 @@ secret-like link target withheld; two hosts and two OS versions refused without
 same id and digest (exit 0, also under another file name), another digest and
 an artifact on one side only (each `not_determined`, exit 7); items not taken
 in that differ with equal counts, only in the reason, and by multiplicity;
-warnings that differ; associations on one side and identical associations
-(unverified); the fixed scope and not-in-scope lines; a compared difference
+warnings that differ; identical associations (`same`, also with a candidate
+and source key) and associations that differ in reason, handler candidate,
+source key or state, or are on one side only (`not_determined`), with a
+secret-like reason withheld; the reader keeping all association fields; the fixed scope and not-in-scope lines; a compared difference
 wins (`different`); a canary and secret-like warning and key withheld in
 uncompared entries; text, JSON and quiet exits equal in every case; both
 inputs checked like `verify` (forged `applied`, open mode). `tests/snapshot_cli.rs`: the binary's

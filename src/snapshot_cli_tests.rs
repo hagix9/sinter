@@ -1102,29 +1102,84 @@ fn diff_compares_warnings_by_text() {
 }
 
 #[test]
-fn diff_compares_associations_and_fails_closed_on_fields_it_does_not_read() {
-    // Identical association records: the reader does not keep their reason,
-    // handler candidate and source key, so they are not known to be equal.
+fn diff_compares_associations_by_their_full_stored_record() {
+    // The reader keeps every stored key, including reason, handler candidate
+    // and source key.
     let a = assoc_snapshot();
-    let (t, j) = assert_not_determined(&a, &a, "associations", 2);
+    let s = parse(&bytes_of(&a)).unwrap();
+    assert_eq!(
+        s.associations[0].reason.as_deref(),
+        Some("not read: a synthetic reason")
+    );
+    assert_eq!(
+        s.associations[1].handler_candidate.as_deref(),
+        Some("restart httpd.service")
+    );
+    assert_eq!(s.associations[0].source_key, None);
+
+    // Identical association records: same.
+    let (code, t, j) = diff_all(&a, &a);
+    assert_eq!(code, 0, "{t}");
+    assert_eq!(j["result"], "same");
     assert!(
-        t.contains("configuration associations: 2 in OLD, 2 in NEW, 2 the same (by kind, owner, path, role, state and candidate); 2 not comparable\n"),
+        t.contains("configuration associations: 2 in OLD, 2 in NEW, all the same (by the full stored record)\n"),
         "{t}"
     );
-    assert!(t.contains("  ? 2 matched, but their stored reason"), "{t}");
-    assert_eq!(j["not_comparable"][3]["unverified"], 2);
+
+    // One stored field differs (each in turn): not_determined, never same.
+    let mut why = a.clone();
+    why["associations"][0]["reason"] = json!("not read: another synthetic reason");
+    let (t, j) = assert_not_determined(&a, &why, "associations", 2);
+    assert!(
+        t.contains("  - unit httpd.service -> /etc/systemd/system/httpd.service.d/10-limits.conf: drop_in, unconfirmed, reason not read: a synthetic reason\n"),
+        "{t}"
+    );
+    assert!(
+        t.contains(", reason not read: another synthetic reason\n"),
+        "{t}"
+    );
+    let e = &j["not_comparable"][3]["entries"];
+    assert_eq!(e[0]["old"]["reason"], "not read: a synthetic reason");
+    assert_eq!(e[1]["new"]["reason"], "not read: another synthetic reason");
+
+    let mut handler = a.clone();
+    handler["associations"][1]["handler_candidate"] = json!("reload httpd.service");
+    let (t, _) = assert_not_determined(&a, &handler, "associations", 2);
+    assert!(
+        t.contains(", handler candidate reload httpd.service\n"),
+        "{t}"
+    );
+
+    let mut cand_a = a.clone();
+    cand_a["associations"][1]["candidate"] = json!(true);
+    cand_a["associations"][1]["source_key"] = json!("package:httpd");
+    let mut cand_b = cand_a.clone();
+    cand_b["associations"][1]["source_key"] = json!("unit:httpd.service");
+    assert_eq!(diff_all(&cand_a, &cand_a).0, 0);
+    let (t, _) = assert_not_determined(&cand_a, &cand_b, "associations", 2);
+    assert!(
+        t.contains(", candidate, source key unit:httpd.service"),
+        "{t}"
+    );
+
+    let mut state = a.clone();
+    state["associations"][0]["state"] = json!("confirmed");
+    assert_not_determined(&a, &state, "associations", 2);
+
     // A record on one side only.
     let (t, j) = assert_not_determined(&snapshot_json(), &a, "associations", 2);
     assert!(
-        t.contains("  + unit httpd.service -> /etc/systemd/system/httpd.service.d/10-limits.conf: drop_in, unconfirmed\n"),
+        t.contains("  + package httpd -> -: environment_file, unconfirmed, handler candidate restart httpd.service\n"),
         "{t}"
     );
-    assert!(
-        t.contains("  + package httpd -> -: environment_file, unconfirmed\n"),
-        "{t}"
-    );
-    assert_eq!(j["not_comparable"][3]["unverified"], 0);
     assert_eq!(j["not_comparable"][3]["entries"][0]["change"], "added");
+
+    // A secret-like stored reason is withheld.
+    let mut secret = a.clone();
+    secret["associations"][0]["reason"] = json!("password=SINTERCANARY-diff-assoc-3f2d");
+    let (t, _) = assert_not_determined(&a, &secret, "associations", 2);
+    assert!(!t.contains("SINTERCANARY"), "{t}");
+    assert!(t.contains("reason <withheld: secret-like text>"), "{t}");
 }
 
 #[test]
