@@ -584,7 +584,7 @@ fn init_and_rotate_key_of_a_named_profile() {
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     // Without a service user (this non-root path) the profile is created
     // with mode 0644 under the caller's umask, which may only take bits
-    // away: 0644 under umask 022, 0600 under umask 077 (v1.18.1 P75-N03).
+    // away: 0644 under umask 022, 0600 under umask 077 (ledger P75-N03).
     // Either way it is owner-readable and -writable, has no other bit than
     // 0644 and is not group/other writable (the load check). The root path
     // sets 0644 exactly through the descriptor (`publish_new_owned`).

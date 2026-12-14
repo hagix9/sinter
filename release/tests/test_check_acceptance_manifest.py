@@ -992,7 +992,7 @@ class SensitiveData(Base):
                 self.assertReject(self.check(), "logs/rocky9.log:4: sensitive content")
 
     def test_tool_ssh_digest_is_not_a_hostname(self):
-        # v1.18.1 P75-N02: the gate log's `tool ssh <sha256>` line, with a
+        # Ledger P75-N02: the gate log's `tool ssh <sha256>` line, with a
         # digest that starts with a letter, was reported as a hostname.
         for digest in ("f" + "0123456789abcdef" * 3 + "012345678901234",
                        "e" + "0123456789abcdef" * 7 + "012345678901234"):

@@ -383,7 +383,7 @@ def _is_finding(kind, value, labels):
         if not re.search(r"[0-9-]", value):
             return False
         # A lowercase SHA-256 or SHA-512 hex digest after "ssh" (the gate
-        # log's `tool ssh <sha256>` line, v1.18.1 P75-N02) is not a host: it
+        # log's `tool ssh <sha256>` line, ledger P75-N02) is not a host: it
         # is longer than any DNS label (63 octets, RFC 1035), and this rule
         # captures a single label. Only these exact shapes are skipped.
         if kind == "host-token" and _HEX_DIGEST.fullmatch(value):
