@@ -991,6 +991,32 @@ class SensitiveData(Base):
                 self.ev = ev
                 self.assertReject(self.check(), "logs/rocky9.log:4: sensitive content")
 
+    def test_tool_ssh_digest_is_not_a_hostname(self):
+        # v1.18.1 P75-N02: the gate log's `tool ssh <sha256>` line, with a
+        # digest that starts with a letter, was reported as a hostname.
+        for digest in ("f" + "0123456789abcdef" * 3 + "012345678901234",
+                       "e" + "0123456789abcdef" * 7 + "012345678901234"):
+            with self.subTest(len(digest)):
+                ev = Evidence(self.tmp)
+                ev.files["logs/rocky9.log"] += ("tool ssh " + digest + "\n").encode()
+                self.ev = ev
+                self.assertPass(self.check())
+
+    def test_host_after_ssh_is_still_rejected(self):
+        # The digest exemption is exact: hosts after "ssh" stay findings,
+        # including hex-looking single labels and labels up to 63 octets.
+        for line in ("ssh build-host-7 true",
+                     "ssh deadbeef01 true",
+                     "ssh " + "f" + "0123456789abcdef" * 3 + "01234567890123",   # 63 hex chars
+                     "ssh " + "F" + "0123456789ABCDEF" * 3 + "012345678901234",  # upper case
+                     "ssh " + "f" + "0123456789abcdef" * 3 + "012345678901234-x",
+                     "tool ssh fixture-user@build-host-7"):
+            with self.subTest(line):
+                ev = Evidence(self.tmp)
+                ev.files["logs/rocky9.log"] += (line + "\n").encode()
+                self.ev = ev
+                self.assertReject(self.check(), "logs/rocky9.log:4: sensitive content (hostname)")
+
     def test_sensitive_value_in_manifest_is_rejected(self):
         self.assertReject(
             self.check(lambda d: d["targets"][0].update(image="projects/fixture-proj-123456/images/x")),
