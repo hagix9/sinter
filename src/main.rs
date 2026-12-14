@@ -1092,7 +1092,7 @@ struct ExecOpts {
     /// current directory; parents are never searched].
     #[arg(long, value_name = "PATH", conflicts_with = "no_config")]
     config: Option<PathBuf>,
-    /// Ignore any project file.
+    /// Ignore any project file (and its defaults).
     #[arg(long)]
     no_config: bool,
     /// Leave this recipe of a bundle out (may be repeated). It is still validated.
@@ -1136,6 +1136,14 @@ struct Resolved {
     default_target: bool,
     backup_dir: Option<String>,
     strict_vars: bool,
+    /// `defaults.user` / `defaults.port` of the project file (v1.19.0): used
+    /// for a target when neither the command line nor its inventory entry
+    /// gives one.
+    default_user: Option<String>,
+    default_port: Option<u16>,
+    /// The project defaults this run took, as `key = value (where it applies)`,
+    /// for the output (only the ones the command line did not override).
+    defaults_used: Vec<(String, String)>,
     /// The project file's `recipe_vars` (DESIGN §40.5): each recipe's own
     /// variables files. Set only when the project file has the field.
     recipe_vars: Option<std::collections::BTreeMap<String, Vec<PathBuf>>>,
@@ -1273,6 +1281,7 @@ fn apply_project(
     let recipe = found.path;
     exec.resolved.strict_vars = project.strict_vars;
     exec.resolved.backup_dir = project.backup_directory.clone();
+    apply_connection_defaults(&mut exec, &project.defaults);
     let cli_inventory = exec.inventory.is_some();
     // v1.18.0 V1 (DESIGN §19.6): with `environments`, `--env` is required and
     // names one of them (no default, no fallback); it brings the
@@ -1395,6 +1404,62 @@ fn apply_project(
     Ok((recipe, selector, exec))
 }
 
+/// The connection defaults of the project file (v1.19.0 V19-UX-02). An option
+/// on the command line always wins; `user` and `port` also yield to an
+/// inventory host's own value (they are applied when the target is built).
+/// A boolean default can only switch an option on: there is no negated flag,
+/// so `--no-config` is the way to run once without it.
+fn apply_connection_defaults(exec: &mut ExecOpts, d: &sinter::project::ProjectDefaults) {
+    if exec.user.is_none() {
+        if let Some(u) = &d.user {
+            exec.resolved.default_user = Some(u.clone());
+            exec.resolved.defaults_used.push(("user".into(), u.clone()));
+        }
+    }
+    if exec.port.is_none() {
+        if let Some(p) = d.port {
+            exec.resolved.default_port = Some(p);
+            exec.resolved
+                .defaults_used
+                .push(("port".into(), p.to_string()));
+        }
+    }
+    if d.no_ssh_config == Some(true) && !exec.no_ssh_config {
+        exec.no_ssh_config = true;
+        exec.resolved
+            .defaults_used
+            .push(("no_ssh_config".into(), "true".into()));
+    }
+}
+
+/// The display defaults of the project file (v1.19.0 V19-UX-02): `format`
+/// unless `--format` was given, `verbose` unless `--verbose` was. Returns the
+/// format and verbosity the command runs with.
+fn display_defaults(
+    format: &str,
+    format_given: bool,
+    verbose: bool,
+    exec: &mut ExecOpts,
+) -> (String, bool) {
+    let Some(d) = exec.resolved.project.as_ref().map(|p| p.defaults.clone()) else {
+        return (format.to_string(), verbose);
+    };
+    let mut out = (format.to_string(), verbose);
+    if let (Some(f), false) = (&d.format, format_given) {
+        out.0 = f.clone();
+        exec.resolved
+            .defaults_used
+            .push(("format".into(), f.clone()));
+    }
+    if d.verbose == Some(true) && !verbose {
+        out.1 = true;
+        exec.resolved
+            .defaults_used
+            .push(("verbose".into(), "true".into()));
+    }
+    out
+}
+
 /// Keep how the recipe argument was resolved, for the output and the checks.
 fn note_resolution(exec: &mut ExecOpts, arg: &Path, via: RecipeVia, how: RecipeMatch) {
     exec.resolved.recipe_via = via;
@@ -1474,6 +1539,23 @@ fn print_resolved(recipe: &Path, selector: Option<&str>, exec: &ExecOpts, format
                 "vars: recipe_vars of the project file (each recipe's own files)".to_string(),
             );
         }
+        if !exec.resolved.defaults_used.is_empty() {
+            let list: Vec<String> = exec
+                .resolved
+                .defaults_used
+                .iter()
+                .map(|(k, v)| format!("{k}={}", sanitize_line(v)))
+                .collect();
+            lines.push(format!(
+                "defaults: {} (defaults of the project file; an option on the command line wins{})",
+                list.join(", "),
+                if exec.resolved.default_user.is_some() || exec.resolved.default_port.is_some() {
+                    ", and an inventory host's own user and port"
+                } else {
+                    ""
+                }
+            ));
+        }
     } else if exec.resolved.recipe_match != RecipeMatch::Exact {
         // No project file, and the argument was not used as written: say
         // which file it means before anything runs.
@@ -1534,6 +1616,15 @@ fn resolved_json(recipe: &Path, exec: &ExecOpts) -> Option<serde_json::Value> {
             if v["inventory"].is_object() {
                 v["inventory"]["source"] = serde_json::json!("environment");
             }
+        }
+        // Only with project defaults in effect, so other documents are unchanged.
+        if !r.defaults_used.is_empty() {
+            v["defaults"] = serde_json::Value::Object(
+                r.defaults_used
+                    .iter()
+                    .map(|(k, val)| (k.clone(), serde_json::json!(val)))
+                    .collect(),
+            );
         }
         // Only with `recipe_vars`, so other documents are unchanged.
         if r.recipe_vars.is_some() {
@@ -1717,8 +1808,11 @@ struct ValidateArgs {
     /// extension is ever added. A path that exists is used as given.
     recipe: PathBuf,
     /// Inventory hosts to run on: NAME or host:NAME is a host, @NAME or
-    /// group:NAME a group. Give several, or a comma-separated list (web01 web02,
-    /// web01,group:db). A name that is both a host and a group must say which.
+    /// group:NAME a group, and exactly @all every inventory host (refused if
+    /// the inventory has a group named all). Give several, or a
+    /// comma-separated list (web01 web02, @web @db web01, web01,group:db): the
+    /// first argument is always the recipe, every further one a selector. A
+    /// name that is both a host and a group must say which.
     /// The inventory is
     /// --inventory, else the project file's inventory, else hosts.yaml,
     /// hosts.yml, hosts.toml, inventory.yaml, inventory.yml or inventory.toml
@@ -1729,9 +1823,13 @@ struct ValidateArgs {
     /// localhost. Excludes --host and --limit.
     #[arg(value_name = "SELECTOR")]
     selector: Vec<String>,
-    /// Output format: text or json.
+    /// Output format: text or json (a project file's defaults.format, if
+    /// set, replaces the default).
     #[arg(long, default_value = "text")]
     format: String,
+    /// `--format` was given on the command line (a project default yields).
+    #[arg(skip)]
+    format_given: bool,
     /// Accepted for a uniform command line; validate output is unchanged.
     #[arg(long)]
     verbose: bool,
@@ -1752,8 +1850,11 @@ struct TargetArgs {
     /// extension is ever added. A path that exists is used as given.
     recipe: PathBuf,
     /// Inventory hosts to run on: NAME or host:NAME is a host, @NAME or
-    /// group:NAME a group. Give several, or a comma-separated list (web01 web02,
-    /// web01,group:db). A name that is both a host and a group must say which.
+    /// group:NAME a group, and exactly @all every inventory host (refused if
+    /// the inventory has a group named all). Give several, or a
+    /// comma-separated list (web01 web02, @web @db web01, web01,group:db): the
+    /// first argument is always the recipe, every further one a selector. A
+    /// name that is both a host and a group must say which.
     /// The inventory is
     /// --inventory, else the project file's inventory, else hosts.yaml,
     /// hosts.yml, hosts.toml, inventory.yaml, inventory.yml or inventory.toml
@@ -1769,9 +1870,13 @@ struct TargetArgs {
     /// Verbose output.
     #[arg(long)]
     verbose: bool,
-    /// Output format: text or json.
+    /// Output format: text or json (a project file's defaults.format, if
+    /// set, replaces the default).
     #[arg(long, default_value = "text")]
     format: String,
+    /// `--format` was given on the command line (a project default yields).
+    #[arg(skip)]
+    format_given: bool,
     /// plan only: write an approval request for each host into DIR
     /// (DESIGN §43.4). Review and approve it with `sinter approve`.
     #[arg(long, value_name = "DIR")]
@@ -1799,8 +1904,40 @@ struct AuditArgs {
     audit_policy: String,
 }
 
+/// Parse the command line, and note which options were given on it, so that a
+/// project file's `defaults` (v1.19.0) yield to them.
+fn parse_cli() -> Cli {
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    mark_given(&mut cli, &matches);
+    cli
+}
+
+fn mark_given(cli: &mut Cli, matches: &clap::ArgMatches) {
+    let given = |m: &clap::ArgMatches| {
+        m.value_source("format") == Some(clap::parser::ValueSource::CommandLine)
+    };
+    let Some((_, sub)) = matches.subcommand() else {
+        return;
+    };
+    match &mut cli.command {
+        Command::Validate(a) => a.format_given = given(sub),
+        Command::Plan(a) | Command::Apply(a) => a.format_given = given(sub),
+        Command::Audit(a) => a.target.format_given = given(sub),
+        Command::Vars(VarsArgs {
+            command: VarsCommand::Explain(a),
+        }) => {
+            if let Some((_, m)) = sub.subcommand() {
+                a.format_given = given(m);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_cli();
     match run(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -1817,18 +1954,21 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8, SinterError> {
     match cli.command {
         Command::Validate(a) => {
-            let (recipe, selector, exec) = apply_project(
+            let (recipe, selector, mut exec) = apply_project(
                 None,
                 &a.recipe,
                 selector_of(&a.selector).as_deref(),
                 &a.exec,
             )?;
+            let (format, verbose) =
+                display_defaults(&a.format, a.format_given, a.verbose, &mut exec);
             let a = ValidateArgs {
                 recipe,
                 selector: selector.into_iter().collect(),
                 exec,
-                format: a.format,
-                verbose: a.verbose,
+                format,
+                format_given: a.format_given,
+                verbose,
             };
             validate(&a)
         }
@@ -1841,18 +1981,21 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Vars(VarsArgs {
             command: VarsCommand::Explain(a),
         }) => {
-            let (recipe, selector, exec) = apply_project(
+            let (recipe, selector, mut exec) = apply_project(
                 None,
                 &a.recipe,
                 selector_of(&a.selector).as_deref(),
                 &a.exec,
             )?;
+            let (format, verbose) =
+                display_defaults(&a.format, a.format_given, a.verbose, &mut exec);
             let a = ValidateArgs {
                 recipe,
                 selector: selector.into_iter().collect(),
                 exec,
-                format: a.format,
-                verbose: a.verbose,
+                format,
+                format_given: a.format_given,
+                verbose,
             };
             vars_explain(&a)
         }
@@ -3389,26 +3532,30 @@ fn consumer_factory_for(mode: ProgressMode) -> ConsumerFactory {
 }
 
 fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
-    let format = parse_format(&a.format)?;
+    // An invalid --format is refused before the project file is read.
+    parse_format(&a.format)?;
+    let (recipe, selector, mut exec) = apply_project(
+        Some(phase),
+        &a.recipe,
+        selector_of(&a.selector).as_deref(),
+        &a.exec,
+    )?;
+    let (format_name, verbose) = display_defaults(&a.format, a.format_given, a.verbose, &mut exec);
+    let format = parse_format(&format_name)?;
     // Phase 1 of the progress decision (see `sinter::progress_session`): JSON
     // means no progress at all; otherwise `SINTER_PROGRESS=plain` asks for the
     // plain renderer (S5) and without it an eligible terminal gets the
     // transient line (S4) and everything else (pipes, CI, TERM=dumb) none.
     let mode = mode_from_environment(format == OutputFormat::Json);
     let progress = ProgressOptions::new(mode).with_consumer_factory(consumer_factory_for(mode));
-    let (recipe, selector, exec) = apply_project(
-        Some(phase),
-        &a.recipe,
-        selector_of(&a.selector).as_deref(),
-        &a.exec,
-    )?;
     let a = TargetArgs {
         audit_strict: a.audit_strict,
         recipe,
         selector: selector.into_iter().collect(),
         exec,
-        verbose: a.verbose,
-        format: a.format.clone(),
+        verbose,
+        format: format_name,
+        format_given: a.format_given,
         approval_request: a.approval_request.clone(),
         approvals: a.approvals.clone(),
         management_path: a.management_path.clone(),
@@ -4456,8 +4603,8 @@ fn single_target(a: &TargetArgs, session: Option<&ProgressSession>) -> Result<Ta
             let req = TargetRequest {
                 label: host.clone(),
                 host: host.clone(),
-                port: a.exec.port,
-                user: a.exec.user.clone(),
+                port: a.exec.port.or(a.exec.resolved.default_port),
+                user: a.exec.user.clone().or(a.exec.resolved.default_user.clone()),
                 known_hosts: a.exec.known_hosts.clone(),
                 identity_files: a.exec.identity.clone(),
             };
@@ -4610,8 +4757,12 @@ fn inventory_targets(
             let req = TargetRequest {
                 label: name.to_string(),
                 host: h.address.clone(),
-                port: a.exec.port.or(h.port),
-                user: a.exec.user.clone().or(h.user.clone()),
+                port: a.exec.port.or(h.port).or(a.exec.resolved.default_port),
+                user: a.exec.user.clone().or(h.user.clone()).or(a
+                    .exec
+                    .resolved
+                    .default_user
+                    .clone()),
                 known_hosts: a.exec.known_hosts.clone().or(h.known_hosts.clone()),
                 identity_files: if a.exec.identity.is_empty() {
                     h.identity_files.clone()
@@ -5539,16 +5690,44 @@ fn tty_both() -> bool {
     unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
 }
 
+/// The number of leading hex digits of a digest an approver types.
+const CONFIRM_DIGITS: usize = 16;
+
+/// The line that names the confirmation value of `digest` (v1.19.0
+/// V19-UX-05): its first 16 hex digits, labelled, on a line of their own so
+/// that they can be compared and copied. Nothing is confirmed by showing it:
+/// the approver still types it. Empty for a digest too short to have one
+/// (that answer can never match).
+fn confirmation_line(what: &str, digest: &str) -> String {
+    match digest.get(..CONFIRM_DIGITS) {
+        Some(prefix) => format!(
+            "confirmation value: {} (the first {CONFIRM_DIGITS} hex digits of the {what} shown in full above)\n",
+            sanitize_line(prefix)
+        ),
+        None => String::new(),
+    }
+}
+
+/// Whether the approver's answer is the confirmation value of `digest`.
+fn confirms(answer: &str, digest: &str) -> bool {
+    digest
+        .get(..CONFIRM_DIGITS)
+        .is_some_and(|prefix| answer.trim() == prefix)
+}
+
 /// Ask for the first 16 hex digits of `digest` on the terminal.
 fn confirm_digest(rendering: &str, digest: &str) -> Result<bool, SinterError> {
     print!("{}", rendering);
-    print!("type the first 16 hex digits of the approval digest to sign: ");
+    print!("{}", confirmation_line("approval digest", digest));
+    print!(
+        "type the confirmation value (the first 16 hex digits of the approval digest) to sign: "
+    );
     std::io::Write::flush(&mut std::io::stdout()).ok();
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
         .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
-    Ok(line.trim() == &digest[..16])
+    Ok(confirms(&line, digest))
 }
 
 /// `sinter approve --show/--sign/--cosign/--list` (ADR 0005 §4.2).
@@ -5567,6 +5746,7 @@ fn approve_tunnel(a: &ApproveArgs) -> Result<u8, SinterError> {
             eprintln!("sinter: warning: {}", w);
         }
         print!("{}", p.rendering);
+        print!("{}", confirmation_line("approval digest", &p.digest));
         println!("(shown only; nothing was signed)");
         return Ok(0);
     }
@@ -5822,14 +6002,15 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             }
         }
         let digest = req["content_digest"].as_str().unwrap_or("");
-        println!("content digest: {}", digest);
-        print!("type the first 16 hex digits of the content digest to approve: ");
+        println!("content digest: {}", sanitize_line(digest));
+        print!("{}", confirmation_line("content digest", digest));
+        print!("type the confirmation value (the first 16 hex digits of the content digest) to approve: ");
         std::io::Write::flush(&mut std::io::stdout()).ok();
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)
             .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
-        Ok(digest.len() >= 16 && line.trim() == &digest[..16])
+        Ok(confirms(&line, digest))
     })?;
     println!("approved: {}", rec["approval_id"].as_str().unwrap_or("?"));
     Ok(0)
@@ -6507,6 +6688,60 @@ fn report_status_code(status: &sinter::engine::AggregateStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_confirmation_value_is_labelled_and_still_typed() {
+        let d = "0123456789abcdef".to_string() + &"f".repeat(48);
+        let line = confirmation_line("content digest", &d);
+        assert_eq!(
+            line,
+            "confirmation value: 0123456789abcdef (the first 16 hex digits of the content digest shown in full above)\n"
+        );
+        // Showing it confirms nothing: only the exact 16 digits do.
+        assert!(confirms("0123456789abcdef\n", &d));
+        assert!(confirms("  0123456789abcdef  ", &d));
+        for wrong in ["", "0123456789abcde", "0123456789ABCDEF", &d, "yes"] {
+            assert!(!confirms(wrong, &d), "{wrong:?}");
+        }
+        // A digest too short to have a confirmation value can never match.
+        assert_eq!(confirmation_line("content digest", "abc"), "");
+        assert!(!confirms("abc", "abc"));
+        assert!(!confirms("", ""));
+    }
+
+    #[test]
+    fn an_explicit_format_is_noted_so_that_a_project_default_yields() {
+        use clap::{CommandFactory, FromArgMatches};
+        let given = |argv: &[&str]| -> bool {
+            let m = Cli::command().try_get_matches_from(argv).unwrap();
+            let mut cli = Cli::from_arg_matches(&m).unwrap();
+            mark_given(&mut cli, &m);
+            match cli.command {
+                Command::Validate(a) => a.format_given,
+                Command::Plan(a) | Command::Apply(a) => a.format_given,
+                Command::Audit(a) => a.target.format_given,
+                Command::Vars(VarsArgs {
+                    command: VarsCommand::Explain(a),
+                }) => a.format_given,
+                _ => panic!("{argv:?}"),
+            }
+        };
+        for phase in ["validate", "plan", "apply", "audit"] {
+            assert!(!given(&["sinter", phase, "r.yaml"]), "{phase}");
+            assert!(
+                given(&["sinter", phase, "r.yaml", "--format", "text"]),
+                "{phase}"
+            );
+            assert!(
+                given(&["sinter", phase, "r.yaml", "--format=json"]),
+                "{phase}"
+            );
+        }
+        assert!(!given(&["sinter", "vars", "explain", "r.yaml"]));
+        assert!(given(&[
+            "sinter", "vars", "explain", "r.yaml", "--format", "text"
+        ]));
+    }
 
     #[test]
     fn strict_audit_policy_preserves_status_and_prioritizes_errors_and_drift() {

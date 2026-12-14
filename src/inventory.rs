@@ -27,12 +27,14 @@
 //!
 //! The selector argument ([`parse_selector`], DESIGN §39.2) is evaluated by the
 //! same code. It differs in two ways: its grammar says exactly what each item
-//! is (`NAME` a host, `@NAME` a group), and for one plain recipe without
-//! `targets` its names stand in for them ([`resolve_with_selector`]).
+//! is (`NAME` a host, `@NAME` a group, the literal `@all` every host), and
+//! for one plain recipe without `targets` its names stand in for them
+//! ([`resolve_with_selector`]).
 //!
 //! Deliberately absent: nested groups, variables in the inventory file,
 //! patterns in the inventory or in `targets` (a `--limit` glob only narrows),
-//! an implicit "all" group, dynamic inventory, per-host sudo
+//! an implicit "all" group (only a selector's literal `@all` names every
+//! host, and nothing else ever means it), dynamic inventory, per-host sudo
 //! (privilege is an invocation-level `--sudo`, DESIGN §21). Group and host
 //! variable values come from a separate variables file
 //! ([`crate::varsfile`], DESIGN §19.5) that refers to these names.
@@ -302,7 +304,7 @@ impl Resolution {
 pub fn resolve(inv: &Inventory, sel: Option<&TargetSelector>, recipe: &str) -> Result<Resolution> {
     let sel = sel.ok_or_else(|| {
         SinterError::schema(format!(
-            "recipe {recipe} declares no targets; with --inventory every recipe must name the hosts or groups it may run on (Sinter never selects all inventory hosts implicitly)"
+            "recipe {recipe} declares no targets; with --inventory every recipe must name the hosts or groups it may run on (Sinter never selects all inventory hosts implicitly). For a single recipe, name the hosts after it instead: a host, @group, or @all for every host"
         ))
     })?;
     for h in &sel.hosts {
@@ -366,7 +368,14 @@ enum LimitKind {
     Host,
     /// `group:<name>`.
     Group,
+    /// A selector's literal `@all` (v1.19.0 V19-UX-03): every inventory host.
+    /// Only that exact item means it; `all`, `group:all`, an empty or missing
+    /// selector never do.
+    All,
 }
+
+/// The one selector item that names every inventory host.
+pub const SELECT_ALL: &str = "@all";
 
 /// One item of a `--limit`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -528,9 +537,10 @@ pub fn parse_limit(value: Option<&str>) -> Result<ParsedLimit> {
 
 /// Check the syntax of the selector argument (DESIGN §39.2). Items are
 /// separated by `,`; `NAME` is an inventory host and only a host, `@NAME` an
-/// inventory group and only a group. There are no patterns, prefixes or
-/// exclusions, and no name means "all". Nothing about the inventory is checked
-/// here.
+/// inventory group and only a group, and the literal item `@all` every
+/// inventory host (v1.19.0). There are no patterns or exclusions, and no name
+/// (an empty or a missing selector) never means "all". Nothing about the
+/// inventory is checked here.
 pub fn parse_selector(value: &str) -> Result<ParsedLimit> {
     const OPTION: &str = "selector";
     if value.is_empty() {
@@ -548,7 +558,9 @@ pub fn parse_selector(value: &str) -> Result<ParsedLimit> {
                 "the selector has an empty item (a doubled or trailing comma)",
             ));
         }
-        let (kind, text) = if let Some(rest) = raw.strip_prefix('@') {
+        let (kind, text) = if raw == SELECT_ALL {
+            (LimitKind::All, "all")
+        } else if let Some(rest) = raw.strip_prefix('@') {
             (LimitKind::Group, rest)
         } else if let Some(rest) = raw.strip_prefix("group:") {
             (LimitKind::Group, rest)
@@ -558,10 +570,15 @@ pub fn parse_selector(value: &str) -> Result<ParsedLimit> {
             (LimitKind::Name, raw)
         };
         if !valid_name(text) {
+            let next = if raw.contains('/') {
+                "; only the first argument is a recipe, every further argument is a selector"
+            } else {
+                ""
+            };
             return Err(item_error(
                 OPTION,
                 raw,
-                "write a host as NAME or host:NAME and a group as @NAME or group:NAME; a name has letters, digits, '.', '_', '-', starts alphanumeric and is at most 64 characters (patterns belong to --limit)",
+                &format!("write a host as NAME or host:NAME, a group as @NAME or group:NAME, and every host as @all; a name has letters, digits, '.', '_', '-', starts alphanumeric and is at most 64 characters (patterns belong to --limit){next}"),
             ));
         }
         items.push(LimitItem {
@@ -586,7 +603,16 @@ fn selector_targets(inv: &Inventory, limit: &ParsedLimit) -> Result<TargetSelect
         groups: Vec::new(),
     };
     for item in &limit.items {
-        item_hosts(inv, limit, item)?;
+        let hosts = item_hosts(inv, limit, item)?;
+        if item.kind == LimitKind::All {
+            // `@all` names every host, one by one (sorted, as the run order).
+            for h in hosts {
+                if !sel.hosts.contains(&h) {
+                    sel.hosts.push(h);
+                }
+            }
+            continue;
+        }
         let list = match item.kind {
             LimitKind::Group => &mut sel.groups,
             _ => &mut sel.hosts,
@@ -681,6 +707,21 @@ pub fn match_limit(
 /// The inventory hosts one item names; an item that names none, or is
 /// ambiguous, is an error.
 fn item_hosts(inv: &Inventory, limit: &ParsedLimit, item: &LimitItem) -> Result<BTreeSet<String>> {
+    if item.kind == LimitKind::All {
+        // A group the inventory calls `all` would make `@all` mean two things:
+        // refuse rather than guess (`group:all` still names that group).
+        if inv.groups.contains_key("all") {
+            return Err(item_error(
+                limit.option_name(),
+                &item.raw,
+                &format!(
+                    "is ambiguous: inventory {} defines a group named all, and @all means every host; write group:all for that group, or rename the group to use @all",
+                    inv.path.display()
+                ),
+            ));
+        }
+        return Ok(inv.hosts.keys().cloned().collect());
+    }
     let hosts: BTreeSet<String> = if item.glob {
         inv.hosts
             .keys()
@@ -720,6 +761,7 @@ fn item_hosts(inv: &Inventory, limit: &ParsedLimit, item: &LimitItem) -> Result<
                 LimitKind::Host | LimitKind::Name => "is not a host of inventory",
                 LimitKind::Group => "is not a group of inventory",
                 LimitKind::Bare => "is neither a host nor a group of inventory",
+                LimitKind::All => "selects no host of inventory",
             }
         };
         // A selector item says what it is, so a name of the other kind is a
@@ -734,6 +776,7 @@ fn item_hosts(inv: &Inventory, limit: &ParsedLimit, item: &LimitItem) -> Result<
             (true, LimitKind::Group) if inv.hosts.contains_key(&item.text) => {
                 format!("; it is a host, write {}", item.text)
             }
+            (true, _) => selector_hint(inv, item),
             _ => String::new(),
         };
         return Err(item_error(
@@ -743,6 +786,63 @@ fn item_hosts(inv: &Inventory, limit: &ParsedLimit, item: &LimitItem) -> Result<
         ));
     }
     Ok(hosts)
+}
+
+/// A "what to do next" hint for a selector item the inventory does not define
+/// (v1.19.0 V19-UX-16): only text, never a different selection.
+fn selector_hint(inv: &Inventory, item: &LimitItem) -> String {
+    if item.kind == LimitKind::Name && item.text == "all" {
+        return "; to select every inventory host write @all".to_string();
+    }
+    if item.kind == LimitKind::Name && looks_like_recipe_file(&item.text) {
+        return "; only the first argument is a recipe, every further argument is a selector (run several recipes as a bundle)".to_string();
+    }
+    let near: Vec<String> = match item.kind {
+        LimitKind::Group => near_names(&item.text, inv.groups.keys())
+            .into_iter()
+            .map(|n| format!("@{n}"))
+            .collect(),
+        _ => near_names(&item.text, inv.hosts.keys()),
+    };
+    if near.is_empty() {
+        String::new()
+    } else {
+        format!("; did you mean {}?", near.join(" or "))
+    }
+}
+
+/// A name ending in a recipe file extension.
+fn looks_like_recipe_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".yaml", ".yml", ".toml"]
+        .iter()
+        .any(|e| lower.ends_with(e) && lower.len() > e.len())
+}
+
+/// At most three names within a small edit distance of `name`, in order.
+fn near_names<'a>(name: &str, names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let limit = if name.chars().count() <= 4 { 1 } else { 2 };
+    names
+        .filter(|n| n.as_str() != name && edit_distance(name, n) <= limit)
+        .take(3)
+        .cloned()
+        .collect()
+}
+
+/// Levenshtein distance of two short names (at most 64 characters each).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
 }
 
 #[cfg(test)]
@@ -1284,6 +1384,108 @@ mod tests {
         assert!(e.message.contains("declares no targets"), "{}", e.message);
         // `--limit` and a bare inventory never stand in for targets.
         assert!(resolve(&i, None, "x").is_err());
+    }
+
+    #[test]
+    fn select_all_is_only_the_literal_at_all() {
+        // `@all` parses (also with other items); nothing else means it.
+        assert_eq!(selector("@all").items(), vec!["@all"]);
+        assert_eq!(selector("@all,web01").items(), vec!["@all", "web01"]);
+        for v in ["@all*", "@*", "*", "@all,", ",@all", "@ all", "@all:x"] {
+            assert!(parse_selector(v).is_err(), "{v}");
+        }
+        let i = inv(INV, "h.yaml").unwrap();
+        let none = |v: &str| -> Result<Vec<String>> {
+            let l = selector(v);
+            let r = resolve_with_selector(&i, None, "x", &l, false)?;
+            Ok(r.selected().map(str::to_string).collect())
+        };
+        // A plain recipe without targets: every inventory host, once each.
+        assert_eq!(none("@all").unwrap(), vec!["db01", "web01", "web02"]);
+        assert_eq!(
+            none("@all,web01,@web,@all").unwrap(),
+            vec!["db01", "web01", "web02"]
+        );
+        // `all` is a host name and `group:all` a group name, as before.
+        let e = none("all").unwrap_err();
+        assert!(e.message.contains("not a host"), "{}", e.message);
+        assert!(e.message.contains("write @all"), "{}", e.message);
+        let e = none("group:all").unwrap_err();
+        assert!(e.message.contains("not a group"), "{}", e.message);
+        // Names compare exactly: `@ALL` is a group called ALL, not every host.
+        let e = none("@ALL").unwrap_err();
+        assert!(e.message.contains("not a group"), "{}", e.message);
+        // A bundle recipe without targets stays an error.
+        assert!(resolve_with_selector(&i, None, "x", &selector("@all"), true).is_err());
+    }
+
+    #[test]
+    fn select_all_narrows_declared_targets_and_never_widens_them() {
+        let i = inv(INV, "h.yaml").unwrap();
+        let web = sel(&[], &["web"]);
+        let l = selector("@all");
+        let mut r = resolve_with_selector(&i, Some(&web), "x", &l, false).unwrap();
+        let allowed = match_limit(&i, std::slice::from_ref(&r), &l).unwrap();
+        r.apply_allowed(&allowed);
+        // Only what `targets` select: db01 is in the inventory, not targeted.
+        assert_eq!(r.selected().collect::<Vec<_>>(), vec!["web01", "web02"]);
+    }
+
+    #[test]
+    fn select_all_is_refused_when_the_inventory_has_a_group_all() {
+        let body = "hosts:\n  a: {}\n  b: {}\ngroups:\n  all:\n    hosts: [a]\n";
+        let i = inv(body, "h.yaml").unwrap();
+        let e = resolve_with_selector(&i, None, "x", &selector("@all"), false).unwrap_err();
+        assert!(e.message.contains("ambiguous"), "{}", e.message);
+        assert!(e.message.contains("group:all"), "{}", e.message);
+        // The group itself is still reachable by its explicit form.
+        let r = resolve_with_selector(&i, None, "x", &selector("group:all"), false).unwrap();
+        assert_eq!(r.selected().collect::<Vec<_>>(), vec!["a"]);
+        // And a host named `all` is a host, never every host.
+        let i = inv("hosts:\n  all: {}\n  b: {}\n", "h.yaml").unwrap();
+        let r = resolve_with_selector(&i, None, "x", &selector("all"), false).unwrap();
+        assert_eq!(r.selected().collect::<Vec<_>>(), vec!["all"]);
+        let r = resolve_with_selector(&i, None, "x", &selector("@all"), false).unwrap();
+        assert_eq!(r.selected().collect::<Vec<_>>(), vec!["all", "b"]);
+    }
+
+    #[test]
+    fn unknown_selector_names_get_a_next_step() {
+        let i = inv(INV, "h.yaml").unwrap();
+        let hint = |v: &str| -> String {
+            resolve_with_selector(&i, None, "x", &selector(v), false)
+                .unwrap_err()
+                .message
+        };
+        assert!(
+            hint("web1").contains("did you mean web01?"),
+            "{}",
+            hint("web1")
+        );
+        assert!(
+            hint("@wb").contains("did you mean @db or @web?"),
+            "{}",
+            hint("@wb")
+        );
+        assert!(
+            !hint("zzzzzz").contains("did you mean"),
+            "{}",
+            hint("zzzzzz")
+        );
+        assert!(
+            hint("other.yaml").contains("only the first argument is a recipe"),
+            "{}",
+            hint("other.yaml")
+        );
+        let e = parse_selector("dir/other.yaml").unwrap_err();
+        assert!(
+            e.message.contains("only the first argument is a recipe"),
+            "{}",
+            e.message
+        );
+        assert_eq!(edit_distance("web01", "web01"), 0);
+        assert_eq!(edit_distance("web1", "web01"), 1);
+        assert_eq!(edit_distance("", "ab"), 2);
     }
 
     #[test]

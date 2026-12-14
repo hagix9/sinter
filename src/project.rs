@@ -24,7 +24,161 @@ const FIELDS: &[&str] = &[
     "allow_implicit_apply",
     "strict_vars",
     "environments",
+    "defaults",
 ];
+
+/// The keys of `defaults` (v1.19.0 V19-UX-02): a closed set of connection and
+/// display options. Nothing that grants privilege (`--sudo`), approves or
+/// confirms, names identity or host-key material, selects hosts or an
+/// environment, or loosens a check can be given a default.
+pub const DEFAULT_KEYS: &[&str] = &[
+    "user",
+    "port",
+    "no_ssh_config",
+    "format",
+    "verbose",
+    "strict_vars",
+];
+
+/// Options that exist on the command line and are deliberately not
+/// `defaults` keys, with what to do instead.
+const REFUSED_DEFAULTS: &[(&str, &str)] = &[
+    ("sudo", "privilege is given on each command line (--sudo), never by a file"),
+    ("yes", "a confirmation is never given by a file"),
+    ("approval", "an approval is never given by a file"),
+    ("approvals", "an approval is never given by a file"),
+    ("approval_request", "give --approval-request on the command line"),
+    ("identity", "identity files are named in the inventory or with --identity"),
+    ("identity_files", "identity files are named in the inventory or with --identity"),
+    ("known_hosts", "a known_hosts file is named on the command line (--known-hosts) or in an inventory you name"),
+    ("host", "a single host is named on the command line (--host)"),
+    ("inventory", "use the top-level inventory field"),
+    ("limit", "name the hosts on the command line, or use default_target"),
+    ("selector", "use default_target"),
+    ("env", "there is no default environment: give --env"),
+    ("environment", "there is no default environment: give --env"),
+    ("var", "use vars_files or recipe_vars"),
+    ("vars_file", "use vars_files or recipe_vars"),
+    ("expect_vars_digest", "give --expect-vars-digest on the command line"),
+    ("config", "a project file cannot choose another one"),
+    ("no_config", "a project file cannot switch itself off"),
+    ("skip_recipe", "give --skip-recipe on the command line"),
+    ("skip_resource", "give --skip-resource on the command line"),
+    ("plugin_root", "give --plugin-root on the command line"),
+    ("management_path", "give --management-path on the command line"),
+    ("audit_policy", "give --audit-policy on the command line"),
+];
+
+/// Typed defaults of a project file (`defaults`, v1.19.0 V19-UX-02). An option
+/// given on the command line always wins; an inventory host's own `user` and
+/// `port` win over these too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectDefaults {
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub no_ssh_config: Option<bool>,
+    /// `text` or `json`.
+    pub format: Option<String>,
+    pub verbose: Option<bool>,
+}
+
+impl ProjectDefaults {
+    pub fn is_empty(&self) -> bool {
+        *self == ProjectDefaults::default()
+    }
+}
+
+/// A key as it may be shown in a message: a plain identifier, else not shown.
+fn shown_key(k: &str) -> String {
+    if !k.is_empty()
+        && k.len() <= 40
+        && k.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+    {
+        k.to_string()
+    } else {
+        "(a key that is not a plain name, not shown)".to_string()
+    }
+}
+
+/// A login name of a `defaults.user`: what an SSH user name can be, and never
+/// something `ssh` would read as an option.
+fn valid_login(u: &str) -> bool {
+    let b = u.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+/// `defaults`: returns the defaults and the `strict_vars` it sets, if any.
+fn parse_defaults(path: &Path, v: &Value) -> Result<(ProjectDefaults, Option<bool>)> {
+    let m = v.as_map().ok_or_else(|| {
+        bad(
+            path,
+            format!(
+                "defaults must be a map (allowed keys: {})",
+                DEFAULT_KEYS.join(", ")
+            ),
+        )
+    })?;
+    let mut d = ProjectDefaults::default();
+    let mut strict_vars = None;
+    let flag_of = |k: &str, v: &Value| -> Result<bool> {
+        match v {
+            Value::Bool(b) => Ok(*b),
+            _ => Err(bad(path, format!("defaults.{k} must be true or false"))),
+        }
+    };
+    for (k, v) in m {
+        match k.as_str() {
+            "user" => match v {
+                Value::Str(u) if valid_login(u) => d.user = Some(u.clone()),
+                _ => {
+                    return Err(bad(
+                        path,
+                        "defaults.user must be a user name (letters, digits, '_', '-', '.'; starting with a letter, a digit or '_'; at most 64 characters)",
+                    ))
+                }
+            },
+            "port" => match v {
+                Value::Int(p) if (1..=65535).contains(p) => d.port = Some(*p as u16),
+                _ => return Err(bad(path, "defaults.port must be an integer from 1 to 65535")),
+            },
+            "no_ssh_config" => d.no_ssh_config = Some(flag_of(k, v)?),
+            "verbose" => d.verbose = Some(flag_of(k, v)?),
+            "strict_vars" => strict_vars = Some(flag_of(k, v)?),
+            "format" => match v {
+                Value::Str(f) if f == "text" || f == "json" => d.format = Some(f.clone()),
+                _ => return Err(bad(path, "defaults.format must be text or json")),
+            },
+            other => {
+                let key = shown_key(other);
+                let normalized = other.replace('-', "_");
+                if let Some((_, why)) = REFUSED_DEFAULTS.iter().find(|(n, _)| *n == normalized) {
+                    return Err(bad(
+                        path,
+                        format!("defaults.{key} is not allowed: {why}"),
+                    ));
+                }
+                let hint = if DEFAULT_KEYS.contains(&normalized.as_str()) {
+                    format!(" (write {normalized})")
+                } else {
+                    String::new()
+                };
+                return Err(bad(
+                    path,
+                    format!(
+                        "defaults has an unknown key {key}{hint}; allowed: {}",
+                        DEFAULT_KEYS.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok((d, strict_vars))
+}
 
 /// Most environments one project file may name.
 pub const MAX_ENVIRONMENTS: usize = 64;
@@ -298,6 +452,8 @@ pub struct ProjectFile {
     pub strict_vars: bool,
     /// `environments` (v1.18.0 V1): with it, `--env` is required.
     pub environments: Option<Environments>,
+    /// `defaults` (v1.19.0): typed defaults of command-line options.
+    pub defaults: ProjectDefaults,
 }
 
 /// Where the recipe argument was found.
@@ -583,8 +739,19 @@ pub(crate) fn parse_project(
     let default_target = match map.get("default_target") {
         None => None,
         Some(Value::Str(s)) => {
-            crate::inventory::parse_selector(s)
+            let parsed = crate::inventory::parse_selector(s)
                 .map_err(|e| bad(path, format!("default_target: {}", e.message)))?;
+            // Every host is selected only by a command line that says so.
+            if parsed
+                .items()
+                .iter()
+                .any(|i| i == crate::inventory::SELECT_ALL)
+            {
+                return Err(bad(
+                    path,
+                    "default_target: @all is not allowed here; write @all on the command line, or name the hosts or groups",
+                ));
+            }
             Some(s.clone())
         }
         Some(_) => return Err(bad(path, "default_target must be a selector string")),
@@ -644,6 +811,20 @@ pub(crate) fn parse_project(
             Some(parse_environments(path, base, v)?)
         }
     };
+    let (defaults, defaults_strict) = match map.get("defaults") {
+        None => (ProjectDefaults::default(), None),
+        Some(v) => parse_defaults(path, v)?,
+    };
+    let strict_vars = match (map.get("strict_vars"), defaults_strict) {
+        (Some(_), Some(_)) => {
+            return Err(bad(
+                path,
+                "strict_vars is set both at the top level and in defaults; keep one",
+            ))
+        }
+        (_, Some(b)) => b,
+        (v, None) => flag(path, "strict_vars", v)?,
+    };
     Ok(ProjectFile {
         path: path.to_path_buf(),
         source,
@@ -654,8 +835,9 @@ pub(crate) fn parse_project(
         backup_directory,
         default_target,
         allow_implicit_apply,
-        strict_vars: flag(path, "strict_vars", map.get("strict_vars"))?,
+        strict_vars,
         environments,
+        defaults,
     })
 }
 
@@ -990,6 +1172,130 @@ mod tests {
     }
 
     #[test]
+    fn typed_defaults_are_understood() {
+        let p = parse(
+            "version: 1\ndefaults:\n  user: deploy\n  port: 2222\n  no_ssh_config: true\n  format: json\n  verbose: false\n  strict_vars: true\n",
+        )
+        .unwrap();
+        assert_eq!(p.defaults.user.as_deref(), Some("deploy"));
+        assert_eq!(p.defaults.port, Some(2222));
+        assert_eq!(p.defaults.no_ssh_config, Some(true));
+        assert_eq!(p.defaults.format.as_deref(), Some("json"));
+        assert_eq!(p.defaults.verbose, Some(false));
+        assert!(p.strict_vars);
+        assert!(parse("version: 1\n").unwrap().defaults.is_empty());
+        assert!(parse("version: 1\ndefaults: {}\n")
+            .unwrap()
+            .defaults
+            .is_empty());
+        // TOML says the same.
+        let t = parse_project(
+            b"version = 1\n[defaults]\nuser = \"deploy\"\nport = 2222\nformat = \"text\"\n",
+            Path::new("/p/sinter.toml"),
+            ProjectSource::Explicit,
+        )
+        .unwrap();
+        assert_eq!(t.defaults.user.as_deref(), Some("deploy"));
+        assert_eq!(t.defaults.port, Some(2222));
+        assert_eq!(t.defaults.format.as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn defaults_refuse_unknown_keys_wrong_types_and_unsafe_options() {
+        for (body, says) in [
+            ("defaults: [a]\n", "defaults must be a map"),
+            ("defaults: {colour: true}\n", "unknown key colour"),
+            ("defaults: {no-ssh-config: true}\n", "write no_ssh_config"),
+            ("defaults: {\"Wei rd\": 1}\n", "not a plain name, not shown"),
+            ("defaults: {port: 0}\n", "defaults.port must be an integer"),
+            (
+                "defaults: {port: 65536}\n",
+                "defaults.port must be an integer",
+            ),
+            (
+                "defaults: {port: \"22\"}\n",
+                "defaults.port must be an integer",
+            ),
+            ("defaults: {user: \"\"}\n", "defaults.user must be"),
+            (
+                "defaults: {user: -oProxyCommand=x}\n",
+                "defaults.user must be",
+            ),
+            ("defaults: {user: \"a b\"}\n", "defaults.user must be"),
+            ("defaults: {user: 7}\n", "defaults.user must be"),
+            (
+                "defaults: {format: yaml}\n",
+                "defaults.format must be text or json",
+            ),
+            (
+                "defaults: {verbose: yes}\n",
+                "defaults.verbose must be true or false",
+            ),
+            ("defaults: {no_ssh_config: 1}\n", "must be true or false"),
+            (
+                "defaults: {strict_vars: \"true\"}\n",
+                "must be true or false",
+            ),
+            (
+                "strict_vars: true\ndefaults: {strict_vars: true}\n",
+                "keep one",
+            ),
+            ("defaults: {sudo: true}\n", "defaults.sudo is not allowed"),
+            ("defaults: {yes: true}\n", "defaults.yes is not allowed"),
+            (
+                "defaults: {identity: /k}\n",
+                "defaults.identity is not allowed",
+            ),
+            (
+                "defaults: {known_hosts: /k}\n",
+                "defaults.known_hosts is not allowed",
+            ),
+            (
+                "defaults: {known-hosts: /k}\n",
+                "defaults.known-hosts is not allowed",
+            ),
+            ("defaults: {host: h}\n", "defaults.host is not allowed"),
+            ("defaults: {inventory: h.yaml}\n", "top-level inventory"),
+            ("defaults: {limit: web}\n", "defaults.limit is not allowed"),
+            ("defaults: {env: prod}\n", "no default environment"),
+            (
+                "defaults: {approval: x}\n",
+                "defaults.approval is not allowed",
+            ),
+            ("defaults: {config: x}\n", "defaults.config is not allowed"),
+            (
+                "defaults: {no_config: true}\n",
+                "defaults.no_config is not allowed",
+            ),
+            (
+                "defaults: {plugin_root: /p}\n",
+                "defaults.plugin_root is not allowed",
+            ),
+            (
+                "defaults: {audit_policy: strict}\n",
+                "defaults.audit_policy is not allowed",
+            ),
+        ] {
+            let e = parse(&format!("version: 1\n{body}")).expect_err(body);
+            assert!(e.message.contains(says), "{body}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn default_target_never_selects_every_host() {
+        for t in ["@all", "web01,@all"] {
+            let e = parse(&format!("version: 1\ndefault_target: \"{t}\"\n")).unwrap_err();
+            assert!(
+                e.message.contains("@all is not allowed here"),
+                "{}",
+                e.message
+            );
+        }
+        // `group:all` is a group name, as it always was.
+        assert!(parse("version: 1\ndefault_target: \"group:all\"\n").is_ok());
+    }
+
+    #[test]
     fn only_a_version_is_required() {
         let p = parse("version: 1\n").unwrap();
         assert!(p.recipe_paths.is_empty() && p.inventory.is_none() && !p.strict_vars);
@@ -1096,6 +1402,7 @@ mod tests {
             allow_implicit_apply: false,
             strict_vars: false,
             environments: None,
+            defaults: ProjectDefaults::default(),
         }
     }
 
