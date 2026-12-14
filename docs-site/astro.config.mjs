@@ -139,6 +139,7 @@ export default defineConfig({
                 { slug: 'reference/resources/systemd_timer' },
                 { slug: 'reference/resources/nm_connection' },
                 { slug: 'reference/resources/file_merge' },
+                { slug: 'reference/resources/ini_file' },
                 { slug: 'reference/resources/dnf_repository' },
                 { slug: 'reference/resources/dnf_module' },
                 { slug: 'reference/resources/crypto_policy' },

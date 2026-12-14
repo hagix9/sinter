@@ -51,21 +51,34 @@ enabled = true
 | `gpgcheck` | いいえ | boolean | — | `true` だけを受け付けます（`gpgcheck=1`）。 |
 | `repo_gpgcheck` | いいえ | boolean | — | `true` だけを受け付けます（`repo_gpgcheck=1`）。 |
 | `gpgkey` | いいえ | string またはリスト | — | `gpgkey=`。 |
+| `excludepkgs` | いいえ | string またはリスト | — | `excludepkgs=`（v1.19.0 から）。パッケージ名または glob。 |
+| `includepkgs` | いいえ | string またはリスト | — | `includepkgs=`（v1.19.0 から）。`excludepkgs` と同じ。 |
+| `priority` | いいえ | integer | — | `priority=`（v1.19.0 から）。1〜99、小さいほど優先。 |
+| `cost` | いいえ | integer | — | `cost=`（v1.19.0 から）。0〜1000000。 |
+| `module_hotfixes` | いいえ | boolean | — | `module_hotfixes=1` か `0`（v1.19.0 から）。 |
+| `skip_if_unavailable` | いいえ | boolean | — | `skip_if_unavailable=1` か `0`（v1.19.0 から）。 |
+| `metadata_expire` | いいえ | integer または string | — | `metadata_expire=`（v1.19.0 から）。秒数（`-1` は無期限）、数値の後に `s`・`m`・`h`・`d`、または `never`。 |
+| `countme` | いいえ | boolean | — | `countme=1` か `0`（v1.19.0 から）。 |
+| `timeout` | いいえ | integer | — | `timeout=`（v1.19.0 から）。秒数、1〜86400。 |
+| `retries` | いいえ | integer | — | `retries=`（v1.19.0 から）。0〜1000。 |
+| `proxy` | いいえ | string | — | `proxy=`（v1.19.0 から）。`_none_`、またはユーザーやパスワードを含まない `http`・`https`・`socks4`・`socks4a`・`socks5`・`socks5h` の URL。 |
 
 - `name` と `file` には変数を使えますが、fact と register は使えません。
-- `state: present` では、`description` から `gpgkey` までのフィールドの少なくとも 1 つが必要です。`state: absent` では `name` と `file` だけを指定できます。
+- `state: present` では、`description` から `proxy` までのフィールドの少なくとも 1 つが必要です。`state: absent` では `name` と `file` だけを指定できます。
 - 管理するのは宣言したキーだけです。宣言していないキーはそのまま残り、drift にもなりません。`baseurl`、`mirrorlist`、`metalink` は互いに代わりになるキーですが、1 つを宣言しても、ほかの 2 つをセクションから**削除しません**。
 - ディストリビューションのファイルが定義するリポジトリ（たとえば `rocky.repo` の `crb`）を管理するには、`file` にそのファイルを指定します。セクションがファイルに無く、`baseurl`、`mirrorlist`、`metalink` のどれも宣言していない場合、リソースは失敗し、`file` を指定するよう伝えます。
 - URL（`baseurl`、`mirrorlist`、`metalink`）: `https://`、`http://`、`file:///` のいずれか。空白を含まない印字可能な ASCII、2048 バイト以下、バックスラッシュなし。`$releasever`、`$basearch` などの `$var` は使えます。認証情報を含む URL（`user@host`、`user:password@host`）は拒否します。リポジトリ URL の中の認証情報には対応していません。
 - `gpgkey`: `file:///` か `https://` だけです。`http://` の鍵 URL は拒否します。パッケージの検査に使う鍵を、認証されていない経路で受け取ってはならないためです。
 - `baseurl` と `gpgkey` の要素にはカンマを含められません（DNF はリストの値をカンマで分割します）。リストは 32 個までです。
 - sensitive な変数から作った値があると、リソースは sensitive になり、diff と audit の詳細は伏せられます。
+- オプション（v1.19.0 から）は宣言したときだけ管理します。宣言しないレシピの動作は以前と同じです。`excludepkgs` と `includepkgs` の要素は `[A-Za-z0-9_.+*?:~^@[]-]` の 1〜256 文字（空白とカンマは不可。複数はリストで、256 個まで）で、空白かカンマで区切った要素として比べ、空白区切りの 1 行で書きます。空のリストは空の値を書きます。整数は値で（`priority=010` は `10` と同じ）、真偽値は意味で、`metadata_expire` は秒数で（`1h` は `3600` と同じ）比べます。フィールド `exclude` は拒否し（`excludepkgs` を使う）、セクションが DNF の別名 `exclude` を使っているときに `excludepkgs` を宣言すると拒否します。宣言したオプションと大文字小文字だけが違うキーがセクションにあるときも拒否します。
+- 認証情報は受け付けません。`username`、`password`、`proxy_username`、`proxy_password`、`sslclientkey`、`sslclientcert` は検証エラーで、ユーザーやパスワードを含む `proxy` の URL も同じです。`proxy` を書くことはパッケージの取得元の変更とみなします（下記）。TLS のオプション（`sslverify`、`sslcacert`）、帯域のオプション、`ip_resolve` は管理しません。
 
 ## 署名検査を弱めない
 
 - `gpgcheck: false` と `repo_gpgcheck: false` は検証のエラーです。Sinter は `gpgcheck=0` を書きません。署名検査をしないリポジトリは、内容を自分で書いた [`file`](/ja/reference/resources/file/) リソースのままにしてください。
 - Sinter が新しく作るセクションには、`gpgcheck` を宣言していなくても必ず `gpgcheck=1` を書きます。`enabled` を宣言していなければ `enabled=1` を書きます。セクションを作るには `baseurl`、`mirrorlist`、`metalink` のいずれかが必要です。
-- リポジトリを有効にする編集（セクションが `enabled=0`、`enabled` キーなし、または解釈できない値のときの `enabled: true`）と、`baseurl`、`mirrorlist`、`metalink` を書く編集は、編集後のセクションに明示的な `gpgcheck=1` が無ければ、plan の段階で拒否します。同じ変更で有効にするには `gpgcheck: true` を宣言してください。ファイルの中では `1`、`true`、`yes`（大文字小文字は問わない）を有効として扱います。
+- リポジトリを有効にする編集（セクションが `enabled=0`、`enabled` キーなし、または解釈できない値のときの `enabled: true`）と、`baseurl`、`mirrorlist`、`metalink`、`proxy` を書く編集は、編集後のセクションに明示的な `gpgcheck=1` が無ければ、plan の段階で拒否します。同じ変更で有効にするには `gpgcheck: true` を宣言してください。ファイルの中では `1`、`true`、`yes`（大文字小文字は問わない）を有効として扱います。
 - すでに有効で `gpgcheck=0`（または `gpgcheck` キーなし）のリポジトリを、リソースが有効化も取得元の変更もしない場合、それは Sinter の決めることではありません。エラーにはせず、plan、apply、audit に「このリポジトリは署名検査が有効でない」という注記を付けます。
 - Sinter が書くのは `gpgkey=` の設定だけです。鍵のダウンロード、取り込み（`rpm --import`）、信頼の設定はしません。鍵ファイルは `file` リソースで配置してください。設定した鍵は、そのリポジトリのパッケージを最初にインストールするときに DNF 自身が取り込みます。
 

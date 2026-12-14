@@ -150,6 +150,7 @@ pub const BUILTIN_RESOURCE_TYPES: &[&str] = &[
     "service",
     "systemd_timer",
     "file_merge",
+    "ini_file",
     "nm_connection",
     "dnf_repository",
     "dnf_module",

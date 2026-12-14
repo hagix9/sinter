@@ -181,6 +181,18 @@
         "separator": "merge: key_value のとき、Sinter が key と value の間に書く文字列。=、\" = \"、:、\": \"、空白 1 つのいずれか。"
       }
     },
+    "ini_file": {
+      "summary": "INI 形式のファイル 1 つについて、名前付きセクションの宣言したキーだけを管理する（値を設定するか、キーを削除する）。それ以外は 1 バイトも変えない。管理するセクションは厳格に読む。MCP とトンネルからは使えない。",
+      "parameters": {
+        "path": "INI 形式のファイル。file.path と同じ規則で、静的な値に限る。DNF・RPM と NetworkManager の設定は拒否する。1 つのパスに ini_file は 1 つ。",
+        "settings": "1〜256 個の { section, key, value }（state は既定の present）または { section, key, state: absent }。section は [A-Za-z0-9_.:@+ -] の 1〜64 文字、key は [A-Za-z0-9_.-] の 1〜128 文字で、どちらもリテラル。value は文字列で 1 行、空でもよく、前後に空白を付けない。同じ (section, key) は 1 回だけ。",
+        "create": "ファイルが無いときに作ってよいか（宣言したセクションごと作る）。",
+        "create_sections": "既存のファイルに無いセクションを、ファイルの末尾に追加してよいか。",
+        "owner": "所有者名。指定しなければ既存のファイルの所有者のまま。",
+        "group": "グループ名。指定しなければ既存のファイルのグループのまま。",
+        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。"
+      }
+    },
     "dnf_repository": {
       "summary": ".repo ファイルの中の DNF リポジトリ 1 つについて、宣言したキーだけを管理する。パッケージの署名検査は弱めない。DNF 4 のホストのみ。MCP からは使えない。",
       "parameters": {
@@ -194,7 +206,18 @@
         "enabled": "enabled=1 か enabled=0。",
         "gpgcheck": "true だけを受け付ける（gpgcheck=1）。",
         "repo_gpgcheck": "true だけを受け付ける（repo_gpgcheck=1）。",
-        "gpgkey": "gpgkey=。"
+        "gpgkey": "gpgkey=。",
+        "excludepkgs": "excludepkgs=。パッケージ名または glob。各 [A-Za-z0-9_.+*?:~^@[]-] の 1〜256 文字、最大 256 個。空のリストは空の値を書く。別名 exclude を使うセクションは拒否する。",
+        "includepkgs": "includepkgs=。excludepkgs と同じ。",
+        "priority": "priority=。1〜99（小さいほど優先）。",
+        "cost": "cost=。0〜1000000。",
+        "module_hotfixes": "module_hotfixes=1 か 0。",
+        "skip_if_unavailable": "skip_if_unavailable=1 か 0。",
+        "metadata_expire": "metadata_expire=。秒数（-1 は無期限）、数値の後に s・m・h・d、または never。",
+        "countme": "countme=1 か 0。",
+        "timeout": "timeout=。秒数、1〜86400。",
+        "retries": "retries=。0〜1000。",
+        "proxy": "proxy=。_none_、またはユーザーやパスワードを含まない http・https・socks4・socks4a・socks5・socks5h の URL（認証情報は拒否する）。書くにはパッケージの取得元と同じく gpgcheck=1 が必要。"
       }
     },
     "dnf_module": {

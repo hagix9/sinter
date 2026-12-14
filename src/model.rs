@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 mod file_merge;
+mod ini_file;
 mod owned;
 
 #[derive(Debug, Clone)]
@@ -1185,7 +1186,8 @@ fn secret_writes_of(
             })
         };
         match fr.type_.as_str() {
-            "file" | "template" | "file_merge" | "systemd_timer" | "sysctl" | "dnf_repository"
+            "file" | "template" | "file_merge" | "ini_file" | "systemd_timer" | "sysctl"
+            | "dnf_repository"
                 if secret =>
             {
                 push(&mut out, fr.path.clone())
@@ -2242,6 +2244,7 @@ fn validate_declaration_shape_inner(
             crate::nm::NmSpec::check(&d.with, ctx, true)?;
         }
         "file_merge" => file_merge::check_shape(d, sensitive_var_names)?,
+        "ini_file" => ini_file::check_shape(d, sensitive_var_names)?,
         "dnf_repository" => {
             validate_with_fields(&d.with, crate::dnf_repository::FIELDS, ctx)?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
@@ -3637,6 +3640,15 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     &mut stage,
                     &tol,
                 )?,
+                "ini_file" => ini_file::freeze_fields(
+                    r,
+                    &scope,
+                    &resource_ctx,
+                    &mut fr,
+                    &sensitive_var_names,
+                    &mut stage,
+                    &tol,
+                )?,
                 "systemd_timer" => {
                     staged(&mut stage, Stage::ValueFree, || {
                         validate_with_fields(&r.with, SYSTEMD_TIMER_FIELDS, &resource_ctx)
@@ -4332,7 +4344,13 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             // Ownership conflicts for filesystem resources.
             if matches!(
                 r.type_.as_str(),
-                "file" | "template" | "directory" | "link" | "systemd_timer" | "sysctl"
+                "file"
+                    | "template"
+                    | "directory"
+                    | "link"
+                    | "systemd_timer"
+                    | "sysctl"
+                    | "ini_file"
             ) {
                 if let Some(p) = &fr.path {
                     if let Some(prev) = path_owner.insert(p.clone(), r.id.clone()) {

@@ -63,6 +63,7 @@ pub const CORE_TYPES: &[&str] = &[
     "service",
     "nm_connection",
     "file_merge",
+    "ini_file",
     "dnf_repository",
     "dnf_module",
     "crypto_policy",

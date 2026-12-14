@@ -235,6 +235,22 @@
       "example": "resources:\n  - id: hosts-block\n    type: file_merge\n    with:\n      path: /etc/hosts\n      merge: block\n      marker: app-hosts\n      content: |\n        192.0.2.10 app01.example.invalid\n        192.0.2.11 app02.example.invalid"
     },
     {
+      "type": "ini_file",
+      "summary": "Manage declared keys in named sections of one INI-style file (set a value or remove the key) and keep every other byte. Managed sections are read strictly; not available through MCP or the tunnel.",
+      "docPath": "reference/resources/ini_file",
+      "parameters": [
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The INI-style file. Same rules as file.path; must be static. DNF/RPM and NetworkManager configuration is refused. One ini_file per path." },
+        { "name": "settings", "required": true, "type": "list", "default": null, "description": "1-256 entries { section, key, value } (state present, the default) or { section, key, state: absent }. section: 1-64 characters of [A-Za-z0-9_.:@+ -]; key: 1-128 characters of [A-Za-z0-9_.-]; both literal. value: a string, one line, may be empty, no leading or trailing space. A (section, key) pair may appear once." },
+        { "name": "create", "required": false, "type": "boolean", "default": "false", "description": "Whether a file that does not exist may be created (with every declared section)." },
+        { "name": "create_sections", "required": false, "type": "boolean", "default": "false", "description": "Whether a missing section of an existing file may be added at the end of the file." },
+        { "name": "owner", "required": false, "type": "string", "default": null, "description": "Owner name. Unset keeps an existing file's owner." },
+        { "name": "group", "required": false, "type": "string", "default": null, "description": "Group name. Unset keeps an existing file's group." },
+        { "name": "mode", "required": false, "type": "string", "default": null, "description": "Quoted four-digit octal, e.g. \"0600\". Unset keeps an existing file's mode." }
+      ],
+      "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: app-ini\n    type: ini_file\n    with:\n      path: /etc/app/app.ini\n      settings:\n        - { section: main, key: workers, value: \"4\" }\n        - { section: main, key: legacy_mode, state: absent }"
+    },
+    {
       "type": "dnf_repository",
       "summary": "Manage the declared keys of one DNF repository section in a .repo file, without weakening package signature checking. DNF 4 hosts only; not available through MCP.",
       "docPath": "reference/resources/dnf_repository",
@@ -249,7 +265,18 @@
         { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "enabled=1 or enabled=0." },
         { "name": "gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: gpgcheck=1." },
         { "name": "repo_gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: repo_gpgcheck=1." },
-        { "name": "gpgkey", "required": false, "type": "string or list", "default": null, "description": "gpgkey=." }
+        { "name": "gpgkey", "required": false, "type": "string or list", "default": null, "description": "gpgkey=." },
+        { "name": "excludepkgs", "required": false, "type": "string or list", "default": null, "description": "excludepkgs=: package names or globs, 1-256 characters of [A-Za-z0-9_.+*?:~^@[]-] each, at most 256. An empty list writes an empty value. A section that uses the alias exclude is refused." },
+        { "name": "includepkgs", "required": false, "type": "string or list", "default": null, "description": "includepkgs=: as excludepkgs." },
+        { "name": "priority", "required": false, "type": "integer", "default": null, "description": "priority=: 1-99 (lower wins)." },
+        { "name": "cost", "required": false, "type": "integer", "default": null, "description": "cost=: 0-1000000." },
+        { "name": "module_hotfixes", "required": false, "type": "boolean", "default": null, "description": "module_hotfixes=1 or 0." },
+        { "name": "skip_if_unavailable", "required": false, "type": "boolean", "default": null, "description": "skip_if_unavailable=1 or 0." },
+        { "name": "metadata_expire", "required": false, "type": "integer or string", "default": null, "description": "metadata_expire=: seconds (-1 for never), a number followed by s, m, h or d, or never." },
+        { "name": "countme", "required": false, "type": "boolean", "default": null, "description": "countme=1 or 0." },
+        { "name": "timeout", "required": false, "type": "integer", "default": null, "description": "timeout=: seconds, 1-86400." },
+        { "name": "retries", "required": false, "type": "integer", "default": null, "description": "retries=: 0-1000." },
+        { "name": "proxy", "required": false, "type": "string", "default": null, "description": "proxy=: _none_ or an http, https, socks4, socks4a, socks5 or socks5h URL without user or password (credentials are refused). Writing it requires gpgcheck=1 like a package source." }
       ],
       "platforms": ["rocky",  "rhel",  "almalinux"],
       "example": "resources:\n  - id: crb\n    type: dnf_repository\n    with:\n      name: crb\n      file: /etc/yum.repos.d/rocky.repo\n      enabled: true"

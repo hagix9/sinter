@@ -488,6 +488,7 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
         "file_merge" => {
             crate::filemerge_engine::audit_file_merge(engine, res, item.as_ref(), sensitive)
         }
+        "ini_file" => crate::ini_file_engine::audit_ini_file(engine, res, item.as_ref(), sensitive),
         "nm_connection" => audit_nm_connection(engine, res, item.as_ref(), sensitive),
         "dnf_repository" => audit_dnf_repository(engine, res, item.as_ref(), sensitive),
         "dnf_module" => audit_dnf_module(engine, res, item.as_ref(), sensitive),

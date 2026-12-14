@@ -36,6 +36,8 @@ pub mod fsstage;
 pub mod fsvtree;
 pub mod hostname;
 pub(crate) mod hostname_engine;
+pub mod ini_file;
+pub(crate) mod ini_file_engine;
 pub mod inifile;
 pub mod inventory;
 pub mod inventory_detect;

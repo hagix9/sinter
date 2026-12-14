@@ -549,6 +549,12 @@ const ALWAYS_REFUSED: &[(&str, &str)] = &[
         "dnf_repository",
         "dnf_repository is refused through the tunnel: its repository URLs and signing key are free, so packages from another source could run scripts as root (apply it on the terminal)",
     ),
+    // v1.19.0 batch 1: a new type is not offered through the approval path
+    // before its own tunnel review (Owner decision pending).
+    (
+        "ini_file",
+        "ini_file is refused through the tunnel in v1.19.0: it edits keys of any INI-style file and has not been reviewed for the approval path (apply it on the terminal)",
+    ),
 ];
 
 /// Built-in types the operate policy knows; anything else (a Resource Plugin
@@ -563,6 +569,7 @@ const BUILTIN: &[&str] = &[
     "service",
     "systemd_timer",
     "file_merge",
+    "ini_file",
     "nm_connection",
     "dnf_repository",
     "dnf_module",

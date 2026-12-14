@@ -52,10 +52,21 @@ enabled = true
 | `gpgcheck` | no | boolean | — | Only `true` is accepted: `gpgcheck=1`. |
 | `repo_gpgcheck` | no | boolean | — | Only `true` is accepted: `repo_gpgcheck=1`. |
 | `gpgkey` | no | string or list | — | `gpgkey=`. |
+| `excludepkgs` | no | string or list | — | `excludepkgs=` (since v1.19.0): package names or globs. |
+| `includepkgs` | no | string or list | — | `includepkgs=` (since v1.19.0): as `excludepkgs`. |
+| `priority` | no | integer | — | `priority=` (since v1.19.0): 1–99, lower wins. |
+| `cost` | no | integer | — | `cost=` (since v1.19.0): 0–1000000. |
+| `module_hotfixes` | no | boolean | — | `module_hotfixes=1` or `0` (since v1.19.0). |
+| `skip_if_unavailable` | no | boolean | — | `skip_if_unavailable=1` or `0` (since v1.19.0). |
+| `metadata_expire` | no | integer or string | — | `metadata_expire=` (since v1.19.0): seconds (`-1` for never), a number followed by `s`, `m`, `h` or `d`, or `never`. |
+| `countme` | no | boolean | — | `countme=1` or `0` (since v1.19.0). |
+| `timeout` | no | integer | — | `timeout=` (since v1.19.0): seconds, 1–86400. |
+| `retries` | no | integer | — | `retries=` (since v1.19.0): 0–1000. |
+| `proxy` | no | string | — | `proxy=` (since v1.19.0): `_none_` or an `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h` URL without user or password. |
 
 - `name` and `file` may use variables but not facts or registers.
 - With `state: present`, at least one of the fields from `description` to
-  `gpgkey` is required. `state: absent` allows only `name` and `file`.
+  `proxy` is required. `state: absent` allows only `name` and `file`.
 - Only declared keys are managed. A key of the section that you do not
   declare is left alone and is never drift. `baseurl`, `mirrorlist` and
   `metalink` are alternatives: declaring one does **not** remove the others
@@ -76,6 +87,22 @@ enabled = true
   values at commas); a list has at most 32 entries.
 - A value built from a sensitive variable makes the resource sensitive: its
   diff and audit details are redacted.
+- Options (since v1.19.0): each is managed only when declared; a recipe
+  without them behaves exactly as before. `excludepkgs` and `includepkgs`
+  entries are 1–256 characters of `[A-Za-z0-9_.+*?:~^@[]-]` (no space or
+  comma; give several as a list, at most 256); they are compared as entries
+  separated by spaces or commas and written on one line separated by
+  spaces; an empty list writes an empty value. Integers are compared by
+  value (`priority=010` equals `10`), booleans by meaning, `metadata_expire`
+  as seconds (`1h` equals `3600`). The field `exclude` is refused (use
+  `excludepkgs`), and a declared `excludepkgs` is refused when the section
+  uses DNF's alias `exclude`; a declared option whose name the section also
+  has in another letter case is refused.
+- Credentials are never accepted: `username`, `password`, `proxy_username`,
+  `proxy_password`, `sslclientkey` and `sslclientcert` are validation errors,
+  and so is a `proxy` URL with a user or password. Writing `proxy` counts as
+  changing the package source (see below). TLS options (`sslverify`,
+  `sslcacert`), bandwidth options and `ip_resolve` are not managed.
 
 ## Signature checking is never weakened
 
@@ -87,7 +114,7 @@ enabled = true
   Creating a section requires `baseurl`, `mirrorlist` or `metalink`.
 - An edit that enables a repository (`enabled: true` while the section has
   `enabled=0`, no `enabled` key or an unusable value), or that writes
-  `baseurl`, `mirrorlist` or `metalink`, is refused in plan unless the
+  `baseurl`, `mirrorlist`, `metalink` or `proxy`, is refused in plan unless the
   section has an explicit `gpgcheck=1` after the edit. Declare
   `gpgcheck: true` to turn it on in the same change. In the file, `1`,
   `true` and `yes` (any letter case) count as on.

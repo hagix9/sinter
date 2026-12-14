@@ -71,7 +71,14 @@ pub struct SkipPlan {
 
 /// The types whose whole effect is their own `path`: nothing else on the
 /// host changes when one of them is applied without a handler.
-const PATH_ONLY_TYPES: &[&str] = &["file", "template", "directory", "link", "file_merge"];
+const PATH_ONLY_TYPES: &[&str] = &[
+    "file",
+    "template",
+    "directory",
+    "link",
+    "file_merge",
+    "ini_file",
+];
 
 fn below_or_same(a: &str, b: &str) -> bool {
     a == b || b == "/" || a.starts_with(&format!("{}/", b))

@@ -61,7 +61,8 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `systemd_timer` | v1.15.0 | タイマーユニットファイル、有効化、実行状態 | `name`、`unit`、`on_calendar`、`on_boot_sec`、`persistent`、`state`、`enabled` | 全 | 不可 |
 | `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 可（v1.17.0 以降、読み取りのみ） |
 | `file_merge` | v1.16.0 | 既存テキストファイルの一部 | `path`、`merge`（`line` / `block` / `key_value`）、`line` / `marker` + `content` / `key` + `value`、`state`、`create` | 全 | 不可 |
-| `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state` | DNF 4: RHEL 系 9 / 10 | 可（v1.17.0 以降、読み取りのみ） |
+| `ini_file` | v1.19.0 | INI 形式のファイル 1 つの名前付きセクションの宣言したキー | `path`、`settings`（`section`、`key`、`value` / `state: absent`）、`create`、`create_sections` | 全 | 不可 |
+| `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state`。`excludepkgs`、`includepkgs`、`priority`、`cost`、`proxy` などのオプション（v1.19.0 以降） | DNF 4: RHEL 系 9 / 10 | 可（v1.17.0 以降、読み取りのみ） |
 | `dnf_module` | v1.16.0 | DNF 4 モジュールストリームの状態 | `name`、`stream`、`state`（`enabled`、`disabled`、`reset`） | DNF 4: RHEL 系 9 | 可（v1.17.0 以降、読み取りのみ） |
 | `crypto_policy` | v1.16.0 | システム全体の暗号ポリシー | `policy`、`allow_weaker` | RHEL 系 9 / 10 | 不可 |
 | `sysctl` | v1.16.0 | カーネルパラメータ 1 つ（実行時値とファイル） | `name`、`value`、`state`、`runtime`、`persist` | 全 | 可（v1.17.0 以降、読み取りのみ） |

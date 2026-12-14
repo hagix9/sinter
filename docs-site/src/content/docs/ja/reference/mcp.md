@@ -201,6 +201,7 @@ drift次元として報告します。
 | `nm_connection` | 受け付ける（v1.17.0） | `nmcli -t -e yes -f … connection show` / `device`とNetworkManagerの読み取り専用D-Bus呼び出し（introspection、`GetPermissions`、`GetDeviceByIpIface`）。secretの設定は読まない。NetworkManagerが既に動作している必要がある |
 | `systemd_timer` | 拒否 | `systemd-analyze calendar`が読み取り専用であることが未確認（DESIGN §42.4） |
 | `file_merge` | 拒否 | planとauditが、ターゲットのアカウントが読める任意のファイルについて、keyの現在値や特定の行の有無を開示してしまう |
+| `ini_file` | 拒否 | planとauditが、ターゲットのアカウントが読める任意のファイルについて、管理するkeyの現在値を開示してしまう |
 | `crypto_policy` | 拒否 | `update-crypto-policies --show`が読み取り専用であることが実ホストで未確認 |
 | `hostname` | 拒否 | `hostnamectl`はD-Bus経由でsystemd-hostnamedに問い合わせ、そのサービスを起動しうる（bus activation） |
 | `kernel_module` | 拒否 | `modprobe -n`が何も変更しないことが、すべての対応OSで証明されていない |

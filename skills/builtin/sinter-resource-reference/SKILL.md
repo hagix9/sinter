@@ -70,7 +70,8 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
 | `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | yes (v1.17.0+, read-only) |
 | `file_merge` | v1.16.0 | One part of an existing text file | `path`, `merge` (`line` / `block` / `key_value`), `line` / `marker` + `content` / `key` + `value`, `state`, `create` | all | no |
-| `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` | DNF 4: RHEL family 9 / 10 | yes (v1.17.0+, read-only) |
+| `ini_file` | v1.19.0 | Declared keys in named sections of one INI-style file | `path`, `settings` (`section`, `key`, `value` / `state: absent`), `create`, `create_sections` | all | no |
+| `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state`; `excludepkgs`, `includepkgs`, `priority`, `cost`, `proxy` and other options (v1.19.0+) | DNF 4: RHEL family 9 / 10 | yes (v1.17.0+, read-only) |
 | `dnf_module` | v1.16.0 | DNF 4 module stream state | `name`, `stream`, `state` (`enabled`, `disabled`, `reset`) | DNF 4: RHEL family 9 | yes (v1.17.0+, read-only) |
 | `crypto_policy` | v1.16.0 | System-wide crypto policy | `policy`, `allow_weaker` | RHEL family 9 / 10 | no |
 | `sysctl` | v1.16.0 | One kernel parameter, runtime and file | `name`, `value`, `state`, `runtime`, `persist` | all | yes (v1.17.0+, read-only) |
