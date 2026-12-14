@@ -200,6 +200,12 @@ paths = ["src/collect.rs", "src/collect_class.rs", "src/collect_format.rs", "src
 owner = "known"
 note = "v1.18.0 MIG collect/restore sources: comments naming the release a rule came with and container fixtures carrying a sinter_version value; reviewed at step 3"
 
+[[point]]
+id = "H-snapshot"
+paths = ["src/snapshot_cli.rs", "tests/snapshot_cli.rs"]
+owner = "known"
+note = "v1.19.0 batch 1 snapshot commands: a comment naming the v1.18.0 design document path and a synthetic snapshot fixture carrying a sinter_version value; reviewed at step 3"
+
 # ---- known: v1.18.0 development files naming the release a fact belongs to ----
 # Registered at the v1.18.0 RC preparation (step 2/3 review): comments, fixtures and
 # examples that name 1.18.0 (or the previous release) as stable facts. A file added
