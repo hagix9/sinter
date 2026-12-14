@@ -167,13 +167,13 @@ enum Command {
     /// not load back, 5 a file could not be written (the message says which
     /// exists).
     Discover(DiscoverArgs),
-    /// Check, explain and render a discover snapshot offline (v1.19.0).
+    /// Check, explain, render and compare discover snapshots offline.
     ///
     /// `verify` checks a snapshot written by `sinter discover --snapshot`,
-    /// `explain` summarizes it, and `render` writes a candidate recipe from
-    /// it. None of them contacts a host, decrypts an artifact or applies
-    /// anything; a discover snapshot is unrelated to the Skills snapshots of
-    /// `sinter skills`.
+    /// `explain` summarizes it, `render` writes a candidate recipe from it,
+    /// and `diff` compares two of them. None of them contacts a host,
+    /// decrypts an artifact or applies anything; a discover snapshot is
+    /// unrelated to the Skills snapshots of `sinter skills`.
     Snapshot(sinter::snapshot_cli::SnapshotArgs),
 }
 

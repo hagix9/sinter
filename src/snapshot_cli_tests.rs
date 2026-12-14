@@ -739,3 +739,269 @@ fn associations_key_is_accepted_after_checks_and_shown_by_explain() {
     ok["associations"][0]["source_key"] = J::String("package:httpd".into());
     assert!(parse(&bytes_of(&ok)).is_ok());
 }
+
+// ---------------------------------------------------------------------------
+// diff (V19-MIG-08)
+// ---------------------------------------------------------------------------
+
+fn changed_snapshot(change: impl FnOnce(&mut Discovery)) -> J {
+    let mut d = discovery();
+    change(&mut d);
+    discover::snapshot(&d, &cfg(), &facts(), &[])
+}
+
+fn write_named(dir: &Path, name: &str, v: &J) -> PathBuf {
+    let p = dir.join(name);
+    crate::securefile::create_exclusive(&p, &bytes_of(v), 0o600).unwrap();
+    p
+}
+
+fn run_diff(old: &J, new: &J, cross: bool, output: diff::DiffOutput) -> Result<(u8, String)> {
+    let d = private_dir();
+    let o = write_named(d.path(), "old.json", old);
+    let n = write_named(d.path(), "new.json", new);
+    let mut out = Vec::new();
+    let code = diff::diff(&o, &n, cross, output, &mut out)?;
+    Ok((code, String::from_utf8(out).unwrap()))
+}
+
+fn set(r: &mut IrResource, k: &str, v: Value) {
+    r.with.insert(k.into(), v);
+}
+
+/// Every kind of change the comparison knows, with a content canary that
+/// must never be shown.
+fn every_change(d: &mut Discovery) {
+    // Plain words: the classifier takes it in, so the snapshot holds it.
+    const CANARY: &str = "SINTERCANARY plain marker text";
+    d.resources.retain(|r| r.id != "pkg-httpd");
+    d.resources.push(res(
+        "svc-chronyd.service",
+        "service",
+        "units.list-unit-files",
+        "unit:chronyd.service",
+        &[
+            ("name", st("chronyd.service")),
+            ("enabled", Value::Bool(true)),
+        ],
+    ));
+    for r in d.resources.iter_mut() {
+        match r.id.as_str() {
+            "group-app" => set(r, "gid", Value::Int(2001)),
+            "user-app" => set(r, "shell", st("/bin/sh")),
+            "file-etc-motd" => {
+                set(r, "mode", st("0600"));
+                set(r, "content", st(&format!("hello {CANARY}\n")));
+            }
+            "link-etc-localtime" => set(r, "target", st("../usr/share/zoneinfo/Asia/Tokyo")),
+            _ => {}
+        }
+    }
+    // /srv/app changes kind: a directory becomes a symbolic link.
+    d.resources.retain(|r| r.id != "dir-srv-app");
+    d.resources.push(res(
+        "link-srv-app",
+        "link",
+        "files.readlink:/srv/app",
+        "link:/srv/app",
+        &[("path", st("/srv/app")), ("target", st("/data/app"))],
+    ));
+    d.collectors.push(coll("files.readlink:/srv/app"));
+}
+
+#[test]
+fn diff_of_identical_snapshots_is_exit_0() {
+    let v = snapshot_json();
+    let (code, t) = run_diff(&v, &v, false, diff::DiffOutput::Text).unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        t.contains("summary: no differences (7 items unchanged)"),
+        "{t}"
+    );
+    assert!(
+        t.starts_with("OLD ") && t.contains("old.json: host web01, collected"),
+        "{t}"
+    );
+    let (code, j) = run_diff(&v, &v, false, diff::DiffOutput::Json).unwrap();
+    assert_eq!(code, 0);
+    let j: J = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["schema"], diff::DIFF_SCHEMA);
+    assert_eq!(j["different"], false);
+    assert_eq!(j["summary"]["unchanged"], 7);
+    assert_eq!(j["items"], json!([]));
+    let (code, q) = run_diff(&v, &v, false, diff::DiffOutput::Quiet).unwrap();
+    assert_eq!((code, q.as_str()), (0, ""));
+}
+
+#[test]
+fn diff_reports_every_change_in_a_fixed_order_and_never_content() {
+    let old = snapshot_json();
+    let new = changed_snapshot(every_change);
+    let (code, t) = run_diff(&old, &new, false, diff::DiffOutput::Text).unwrap();
+    assert_eq!(code, diff::EXIT_DIFFERENT);
+    let want = [
+        "packages:\n  - httpd\n",
+        "units:\n  + chronyd.service\n",
+        "groups:\n  ~ app: gid 1001 -> 2001\n",
+        "users:\n  ~ app: shell /bin/bash -> /bin/sh\n",
+        "files:\n  ~ /etc/motd: mode 0644 -> 0600\n  ~ /etc/motd: content differs (content is not shown)\n",
+        "links:\n  ~ /etc/localtime: target ../usr/share/zoneinfo/UTC -> ../usr/share/zoneinfo/Asia/Tokyo\n  ~ /srv/app: kind directory -> link\n",
+        "summary: 8 differences (1 added, 1 removed, 6 changed), 1 items unchanged\n",
+    ];
+    let mut at = 0;
+    for w in want {
+        let i = t[at..]
+            .find(w)
+            .unwrap_or_else(|| panic!("missing {w:?} in order in\n{t}"));
+        at += i + w.len();
+    }
+    assert!(!t.contains("SINTERCANARY") && !t.contains("Welcome"), "{t}");
+
+    let (code, j) = run_diff(&old, &new, false, diff::DiffOutput::Json).unwrap();
+    assert_eq!(code, diff::EXIT_DIFFERENT);
+    assert!(!j.contains("SINTERCANARY") && !j.contains("Welcome"));
+    let j: J = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["summary"]["differences"], 8);
+    let items = j["items"].as_array().unwrap();
+    let areas: Vec<&str> = items.iter().map(|i| i["area"].as_str().unwrap()).collect();
+    assert_eq!(
+        areas,
+        ["packages", "units", "groups", "users", "files", "files", "links", "links"]
+    );
+    assert_eq!(items[0]["change"], "removed");
+    assert_eq!(items[0]["old"]["kind"], "package");
+    assert_eq!(items[2]["field"], "gid");
+    assert_eq!(
+        (&items[2]["old"], &items[2]["new"]),
+        (&json!(1001), &json!(2001))
+    );
+    assert_eq!(items[5]["field"], "content");
+    assert_eq!((&items[5]["old"], &items[5]["new"]), (&J::Null, &J::Null));
+    assert_eq!(items[7]["field"], "kind");
+
+    // Deterministic: the order of the stored items does not matter.
+    let mut shuffled = new.clone();
+    shuffled["ir"].as_array_mut().unwrap().reverse();
+    let (_, a) = run_diff(&old, &new, false, diff::DiffOutput::Text).unwrap();
+    let (_, b) = run_diff(&old, &shuffled, false, diff::DiffOutput::Text).unwrap();
+    let strip = |s: &str| s.lines().skip(2).collect::<Vec<_>>().join("\n");
+    assert_eq!(strip(&a), strip(&b));
+    // Reversed direction: additions and removals swap.
+    let (code, r) = run_diff(&new, &old, false, diff::DiffOutput::Text).unwrap();
+    assert_eq!(code, diff::EXIT_DIFFERENT);
+    assert!(
+        r.contains("packages:\n  + httpd\n") && r.contains("  - chronyd.service"),
+        "{r}"
+    );
+}
+
+#[test]
+fn diff_withholds_secret_like_values() {
+    let old = snapshot_json();
+    let new = changed_snapshot(|d| {
+        for r in d.resources.iter_mut() {
+            if r.id == "link-etc-localtime" {
+                set(r, "target", st("password=SINTERCANARY-diff-link-0a9b"));
+            }
+        }
+    });
+    for output in [diff::DiffOutput::Text, diff::DiffOutput::Json] {
+        let (code, t) = run_diff(&old, &new, false, output).unwrap();
+        assert_eq!(code, diff::EXIT_DIFFERENT);
+        assert!(!t.contains("SINTERCANARY"), "{t}");
+        assert!(t.contains("<withheld: secret-like text>"), "{t}");
+    }
+}
+
+#[test]
+fn diff_refuses_two_hosts_or_platforms_without_cross_host() {
+    let old = snapshot_json();
+    let mut other = snapshot_json();
+    other["host"] = json!("web02");
+    let e = run_diff(&old, &other, false, diff::DiffOutput::Text).unwrap_err();
+    assert_eq!(e.kind.exit_code(), 2);
+    assert!(
+        e.message.contains("different hosts (web01 and web02)"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("--cross-host"), "{}", e.message);
+    let (code, t) = run_diff(&old, &other, true, diff::DiffOutput::Text).unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        t.contains("compared across hosts (--cross-host): different hosts"),
+        "{t}"
+    );
+
+    let mut newer_os = snapshot_json();
+    newer_os["facts"]["os_version"] = json!("10.2");
+    let e = run_diff(&old, &newer_os, false, diff::DiffOutput::Quiet).unwrap_err();
+    assert!(
+        e.message
+            .contains("different platforms (rocky 10.1 aarch64 and rocky 10.2 aarch64)"),
+        "{}",
+        e.message
+    );
+    // The Sinter version that wrote a snapshot is not a reason to refuse.
+    let mut newer_sinter = snapshot_json();
+    newer_sinter["sinter_version"] = json!("1.99.0");
+    assert_eq!(
+        run_diff(&old, &newer_sinter, false, diff::DiffOutput::Quiet)
+            .unwrap()
+            .0,
+        0
+    );
+}
+
+#[test]
+fn diff_never_decrypts_artifacts_and_does_not_count_them() {
+    let a = "1".repeat(64);
+    let b = "2".repeat(64);
+    let (code, t) = run_diff(
+        &with_artifact("x.age", &a),
+        &with_artifact("x.age", &a),
+        false,
+        diff::DiffOutput::Text,
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert!(t.contains("not compared (encrypted; 1 in OLD, 1 in NEW, 1 with the same id and ciphertext SHA-256)"), "{t}");
+    let (code, j) = run_diff(
+        &with_artifact("x.age", &a),
+        &with_artifact("x.age", &b),
+        false,
+        diff::DiffOutput::Json,
+    )
+    .unwrap();
+    assert_eq!(
+        code, 0,
+        "an encrypted artifact is not compared, so it is not a difference"
+    );
+    let j: J = serde_json::from_str(&j).unwrap();
+    assert_eq!(j["not_compared"]["artifacts"]["identical_ciphertext"], 0);
+    assert_eq!(j["not_compared"]["artifacts"]["reason"], "encrypted");
+}
+
+#[test]
+fn diff_checks_both_inputs_like_verify() {
+    let d = private_dir();
+    let good = write_named(d.path(), "good.json", &snapshot_json());
+    let mut forged = snapshot_json();
+    forged["applied"] = json!(true);
+    let bad_path = write_named(d.path(), "bad.json", &forged);
+    for (o, n) in [(&good, &bad_path), (&bad_path, &good)] {
+        let e = diff::diff(o, n, false, diff::DiffOutput::Text, &mut Vec::new()).unwrap_err();
+        assert_eq!(e.kind.exit_code(), 2);
+        assert!(e.message.contains("bad.json is invalid"), "{}", e.message);
+    }
+    std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let open = d.path().join("open.json");
+    crate::securefile::create_exclusive(&open, &bytes_of(&snapshot_json()), 0o600).unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let e = diff::diff(&good, &open, false, diff::DiffOutput::Text, &mut Vec::new()).unwrap_err();
+    assert!(
+        e.message.contains("writable by group or others"),
+        "{}",
+        e.message
+    );
+}

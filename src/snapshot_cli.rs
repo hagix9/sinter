@@ -1,4 +1,4 @@
-//! `sinter snapshot verify|explain|render` (v1.19.0 V19-MIG-06/07): offline
+//! `sinter snapshot verify|explain|render|diff` (v1.19.0 V19-MIG-06/07/08): offline
 //! commands over a discover snapshot (`sinter-discover-snapshot/1`, one JSON
 //! file written by `sinter discover --snapshot FILE`, design
 //! `docs/design/v1.18.0/migration-collect-restore.md` §13 and
@@ -86,6 +86,19 @@ pub enum SnapshotCommand {
     /// or output refused, 4 the candidate did not load back (nothing
     /// written), 5 the file could not be written.
     Render(RenderArgs),
+    /// Compare two discover snapshots (offline; nothing is written).
+    ///
+    /// Both files get the checks of `verify`. Compared: manually installed
+    /// packages and enabled units (present or not), groups (gid), users
+    /// (uid, group, home, shell), files (kind, mode, owner, group, and
+    /// whether the content differs; content is never shown), directories
+    /// (mode, owner, group) and symbolic links (target). Package versions
+    /// are not in a snapshot and are not compared. Encrypted artifacts are
+    /// never decrypted: they are listed as not compared. Snapshots of two
+    /// hosts, or of two OS versions or architectures, are compared only with
+    /// --cross-host. Exit: 0 no difference, 7 differences, 2 invalid input
+    /// or refused comparison, 5 a file could not be read.
+    Diff(DiffArgs),
 }
 
 #[derive(clap::Args, Debug)]
@@ -112,6 +125,24 @@ pub struct RenderArgs {
     pub output: PathBuf,
 }
 
+#[derive(clap::Args, Debug)]
+pub struct DiffArgs {
+    /// The earlier discover snapshot.
+    pub old: PathBuf,
+    /// The later discover snapshot.
+    pub new: PathBuf,
+    /// Output format: text or json (schema sinter-discover-diff/1).
+    #[arg(long, default_value = "text")]
+    pub format: String,
+    /// Print nothing; the exit code tells (0 same, 7 different, 2 error).
+    #[arg(short = 'q', long, conflicts_with = "format")]
+    pub quiet: bool,
+    /// Allow comparing snapshots of different hosts, OS versions or
+    /// architectures (refused otherwise).
+    #[arg(long)]
+    pub cross_host: bool,
+}
+
 /// Run one `sinter snapshot` command; the report goes to `out`.
 pub fn run(args: SnapshotArgs, out: &mut dyn Write) -> Result<u8> {
     match args.command {
@@ -130,6 +161,20 @@ pub fn run(args: SnapshotArgs, out: &mut dyn Write) -> Result<u8> {
             explain(&a.file, json, out)
         }
         SnapshotCommand::Render(a) => render(&a.file, &a.output, out),
+        SnapshotCommand::Diff(a) => {
+            let output = match (a.quiet, a.format.as_str()) {
+                (true, _) => diff::DiffOutput::Quiet,
+                (false, "text") => diff::DiffOutput::Text,
+                (false, "json") => diff::DiffOutput::Json,
+                (false, other) => {
+                    return Err(SinterError::schema(format!(
+                        "unsupported output format: {} (expected text or json)",
+                        crate::diff::sanitize_line(other)
+                    )))
+                }
+            };
+            diff::diff(&a.old, &a.new, a.cross_host, output, out)
+        }
     }
 }
 
@@ -1821,6 +1866,9 @@ pub fn render(path: &Path, output: &Path, out: &mut dyn Write) -> Result<u8> {
     }
     Ok(0)
 }
+
+#[path = "snapshot_cli_diff.rs"]
+pub mod diff;
 
 #[cfg(test)]
 #[path = "snapshot_cli_tests.rs"]
