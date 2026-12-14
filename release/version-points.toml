@@ -265,9 +265,9 @@ note = "v1.18.1 development sources and a dependency version: version mentions a
 # ---- known: v1.19.0 development files naming a release as data ----
 [[point]]
 id = "H-v1190-release-data"
-paths = ["release/public-images/public-image-ledger.json"]
+paths = ["release/public-images/public-image-ledger.json", "release/planned-gates.json"]
 owner = "known"
-note = "release process data: the public subset of the Owner's image ledger (approved placements inside published release archives name their release; data, not a version point)"
+note = "release process data: the public subset of the Owner's image ledger (approved placements inside published release archives name their release) and the planned gates of the release they belong to (data, not version points)"
 
 [docs]
 # RELEASE.md step 12b: the only paths D may change
@@ -292,13 +292,14 @@ d_impact_sources = ["src/**/*.rs", "tests/**/*.rs", "tests/**/*.py", "release/te
 # reads README.md / README.ja.md (copies them into a synthetic release archive): release/tests/test_verify_artifact.py
 # names docs-site/package-lock.json and reads docs-site/osv-scanner.toml (the advisory scan list): release/tests/test_osv_scan.py
 # reads docs-site/public/favicon.svg and docs.yml's docs-site/dist (the Pages image check): release/tests/test_public_images.py
+# copies README.md into a synthetic tree for the feature report: release/tests/test_check_gate_plan.py
 d_impact_tests = ["src/skills/tests.rs", "src/model.rs", "tests/file_merge.rs", "tests/installer/test_install.py",
   "src/progress_tty/tests.rs", "tests/platform_next.rs", "release/tests/test_acceptance_impact.py",
   "release/tests/test_acceptance_v1150.py", "release/tests/test_approval_set_tier_r.py",
   "release/tests/test_check_versions.py", "release/tests/test_workflow_contract.py",
   "release/tests/test_verify_artifact.py", "release/tests/test_check_acceptance_manifest.py",
   "release/tests/test_step_inputs.py", "release/tests/test_feature_platform_report.py",
-  "release/tests/test_osv_scan.py", "release/tests/test_public_images.py"]
+  "release/tests/test_osv_scan.py", "release/tests/test_public_images.py", "release/tests/test_check_gate_plan.py"]
 
 [skills]
 # built-in Skills are embedded in the binary: an unallowed version wording fails
