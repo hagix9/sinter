@@ -44,6 +44,17 @@ jobs:
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
+      # Fail closed before anything is uploaded (V19-REL-04): an artifact of a
+      # public repository can be downloaded before the deploy approval, so
+      # every image in the built site (files, SVG, inline SVG, data URIs,
+      # archives) must match the public image ledger for this destination and
+      # placement. Exit 1 (an image needs the Owner) or 2 (the check could not
+      # be completed) stops the job here; the upload and deploy never run.
+      # The log names paths and SHA-256 prefixes only, never file contents.
+      - name: Check images against the public image ledger
+        working-directory: .
+        run: python3 -I release/public-images/check-public-images.py --dest github-pages-docs path docs-site/dist
+
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: docs-site/dist
