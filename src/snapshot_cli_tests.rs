@@ -136,6 +136,7 @@ fn discovery() -> Discovery {
             },
         ],
         warnings: vec!["a synthetic warning".into()],
+        associations: vec![],
     }
 }
 
@@ -653,4 +654,88 @@ fn empty_discovery_round_trips() {
     assert!(std::fs::read_to_string(&o)
         .unwrap()
         .contains("resources: []"));
+}
+
+/// v1.19.0: a snapshot written with an association profile carries the
+/// additive `associations` key; verify/explain accept it after checking it,
+/// and still refuse anything else unknown or inconsistent.
+fn assoc_snapshot() -> J {
+    use crate::discover::assoc::Association;
+    let mut d = discovery();
+    d.associations = vec![
+        Association {
+            kind: "unit".into(),
+            owner: "httpd.service".into(),
+            path: "/etc/systemd/system/httpd.service.d/10-limits.conf".into(),
+            role: "drop_in".into(),
+            state: "unconfirmed".into(),
+            source_key: None,
+            reason: Some("not read: a synthetic reason".into()),
+            handler_candidate: None,
+        },
+        Association {
+            kind: "package".into(),
+            owner: "httpd".into(),
+            path: "".into(),
+            role: "environment_file".into(),
+            state: "unconfirmed".into(),
+            source_key: None,
+            reason: None,
+            handler_candidate: Some("restart httpd.service".into()),
+        },
+    ];
+    let mut c = cfg();
+    c.profiles.insert(discover::Profile::UnitConfig);
+    discover::snapshot(&d, &c, &facts(), &[])
+}
+
+#[test]
+fn associations_key_is_accepted_after_checks_and_shown_by_explain() {
+    let v = assoc_snapshot();
+    assert!(v.get("associations").is_some(), "writer must add the key");
+    let s = parse(&bytes_of(&v)).expect("snapshot with associations parses");
+    assert_eq!(s.associations.len(), 2);
+    assert!(parse(&bytes_of(&snapshot_json()))
+        .unwrap()
+        .associations
+        .is_empty());
+
+    let dir = private_dir();
+    let p = write_snapshot(dir.path(), &v);
+    let mut out = Vec::new();
+    assert_eq!(explain(&p, false, &mut out).unwrap(), 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("configuration associations"), "{}", text);
+    assert!(text.contains("unit httpd.service -> /etc/systemd/system/httpd.service.d/10-limits.conf (drop_in): unconfirmed"), "{}", text);
+    let mut out = Vec::new();
+    assert_eq!(explain(&p, true, &mut out).unwrap(), 0);
+    let j: J = serde_json::from_slice(&out).unwrap();
+    assert_eq!(j["associations"].as_array().unwrap().len(), 2);
+
+    // Refusals: unknown state, a candidate without a resource, a source_key
+    // on a non-candidate, an unknown key in an entry, a relative path.
+    let mut bad1 = v.clone();
+    bad1["associations"][0]["state"] = J::String("fine".into());
+    assert!(err_of(&bad1).at.ends_with(".state"));
+    let mut bad2 = v.clone();
+    bad2["associations"][0]["candidate"] = J::Bool(true);
+    bad2["associations"][0]["source_key"] = J::String("file:/nowhere".into());
+    assert!(err_of(&bad2).at.ends_with(".source_key"));
+    let mut bad3 = v.clone();
+    bad3["associations"][0]["source_key"] = J::String("package:httpd".into());
+    assert!(err_of(&bad3).at.ends_with(".source_key"));
+    let mut bad4 = v.clone();
+    bad4["associations"][0]["extra"] = J::Bool(true);
+    assert!(err_of(&bad4).what.contains("unknown key"));
+    let mut bad5 = v.clone();
+    bad5["associations"][0]["path"] = J::String("etc/x".into());
+    assert!(err_of(&bad5).at.ends_with(".path"));
+    let mut bad6 = v.clone();
+    bad6["associations"] = J::Bool(true);
+    assert_eq!(err_of(&bad6).at, "associations");
+    // A candidate naming a real resource is accepted.
+    let mut ok = v.clone();
+    ok["associations"][0]["candidate"] = J::Bool(true);
+    ok["associations"][0]["source_key"] = J::String("package:httpd".into());
+    assert!(parse(&bytes_of(&ok)).is_ok());
 }

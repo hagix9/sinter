@@ -154,6 +154,18 @@ pub struct ArtifactRef {
     pub ciphertext_sha256: String,
 }
 
+/// One configuration association (v1.19.0, additive `associations` key,
+/// written only when an association profile ran).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssocRef {
+    pub kind: String,
+    pub owner: String,
+    pub path: String,
+    pub role: String,
+    pub state: String,
+    pub candidate: bool,
+}
+
 /// A verified snapshot.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -168,6 +180,8 @@ pub struct Snapshot {
     pub unsupported: Vec<Unsupported>,
     pub warnings: Vec<String>,
     pub artifacts: Vec<ArtifactRef>,
+    /// Empty when the snapshot has no `associations` key.
+    pub associations: Vec<AssocRef>,
 }
 
 /// Why a snapshot is refused. `unknown_schema` gets its own advice.
@@ -712,6 +726,103 @@ const TOP_KEYS: &[&str] = &[
     "artifacts",
 ];
 
+/// The optional top-level key of v1.19.0 snapshots (association profiles).
+const ASSOC_KEY: &str = "associations";
+const ASSOC_KINDS: &[&str] = &["unit", "package"];
+const ASSOC_ROLES: &[&str] = &[
+    "unit_file",
+    "drop_in",
+    "environment_file",
+    "conffile",
+    "included_path",
+];
+const ASSOC_STATES: &[&str] = &[
+    "confirmed",
+    "vendor",
+    "runtime",
+    "unconfirmed",
+    "package_default",
+    "package_modified",
+    "package_file_missing",
+    "admin_added",
+];
+
+fn opt_text(v: &J, at: &str) -> PResult<Option<String>> {
+    match v {
+        J::Null => Ok(None),
+        v => Ok(Some(text(v, at, MAX_TEXT)?)),
+    }
+}
+
+fn closed(v: &J, at: &str, set: &[&str]) -> PResult<String> {
+    let s = text(v, at, 64)?;
+    if !set.contains(&s.as_str()) {
+        return Err(bad(at, format!("must be one of {}", set.join(", "))));
+    }
+    Ok(s)
+}
+
+/// Check the optional `associations` array: closed keys and values, and a
+/// candidate must name a resource of the snapshot (and only a candidate).
+fn parse_associations(v: &J, keys: &BTreeSet<String>) -> PResult<Vec<AssocRef>> {
+    let mut out = Vec::new();
+    for (i, a) in array(v, ASSOC_KEY, MAX_ITEMS)?.iter().enumerate() {
+        let at = format!("{}[{}]", ASSOC_KEY, i);
+        let m = object(
+            a,
+            &[
+                "kind",
+                "owner",
+                "path",
+                "role",
+                "state",
+                "candidate",
+                "source_key",
+                "reason",
+                "handler_candidate",
+            ],
+            &at,
+        )?;
+        let kind = closed(&m["kind"], &format!("{}.kind", at), ASSOC_KINDS)?;
+        let owner = text(&m["owner"], &format!("{}.owner", at), 255)?;
+        let path = text(&m["path"], &format!("{}.path", at), 4096)?;
+        if !path.is_empty() && !path.starts_with('/') {
+            return Err(bad(&format!("{}.path", at), "must be empty or absolute"));
+        }
+        let role = closed(&m["role"], &format!("{}.role", at), ASSOC_ROLES)?;
+        let state = closed(&m["state"], &format!("{}.state", at), ASSOC_STATES)?;
+        let candidate = match &m["candidate"] {
+            J::Bool(b) => *b,
+            _ => return Err(bad(&format!("{}.candidate", at), "must be true or false")),
+        };
+        let source_key = opt_text(&m["source_key"], &format!("{}.source_key", at))?;
+        match (&source_key, candidate) {
+            (Some(k), true) if keys.contains(k) => {}
+            (None, false) => {}
+            _ => {
+                return Err(bad(
+                    &format!("{}.source_key", at),
+                    "a candidate must name a resource of the snapshot, and only a candidate has a source_key",
+                ))
+            }
+        }
+        opt_text(&m["reason"], &format!("{}.reason", at))?;
+        opt_text(
+            &m["handler_candidate"],
+            &format!("{}.handler_candidate", at),
+        )?;
+        out.push(AssocRef {
+            kind,
+            owner,
+            path,
+            role,
+            state,
+            candidate,
+        });
+    }
+    Ok(out)
+}
+
 /// Parse and check a snapshot document (no file access).
 pub fn parse(bytes: &[u8]) -> PResult<Snapshot> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
@@ -740,7 +851,15 @@ pub fn parse(bytes: &[u8]) -> PResult<Snapshot> {
             });
         }
     }
-    let top = object(&v, TOP_KEYS, "")?;
+    // `associations` is the one optional key (v1.19.0); every other key is
+    // still closed and required.
+    let has_assoc = matches!(&v, J::Object(m) if m.contains_key(ASSOC_KEY));
+    let top_keys: Vec<&str> = if has_assoc {
+        TOP_KEYS.iter().copied().chain([ASSOC_KEY]).collect()
+    } else {
+        TOP_KEYS.to_vec()
+    };
+    let top = object(&v, &top_keys, "")?;
     let sinter_version = text(&top["sinter_version"], "sinter_version", 64)?;
     if sinter_version.is_empty() {
         return Err(bad("sinter_version", "is empty"));
@@ -915,6 +1034,10 @@ pub fn parse(bytes: &[u8]) -> PResult<Snapshot> {
             ciphertext_sha256,
         });
     }
+    let associations = match top.get(ASSOC_KEY) {
+        Some(a) => parse_associations(a, &keys)?,
+        None => Vec::new(),
+    };
     Ok(Snapshot {
         sha256: crate::risk::approval::sha256_hex(bytes),
         sinter_version,
@@ -926,6 +1049,7 @@ pub fn parse(bytes: &[u8]) -> PResult<Snapshot> {
         unsupported,
         warnings,
         artifacts,
+        associations,
     })
 }
 
@@ -1329,6 +1453,14 @@ pub fn explain(path: &Path, json_out: bool, out: &mut dyn Write) -> Result<u8> {
                 "file_name": a.file_name.as_deref().map(shown_text),
                 "ciphertext_sha256": a.ciphertext_sha256,
             })).collect::<Vec<_>>(),
+            "associations": s.associations.iter().map(|a| json!({
+                "kind": a.kind,
+                "owner": shown_text(&a.owner),
+                "path": shown_text(&a.path),
+                "role": a.role,
+                "state": a.state,
+                "candidate": a.candidate,
+            })).collect::<Vec<_>>(),
         });
         let text = serde_json::to_string_pretty(&doc)
             .map_err(|e| SinterError::apply(format!("explain: {}", e)))?;
@@ -1493,6 +1625,34 @@ pub fn explain(path: &Path, json_out: bool, out: &mut dyn Write) -> Result<u8> {
         "warnings",
         s.warnings.iter().map(|w| shown_text(w)).collect(),
     );
+    if !s.associations.is_empty() {
+        section(
+            &mut t,
+            "configuration associations (unit or package -> path: state)",
+            s.associations
+                .iter()
+                .map(|a| {
+                    format!(
+                        "{} {} -> {} ({}): {}{}",
+                        a.kind,
+                        if a.owner.is_empty() {
+                            "(none)".to_string()
+                        } else {
+                            shown_text(&a.owner)
+                        },
+                        if a.path.is_empty() {
+                            "-".to_string()
+                        } else {
+                            shown_text(&a.path)
+                        },
+                        a.role,
+                        a.state,
+                        if a.candidate { ", candidate" } else { "" }
+                    )
+                })
+                .collect(),
+        );
+    }
     section(
         &mut t,
         "encrypted artifacts (contents are not in the snapshot and are not shown)",
@@ -1577,6 +1737,9 @@ pub fn render_text(s: &Snapshot) -> (Discovery, String) {
         collectors: s.collectors.clone(),
         unsupported: s.unsupported.clone(),
         warnings: s.warnings.clone(),
+        // Associations are reported by `explain`; they never become
+        // resources of a rendered recipe.
+        associations: Vec::new(),
     };
     let cfg = DiscoverConfig {
         profiles: BTreeSet::new(),
@@ -1594,6 +1757,12 @@ pub fn render_text(s: &Snapshot) -> (Discovery, String) {
         extra.push_str(&format!(
             "# {} items were not taken in at discovery (see `sinter snapshot explain`).\n",
             s.unsupported.len()
+        ));
+    }
+    if !s.associations.is_empty() {
+        extra.push_str(&format!(
+            "# {} configuration associations were recorded (see `sinter snapshot explain`); none is a resource here.\n",
+            s.associations.len()
         ));
     }
     for a in &s.artifacts {
