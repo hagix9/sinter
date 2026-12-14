@@ -137,6 +137,70 @@ VERIFIED on a real host until the runbook of §4 runs them (item K below).
   and last step of the wait). Two targeted mutants (the state comparison
   removed; a failure with lines treated as no answer) both fail the test.
 
+### 2.3 F-B2-1: the entry check under two identities (batch 3, audit B2-A-M02)
+
+Finding (Rocky 10 x86_64 measure-only run): with a HostKey in a root-only
+(0700) directory, collecting a file of an ordinary user failed with exit 4
+and `unreadable` (a partial artifact). The entry check ran one `stat` over
+the entry and every path of the forbidden set under the entry's reading
+identity (the owning account through `setpriv`). That account cannot stat
+the HostKey path, the whole answer was unusable, and the entry was refused.
+The v1.18.0 design (§5.1 table, "entry check before a read") already says
+that the forbidden set is stat'ed as root; the combined call did not.
+
+Change (Owner-approved, safety unchanged):
+
+- The entry is stat'ed alone, under its reading identity, as before. The
+  file itself is still stat'ed and read only as that identity.
+- Right after it, the forbidden set (`plan.forbidden_ops` without the entry
+  path) is stat'ed again under the connection identity, as the preflight
+  takes it. Every object found there that is not a classified host key
+  (`plan.host_keys`) is added to the run's forbidden inodes, so a replaced
+  forbidden object is followed by its new inode; host key inodes are never
+  forbidden.
+- A re-check that fails or is incomplete (an operand not reported, a
+  diagnostic other than "No such file or directory", truncated or malformed
+  output, a status that contradicts the output) is never taken as "nothing
+  forbidden": it ends the run (exit 5, nothing published). After a read, the
+  bytes read are cleared first.
+- A failed `stat` of the entry itself is `unreadable` before the read and
+  `changed_during_read` after it, as before.
+
+Order and gaps: both checks run before the read and again after it, and the
+verdicts are taken only after both. The re-check follows the entry `stat`,
+so the forbidden inodes compared with are at least as recent as the entry
+record. The two calls were never atomic (one `stat` process also visits its
+operands one after another); the split widens the interval but adds no case
+the after-read comparison does not close:
+
+- a forbidden object replaced between the entry `stat` and the re-check and
+  linked over the entry: the re-check records the new inode, the read takes
+  it, and the after-read `stat` of the entry finds it forbidden
+  (`forbidden_inode`);
+- the same right before the read (after the re-check): the after-read entry
+  `stat` differs and the following re-check records the new inode
+  (`forbidden_inode`);
+- the same after the read, before the second entry `stat`: the new inode is
+  known only from the re-check that follows that `stat`, which is why the
+  re-check runs second (`forbidden_inode`; with the other order the entry
+  would still be refused, as `changed_during_read`).
+
+Tests (`collect::tests`): `f_b2_1_a_root_only_host_key_does_not_make_user_files_unreadable`
+(the user file is collected; in the command log the reading account stats
+only its own entry, one operand per call, and the forbidden set including the
+root-only HostKey is stat'ed only as the connection, after each entry
+`stat`), `f_b2_1_a_failed_or_incomplete_forbidden_recheck_publishes_nothing`
+(denied and incomplete re-check before and after the read: exit 5, nothing
+in the output directory, no read before / one discarded read after),
+`f_b2_1_forbidden_objects_replaced_around_the_split_check_are_refused` (the
+three orders above, and a replaced forbidden object alone that refuses no
+unrelated entry and no host key). The scripted target does not model `stat`
+permissions per identity, so the real-host failure itself is shown through
+the identity of each call in the log; the fix is NOT VERIFIED on a real host
+until the MIG items are measured again on a commit that contains it. Two
+targeted mutants (a failed re-check taken as "nothing forbidden"; the
+re-check run before the entry `stat`) both fail these tests.
+
 ## 3. Derived refusal wording (approved condition 5)
 
 `collect::measured_env_text(list)` renders a measured list as
