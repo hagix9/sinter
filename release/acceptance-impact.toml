@@ -298,13 +298,13 @@ areas = ["discover"]
 # v1.19.0 batch 1: discover associations (dpkg-query reads, in-memory MD5 of
 # conffiles read over SSH) and the inventory candidate writer.
 [[path]]
-globs = ["src/discover_assoc.rs", "src/discover_assoc_tests.rs", "src/discover_inventory.rs", "src/discover_md5.rs"]
+globs = ["src/discover_assoc.rs", "src/discover_assoc_tests.rs", "src/discover_inventory.rs", "src/discover_md5.rs", "src/discover_rpm.rs", "src/discover_hints.rs", "src/discover_b2_tests.rs"]
 areas = ["discover", "ssh-exec", "file-safety"]
 
 # v1.19.0 batch 1: offline snapshot verify/explain/render (reads untrusted
 # snapshots and artifacts, writes candidate recipes).
 [[path]]
-globs = ["src/snapshot_cli.rs", "src/snapshot_cli_tests.rs"]
+globs = ["src/snapshot_cli.rs", "src/snapshot_cli_tests.rs", "src/snapshot_cli_diff.rs"]
 areas = ["discover", "file-safety"]
 
 # v1.18.0 MIG: encrypted collection reads hosts over SSH (secret sink) and

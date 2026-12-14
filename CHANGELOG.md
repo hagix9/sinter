@@ -2,6 +2,31 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+Development line of v1.19.0 (batches 1 and 2); not released, not independently accepted on the release hosts.
+
+### Added
+
+- `@all` selects every inventory host only when written; several selector arguments are joined; project file `defaults:` for `user`, `port`, `no_ssh_config`, `format`, `verbose`, `strict_vars` (explicit CLI options always win; approval, sudo, identity and secret options cannot be defaulted).
+- `sinter approve` prints the 16-character confirmation value on its own line.
+- `ini_file` resource: sets or removes named keys of an INI-style file, leaving every unmanaged byte as it was. `dnf_repository` gains `priority`, `cost`, `excludepkgs`, `includepkgs`, `module_hotfixes`, `skip_if_unavailable`, `metadata_expire`, `countme`, `timeout`, `retries` and `proxy` (credentials and proxy userinfo refused).
+- discover: opt-in profiles `unit-config` (unit files and admin drop-ins) and `package-config` (Debian family: conffiles changed from the package; Red Hat family: implemented but disabled until the RPM forms are measured, and the run says so), `--inventory-candidate FILE`, and a summary of excluded files with the encrypted-collection options that would carry them over (no secret value is shown).
+- `sinter snapshot verify|explain|render|diff`: offline checks, summary, candidate recipe and comparison of discover snapshots (never decrypts, never prints file content; `diff` exits 0 same, 7 different, 2 invalid).
+- `sinter inventory list [SELECTOR]` shows inventory hosts and groups without connecting; a recipe argument that names no file says what to do next.
+- Official recipes: strict kernel module load denial and a systemd timer job.
+- Release tooling: feature/platform report, planned-gate check against the gate ledger, npm lockfiles in the advisory scan (`release/osv-scan.sh`), and the public image check before the Pages artifact upload (fails closed on an unapproved image).
+
+### Changed
+
+- Encrypted collection with `--allow-private-keys` refuses when the running sshd does not offer exactly the HostKey set of `sshd -T`; a HostKey path without a file is skipped as sshd skips it; when the keyscan gets no answer it waits 30 s and retries once, after checking that nothing changed meanwhile.
+- `restore-recipe` no longer creates a uid-0 alias account; plan and apply warn about changes below privileged paths; a stop request during the collection preflight reads nothing.
+- docs-site: `css-what` resolved to 8.1 (three moderate advisories).
+
+### Documentation
+
+- DESIGN, CLI reference (en, ja) and README describe the above with their verification state; new Japanese-first tutorial "Bring an existing server under Sinter".
+
 ## [1.18.1] - 2026-12-13
 
 ### Changed
