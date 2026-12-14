@@ -574,7 +574,8 @@ impl Engine {
                         "profile",
                         "packages",
                         "the cache-only user-installed dnf query is not measured on this OS \
-                         version",
+                         version, so no dnf command was run; declare the packages you need as \
+                         package resources in the recipe yourself",
                     );
                     return;
                 }
@@ -1142,6 +1143,10 @@ impl Engine {
         if cfg.profiles.contains(&Profile::UnitConfig) {
             self.collect_unit_config(&mut d);
         }
+        // V19-MIG-23: what was excluded and how to carry it over (warnings
+        // only when a file was excluded; nothing else changes).
+        let report = hints::exclusion_report(&d);
+        d.warnings.extend(report);
         unique_ids(&mut d.resources);
         Ok(d)
     }
@@ -1158,14 +1163,27 @@ pub const RPM_FORM_MEASURED: &[(&str, &str, &str)] = &[];
 thread_local! {
     /// Unit tests only: treat the running OS version as measured.
     pub(crate) static TEST_RPM_MEASURED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Unit tests only: `(ID, major, arch)` tuples treated as if they were in
+    /// [`RPM_FORM_MEASURED`] (the matching rule itself is exercised).
+    pub(crate) static TEST_RPM_MEASURED_TUPLES: std::cell::RefCell<Vec<(String, String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn rpm_form_measured(f: &crate::facts::Facts) -> bool {
-    #[cfg(test)]
-    if TEST_RPM_MEASURED.with(|c| c.get()) {
-        return true;
-    }
     let major = f.os_version.split('.').next().unwrap_or("");
+    #[cfg(test)]
+    {
+        if TEST_RPM_MEASURED.with(|c| c.get()) {
+            return true;
+        }
+        if TEST_RPM_MEASURED_TUPLES.with(|t| {
+            t.borrow()
+                .iter()
+                .any(|(id, v, arch)| *id == f.os_id && v == major && *arch == f.arch)
+        }) {
+            return true;
+        }
+    }
     RPM_FORM_MEASURED
         .iter()
         .any(|(id, v, arch)| *id == f.os_id && *v == major && *arch == f.arch)
@@ -1859,6 +1877,12 @@ pub fn run_all_with(
 #[path = "discover_assoc.rs"]
 pub mod assoc;
 
+#[path = "discover_hints.rs"]
+pub mod hints;
+
+#[path = "discover_rpm.rs"]
+pub mod rpm;
+
 #[path = "discover_md5.rs"]
 mod md5;
 
@@ -1876,3 +1900,7 @@ mod e5_tests;
 #[cfg(test)]
 #[path = "discover_assoc_tests.rs"]
 mod assoc_tests;
+
+#[cfg(test)]
+#[path = "discover_b2_tests.rs"]
+mod b2_tests;

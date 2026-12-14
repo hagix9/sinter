@@ -290,7 +290,7 @@ const HANDLER_NOTE: &str =
 
 impl Engine {
     /// `source_key` of a resource already generated for `path`, if any.
-    fn generated_for(d: &Discovery, path: &str) -> Option<String> {
+    pub(super) fn generated_for(d: &Discovery, path: &str) -> Option<String> {
         ["file", "link", "directory"]
             .iter()
             .map(|t| format!("{}:{}", t, path))
@@ -299,7 +299,7 @@ impl Engine {
 
     /// Take `path` in as an `--include-path` file would be (all exclusion
     /// rules apply); the `source_key` when a resource was generated.
-    fn take_candidate(&mut self, d: &mut Discovery, path: &str) -> Option<String> {
+    pub(super) fn take_candidate(&mut self, d: &mut Discovery, path: &str) -> Option<String> {
         if let Some(k) = Self::generated_for(d, path) {
             return Some(k);
         }
@@ -461,16 +461,26 @@ impl Engine {
         }
     }
 
-    /// MIG-03 (Debian): conffiles of the collected manual packages, and the
-    /// owner and state of every `--include-path`.
+    /// MIG-03: conffiles of the collected manual packages, and the owner
+    /// and state of every `--include-path`. Debian family here; the Red Hat
+    /// family in `discover_rpm.rs` (gated by `RPM_FORM_MEASURED`).
     pub(super) fn collect_package_config(&mut self, d: &mut Discovery, include_paths: &[String]) {
-        if self.facts.os_family != "debian" {
-            d.unsupported(
-                "profile",
-                "package-config",
-                "only Debian and Ubuntu: the RPM ownership and verify forms are not measured, no rpm command is run",
-            );
-            return;
+        match self.facts.os_family.as_str() {
+            "debian" => {}
+            "redhat" => {
+                self.collect_rpm_package_config(d, include_paths);
+                return;
+            }
+            _ => {
+                d.unsupported(
+                    "profile",
+                    "package-config",
+                    "unsupported operating system family: only the Debian family (and, once \
+                     measured, the Red Hat family) is supported; name the configuration files \
+                     with --include-path instead",
+                );
+                return;
+            }
         }
         let mut cache = AssocCache::default();
         let packages: Vec<String> = d
