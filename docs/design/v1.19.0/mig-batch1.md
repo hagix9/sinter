@@ -197,7 +197,9 @@ three orders above, and a replaced forbidden object alone that refuses no
 unrelated entry and no host key). The scripted target does not model `stat`
 permissions per identity, so the real-host failure itself is shown through
 the identity of each call in the log; the fix is NOT VERIFIED on a real host
-until the MIG items are measured again on a commit that contains it.
+until the MIG items are measured again on a commit that contains it. Two
+targeted mutants (a failed re-check taken as "nothing forbidden"; the
+re-check run before the entry `stat`) both fail these tests.
 
 ## 3. Derived refusal wording (approved condition 5)
 
