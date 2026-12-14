@@ -2171,8 +2171,8 @@ impl Engine {
         ) {
             return Ok(Some(format!(
                 "password_locked/password_aging are supported only where the chage and \
-                 usermod -L forms were measured (Rocky Linux 10 aarch64); this platform is not \
-                 measured: {}",
+                 usermod -L forms were measured ({}); this platform is not measured: {}",
+                crate::collect::measured_env_text(FENCE_MEASURED_OS),
                 why
             )));
         }

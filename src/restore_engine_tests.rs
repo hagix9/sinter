@@ -1231,6 +1231,15 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
         .with_shadow("app", &sha(2));
     refused(&fx, &r, Mode::Plan, &t, "not measured");
     refused(&fx, &r, Mode::Apply, &t, "not measured");
+    // The measured list in the refusal is derived from FENCE_MEASURED_OS;
+    // with the current list the text is unchanged.
+    refused(
+        &fx,
+        &r,
+        Mode::Plan,
+        &t,
+        "password_locked/password_aging are supported only where the chage and usermod -L forms were measured (Rocky Linux 10 aarch64); this platform is not measured: ubuntu 24 on x86_64 has not been measured for this feature",
+    );
     assert!(calls(&t).is_empty());
     // MIG-R1 F-36: Rocky 10 on an unmeasured architecture (x86_64).
     let t = FakeTarget::rocky10()

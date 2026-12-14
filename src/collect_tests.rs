@@ -2415,3 +2415,27 @@ fn mig_r1_unmeasured_environments_are_refused() {
         assert!(!out.exists());
     }
 }
+
+/// Approved condition 5: the measured-environment wording is derived from
+/// the list; the current lists give the text the refusals showed before, and
+/// a further tuple would appear without a wording change.
+#[test]
+fn measured_env_text_is_derived_from_the_list() {
+    assert_eq!(
+        measured_env_text(COLLECT_MEASURED),
+        "Rocky Linux 10 aarch64"
+    );
+    assert_eq!(
+        measured_env_text(crate::accounts::FENCE_MEASURED_OS),
+        "Rocky Linux 10 aarch64"
+    );
+    assert_eq!(
+        measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),
+        "Rocky Linux 10 aarch64, Rocky Linux 9 x86_64"
+    );
+    assert_eq!(
+        measured_env_text(&[("ubuntu", "24", "x86_64"), ("someos", "1", "riscv64")]),
+        "Ubuntu 24 x86_64, someos 1 riscv64"
+    );
+    assert_eq!(measured_env_text(&[]), "none");
+}

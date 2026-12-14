@@ -335,6 +335,33 @@ pub(crate) fn keyscan_decision(
 /// made only with the real-host evidence of that environment (F-06 matrix).
 pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
 
+/// The measured environments of `measured` for a message, derived from the
+/// list itself so that adding a tuple needs no wording change (V19-MIG,
+/// approved condition 5): each as "<OS name> <major> <arch>", joined with
+/// ", ". An `ID` without a known name is shown as the `ID`.
+pub(crate) fn measured_env_text(measured: &[(&str, &str, &str)]) -> String {
+    let name = |id: &str| -> String {
+        match id {
+            "rocky" => "Rocky Linux".to_string(),
+            "almalinux" => "AlmaLinux".to_string(),
+            "rhel" => "Red Hat Enterprise Linux".to_string(),
+            "centos" => "CentOS Stream".to_string(),
+            "fedora" => "Fedora".to_string(),
+            "ubuntu" => "Ubuntu".to_string(),
+            "debian" => "Debian".to_string(),
+            other => other.to_string(),
+        }
+    };
+    if measured.is_empty() {
+        return "none".to_string();
+    }
+    measured
+        .iter()
+        .map(|(i, v, a)| format!("{} {} {}", name(i), v, a))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Whether (`os_id`, `os_version`, `arch`) is in `measured`. `Err` names why
 /// not: undeterminable or malformed facts are refused like an unmeasured
 /// environment (fail closed).
