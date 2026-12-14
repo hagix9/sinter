@@ -1,4 +1,4 @@
-# Migration and recovery examples (v1.18.0+, not released)
+# Migration and recovery examples (v1.18.0+)
 
 Encrypted collection and restore move what an existing server needs to a new
 or rebuilt server: `sinter discover --secrets encrypt` collects the files,
@@ -40,4 +40,6 @@ What to know before using the feature (details in the guide
   entry).
 - Not a backup, not a database-consistent backup, not a point-in-time
   snapshot. Only Rocky Linux 10 (aarch64) has been measured on a real host
-  so far.
+  so far. Encrypted collection and the expiry fence refuse every OS and
+  architecture that is not measured; the released artifact is x86_64 only, so
+  with the released binary they are refused on every supported platform.

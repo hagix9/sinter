@@ -322,7 +322,7 @@ v1.17.0 から、`package` は `timeout_seconds`（パッケージのコマン�
 また指定したrecipeのどれからも参照されていない一覧上のシークレットを示します。
 `sinter secrets`リファレンスを参照してください。
 
-移行と復旧（v1.18.0 の開発ライン、未公開）: `sinter discover --secrets encrypt` は、既存
+移行と復旧（v1.18.0 から）: `sinter discover --secrets encrypt` は、既存
 サーバーから指定したファイル、ディレクトリ、ローカルユーザーのパスワードハッシュを、
 コントローラ上で 1 つの age 暗号化成果物に収集します（管理対象ホストに age は不要で、鍵も
 渡さず、平文の一時ファイルも作りません）。`sinter secrets inspect` と
@@ -332,7 +332,10 @@ SSH 秘密鍵には `--allow-private-keys`、SSH ホスト鍵にはさらに `--
 ホスト鍵は同じサーバーの復旧専用です。`/etc/shadow` をファイルとして収集することは
 ありません。ローカル CLI 専用で、MCP、WebMCP、`sinter serve`、トンネルからは使えません。
 バックアップや時点スナップショットではなく、実機で実測したのは現時点では Rocky Linux 10
-（aarch64）だけです。`examples/migration/` とガイド「移行と復旧」を参照してください。
+（aarch64）だけです。暗号化収集と `password_locked` / `password_aging` の期限フェンスは、
+実測していない OS とアーキテクチャをすべて拒否し、リリース成果物は x86_64 だけなので、
+リリース版のバイナリではサポート対象のどのプラットフォームでも拒否されます（`inspect` と
+`restore-recipe` はオフラインで動きます）。`examples/migration/` とガイド「移行と復旧」を参照してください。
 
 最小構成のrecipe例:
 

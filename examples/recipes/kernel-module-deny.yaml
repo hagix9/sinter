@@ -1,0 +1,50 @@
+# Strict prevention of loading one kernel module (here `cramfs`, a filesystem
+# most servers never need), on Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and
+# AlmaLinux 9 / 10. Replace the module name in both lines and in the path.
+#
+# Why not `kernel_module` with `state: blacklisted`: that state writes only a
+# `blacklist <module>` line. `blacklist` stops alias-based autoloading (a
+# device or filesystem request that names the module by alias) and nothing
+# else: an explicit `modprobe <module>` still loads it, another module that
+# depends on it still pulls it in, and a module that is already loaded stays
+# loaded (Sinter never runs `modprobe -r`).
+#
+# This recipe uses a plain `file` in /etc/modprobe.d with two lines:
+#
+#   install cramfs /bin/false   # modprobe runs /bin/false instead of loading
+#                               # it: explicit and dependency loads fail
+#   blacklist cramfs            # alias-based autoloading is not attempted
+#
+# What it still does not do (check these yourself):
+# - It does not unload a module that is loaded now. Check with
+#   `test -d /sys/module/cramfs`; unload it with `modprobe -r cramfs` when
+#   nothing uses it, or reboot.
+# - It only governs modprobe. `insmod` with a module file path bypasses
+#   /etc/modprobe.d; it needs root, like every other way around this file.
+# - A module loaded from the initramfs before the root filesystem is mounted
+#   follows the copy of /etc/modprobe.d inside the initramfs. Rebuild it
+#   (`dracut -f` on the RHEL family, `update-initramfs -u` on Ubuntu) if the
+#   module can be loaded that early. Sinter does not rebuild it.
+# - A `kernel_module` resource for the same module with `state: present`
+#   would conflict with this file: declare one or the other.
+#
+# The file name must not be Sinter's own `sinter-blacklist-<module>.conf`
+# (that path belongs to `kernel_module`). `sinter audit` reports a changed or
+# removed file as drift. A dry run on the target shows the effect:
+# `modprobe -n -v cramfs` prints `install /bin/false`.
+#
+#   sinter apply examples/recipes/kernel-module-deny.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: deny_cramfs
+    type: file
+    with:
+      path: /etc/modprobe.d/90-deny-cramfs.conf
+      content: |
+        # Managed by Sinter (examples/recipes/kernel-module-deny.yaml).
+        install cramfs /bin/false
+        blacklist cramfs
+      owner: root
+      group: root
+      mode: "0644"

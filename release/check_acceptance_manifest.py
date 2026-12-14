@@ -347,6 +347,9 @@ RULES = [
 ]
 
 
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}|[0-9a-f]{128}")
+
+
 def _domain_allowed(d):
     d = d.lower().rstrip(".")
     return any(d == a or d.endswith("." + a) for a in ALLOWED_DOMAINS)
@@ -378,6 +381,12 @@ def _is_finding(kind, value, labels):
         # (with a digit or hyphen) count, so prose such as "host key" or
         # "project root" is not a finding.
         if not re.search(r"[0-9-]", value):
+            return False
+        # A lowercase SHA-256 or SHA-512 hex digest after "ssh" (the gate
+        # log's `tool ssh <sha256>` line, ledger P75-N02) is not a host: it
+        # is longer than any DNS label (63 octets, RFC 1035), and this rule
+        # captures a single label. Only these exact shapes are skipped.
+        if kind == "host-token" and _HEX_DIGEST.fullmatch(value):
             return False
         if kind == "gcp-id":
             return value not in PUBLIC_IMAGE_PROJECTS
