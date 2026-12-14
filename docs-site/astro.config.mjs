@@ -79,6 +79,7 @@ export default defineConfig({
                 { slug: 'tutorials/openstack-aio/troubleshooting' },
               ],
             },
+            { slug: 'tutorials/migrate-existing-server' },
           ],
         },
         {
