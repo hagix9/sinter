@@ -207,7 +207,8 @@ impl PlannedEffects {
         }
         match (res.type_.as_str(), &res.path) {
             (
-                "file" | "directory" | "link" | "template" | "file_merge" | "dnf_repository",
+                "file" | "directory" | "link" | "template" | "file_merge" | "dnf_repository"
+                | "ini_file",
                 Some(p),
             ) => self.paths.push((p.clone(), res.id.clone())),
             // Neither a group nor a database role changes any path.
@@ -2048,6 +2049,7 @@ impl Engine {
             "service" => self.run_service(res, item),
             "systemd_timer" => self.run_systemd_timer(res, item),
             "file_merge" => self.run_file_merge(res, item),
+            "ini_file" => self.run_ini_file(res, item),
             "nm_connection" => self.run_nm_connection(res, item),
             "dnf_repository" => self.run_dnf_repository(res, item),
             "dnf_module" => self.run_dnf_module(res, item),

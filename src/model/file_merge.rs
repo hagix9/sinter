@@ -32,6 +32,7 @@ const WHOLE_PATH_TYPES: &[&str] = &[
     "systemd_timer",
     "sysctl",
     "dnf_repository",
+    "ini_file",
 ];
 
 /// Refuse a `file_merge` on DNF's and RPM's configuration: the repository

@@ -301,9 +301,9 @@ pub fn check_declared_overlap(paths: &[String]) -> Result<()> {
 
 /// A file a resource of the run writes as a secret (v1.18.0 MIG-BACKUP-SAFETY):
 /// the path of a sensitive (or `secret`) `file`, `template`, `file_merge`,
-/// `systemd_timer`, `sysctl` or `dnf_repository`, whatever its `state`; both
-/// files of a sensitive `kernel_module`; `/etc/shadow` and `/etc/shadow-` for a
-/// `user` with `password_hash`. `path: None` is a secret whose path is not
+/// `ini_file`, `systemd_timer`, `sysctl` or `dnf_repository`, whatever its
+/// `state`; both files of a sensitive `kernel_module`; `/etc/shadow` and
+/// `/etc/shadow-` for a `user` with `password_hash`. `path: None` is a secret whose path is not
 /// known before the run (it depends on a value only the run computes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretWrite {

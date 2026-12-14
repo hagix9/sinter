@@ -360,6 +360,12 @@ const MCP_REFUSED_TYPES: &[(&str, &str)] = &[
         "its plan and audit disclose the current content of a key or line in any \
          file the target account can read",
     ),
+    // The same for the current value of a managed key of an INI file.
+    (
+        "ini_file",
+        "its plan and audit disclose the current value of a managed key in any \
+         file the target account can read",
+    ),
     // `update-crypto-policies --show` is not confirmed read-only (DESIGN §53).
     (
         "crypto_policy",

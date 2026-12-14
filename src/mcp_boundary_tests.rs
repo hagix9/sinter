@@ -713,6 +713,7 @@ fn the_refused_types_are_exactly_the_listed_ones() {
     const REFUSED: &[&str] = &[
         "systemd_timer",
         "file_merge",
+        "ini_file",
         "crypto_policy",
         "hostname",
         "kernel_module",
