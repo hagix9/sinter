@@ -178,7 +178,9 @@ fn serve_host_keys(t: &mut FakeTarget, listed: &[&str], offered: &[&str]) {
     for p in listed {
         t.path_observation_overrides.insert(
             ("ssh-keygen".to_string(), p.to_string()),
-            vec![ok_out(format!("{} root@synthetic\n", synth_pub(p)))].into(),
+            // Twice: once for the check, once more for the re-check before
+            // a keyscan retry (MIG14-R1-M01).
+            vec![ok_out(format!("{} root@synthetic\n", synth_pub(p))); 2].into(),
         );
     }
     let scan: String = offered
@@ -2536,4 +2538,295 @@ fn measured_env_text_is_derived_from_the_list() {
         "Ubuntu 24 x86_64, someos 1 riscv64"
     );
     assert_eq!(measured_env_text(&[]), "none");
+}
+
+/// MIG14-R1 (independent re-audit of the V19-MIG-14 retry): which keyscan
+/// outputs are retried (M02), the re-check of everything taken before the
+/// wait (M01), a stop request during the wait (L01) and the one-retry limit.
+/// No failure reads a secret or writes an artifact.
+#[test]
+fn mig14_r1_keyscan_retry_is_narrow_rechecked_and_stoppable() {
+    let (_g, r, _d, out) = setup();
+    let mut cfg = config(&["/srv/app"], &[], &out, &r);
+    cfg.allow_private_keys = true;
+    let stock = "/etc/ssh/ssh_host_ed25519_key";
+    let out_with = |code: i32, stdout: &str, trunc: (bool, bool)| crate::executor::Output {
+        completion: crate::executor::Completion::Exited(code),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: b"synthetic\n".to_vec(),
+        stdout_truncated: trunc.0,
+        stderr_truncated: trunc.1,
+    };
+    let good = format!("127.0.0.1 {}\n", synth_pub(stock));
+    let other = format!("127.0.0.1 {}\n", synth_pub("/srv/hk/other"));
+    let none = out_with(1, "", (false, false));
+    let waits = || TEST_KEYSCAN_WAITS.with(|c| c.get());
+    let count = |res: &Run, prog: &str| res.log.iter().filter(|c| c.program == prog).count();
+    let refused_clean = |res: &Run, what: &str| {
+        let e = res
+            .result
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("{what}: not refused"));
+        assert!(
+            !res.log.iter().any(|c| c.sensitive),
+            "{what}: a secret was read"
+        );
+        assert!(!out.exists(), "{what}: an artifact was written");
+        assert!(
+            !cf::sidecar_path(&out).exists(),
+            "{what}: a sidecar was written"
+        );
+        e.message.clone()
+    };
+
+    // M02: classification. The content is inspected whatever the status.
+    use super::KeyscanOutcome as K;
+    let cls = |o: &crate::executor::Output| super::keyscan_outcome(o);
+    assert_eq!(cls(&out_with(0, &good, (false, false))), K::Keys);
+    assert_eq!(cls(&out_with(0, "", (false, false))), K::NoAnswer);
+    assert_eq!(
+        cls(&out_with(1, "# 127.0.0.1:22 SSH-2.0-x\n\n", (false, false))),
+        K::NoAnswer
+    );
+    assert_eq!(cls(&out_with(255, "", (false, false))), K::NoAnswer);
+    assert_eq!(
+        cls(&out_with(1, "127.0.0.1 not-a-key\n", (false, false))),
+        K::Anomalous
+    );
+    assert_eq!(cls(&out_with(1, &good, (false, false))), K::Anomalous);
+    assert_eq!(cls(&out_with(1, &other, (false, false))), K::Anomalous);
+    assert_eq!(cls(&out_with(0, "", (true, false))), K::Anomalous);
+    assert_eq!(cls(&out_with(1, "", (false, true))), K::Anomalous);
+    let mut bad_utf8 = out_with(1, "", (false, false));
+    bad_utf8.stdout = vec![0xff, 0xfe];
+    assert_eq!(cls(&bad_utf8), K::Anomalous);
+    let mut sig = out_with(0, "", (false, false));
+    sig.completion = crate::executor::Completion::Signaled(15);
+    assert_eq!(cls(&sig), K::Anomalous);
+
+    // M02 end to end: a failure combined with a malformed line, a differing
+    // key set or the very keys, and a truncated output, refuse at once.
+    for (what, first) in [
+        (
+            "failure + malformed",
+            out_with(1, "127.0.0.1 not-a-key\n", (false, false)),
+        ),
+        (
+            "failure + key mismatch",
+            out_with(1, &other, (false, false)),
+        ),
+        (
+            "failure + matching keys",
+            out_with(1, &good, (false, false)),
+        ),
+        ("truncated, no line", out_with(0, "", (true, false))),
+        ("truncated keys", out_with(0, &good, (true, false))),
+    ] {
+        let mut t = host();
+        t.observation_overrides.insert(
+            "ssh-keyscan".into(),
+            vec![first, out_with(0, &good, (false, false))].into(),
+        );
+        let before = waits();
+        let res = run(t, &cfg);
+        let m = refused_clean(&res, what);
+        assert!(m.contains("could not be confirmed"), "{what}: {m}");
+        assert_eq!(waits(), before, "{what}: waited");
+        assert_eq!(count(&res, "/usr/bin/ssh-keyscan"), 1, "{what}: retried");
+    }
+
+    // Recovery: no answer, then the configured keys: collected after one
+    // wait, two keyscans, and the re-check asked sshd -T and ssh-keygen again.
+    let mut t = host();
+    t.observation_overrides.insert(
+        "ssh-keyscan".into(),
+        vec![none.clone(), out_with(0, &good, (false, false))].into(),
+    );
+    let before = waits();
+    let res = run(t, &cfg);
+    assert_eq!(
+        res.result.as_ref().map(|r| r.exit).ok(),
+        Some(0),
+        "{:?}",
+        res.result.as_ref().err()
+    );
+    assert_eq!(waits(), before + 1);
+    assert_eq!(count(&res, "/usr/bin/ssh-keyscan"), 2);
+    assert_eq!(count(&res, "/usr/bin/ssh-keygen"), 2);
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(cf::sidecar_path(&out)).unwrap();
+
+    // Two answers missing, and the retry limit: never a third keyscan.
+    let mut t = host();
+    t.observation_overrides.insert(
+        "ssh-keyscan".into(),
+        vec![
+            none.clone(),
+            none.clone(),
+            out_with(0, &good, (false, false)),
+        ]
+        .into(),
+    );
+    let before = waits();
+    let res = run(t, &cfg);
+    let m = refused_clean(&res, "two missing answers");
+    assert!(m.contains("also on one retry 30 s later"), "{m}");
+    assert!(m.contains("PerSourcePenalties"), "{m}");
+    assert_eq!(waits(), before + 1);
+    assert_eq!(count(&res, "/usr/bin/ssh-keyscan"), 2);
+    // A retry that is anomalous is refused as such.
+    let mut t = host();
+    t.observation_overrides.insert(
+        "ssh-keyscan".into(),
+        vec![none.clone(), out_with(1, &good, (false, false))].into(),
+    );
+    let m = refused_clean(&run(t, &cfg), "anomalous retry");
+    assert!(m.contains("not retried"), "{m}");
+
+    // M01: anything taken before the wait that changed refuses before the
+    // retry keyscan.
+    let changed = |what: &str, t: FakeTarget, expect: &str| {
+        let res = run(t, &cfg);
+        let m = refused_clean(&res, what);
+        assert!(m.contains(expect), "{what}: {m}");
+        assert_eq!(
+            count(&res, "/usr/bin/ssh-keyscan"),
+            1,
+            "{what}: the retry ran"
+        );
+    };
+    let scan_none = |t: &mut FakeTarget| {
+        t.observation_overrides.insert(
+            "ssh-keyscan".into(),
+            vec![none.clone(), out_with(0, &good, (false, false))].into(),
+        );
+    };
+    // sshd -T: another HostKey path (a configuration reloaded meanwhile).
+    let mut t = host();
+    scan_none(&mut t);
+    t.observation_overrides.insert(
+        "sshd".into(),
+        vec![
+            sshd_t(&[stock]),
+            sshd_t(&[stock, "/etc/ssh/ssh_host_rsa_key"]),
+        ]
+        .into(),
+    );
+    changed("sshd -T paths", t, "changed during the wait");
+    // sshd -T: another listener (address or port).
+    let mut t = host();
+    scan_none(&mut t);
+    let mut moved = sshd_t(&[stock]);
+    moved.stdout = String::from_utf8(moved.stdout)
+        .unwrap()
+        .replace("0.0.0.0:22", "0.0.0.0:2222")
+        .replace("[::]:22", "[::]:2222")
+        .replace("port 22", "port 2222")
+        .into_bytes();
+    t.observation_overrides
+        .insert("sshd".into(), vec![sshd_t(&[stock]), moved].into());
+    changed("listener", t, "changed during the wait");
+    // sshd -T: any other change of its output.
+    let mut t = host();
+    scan_none(&mut t);
+    let mut other_t = sshd_t(&[stock]);
+    other_t.stdout.extend_from_slice(b"maxauthtries 3\n");
+    t.observation_overrides
+        .insert("sshd".into(), vec![sshd_t(&[stock]), other_t].into());
+    changed("sshd -T output", t, "changed during the wait");
+    // The public key of the HostKey file.
+    let mut t = host();
+    scan_none(&mut t);
+    t.path_observation_overrides.insert(
+        ("ssh-keygen".into(), stock.into()),
+        vec![
+            ok_out(format!("{} root@synthetic\n", synth_pub(stock))),
+            ok_out(format!("{} root@synthetic\n", synth_pub("/srv/hk/other"))),
+        ]
+        .into(),
+    );
+    changed("public key", t, "changed during the wait");
+    // The file rewritten in place (same inode, other content and times).
+    // Fired before the third `stat` of the path (the forbidden set, the
+    // first state, then the re-check after the wait).
+    let mut t = host().with_fs_event(
+        "stat",
+        stock,
+        2,
+        vec![FsEventAction::WriteInPlace {
+            path: stock.into(),
+            data: b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-rewritten\n-----END OPENSSH PRIVATE KEY-----\n".to_vec(),
+        }],
+    );
+    scan_none(&mut t);
+    changed("file rewritten", t, "changed during the wait");
+    // The file replaced (another inode): no longer the classified host key.
+    // Fired before the third `stat` of the path (the forbidden set, the
+    // first state, then the re-check after the wait).
+    let mut t = host().with_fs_event(
+        "stat",
+        stock,
+        2,
+        vec![
+            FsEventAction::Remove { path: stock.into() },
+            FsEventAction::PutFile {
+                path: stock.into(),
+                data: b"-----BEGIN OPENSSH PRIVATE KEY-----\nsinter-synthetic-test\n-----END OPENSSH PRIVATE KEY-----\n".to_vec(),
+                mode: 0o600,
+                uid: 0,
+                gid: 0,
+            },
+        ],
+    );
+    scan_none(&mut t);
+    changed("file replaced", t, "not the file classified as a host key");
+    // A listed path that was absent appears during the wait.
+    let missing = "/etc/ssh/ssh_host_rsa_key";
+    // Fired before the third `stat` of the path (the forbidden set, the
+    // first state, then the re-check after the wait).
+    let mut t = host().with_fs_event(
+        "stat",
+        missing,
+        2,
+        vec![FsEventAction::PutFile {
+            path: missing.into(),
+            data: b"sinter-synthetic-test private key\n".to_vec(),
+            mode: 0o600,
+            uid: 0,
+            gid: 0,
+        }],
+    );
+    t.program_outputs
+        .insert("/usr/sbin/sshd".to_string(), sshd_t(&[missing, stock]));
+    scan_none(&mut t);
+    changed(
+        "absent path appears",
+        t,
+        "not the file classified as a host key",
+    );
+
+    // L01: a stop request during the wait (first and last step): no
+    // re-check, no retry, nothing read or written.
+    for step in [0u64, super::KEYSCAN_RETRY_WAIT_SECS - 1] {
+        let mut t = host();
+        scan_none(&mut t);
+        TEST_KEYSCAN_WAIT_SIGNAL_AT_STEP.with(|c| c.set(Some(step)));
+        let res = run(t, &cfg);
+        TEST_KEYSCAN_WAIT_SIGNAL_AT_STEP.with(|c| c.set(None));
+        TEST_SIGNAL_AT.with(|c| c.set(None));
+        TEST_SIGNAL_CHECKS.with(|c| c.set(0));
+        let m = refused_clean(&res, "stop during the wait");
+        assert!(m.contains("interrupted by a signal"), "step {step}: {m}");
+        assert_eq!(
+            count(&res, "/usr/bin/ssh-keyscan"),
+            1,
+            "step {step}: retried"
+        );
+        assert_eq!(
+            count(&res, "/usr/bin/ssh-keygen"),
+            1,
+            "step {step}: re-checked"
+        );
+    }
 }

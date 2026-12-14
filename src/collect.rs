@@ -300,37 +300,76 @@ pub(crate) fn parse_keyscan(o: &Output) -> std::result::Result<BTreeSet<String>,
 /// x86_64, OpenSSH 9.9). One retry after this wait; never more.
 pub(crate) const KEYSCAN_RETRY_WAIT_SECS: u64 = 30;
 
-/// The keyscan gave no answer (the command failed, or it printed no host key
-/// line): the only case retried. A truncated output, a malformed line or a
-/// key set that differs is not retried.
-pub(crate) fn keyscan_unanswered(o: &Output) -> bool {
-    if o.stdout_truncated {
-        return false;
-    }
-    if o.completion != Completion::Exited(0) {
-        return true;
-    }
-    !String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+/// What one `ssh-keyscan` run gave (V19-MIG-14, MIG14-R1-M02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyscanOutcome {
+    /// A normal exit (status 0) with host key lines: parsed and compared
+    /// (a malformed line among them refuses there, never retried).
+    Keys,
+    /// No answer: a normal exit with any status, complete UTF-8 output and
+    /// no line but blank or `#` comment lines (the daemon closed or refused
+    /// the connection, as under PerSourcePenalties). The only case retried.
+    NoAnswer,
+    /// Anything else: a failure that still printed lines, a truncated
+    /// output, output that is not UTF-8, a signal or an indeterminate
+    /// completion. Refused at once, never retried.
+    Anomalous,
 }
 
-/// The wait before the keyscan retry, in one-second steps so that a stop
-/// request (Ctrl-C) ends it before anything is read (V19-MIG-20 F-10).
+/// The classification of one keyscan output (MIG14-R1-M02): the content is
+/// always inspected, whatever the exit status.
+pub(crate) fn keyscan_outcome(o: &Output) -> KeyscanOutcome {
+    let Completion::Exited(code) = o.completion else {
+        return KeyscanOutcome::Anomalous;
+    };
+    if o.stdout_truncated || o.stderr_truncated {
+        return KeyscanOutcome::Anomalous;
+    }
+    let Ok(text) = std::str::from_utf8(&o.stdout) else {
+        return KeyscanOutcome::Anomalous;
+    };
+    let content = text
+        .lines()
+        .any(|l| !l.trim().is_empty() && !l.trim().starts_with('#'));
+    match (content, code) {
+        (false, _) => KeyscanOutcome::NoAnswer,
+        (true, 0) => KeyscanOutcome::Keys,
+        (true, _) => KeyscanOutcome::Anomalous,
+    }
+}
+
+/// The wait before the keyscan retry, in one-second steps; a stop request
+/// (Ctrl-C) ends it before anything more is asked or read (V19-MIG-20 F-10,
+/// MIG14-R1-L01).
 fn keyscan_retry_wait() -> Result<()> {
     #[cfg(test)]
-    {
-        TEST_KEYSCAN_WAITS.with(|c| c.set(c.get() + 1));
-        check_stop()
-    }
-    #[cfg(not(test))]
-    {
-        for _ in 0..KEYSCAN_RETRY_WAIT_SECS {
-            check_stop()?;
-            std::thread::sleep(std::time::Duration::from_secs(1));
+    TEST_KEYSCAN_WAITS.with(|c| c.set(c.get() + 1));
+    for _step in 0..KEYSCAN_RETRY_WAIT_SECS {
+        #[cfg(test)]
+        if TEST_KEYSCAN_WAIT_SIGNAL_AT_STEP.with(|c| c.get()) == Some(_step) {
+            // A scripted stop request at this step of the wait: the next
+            // stop check sees it (the same path as a real signal).
+            let n = TEST_SIGNAL_CHECKS.with(|c| c.get());
+            TEST_SIGNAL_AT.with(|c| c.set(Some(n + 1)));
         }
-        check_stop()
+        check_stop()?;
+        #[cfg(not(test))]
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
+    check_stop()
+}
+
+/// The HostKey state the keyscan check rests on (V19-MIG-14): the whole
+/// `sshd -T` output, the listener asked, every listed HostKey path with the
+/// identity of its file (absent: skipped as sshd skips it, K-0) and the
+/// public keys derived from those files. Taken again before a retry and
+/// compared whole (MIG14-R1-M01).
+#[derive(Debug, PartialEq, Eq)]
+struct HostKeyState {
+    sshd_t: Vec<u8>,
+    listener: (std::net::IpAddr, u16),
+    files: Vec<(String, Option<StatRec>)>,
+    configured: BTreeSet<String>,
 }
 
 /// The keyscan decision (V19-MIG-14, RR-MIG-01, design §23.8 candidate G):
@@ -496,6 +535,9 @@ thread_local! {
     // The keyscan retry waits requested in this thread (unit tests do not
     // sleep; V19-MIG-14 PerSourcePenalties retry).
     pub(crate) static TEST_KEYSCAN_WAITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // A scripted stop request at this step of the keyscan retry wait
+    // (MIG14-R1-L01).
+    pub(crate) static TEST_KEYSCAN_WAIT_SIGNAL_AT_STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     // A scripted write limit of the ciphertext file (disk full, unit tests only).
     pub(crate) static TEST_WRITE_LIMIT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     // A scripted transient write failure (P0 audit MEDIUM-1): the n-th
@@ -1587,7 +1629,7 @@ impl Engine {
         }
         plan.forbidden_ops = ops;
         if cfg.allow_private_keys {
-            self.keyscan_check(&sshd_t)?;
+            self.keyscan_check(&sshd_t, plan)?;
         }
         Ok(())
     }
@@ -1597,7 +1639,7 @@ impl Engine {
     /// public keys; otherwise, or when that cannot be determined, private
     /// keys are not collected (fail closed). Only public keys are compared;
     /// the private keys stay on the target (`ssh-keygen -y` runs there).
-    fn keyscan_check(&mut self, sshd_t: &Option<Output>) -> Result<()> {
+    fn keyscan_check(&mut self, sshd_t: &Option<Output>, plan: &Plan) -> Result<()> {
         let refuse = |why: String| {
             preflight(format!(
                 "the HostKey set of the running sshd could not be confirmed: {}; private keys \
@@ -1608,8 +1650,59 @@ impl Engine {
         let o = sshd_t
             .as_ref()
             .ok_or_else(|| refuse("sshd -T was not taken".to_string()))?;
+        let first = self.host_key_state(o, plan)?;
+        let (addr, port) = first.listener;
+        let mut k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
+        let mut retried = false;
+        if keyscan_outcome(&k) == KeyscanOutcome::NoAnswer {
+            keyscan_retry_wait()?;
+            // MIG14-R1-M01: nothing taken before the wait is used after it
+            // unless it is still the same: `sshd -T`, the listener, every
+            // HostKey path, the identity of its file and its public key.
+            let o2 = self.observe(&Q::SshdHostKeys, ReadAs::Connection)?;
+            let again = self.host_key_state(&o2, plan)?;
+            if again != first {
+                return Err(refuse(
+                    "the sshd configuration (sshd -T), a HostKey file or its public key changed \
+                     during the wait before the keyscan retry; run the collection again"
+                        .to_string(),
+                ));
+            }
+            k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
+            retried = true;
+        }
+        let outcome = keyscan_outcome(&k);
+        let offered = match outcome {
+            KeyscanOutcome::Keys => parse_keyscan(&k).map_err(|e| refuse(e.to_string())),
+            KeyscanOutcome::NoAnswer if retried => Err(refuse(format!(
+                "ssh-keyscan got no host key from the local listener, also on one retry {} s \
+                 later; OpenSSH 9.8 and later penalize unauthenticated connections per source \
+                 address (PerSourcePenalties), so a collection right after another one can be \
+                 refused: wait and run the collection again",
+                KEYSCAN_RETRY_WAIT_SECS
+            ))),
+            KeyscanOutcome::NoAnswer | KeyscanOutcome::Anomalous => Err(refuse(
+                "ssh-keyscan did not succeed against the local listener (its output is not a \
+                 plain absence of an answer: a failure that still printed lines, a truncated or \
+                 non-UTF-8 output, a signal or an indeterminate completion; not retried)"
+                    .to_string(),
+            )),
+        }?;
+        keyscan_decision(&first.configured, &offered).map_err(refuse)
+    }
+
+    /// The [`HostKeyState`] of one `sshd -T` output (V19-MIG-14).
+    fn host_key_state(&mut self, o: &Output, plan: &Plan) -> Result<HostKeyState> {
+        let refuse = |why: String| {
+            preflight(format!(
+                "the HostKey set of the running sshd could not be confirmed: {}; private keys \
+                 are not collected",
+                why
+            ))
+        };
         let paths = parse_sshd_host_keys(o).map_err(|e| refuse(e.to_string()))?;
-        let (addr, port) = parse_sshd_listener(o).map_err(|e| refuse(format!("sshd -T: {}", e)))?;
+        let listener = parse_sshd_listener(o).map_err(|e| refuse(format!("sshd -T: {}", e)))?;
+        let mut files = Vec::new();
         let mut configured = BTreeSet::new();
         for p in &paths {
             // `sshd -T` also lists the default HostKey paths when no key file
@@ -1619,35 +1712,31 @@ impl Engine {
             // ed25519 only). A path that exists but yields no public key is
             // still a refusal, and a key the daemon serves without a file is
             // still "offered but not configured".
-            if self.stat_one(p, ReadAs::Connection)?.is_none() {
-                continue;
+            let rec = self.stat_one(p, ReadAs::Connection)?;
+            if let Some(r) = &rec {
+                // The file must be the one the forbidden set bound as a host
+                // identity (by inode, MIG-R1 audit B-01): a regular file
+                // whose (dev, inode) is in `plan.host_keys`.
+                if r.kind_char() != 'f' || !plan.host_keys.contains(&(r.dev, r.ino)) {
+                    return Err(refuse(format!(
+                        "the HostKey {} is not the file classified as a host key (it changed \
+                         after the classification)",
+                        show(p)
+                    )));
+                }
+                let k = self.observe(&Q::HostKeyPublic(p.clone()), ReadAs::Connection)?;
+                let key = parse_keygen_public(&k)
+                    .map_err(|e| refuse(format!("the HostKey {}: {}", show(p), e)))?;
+                configured.insert(key);
             }
-            let k = self.observe(&Q::HostKeyPublic(p.clone()), ReadAs::Connection)?;
-            let key = parse_keygen_public(&k)
-                .map_err(|e| refuse(format!("the HostKey {}: {}", show(p), e)))?;
-            configured.insert(key);
+            files.push((p.clone(), rec));
         }
-        let mut k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
-        let mut retried = false;
-        if keyscan_unanswered(&k) {
-            keyscan_retry_wait()?;
-            k = self.observe(&Q::Keyscan { addr, port }, ReadAs::Connection)?;
-            retried = true;
-        }
-        let offered = parse_keyscan(&k).map_err(|e| {
-            if retried {
-                refuse(format!(
-                    "{} (also on one retry {} s later; OpenSSH 9.8 and later penalize \
-                     unauthenticated connections per source address (PerSourcePenalties), so \
-                     a collection right after another one can be refused: wait and run the \
-                     collection again)",
-                    e, KEYSCAN_RETRY_WAIT_SECS
-                ))
-            } else {
-                refuse(e.to_string())
-            }
-        })?;
-        keyscan_decision(&configured, &offered).map_err(refuse)
+        Ok(HostKeyState {
+            sshd_t: o.stdout.clone(),
+            listener,
+            files,
+            configured,
+        })
     }
 
     fn name_maps(&mut self, plan: &mut Plan) -> Result<()> {

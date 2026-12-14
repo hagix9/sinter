@@ -103,6 +103,40 @@ VERIFIED on a real host until the runbook of §4 runs them (item K below).
   either, the refusal names the PerSourcePenalties cause. The retry is NOT
   VERIFIED on a real host (the measurement ran before it).
 
+### 2.2 MIG14-R1 (independent re-audit of the retry, 2026-12-15)
+
+- M02, what is retried: every keyscan output is classified by its content,
+  whatever its exit status (`keyscan_outcome`). Only `NoAnswer` is retried:
+  a normal exit (any status), complete UTF-8 output and no line but blank or
+  `#` comment lines. A normal exit 0 with host key lines is `Keys` (parsed;
+  a malformed line refuses there). Everything else is `Anomalous` and
+  refused at once without a wait: a failure that still printed lines
+  (malformed, a differing key set or even the configured keys), a truncated
+  standard output or standard error, output that is not UTF-8, a signal or
+  an indeterminate completion. A retry output is classified the same way.
+- M01, nothing stale after the wait: the check keeps a `HostKeyState` (the
+  whole `sshd -T` output, the listener, every listed HostKey path with the
+  full `stat` record of its file or its absence, and the derived public
+  keys). Before the retry it runs `sshd -T` again, takes the state again and
+  refuses unless it is equal ("changed during the wait"). Each existing
+  HostKey file must also still be a regular file whose (dev, inode) is in the
+  forbidden set's host key set (`plan.host_keys`, MIG-R1 audit B-01): a file
+  replaced or a path that appears during the wait refuses ("not the file
+  classified as a host key"), so the inode classification of private keys
+  stays the one the keyscan confirmed.
+- L01: the wait checks the stop request once per second step, in tests the
+  same loop without the sleep; a stop at any step ends the run before the
+  re-check: no second `sshd -T`/`ssh-keygen`, no retry, no secret read, no
+  artifact.
+- Limit: one wait and one retry per collection; a third keyscan never runs.
+- Tests: `collect::tests::mig14_r1_keyscan_retry_is_narrow_rechecked_and_stoppable`
+  (classification table; five anomalous combinations end to end; recovery;
+  two missing answers and the limit; an anomalous retry; six state changes:
+  `sshd -T` paths, listener, other output, public key, file rewritten in
+  place, file replaced, and an absent path that appears; a stop at the first
+  and last step of the wait). Two targeted mutants (the state comparison
+  removed; a failure with lines treated as no answer) both fail the test.
+
 ## 3. Derived refusal wording (approved condition 5)
 
 `collect::measured_env_text(list)` renders a measured list as
