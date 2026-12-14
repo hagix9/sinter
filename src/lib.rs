@@ -85,6 +85,7 @@ pub mod serve_setup;
 pub mod skills;
 pub mod skills_cli;
 pub mod skips;
+pub mod snapshot_cli;
 pub mod sshconfig;
 pub mod style;
 pub mod sysctl;
