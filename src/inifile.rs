@@ -709,8 +709,14 @@ mod tests {
         // The last line without a line feed.
         let d = Doc::parse("[r]\na=1\nb=2").unwrap();
         let s = d.section("r").unwrap().unwrap();
-        assert_eq!(d.edit_section(&s, &[], &["b".to_string()], true), "[r]\na=1\n");
-        assert_eq!(d.edit_section(&s, &[], &["a".to_string()], true), "[r]\nb=2");
+        assert_eq!(
+            d.edit_section(&s, &[], &["b".to_string()], true),
+            "[r]\na=1\n"
+        );
+        assert_eq!(
+            d.edit_section(&s, &[], &["a".to_string()], true),
+            "[r]\nb=2"
+        );
     }
 
     #[test]
@@ -730,10 +736,7 @@ mod tests {
             &[],
             true,
         );
-        assert_eq!(
-            out,
-            "[r]\nfirst = 9\nplain=8\nwide=7\nnew = 6\nempty =\n"
-        );
+        assert_eq!(out, "[r]\nfirst = 9\nplain=8\nwide=7\nnew = 6\nempty =\n");
         // Without keep_separator (dnf_repository): key=value throughout.
         assert_eq!(
             d.edit_section(&s, &sets(&[("first", &["9"]), ("new", &["6"])]), &[], false),
