@@ -167,14 +167,61 @@ enum Command {
     /// not load back, 5 a file could not be written (the message says which
     /// exists).
     Discover(DiscoverArgs),
-    /// Check, explain and render a discover snapshot offline (v1.19.0).
+    /// Check, explain, render and compare discover snapshots offline.
     ///
     /// `verify` checks a snapshot written by `sinter discover --snapshot`,
-    /// `explain` summarizes it, and `render` writes a candidate recipe from
-    /// it. None of them contacts a host, decrypts an artifact or applies
-    /// anything; a discover snapshot is unrelated to the Skills snapshots of
-    /// `sinter skills`.
+    /// `explain` summarizes it, `render` writes a candidate recipe from it,
+    /// and `diff` compares two of them. None of them contacts a host,
+    /// decrypts an artifact or applies anything; a discover snapshot is
+    /// unrelated to the Skills snapshots of `sinter skills`.
     Snapshot(sinter::snapshot_cli::SnapshotArgs),
+    /// Show the hosts and groups of an inventory without connecting.
+    ///
+    /// `list` reads the inventory a selector would use (--inventory, else the
+    /// project file's inventory or, with environments, the one --env is bound
+    /// to, else hosts.yaml, hosts.yml, hosts.toml, inventory.yaml,
+    /// inventory.yml or inventory.toml in the current directory) and prints
+    /// each host's name, address, port, user and groups, and each group's
+    /// members. With a selector it shows only the hosts the selector names,
+    /// as plan would select them for a recipe without `targets`. Nothing is
+    /// contacted, `ssh -G` is not run and no variables file is read.
+    Inventory(InventoryArgs),
+}
+
+#[derive(Args, Debug)]
+struct InventoryArgs {
+    #[command(subcommand)]
+    command: InventoryCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum InventoryCommand {
+    /// List hosts and groups (offline). Exit: 0 listed, 2 no or invalid
+    /// inventory, or a selector the inventory does not define.
+    List(InventoryListArgs),
+}
+
+#[derive(Args, Debug)]
+struct InventoryListArgs {
+    /// Show only these hosts: NAME, @GROUP, @all (as for plan; several
+    /// arguments or a comma-separated list).
+    #[arg(value_name = "SELECTOR")]
+    selector: Vec<String>,
+    /// The inventory to read (no fallback to any other file).
+    #[arg(long, visible_alias = "hosts", value_name = "PATH")]
+    inventory: Option<PathBuf>,
+    /// The environment of the project file whose bound inventory is listed.
+    #[arg(long, value_name = "NAME")]
+    env: Option<String>,
+    /// The project file to use instead of detecting one.
+    #[arg(long, value_name = "PATH", conflicts_with = "no_config")]
+    config: Option<PathBuf>,
+    /// Do not read a project file.
+    #[arg(long)]
+    no_config: bool,
+    /// Output format: text or json (schema sinter-inventory-list/1).
+    #[arg(long, default_value = "text")]
+    format: String,
 }
 
 #[derive(Args, Debug)]
@@ -1251,6 +1298,173 @@ fn note_unused_parent_project() {
     }
 }
 
+/// The inventory `sinter inventory list` reads, and how it was found: the same
+/// order as a run with a selector (DESIGN §39.3, §40.1, §40.4), without a
+/// recipe. A project file's inventory is held to the rules of a detected one.
+fn list_inventory_source(a: &InventoryListArgs) -> Result<(Inventory, String), SinterError> {
+    let project = load_project(a.config.as_deref(), a.no_config)?;
+    let envs = project.as_ref().and_then(|p| p.environments.as_ref());
+    let bound = match (envs, &a.env) {
+        (Some(envs), Some(env)) => {
+            if !envs.names.contains(env) {
+                return Err(SinterError::schema(format!(
+                    "environment_unknown: --env {} is not one of the environments of the project file ({})",
+                    if sinter::project::valid_environment_name(env) {
+                        sanitize_line(env)
+                    } else {
+                        "(an invalid name, not shown)".to_string()
+                    },
+                    envs.names.join(", ")
+                )));
+            }
+            Some(envs.bind.get(env).cloned().ok_or_else(|| {
+                SinterError::schema(format!(
+                    "environment_unbound: environment {env} has no inventory"
+                ))
+            })?)
+        }
+        (Some(envs), None) if a.inventory.is_none() => {
+            return Err(SinterError::schema(format!(
+                "environment_required: the project file defines environments ({}); name one with --env, or give --inventory",
+                envs.names.join(", ")
+            )));
+        }
+        (None, Some(_)) => {
+            return Err(SinterError::schema(
+                "environment_not_configured: --env needs a project file with environments",
+            ));
+        }
+        _ => None,
+    };
+    if let (Some(cli), Some(b)) = (&a.inventory, &bound) {
+        let same = matches!(
+            (std::fs::canonicalize(cli), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        );
+        if !same {
+            return Err(SinterError::schema(format!(
+                "environment_inventory_mismatch: --inventory {} is not the inventory the environment is bound to ({})",
+                sanitize_line(&cli.display().to_string()),
+                b.display()
+            )));
+        }
+    }
+    let from_project = bound.clone().or_else(|| match &a.inventory {
+        Some(_) => None,
+        None => project.as_ref().and_then(|p| p.inventory.clone()),
+    });
+    if let Some(path) = from_project {
+        check_named_file(&path)?;
+        let inv = load_inventory(&path)?;
+        sinter::inventory_detect::check_project_inventory_fields(&inv)?;
+        return Ok((inv, "project file".to_string()));
+    }
+    match &a.inventory {
+        Some(path) => Ok((load_inventory(path)?, "--inventory".to_string())),
+        None => {
+            if project.is_none() && !a.no_config {
+                note_unused_parent_project();
+            }
+            Ok((detect_inventory_here()?, "auto-detected".to_string()))
+        }
+    }
+}
+
+/// `sinter inventory list` (V19-UX-16): the hosts and groups of an inventory,
+/// read only; nothing is contacted.
+fn inventory_list(a: &InventoryListArgs, out: &mut dyn std::io::Write) -> Result<u8, SinterError> {
+    let json = match a.format.as_str() {
+        "text" => false,
+        "json" => true,
+        other => {
+            return Err(SinterError::schema(format!(
+                "unsupported output format: {} (expected text or json)",
+                sanitize_line(other)
+            )))
+        }
+    };
+    let (inv, how) = list_inventory_source(a)?;
+    let selector = selector_of(&a.selector);
+    let shown: Vec<&sinter::inventory::InventoryHost> = match &selector {
+        None => inv.hosts.values().collect(),
+        Some(sel) => {
+            let limit = parse_selector(sel)?;
+            let r = resolve_with_selector(&inv, None, "inventory list", &limit, false)?;
+            let names: BTreeSet<&str> = r.selected().collect();
+            inv.hosts
+                .values()
+                .filter(|h| names.contains(h.name.as_str()))
+                .collect()
+        }
+    };
+    let groups_of = |name: &str| -> Vec<&str> {
+        inv.groups
+            .iter()
+            .filter(|(_, m)| m.iter().any(|h| h == name))
+            .map(|(g, _)| g.as_str())
+            .collect()
+    };
+    let err = |e: std::io::Error| SinterError::apply(format!("output error: {e}"));
+    if json {
+        let doc = serde_json::json!({
+            "schema": "sinter-inventory-list/1",
+            "inventory": inv.path.display().to_string(),
+            "inventory_source": how,
+            "selector": a.selector,
+            "hosts": shown.iter().map(|h| serde_json::json!({
+                "name": h.name,
+                "address": h.address,
+                "port": h.port,
+                "user": h.user,
+                "groups": groups_of(&h.name),
+                "management_path": if h.management_loopback { "loopback" } else { "ssh" },
+            })).collect::<Vec<_>>(),
+            "groups": inv.groups,
+            "contacted": false,
+        });
+        let text = serde_json::to_string_pretty(&doc)
+            .map_err(|e| SinterError::apply(format!("inventory list: {e}")))?;
+        writeln!(out, "{text}").map_err(err)?;
+        return Ok(0);
+    }
+    let mut t = format!(
+        "inventory: {} ({how})\n",
+        sanitize_line(&inv.path.display().to_string())
+    );
+    if let Some(sel) = &selector {
+        t.push_str(&format!("selector: {}\n", sanitize_line(sel)));
+    }
+    t.push_str(&format!("hosts ({}):\n", shown.len()));
+    for h in &shown {
+        let mut parts = vec![format!("address {}", sanitize_line(&h.address))];
+        if let Some(p) = h.port {
+            parts.push(format!("port {p}"));
+        }
+        if let Some(u) = &h.user {
+            parts.push(format!("user {}", sanitize_line(u)));
+        }
+        let g = groups_of(&h.name);
+        if !g.is_empty() {
+            parts.push(format!("groups {}", g.join(",")));
+        }
+        if h.management_loopback {
+            parts.push("management_path loopback".to_string());
+        }
+        t.push_str(&format!(
+            "  {}  {}\n",
+            sanitize_line(&h.name),
+            parts.join("  ")
+        ));
+    }
+    t.push_str(&format!("groups ({}):\n", inv.groups.len()));
+    for (g, members) in &inv.groups {
+        t.push_str(&format!("  {}: {}\n", sanitize_line(g), members.join(", ")));
+    }
+    t.push_str("nothing was contacted (read from the inventory file only)\n");
+    out.write_all(t.as_bytes()).map_err(err)?;
+    Ok(0)
+}
+
 /// The selector arguments of a command as one list; none means no selector.
 fn selector_of(args: &[String]) -> Option<String> {
     (!args.is_empty()).then(|| args.join(","))
@@ -1282,10 +1496,12 @@ fn apply_project(
         // Without a project file only a bundle directory in the current
         // directory is resolved; anything else is used as given.
         let found = resolve(recipe, None)?;
+        check_recipe_exists(recipe, &found.path, selector.as_deref())?;
         note_resolution(&mut exec, recipe, found.via, found.how);
         return Ok((found.path, selector, exec));
     };
     let found = resolve(recipe, Some(&project))?;
+    check_recipe_exists(recipe, &found.path, selector.as_deref())?;
     note_resolution(&mut exec, recipe, found.via, found.how);
     let recipe = found.path;
     exec.resolved.strict_vars = project.strict_vars;
@@ -1411,6 +1627,101 @@ fn apply_project(
     exec.vars_file = files;
     exec.resolved.project = Some(Arc::new(project));
     Ok((recipe, selector, exec))
+}
+
+/// A recipe that does not exist gets the loader's message plus what to do
+/// next (V19-UX-16). Text only: a recipe that exists, or a failure other
+/// than "not found", goes on exactly as before (the loader reports it).
+fn check_recipe_exists(arg: &Path, path: &Path, selector: Option<&str>) -> Result<(), SinterError> {
+    let e = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => e,
+        _ => return Ok(()),
+    };
+    let Some(hint) = missing_recipe_hint(arg, selector) else {
+        return Ok(());
+    };
+    Err(SinterError::schema(format!(
+        "cannot read recipe {}: {}; {}",
+        path.display(),
+        e,
+        hint
+    )))
+}
+
+const RECIPE_EXTENSIONS: [&str; 3] = ["yaml", "yml", "toml"];
+
+fn has_recipe_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| RECIPE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// What to do about a recipe argument that names no file, if anything useful
+/// can be said: a selector written first, a missing extension, or a near file
+/// name in the same directory (at most three, in name order).
+fn missing_recipe_hint(arg: &Path, selector: Option<&str>) -> Option<String> {
+    let text = arg.to_str()?;
+    let name = arg.file_name()?.to_str()?;
+    let first_is_selector = text.starts_with('@')
+        || text.starts_with("host:")
+        || text.starts_with("group:")
+        || text.contains(',')
+        || (!text.contains('/')
+            && !has_recipe_extension(text)
+            && selector.is_some_and(|s| s.split(',').any(has_recipe_extension)));
+    if first_is_selector {
+        return Some(
+            "the first argument is the recipe and every further argument a selector: write the recipe first (for example: site.yaml web01 @db)"
+                .to_string(),
+        );
+    }
+    let dir = match arg.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    if !has_recipe_extension(name) {
+        let with_ext: Vec<String> = RECIPE_EXTENSIONS
+            .iter()
+            .map(|e| format!("{name}.{e}"))
+            .filter(|n| {
+                std::fs::symlink_metadata(dir.join(n)).is_ok_and(|m| m.file_type().is_file())
+            })
+            .collect();
+        if !with_ext.is_empty() {
+            return Some(format!(
+                "no extension is added to a recipe name: did you mean {}?",
+                sanitize_line(&with_ext.join(" or "))
+            ));
+        }
+    }
+    let limit = if name.chars().count() <= 6 { 1 } else { 2 };
+    let mut near: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .take(4096)
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && has_recipe_extension(n) && n != name)
+        .filter(|n| edit_distance(n, name) <= limit)
+        .collect();
+    near.sort();
+    near.truncate(3);
+    (!near.is_empty()).then(|| format!("did you mean {}?", sanitize_line(&near.join(" or "))))
+}
+
+/// Levenshtein distance over characters (short names only).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != cb);
+            cur.push(sub.min(prev[j + 1] + 1).min(cur[j] + 1));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
 }
 
 /// The connection defaults of the project file (v1.19.0 V19-UX-02). An option
@@ -2017,6 +2328,9 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Runs(a) => runs_command(a),
         Command::Discover(a) => discover_command(a),
         Command::Snapshot(a) => sinter::snapshot_cli::run(a, &mut std::io::stdout().lock()),
+        Command::Inventory(InventoryArgs {
+            command: InventoryCommand::List(a),
+        }) => inventory_list(&a, &mut std::io::stdout().lock()),
         Command::Serve(a) => serve_command(a),
         Command::Mcp(a) => {
             // Load once, fail closed: a missing/unreadable/malformed targets

@@ -1,4 +1,4 @@
-//! `sinter snapshot verify|explain|render` through the binary (V19-MIG-06/07):
+//! `sinter snapshot verify|explain|render|diff` through the binary (V19-MIG-06/07/08):
 //! exit codes, messages and the help text. Synthetic snapshot only; no host
 //! is contacted.
 
@@ -174,7 +174,73 @@ fn help_lists_the_snapshot_commands() {
     assert!(out.contains("snapshot"), "{out}");
     let (code, out, _) = sinter(d.path(), &["snapshot", "--help"]);
     assert_eq!(code, 0);
-    for c in ["verify", "explain", "render"] {
+    for c in ["verify", "explain", "render", "diff"] {
         assert!(out.contains(c), "{out}");
     }
+}
+
+#[test]
+fn diff_exit_codes_and_quiet() {
+    let d = private_dir();
+    let base = snapshot("sinter-discover-snapshot/1");
+    write(d.path(), "a.json", &base);
+    write(d.path(), "b.json", &base);
+    let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+    v["ir"].as_array_mut().unwrap().truncate(1);
+    write(
+        d.path(),
+        "c.json",
+        &serde_json::to_string_pretty(&v).unwrap(),
+    );
+    v["host"] = serde_json::json!("web02");
+    write(
+        d.path(),
+        "other.json",
+        &serde_json::to_string_pretty(&v).unwrap(),
+    );
+
+    let (code, out, err) = sinter(d.path(), &["snapshot", "diff", "a.json", "b.json"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("summary: no differences"), "{out}");
+
+    let (code, out, err) = sinter(d.path(), &["snapshot", "diff", "a.json", "c.json"]);
+    assert_eq!(code, 7, "{err}");
+    assert!(out.contains("units:\n  - nginx.service\n"), "{out}");
+
+    let (code, out, _) = sinter(d.path(), &["snapshot", "diff", "-q", "a.json", "c.json"]);
+    assert_eq!((code, out.as_str()), (7, ""));
+
+    let (code, out, _) = sinter(
+        d.path(),
+        &["snapshot", "diff", "a.json", "c.json", "--format", "json"],
+    );
+    assert_eq!(code, 7);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(j["schema"], "sinter-discover-diff/1");
+    assert_eq!(j["items"][0]["change"], "removed");
+
+    let (code, _, err) = sinter(d.path(), &["snapshot", "diff", "a.json", "other.json"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("--cross-host"), "{err}");
+    let (code, _, err) = sinter(
+        d.path(),
+        &["snapshot", "diff", "--cross-host", "a.json", "other.json"],
+    );
+    assert_eq!(code, 7, "{err}");
+
+    // --quiet and --format exclude each other; an unknown format is refused.
+    let (code, _, _) = sinter(
+        d.path(),
+        &[
+            "snapshot", "diff", "-q", "--format", "json", "a.json", "b.json",
+        ],
+    );
+    assert_eq!(code, 2);
+    let (code, _, _) = sinter(
+        d.path(),
+        &["snapshot", "diff", "--format", "yaml", "a.json", "b.json"],
+    );
+    assert_eq!(code, 2);
+    let (code, _, _) = sinter(d.path(), &["snapshot", "diff", "a.json", "absent.json"]);
+    assert_eq!(code, 2);
 }
