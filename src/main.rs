@@ -156,7 +156,9 @@ enum Command {
     /// are listed on stderr by path and reason, with a summary by reason;
     /// `sinter secrets inspect` and `sinter secrets restore-recipe` read the
     /// artifact. --snapshot and --procedure write a state snapshot and a
-    /// migration procedure.
+    /// migration procedure. The opt-in profiles unit-config and
+    /// package-config associate configuration with units and packages;
+    /// --inventory-candidate writes an inventory candidate for review.
     ///
     /// Exit: 0 written, 2 invalid or refused request, including a declined
     /// confirmation (no secret is read), 3 connection, or recording on the
@@ -198,7 +200,10 @@ struct DiscoverArgs {
     /// An absolute path to take in (repeatable; not walked recursively).
     #[arg(long = "include-path", value_name = "ABS_PATH")]
     include_path: Vec<String>,
-    /// Collectors: packages,units,accounts,files (default: all).
+    /// Collectors: packages,units,accounts,files (default: all). Opt-in:
+    /// unit-config (unit files and drop-ins of the units; needs units) and
+    /// package-config (Debian family: conffiles changed from the package,
+    /// owner of each --include-path; needs packages or files).
     #[arg(long, value_name = "LIST")]
     profile: Option<String>,
     /// Encrypted secret collection (v1.18.0 MIG): exclude (default),
@@ -239,6 +244,10 @@ struct DiscoverArgs {
     /// A migration/recovery procedure text to write (must not exist).
     #[arg(long, value_name = "FILE")]
     procedure: Option<PathBuf>,
+    /// An inventory YAML candidate for this host to write (must not exist);
+    /// never used automatically, review it before naming it with --inventory.
+    #[arg(long = "inventory-candidate", value_name = "FILE")]
+    inventory_candidate: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -5891,10 +5900,18 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
             "discover: --output is required unless --secrets-output is given or with --secrets preview",
         ));
     }
-    if preview && (a.secrets_output.is_some() || a.snapshot.is_some() || a.procedure.is_some()) {
+    if preview
+        && (a.secrets_output.is_some()
+            || a.snapshot.is_some()
+            || a.procedure.is_some()
+            || a.inventory_candidate.is_some())
+    {
         return Err(SinterError::schema(
-            "discover: --secrets preview writes no artifact, snapshot or procedure",
+            "discover: --secrets preview writes no artifact, snapshot, procedure or inventory candidate",
         ));
+    }
+    if let Some(p) = &a.inventory_candidate {
+        discover::check_new_output(p, "--inventory-candidate")?;
     }
     if let Some(o) = &a.output {
         discover::check_outputs(o)?;
@@ -5994,6 +6011,13 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
         }
     };
     let spec = resolve_request(&req, !a.no_ssh_config)?;
+    // Only the values the operator stated, never ones resolved from the SSH
+    // client configuration.
+    let inventory_request = discover::inventory_candidate::HostRequest {
+        address: req.host.clone(),
+        port: req.port,
+        user: req.user.clone(),
+    };
     let cfg = DiscoverConfig {
         profiles,
         include_paths: a.include_path.clone(),
@@ -6009,8 +6033,12 @@ fn discover_command(a: DiscoverArgs) -> Result<u8, SinterError> {
         fault: None,
         fake_target: test_fake_target(),
     };
-    if secrets.is_some() || a.snapshot.is_some() || a.procedure.is_some() {
-        return discover_all_command(&a, opts, &cfg, secrets);
+    if secrets.is_some()
+        || a.snapshot.is_some()
+        || a.procedure.is_some()
+        || a.inventory_candidate.is_some()
+    {
+        return discover_all_command(&a, opts, &cfg, secrets, inventory_request);
     }
     let Some(output) = a.output.as_deref() else {
         return Err(SinterError::schema("discover: --output is required"));
@@ -6044,6 +6072,7 @@ fn discover_all_command(
     opts: RunOptions,
     cfg: &sinter::discover::DiscoverConfig,
     secrets: Option<(sinter::collect::CollectConfig, sinter::collect::Validated)>,
+    inventory_request: sinter::discover::inventory_candidate::HostRequest,
 ) -> Result<u8, SinterError> {
     use sinter::discover;
     let mut tty = sinter::secrets_cli::TtyPrompter;
@@ -6055,13 +6084,19 @@ fn discover_all_command(
         validated: v,
         prompter: &mut tty,
     });
-    let all = discover::run_all(
+    let all = discover::run_all_with(
         opts,
         cfg,
         a.output.as_deref(),
         req,
         a.snapshot.as_deref(),
         a.procedure.as_deref(),
+        discover::ExtraOutputs {
+            inventory_candidate: a
+                .inventory_candidate
+                .as_deref()
+                .map(|p| (p, inventory_request)),
+        },
     )?;
     let mut exit = 0u8;
     if let Some(o) = &all.secrets {
@@ -6148,6 +6183,12 @@ fn discover_all_command(
     if let Some(p) = &all.procedure {
         println!(
             "discover: procedure written to {}",
+            sanitize_line(&p.display().to_string())
+        );
+    }
+    if let Some(p) = &all.inventory_candidate {
+        println!(
+            "discover: inventory candidate written to {}; not used automatically, review before use",
             sanitize_line(&p.display().to_string())
         );
     }
