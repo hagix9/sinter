@@ -5681,16 +5681,44 @@ fn tty_both() -> bool {
     unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 }
 }
 
+/// The number of leading hex digits of a digest an approver types.
+const CONFIRM_DIGITS: usize = 16;
+
+/// The line that names the confirmation value of `digest` (v1.19.0
+/// V19-UX-05): its first 16 hex digits, labelled, on a line of their own so
+/// that they can be compared and copied. Nothing is confirmed by showing it:
+/// the approver still types it. Empty for a digest too short to have one
+/// (that answer can never match).
+fn confirmation_line(what: &str, digest: &str) -> String {
+    match digest.get(..CONFIRM_DIGITS) {
+        Some(prefix) => format!(
+            "confirmation value: {} (the first {CONFIRM_DIGITS} hex digits of the {what} shown in full above)\n",
+            sanitize_line(prefix)
+        ),
+        None => String::new(),
+    }
+}
+
+/// Whether the approver's answer is the confirmation value of `digest`.
+fn confirms(answer: &str, digest: &str) -> bool {
+    digest
+        .get(..CONFIRM_DIGITS)
+        .is_some_and(|prefix| answer.trim() == prefix)
+}
+
 /// Ask for the first 16 hex digits of `digest` on the terminal.
 fn confirm_digest(rendering: &str, digest: &str) -> Result<bool, SinterError> {
     print!("{}", rendering);
-    print!("type the first 16 hex digits of the approval digest to sign: ");
+    print!("{}", confirmation_line("approval digest", digest));
+    print!(
+        "type the confirmation value (the first 16 hex digits of the approval digest) to sign: "
+    );
     std::io::Write::flush(&mut std::io::stdout()).ok();
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)
         .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
-    Ok(line.trim() == &digest[..16])
+    Ok(confirms(&line, digest))
 }
 
 /// `sinter approve --show/--sign/--cosign/--list` (ADR 0005 §4.2).
@@ -5709,6 +5737,7 @@ fn approve_tunnel(a: &ApproveArgs) -> Result<u8, SinterError> {
             eprintln!("sinter: warning: {}", w);
         }
         print!("{}", p.rendering);
+        print!("{}", confirmation_line("approval digest", &p.digest));
         println!("(shown only; nothing was signed)");
         return Ok(0);
     }
@@ -5964,14 +5993,15 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             }
         }
         let digest = req["content_digest"].as_str().unwrap_or("");
-        println!("content digest: {}", digest);
-        print!("type the first 16 hex digits of the content digest to approve: ");
+        println!("content digest: {}", sanitize_line(digest));
+        print!("{}", confirmation_line("content digest", digest));
+        print!("type the confirmation value (the first 16 hex digits of the content digest) to approve: ");
         std::io::Write::flush(&mut std::io::stdout()).ok();
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)
             .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
-        Ok(digest.len() >= 16 && line.trim() == &digest[..16])
+        Ok(confirms(&line, digest))
     })?;
     println!("approved: {}", rec["approval_id"].as_str().unwrap_or("?"));
     Ok(0)
@@ -6649,6 +6679,26 @@ fn report_status_code(status: &sinter::engine::AggregateStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_confirmation_value_is_labelled_and_still_typed() {
+        let d = "0123456789abcdef".to_string() + &"f".repeat(48);
+        let line = confirmation_line("content digest", &d);
+        assert_eq!(
+            line,
+            "confirmation value: 0123456789abcdef (the first 16 hex digits of the content digest shown in full above)\n"
+        );
+        // Showing it confirms nothing: only the exact 16 digits do.
+        assert!(confirms("0123456789abcdef\n", &d));
+        assert!(confirms("  0123456789abcdef  ", &d));
+        for wrong in ["", "0123456789abcde", "0123456789ABCDEF", &d, "yes"] {
+            assert!(!confirms(wrong, &d), "{wrong:?}");
+        }
+        // A digest too short to have a confirmation value can never match.
+        assert_eq!(confirmation_line("content digest", "abc"), "");
+        assert!(!confirms("abc", "abc"));
+        assert!(!confirms("", ""));
+    }
 
     #[test]
     fn an_explicit_format_is_noted_so_that_a_project_default_yields() {
