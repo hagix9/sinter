@@ -1003,3 +1003,167 @@ fn a_required_variable_stops_the_run_without_contact() {
     }
     assert_eq!(f.ssh_calls(), 0);
 }
+
+// --- v1.19.0 V19-UX-02: typed defaults ---------------------------------------
+
+fn ssh_log(f: &Fx) -> Vec<String> {
+    std::fs::read_to_string(f.path("fakebin/ssh.log"))
+        .map(|s| s.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn connection_defaults_yield_to_the_command_line_and_the_inventory() {
+    let f = Fx::new();
+    f.write("work/r.yaml", FREE);
+    f.write("work/web.yaml", WEB);
+    f.inventory("work/hosts.yaml");
+    // Closed loopback ports: an attempted connection is refused at once.
+    // The inventory's hosts use the first two; the defaults get others.
+    let ports = common::ClosedPorts::reserve(4);
+    let (dp, cp) = (ports.port(2).to_string(), ports.port(3).to_string());
+    f.write(
+        "work/sinter.yaml",
+        &format!("version: 1\ndefaults:\n  user: deploy\n  port: {dp}\n"),
+    );
+    // A single host: the defaults are what `ssh -G` is asked about.
+    let o = f.run(&["plan", "r.yaml", "--host", "127.0.0.1"]);
+    let log = ssh_log(&f);
+    let want = format!("-G -l deploy -p {dp} -- 127.0.0.1");
+    assert!(log.contains(&want), "{log:?}");
+    assert!(
+        text(&o.stdout).contains(&format!(
+            "defaults: user=deploy, port={dp} (defaults of the project file; an option on the command line wins, and an inventory host's own user and port)"
+        )),
+        "{}",
+        text(&o.stdout)
+    );
+    // The command line wins.
+    let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+    let o = f.run(&[
+        "plan",
+        "r.yaml",
+        "--host",
+        "127.0.0.1",
+        "-u",
+        "other",
+        "-p",
+        &cp,
+    ]);
+    let want = format!("-G -l other -p {cp} -- 127.0.0.1");
+    assert!(ssh_log(&f).contains(&want), "{:?}", ssh_log(&f));
+    assert!(
+        !text(&o.stdout).contains("defaults:"),
+        "{}",
+        text(&o.stdout)
+    );
+    // An inventory host's own user and port win over the defaults.
+    let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+    f.run(&["plan", "web.yaml", "web01", "--inventory", "hosts.yaml"]);
+    let log = ssh_log(&f);
+    let g: Vec<&String> = log.iter().filter(|l| l.starts_with("-G")).collect();
+    assert_eq!(g.len(), 1, "{log:?}");
+    assert!(g[0].starts_with("-G -l u -p "), "{log:?}");
+    assert!(!g[0].contains(&format!("-p {dp} ")), "{log:?}");
+    // --no-config drops them.
+    let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+    f.run(&[
+        "plan",
+        "r.yaml",
+        "--host",
+        "127.0.0.1",
+        "-p",
+        &cp,
+        "--no-config",
+    ]);
+    let log = ssh_log(&f);
+    assert!(log.iter().all(|l| !l.contains("deploy")), "{log:?}");
+}
+
+#[test]
+fn no_ssh_config_and_format_defaults() {
+    let f = Fx::new();
+    f.write("work/r.yaml", FREE);
+    let ports = common::ClosedPorts::reserve(1);
+    f.write(
+        "work/sinter.yaml",
+        &format!(
+            "version: 1\ndefaults:\n  no_ssh_config: true\n  format: json\n  port: {}\n",
+            ports.port(0)
+        ),
+    );
+    // JSON by default; the defaults are named in `resolved` and on stderr.
+    let o = f.run(&["validate", "r.yaml"]);
+    code(&o, 0, "json default");
+    let d = json(&o);
+    assert_eq!(d["resolved"]["defaults"]["format"], "json");
+    assert_eq!(d["resolved"]["defaults"]["no_ssh_config"], "true");
+    assert!(
+        text(&o.stderr).contains("no_ssh_config=true, format=json"),
+        "{}",
+        text(&o.stderr)
+    );
+    // An explicit --format wins, also when it names the built-in default.
+    let o = f.run(&["validate", "r.yaml", "--format", "text"]);
+    code(&o, 0, "explicit text");
+    assert!(
+        text(&o.stdout).starts_with("config: "),
+        "{}",
+        text(&o.stdout)
+    );
+    assert!(
+        text(&o.stdout).contains("no_ssh_config=true (defaults"),
+        "{}",
+        text(&o.stdout)
+    );
+    // No `ssh -G` with the no_ssh_config default.
+    let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
+    let o = f.run(&["plan", "r.yaml", "--host", "127.0.0.1"]);
+    code(&o, 3, "closed port");
+    // With JSON (the default here) the resolved lines go to stderr.
+    assert!(!text(&o.stdout).contains("config:"), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("config:"), "{}", text(&o.stderr));
+    assert!(
+        ssh_log(&f).iter().all(|l| !l.starts_with("-G")),
+        "{:?}",
+        ssh_log(&f)
+    );
+    // An invalid --format is still refused before anything else.
+    code(
+        &f.run(&["plan", "r.yaml", "--format", "yaml"]),
+        2,
+        "bad format",
+    );
+}
+
+#[test]
+fn unsafe_or_unknown_defaults_stop_every_command() {
+    let f = Fx::new();
+    f.write("work/r.yaml", FREE);
+    for (body, says) in [
+        ("defaults:\n  sudo: true\n", "defaults.sudo is not allowed"),
+        (
+            "defaults:\n  identity: /k\n",
+            "defaults.identity is not allowed",
+        ),
+        ("defaults:\n  colour: true\n", "unknown key colour"),
+        (
+            "defaults:\n  port: \"22\"\n",
+            "defaults.port must be an integer",
+        ),
+    ] {
+        f.write("work/sinter.yaml", &format!("version: 1\n{body}"));
+        for phase in ["validate", "plan", "audit", "apply"] {
+            let o = f.run(&[phase, "r.yaml", "--host", "127.0.0.1"]);
+            code(&o, 2, body);
+            assert!(
+                text(&o.stderr).contains(says),
+                "{body}: {}",
+                text(&o.stderr)
+            );
+        }
+        // --no-config still ignores the file.
+        code(&f.run(&["validate", "r.yaml", "--no-config"]), 0, body);
+    }
+    assert_eq!(f.ssh_calls(), 0);
+}
