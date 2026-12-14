@@ -288,9 +288,16 @@ fn pseudo_fs(path: &str) -> bool {
 /// Privileged locations listed first under "NEW PRIVILEGED PATHS" (design
 /// §8.4, R1 M-5).
 pub(crate) fn privileged_path(path: &str) -> bool {
+    privileged_root(path).is_some()
+}
+
+/// The privileged location (design §8.4, R1 M-5) `path` lies at or below, as
+/// a fixed label: plan names it in a typed warning (V19-MIG-20 F-13) without
+/// showing the path itself.
+pub(crate) fn privileged_root(path: &str) -> Option<&'static str> {
     let base = path.rsplit('/').next().unwrap_or(path);
     if base.starts_with("authorized_keys") {
-        return true;
+        return Some("authorized_keys*");
     }
     for r in [
         "/root",
@@ -305,17 +312,20 @@ pub(crate) fn privileged_path(path: &str) -> bool {
         "/etc/profile.d",
     ] {
         if cf::is_at_or_below(path, r) {
-            return true;
+            return Some(r);
         }
     }
     // /etc/cron* and /etc/ld.so.* (prefix of the component below /etc).
     if let Some(rest) = path.strip_prefix("/etc/") {
         let first = rest.split('/').next().unwrap_or("");
-        if first.starts_with("cron") || first.starts_with("ld.so.") {
-            return true;
+        if first.starts_with("cron") {
+            return Some("/etc/cron*");
+        }
+        if first.starts_with("ld.so.") {
+            return Some("/etc/ld.so.*");
         }
     }
-    false
+    None
 }
 
 /// Path-based class at restore: the one path rule of collection

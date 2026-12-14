@@ -197,6 +197,61 @@ fn file_res(content: &str, extra: &str) -> String {
     )
 }
 
+/// V19-MIG-20 F-13 (design §8.4 "plan repeats the list", MIG-E audit C L-4):
+/// plan names every changing entry below a privileged location with a typed
+/// warning (fixed root label, never the path), shown without --verbose and
+/// also for a sensitive resource; an unchanged or ordinary entry has none.
+#[test]
+fn plan_repeats_the_privileged_entries_as_typed_warnings() {
+    use crate::result::PublicWarning;
+    let fx = fx();
+    fx.put("k.age", b"sinter-synthetic-test key\n");
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_fs_dir("/etc")
+        .with_fs_dir("/etc/sudoers.d")
+        .with_fs_dir("/srv")
+        .with_fs_file("/etc/cron.d/same", "x\n");
+    let r = fx.recipe(
+        "resources:\n  - id: s\n    type: file\n    sensitive: true\n    with:\n      path: /etc/sudoers.d/90-secretname\n      content: { secret: secrets/k.age }\n      owner: root\n      group: root\n      mode: \"0440\"\n  - id: d\n    type: directory\n    with:\n      path: /etc/cron.d\n      owner: root\n      group: root\n      mode: \"0755\"\n  - id: o\n    type: file\n    with:\n      path: /srv/app.conf\n      content: \"x\\n\"\n      owner: root\n      group: root\n      mode: \"0644\"\n",
+    );
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    assert_ne!(res(&rep, "s").change, Change::None, "{}", text(&rep));
+    assert_eq!(
+        res(&rep, "s").warnings,
+        vec![PublicWarning::PrivilegedPath {
+            root: "/etc/sudoers.d"
+        }]
+    );
+    assert!(res(&rep, "o").warnings.is_empty());
+    let out = render(&rep, crate::output::OutputFormat::Text, false);
+    assert!(
+        out.contains("WARNING: privileged path: this resource creates, replaces or removes a path below /etc/sudoers.d"),
+        "{out}"
+    );
+    assert!(!out.contains("90-secretname"), "{out}");
+    let j = render(&rep, crate::output::OutputFormat::Json, false);
+    assert!(
+        j.contains("\"privileged_root\": \"/etc/sudoers.d\"")
+            || j.contains("\"privileged_root\":\"/etc/sudoers.d\""),
+        "{j}"
+    );
+    assert!(!j.contains("90-secretname"), "{j}");
+    // A user with a membership-relevant group.
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: newadm\n      uid: 1600\n      groups: [wheel]\n",
+    );
+    let t = t.with_group("wheel", 10);
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    assert_ne!(res(&rep, "u").change, Change::None, "{}", text(&rep));
+    assert_eq!(
+        res(&rep, "u").warnings,
+        vec![PublicWarning::PrivilegedAccount { group: "wheel" }],
+        "{}",
+        text(&rep)
+    );
+}
+
 #[test]
 fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
     let fx = fx();

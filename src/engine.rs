@@ -2077,6 +2077,11 @@ impl Engine {
             ));
         match outcome {
             Ok(mut r) => {
+                // V19-MIG-20 F-13: plan and apply repeat the privileged
+                // entries of a restore recipe (design §8.4), for any recipe.
+                if r.change != Change::None {
+                    r.warnings.extend(privileged_warnings(res));
+                }
                 // FS-0d: packages, users and groups can only be changed by
                 // root. Say so in plan when the target user is not root and
                 // `--sudo` was not given. A note only: plan neither runs sudo
@@ -2887,6 +2892,53 @@ fn changefield(c: Option<bool>) -> Value {
         Some(b) => Value::Bool(b),
         None => Value::Null,
     }
+}
+
+/// The typed privileged-entry warnings of one resource that changes
+/// (V19-MIG-20 F-13, design §8.4): a `file`, `directory` or `link` below a
+/// privileged location, or a `user` whose literal `group` / `groups` name a
+/// membership-relevant group. Built only from fixed labels.
+fn privileged_warnings(res: &FrozenResource) -> Vec<crate::result::PublicWarning> {
+    use crate::result::PublicWarning;
+    let mut out = Vec::new();
+    match res.type_.as_str() {
+        "file" | "directory" | "link" => {
+            if let Some(root) = res
+                .path
+                .as_deref()
+                .and_then(crate::restore_recipe::privileged_root)
+            {
+                out.push(PublicWarning::PrivilegedPath { root });
+            }
+        }
+        "user" => {
+            let mut names: Vec<&str> = Vec::new();
+            if let Some(Value::Str(g)) = res.with.get("group") {
+                names.push(g);
+            }
+            if let Some(Value::List(l)) = res.with.get("groups") {
+                for v in l {
+                    if let Value::Str(g) = v {
+                        names.push(g);
+                    }
+                }
+            }
+            for n in names {
+                if let Some(group) = crate::operate::policy::PRIVILEGED_GROUPS
+                    .iter()
+                    .copied()
+                    .find(|g| *g == n)
+                {
+                    let w = PublicWarning::PrivilegedAccount { group };
+                    if !out.contains(&w) {
+                        out.push(w);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 #[cfg(test)]
