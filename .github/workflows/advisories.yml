@@ -1,7 +1,8 @@
 name: Dependency advisories
 
-# Checks both Cargo lockfiles against OSV.dev, which carries GitHub-reviewed
-# and RustSec advisories. No path filter: a new advisory can affect unchanged
+# Checks the Cargo lockfiles and the documentation site's npm lockfile against
+# OSV.dev, which carries GitHub-reviewed and RustSec advisories. The lockfile
+# list lives in release/osv-scan.sh, shared with release/verify-local.sh. No path filter: a new advisory can affect unchanged
 # dependencies. The weekly run covers weeks without commits; GitHub disables
 # scheduled workflows in public repositories after 60 days without activity.
 on:
@@ -22,7 +23,7 @@ defaults:
 
 jobs:
   osv-scan:
-    name: OSV scan (Cargo.lock, gateway/Cargo.lock)
+    name: OSV scan (Cargo.lock, gateway/Cargo.lock, docs-site/package-lock.json)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -52,13 +53,11 @@ jobs:
             exit 1
           fi
           chmod +x "$bin"
-          # Only the exit status decides. On a network or data failure the
-          # printed summary can still say "0 known vulnerabilities", so the
-          # output is never parsed.
-          status=0
-          "$bin" scan source --lockfile Cargo.lock --lockfile gateway/Cargo.lock || status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "::error::osv-scanner exited with status $status (1: advisory found or exception expired; other: scanner or data error, no security conclusion)"
+          # Only the exit status decides (release/osv-scan.sh never parses the
+          # output: on a network or data failure the printed summary can still
+          # say "0 known vulnerabilities").
+          if ! release/osv-scan.sh "$bin"; then
+            echo "::error::dependency advisory scan failed (advisory found, exception expired, or scanner/data error)"
             exit 1
           fi
 
