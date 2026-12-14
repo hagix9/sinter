@@ -845,7 +845,7 @@ changed, and a signed or local approval does not lift it.
 
 ## Restore fields (*v1.18.0+*)
 
-*Not released yet (v1.18.0 development line).* `sinter secrets
+*Released in v1.18.0.* The expiry fence that `password_locked` and `password_aging` need is refused on the published linux-x86_64 binary on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)). `sinter secrets
 restore-recipe` writes candidate recipes that use these fields (see
 [Migration and recovery](/en/guides/migration/)); they can also be written by
 hand. Each accepts only a literal (no `{{ }}`), so the value that runs is the

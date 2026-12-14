@@ -296,7 +296,7 @@ candidate is not applied anywhere. Review it, then run `validate`, `plan` and
 
 ### Encrypted collection (*v1.18.0+*)
 
-*Not released yet (v1.18.0 development line).* With `--secrets encrypt`,
+*Released in v1.18.0. On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)).* With `--secrets encrypt`,
 discover also collects the files, directories and password hashes you name
 into one age-encrypted artifact for migration and recovery. The procedure,
 the safety rules and the restore side are described in
@@ -374,7 +374,7 @@ Two interactions with the commands above:
 - On `plan`, `apply` and `audit`, `--identity` is an **SSH** private key and is
   never used for secrets; secrets use `SINTER_IDENTITY`, the default identity
   file, or a repository `identity.age`.
-- `inspect` and `restore-recipe` (*v1.18.0+, not released*) read an
+- `inspect` and `restore-recipe` (*v1.18.0+*) read an
   artifact written by [encrypted collection](#encrypted-collection-v1180).
   Both are offline (no host is contacted). `inspect` without `--identity`
   shows the sidecar, the age header and the ciphertext SHA-256; with it, the

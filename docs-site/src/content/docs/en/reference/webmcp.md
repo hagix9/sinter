@@ -50,7 +50,7 @@ server (`sinter mcp`) is a separate, explicitly documented feature: see
 They cannot run `sinter discover`, collect, decrypt or restore secrets, or
 read an encrypted collection artifact. Encrypted collection and restore
 (`sinter discover --secrets`, `sinter secrets inspect` and `restore-recipe`,
-v1.18.0+, not released) are local CLI commands run by an administrator on the
+v1.18.0+) are local CLI commands run by an administrator on the
 controller; they are not available through Documentation WebMCP, Core MCP,
 `sinter serve` or the tunnel (see
 [Migration and recovery](/en/guides/migration/)).

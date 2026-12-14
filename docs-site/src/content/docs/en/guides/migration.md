@@ -3,7 +3,7 @@ title: Migration and recovery (encrypted collection and restore)
 description: Collect selected files, directories and password hashes from an existing server into one age-encrypted artifact with sinter discover, and restore them onto the same or another server with sinter secrets restore-recipe, plan, apply and audit.
 ---
 
-*New in v1.18.0 (not released yet; the v1.18.0 development line).* Encrypted
+*New in v1.18.0 (released). On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS; see [Supported platforms](#supported-platforms).* Encrypted
 collection and restore take an existing server under Sinter's management and
 move what it needs — configuration, application secrets, SSH user keys,
 selected password hashes and, for the same server only, its SSH host keys —

@@ -216,7 +216,7 @@ compliant または drift です。そこにあるシンボリックリンクや
 
 ### 暗号化収集（*v1.18.0 から*）
 
-*未公開（v1.18.0 の開発ライン）。* `--secrets encrypt` を付けると、discover は指定した
+*v1.18.0 で公開。公開している linux-x86_64 版では、暗号化収集と失効の柵は、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。* `--secrets encrypt` を付けると、discover は指定した
 ファイル、ディレクトリ、パスワードハッシュも、移行と復旧のための 1 つの age 暗号化成果物に
 収集します。手順、安全上の規則、復元側は [移行と復旧](/ja/guides/migration/) にあります。
 
@@ -282,7 +282,7 @@ sinter secrets restore-recipe <ARTIFACT.age> --identity <PATH> --target-host <LA
 その受信者を表示します。動作、identity の探索、`list` の出力契約、
 終了コードは [sinter secrets](/ja/reference/secrets/) に記載しています。
 
-`inspect` と `restore-recipe`（*v1.18.0 から、未公開*）は、[暗号化収集](#暗号化収集v1180-から)
+`inspect` と `restore-recipe`（*v1.18.0 から*）は、[暗号化収集](#暗号化収集v1180-から)
 で書いた成果物を読みます。どちらもオフラインで、ホストには接続しません。`inspect` は
 `--identity` なしでは sidecar、age ヘッダ、暗号文の SHA-256 を表示し、ありではメモリ上で
 復号・検証してエントリとアカウントの表を表示します（内容とハッシュは出しません）。

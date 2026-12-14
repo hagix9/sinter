@@ -24,8 +24,8 @@ sinter secrets decrypt [-i, --identity IDENTITY] <FILE>
 sinter secrets list [--format text|json] [--recipe FILE ...] [PATH ...]
 sinter secrets keygen -o, --output OUT [--passphrase]
 sinter secrets keygen -y IDENTITY
-sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          (v1.18.0+, not released)
-sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    (v1.18.0+, not released)
+sinter secrets inspect ARTIFACT.age [--identity IDENTITY] [--format text|json]          (v1.18.0+)
+sinter secrets restore-recipe ARTIFACT.age --identity IDENTITY ...                    (v1.18.0+)
 ```
 
 These are the complete flag sets; the short and long forms shown are the only
@@ -384,7 +384,7 @@ keys or full recipients.
 
 ## Encrypted collection artifacts (*v1.18.0+*)
 
-*Not released yet (v1.18.0 development line).* `sinter discover --secrets
+*Released in v1.18.0. On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)).* `sinter discover --secrets
 encrypt` writes one standard age file (X25519 recipients) whose plaintext is a
 Sinter container (`sinter-collect/1`), plus a plaintext sidecar
 `<file>.age.meta.json` (artifact id, recipients, ciphertext SHA-256; no host,

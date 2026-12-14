@@ -775,7 +775,7 @@ resources:
 
 ## 復元用のフィールド（*v1.18.0 から*）
 
-*未公開（v1.18.0 の開発ライン）。* `sinter secrets restore-recipe` が書くレシピ候補は
+*v1.18.0 で公開。* `password_locked` と `password_aging` に必要な失効の柵は、公開している linux-x86_64 版では、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。 `sinter secrets restore-recipe` が書くレシピ候補は
 これらのフィールドを使います（[移行と復旧](/ja/guides/migration/) を参照）。手で書くことも
 できます。どれもリテラルだけを受け付け（`{{ }}` は不可）、書いた値がそのまま使われます。
 
