@@ -674,11 +674,13 @@ fn dpkg_owner_parser() {
 fn rpm_hosts_get_no_package_config_and_no_rpm_command() {
     assert!(
         RPM_FORM_MEASURED.is_empty(),
-        "RPM_FORM_MEASURED stays empty in batch 1"
+        "RPM_FORM_MEASURED stays empty until the Owner-approved measurement"
     );
-    for measured in [false, true] {
-        TEST_RPM_MEASURED.with(|c| c.set(measured));
-        let mut t = FakeTarget::rocky10().as_root().with_fake_fs();
+    // Batch 2: the RPM association exists but is gated; with the gate off
+    // (every OS version today) nothing runs. The enabled path is tested in
+    // `discover_b2_tests.rs` with a test-only measured tuple.
+    for t in [FakeTarget::rocky9(), FakeTarget::rocky10()] {
+        let mut t = t.as_root().with_fake_fs();
         t.dnf_probe_output = Some(out(0, "httpd\n", ""));
         let (d, log) = collect(
             t,
@@ -687,12 +689,16 @@ fn rpm_hosts_get_no_package_config_and_no_rpm_command() {
                 &["/etc/motd"],
             ),
         );
-        TEST_RPM_MEASURED.with(|c| c.set(false));
-        assert!(d
-            .unsupported
-            .iter()
-            .any(|u| u.kind == "profile" && u.key == "package-config"));
+        assert!(d.unsupported.iter().any(|u| u.kind == "profile"
+            && u.key == "package-config"
+            && u.reason.contains("not enabled yet")
+            && u.reason.contains("not measured")
+            && u.reason.contains("--include-path")));
         assert!(d.associations.is_empty());
+        assert!(d
+            .warnings
+            .iter()
+            .any(|w| w.contains("does not mean that nothing changed")));
         assert!(!log.iter().any(|c| {
             let p = c.program.rsplit('/').next().unwrap_or("");
             p == "rpm" || p == "dpkg-query" || p == "debsums"

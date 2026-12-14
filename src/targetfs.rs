@@ -57,6 +57,17 @@ pub(crate) enum DiscoverQuery {
     /// v1.19.0 MIG-03: `dpkg-query -W -f=${Conffiles}\n -- <package>` (the
     /// configuration files of one package and their recorded MD5).
     DpkgConffiles(String),
+    /// v1.19.0 batch 2 MIG-03 (RPM side): `rpm -qf --qf '%{NAME}\n' --
+    /// <path>` (owner of one path; rpmdb read only). Used only on a
+    /// measured OS version (`RPM_FORM_MEASURED`).
+    RpmOwner(String),
+    /// v1.19.0 batch 2 MIG-03 (RPM side): `rpm -qc -- <package>` (the
+    /// configuration files of one installed package). Measured versions only.
+    RpmConfigFiles(String),
+    /// v1.19.0 batch 2 MIG-03 (RPM side): `rpm -V --nodeps --noscripts
+    /// --nomtime -- <package>` (which files differ from the package; no
+    /// scriptlet runs, nothing is written). Measured versions only.
+    RpmVerify(String),
 }
 
 impl DiscoverQuery {
@@ -76,6 +87,39 @@ impl DiscoverQuery {
             .map(|s| s.to_string())
             .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The full fixed argv of an rpm query (program first), or `None` when
+    /// the query is not an rpm form or its operand is not one Sinter sends:
+    /// a path must pass [`crate::discover::valid_include_path`] and hold no
+    /// glob character, a package name must pass
+    /// [`crate::discover::valid_package_name`]. Only read-only forms exist
+    /// (no `-i`, `-U`, `-e`, `--rebuilddb`, `--setperms`, scripts off for
+    /// `-V`).
+    pub(crate) fn rpm_argv(&self) -> Option<Vec<String>> {
+        let v = |a: &[&str], operand: &str| {
+            let mut out: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            out.push("--".into());
+            out.push(operand.to_string());
+            out
+        };
+        match self {
+            DiscoverQuery::RpmOwner(path) => (crate::discover::valid_include_path(path)
+                && !path.contains(['*', '?', '[', ']']))
+            .then(|| v(&["/usr/bin/rpm", "-qf", "--qf", "%{NAME}\\n"], path)),
+            DiscoverQuery::RpmConfigFiles(name) => {
+                crate::discover::valid_package_name(name).then(|| v(&["/usr/bin/rpm", "-qc"], name))
+            }
+            DiscoverQuery::RpmVerify(name) => {
+                crate::discover::valid_package_name(name).then(|| {
+                    v(
+                        &["/usr/bin/rpm", "-V", "--nodeps", "--noscripts", "--nomtime"],
+                        name,
+                    )
+                })
+            }
+            _ => None,
         }
     }
 }
@@ -2393,6 +2437,16 @@ impl TargetFs {
                         name.clone(),
                     ],
                 )
+            }
+            DiscoverQuery::RpmOwner(_)
+            | DiscoverQuery::RpmConfigFiles(_)
+            | DiscoverQuery::RpmVerify(_) => {
+                let Some(argv) = q.rpm_argv() else {
+                    return Err(SinterError::apply(
+                        "internal error: not a discover rpm operand",
+                    ));
+                };
+                ("/usr/bin/rpm", argv[1..].to_vec())
             }
             DiscoverQuery::Read(path) => {
                 if !crate::discover::valid_include_path(path) {
