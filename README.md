@@ -239,6 +239,13 @@ sinter apply nginx.yaml --inventory hosts.yaml
   needed for an `inventory.yaml`. Two of them in those places (a `hosts.yaml` next
   to an `inventory.yaml` too, or an Ansible `inventory.yml`) are an error: name the
   one to use with `--inventory` or in `sinter.yaml`.
+- Since v1.19.0: `sinter apply site.yaml @all` selects every inventory host;
+  only the literal `@all` does (no selector, `all` or `@ALL` never means every
+  host), and it is refused when the inventory has a group named `all`. A
+  project file's `defaults` can set `user`, `port`, `no_ssh_config`, `format`,
+  `verbose` and `strict_vars`; an option on the command line wins, and an
+  inventory host's own `user` and `port` win over `defaults`. `--sudo`,
+  approvals, keys and host selection cannot be defaults.
 - Since v1.12.0: `recipe_vars` in the project file gives each recipe
   its own variables files, so a recipe gets only the values written for it and a run
   no longer warns about variables of other recipes.
@@ -349,6 +356,15 @@ expiry fence refuse every OS and architecture that is not measured, and the
 released artifact is x86_64 only, so with the released binary they are refused
 on every supported platform (`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
 guide.
+
+Since v1.19.0: `sinter snapshot verify|explain|render` checks, summarizes and
+turns a `discover --snapshot` file into a candidate recipe without contacting
+any host, and `discover` gains the opt-in profiles `unit-config` (unit files
+and administrator drop-ins) and `package-config` (Debian and Ubuntu: conffiles
+changed from their package) and `--inventory-candidate`. On the Red Hat family
+no package list is collected and `package-config` is unsupported. The tutorial
+"Bring an existing server under Sinter" walks through discover, review, plan,
+apply and audit.
 
 Also since v1.2.0: `sinter secrets encrypt | decrypt | list`
 encrypts secret files in the standard age format (recipients or a terminal-only
