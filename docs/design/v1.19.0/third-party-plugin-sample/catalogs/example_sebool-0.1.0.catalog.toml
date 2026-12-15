@@ -1,0 +1,44 @@
+# DESIGN SAMPLE ONLY (ADR 0011, docs/design/v1.19.0/third-party-plugins.md).
+# Not a Sinter plugin, not reviewed, not measured on any host, not embedded,
+# not installed. The exit codes and output lines below are illustrative.
+# Sinter v1.19.0 refuses this catalog even when pinned in trust.toml
+# (it is not a reviewed first-party catalog; DESIGN 38.4).
+format = 1
+id = "example_sebool"
+version = "0.1.0"
+
+[[op]]
+id = "selinux_enabled"
+class = "observe"
+program = "/usr/sbin/selinuxenabled"
+argv = []
+timeout_secs = 10
+exit = { "0" = "enabled", "1" = "disabled" }
+
+[[op]]
+id = "boolean_value"
+class = "observe"
+program = "/usr/sbin/getsebool"
+argv = ["--", "{boolean}"]
+timeout_secs = 30
+slots = { boolean = { class = "ident", max_len = 64 } }
+exit = { "0" = "ok" }
+stdout_map = { "{boolean} --> on" = "on", "{boolean} --> off" = "off" }
+
+[[op]]
+id = "set_on_persistent"
+class = "mutate"
+program = "/usr/sbin/setsebool"
+argv = ["-P", "--", "{boolean}", "on"]
+timeout_secs = 120
+slots = { boolean = { class = "ident", max_len = 64 } }
+exit = { "0" = "ok" }
+
+[[op]]
+id = "set_off_persistent"
+class = "mutate"
+program = "/usr/sbin/setsebool"
+argv = ["-P", "--", "{boolean}", "off"]
+timeout_secs = 120
+slots = { boolean = { class = "ident", max_len = 64 } }
+exit = { "0" = "ok" }
