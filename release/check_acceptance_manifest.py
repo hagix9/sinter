@@ -328,7 +328,7 @@ RULES = [
         r"(?i)\b(?:host(?:name)?|server|node|ssh|(?:built|running|executed|connected)\s+(?:on|to|at))"
         r"\s+(?:[A-Za-z0-9_.-]+@)?([A-Za-z][A-Za-z0-9-]*)(?![\w.@])"), 1, "host-token"),
     ("hostname", re.compile(r"\bLinux ([A-Za-z0-9][A-Za-z0-9.-]*) \d+\.\d+\.\d+"), 1, "host"),
-    ("username", re.compile(r"\b([a-z_][a-z0-9_-]*)@[A-Za-z0-9][A-Za-z0-9.-]*:[~/]"), 1, "user"),
+    ("username", re.compile(r"\b([A-Za-z_][A-Za-z0-9_-]*)@[A-Za-z0-9][A-Za-z0-9.-]*:[~/]"), 1, "user"),
     ("username", re.compile(r"(?i)\b(?:user(?:name)?|login|owner)" + _V + r"([A-Za-z_][A-Za-z0-9_.-]*)"), 1, "user"),
     ("username", re.compile(r"\b[ug]id=\d+\(([^)\s]+)\)"), 1, "user"),
     ("username", re.compile(r"--user[= ]([A-Za-z_][A-Za-z0-9_.-]*)"), 1, "user"),

@@ -79,7 +79,8 @@ subs = [(re.compile(re.escape(v)), rep) for v, rep in literals] + local + [
     (re.compile(r"--zone[= ][A-Za-z0-9._:-]+"), "--zone <zone>"),
     # user names other than the documented default system accounts
     (re.compile(r"\buid=\d+\((?!root\b|nobody\b|sinter\b|ubuntu\b|rocky\b|almalinux\b|cloud-user\b|ec2-user\b)([^)\s]+)\)"), "uid=<user>"),
-    (re.compile(r"\b([a-z_][a-z0-9_-]*)@[A-Za-z0-9][A-Za-z0-9.-]*:[~/]"), r"<user>@<target>:~"),
+    # (account names may contain ASCII upper case since v1.19.0)
+    (re.compile(r"\b([A-Za-z_][A-Za-z0-9_-]*)@[A-Za-z0-9][A-Za-z0-9.-]*:[~/]"), r"<user>@<target>:~"),
     # machine-specific paths (a volume name may contain blanks: mask up to the
     # next path separator or the end of the line)
     # (written with groups so that this published file holds no path-shaped

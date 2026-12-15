@@ -963,6 +963,8 @@ SENSITIVE = {
     "uname hostname": "Linux fixture-host-7 5.14.0-570.el9.x86_64 #1 SMP",
     "username": "user=fixture-user",
     "uid username": "uid=1001(fixtureuser) gid=1001(fixtureuser)",
+    # v1.19.0: an account name with ASCII upper case before "@host:~"
+    "upper-case username": "copied to FixtureAdmin@fixturebox:~/x",
     "cloud project id": "project: fixture-proj-123456",
     "cloud resource path": "projects/fixture-proj-123456/zones/z1/instances/i1",
     "home path": "cwd /home/fixtureuser/sinter",

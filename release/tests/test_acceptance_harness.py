@@ -581,6 +581,19 @@ class Sanitizer(HarnessCase):
         for kept in ["label rocky9 stays", "12:34:56", "::1", "<target>", "<project>", "<zone>"]:
             self.assertIn(kept, out)
 
+    def test_upper_case_account_names_are_masked(self):
+        # v1.19.0: account names may contain ASCII upper case; a log line
+        # with one must not leave the name behind.
+        text = ("scp OpsAdmin@fixturebox:~/x done\n"
+                "copy to FIXTUREADMIN@fixturebox:/tmp/y\n"
+                "and fixtureuser@fixturebox:~/z\n")
+        p = self.sanitize(text)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = read(self.sanitized)
+        for leaked in ["OpsAdmin", "FIXTUREADMIN", "fixtureuser"]:
+            self.assertNotIn(leaked, out)
+        self.assertEqual(out.count("<user>@<target>:~"), 3, out)
+
     def test_check_lines_naming_hostname_are_kept(self):
         kept = ["== check v116-hostname ok", "== check v116-hostname FAIL",
                 "== check v116-hostname NOT_APPLICABLE reason"]
