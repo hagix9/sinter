@@ -1027,3 +1027,136 @@ fn install_under_a_default_acl_still_gives_private_modes() {
     let o = sinter_home(&["plugin", "verify", "firewalld@0.2.0"], home, None);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 G PIN-4 / PIN-5 (G-IMPL-PLAN-R4 §3): the CLI surface of the
+// planned third-party tier does not exist yet.
+// ---------------------------------------------------------------------------
+
+/// PIN-4 (pre-G behaviour): `sinter plugin install` takes only `ID@VERSION`.
+/// A local archive path (`./x.tar.gz`, even when the file exists), a bare
+/// archive name (`x.tar`), a `github:` source and a URL are refused with
+/// exit 2 before any root is created, and the archive is not changed.
+/// Expected to change at stage S5: the first two become the package install
+/// path; `github:` and URLs stay exit 2 with a new message.
+#[test]
+fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let work = d.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let archive = b"not a real archive\n";
+    std::fs::write(work.join("x.tar.gz"), archive).unwrap();
+    std::fs::write(work.join("x.tar"), archive).unwrap();
+    let root = d.path().join("root");
+    for src in [
+        "./x.tar.gz",
+        "x.tar",
+        "github:o/r@1.0.0",
+        "https://example.invalid/r@1.0.0",
+    ] {
+        for extra in [&[][..], &["--plugin-root", root.to_str().unwrap()][..]] {
+            let mut args = vec!["plugin", "install", src, "--yes"];
+            args.extend_from_slice(extra);
+            let o = Command::new(env!("CARGO_BIN_EXE_sinter"))
+                .args(&args)
+                .current_dir(&work)
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(2), "{:?}: {}", args, text(&o));
+            assert!(
+                text(&o).contains("a plugin is named ID@VERSION"),
+                "{:?}: {}",
+                args,
+                text(&o)
+            );
+            assert!(!home.join(".config").exists(), "{:?}", args);
+            assert!(!root.exists(), "{:?}", args);
+        }
+    }
+    assert_eq!(std::fs::read(work.join("x.tar.gz")).unwrap(), archive);
+    assert_eq!(std::fs::read(work.join("x.tar")).unwrap(), archive);
+    let mut left: Vec<_> = std::fs::read_dir(&work)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["x.tar", "x.tar.gz"]);
+}
+
+/// PIN-5 (pre-G behaviour): the flags and subcommands of the planned
+/// third-party tier are refused by the argument parser (exit 2, nothing
+/// created): `--dev-plugins`, `--unsigned`, `--keep-mutate`,
+/// `plugin update`, `plugin permit`, `plugin unpermit`, `plugin publisher`.
+/// Expected to change at S4 (`--dev-plugins` on the loading commands), S5
+/// (`install --unsigned`, `--dev-plugins` on install/remove/list/verify)
+/// and S6 (`update`, `--keep-mutate`, `permit`, `unpermit`, `publisher`).
+/// `--dev-plugins` on `serve`, `runner` and `mcp` is expected to stay
+/// refused unchanged.
+#[test]
+fn g_pin5_the_third_party_flags_and_subcommands_do_not_exist() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("r.yml");
+    std::fs::write(&r, PLUGIN_RECIPE).unwrap();
+    let r = r.to_str().unwrap();
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["validate", r, "--dev-plugins"],
+        vec!["plan", r, "--host", "h.invalid", "--dev-plugins"],
+        vec!["apply", r, "--host", "h.invalid", "--dev-plugins"],
+        vec!["audit", r, "--host", "h.invalid", "--dev-plugins"],
+        vec!["plugin", "list", "--dev-plugins"],
+        vec!["plugin", "verify", "firewalld@0.2.0", "--dev-plugins"],
+        vec![
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--yes",
+            "--dev-plugins",
+        ],
+        vec![
+            "plugin",
+            "remove",
+            "firewalld@0.2.0",
+            "--yes",
+            "--dev-plugins",
+        ],
+        vec![
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--yes",
+            "--unsigned",
+        ],
+        vec![
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--yes",
+            "--keep-mutate",
+        ],
+        vec!["plugin", "update", "firewalld@0.2.0", "--yes"],
+        vec!["plugin", "permit", "firewalld@0.2.0", "add_port_runtime"],
+        vec!["plugin", "unpermit", "firewalld@0.2.0", "add_port_runtime"],
+        vec!["plugin", "publisher", "list"],
+        vec!["serve", "--dev-plugins"],
+        vec!["runner", "--dev-plugins"],
+        vec!["mcp", "--dev-plugins"],
+    ];
+    for args in cases {
+        let o = sinter_home(&args, d.path(), None);
+        assert_eq!(o.status.code(), Some(2), "{:?}: {}", args, text(&o));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("unexpected argument") || err.contains("unrecognized subcommand"),
+            "{:?}: {}",
+            args,
+            err
+        );
+        assert!(o.stdout.is_empty(), "{:?}", args);
+        assert!(!d.path().join(".config").exists(), "{:?}", args);
+    }
+}

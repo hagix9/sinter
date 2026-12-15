@@ -317,3 +317,198 @@ fn g_the_design_sample_manifest_matches_its_files() {
     assert_eq!(m["package"]["id"].as_str(), Some("example_sebool"));
     assert!(bundle::embedded(FIRST_PARTY_BUNDLE, "example_sebool", "0.1.0").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 G PIN-1..PIN-3 (G-IMPL-PLAN-R4 §3): the loader reads only
+// `trust.toml`, `plugins/` and `catalogs/` of the root. Files that the
+// planned third-party tier will introduce (`third-party.toml`, `dev/`,
+// `publishers`) are not read today and change nothing that is accepted.
+// ---------------------------------------------------------------------------
+
+/// A root holding the first-party firewalld 0.2.0 catalog and the other
+/// author's plugin over it, pinned in `trust.toml` (loads today, see
+/// `g_a_hand_pinned_plugin_of_another_author_over_a_first_party_catalog_loads_today`).
+fn acme_root() -> Fx {
+    let e = bundle::embedded(FIRST_PARTY_BUNDLE, "firewalld", "0.2.0").expect("embedded");
+    let f = fx();
+    f.put("catalogs/firewalld-0.2.0.catalog.toml", e.catalog);
+    f.put(
+        "plugins/acme_fw-1.0.0.plugin.toml",
+        OTHER_AUTHOR_PLUGIN.as_bytes(),
+    );
+    f.trust(&trust_entry(
+        "firewalld",
+        "0.2.0",
+        e.catalog_sha256,
+        r#"["state", "zone_defined", "query_port_runtime"]"#,
+        r#"["add_port_runtime"]"#,
+        "acme_fw",
+        "1.0.0",
+        &sha256_hex(OTHER_AUTHOR_PLUGIN.as_bytes()),
+    ));
+    f
+}
+
+/// A `third-party.toml` in the proposed schema (G-DESIGN-R4-DELTA §2.2)
+/// that pins the design sample with all four parts of its approval.
+fn third_party_toml_for_sample() -> String {
+    let key = "ab".repeat(32);
+    let csha = sha256_hex(SAMPLE_CATALOG.as_bytes());
+    let psha = sha256_hex(SAMPLE_PLUGIN.as_bytes());
+    format!(
+        "format = 1\ngeneration = 1\n\n[[publisher_key]]\npublisher = \"example-dev\"\nkey = \"{key}\"\npubkey = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample\"\nstate = \"active\"\n\n[[package]]\nid = \"example_sebool\"\nversion = \"0.1.0\"\npublisher = \"example-dev\"\nkey = \"{key}\"\ncatalog_sha256 = \"{csha}\"\nplugin_sha256 = \"{psha}\"\nplugin_format = 1\n\n[[catalog_approval]]\nid = \"example_sebool\"\nversion = \"0.1.0\"\ncatalog_sha256 = \"{csha}\"\nkey = \"{key}\"\nattested_observe = {SAMPLE_OBSERVE}\n\n[[mutate_grant]]\nid = \"example_sebool\"\nversion = \"0.1.0\"\ncatalog_sha256 = \"{csha}\"\nkey = \"{key}\"\nops = [{{ op = \"set_on_persistent\", def_sha256 = \"{csha}\" }}]\ngranted_by = \"install\"\n"
+    )
+}
+
+/// Load with the production registries, recording every file name the
+/// loader opens (the existing `after_open` seam).
+fn load_recording(f: &Fx, enabled: &[PluginRef]) -> (Result<PluginSet>, Vec<String>) {
+    let mut opened = Vec::new();
+    let res = load_with(
+        &f.open().unwrap(),
+        enabled,
+        FIRST_PARTY_CATALOGS,
+        &mut |n| opened.push(n.to_string()),
+    );
+    (res, opened)
+}
+
+/// PIN-1 (pre-G behaviour): a plugin pinned only in a root-level
+/// `third-party.toml` (proposed schema, with its files in place) is refused
+/// as "not trusted (no entry in the trust file)"; the loader reads only
+/// `trust.toml`. Expected to change at stage S4 (the loader's third-party
+/// tier admits a full four-part match), an intended change.
+#[test]
+fn g_pin1_a_plugin_pinned_only_in_third_party_toml_is_not_trusted() {
+    let f = acme_root();
+    f.put(
+        "catalogs/example_sebool-0.1.0.catalog.toml",
+        SAMPLE_CATALOG.as_bytes(),
+    );
+    f.put(
+        "plugins/example_sebool-0.1.0.plugin.toml",
+        SAMPLE_PLUGIN.as_bytes(),
+    );
+    let tp = f.root.join("third-party.toml");
+    std::fs::write(&tp, third_party_toml_for_sample()).unwrap();
+    mode(&tp, 0o600);
+
+    let (res, opened) = load_recording(&f, &[r("example_sebool", "0.1.0")]);
+    let Err(e) = res else {
+        panic!("a plugin pinned only in third-party.toml must be refused today");
+    };
+    assert_eq!(e.kind, crate::error::ErrorKind::Schema, "{}", e.message);
+    assert!(
+        e.message
+            .contains("plugin example_sebool@0.1.0 is not trusted (no entry in the trust file)"),
+        "{}",
+        e.message
+    );
+    assert_eq!(opened, ["trust.toml"]);
+
+    // The plugin `trust.toml` pins still loads next to it, unchanged.
+    let (res, opened) = load_recording(&f, &[r("acme_fw", "1.0.0")]);
+    res.expect("trust.toml path unchanged");
+    assert!(
+        opened.iter().all(|n| !n.contains("third-party")),
+        "{:?}",
+        opened
+    );
+}
+
+/// PIN-2 (pre-G behaviour): the loader never opens `<root>/dev/`. A `dev/`
+/// directory holding a proposed `dev.toml` and the sample's files, made
+/// unreadable (mode 000), neither breaks the load of a `trust.toml` plugin
+/// nor admits the sample; the open record names only `trust.toml`,
+/// `plugins/` and `catalogs/` files. Observed through the existing
+/// `after_open` seam and the filesystem (mode 000 is not a barrier for
+/// root, so as root only the seam and the messages carry the check).
+/// Expected to stay unchanged at stage S4 without `--dev-plugins`; S4 adds
+/// the only caller that opens `dev/`, behind that flag.
+#[test]
+fn g_pin2_the_loader_does_not_open_a_dev_directory() {
+    let f = acme_root();
+    let dev = f.root.join("dev");
+    for sub in ["", "catalogs", "plugins"] {
+        std::fs::create_dir_all(dev.join(sub)).unwrap();
+        mode(&dev.join(sub), 0o700);
+    }
+    let unsigned = third_party_toml_for_sample().replace(&"ab".repeat(32), "unsigned");
+    for (rel, body) in [
+        ("dev/dev.toml", unsigned.as_bytes()),
+        ("dev/trust.toml", unsigned.as_bytes()),
+        (
+            "dev/catalogs/example_sebool-0.1.0.catalog.toml",
+            SAMPLE_CATALOG.as_bytes(),
+        ),
+        (
+            "dev/plugins/example_sebool-0.1.0.plugin.toml",
+            SAMPLE_PLUGIN.as_bytes(),
+        ),
+    ] {
+        f.put(rel, body);
+    }
+    mode(&dev, 0o000);
+
+    let (ok, opened_ok) = load_recording(&f, &[r("acme_fw", "1.0.0")]);
+    let (refused, opened_refused) = load_recording(&f, &[r("example_sebool", "0.1.0")]);
+    mode(&dev, 0o700); // let the temporary directory be removed
+
+    ok.expect("a dev/ directory does not affect a trust.toml plugin");
+    assert_eq!(
+        opened_ok,
+        [
+            "trust.toml",
+            "acme_fw-1.0.0.plugin.toml",
+            "firewalld-0.2.0.catalog.toml"
+        ]
+    );
+    let Err(e) = refused else {
+        panic!("a plugin only in dev/ must be refused today");
+    };
+    assert!(
+        e.message
+            .contains("plugin example_sebool@0.1.0 is not trusted (no entry in the trust file)"),
+        "{}",
+        e.message
+    );
+    assert_eq!(opened_refused, ["trust.toml"]);
+}
+
+/// PIN-3 (pre-G behaviour): whatever a root-level `publishers` file says,
+/// the accepted set is the same: a third-party catalog pinned in
+/// `trust.toml` stays refused by the release registry with a `publishers`
+/// file that names a key for it, and a `trust.toml` plugin still loads with
+/// a `publishers` file that is not even text. The loader does not open it.
+/// Expected to stay unchanged through S4-S6 under R4-D1 (a) (no persistent
+/// `publishers` file; the key list lives in `third-party.toml`).
+#[test]
+fn g_pin3_a_publishers_file_changes_nothing_the_loader_accepts() {
+    let f = sample_root();
+    let p = f.root.join("publishers");
+    std::fs::write(
+        &p,
+        "example-dev namespaces=\"sinter-plugin\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample\n",
+    )
+    .unwrap();
+    mode(&p, 0o600);
+    let (res, opened) = load_recording(&f, &[r("example_sebool", "0.1.0")]);
+    let Err(e) = res else {
+        panic!("a publishers file must not admit a third-party catalog today");
+    };
+    assert!(
+        e.message
+            .contains("not a reviewed first-party catalog of this Sinter"),
+        "{}",
+        e.message
+    );
+    assert!(opened.iter().all(|n| n != "publishers"), "{:?}", opened);
+
+    let f = acme_root();
+    let p = f.root.join("publishers");
+    std::fs::write(&p, [0xff, 0xfe, 0x00, b'\n']).unwrap();
+    mode(&p, 0o600);
+    let (res, opened) = load_recording(&f, &[r("acme_fw", "1.0.0")]);
+    res.expect("a publishers file does not affect a trust.toml plugin");
+    assert!(opened.iter().all(|n| n != "publishers"), "{:?}", opened);
+}
