@@ -2545,3 +2545,111 @@ fn m03_plan_and_audit_are_unchanged_by_the_reobservation() {
     let doc = sinter::output::audit_report_json(&a).to_string();
     assert!(!doc.contains("groups_absent_observation"), "{}", doc);
 }
+
+/// The `change` and the aggregate `status` of resource `id` in the apply
+/// JSON (the status decides the exit code: apply_failed 5, indeterminate 6).
+fn json_change_status(rep: &RunReport, id: &str) -> (String, String) {
+    let doc = sinter::output::run_report_json(rep, "apply");
+    let r = doc["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone();
+    (
+        r["change"].as_str().unwrap().to_string(),
+        doc["status"].as_str().unwrap().to_string(),
+    )
+}
+
+/// M-03 R2: when the removals were the only commands and none is observed
+/// (gpasswd exited 0 without effect, or the final re-observation failed),
+/// the change is `possible`, never `changed`; with a usermod that ran the
+/// account was changed.
+#[test]
+fn m03_r2_removal_only_drift_claims_a_change_only_where_observed() {
+    let only = recipe(
+        "m03r2-only",
+        &user("u", "app", "      groups_absent: [ga, gb]\n", ""),
+    );
+    // gpasswd exits 0 without effect: still a member.
+    let mut t = ga3();
+    t.accounts.forced.insert("gpasswd".into(), forced(0, ""));
+    let rep = apply(&only, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.verification, Verification::Failed);
+    assert_eq!(u.change, Change::Possible, "{:?}", u.notes);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        json_change_status(&rep, "u"),
+        ("possible".to_string(), "apply_failed".to_string())
+    );
+    // Every gpasswd exits 0 with effect but the final re-observation fails:
+    // unknown, so possible.
+    let mut t = ga3();
+    t.accounts.lookups_fail_after = Some("gpasswd".into());
+    let rep = apply(&only, t);
+    let u = find(&rep, "u");
+    assert_ne!(u.execution, Execution::Succeeded);
+    assert_ne!(u.verification, Verification::Verified);
+    assert_eq!(u.change, Change::Possible, "{:?}", u.notes);
+    assert_ne!(rep.status, AggregateStatus::Success);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "unknown"),
+            obs("gb", "succeeded", "unknown"),
+        ]
+    );
+    assert!(
+        !u.notes.iter().any(|n| n.contains("was removed")),
+        "{:?}",
+        u.notes
+    );
+    // With a usermod that ran, the account was changed (the shell), so the
+    // change stays, the membership is still reported as observed.
+    let r = recipe("m03r2-usermod", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts.forced.insert("gpasswd".into(), forced(0, ""));
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Failed);
+    assert_eq!(u.change, Change::Changed);
+    assert!(ga_observation(&rep, "u")
+        .unwrap()
+        .iter()
+        .all(|(_, c, o)| c == "succeeded" && o == "member"));
+    assert_eq!(
+        json_change_status(&rep, "u"),
+        ("changed".to_string(), "apply_failed".to_string())
+    );
+}
+
+/// M-03 R2: a gpasswd that did not complete is `indeterminate` in the
+/// observation, the run is indeterminate (exit 6), nothing else runs.
+#[test]
+fn m03_r2_an_indeterminate_removal_is_reported_and_reobserved() {
+    let r = recipe("m03r2-indet", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts.forced.insert("gpasswd".into(), indeterminate());
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Indeterminate);
+    assert_eq!(u.change, Change::Possible);
+    assert_eq!(rep.status, AggregateStatus::Indeterminate);
+    assert_eq!(
+        json_change_status(&rep, "u"),
+        ("possible".to_string(), "indeterminate".to_string())
+    );
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "indeterminate", "member"),
+            obs("gb", "not_run", "member"),
+            obs("gc", "not_run", "member"),
+        ]
+    );
+}
