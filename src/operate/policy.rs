@@ -367,13 +367,7 @@ impl Policy {
 }
 
 /// A principal of `allowed_signers` (L-4: no leading `-`).
-pub fn principal_ok(p: &str) -> bool {
-    !p.is_empty()
-        && p.len() <= 64
-        && !p.starts_with('-')
-        && p.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
-}
+pub use crate::sshsig::principal_ok;
 
 // ---------------------------------------------------------------------------
 // executor.toml (write targets and the executor manifest, §10 M-2)

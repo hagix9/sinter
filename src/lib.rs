@@ -89,6 +89,8 @@ pub mod skills_cli;
 pub mod skips;
 pub mod snapshot_cli;
 pub mod sshconfig;
+#[cfg(unix)]
+pub mod sshsig;
 pub mod style;
 pub mod sysctl;
 pub(crate) mod sysctl_engine;

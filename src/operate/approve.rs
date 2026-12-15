@@ -966,7 +966,7 @@ pub fn sign(
 
 fn first_of_two(ctx: &Ctx, sig: &[u8], msg: &[u8], req: &Request) -> Result<sshsig::Verified> {
     let s = sshsig::parse(sig, super::NS_APPROVAL)?;
-    let signer = ctx.signers.principal_for(&s.pubkey, super::NS_APPROVAL)?;
+    let signer = sshsig::principal_for(&ctx.signers, &s.pubkey, super::NS_APPROVAL)?;
     for t in &req.targets {
         if !ctx
             .policy
@@ -1270,7 +1270,7 @@ fn first_of_two_cancel(
     // A cancellation only stops work: one authorised signature suffices even
     // where approvals need two.
     let s = sshsig::parse(sig, super::NS_CANCEL)?;
-    let signer = ctx.signers.principal_for(&s.pubkey, super::NS_CANCEL)?;
+    let signer = sshsig::principal_for(&ctx.signers, &s.pubkey, super::NS_CANCEL)?;
     for t in &req.targets {
         if !ctx
             .policy

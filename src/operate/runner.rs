@@ -1455,7 +1455,7 @@ impl Runner {
         req: &Request,
     ) -> Result<Vec<sshsig::Verified>> {
         let s = sshsig::parse(sig, super::NS_CANCEL)?;
-        let signer = live.signers.principal_for(&s.pubkey, super::NS_CANCEL)?;
+        let signer = sshsig::principal_for(&live.signers, &s.pubkey, super::NS_CANCEL)?;
         for t in &req.targets {
             if !live
                 .policy
