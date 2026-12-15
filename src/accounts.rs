@@ -2373,16 +2373,16 @@ impl Engine {
                 r.execution = Execution::Failed;
                 r.change = Change::Possible;
                 r.verification = Verification::Unknown;
-                r.reason = Some(if sensitive {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let mut reason = if sensitive {
                     format!("{} failed with exit code {}", verb, code)
                 } else {
-                    format!(
-                        "{} failed with exit code {}: {}",
-                        verb,
-                        code,
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    )
-                });
+                    format!("{} failed with exit code {}: {}", verb, code, stderr.trim())
+                };
+                if target_refused_the_name(verb, &stderr) {
+                    reason.push_str(NAME_POLICY_REFUSAL);
+                }
+                r.reason = Some(reason);
                 Err(Box::new(r))
             }
             Completion::Signaled(s) => {
@@ -2403,6 +2403,21 @@ impl Engine {
             }
         }
     }
+}
+
+/// Added to the reason when the target's account tools refused the name
+/// itself (v1.19.0): the name is valid for Sinter but not for the target
+/// OS's name policy. Fixed text, so it is safe for a sensitive resource.
+const NAME_POLICY_REFUSAL: &str = " (the target's account tools refused this name: \
+Sinter accepts it, the target OS name policy does not; Sinter never adds --badname \
+or changes the OS policy)";
+
+/// shadow-utils reports a name its policy rejects as `invalid user name`
+/// or `invalid group name` (both families; Debian also suggests
+/// `--badname`). Anything else is reported as before.
+fn target_refused_the_name(verb: &str, stderr: &str) -> bool {
+    matches!(verb, "useradd" | "usermod" | "groupadd")
+        && (stderr.contains("invalid user name") || stderr.contains("invalid group name"))
 }
 
 fn unchanged_account(res: &FrozenResource, reason: &str) -> ResourceResult {
@@ -2832,6 +2847,27 @@ mod tests {
             )],
         };
         assert!(missing_memberships(&d, &o2, "OpsAdmin").is_empty());
+    }
+
+    #[test]
+    fn only_a_name_policy_refusal_gets_the_explanation() {
+        assert!(target_refused_the_name(
+            "useradd",
+            "useradd: invalid user name 'OpsAdmin': use --badname to ignore"
+        ));
+        assert!(target_refused_the_name(
+            "groupadd",
+            "groupadd: 'OpsTeam' is not a valid group name\ngroupadd: invalid group name 'OpsTeam'"
+        ));
+        assert!(!target_refused_the_name(
+            "useradd",
+            "useradd: cannot lock /etc/passwd"
+        ));
+        assert!(!target_refused_the_name(
+            "userdel",
+            "userdel: invalid user name 'x'"
+        ));
+        assert!(!NAME_POLICY_REFUSAL.contains('\n'));
     }
 
     /// v1.19.0 OD-5: `Root` is a name like any other (exact comparison),

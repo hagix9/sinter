@@ -330,6 +330,11 @@ fn the_target_refusing_an_upper_case_name_is_reported_as_it_refused() {
     let reason = u.reason.as_deref().unwrap();
     assert!(reason.contains("exit code 3"), "{reason}");
     assert!(reason.contains("invalid user name 'OpsAdmin'"), "{reason}");
+    assert!(
+        reason.contains("the target's account tools refused this name")
+            && reason.contains("never adds --badname"),
+        "{reason}"
+    );
     assert_eq!(rep.status, AggregateStatus::ApplyFailed);
     // One attempt, as declared: no retry with another name or an option.
     assert_eq!(account_cmds(&rep), ["/usr/sbin/useradd -M OpsAdmin"]);
@@ -359,4 +364,18 @@ fn a_sensitive_upper_case_name_stays_redacted() {
     let rep = apply(&recipe("uc-sens2", body), t);
     let reason = find(&rep, "u").reason.clone().unwrap_or_default();
     assert!(!reason.contains("TopSecretName"), "{reason}");
+    // The fixed explanation is still given (it carries no name).
+    assert!(reason.contains("refused this name"), "{reason}");
+    // Another failure gets no such explanation.
+    let mut t = fake();
+    t.accounts.forced.insert(
+        "useradd".into(),
+        forced(10, "useradd: cannot lock /etc/passwd"),
+    );
+    let rep = apply(&recipe("uc-lock", &user("u", "OpsAdmin", "", "")), t);
+    let reason = find(&rep, "u").reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("cannot lock") && !reason.contains("refused this name"),
+        "{reason}"
+    );
 }
