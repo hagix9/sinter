@@ -61,6 +61,8 @@ mod run_tests;
 #[cfg(all(test, unix))]
 mod tests;
 #[cfg(all(test, unix))]
+mod third_party_tests;
+#[cfg(all(test, unix))]
 mod v2_tests;
 
 pub use format::CatalogRef;

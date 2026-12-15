@@ -1,0 +1,30 @@
+# DESIGN SAMPLE ONLY (ADR 0011, third-party-plugins.md §3.2).
+# This manifest format is proposed and NOT read by any Sinter release.
+# The digests are those of the two sample files in this directory; a test
+# (src/plugin/third_party_tests.rs) checks that they match.
+format = 1
+
+[package]
+id = "example_sebool"
+version = "0.1.0"
+publisher = "example-dev"
+summary = { en = "SELinux booleans (design sample)", ja = "SELinux boolean（設計サンプル）" }
+license = "Apache-2.0"
+homepage = "https://example.invalid/sinter-example-sebool"
+
+[compat]
+sinter = ">=1.20.0, <2.0.0"
+plugin_format = 1
+os = ["el9", "el10"]
+
+[[file]]
+path = "catalogs/example_sebool-0.1.0.catalog.toml"
+sha256 = "d41051a85770f657cc4e3f4a17e6538b8e1226097420e62a6504d01669bc295b"
+
+[[file]]
+path = "plugins/example_sebool-0.1.0.plugin.toml"
+sha256 = "d1735e7d4b4195f8792a4628a00f77ec2822d5eeebee952882b6928eb02eef25"
+
+[permissions]
+observe = ["selinux_enabled", "boolean_value"]
+mutate = ["set_on_persistent", "set_off_persistent"]

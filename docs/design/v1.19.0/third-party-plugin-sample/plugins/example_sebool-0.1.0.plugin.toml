@@ -1,0 +1,16 @@
+# DESIGN SAMPLE ONLY (ADR 0011). Not a Sinter plugin; see the catalog's header.
+format = 1
+id = "example_sebool"
+version = "0.1.0"
+catalog = { id = "example_sebool", version = "0.1.0" }
+
+[[type]]
+name = "example_sebool.boolean"
+fields = { boolean = { kind = "ident" }, value = { kind = "enum", values = ["on", "off"] } }
+precheck = [{ op = "selinux_enabled", expect = "enabled" }]
+
+[[type.facet]]
+name = "persistent"
+observe = "boolean_value"
+want = "field:value"
+ensure = { on = "set_on_persistent", off = "set_off_persistent" }
