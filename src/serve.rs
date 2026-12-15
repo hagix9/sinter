@@ -436,14 +436,16 @@ fn tool_name_is_plausible(t: &str) -> bool {
 }
 
 /// A plausible Linux user name (for `[profile] service_user` and the systemd
-/// unit): lowercase letters, digits, `_` and `-`, starting with a letter or
-/// `_`, at most 32 characters.
+/// unit): ASCII letters (either case, kept as written), digits, `_` and `-`,
+/// starting with a letter or `_`, at most 32 characters. The same rule as a
+/// `user` resource name (v1.19.0); whether the target's systemd and account
+/// database accept upper case is the target's policy.
 pub fn service_user_is_wellformed(u: &str) -> bool {
     !u.is_empty()
         && u.len() <= 32
-        && u.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && u.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && u.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 const ALLOWED_KEYS: &str = "allowed: [tunnel] id, api_key_file, client; [mcp] targets_file, skills, skills_registry, tools, skills_namespaces; [operate] enabled, store; [profile] enabled, description, service_user";
@@ -1262,6 +1264,15 @@ mod tests {
         assert_eq!(p.profile.enabled, Some(true));
         assert_eq!(p.profile.service_user.as_deref(), Some("sinter-tun-prod"));
         assert!(parse_config(&format!("[profile]\nservice_user = \"Root User\"\n{base}")).is_err());
+        // v1.19.0 OD-3: upper case is accepted and kept; the rest of the
+        // rule is unchanged.
+        let p = parse_config(&format!("[profile]\nservice_user = \"SinterTun\"\n{base}")).unwrap();
+        assert_eq!(p.profile.service_user.as_deref(), Some("SinterTun"));
+        for bad in ["-x", "9x", "a.b", "a:b", "a b", "a$", "\u{c9}t", ""] {
+            assert!(!service_user_is_wellformed(bad), "{bad:?}");
+        }
+        assert!(!service_user_is_wellformed(&"A".repeat(33)));
+        assert!(service_user_is_wellformed(&"A".repeat(32)));
         assert!(parse_config(&format!("[profile]\ndescription = \"a\\nb\"\n{base}")).is_err());
         assert!(parse_config(&format!("[profile]\nname = \"x\"\n{base}"))
             .unwrap_err()

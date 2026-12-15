@@ -1990,6 +1990,13 @@ mod tests {
             "{u2}"
         );
         assert!(render_unit(&cfg, Path::new(EXE), "Bad User").is_err());
+        // v1.19.0 OD-3: an upper-case service account is written as given.
+        let u3 = render_unit(&cfg, Path::new(EXE), "SinterTun").unwrap();
+        assert!(u3.contains("User=SinterTun"), "{u3}");
+        assert!(!u3.contains("sintertun"), "{u3}");
+        let d = render_dropin("prod", "SinterTun").unwrap();
+        assert!(d.contains("User=SinterTun\nGroup=SinterTun\n"), "{d}");
+        assert!(render_dropin("prod", "-SinterTun").is_err());
     }
 
     #[test]
