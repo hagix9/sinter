@@ -158,8 +158,12 @@ not be a member of:
   `not_member`/`member`/`unknown`) and a note says the same (counts only for a
   sensitive resource, whose group names are `"<redacted>"`). A group is never
   reported as removed from an exit code alone: when the re-observation fails
-  it is `unknown`, and the change is `changed` only when a removal is
-  observed. The failure stays a failure: `apply_failed` (exit 5), or
+  it is `unknown`, and the change is `changed` only when the run's own
+  removal is observed: `gpasswd -d` succeeded and the group still exists
+  without the user. A membership gone because the group itself no longer
+  exists, or gone after a failed or incomplete command, is not attributed to
+  the run: the change is `possible` (the note says when a group no longer
+  exists). The failure stays a failure: `apply_failed` (exit 5), or
   `indeterminate` (exit 6) when a command did not complete.
 - `groups_absent` is refused through the MCP tunnel; apply it on the terminal.
 

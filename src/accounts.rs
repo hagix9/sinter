@@ -1905,10 +1905,14 @@ impl Engine {
     /// `removals`, and record per group the command result and the observed
     /// membership. A lookup that fails leaves the group `Unknown`: never
     /// read as removed. Nothing is retried and nothing is re-added. Returns
-    /// whether a membership is observed gone for a group whose command ran
-    /// (an observed change). The change is never lowered here; a result
-    /// that says no change becomes `possible` when a removal ran (or may
-    /// have run) without being observed.
+    /// whether a change by this run is observed: a membership seen gone
+    /// from a group that still exists, after a `gpasswd -d` that succeeded.
+    /// A membership seen gone otherwise (the group itself no longer exists,
+    /// or the command failed or did not complete) is a change this run
+    /// cannot claim: `possible`, never `changed` (v1.19.0 M-03 R3). The
+    /// change is never lowered here; a result that says no change becomes
+    /// `possible` when a removal ran (or may have run) without being
+    /// observed.
     fn note_removal_observation(
         &mut self,
         r: &mut ResourceResult,
@@ -1923,14 +1927,17 @@ impl Engine {
             _ => None,
         };
         let mut obs = Vec::with_capacity(removals.len());
+        // Per group: whether the group itself is observed present (local).
+        let mut present = Vec::with_capacity(removals.len());
         for (i, g) in removals.iter().enumerate() {
-            let observed = match &rec {
+            let (observed, exists) = match &rec {
                 Some(u) => match lookup_group(&mut self.fs, g, sensitive) {
-                    Ok(l) => observed_membership(u, &l),
-                    Err(_) => ObservedMembership::Unknown,
+                    Ok(l) => (observed_membership(u, &l), matches!(l, Lookup::Local(_))),
+                    Err(_) => (ObservedMembership::Unknown, false),
                 },
-                None => ObservedMembership::Unknown,
+                None => (ObservedMembership::Unknown, false),
             };
+            present.push(exists);
             // The name is withheld at the source for a sensitive resource
             // (as in the notes); renderers redact it as well.
             obs.push(MembershipRemoval {
@@ -1943,25 +1950,52 @@ impl Engine {
                 observed,
             });
         }
-        let changed = obs.iter().any(|m| {
-            m.command != RemovalCommand::NotRun && m.observed == ObservedMembership::NotMember
+        // M-03 R3: a change is claimed only where it is attributable to this
+        // run: the command succeeded and the group still exists without the
+        // user. A group that vanished, or a membership gone after a failed
+        // or incomplete command, is a change of unknown origin.
+        let changed = obs.iter().zip(&present).any(|(m, &exists)| {
+            m.command == RemovalCommand::Succeeded
+                && m.observed == ObservedMembership::NotMember
+                && exists
+        });
+        let unattributed = obs.iter().zip(&present).any(|(m, &exists)| {
+            m.command != RemovalCommand::NotRun
+                && m.observed == ObservedMembership::NotMember
+                && !(m.command == RemovalCommand::Succeeded && exists)
         });
         if changed {
             r.change = Change::Changed;
         } else if r.change == Change::None
-            && obs.iter().any(|m| {
-                matches!(
-                    m.command,
-                    RemovalCommand::Succeeded | RemovalCommand::Indeterminate
-                )
-            })
+            && (unattributed
+                || obs.iter().any(|m| {
+                    matches!(
+                        m.command,
+                        RemovalCommand::Succeeded | RemovalCommand::Indeterminate
+                    )
+                }))
         {
-            // A removal ran (or may have run) but none is observed: no
-            // change is not proven either (M-03 R2).
+            // A removal ran (or may have run) but no change by this run is
+            // observed: no change is not proven either (M-03 R2/R3).
             r.change = Change::Possible;
         }
-        r.notes
-            .push(observation_note(&obs, sensitive, after_failure));
+        let mut note = observation_note(&obs, sensitive, after_failure);
+        let vanished = obs
+            .iter()
+            .zip(&present)
+            .filter(|(m, &exists)| {
+                m.command != RemovalCommand::NotRun
+                    && m.observed == ObservedMembership::NotMember
+                    && !exists
+            })
+            .count();
+        if vanished > 0 {
+            note.push_str(&format!(
+                "; {} group(s) no longer exist, so their removal is not attributed to this run",
+                vanished
+            ));
+        }
+        r.notes.push(note);
         r.membership_removals = obs;
         changed
     }
@@ -3652,9 +3686,39 @@ mod tests {
                 ObservedMembership::NotMember,
             ]
         );
-        // "gone" (failed command, group absent) is an observed change.
-        assert!(changed);
-        assert_eq!(r.change, Change::Changed);
+        // M-03 R3: "gone" (failed command, group absent) is a change of
+        // unknown origin: possible, never changed, and the note says so.
+        assert!(!changed);
+        assert_eq!(r.change, Change::Possible);
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("1 group(s) no longer exist")),
+            "{:?}",
+            r.notes
+        );
+        // Only a succeeded removal from a group that still exists is a change
+        // by this run; the same observation after a failed or incomplete
+        // command is possible.
+        for (cmd, want, claimed) in [
+            (RemovalCommand::Succeeded, Change::Changed, true),
+            (RemovalCommand::Failed, Change::Possible, false),
+            (RemovalCommand::Indeterminate, Change::Possible, false),
+        ] {
+            let mut r = ResourceResult::skipped("u", "user", "r");
+            r.change = Change::None;
+            assert_eq!(
+                e.note_removal_observation(&mut r, "app", &groups[3..], &[cmd], false, true),
+                claimed,
+                "{cmd:?}"
+            );
+            assert_eq!(r.change, want, "{cmd:?}");
+            assert_eq!(
+                r.membership_removals[0].observed,
+                ObservedMembership::NotMember
+            );
+            assert!(!r.notes.iter().any(|n| n.contains("no longer exist")));
+        }
         // Without it: no removal observed, a removal ran, so possible.
         let mut r = ResourceResult::skipped("u", "user", "r");
         r.change = Change::None;

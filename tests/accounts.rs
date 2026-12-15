@@ -2353,18 +2353,53 @@ fn m03_first_removal_failure_removes_nothing_and_reports_the_observation() {
         "{:?}",
         u.notes
     );
-    // A failed gpasswd that did take effect: observed, so the change is
-    // reported, the command stays failed.
+    // A failed gpasswd that did take effect: the membership is observed
+    // gone, but a failed command cannot prove the run made that change
+    // (M-03 R3): possible, not changed; the command stays failed.
     let mut t = ga3();
     t.accounts.fail_after_effect.insert("gpasswd".into());
     let rep = apply(&r, t);
     assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
     let u = find(&rep, "u");
     assert_eq!(u.execution, Execution::Failed);
-    assert_eq!(u.change, Change::Changed);
+    assert_eq!(u.change, Change::Possible);
     assert_eq!(
         ga_observation(&rep, "u").unwrap()[0],
         obs("ga", "failed", "not_member")
+    );
+}
+
+/// v1.19.0 C (M-03 R3): a group that someone else removed while the run
+/// was removing the user from it: the membership is gone, but the run did
+/// not make that change. It is reported as possible (never changed), the
+/// note says the removal is not attributed to the run, and the failure keeps
+/// its exit status. Nothing is retried or re-added.
+#[test]
+fn m03_r3_a_vanished_group_is_not_claimed_as_this_runs_change() {
+    let r = recipe("m03-vanished", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts.fail_nth.insert("gpasswd".into(), 1);
+    t.accounts.group_vanishes_after = Some(("gpasswd".into(), "ga".into()));
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Possible);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "failed", "not_member"),
+            obs("gb", "not_run", "member"),
+            obs("gc", "not_run", "member"),
+        ]
+    );
+    assert!(
+        u.notes.iter().any(|n| n.contains(
+            "1 group(s) no longer exist, so their removal is not attributed to this run"
+        )),
+        "{:?}",
+        u.notes
     );
 }
 

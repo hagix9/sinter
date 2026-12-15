@@ -1986,6 +1986,10 @@ pub struct FakeAccounts {
     /// target (see `calls`), every account lookup fails (`getent` exit 1),
     /// so a re-observation after that command cannot succeed.
     pub lookups_fail_after: Option<String>,
+    /// v1.19.0 C (M-03 R3): when a command with this basename (first) has
+    /// reached the target, the local group named second is gone (removed by
+    /// someone else), whatever the command itself returns.
+    pub group_vanishes_after: Option<(String, String)>,
     /// Stored shadow password fields by user name (what `getent -s files
     /// shadow` shows after the name). A local user without an entry has
     /// `initial_shadow`.
@@ -2029,6 +2033,7 @@ impl Default for FakeAccounts {
             fail_after_effect: BTreeSet::new(),
             files_lookup_fails: None,
             lookups_fail_after: None,
+            group_vanishes_after: None,
             shadows: BTreeMap::new(),
             initial_shadow: "!".to_string(),
             no_shadow_users: BTreeSet::new(),
@@ -2399,6 +2404,11 @@ impl FakeAccounts {
         } else {
             0
         };
+        if let Some((p, g)) = self.group_vanishes_after.clone() {
+            if p == prog {
+                self.groups.retain(|x| x.name != g);
+            }
+        }
         if let Some(o) = self.forced.get(prog) {
             return Some(o.clone());
         }
