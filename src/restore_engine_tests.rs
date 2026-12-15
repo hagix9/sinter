@@ -1655,3 +1655,109 @@ fn account_name_mismatch_is_warned_in_plan_apply_and_audit_with_the_id_unchanged
     assert!(!all.contains("\"App\""), "{all}");
     assert!(all.contains("names withheld"), "{all}");
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 C (M-03 R2): groups_absent removals before a failed expiry fence
+// ---------------------------------------------------------------------------
+
+fn ga_fence_target() -> FakeTarget {
+    app_target()
+        .with_shadow("app", &sha(2))
+        .with_executable("/usr/bin/gpasswd")
+        .with_group("legacy", 30)
+        .with_membership("legacy", "app")
+}
+
+/// A failed fence after a removal: the removal counts as a change only where
+/// it is re-observed, the fence-step reason does not claim the account was
+/// changed for a removal alone, nothing is retried or re-added.
+#[test]
+fn a_failed_fence_after_a_removal_claims_only_the_observed_change() {
+    use crate::result::{ObservedMembership, RemovalCommand, Verification};
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      groups_absent: [legacy]\n      password_locked: true\n      password_aging: {}\n",
+            AGING
+        ),
+    );
+    let not_base = "the account itself was created or changed";
+    // Step 1 fails after a removal that is observed: changed.
+    let mut t = ga_fence_target();
+    t.accounts.fail_nth.insert("chage".into(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(calls(&t), ["gpasswd -d app legacy", "chage -E 1 -- app"]);
+    assert_eq!(u.execution, Execution::Failed, "{}", text(&rep));
+    assert_eq!(u.change, Change::Changed);
+    let why = u.reason.clone().unwrap_or_default();
+    assert!(
+        why.contains("fence step 1") && !why.contains(not_base),
+        "{}",
+        why
+    );
+    assert_eq!(u.membership_removals.len(), 1);
+    assert_eq!(u.membership_removals[0].command, RemovalCommand::Succeeded);
+    assert_eq!(
+        u.membership_removals[0].observed,
+        ObservedMembership::NotMember
+    );
+    // Step 1 fails after a gpasswd that exited 0 without effect: possible,
+    // the membership is observed still there.
+    let mut t = ga_fence_target();
+    t.accounts.fail_nth.insert("chage".into(), 1);
+    t.accounts.forced.insert(
+        "gpasswd".into(),
+        crate::executor::Output {
+            completion: crate::executor::Completion::Exited(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        },
+    );
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed, "{}", text(&rep));
+    assert_eq!(u.change, Change::Possible, "{}", text(&rep));
+    assert!(!u.reason.clone().unwrap_or_default().contains(not_base));
+    assert_eq!(
+        u.membership_removals[0].observed,
+        ObservedMembership::Member
+    );
+    // Step 1 fails and the re-observation fails: unknown, possible.
+    let mut t = ga_fence_target();
+    t.accounts.fail_nth.insert("chage".into(), 1);
+    t.accounts.lookups_fail_after = Some("chage".into());
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.change, Change::Possible, "{}", text(&rep));
+    assert_ne!(u.verification, Verification::Verified);
+    assert_eq!(
+        u.membership_removals[0].observed,
+        ObservedMembership::Unknown
+    );
+    // A later fence step (the fence was raised): changed, and the removal
+    // is still reported as observed; no retry, no re-add.
+    let mut t = ga_fence_target();
+    t.accounts.fail_nth.insert("chpasswd".into(), 1);
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    let u = res(&rep, "u");
+    assert_eq!(u.change, Change::Changed);
+    assert!(u
+        .reason
+        .clone()
+        .unwrap_or_default()
+        .contains("fence step 2"));
+    assert_eq!(
+        calls(&t),
+        ["gpasswd -d app legacy", "chage -E 1 -- app", "chpasswd -e"]
+    );
+    assert_eq!(
+        u.membership_removals[0].observed,
+        ObservedMembership::NotMember
+    );
+}

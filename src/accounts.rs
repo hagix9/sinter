@@ -1906,7 +1906,9 @@ impl Engine {
     /// membership. A lookup that fails leaves the group `Unknown`: never
     /// read as removed. Nothing is retried and nothing is re-added. Returns
     /// whether a membership is observed gone for a group whose command ran
-    /// (an observed change).
+    /// (an observed change). The change is never lowered here; a result
+    /// that says no change becomes `possible` when a removal ran (or may
+    /// have run) without being observed.
     fn note_removal_observation(
         &mut self,
         r: &mut ResourceResult,
@@ -1946,6 +1948,17 @@ impl Engine {
         });
         if changed {
             r.change = Change::Changed;
+        } else if r.change == Change::None
+            && obs.iter().any(|m| {
+                matches!(
+                    m.command,
+                    RemovalCommand::Succeeded | RemovalCommand::Indeterminate
+                )
+            })
+        {
+            // A removal ran (or may have run) but none is observed: no
+            // change is not proven either (M-03 R2).
+            r.change = Change::Possible;
         }
         r.notes
             .push(observation_note(&obs, sensitive, after_failure));
@@ -2416,7 +2429,6 @@ impl Engine {
             .dims
             .iter()
             .any(|x| !is_password_dim(x.dimension) && x.dimension != "groups_absent");
-        let account_changed = base_dims || !removed.is_empty();
         let set_password = d.present
             && pw.is_some()
             && (created || c.dims.iter().any(|x| x.dimension == "password_hash"));
@@ -2444,7 +2456,9 @@ impl Engine {
                 pw,
                 set_password,
                 c.observed_locked,
-                account_changed,
+                // M-03 R2: the removals are not counted here; they count as a
+                // change only where re-observed (below).
+                base_dims,
             ) {
                 let mut r = r;
                 if !removed.is_empty() {
@@ -2512,9 +2526,14 @@ impl Engine {
                 r.notes.push(removed_note(&removed, sensitive));
             } else {
                 r.notes.push(gpasswd_note(&removed, sensitive, false));
-                self.note_removal_observation(
+                let observed = self.note_removal_observation(
                     &mut r, &d.name, &removals, &commands, sensitive, false,
                 );
+                // M-03 R2: when the removals were the only commands, a
+                // change is claimed only where a removal is observed.
+                if !observed && !base_dims && !fence && !set_password {
+                    r.change = Change::Possible;
+                }
             }
         }
         if created && d.group.is_none() && r.verification == Verification::Verified {
@@ -3570,6 +3589,111 @@ mod tests {
             observed_membership(&u, &Lookup::NssOnly),
             ObservedMembership::Unknown
         );
+    }
+
+    /// v1.19.0 C (M-03 R2): the engine-level re-observation against the
+    /// scripted target: a group that only another identity source provides
+    /// is unknown (never removed), the user's primary group is still a
+    /// membership, an absent group is not, a group whose command did not
+    /// run is no change, and a user that is not local leaves every group
+    /// unknown. A removal that ran unobserved turns "no change" into
+    /// "possible"; an existing change is never lowered.
+    #[test]
+    fn reobservation_against_the_target_keeps_nss_only_and_primary_apart() {
+        use crate::engine::{Engine, RunOptions, TargetSpec};
+        use crate::executor::FakeTarget;
+        let mut t = FakeTarget::ubuntu2404()
+            .with_fake_fs()
+            .with_group("prim", 990)
+            .with_group("ga", 30)
+            .with_user("app", 990, 990, "/h", "/bin/sh");
+        t.accounts.nss_groups.push(crate::fakesys::FakeGroup {
+            name: "nssg".into(),
+            gid: 40,
+            members: vec!["app".into()],
+        });
+        t.accounts.nss_users.push(crate::fakesys::FakeUser {
+            name: "remote".into(),
+            uid: 2000,
+            gid: 990,
+            home: "/h".into(),
+            shell: "/bin/sh".into(),
+        });
+        let opts = RunOptions {
+            mode: Mode::Apply,
+            sudo: false,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(t),
+        };
+        let mut e = Engine::new(crate::discover::empty_model(), opts).unwrap();
+        let groups: Vec<String> = ["prim", "nssg", "gone", "ga"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let cmds = [
+            RemovalCommand::Succeeded,
+            RemovalCommand::Succeeded,
+            RemovalCommand::Failed,
+            RemovalCommand::NotRun,
+        ];
+        let mut r = ResourceResult::skipped("u", "user", "r");
+        r.change = Change::None;
+        let changed = e.note_removal_observation(&mut r, "app", &groups, &cmds, false, true);
+        let seen: Vec<ObservedMembership> =
+            r.membership_removals.iter().map(|m| m.observed).collect();
+        assert_eq!(
+            seen,
+            [
+                ObservedMembership::Member,
+                ObservedMembership::Unknown,
+                ObservedMembership::NotMember,
+                ObservedMembership::NotMember,
+            ]
+        );
+        // "gone" (failed command, group absent) is an observed change.
+        assert!(changed);
+        assert_eq!(r.change, Change::Changed);
+        // Without it: no removal observed, a removal ran, so possible.
+        let mut r = ResourceResult::skipped("u", "user", "r");
+        r.change = Change::None;
+        let changed =
+            e.note_removal_observation(&mut r, "app", &groups[..2], &cmds[..2], false, true);
+        assert!(!changed);
+        assert_eq!(r.change, Change::Possible);
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("still a member of prim") && n.contains("unknown for nssg")),
+            "{:?}",
+            r.notes
+        );
+        // A NotRun group observed absent is not a change; nothing ran.
+        let mut r = ResourceResult::skipped("u", "user", "r");
+        r.change = Change::None;
+        let not_run = [RemovalCommand::NotRun];
+        assert!(!e.note_removal_observation(&mut r, "app", &groups[3..], &not_run, false, true));
+        assert_eq!(r.change, Change::None);
+        // A user only another source provides: every group unknown, and an
+        // existing change is kept, never lowered.
+        let mut r = ResourceResult::skipped("u", "user", "r");
+        r.change = Change::Changed;
+        assert!(!e.note_removal_observation(
+            &mut r,
+            "remote",
+            &groups[3..],
+            &cmds[..1],
+            true,
+            false
+        ));
+        assert_eq!(r.change, Change::Changed);
+        assert_eq!(
+            r.membership_removals[0].observed,
+            ObservedMembership::Unknown
+        );
+        assert_eq!(r.membership_removals[0].group, "<redacted>");
+        assert!(!format!("{:?}", r.notes).contains("ga"), "{:?}", r.notes);
     }
 
     #[test]

@@ -10088,6 +10088,74 @@ resources:
         }
     }
 
+    /// v1.19.0 C (M-03 R2): the exit code of a `groups_absent` apply whose
+    /// removal failed (5) or did not complete (6), through the real wiring;
+    /// the re-observation never turns a failure into success.
+    #[test]
+    fn groups_absent_failures_keep_their_exit_codes() {
+        let dir = fixture();
+        let r = write(
+            &dir,
+            "r.yaml",
+            "version: 1\nresources:\n  - id: u\n    type: user\n    with:\n      name: app\n      groups_absent: [ga, gb]\n",
+        );
+        let host = || {
+            FakeTarget::ubuntu2404()
+                .with_fake_fs()
+                .with_executable("/usr/bin/gpasswd")
+                .with_group("ga", 30)
+                .with_group("gb", 31)
+                .with_user("app", 990, 990, "/h", "/bin/sh")
+                .with_membership("ga", "app")
+                .with_membership("gb", "app")
+        };
+        let ok = host();
+        let w = wiring(ProgressMode::Disabled);
+        assert_eq!(
+            drive(Phase::Apply, &[&r, "--format", "json"], &w, vec![ok]).unwrap(),
+            0
+        );
+        let mut failed = host();
+        failed.accounts.fail_nth.insert("gpasswd".into(), 2);
+        assert_eq!(
+            drive(Phase::Apply, &[&r, "--format", "json"], &w, vec![failed]).unwrap(),
+            5
+        );
+        let mut noeffect = host();
+        noeffect.accounts.forced.insert(
+            "gpasswd".into(),
+            sinter::executor::Output {
+                completion: sinter::executor::Completion::Exited(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        );
+        assert_eq!(
+            drive(Phase::Apply, &[&r, "--format", "json"], &w, vec![noeffect]).unwrap(),
+            5
+        );
+        let mut indet = host();
+        indet.accounts.forced.insert(
+            "gpasswd".into(),
+            sinter::executor::Output {
+                completion: sinter::executor::Completion::Indeterminate {
+                    started: true,
+                    reason: "connection lost".into(),
+                },
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+            },
+        );
+        assert_eq!(
+            drive(Phase::Apply, &[&r, "--format", "json"], &w, vec![indet]).unwrap(),
+            6
+        );
+    }
+
     #[test]
     fn apply_stops_on_every_non_zero_exit_code() {
         for code in [2u8, 3, 4, 5, 6, 7] {
