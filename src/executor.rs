@@ -4872,7 +4872,8 @@ impl FakeExecutor {
             "uname" => Self::exited(0, format!("{}\n", self.target.arch), String::new()),
             "id" => self.run_id(&req.args),
             "getent" => self.run_getent(&req.args),
-            "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd" | "chage" => {
+            "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd" | "chage"
+            | "gpasswd" => {
                 let target = (self.target.uid, self.target.gid, self.target.home.clone());
                 let t = (target.0, target.1, target.2.as_str());
                 let root = self.sudo || self.target.uid == 0;

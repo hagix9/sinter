@@ -49,6 +49,7 @@ never changed and never audited.
 | `uid` | no | integer | unmanaged | Required uid, 1–4294967294. Never `0`. |
 | `group` | no | string | unmanaged | Primary group, **by name**. It must already exist (see Dependencies). |
 | `groups` | no | list of strings | unmanaged | Supplementary groups, by name. **Additive**: the user is added to these, never removed from any group. May not repeat the primary group. |
+| `groups_absent` | no | list of strings | unmanaged | *v1.19.0+, not released.* Supplementary groups, by name, the user must **not** be a member of. Only these groups are removed (see [Removing supplementary groups](#removing-supplementary-groups)); `[]` removes nothing. May not repeat the primary group or a name in `groups`. |
 | `shell` | no | string | unmanaged | Absolute path of the login shell (`/usr/sbin/nologin`). Not validated against `/etc/shells`. Same path rules as `home`. |
 | `home` | no | string | unmanaged | Absolute path stored as the home directory. **Only the record is set**; nothing is created or moved. See [Path rules](#path-rules-for-home-and-shell). |
 | `create_home` | no | boolean | `false` | Create the home directory (`useradd -m`). Create-time only. With `false`, `-M` is passed explicitly. |
@@ -90,9 +91,10 @@ home directory itself.
 - **A uid mismatch on an existing user is refused**, never repaired
   (`usermod -u` would not re-own files outside the home). `audit` reports
   `DRIFT` on `uid`.
-- Supplementary membership is **additive**: groups the user is already in, and
-  groups you did not declare, are left alone. Exact membership is not
-  supported.
+- Supplementary membership in `groups` is **additive**: groups the user is
+  already in, and groups you did not declare, are left alone. Exact membership
+  is not supported. Removal happens only for the groups named in
+  `groups_absent` (below).
 - `absent`, user exists → `userdel name` **without** `-r` or `-f`. The home
   directory and mail spool are kept, files owned by the uid remain (the result
   says so; nothing searches the file system), and, if the distribution's
@@ -100,6 +102,54 @@ home directory itself.
   it. Refused for `root`, uid 0, the account this run executes as, and the
   account running or connecting the session. A user with running processes
   makes `userdel`/`usermod` fail and is reported as a failure.
+
+## Removing supplementary groups
+
+*v1.19.0+, not released; verified only against the scripted fake target, not
+on real hosts.* `groups_absent` names the supplementary groups the user must
+not be a member of:
+
+```yaml
+- id: app_user
+  type: user
+  with:
+    name: app
+    groups: [app-readers]
+    groups_absent: [legacy-admins]
+```
+
+- Only the listed groups are touched. `groups` keeps its additive meaning, and
+  there is no "remove from every group": `groups_absent: []` is the same as not
+  declaring it.
+- For each listed group the user is a member of, one
+  `/usr/bin/gpasswd -d USER GROUP` runs, before the `usermod` of the other
+  dimensions (at most one, as before). A group the user is not a member of, or
+  a group that does not exist, needs no change and runs nothing; a second
+  apply runs no command.
+- Names are compared byte for byte (`Wheel` and `wheel` are different groups).
+  Each name follows the `groups` rules; a repeated name, a name also listed in
+  `groups`, the declared `group`, or `state: absent` with `groups_absent` is an
+  error (a literal at `validate`, an interpolated value after evaluation).
+- **Refused** before any command runs: a listed group that is the user's
+  current primary group by gid (removing a member entry would leave the
+  membership through the gid); a user that is `root`, uid 0, the account this
+  run executes as, or the account running or connecting the session; a group
+  that only another identity source (NSS) provides; a target without
+  `/usr/bin/gpasswd`.
+- When the user changes and a literal `groups_absent` entry is a group of the
+  privileged list (`wheel`, `sudo`, `docker`, ...), `plan` and `apply` show the
+  typed warning `privileged_membership_removed`, with the fixed group label
+  only (byte-exact: `Wheel` is not `wheel`).
+- The drift dimension is `groups_absent` (`member of: …` → `not a member of:
+  …`). `audit` reports a membership as `DRIFT`, no membership or a
+  nonexistent group as compliant, and an NSS-only group as `ERROR`. `plan` and
+  `audit` never change the account.
+- The removals stop at the first failure. A partial failure is reported as a
+  failure (not a success), nothing is rolled back, and the result notes the
+  groups already removed (only their count for a sensitive resource). Running
+  apply again converges. After the commands the account is re-observed; a
+  remaining membership is a verification failure.
+- `groups_absent` is refused through the MCP tunnel; apply it on the terminal.
 
 ## Password hash
 
@@ -208,7 +258,7 @@ second `apply` runs no `useradd`/`usermod`/`userdel`.
 ## Audit
 
 `audit` reports each declared dimension independently — `state`, `uid`,
-`group`, `groups`, `shell`, `home` and `password_hash` — as drift. Values are
+`group`, `groups`, `groups_absent`, `shell`, `home` and `password_hash` — as drift. Values are
 shown for an ordinary user; for a user with `password_hash` (always sensitive)
 both sides of every dimension are `[redacted]`, and `password_hash` never has a
 value. An account provided only by
@@ -222,18 +272,21 @@ options and are not audited.
   command that exits 0 the account is re-observed, and one that did not produce
   the declared state fails verification.
 - Refusals (renumbering, protected account, in-use id, missing group,
-  externally provided account) happen before any command runs and are plan
+  externally provided account, removal of the primary group) happen before any command runs and are plan
   errors in `plan`.
 - Dependents of a failed user do not run.
 
 ## Platform notes
 
-Uses `/usr/sbin/useradd`, `usermod`, `userdel`, `chpasswd` and `getent`, with
-argv only and no shell. The `password_hash` behavior above was accepted on real
+Uses `/usr/sbin/useradd`, `usermod`, `userdel`, `chpasswd`, `getent` and (for
+`groups_absent`) `/usr/bin/gpasswd`, with argv only and no shell. The `password_hash` behavior above was accepted on real
 hosts of Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and AlmaLinux 9 / 10 on
 2026-10-04. The `useradd` / `usermod` / `userdel` dimensions of this resource
 were **not** exercised on real hosts and remain proven only against the
-scripted fake target.
+scripted fake target. The same holds for `groups_absent`: the `gpasswd` path,
+its exit status for a non-member, whether it accepts `--`, the update of
+`/etc/gshadow` and its behaviour under lock contention are not verified on a
+real host.
 
 An account name that Sinter resolves to a number (a file's `owner`/`group`, a
 `postgresql_role` OS user, ...) is looked up with `getent` exactly as written.

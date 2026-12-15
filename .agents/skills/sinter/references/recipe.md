@@ -49,7 +49,7 @@ notified them.
 | `package` | `name`, `state` (`present` or `absent`) | `env` |
 | `service` | `name`, plus `state` (`running` or `stopped`) and/or `enabled` | — |
 | `group` | `name` | `state`, `gid`, `system` |
-| `user` | `name` | `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash` |
+| `user` | `name` | `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash` |
 | `postgresql_role` (v1.5.1) | `name` | `state`, `login`, `superuser`, `createdb`, `createrole`, `inherit`, `replication`, `bypassrls`, `connection_limit`, `password_verifier`, `os_user`, `psql` (`/usr/bin/psql` or `/usr/pgsql-<major>/bin/psql`), `port`, `database` |
 
 There are no other types (there is no repository, firewall or container

@@ -201,6 +201,10 @@ pub enum PublicWarning {
     /// belong to a sensitive resource); a note carries them when the
     /// resource is not sensitive.
     AccountNameMismatch { kind: &'static str, case_only: bool },
+    /// v1.19.0 C: a `user` that would be changed and whose literal
+    /// `groups_absent` names one of `operate::policy::PRIVILEGED_GROUPS`
+    /// (removing a privileged membership). Only the fixed label is shown.
+    PrivilegedMembershipRemoved { group: &'static str },
     /// A host identity file restored on the rebuilt-host recovery path.
     RebuiltHostRecovery {
         pinned: SshFingerprint,
@@ -216,6 +220,7 @@ impl PublicWarning {
             PublicWarning::PrivilegedPath { .. } => "privileged_path",
             PublicWarning::PrivilegedAccount { .. } => "privileged_account",
             PublicWarning::AccountNameMismatch { .. } => "account_name_mismatch",
+            PublicWarning::PrivilegedMembershipRemoved { .. } => "privileged_membership_removed",
         }
     }
 
@@ -241,6 +246,11 @@ impl PublicWarning {
                 } else {
                     "is different"
                 }
+            ),
+            PublicWarning::PrivilegedMembershipRemoved { group } => format!(
+                "WARNING: privileged membership removal: this user is changed and its \
+                 groups_absent removes membership of the group {}; review it before apply",
+                group
             ),
             PublicWarning::RebuiltHostRecovery {
                 pinned,
@@ -278,7 +288,8 @@ impl PublicWarning {
                 "privileged_root": root,
                 "text": self.text(),
             }),
-            PublicWarning::PrivilegedAccount { group } => serde_json::json!({
+            PublicWarning::PrivilegedAccount { group }
+            | PublicWarning::PrivilegedMembershipRemoved { group } => serde_json::json!({
                 "kind": self.kind(),
                 "group": group,
                 "text": self.text(),

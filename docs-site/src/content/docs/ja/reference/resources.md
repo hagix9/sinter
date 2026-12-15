@@ -19,7 +19,7 @@ Sinter v1.17.0 は 22 の組み込みリソースタイプを実装していま�
 | [systemd_timer](/ja/reference/resources/systemd_timer/) | systemd タイマーのユニットと有効化 | `name`、`on_calendar`、`on_boot_sec`、`state`、`enabled` |
 | [nm_connection](/ja/reference/resources/nm_connection/) | NetworkManager の Ethernet プロファイル(v1.15.0 から) | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` |
 | [group](/ja/reference/resources/group/) | ローカル Linux グループ | `name`、`state`、`gid`、`system` |
-| [user](/ja/reference/resources/user/) | ローカル Linux ユーザー | `name`、`state`、`uid`、`group`、`groups`、`shell`、`home`、`create_home`、`system`、`password_hash` |
+| [user](/ja/reference/resources/user/) | ローカル Linux ユーザー | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash` |
 | [file_merge](/ja/reference/resources/file_merge/) | 既存テキストファイルの一部（行、目印付きブロック、`key = value`）（v1.16.0 から） | `path`、`merge`、`line` / `marker`+`content` / `key`+`value`、`state`、`create` |
 | [dnf_repository](/ja/reference/resources/dnf_repository/) | `/etc/yum.repos.d` のリポジトリ 1 セクション（v1.16.0 から） | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state` |
 | [dnf_module](/ja/reference/resources/dnf_module/) | DNF 4 のモジュールストリームの状態（v1.16.0 から） | `name`、`stream`、`state` |

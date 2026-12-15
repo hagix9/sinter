@@ -2367,7 +2367,14 @@ impl FakeAccounts {
     ) -> Option<Output> {
         if !matches!(
             prog,
-            "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd" | "chage"
+            "useradd"
+                | "usermod"
+                | "userdel"
+                | "groupadd"
+                | "groupdel"
+                | "chpasswd"
+                | "chage"
+                | "gpasswd"
         ) {
             return None;
         }
@@ -2391,6 +2398,7 @@ impl FakeAccounts {
             "usermod" => self.usermod(args),
             "chpasswd" => self.chpasswd(args, stdin, root, &lu),
             "chage" => self.chage(args, root, &lu),
+            "gpasswd" => self.gpasswd(args),
             _ => self.userdel(args),
         };
         if self.fail_after_effect.contains(prog) && result.is_success() {
@@ -2732,6 +2740,47 @@ impl FakeAccounts {
             }
         }
         out(0, String::new(), String::new())
+    }
+
+    /// `gpasswd -d USER GROUP` (v1.19.0 C): removes the member entry of a
+    /// local group. Only `-d` is modeled. The exit statuses follow the
+    /// documented shadow-utils behaviour (3 for a missing group or a user that
+    /// is not a member) and are NOT VERIFIED against a real host.
+    fn gpasswd(&mut self, args: &[String]) -> Output {
+        let [flag, user, group] = args else {
+            return out(
+                2,
+                String::new(),
+                "gpasswd: this fake models -d USER GROUP".into(),
+            );
+        };
+        if flag != "-d" || user.starts_with('-') || group.starts_with('-') {
+            return out(
+                2,
+                String::new(),
+                "gpasswd: this fake models -d USER GROUP".into(),
+            );
+        }
+        let Some(g) = self.groups.iter_mut().find(|g| &g.name == group) else {
+            return out(
+                3,
+                String::new(),
+                format!("gpasswd: group '{}' does not exist in /etc/group", group),
+            );
+        };
+        let Some(pos) = g.members.iter().position(|m| m == user) else {
+            return out(
+                3,
+                String::new(),
+                format!("gpasswd: user '{}' is not a member of '{}'", user, group),
+            );
+        };
+        g.members.remove(pos);
+        out(
+            0,
+            format!("Removing user {} from group {}\n", user, group),
+            String::new(),
+        )
     }
 
     fn userdel(&mut self, args: &[String]) -> Output {

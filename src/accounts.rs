@@ -9,7 +9,9 @@
 //!   alone;
 //! * an existing account is never renumbered (uid/gid mismatch is refused),
 //!   renamed, or have its home directory moved;
-//! * supplementary membership is additive and never removes;
+//! * supplementary membership in `groups` is additive and never removes; only
+//!   the groups named in `groups_absent` are removed, one `gpasswd -d` each,
+//!   never the primary group and never from a protected account;
 //! * `absent` is `userdel`/`groupdel` without `-r`/`-f`; the home directory
 //!   and mail spool are kept;
 //! * every command is a fixed executable with explicit argv, never a shell,
@@ -36,6 +38,11 @@ const GROUPDEL: &str = "/usr/sbin/groupdel";
 const USERADD: &str = "/usr/sbin/useradd";
 const USERMOD: &str = "/usr/sbin/usermod";
 const USERDEL: &str = "/usr/sbin/userdel";
+/// v1.19.0 C (OD-4): removal of one supplementary membership,
+/// `gpasswd -d USER GROUP`. The path is the shadow-utils / passwd package
+/// location on the EL and Ubuntu families as documented; it is checked with
+/// `test -x` before use and is NOT VERIFIED on a real host.
+const GPASSWD: &str = "/usr/bin/gpasswd";
 
 /// Largest id the kernel accepts for an account (`(uid_t)-1` is reserved).
 const MAX_ID: i64 = 4_294_967_294;
@@ -200,61 +207,110 @@ pub(crate) fn validate_account_literals(
                 }
             }
         }
-        match with.get("groups") {
-            None | Some(Value::Null) => {}
-            Some(Value::List(items)) => {
-                let mut seen = Vec::new();
-                for it in items {
-                    match it {
-                        Value::Str(s) => {
-                            if let Some(s) = literal(it) {
-                                if !valid_account_name(&s) {
-                                    return Err(SinterError::schema(format!(
-                                        "{}: groups entry must be a valid group name, got {}",
-                                        ctx,
-                                        shown(&s)
-                                    )));
-                                }
-                                if seen.contains(&s) {
-                                    return Err(SinterError::schema(format!(
-                                        "{}: groups lists {} more than once",
-                                        ctx,
-                                        shown(&s)
-                                    )));
-                                }
-                                seen.push(s);
-                            } else {
-                                let _ = s;
-                            }
-                        }
-                        _ => {
-                            return Err(SinterError::schema(format!(
-                                "{}: groups entries must be group name strings",
-                                ctx
-                            )))
-                        }
-                    }
-                }
-                if let Some(Value::Str(p)) = with.get("group") {
-                    if seen.contains(p) {
-                        return Err(SinterError::schema(format!(
-                            "{}: the primary group {} must not also be listed in groups",
-                            ctx,
-                            shown(p)
-                        )));
-                    }
+        let groups = literal_group_list(with, "groups", ctx, &shown, &literal)?;
+        if let (Some(seen), Some(Value::Str(p))) = (&groups, with.get("group")) {
+            if seen.contains(p) {
+                return Err(SinterError::schema(format!(
+                    "{}: the primary group {} must not also be listed in groups",
+                    ctx,
+                    shown(p)
+                )));
+            }
+        }
+        // v1.19.0 C: `groups_absent` names the supplementary groups the user
+        // must not be a member of (one `gpasswd -d` per group). Same type and
+        // name rules as `groups`; an empty list removes nothing (there is no
+        // "remove all"). Names are compared byte for byte.
+        let absent = literal_group_list(with, "groups_absent", ctx, &shown, &literal)?;
+        if !matches!(with.get("groups_absent"), None | Some(Value::Null))
+            && matches!(with.get("state"), Some(Value::Str(s)) if s == "absent")
+        {
+            return Err(SinterError::schema(format!(
+                "{}: groups_absent cannot be combined with state: absent",
+                ctx
+            )));
+        }
+        if let Some(absent) = &absent {
+            if let Some(Value::Str(p)) = with.get("group") {
+                if absent.contains(p) {
+                    return Err(SinterError::schema(format!(
+                        "{}: the primary group {} must not be listed in groups_absent (the primary \
+                         group is never removed)",
+                        ctx,
+                        shown(p)
+                    )));
                 }
             }
-            Some(Value::Str(s)) if crate::expressions::has_interpolation(s) => {}
-            Some(_) => {
+            if let Some(g) = groups
+                .as_ref()
+                .and_then(|groups| absent.iter().find(|a| groups.contains(a)))
+            {
                 return Err(SinterError::schema(format!(
-                    "{}: groups must be a list of group names",
-                    ctx
-                )))
+                    "{}: {} is listed in both groups and groups_absent",
+                    ctx,
+                    shown(g)
+                )));
             }
         }
     }
     Ok(())
+}
+
+/// The literal entries of a `groups`-shaped key (`groups`, `groups_absent`):
+/// a list of valid group names without repetition. Interpolated entries are
+/// checked after evaluation and are not returned. `None` when the key is
+/// absent, null or one interpolated string.
+fn literal_group_list(
+    with: &BTreeMap<String, crate::value::Value>,
+    key: &str,
+    ctx: &str,
+    shown: &dyn Fn(&str) -> String,
+    literal: &dyn Fn(&crate::value::Value) -> Option<String>,
+) -> std::result::Result<Option<Vec<String>>, SinterError> {
+    use crate::value::Value;
+    match with.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::List(items)) => {
+            let mut seen = Vec::new();
+            for it in items {
+                match it {
+                    Value::Str(_) => {
+                        if let Some(s) = literal(it) {
+                            if !valid_account_name(&s) {
+                                return Err(SinterError::schema(format!(
+                                    "{}: {} entry must be a valid group name, got {}",
+                                    ctx,
+                                    key,
+                                    shown(&s)
+                                )));
+                            }
+                            if seen.contains(&s) {
+                                return Err(SinterError::schema(format!(
+                                    "{}: {} lists {} more than once",
+                                    ctx,
+                                    key,
+                                    shown(&s)
+                                )));
+                            }
+                            seen.push(s);
+                        }
+                    }
+                    _ => {
+                        return Err(SinterError::schema(format!(
+                            "{}: {} entries must be group name strings",
+                            ctx, key
+                        )))
+                    }
+                }
+            }
+            Ok(Some(seen))
+        }
+        Some(Value::Str(s)) if crate::expressions::has_interpolation(s) => Ok(None),
+        Some(_) => Err(SinterError::schema(format!(
+            "{}: {} must be a list of group names",
+            ctx, key
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +531,9 @@ pub(crate) struct UserDesired {
     pub uid: Option<u32>,
     pub group: Option<String>,
     pub groups: Vec<String>,
+    /// v1.19.0 C: supplementary groups the user must not be a member of
+    /// (`groups_absent`). Empty when not declared or declared empty.
+    pub groups_absent: Vec<String>,
     pub shell: Option<String>,
     pub home: Option<String>,
     pub create_home: bool,
@@ -592,12 +651,49 @@ pub(crate) fn user_desired(
             )));
         }
     }
+    let present = desired_state(vals, &res.id, "user")?;
+    // v1.19.0 C: the evaluated `groups_absent`, checked like `groups` (the
+    // literal parts were checked at validation; this also covers
+    // interpolated values). Byte-exact comparisons only.
+    let mut groups_absent: Vec<String> = Vec::new();
+    if let Some((list, _)) = ev_list_str(vals, "groups_absent")? {
+        if !present {
+            return Err(SinterError::apply(format!(
+                "{}: groups_absent cannot be combined with state: absent",
+                res.id
+            )));
+        }
+        for g in list {
+            let g = desired_name(&g, &res.id, "group in groups_absent", sensitive)?;
+            if groups_absent.contains(&g) {
+                return Err(SinterError::apply(format!(
+                    "{}: groups_absent lists a group more than once",
+                    res.id
+                )));
+            }
+            if groups.contains(&g) {
+                return Err(SinterError::apply(format!(
+                    "{}: a group is listed in both groups and groups_absent",
+                    res.id
+                )));
+            }
+            if group.as_ref() == Some(&g) {
+                return Err(SinterError::apply(format!(
+                    "{}: the primary group must not be listed in groups_absent (the primary group \
+                     is never removed)",
+                    res.id
+                )));
+            }
+            groups_absent.push(g);
+        }
+    }
     Ok(UserDesired {
         name,
-        present: desired_state(vals, &res.id, "user")?,
+        present,
         uid: desired_id(vals, &res.id, "uid")?,
         group,
         groups,
+        groups_absent,
         shell: desired_path(vals, &res.id, "shell", sensitive)?,
         home: desired_path(vals, &res.id, "home", sensitive)?,
         create_home: ev_bool(vals, "create_home")?.unwrap_or(false),
@@ -968,7 +1064,16 @@ pub(crate) struct UserObservation {
     /// The declared primary group, when one is declared.
     pub primary: Option<Lookup<GroupRec>>,
     pub supplementary: Vec<(String, Lookup<GroupRec>)>,
+    /// v1.19.0 C: the groups named in `groups_absent`, in declaration order.
+    pub absent_groups: Vec<(String, Lookup<GroupRec>)>,
 }
+
+/// v1.19.0 C: the refusal for a `groups_absent` group that is the user's
+/// current primary group (by gid). Fixed text without names, so it is safe
+/// for a sensitive resource.
+const PRIMARY_GID_REFUSAL: &str = "a group listed in groups_absent is the user's primary group \
+     (by gid); removing a member entry would leave the membership through the gid, and the \
+     primary group is never removed";
 
 pub(crate) fn compare_user(d: &UserDesired, o: &UserObservation) -> Result<Compare> {
     let mut c = Compare::default();
@@ -980,6 +1085,9 @@ pub(crate) fn compare_user(d: &UserDesired, o: &UserObservation) -> Result<Compa
     }
     if o.supplementary.iter().any(|(_, l)| *l == Lookup::NssOnly) {
         return Err(nss_only_error("supplementary group"));
+    }
+    if o.absent_groups.iter().any(|(_, l)| *l == Lookup::NssOnly) {
+        return Err(nss_only_error("group listed in groups_absent"));
     }
     if d.present {
         if let (Some(name), Some(Lookup::Absent)) = (&d.group, &o.primary) {
@@ -1065,9 +1173,63 @@ pub(crate) fn compare_user(d: &UserDesired, o: &UserObservation) -> Result<Compa
                 }
                 c.dims.push(dim("groups", observed, d.groups.join(",")));
             }
+            // v1.19.0 C: a member of a `groups_absent` group drifts; a group
+            // that does not exist is "not a member" already.
+            let remove = memberships_to_remove(o, u);
+            if !remove.is_empty() {
+                if o.absent_groups.iter().any(
+                    |(n, l)| matches!(l, Lookup::Local(g) if g.gid == u.gid && remove.contains(n)),
+                ) {
+                    c.refusals.push(PRIMARY_GID_REFUSAL.to_string());
+                }
+                c.dims.push(dim(
+                    "groups_absent",
+                    format!("member of: {}", remove.join(",")),
+                    format!("not a member of: {}", d.groups_absent.join(",")),
+                ));
+            }
         }
     }
     Ok(c)
+}
+
+/// v1.19.0 C: the `groups_absent` groups the user `u` is a member of, in
+/// declaration order: a member entry of the local group (byte-exact name),
+/// or the group's gid being the user's primary gid (refused by the caller).
+pub(crate) fn memberships_to_remove(o: &UserObservation, u: &UserRec) -> Vec<String> {
+    o.absent_groups
+        .iter()
+        .filter_map(|(name, l)| match l {
+            Lookup::Local(g) if g.gid == u.gid || g.members.contains(&u.name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// v1.19.0 C: the argv of one membership removal, `gpasswd -d USER GROUP`.
+/// No `--`: whether gpasswd accepts it is not verified (OD-4); both names
+/// passed `valid_account_name`, so neither can begin with `-`.
+pub(crate) fn gpasswd_remove_args(user: &str, group: &str) -> Vec<String> {
+    vec!["-d".to_string(), user.to_string(), group.to_string()]
+}
+
+/// The note naming the groups a run removed the user from (names withheld
+/// for a sensitive resource).
+fn removed_note(removed: &[String], sensitive: bool, partial: bool) -> String {
+    let what = if partial {
+        "before the failure, the user was removed from"
+    } else {
+        "the user was removed from"
+    };
+    if sensitive {
+        format!(
+            "{} {} supplementary group(s) (names withheld)",
+            what,
+            removed.len()
+        )
+    } else {
+        format!("{} the supplementary group(s) {}", what, removed.join(","))
+    }
 }
 
 /// Declared supplementary groups the user is not (yet) a member of, among
@@ -1637,10 +1799,17 @@ impl Engine {
         } else {
             (None, Vec::new())
         };
+        let mut absent_groups = Vec::new();
+        if d.present {
+            for g in &d.groups_absent {
+                absent_groups.push((g.clone(), lookup_group(&mut self.fs, g, sensitive)?));
+            }
+        }
         Ok(UserObservation {
             user,
             primary,
             supplementary,
+            absent_groups,
         })
     }
 
@@ -1986,11 +2155,53 @@ impl Engine {
                 )));
             }
         }
+        // v1.19.0 C: the `groups_absent` memberships to remove (empty for a
+        // user that does not exist yet). Never from a protected account, and
+        // only with the fixed gpasswd present; decided before anything runs,
+        // in plan as in apply.
+        let removals = match &obs.user {
+            Lookup::Local(u) if d.present => memberships_to_remove(&obs, u),
+            _ => Vec::new(),
+        };
+        if let (false, Lookup::Local(u)) = (removals.is_empty(), &obs.user) {
+            if let Some(why) = self.protected_user(u) {
+                return Err(self.account_err(format!(
+                    "{}: refusing to remove user {} from a supplementary group: {}",
+                    res.id,
+                    shown(&d.name, sensitive),
+                    why
+                )));
+            }
+            if !self.fs.executable_present(GPASSWD, sensitive)? {
+                return Err(self.account_err(format!(
+                    "{}: refusing to remove user {} from a supplementary group: {} is not present \
+                     on the target",
+                    res.id,
+                    shown(&d.name, sensitive),
+                    GPASSWD
+                )));
+            }
+        }
         if self.opts.mode == Mode::Plan {
             let mut r = planned_account(res, sensitive, &c.dims, describe_user(&d));
             if deleting {
                 r.notes
                     .push("home directory and mail spool are kept".to_string());
+            }
+            if !removals.is_empty() {
+                r.notes.push(if sensitive {
+                    format!(
+                        "removes the user from {} supplementary group(s) with gpasswd -d, one \
+                         command per group, before any usermod (names withheld)",
+                        removals.len()
+                    )
+                } else {
+                    format!(
+                        "removes the user from {} with gpasswd -d, one command per group, before \
+                         any usermod",
+                        removals.join(",")
+                    )
+                });
             }
             r.notes.extend(c.notes.iter().cloned());
             if fence {
@@ -2024,9 +2235,35 @@ impl Engine {
             _ => None,
         };
 
-        // Account attributes first (useradd/usermod/userdel), then the
-        // password. A password-only drift runs chpasswd alone.
-        let base_dims = c.dims.iter().any(|x| !is_password_dim(x.dimension));
+        // v1.19.0 C: membership removals first (they narrow access), one
+        // `gpasswd -d` per group, stopping at the first failure. A partial
+        // failure is a failure; nothing is rolled back (re-adding a group
+        // would grant access again) and a re-run converges.
+        let mut removed: Vec<String> = Vec::new();
+        for g in &removals {
+            if let Err(mut r) = self.account_exec(
+                res,
+                sensitive,
+                GPASSWD,
+                gpasswd_remove_args(&d.name, g),
+                None,
+            ) {
+                if !removed.is_empty() {
+                    r.change = Change::Changed;
+                    r.notes.push(removed_note(&removed, sensitive, true));
+                }
+                return Ok(*r);
+            }
+            removed.push(g.clone());
+        }
+        // Account attributes next (useradd/usermod/userdel), then the
+        // password. A password-only drift runs chpasswd alone; a
+        // `groups_absent`-only drift runs no usermod.
+        let base_dims = c
+            .dims
+            .iter()
+            .any(|x| !is_password_dim(x.dimension) && x.dimension != "groups_absent");
+        let account_changed = base_dims || !removed.is_empty();
         let set_password = d.present
             && pw.is_some()
             && (created || c.dims.iter().any(|x| x.dimension == "password_hash"));
@@ -2037,13 +2274,27 @@ impl Engine {
                 (Lookup::Local(_), false) => (USERDEL, vec![d.name.clone()]),
                 _ => unreachable!("an absent user that should be absent has no drift"),
             };
-            if let Err(r) = self.account_exec(res, sensitive, program, args, None) {
+            if let Err(mut r) = self.account_exec(res, sensitive, program, args, None) {
+                if !removed.is_empty() {
+                    r.change = Change::Changed;
+                    r.notes.push(removed_note(&removed, sensitive, true));
+                }
                 return Ok(*r);
             }
         }
         if let (true, Some(pw)) = (fence, &pw) {
-            if let Err(r) = self.run_fence(res, &d, pw, set_password, c.observed_locked, base_dims)
-            {
+            if let Err(r) = self.run_fence(
+                res,
+                &d,
+                pw,
+                set_password,
+                c.observed_locked,
+                account_changed,
+            ) {
+                let mut r = r;
+                if !removed.is_empty() {
+                    r.notes.push(removed_note(&removed, sensitive, true));
+                }
                 return Ok(*r);
             }
         } else if let (true, Some(pw)) = (set_password, &pw) {
@@ -2051,7 +2302,7 @@ impl Engine {
             if let Err(mut r) =
                 self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
             {
-                if base_dims {
+                if account_changed {
                     // The account was already created or changed: say so, and
                     // that the password is what is missing. A re-run converges.
                     r.change = Change::Changed;
@@ -2063,11 +2314,17 @@ impl Engine {
                 } else {
                     r.reason = Some("the password could not be set".to_string());
                 }
+                if !removed.is_empty() {
+                    r.notes.push(removed_note(&removed, sensitive, true));
+                }
                 return Ok(*r);
             }
         }
         let mut r = changed_account(res, sensitive);
         r.notes.extend(c.notes.iter().cloned());
+        if !removed.is_empty() {
+            r.notes.push(removed_note(&removed, sensitive, false));
+        }
         let after = self.observe_user(&d, sensitive).and_then(|after| {
             let mut c = compare_user(&d, &after)?;
             self.password_compare(&d, &after, &pw, sensitive, &mut c)?;
@@ -2467,7 +2724,7 @@ const LOCKED_REFUSAL: &str = "the account is locked with a different password ha
 
 /// A refusal reason, without the ids when the resource is sensitive.
 fn refusal_text(r: &str, sensitive: bool) -> &str {
-    if sensitive && r != LOCKED_REFUSAL {
+    if sensitive && r != LOCKED_REFUSAL && r != PRIMARY_GID_REFUSAL {
         "an existing account is never renumbered"
     } else {
         r
@@ -2743,6 +3000,7 @@ mod tests {
             uid: None,
             group: None,
             groups: vec![],
+            groups_absent: vec![],
             shell: None,
             home: None,
             create_home: false,
@@ -2827,6 +3085,7 @@ mod tests {
                     members: vec!["opsadmin".into()],
                 }),
             )],
+            absent_groups: vec![],
         };
         assert_eq!(missing_memberships(&d, &o, "OpsAdmin"), ["OpsTeam"]);
         assert_eq!(
@@ -2845,6 +3104,7 @@ mod tests {
                     members: vec!["OpsAdmin".into()],
                 }),
             )],
+            absent_groups: vec![],
         };
         assert!(missing_memberships(&d, &o2, "OpsAdmin").is_empty());
     }
@@ -2926,6 +3186,7 @@ mod tests {
                     members: vec![],
                 }),
             )],
+            absent_groups: vec![],
         };
         let a = usermod_args(&d, &o, &u);
         assert_eq!(a, ["-d", "/srv/app", "-a", "-G", "extra", "app"]);
@@ -2947,6 +3208,7 @@ mod tests {
             user: Lookup::Local(u),
             primary: None,
             supplementary: vec![],
+            absent_groups: vec![],
         };
         let c = compare_user(&d, &o).unwrap();
         assert_eq!(c.refusals.len(), 1);
@@ -2960,6 +3222,7 @@ mod tests {
             user: Lookup::NssOnly,
             primary: None,
             supplementary: vec![],
+            absent_groups: vec![],
         };
         assert!(compare_user(&d, &o).is_err());
         let g = GroupDesired {
@@ -2969,5 +3232,169 @@ mod tests {
             system: false,
         };
         assert!(compare_group(&g, &Lookup::NssOnly).is_err());
+    }
+
+    fn grec(name: &str, gid: u32, members: &[&str]) -> Lookup<GroupRec> {
+        Lookup::Local(GroupRec {
+            name: name.into(),
+            gid,
+            members: members.iter().map(|m| m.to_string()).collect(),
+        })
+    }
+
+    /// v1.19.0 C: `gpasswd -d USER GROUP` exactly; no `--` (OD-4, OD-7).
+    #[test]
+    fn gpasswd_argv_is_exact() {
+        assert_eq!(
+            gpasswd_remove_args("app", "legacy"),
+            ["-d", "app", "legacy"]
+        );
+        assert_eq!(GPASSWD, "/usr/bin/gpasswd");
+        // The names that reach it can never look like an option.
+        assert!(!valid_account_name("-d"));
+        assert!(!valid_account_name("--"));
+    }
+
+    /// v1.19.0 C: membership is a byte-exact member entry or the primary gid;
+    /// a nonexistent group is not a membership; declaration order is kept.
+    #[test]
+    fn memberships_to_remove_are_byte_exact() {
+        let u = UserRec {
+            name: "app".into(),
+            uid: 990,
+            gid: 990,
+            home: "/h".into(),
+            shell: "/s".into(),
+        };
+        let o = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![],
+            absent_groups: vec![
+                ("zz".into(), grec("zz", 40, &["app"])),
+                ("Wheel".into(), grec("Wheel", 11, &["App"])),
+                ("ghost".into(), Lookup::Absent),
+                ("aa".into(), grec("aa", 41, &["other", "app"])),
+                ("prim".into(), grec("prim", 990, &[])),
+            ],
+        };
+        assert_eq!(memberships_to_remove(&o, &u), ["zz", "aa", "prim"]);
+    }
+
+    #[test]
+    fn compare_reports_the_groups_absent_dimension_and_refuses_the_primary_gid() {
+        let u = UserRec {
+            name: "app".into(),
+            uid: 990,
+            gid: 990,
+            home: "/h".into(),
+            shell: "/s".into(),
+        };
+        let mut d = ud("app");
+        d.groups_absent = vec!["legacy".into(), "ghost".into()];
+        let o = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![],
+            absent_groups: vec![
+                ("legacy".into(), grec("legacy", 30, &["app"])),
+                ("ghost".into(), Lookup::Absent),
+            ],
+        };
+        let c = compare_user(&d, &o).unwrap();
+        assert!(c.refusals.is_empty());
+        assert!(c.missing_groups.is_empty(), "a nonexistent group is fine");
+        assert_eq!(
+            c.dims,
+            [Dim {
+                dimension: "groups_absent",
+                observed: "member of: legacy".into(),
+                desired: "not a member of: legacy,ghost".into(),
+            }]
+        );
+        // Not a member: no drift.
+        let o = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![],
+            absent_groups: vec![("legacy".into(), grec("legacy", 30, &["other"]))],
+        };
+        assert!(compare_user(&d, &o).unwrap().dims.is_empty());
+        // The user's primary gid: drift and a fixed-text refusal that a
+        // sensitive resource may show.
+        let o = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![],
+            absent_groups: vec![("legacy".into(), grec("legacy", 990, &[]))],
+        };
+        let c = compare_user(&d, &o).unwrap();
+        assert_eq!(c.refusals, [PRIMARY_GID_REFUSAL]);
+        assert_eq!(refusal_text(&c.refusals[0], true), PRIMARY_GID_REFUSAL);
+        assert!(!PRIMARY_GID_REFUSAL.contains("legacy"));
+        // NSS only: an error, never a no-op.
+        let o = UserObservation {
+            user: Lookup::Local(u),
+            primary: None,
+            supplementary: vec![],
+            absent_groups: vec![("corp".into(), Lookup::NssOnly)],
+        };
+        let e = compare_user(&d, &o).err().unwrap();
+        assert!(e.message.contains("groups_absent"), "{}", e.message);
+    }
+
+    #[test]
+    fn removed_notes_withhold_names_when_sensitive() {
+        let r = vec!["a".to_string(), "b".to_string()];
+        assert!(removed_note(&r, false, false).contains("a,b"));
+        let n = removed_note(&r, true, true);
+        assert!(n.contains("2 supplementary group(s)") && n.contains("before the failure"));
+        assert!(!n.contains("a,b"));
+    }
+
+    #[test]
+    fn validate_groups_absent_literals() {
+        use crate::value::Value;
+        let s = |v: &str| Value::Str(v.into());
+        let l = |v: &[&str]| Value::List(v.iter().map(|x| Value::Str(x.to_string())).collect());
+        let check = |pairs: Vec<(&str, Value)>| {
+            let with: BTreeMap<String, Value> =
+                pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            validate_account_literals("user", &with, "r.yaml: u", false)
+        };
+        assert!(check(vec![("groups_absent", l(&["a", "B"]))]).is_ok());
+        assert!(check(vec![("groups_absent", l(&[]))]).is_ok());
+        assert!(check(vec![("groups_absent", Value::Null)]).is_ok());
+        assert!(check(vec![("groups_absent", s("{{ vars.x }}"))]).is_ok());
+        assert!(check(vec![
+            ("groups", l(&["wheel"])),
+            ("groups_absent", l(&["Wheel"]))
+        ])
+        .is_ok());
+        for bad in [
+            vec![("groups_absent", l(&["a", "a"]))],
+            vec![("groups_absent", l(&["a,b"]))],
+            vec![("groups_absent", s("a"))],
+            vec![("groups_absent", Value::List(vec![Value::Int(1)]))],
+            vec![("group", s("a")), ("groups_absent", l(&["a"]))],
+            vec![("groups", l(&["a"])), ("groups_absent", l(&["a"]))],
+            vec![("state", s("absent")), ("groups_absent", l(&[]))],
+        ] {
+            let shown = format!("{:?}", bad);
+            assert!(check(bad).is_err(), "{}", shown);
+        }
+        // The `groups` wording is unchanged.
+        let e = check(vec![("groups", l(&["a", "a"]))]).err().unwrap();
+        assert!(
+            e.message.contains("groups lists \"a\" more than once"),
+            "{}",
+            e.message
+        );
+        let e = check(vec![("groups", s("a"))]).err().unwrap();
+        assert!(
+            e.message.ends_with("groups must be a list of group names"),
+            "{}",
+            e.message
+        );
     }
 }

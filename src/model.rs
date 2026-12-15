@@ -5977,6 +5977,8 @@ pub const USER_FIELDS: &[&str] = &[
     "uid",
     "group",
     "groups",
+    // v1.19.0 C: supplementary groups to remove (`gpasswd -d`).
+    "groups_absent",
     "shell",
     "home",
     "create_home",

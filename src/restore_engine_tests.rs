@@ -252,6 +252,78 @@ fn plan_repeats_the_privileged_entries_as_typed_warnings() {
     );
 }
 
+/// v1.19.0 C: removing a privileged supplementary group repeats a typed
+/// warning in plan and apply (fixed label only, text and JSON), also for a
+/// sensitive resource, whose user name never shows; an ordinary group or an
+/// unchanged user has none.
+#[test]
+fn removing_a_privileged_group_is_a_typed_warning() {
+    use crate::result::PublicWarning;
+    let fx = fx();
+    let t = FakeTarget::rocky10()
+        .with_fake_fs()
+        .with_executable("/usr/bin/gpasswd")
+        .with_group("wheel", 10)
+        .with_group("legacy", 30)
+        .with_user("secretadm", 1600, 1600, "/h", "/bin/sh")
+        .with_membership("wheel", "secretadm")
+        .with_membership("legacy", "secretadm");
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    sensitive: true\n    with:\n      name: secretadm\n      groups_absent: [wheel, legacy]\n",
+    );
+    let w = vec![PublicWarning::PrivilegedMembershipRemoved { group: "wheel" }];
+    for mode in [Mode::Plan, Mode::Apply] {
+        let rep = run(&fx, &r, mode, &t);
+        assert_eq!(res(&rep, "u").change, Change::Changed, "{}", text(&rep));
+        assert_eq!(res(&rep, "u").warnings, w, "{}", text(&rep));
+    }
+    assert_eq!(w[0].kind(), "privileged_membership_removed");
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    let out = render(&rep, crate::output::OutputFormat::Text, false);
+    assert!(
+        out.contains("WARNING: privileged membership removal: this user is changed and its groups_absent removes membership of the group wheel"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("secretadm") && !out.contains("legacy"),
+        "{out}"
+    );
+    let j = render(&rep, crate::output::OutputFormat::Json, false);
+    assert!(
+        j.contains("\"kind\": \"privileged_membership_removed\"")
+            || j.contains("\"kind\":\"privileged_membership_removed\""),
+        "{j}"
+    );
+    assert!(
+        j.contains("\"group\": \"wheel\"") || j.contains("\"group\":\"wheel\""),
+        "{j}"
+    );
+    assert!(!j.contains("secretadm") && !j.contains("legacy"), "{j}");
+    let v = w[0].to_json();
+    assert_eq!(v["kind"], "privileged_membership_removed");
+    assert_eq!(v["group"], "wheel");
+    assert_eq!(v["text"], w[0].text());
+    // Byte-exact: `Wheel` is not the privileged `wheel`; an ordinary group
+    // has no warning.
+    let t2 = t
+        .clone()
+        .with_group("Wheel", 11)
+        .with_membership("Wheel", "secretadm");
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: secretadm\n      groups_absent: [Wheel, legacy]\n",
+    );
+    let rep = run(&fx, &r, Mode::Plan, &t2);
+    assert_eq!(res(&rep, "u").change, Change::Changed);
+    assert!(res(&rep, "u").warnings.is_empty(), "{}", text(&rep));
+    // Not a member: no change, no warning.
+    let r = fx.recipe(
+        "resources:\n  - id: u\n    type: user\n    with:\n      name: secretadm\n      groups_absent: [sudo]\n",
+    );
+    let rep = run(&fx, &r, Mode::Plan, &t);
+    assert_eq!(res(&rep, "u").change, Change::None);
+    assert!(res(&rep, "u").warnings.is_empty());
+}
+
 #[test]
 fn on_conflict_refuse_fails_before_any_change_and_equal_is_unchanged() {
     let fx = fx();
