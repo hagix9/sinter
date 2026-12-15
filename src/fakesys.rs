@@ -1982,6 +1982,10 @@ pub struct FakeAccounts {
     /// The `-s files` lookup itself fails with this completion (a getent that
     /// does not support the option).
     pub files_lookup_fails: Option<Completion>,
+    /// v1.19.0 C (M-03): once a command with this basename has reached the
+    /// target (see `calls`), every account lookup fails (`getent` exit 1),
+    /// so a re-observation after that command cannot succeed.
+    pub lookups_fail_after: Option<String>,
     /// Stored shadow password fields by user name (what `getent -s files
     /// shadow` shows after the name). A local user without an entry has
     /// `initial_shadow`.
@@ -2024,6 +2028,7 @@ impl Default for FakeAccounts {
             forced: BTreeMap::new(),
             fail_after_effect: BTreeSet::new(),
             files_lookup_fails: None,
+            lookups_fail_after: None,
             shadows: BTreeMap::new(),
             initial_shadow: "!".to_string(),
             no_shadow_users: BTreeSet::new(),
@@ -2115,6 +2120,16 @@ impl FakeAccounts {
         key: Option<&str>,
         target: (u32, u32, &str),
     ) -> Output {
+        if let Some(prog) = &self.lookups_fail_after {
+            let ran = self
+                .calls
+                .lock()
+                .map(|log| log.iter().any(|(p, _, _)| p == prog))
+                .unwrap_or(true);
+            if ran {
+                return out(1, String::new(), "getent: injected failure".into());
+            }
+        }
         if local_only {
             if let Some(c) = &self.files_lookup_fails {
                 return Output {

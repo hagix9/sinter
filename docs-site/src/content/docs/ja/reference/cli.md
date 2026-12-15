@@ -1799,6 +1799,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `reason` | string または null | 人が読むための説明。sensitive リソースでは `"<redacted>"` |
 | `diff` | object または null | `null`、または `type` が `"redacted"`、`"summary"`（`current`、`desired` を含む）、`"text"`（`removed`、`added` を含む）のオブジェクト |
 | `notes` | array of strings | 人が読むための注記。sensitive リソースでは各要素が `"<redacted>"` |
+| `groups_absent_observation` | array | v1.19.0 から。`groups_absent` の削除が検証済みで終わらなかった `user` にだけ付く（追加のフィールド）。グループごとのオブジェクトで、`group`（string。sensitive リソースでは `"<redacted>"`）、`command`（`gpasswd -d` の結果: `succeeded`、`failed`、`indeterminate`、`not_run`）、`observed`（その後に読み取り専用で再観測した所属: `not_member`、`member`、`unknown`）。`unknown` を削除とは扱わない |
 | `condition` | object | v1.18.0 から。`when` を評価したリソースにだけ付く（追加のフィールド）。`result`（`true`、`false`、`unknown`、`error`）、`reason`（string または null。`apply_time_value` や `fact_unavailable` などの Unknown の理由コードか、エラーの分類。値は含まない）、`inputs`（条件が読む名前。リソースか読む値が sensitive なら `"<redacted>"`）。audit の JSON には付かない |
 
 リソースは `id` と `loop_index` の組で識別します。

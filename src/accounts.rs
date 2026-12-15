@@ -1213,23 +1213,109 @@ pub(crate) fn gpasswd_remove_args(user: &str, group: &str) -> Vec<String> {
     vec!["-d".to_string(), user.to_string(), group.to_string()]
 }
 
-/// The note naming the groups a run removed the user from (names withheld
-/// for a sensitive resource).
-fn removed_note(removed: &[String], sensitive: bool, partial: bool) -> String {
-    let what = if partial {
-        "before the failure, the user was removed from"
-    } else {
-        "the user was removed from"
-    };
+/// The note naming the groups a verified run removed the user from (names
+/// withheld for a sensitive resource). Only after the re-observation
+/// verified the result (M-03).
+fn removed_note(removed: &[String], sensitive: bool) -> String {
     if sensitive {
         format!(
-            "{} {} supplementary group(s) (names withheld)",
-            what,
+            "the user was removed from {} supplementary group(s) (names withheld)",
             removed.len()
         )
     } else {
-        format!("{} the supplementary group(s) {}", what, removed.join(","))
+        format!(
+            "the user was removed from the supplementary group(s) {}",
+            removed.join(",")
+        )
     }
+}
+
+/// v1.19.0 C (M-03): the note naming the groups whose `gpasswd -d` exited
+/// 0 when the run did not end verified. A command result, not the observed
+/// membership (that is [`observation_note`]).
+fn gpasswd_note(succeeded: &[String], sensitive: bool, after_failure: bool) -> String {
+    let what = if after_failure {
+        "before the failure, gpasswd -d succeeded for"
+    } else {
+        "gpasswd -d succeeded for"
+    };
+    if sensitive {
+        format!(
+            "{} {} supplementary group(s) (names withheld; command result, not the observed \
+             membership)",
+            what,
+            succeeded.len()
+        )
+    } else {
+        format!(
+            "{} the supplementary group(s) {} (command result, not the observed membership)",
+            what,
+            succeeded.join(",")
+        )
+    }
+}
+
+/// v1.19.0 C (M-03): the membership of the user `u` in one re-observed
+/// `groups_absent` group, decided like [`memberships_to_remove`]. A group
+/// that no longer exists is not a membership; one that only another identity
+/// source provides is not conclusive.
+fn observed_membership(u: &UserRec, g: &Lookup<GroupRec>) -> ObservedMembership {
+    match g {
+        Lookup::Local(g) if g.gid == u.gid || g.members.contains(&u.name) => {
+            ObservedMembership::Member
+        }
+        Lookup::Local(_) | Lookup::Absent => ObservedMembership::NotMember,
+        Lookup::NssOnly => ObservedMembership::Unknown,
+    }
+}
+
+/// v1.19.0 C (M-03): the note with the re-observed membership per group
+/// (only counts for a sensitive resource).
+fn observation_note(obs: &[MembershipRemoval], sensitive: bool, after_failure: bool) -> String {
+    let when = if after_failure {
+        "after the failure"
+    } else {
+        "after the commands"
+    };
+    let pick = |s: ObservedMembership| -> Vec<&str> {
+        obs.iter()
+            .filter(|m| m.observed == s)
+            .map(|m| m.group.as_str())
+            .collect()
+    };
+    let (gone, kept, unknown) = (
+        pick(ObservedMembership::NotMember),
+        pick(ObservedMembership::Member),
+        pick(ObservedMembership::Unknown),
+    );
+    let mut text = format!("membership re-observed (read-only) {}: ", when);
+    if sensitive {
+        text.push_str(&format!(
+            "{} not a member, {} still a member, {} unknown (names withheld)",
+            gone.len(),
+            kept.len(),
+            unknown.len()
+        ));
+    } else {
+        let mut parts = Vec::new();
+        if !gone.is_empty() {
+            parts.push(format!("not a member of {}", gone.join(",")));
+        }
+        if !kept.is_empty() {
+            parts.push(format!("still a member of {}", kept.join(",")));
+        }
+        if !unknown.is_empty() {
+            parts.push(format!("unknown for {}", unknown.join(",")));
+        }
+        text.push_str(&parts.join("; "));
+    }
+    if !unknown.is_empty() {
+        text.push_str(
+            "; the re-observation did not succeed for every group, so no removal is claimed \
+             where the membership is unknown",
+        );
+    }
+    text
 }
 
 /// Declared supplementary groups the user is not (yet) a member of, among
@@ -1813,6 +1899,60 @@ impl Engine {
         })
     }
 
+    /// v1.19.0 C (M-03): after a `groups_absent` removal that did not end
+    /// verified, re-observe (read-only, the same `getent` lookups as
+    /// [`Self::observe_user`]) the user's membership in each group of
+    /// `removals`, and record per group the command result and the observed
+    /// membership. A lookup that fails leaves the group `Unknown`: never
+    /// read as removed. Nothing is retried and nothing is re-added. Returns
+    /// whether a membership is observed gone for a group whose command ran
+    /// (an observed change).
+    fn note_removal_observation(
+        &mut self,
+        r: &mut ResourceResult,
+        user: &str,
+        removals: &[String],
+        commands: &[RemovalCommand],
+        sensitive: bool,
+        after_failure: bool,
+    ) -> bool {
+        let rec = match lookup_user(&mut self.fs, user, sensitive) {
+            Ok(Lookup::Local(u)) => Some(u),
+            _ => None,
+        };
+        let mut obs = Vec::with_capacity(removals.len());
+        for (i, g) in removals.iter().enumerate() {
+            let observed = match &rec {
+                Some(u) => match lookup_group(&mut self.fs, g, sensitive) {
+                    Ok(l) => observed_membership(u, &l),
+                    Err(_) => ObservedMembership::Unknown,
+                },
+                None => ObservedMembership::Unknown,
+            };
+            // The name is withheld at the source for a sensitive resource
+            // (as in the notes); renderers redact it as well.
+            obs.push(MembershipRemoval {
+                group: if sensitive {
+                    "<redacted>".to_string()
+                } else {
+                    g.clone()
+                },
+                command: commands.get(i).copied().unwrap_or(RemovalCommand::NotRun),
+                observed,
+            });
+        }
+        let changed = obs.iter().any(|m| {
+            m.command != RemovalCommand::NotRun && m.observed == ObservedMembership::NotMember
+        });
+        if changed {
+            r.change = Change::Changed;
+        }
+        r.notes
+            .push(observation_note(&obs, sensitive, after_failure));
+        r.membership_removals = obs;
+        changed
+    }
+
     /// The desired user, with its password hash opened from the secret named
     /// by `password_hash` (if any). Everything that can fail does so before
     /// anything is observed or changed: no root privilege, an absent user, an
@@ -2239,7 +2379,12 @@ impl Engine {
         // `gpasswd -d` per group, stopping at the first failure. A partial
         // failure is a failure; nothing is rolled back (re-adding a group
         // would grant access again) and a re-run converges.
+        // M-03: after any failure once a removal was attempted, the
+        // membership is re-observed (read-only) and reported per group
+        // beside the command result; a change is claimed only where it is
+        // observed.
         let mut removed: Vec<String> = Vec::new();
+        let mut commands: Vec<RemovalCommand> = Vec::new();
         for g in &removals {
             if let Err(mut r) = self.account_exec(
                 res,
@@ -2248,13 +2393,21 @@ impl Engine {
                 gpasswd_remove_args(&d.name, g),
                 None,
             ) {
+                commands.push(if r.execution == Execution::Indeterminate {
+                    RemovalCommand::Indeterminate
+                } else {
+                    RemovalCommand::Failed
+                });
                 if !removed.is_empty() {
-                    r.change = Change::Changed;
-                    r.notes.push(removed_note(&removed, sensitive, true));
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
                 }
+                self.note_removal_observation(
+                    &mut r, &d.name, &removals, &commands, sensitive, true,
+                );
                 return Ok(*r);
             }
             removed.push(g.clone());
+            commands.push(RemovalCommand::Succeeded);
         }
         // Account attributes next (useradd/usermod/userdel), then the
         // password. A password-only drift runs chpasswd alone; a
@@ -2276,8 +2429,10 @@ impl Engine {
             };
             if let Err(mut r) = self.account_exec(res, sensitive, program, args, None) {
                 if !removed.is_empty() {
-                    r.change = Change::Changed;
-                    r.notes.push(removed_note(&removed, sensitive, true));
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
+                    self.note_removal_observation(
+                        &mut r, &d.name, &removals, &commands, sensitive, true,
+                    );
                 }
                 return Ok(*r);
             }
@@ -2293,7 +2448,10 @@ impl Engine {
             ) {
                 let mut r = r;
                 if !removed.is_empty() {
-                    r.notes.push(removed_note(&removed, sensitive, true));
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
+                    self.note_removal_observation(
+                        &mut r, &d.name, &removals, &commands, sensitive, true,
+                    );
                 }
                 return Ok(*r);
             }
@@ -2302,7 +2460,15 @@ impl Engine {
             if let Err(mut r) =
                 self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
             {
-                if account_changed {
+                // M-03: a removal counts as a change only where it is
+                // re-observed, not by the exit code of gpasswd.
+                let removal_observed = !removed.is_empty() && {
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
+                    self.note_removal_observation(
+                        &mut r, &d.name, &removals, &commands, sensitive, true,
+                    )
+                };
+                if base_dims || removal_observed {
                     // The account was already created or changed: say so, and
                     // that the password is what is missing. A re-run converges.
                     r.change = Change::Changed;
@@ -2314,17 +2480,11 @@ impl Engine {
                 } else {
                     r.reason = Some("the password could not be set".to_string());
                 }
-                if !removed.is_empty() {
-                    r.notes.push(removed_note(&removed, sensitive, true));
-                }
                 return Ok(*r);
             }
         }
         let mut r = changed_account(res, sensitive);
         r.notes.extend(c.notes.iter().cloned());
-        if !removed.is_empty() {
-            r.notes.push(removed_note(&removed, sensitive, false));
-        }
         let after = self.observe_user(&d, sensitive).and_then(|after| {
             let mut c = compare_user(&d, &after)?;
             self.password_compare(&d, &after, &pw, sensitive, &mut c)?;
@@ -2344,6 +2504,18 @@ impl Engine {
                 r.reason = Some("user did not reach the desired state after the mutation".into());
             }
             Err(e) => reobserve_failed(&mut r, &e),
+        }
+        // M-03: "removed" only when verified; otherwise the command result
+        // and the re-observed membership per group.
+        if !removed.is_empty() {
+            if r.verification == Verification::Verified {
+                r.notes.push(removed_note(&removed, sensitive));
+            } else {
+                r.notes.push(gpasswd_note(&removed, sensitive, false));
+                self.note_removal_observation(
+                    &mut r, &d.name, &removals, &commands, sensitive, false,
+                );
+            }
         }
         if created && d.group.is_none() && r.verification == Verification::Verified {
             if let Ok(Lookup::Local(_)) = lookup_group(&mut self.fs, &d.name, sensitive) {
@@ -2693,6 +2865,7 @@ fn unchanged_account(res: &FrozenResource, reason: &str) -> ResourceResult {
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -2713,6 +2886,7 @@ fn changed_account(res: &FrozenResource, sensitive: bool) -> ResourceResult {
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -3346,10 +3520,97 @@ mod tests {
     #[test]
     fn removed_notes_withhold_names_when_sensitive() {
         let r = vec!["a".to_string(), "b".to_string()];
-        assert!(removed_note(&r, false, false).contains("a,b"));
-        let n = removed_note(&r, true, true);
-        assert!(n.contains("2 supplementary group(s)") && n.contains("before the failure"));
+        assert!(removed_note(&r, false).contains("a,b"));
+        let n = removed_note(&r, true);
+        assert!(n.contains("2 supplementary group(s)"));
         assert!(!n.contains("a,b"));
+        // M-03: the partial-failure note is a command result, never "removed".
+        assert!(gpasswd_note(&r, false, true).contains("a,b"));
+        let n = gpasswd_note(&r, true, true);
+        assert!(n.contains("2 supplementary group(s)") && n.contains("before the failure"));
+        assert!(n.contains("command result") && !n.contains("removed"));
+        assert!(!n.contains("a,b"));
+    }
+
+    /// v1.19.0 C (M-03): the re-observed membership per group, decided like
+    /// `memberships_to_remove`; an NSS-only answer is not conclusive.
+    #[test]
+    fn observed_membership_is_decided_like_the_removal() {
+        let u = UserRec {
+            name: "app".into(),
+            uid: 990,
+            gid: 990,
+            home: "/h".into(),
+            shell: "/bin/sh".into(),
+        };
+        let g = |gid: u32, members: &[&str]| {
+            Lookup::Local(GroupRec {
+                name: "g".into(),
+                gid,
+                members: members.iter().map(|m| m.to_string()).collect(),
+            })
+        };
+        assert_eq!(
+            observed_membership(&u, &g(30, &["app"])),
+            ObservedMembership::Member
+        );
+        assert_eq!(
+            observed_membership(&u, &g(990, &[])),
+            ObservedMembership::Member
+        );
+        assert_eq!(
+            observed_membership(&u, &g(30, &["App", "other"])),
+            ObservedMembership::NotMember
+        );
+        assert_eq!(
+            observed_membership(&u, &Lookup::Absent),
+            ObservedMembership::NotMember
+        );
+        assert_eq!(
+            observed_membership(&u, &Lookup::NssOnly),
+            ObservedMembership::Unknown
+        );
+    }
+
+    #[test]
+    fn observation_notes_keep_command_and_observation_apart_and_withhold_names() {
+        let m = |g: &str, command, observed| MembershipRemoval {
+            group: g.into(),
+            command,
+            observed,
+        };
+        let obs = vec![
+            m(
+                "ga",
+                RemovalCommand::Succeeded,
+                ObservedMembership::NotMember,
+            ),
+            m("gb", RemovalCommand::Failed, ObservedMembership::Member),
+            m("gc", RemovalCommand::NotRun, ObservedMembership::Unknown),
+        ];
+        let n = observation_note(&obs, false, true);
+        assert!(n.contains("after the failure"), "{}", n);
+        assert!(n.contains("not a member of ga"), "{}", n);
+        assert!(n.contains("still a member of gb"), "{}", n);
+        assert!(n.contains("unknown for gc"), "{}", n);
+        assert!(n.contains("no removal is claimed"), "{}", n);
+        let n = observation_note(&obs, true, false);
+        assert!(
+            n.contains("1 not a member, 1 still a member, 1 unknown"),
+            "{}",
+            n
+        );
+        assert!(
+            !n.contains("ga") && !n.contains("gb") && !n.contains("gc"),
+            "{}",
+            n
+        );
+        let n = observation_note(&obs[..1], false, false);
+        assert!(
+            !n.contains("unknown") && n.contains("after the commands"),
+            "{}",
+            n
+        );
     }
 
     #[test]

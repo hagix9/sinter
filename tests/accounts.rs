@@ -2219,3 +2219,329 @@ fn groups_absent_through_a_dependency_order_keeps_add_only_groups_unchanged() {
         .iter()
         .any(|c| c.args.iter().any(|a| a == GPASSWD)));
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 C (M-03): re-observation after a groups_absent failure
+// ---------------------------------------------------------------------------
+
+/// The `groups_absent_observation` of resource `id` in the apply JSON, as
+/// `(group, command, observed)`; `None` when the key is absent.
+fn ga_observation(rep: &RunReport, id: &str) -> Option<Vec<(String, String, String)>> {
+    let doc = sinter::output::run_report_json(rep, "apply");
+    let r = doc["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap()
+        .clone();
+    r.get("groups_absent_observation").map(|v| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                (
+                    m["group"].as_str().unwrap().to_string(),
+                    m["command"].as_str().unwrap().to_string(),
+                    m["observed"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    })
+}
+
+fn obs(g: &str, command: &str, observed: &str) -> (String, String, String) {
+    (g.to_string(), command.to_string(), observed.to_string())
+}
+
+fn ga3() -> FakeTarget {
+    gfake()
+        .with_group("ga", 30)
+        .with_group("gb", 31)
+        .with_group("gc", 32)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("ga", "app")
+        .with_membership("gb", "app")
+        .with_membership("gc", "app")
+}
+
+const GA3: &str = "      groups_absent: [ga, gb, gc]\n      shell: /usr/sbin/nologin\n";
+
+#[test]
+fn m03_all_removed_is_verified_without_an_observation_field() {
+    let r = recipe("m03-ok", &user("u", "app", GA3, ""));
+    let rep = apply(&r, ga3());
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Succeeded);
+    assert_eq!(u.verification, Verification::Verified);
+    assert!(u.membership_removals.is_empty());
+    assert_eq!(ga_observation(&rep, "u"), None, "success keeps its shape");
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("the user was removed from") && n.contains("ga,gb,gc")),
+        "{:?}",
+        u.notes
+    );
+    assert_eq!(rep.status, AggregateStatus::Success);
+}
+
+#[test]
+fn m03_partial_failure_reports_the_observed_state_per_group() {
+    let r = recipe("m03-partial", &user("u", "app", GA3, ""));
+    // The third removal fails without its effect: 2 of 3 removed.
+    let mut t = ga3();
+    t.accounts.fail_nth.insert("gpasswd".into(), 3);
+    let rep = apply(&r, t.clone());
+    // No retry, no re-add, no usermod: exactly the three removals.
+    assert_eq!(
+        account_cmds(&rep),
+        [
+            "/usr/bin/gpasswd -d app ga",
+            "/usr/bin/gpasswd -d app gb",
+            "/usr/bin/gpasswd -d app gc",
+        ]
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Changed, "two removals are observed");
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "not_member"),
+            obs("gb", "succeeded", "not_member"),
+            obs("gc", "failed", "member"),
+        ]
+    );
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("not a member of ga,gb") && n.contains("still a member of gc")),
+        "{:?}",
+        u.notes
+    );
+    // The command note claims a command result, not a removal.
+    assert!(
+        !u.notes.iter().any(|n| n.contains("was removed")),
+        "{:?}",
+        u.notes
+    );
+}
+
+#[test]
+fn m03_first_removal_failure_removes_nothing_and_reports_the_observation() {
+    let r = recipe("m03-first", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts.fail_nth.insert("gpasswd".into(), 1);
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Possible, "nothing observed removed");
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "failed", "member"),
+            obs("gb", "not_run", "member"),
+            obs("gc", "not_run", "member"),
+        ]
+    );
+    assert!(
+        !u.notes.iter().any(|n| n.contains("gpasswd -d succeeded")),
+        "{:?}",
+        u.notes
+    );
+    // A failed gpasswd that did take effect: observed, so the change is
+    // reported, the command stays failed.
+    let mut t = ga3();
+    t.accounts.fail_after_effect.insert("gpasswd".into());
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Changed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap()[0],
+        obs("ga", "failed", "not_member")
+    );
+}
+
+#[test]
+fn m03_a_failed_reobservation_is_unknown_and_claims_no_removal() {
+    let r = recipe("m03-unknown", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts.fail_nth.insert("gpasswd".into(), 2);
+    t.accounts.lookups_fail_after = Some("gpasswd".into());
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        ["/usr/bin/gpasswd -d app ga", "/usr/bin/gpasswd -d app gb"]
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_ne!(u.verification, Verification::Verified);
+    assert_eq!(
+        u.change,
+        Change::Possible,
+        "an exit code alone is not a change"
+    );
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "unknown"),
+            obs("gb", "failed", "unknown"),
+            obs("gc", "not_run", "unknown"),
+        ]
+    );
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("unknown for ga,gb,gc") && n.contains("no removal is claimed")),
+        "{:?}",
+        u.notes
+    );
+    assert!(
+        !u.notes.iter().any(|n| n.contains("was removed")),
+        "{:?}",
+        u.notes
+    );
+    // A re-observation failure after a later step (usermod) is unknown too.
+    let mut t = ga3();
+    t.accounts
+        .forced
+        .insert("usermod".into(), forced(1, "usermod: injected"));
+    t.accounts.lookups_fail_after = Some("usermod".into());
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Possible);
+    assert!(ga_observation(&rep, "u")
+        .unwrap()
+        .iter()
+        .all(|(_, c, o)| c == "succeeded" && o == "unknown"));
+}
+
+#[test]
+fn m03_a_later_usermod_failure_reobserves_the_removed_groups() {
+    let r = recipe("m03-usermod", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    t.accounts
+        .forced
+        .insert("usermod".into(), forced(1, "usermod: injected"));
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        [
+            "/usr/bin/gpasswd -d app ga",
+            "/usr/bin/gpasswd -d app gb",
+            "/usr/bin/gpasswd -d app gc",
+            "/usr/sbin/usermod -s /usr/sbin/nologin app",
+        ],
+        "no retry and no re-add after the failure"
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Changed);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert!(u.reason.as_deref().unwrap_or("").contains("usermod failed"));
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "not_member"),
+            obs("gb", "succeeded", "not_member"),
+            obs("gc", "succeeded", "not_member"),
+        ]
+    );
+}
+
+#[test]
+fn m03_exit_zero_without_effect_is_observed_as_still_a_member() {
+    let r = recipe(
+        "m03-noeffect",
+        &user("u", "app", "      groups_absent: [ga, gb]\n", ""),
+    );
+    let mut t = ga3();
+    t.accounts.forced.insert("gpasswd".into(), forced(0, ""));
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Failed);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "member"),
+            obs("gb", "succeeded", "member"),
+        ]
+    );
+    assert!(
+        !u.notes.iter().any(|n| n.contains("was removed")),
+        "{:?}",
+        u.notes
+    );
+}
+
+#[test]
+fn m03_observation_withholds_names_of_a_sensitive_resource() {
+    let body = "  - id: u\n    type: user\n    sensitive: true\n    with:\n      name: topsecretname\n      groups_absent: [secretgrpa, secretgrpb]\n";
+    let r = recipe("m03-sens", body);
+    let mut t = gfake()
+        .with_group("secretgrpa", 30)
+        .with_group("secretgrpb", 31)
+        .with_user("topsecretname", 990, 990, "/h", "/bin/sh")
+        .with_membership("secretgrpa", "topsecretname")
+        .with_membership("secretgrpb", "topsecretname");
+    t.accounts.fail_nth.insert("gpasswd".into(), 2);
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("<redacted>", "succeeded", "not_member"),
+            obs("<redacted>", "failed", "member"),
+        ]
+    );
+    let leaks = |s: &str| s.contains("topsecretname") || s.contains("secretgrp");
+    let shown = format!("{:?} {:?}", u.reason, u.notes);
+    assert!(!leaks(&shown), "{}", shown);
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("1 not a member, 1 still a member, 0 unknown")),
+        "{:?}",
+        u.notes
+    );
+    let json = sinter::output::run_report_json(&rep, "apply").to_string();
+    assert!(!leaks(&json), "{}", json);
+    for fmt in [
+        sinter::output::OutputFormat::Text,
+        sinter::output::OutputFormat::Json,
+    ] {
+        let ro = sinter::output::RenderOptions {
+            verbose: true,
+            format: fmt,
+            color: false,
+        };
+        let mut b = Vec::new();
+        sinter::output::render_apply(&rep, &ro, &mut b).unwrap();
+        let s = String::from_utf8_lossy(&b);
+        assert!(!leaks(&s), "{}", s);
+    }
+}
+
+#[test]
+fn m03_plan_and_audit_are_unchanged_by_the_reobservation() {
+    let r = recipe("m03-plan", &user("u", "app", GA3, ""));
+    let rep = plan(&r, ga3());
+    let u = find(&rep, "u");
+    assert!(u.membership_removals.is_empty());
+    assert_eq!(ga_observation(&rep, "u"), None);
+    assert_eq!(mutation_command_count(&rep), 0);
+    let a = audit(&r, ga3());
+    assert_eq!(afind(&a, "u").status, AuditResourceStatus::Drift);
+    let doc = sinter::output::audit_report_json(&a).to_string();
+    assert!(!doc.contains("groups_absent_observation"), "{}", doc);
+}

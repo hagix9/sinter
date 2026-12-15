@@ -1508,6 +1508,7 @@ fn result(
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }

@@ -145,10 +145,21 @@ not be a member of:
   nonexistent group as compliant, and an NSS-only group as `ERROR`. `plan` and
   `audit` never change the account.
 - The removals stop at the first failure. A partial failure is reported as a
-  failure (not a success), nothing is rolled back, and the result notes the
-  groups already removed (only their count for a sensitive resource). Running
-  apply again converges. After the commands the account is re-observed; a
-  remaining membership is a verification failure.
+  failure (not a success), nothing is rolled back, nothing is retried and no
+  membership is added back. Running apply again converges. After the commands
+  the account is re-observed; a remaining membership is a verification
+  failure.
+- When a removal fails, or a later step of the same resource (`usermod`, the
+  password) fails after a removal ran, or the result is not verified, the
+  membership in each listed group is re-observed read-only (the same `getent`
+  lookups) and reported apart from the command result: the JSON resource
+  object gains `groups_absent_observation` (one entry per group with
+  `command` `succeeded`/`failed`/`indeterminate`/`not_run` and `observed`
+  `not_member`/`member`/`unknown`) and a note says the same (counts only for a
+  sensitive resource, whose group names are `"<redacted>"`). A group is never
+  reported as removed from an exit code alone: when the re-observation fails
+  it is `unknown`, and the change is `changed` only when a removal is
+  observed. The failure stays a failure (`apply_failed`).
 - `groups_absent` is refused through the MCP tunnel; apply it on the terminal.
 
 ## Password hash

@@ -512,6 +512,24 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
                     r.warnings.iter().map(|w| w.to_json()).collect(),
                 );
             }
+            // v1.19.0 C (M-03): only when a `groups_absent` removal did not
+            // end verified, so other results keep their shape. The command
+            // result and the re-observed membership are separate fields; the
+            // group name is redacted for a sensitive resource.
+            if !r.membership_removals.is_empty() {
+                v["groups_absent_observation"] = serde_json::Value::Array(
+                    r.membership_removals
+                        .iter()
+                        .map(|m| {
+                            json!({
+                                "group": if r.sensitive { "<redacted>".to_string() } else { sanitize_line(&m.group) },
+                                "command": m.command.label(),
+                                "observed": m.observed.label(),
+                            })
+                        })
+                        .collect(),
+                );
+            }
             // v1.18.0 W1 (design §12.3): only for a resource whose `when`
             // was evaluated, so other results keep their shape.
             if let Some(c) = report.conditions.get(&r.id) {

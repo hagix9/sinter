@@ -9118,6 +9118,7 @@ pub(crate) fn unchanged_result(res: &FrozenResource, reason: &str) -> ResourceRe
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -9144,6 +9145,7 @@ pub(crate) fn changed_result_sensitive(res: &FrozenResource, sensitive: bool) ->
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }

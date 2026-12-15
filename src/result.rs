@@ -337,6 +337,66 @@ pub struct ResourceResult {
     pub warnings: Vec<PublicWarning>,
     pub handler_notifications: Vec<String>,
     pub loop_index: Option<usize>,
+    /// v1.19.0 C (M-03): per `groups_absent` group of a `user` whose apply
+    /// did not end verified after a removal was attempted, the result of its
+    /// `gpasswd -d` and the membership re-observed (read-only) afterwards.
+    /// Empty for every other result, so other results keep their shape.
+    pub membership_removals: Vec<MembershipRemoval>,
+}
+
+/// v1.19.0 C (M-03): what the `gpasswd -d` of one `groups_absent` group
+/// returned. A command result only: it says nothing about the membership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalCommand {
+    Succeeded,
+    Failed,
+    Indeterminate,
+    /// Not run: an earlier removal failed first.
+    NotRun,
+}
+
+impl RemovalCommand {
+    pub fn label(self) -> &'static str {
+        match self {
+            RemovalCommand::Succeeded => "succeeded",
+            RemovalCommand::Failed => "failed",
+            RemovalCommand::Indeterminate => "indeterminate",
+            RemovalCommand::NotRun => "not_run",
+        }
+    }
+}
+
+/// v1.19.0 C (M-03): the membership of one `groups_absent` group as
+/// re-observed after the commands. `Unknown` when the re-observation
+/// failed: never read as removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservedMembership {
+    /// Observed: not a member (or the group no longer exists).
+    NotMember,
+    /// Observed: still a member.
+    Member,
+    /// Not observed: the re-observation failed or was not conclusive.
+    Unknown,
+}
+
+impl ObservedMembership {
+    pub fn label(self) -> &'static str {
+        match self {
+            ObservedMembership::NotMember => "not_member",
+            ObservedMembership::Member => "member",
+            ObservedMembership::Unknown => "unknown",
+        }
+    }
+}
+
+/// v1.19.0 C (M-03): one `groups_absent` group of a removal that did not
+/// end verified: the command result and the observed membership, kept
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipRemoval {
+    pub group: String,
+    pub command: RemovalCommand,
+    pub observed: ObservedMembership,
 }
 
 impl ResourceResult {
@@ -357,6 +417,7 @@ impl ResourceResult {
             warnings: Vec::new(),
             handler_notifications: Vec::new(),
             loop_index: None,
+            membership_removals: Vec::new(),
         }
     }
 

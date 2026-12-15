@@ -1989,6 +1989,7 @@ mod tests {
             notes: vec![],
             warnings: Vec::new(),
             handler_notifications: vec![],
+            membership_removals: Vec::new(),
             loop_index: None,
         };
         let report = RunReport {
