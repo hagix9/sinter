@@ -146,8 +146,13 @@ fn the_project_file_of_the_current_directory_is_used_and_shown() {
     let o = f.run(&["validate", "r.yaml"]);
     code(&o, 0, "text");
     let out = text(&o.stdout);
+    // Sinter shows the file it found from the working directory, whose path
+    // the OS reports with symbolic links resolved (on macOS the temporary
+    // directory /var/folders/... is /private/var/folders/...): expect the real
+    // path of the same file (v1.19.0 L-03).
+    let real = std::fs::canonicalize(&cfg).unwrap();
     assert!(
-        out.contains(&format!("config: {cfg} (auto-detected)")),
+        out.contains(&format!("config: {} (auto-detected)", real.display())),
         "{out}"
     );
     assert!(out.contains("recipe: r.yaml (as given)"), "{out}");
