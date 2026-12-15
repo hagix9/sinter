@@ -163,7 +163,10 @@ not be a member of:
   without the user. A membership gone because the group itself no longer
   exists, or gone after a failed or incomplete command, is not attributed to
   the run: the change is `possible` (the note says when a group no longer
-  exists). The failure stays a failure: `apply_failed` (exit 5), or
+  exists). A succeeded removal whose membership could not be re-observed is
+  `possible` as well. `changed` here records what the run observed after its
+  own successful command; it is not a proof that nothing else changed the
+  membership at the same time. The failure stays a failure: `apply_failed` (exit 5), or
   `indeterminate` (exit 6) when a command did not complete.
 - `groups_absent` is refused through the MCP tunnel; apply it on the terminal.
 
