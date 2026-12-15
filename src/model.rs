@@ -5544,7 +5544,7 @@ pub(crate) fn package_accounts(
                 }
                 _ => {
                     return Err(SinterError::schema(format!(
-                        "{}: creates_accounts.{} must list literal account names ([a-z_][a-z0-9_-]*, at most 32 bytes)",
+                        "{}: creates_accounts.{} must list literal account names ([A-Za-z_][A-Za-z0-9_-]*, at most 32 bytes)",
                         ctx, key
                     )))
                 }

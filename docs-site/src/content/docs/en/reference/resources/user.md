@@ -44,7 +44,7 @@ never changed and never audited.
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `name` | yes | string | — | User name. Static. `[a-z_][a-z0-9_-]*`, at most 32 characters. |
+| `name` | yes | string | — | User name. Static. `[A-Za-z_][A-Za-z0-9_-]*`, at most 32 characters. ASCII upper case is kept as written (never lowercased); `OpsAdmin` and `opsadmin` are different accounts. Whether the target OS accepts upper case is its own policy: Sinter reports the refusal and never adds `--badname`. |
 | `state` | no | string | `present` | `present` or `absent`. |
 | `uid` | no | integer | unmanaged | Required uid, 1–4294967294. Never `0`. |
 | `group` | no | string | unmanaged | Primary group, **by name**. It must already exist (see Dependencies). |

@@ -340,7 +340,8 @@ fn load_err(label: &str, body: &str) -> String {
 #[test]
 fn account_names_are_validated() {
     for (i, bad) in [
-        "App", "9x", "-x", "a:b", "a,b", "a b", "root;id", "$(id)", "a/b", "1000", "",
+        "9x", "-x", "a:b", "a,b", "a b", "root;id", "$(id)", "a/b", "1000", "", "9App", "-App",
+        "App.x", "App$",
     ]
     .iter()
     .enumerate()

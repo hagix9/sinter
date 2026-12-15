@@ -44,20 +44,25 @@ const MAX_ID: i64 = 4_294_967_294;
 // validation
 // ---------------------------------------------------------------------------
 
-/// A portable local account/group name: `[a-z_][a-z0-9_-]*`, at most 32
-/// bytes. Stricter than shadow-utils on purpose: a name can never be numeric,
-/// begin with `-` (an option), or contain `:` `,` whitespace or a control
-/// character that would corrupt a passwd/group record or an argv list.
+/// A portable local account/group name: `[A-Za-z_][A-Za-z0-9_-]*`, at most
+/// 32 bytes. ASCII upper case is accepted and kept as written: Sinter never
+/// lowercases or case-folds a name, and `OpsAdmin` and `opsadmin` are two
+/// different accounts. Whether the target's account tools accept upper case
+/// is the target OS's policy, reported as it refuses (Sinter never adds
+/// `--badname`). Otherwise stricter than shadow-utils on purpose: a name can
+/// never be numeric, begin with `-` (an option), or contain `.` `$` `:` `,`
+/// whitespace, a non-ASCII or a control character that would corrupt a
+/// passwd/group record or an argv list.
 pub(crate) fn valid_account_name(s: &str) -> bool {
     let b = s.as_bytes();
     if b.is_empty() || b.len() > 32 {
         return false;
     }
-    if !(b[0].is_ascii_lowercase() || b[0] == b'_') {
+    if !(b[0].is_ascii_alphabetic() || b[0] == b'_') {
         return false;
     }
     b.iter()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+        .all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
 }
 
 /// An absolute path usable as a passwd home or shell field: a valid Sinter
@@ -2629,13 +2634,45 @@ mod tests {
 
     #[test]
     fn names() {
-        for ok in ["app", "_svc", "a-b_c9", "x", "a".repeat(32).as_str()] {
+        for ok in [
+            "app",
+            "_svc",
+            "a-b_c9",
+            "x",
+            "a".repeat(32).as_str(),
+            // ASCII upper case (v1.19.0): accepted and kept as written.
+            "App",
+            "OpsAdmin",
+            "OPSADMIN",
+            "OpsTeam",
+            "_Svc",
+            "A",
+            "A".repeat(32).as_str(),
+            "Root",
+            "Wheel",
+        ] {
             assert!(valid_account_name(ok), "{}", ok);
         }
         for bad in [
             "",
-            "App",
             "9app",
+            "9App",
+            "-App",
+            "App:x",
+            "App,x",
+            "App x",
+            "App\n",
+            "App.x",
+            "App$",
+            "A".repeat(33).as_str(),
+            "\u{c9}",
+            "\u{ff21}",
+            "Ops\u{200b}Admin",
+            "$(id)",
+            "a;b",
+            "../x",
+            "-G",
+            "OpsAdmin:0",
             "-app",
             "a:b",
             "a,b",
@@ -2726,6 +2763,107 @@ mod tests {
                 "-m",
                 "app"
             ]
+        );
+    }
+
+    /// v1.19.0: an upper-case name, primary group and supplementary
+    /// groups reach the argv byte for byte (no lowercasing, no case
+    /// folding), the name still last, and no option is added to make the
+    /// target accept the name.
+    #[test]
+    fn upper_case_names_reach_the_argv_unchanged() {
+        let mut d = ud("OpsAdmin");
+        d.group = Some("OpsTeam".into());
+        d.groups = vec!["OpsTeam2".into(), "opsteam2".into()];
+        let a = useradd_args(&d);
+        assert_eq!(
+            a,
+            ["-g", "OpsTeam", "-G", "OpsTeam2,opsteam2", "-M", "OpsAdmin"]
+        );
+        assert!(!a
+            .iter()
+            .any(|x| x.contains("badname") || x.contains("bad-name")));
+        let g = GroupDesired {
+            name: "OPSADMIN".into(),
+            present: true,
+            gid: Some(2100),
+            system: false,
+        };
+        assert_eq!(groupadd_args(&g), ["-g", "2100", "OPSADMIN"]);
+        // usermod: the supplementary addition keeps the case as declared.
+        let u = UserRec {
+            name: "OpsAdmin".into(),
+            uid: 2100,
+            gid: 2100,
+            home: "/home/OpsAdmin".into(),
+            shell: "/bin/sh".into(),
+        };
+        let mut d = ud("OpsAdmin");
+        d.groups = vec!["OpsTeam".into()];
+        let o = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![(
+                "OpsTeam".into(),
+                Lookup::Local(GroupRec {
+                    name: "OpsTeam".into(),
+                    gid: 2200,
+                    // A member that differs only in case is another account.
+                    members: vec!["opsadmin".into()],
+                }),
+            )],
+        };
+        assert_eq!(missing_memberships(&d, &o, "OpsAdmin"), ["OpsTeam"]);
+        assert_eq!(
+            usermod_args(&d, &o, &u),
+            ["-a", "-G", "OpsTeam", "OpsAdmin"]
+        );
+        // The exact member is a member.
+        let o2 = UserObservation {
+            user: Lookup::Local(u.clone()),
+            primary: None,
+            supplementary: vec![(
+                "OpsTeam".into(),
+                Lookup::Local(GroupRec {
+                    name: "OpsTeam".into(),
+                    gid: 2200,
+                    members: vec!["OpsAdmin".into()],
+                }),
+            )],
+        };
+        assert!(missing_memberships(&d, &o2, "OpsAdmin").is_empty());
+    }
+
+    /// v1.19.0 OD-5: `Root` is a name like any other (exact comparison),
+    /// while uid 0 stays refused whatever the name.
+    #[test]
+    fn root_by_name_is_exact_and_uid_0_is_refused_by_any_name() {
+        let none = &mut |_: &str| -> Option<u32> { None };
+        let ops = &mut |n: &str| (n == "ops").then_some(1500u32);
+        assert_eq!(
+            fence_decision("root", None, 1000, Some(7), None, none),
+            Some("uid 0")
+        );
+        assert_eq!(
+            fence_decision("Root", Some(0), 1000, Some(7), None, none),
+            Some("uid 0")
+        );
+        assert_eq!(
+            fence_decision("ROOT", Some(0), 1000, Some(7), None, none),
+            Some("uid 0")
+        );
+        assert_eq!(
+            fence_decision("Root", Some(990), 1000, None, Some("ops"), ops),
+            None
+        );
+        // The connection account by exact name only.
+        assert_eq!(
+            fence_decision("Ops", Some(990), 1000, None, Some("ops"), ops),
+            None
+        );
+        assert_eq!(
+            fence_decision("ops", Some(990), 1000, None, Some("ops"), ops),
+            Some("the connection account")
         );
     }
 

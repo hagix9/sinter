@@ -575,6 +575,33 @@ fn schema_rejects_unsafe_declarations() {
     }
 }
 
+/// v1.19.0 OD-2: `os_user` is an OS account name and accepts ASCII upper
+/// case as written; the role name keeps PostgreSQL's own rule.
+#[test]
+fn os_user_accepts_upper_case_and_the_role_name_rule_is_unchanged() {
+    let f = fx("pgrole-os-user-case");
+    let r = f.recipe(
+        "  - id: role\n    type: postgresql_role\n    with:\n      name: app\n      os_user: PgOps\n",
+    );
+    load_model(&r).expect("upper-case os_user loads");
+    for bad in ["\"-PgOps\"", "\"Pg.Ops\"", "\"Pg Ops\"", "\"9Pg\""] {
+        let r = f.recipe(&format!(
+            "  - id: role\n    type: postgresql_role\n    with:\n      name: app\n      os_user: {bad}\n"
+        ));
+        let e = load_model(&r).unwrap_err();
+        assert!(
+            e.message.contains("os_user must be a valid account name"),
+            "{bad}: {}",
+            e.message
+        );
+    }
+    let r = f.recipe("  - id: role\n    type: postgresql_role\n    with:\n      name: App\n");
+    assert!(load_model(&r)
+        .unwrap_err()
+        .message
+        .contains("not a valid role name"));
+}
+
 #[test]
 fn one_resource_per_role_also_across_an_omitted_default_port() {
     let f = fx("pgrole-conflict-port");

@@ -1403,6 +1403,45 @@ fn users_hash_lock_aging_existing_only_and_deploy() {
     assert!(!recipe(&fx3).contains("type: user"));
 }
 
+/// v1.19.0: collected accounts with upper-case names (and one that differs
+/// only in case) come out of restore-recipe as written, and the generated
+/// recipe passes the recipe loader (it refused upper case before).
+#[test]
+fn upper_case_accounts_round_trip_to_a_recipe_that_loads() {
+    let build = |w: &mut ContainerWriter<Vec<u8>>| {
+        w.entry(&entry(0, "/srv/u", Kind::Dir, None)).unwrap();
+        let mut a = account("OpsAdmin", 2100, AccountState::NoPassword);
+        a.group = Some("OpsTeam".into());
+        w.account(&a).unwrap();
+        w.account(&account("opsadmin", 2101, AccountState::NoPassword))
+            .unwrap();
+    };
+    let fx = fx();
+    let mut h = header(&fx, &["/srv/u"]);
+    h.selections.users = vec!["OpsAdmin".into(), "opsadmin".into()];
+    let (a, sha) = artifact(&fx, "u.age", &h, build);
+    let mut x = args(&fx, &a, Some(&sha));
+    x.map_owner = vec!["alice=OpsAdmin".into()];
+    let r = run(&fx, &x);
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+    let y = recipe(&fx);
+    assert!(y.contains("OpsAdmin") && y.contains("opsadmin"), "{y}");
+    assert!(y.contains("OpsTeam"), "{y}");
+    let m = crate::model::load_model(&fx.dir.path().join("out").join(RECIPE_FILE))
+        .expect("the generated recipe loads with upper-case names");
+    let names: Vec<String> = m
+        .resources
+        .iter()
+        .filter(|r| r.type_ == "user")
+        .filter_map(|r| match r.with.get("name") {
+            Some(crate::value::Value::Str(n)) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(names.iter().any(|n| n == "OpsAdmin"), "{names:?}");
+    assert!(names.iter().any(|n| n == "opsadmin"), "{names:?}");
+}
+
 #[test]
 fn select_overwrite_relabel_and_usage_errors() {
     let fx = fx();

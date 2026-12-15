@@ -139,7 +139,7 @@
       "summary": "Ensure a local Linux group exists or is absent, with an optional fixed gid.",
       "docPath": "reference/resources/group",
       "parameters": [
-        { "name": "name", "required": true, "type": "string", "default": null, "description": "Group name ([a-z_][a-z0-9_-]*, at most 32 characters)." },
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Group name ([A-Za-z_][A-Za-z0-9_-]*, at most 32 characters; case is kept, never lowercased)." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
         { "name": "gid", "required": false, "type": "integer", "default": null, "description": "Required gid (1-4294967294). An existing group with a different gid is refused, never renumbered." },
         { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system group. Create-time only." }
@@ -152,7 +152,7 @@
       "summary": "Ensure a local Linux user exists or is absent, with optional uid, primary group, shell, home record and additive supplementary groups.",
       "docPath": "reference/resources/user",
       "parameters": [
-        { "name": "name", "required": true, "type": "string", "default": null, "description": "User name ([a-z_][a-z0-9_-]*, at most 32 characters)." },
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "User name ([A-Za-z_][A-Za-z0-9_-]*, at most 32 characters; case is kept, never lowercased)." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent. absent runs userdel without -r or -f." },
         { "name": "uid", "required": false, "type": "integer", "default": null, "description": "Required uid (1-4294967294). An existing user with a different uid is refused, never renumbered." },
         { "name": "group", "required": false, "type": "string", "default": null, "description": "Primary group, by name. It must exist; list the creating group resource in depends_on." },

@@ -376,6 +376,76 @@ fn accounts_use_login_defs_ranges_and_no_gecos_or_shadow() {
     assert_eq!(unsupported(&d, "accounts").kind, "profile");
 }
 
+/// v1.19.0: upper-case local accounts are discovered with the name as
+/// written, next to an account that differs only in case, and the result
+/// survives the snapshot writer, the strict snapshot parser, the candidate
+/// renderer and the recipe loader.
+#[test]
+fn upper_case_accounts_are_discovered_and_survive_the_snapshot_round_trip() {
+    let t = host()
+        .with_group("OpsTeam", 2200)
+        .with_group("opsteam", 2201)
+        .with_user("OpsAdmin", 2100, 2200, "/home/OpsAdmin", "/bin/bash")
+        .with_user("opsadmin", 2101, 2201, "/home/opsadmin", "/bin/bash");
+    let c = cfg(&[Profile::Accounts], &[]);
+    let (d, _) = collect(t, &c);
+    let got = ids(&d);
+    for id in [
+        "group-OpsTeam",
+        "group-opsteam",
+        "user-OpsAdmin",
+        "user-opsadmin",
+    ] {
+        assert!(got.iter().any(|x| x == id), "{id} in {got:?}");
+    }
+    assert!(
+        !d.unsupported
+            .iter()
+            .any(|u| u.reason.contains("unreadable")),
+        "{:?}",
+        d.unsupported
+    );
+    let ops = d
+        .resources
+        .iter()
+        .find(|r| r.id == "user-OpsAdmin")
+        .unwrap();
+    assert_eq!(ops.with["name"], s("OpsAdmin"));
+    assert_eq!(ops.with["group"], s("OpsTeam"));
+    // The candidate recipe loads.
+    let dir = tempfile::tempdir().unwrap();
+    let y = dir.path().join("candidate.yaml");
+    std::fs::write(&y, render_yaml(&d, &c)).unwrap();
+    let m = crate::model::load_model(&y).expect("discovered candidate loads");
+    assert!(m.resources.iter().any(|r| r.id == "user-OpsAdmin"));
+    // The snapshot round trip keeps the names byte for byte.
+    let mut f = crate::facts::Facts::empty_for_tests();
+    f.os_id = "ubuntu".into();
+    f.os_family = "debian".into();
+    f.os_version = "24.04".into();
+    f.arch = "x86_64".into();
+    let j = snapshot(&d, &c, &f, &[]);
+    let bytes = format!("{}\n", serde_json::to_string_pretty(&j).unwrap()).into_bytes();
+    let parsed = crate::snapshot_cli::parse(&bytes).expect("snapshot parser accepts upper case");
+    let names: Vec<&str> = parsed
+        .resources
+        .iter()
+        .filter(|r| r.type_ == "user")
+        .filter_map(|r| match r.with.get("name") {
+            Some(Value::Str(n)) => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        names.contains(&"OpsAdmin") && names.contains(&"opsadmin"),
+        "{names:?}"
+    );
+    let (_, text) = crate::snapshot_cli::render_text(&parsed);
+    let y2 = dir.path().join("rendered.yaml");
+    std::fs::write(&y2, text).unwrap();
+    crate::model::load_model(&y2).expect("rendered snapshot candidate loads");
+}
+
 #[test]
 fn login_defs_parser() {
     assert_eq!(
