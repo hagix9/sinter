@@ -9,7 +9,7 @@ release/third-party/gen_third_party.py from Cargo.lock and the sources it
 pins; do not edit it by hand (release/third-party/README.md).
 
 Inputs:
-  Cargo.lock sha256 13fb8f7531f03f7a600ed7675f1195d0283d1ed1428627d1988bd2ff2265798d (without the sinter version line)
+  Cargo.lock sha256 5eadaf346f53d465063a05cd05601f428400907f628113498a2669f7fdc831df (without the sinter version line)
   policy.json sha256 ac192e94e5f5e7b609085308c48a2c0959929469470e3632ff1433d868c0da41
   Rust toolchain 1.98.1 (release/local-gate/vm/builder-prepare.sh)
 
@@ -138,8 +138,16 @@ THIRD-PARTY-LICENSES-rust-std.html, the COPYRIGHT-library.html of Rust 1.98.1
 (sha256 68129500b616d5838629e68f55ff3aed5e096dacf60ce9eb41bbe599a563afa6).
 
 ==============================================================================
-PART 3. Rust crates linked into the executable (151)
+PART 3. Rust crates linked into the executable (156)
 ==============================================================================
+
+adler2 2.0.1
+  source:   crates.io, Cargo.lock checksum sha256 320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa
+  declared: 0BSD OR MIT OR Apache-2.0
+  selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
+  authors (Cargo.toml): Jonas Schievink; oyvindln
+  repository: https://github.com/oyvindln/adler2
+  texts:    LICENSE-MIT = [T-007]
 
 aead 0.6.1
   source:   crates.io, Cargo.lock checksum sha256 1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99
@@ -147,7 +155,7 @@ aead 0.6.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-007]
+  texts:    LICENSE-MIT = [T-008]
 
 age 0.13.0
   source:   crates.io, Cargo.lock checksum sha256 95f35d5e320f07d2c0119da5394661991ec1044b79501ba52df3605b3da22b28
@@ -155,7 +163,7 @@ age 0.13.0
   selected: Apache-2.0 (OVERRIDE (policy.json): the crates.io package ships no license file; the upstream repository (str4d/rage) at the packaged commit be76859e (.cargo_vcs_info.json) has LICENSE-APACHE word-identical to the standard Apache License 2.0 text and no NOTICE file)
   authors (Cargo.toml): Jack Grigg
   repository: https://github.com/str4d/rage
-  texts:    standard Apache-2.0 text = [T-008]
+  texts:    standard Apache-2.0 text = [T-009]
 
 age-core 0.13.0
   source:   crates.io, Cargo.lock checksum sha256 4fec8d9af92971545a2b51441bc3d88350efc5ef4b66ab09217fb6837f44c577
@@ -163,35 +171,35 @@ age-core 0.13.0
   selected: Apache-2.0 (OVERRIDE (policy.json): the crates.io package ships no license file; the upstream repository (str4d/rage) at the packaged commit be76859e (.cargo_vcs_info.json) has LICENSE-APACHE word-identical to the standard Apache License 2.0 text and no NOTICE file)
   authors (Cargo.toml): Jack Grigg
   repository: https://github.com/str4d/rage
-  texts:    standard Apache-2.0 text = [T-008]
+  texts:    standard Apache-2.0 text = [T-009]
 
 anstream 1.0.0
   source:   crates.io, Cargo.lock checksum sha256 824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-cli/anstyle.git
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 anstyle 1.0.14
   source:   crates.io, Cargo.lock checksum sha256 940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-cli/anstyle.git
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 anstyle-parse 1.0.0
   source:   crates.io, Cargo.lock checksum sha256 52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-cli/anstyle.git
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 anstyle-query 1.1.5
   source:   crates.io, Cargo.lock checksum sha256 40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-cli/anstyle.git
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 arc-swap 1.9.2
   source:   crates.io, Cargo.lock checksum sha256 c049c0be4daef0b145cb3555416b3b8ef5b7888a38aea1a3a155801fe7b0810b
@@ -199,7 +207,7 @@ arc-swap 1.9.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Michal 'vorner' Vaner
   repository: https://github.com/vorner/arc-swap
-  texts:    LICENSE-MIT = [T-010]
+  texts:    LICENSE-MIT = [T-011]
 
 arraydeque 0.5.1
   source:   crates.io, Cargo.lock checksum sha256 7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236
@@ -207,7 +215,7 @@ arraydeque 0.5.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): andylokandy
   repository: https://github.com/andylokandy/arraydeque
-  texts:    LICENSE = [T-011]
+  texts:    LICENSE = [T-012]
 
 base16ct 1.0.0
   source:   crates.io, Cargo.lock checksum sha256 fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6
@@ -215,7 +223,7 @@ base16ct 1.0.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-012]
+  texts:    LICENSE-MIT = [T-013]
 
 base64 0.23.1
   source:   crates.io, Cargo.lock checksum sha256 ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5
@@ -223,7 +231,7 @@ base64 0.23.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Marshall Pierce
   repository: https://github.com/marshallpierce/rust-base64
-  texts:    LICENSE-MIT = [T-013]
+  texts:    LICENSE-MIT = [T-014]
 
 base64ct 1.8.3
   source:   crates.io, Cargo.lock checksum sha256 2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06
@@ -231,7 +239,7 @@ base64ct 1.8.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-014]
+  texts:    LICENSE-MIT = [T-015]
 
 bech32 0.12.0
   source:   crates.io, Cargo.lock checksum sha256 efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8
@@ -239,7 +247,7 @@ bech32 0.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Clark Moody; Andrew Poelstra; Tobin Harding
   repository: https://github.com/rust-bitcoin/rust-bech32
-  texts:    LICENSE-MIT = [T-015]
+  texts:    LICENSE-MIT = [T-016]
 
 bitflags 2.13.2
   source:   crates.io, Cargo.lock checksum sha256 3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06
@@ -247,7 +255,7 @@ bitflags 2.13.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rust Project Developers
   repository: https://github.com/bitflags/bitflags
-  texts:    LICENSE-MIT = [T-016]
+  texts:    LICENSE-MIT = [T-017]
 
 block-buffer 0.10.4
   source:   crates.io, Cargo.lock checksum sha256 3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71
@@ -255,7 +263,7 @@ block-buffer 0.10.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-017]
+  texts:    LICENSE-MIT = [T-018]
 
 block-buffer 0.12.1
   source:   crates.io, Cargo.lock checksum sha256 d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa
@@ -263,7 +271,7 @@ block-buffer 0.12.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-018]
+  texts:    LICENSE-MIT = [T-019]
 
 cfg-if 1.0.4
   source:   crates.io, Cargo.lock checksum sha256 9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801
@@ -271,7 +279,7 @@ cfg-if 1.0.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Alex Crichton
   repository: https://github.com/rust-lang/cfg-if
-  texts:    LICENSE-MIT = [T-019]
+  texts:    LICENSE-MIT = [T-020]
 
 chacha20 0.10.2
   source:   crates.io, Cargo.lock checksum sha256 65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06
@@ -279,7 +287,7 @@ chacha20 0.10.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/stream-ciphers
-  texts:    LICENSE-MIT = [T-020]
+  texts:    LICENSE-MIT = [T-021]
 
 chacha20poly1305 0.11.0
   source:   crates.io, Cargo.lock checksum sha256 9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb
@@ -287,7 +295,7 @@ chacha20poly1305 0.11.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/AEADs
-  texts:    LICENSE-MIT = [T-020]
+  texts:    LICENSE-MIT = [T-021]
 
 cipher 0.5.2
   source:   crates.io, Cargo.lock checksum sha256 e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c
@@ -295,28 +303,28 @@ cipher 0.5.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-021]
+  texts:    LICENSE-MIT = [T-022]
 
 clap 4.6.6
   source:   crates.io, Cargo.lock checksum sha256 473c7e07f409a8d772161724aa8db6a765a2532a70f9667eeb7b49d3d02fbdca
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/clap-rs/clap
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 clap_builder 4.6.6
   source:   crates.io, Cargo.lock checksum sha256 7b48fea5a88e9ae728a2dcbedbfc0e730f7d60da42e1cb049a83c9fb8b789889
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/clap-rs/clap
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 clap_lex 1.1.0
   source:   crates.io, Cargo.lock checksum sha256 c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/clap-rs/clap
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 cmov 0.5.4
   source:   crates.io, Cargo.lock checksum sha256 0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a
@@ -324,14 +332,14 @@ cmov 0.5.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-022]
+  texts:    LICENSE-MIT = [T-023]
 
 colorchoice 1.0.5
   source:   crates.io, Cargo.lock checksum sha256 1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-cli/anstyle.git
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 const-oid 0.10.2
   source:   crates.io, Cargo.lock checksum sha256 a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c
@@ -339,7 +347,7 @@ const-oid 0.10.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-023]
+  texts:    LICENSE-MIT = [T-024]
 
 cookie-factory 0.3.3
   source:   crates.io, Cargo.lock checksum sha256 9885fa71e26b8ab7855e2ec7cae6e9b380edff76cd052e07c683a0319d51b3a2
@@ -347,7 +355,7 @@ cookie-factory 0.3.3
   selected: MIT (OVERRIDE (policy.json): the crates.io package ships no license file; the upstream repository has LICENSES/MIT.txt (REUSE, .reuse/dep5: Files * Copyright 2017-2023 Geoffroy Couprie, License MIT), copied from tag 0.3.3)
   authors (Cargo.toml): Geoffroy Couprie; Pierre Chifflier
   repository: https://github.com/rust-bakery/cookie-factory
-  texts:    upstream MIT text (github.com/rust-bakery/cookie-factory tag 0.3.3 LICENSES/MIT.txt) = [T-024]
+  texts:    upstream MIT text (github.com/rust-bakery/cookie-factory tag 0.3.3 LICENSES/MIT.txt) = [T-025]
 
 cpubits 0.1.1
   source:   crates.io, Cargo.lock checksum sha256 15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae
@@ -355,7 +363,7 @@ cpubits 0.1.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-025]
+  texts:    LICENSE-MIT = [T-026]
 
 cpufeatures 0.2.17
   source:   crates.io, Cargo.lock checksum sha256 59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280
@@ -363,7 +371,7 @@ cpufeatures 0.2.17
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-026]
+  texts:    LICENSE-MIT = [T-027]
 
 cpufeatures 0.3.1
   source:   crates.io, Cargo.lock checksum sha256 5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566
@@ -371,7 +379,15 @@ cpufeatures 0.3.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-023]
+  texts:    LICENSE-MIT = [T-024]
+
+crc32fast 1.5.6
+  source:   crates.io, Cargo.lock checksum sha256 fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945
+  declared: MIT OR Apache-2.0
+  selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
+  authors (Cargo.toml): Sam Rijs; Alex Crichton
+  repository: https://github.com/srijs/rust-crc32fast
+  texts:    LICENSE-MIT = [T-028]
 
 crypto-bigint 0.7.11
   source:   crates.io, Cargo.lock checksum sha256 914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82
@@ -379,7 +395,7 @@ crypto-bigint 0.7.11
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/crypto-bigint
-  texts:    LICENSE-MIT = [T-027]
+  texts:    LICENSE-MIT = [T-029]
 
 crypto-common 0.1.7
   source:   crates.io, Cargo.lock checksum sha256 78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a
@@ -387,7 +403,7 @@ crypto-common 0.1.7
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-028]
+  texts:    LICENSE-MIT = [T-030]
 
 crypto-common 0.2.2
   source:   crates.io, Cargo.lock checksum sha256 ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453
@@ -395,7 +411,7 @@ crypto-common 0.2.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-029]
+  texts:    LICENSE-MIT = [T-031]
 
 ctutils 0.4.8
   source:   crates.io, Cargo.lock checksum sha256 261af4dc7a06ea8a527a8717d8cbba3417530d6ea14e1edb3de6b67806be474f
@@ -403,7 +419,7 @@ ctutils 0.4.8
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-030]
+  texts:    LICENSE-MIT = [T-032]
 
 curve25519-dalek 5.1.0
   source:   crates.io, Cargo.lock checksum sha256 94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f
@@ -411,7 +427,7 @@ curve25519-dalek 5.1.0
   selected: BSD-3-Clause (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Isis Lovecruft; Henry de Valence
   repository: https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek
-  texts:    LICENSE = [T-031]
+  texts:    LICENSE = [T-033]
 
 der 0.8.3
   source:   crates.io, Cargo.lock checksum sha256 6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004
@@ -419,7 +435,7 @@ der 0.8.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-023]
+  texts:    LICENSE-MIT = [T-024]
 
 digest 0.10.7
   source:   crates.io, Cargo.lock checksum sha256 9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292
@@ -427,7 +443,7 @@ digest 0.10.7
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-032]
+  texts:    LICENSE-MIT = [T-034]
 
 digest 0.11.3
   source:   crates.io, Cargo.lock checksum sha256 f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2
@@ -435,7 +451,7 @@ digest 0.11.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-033]
+  texts:    LICENSE-MIT = [T-035]
 
 elliptic-curve 0.14.3
   source:   crates.io, Cargo.lock checksum sha256 900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c
@@ -443,14 +459,14 @@ elliptic-curve 0.14.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-034]
+  texts:    LICENSE-MIT = [T-036]
 
 equivalent 1.0.2
   source:   crates.io, Cargo.lock checksum sha256 877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/indexmap-rs/equivalent
-  texts:    LICENSE-MIT = [T-035]
+  texts:    LICENSE-MIT = [T-037]
 
 errno 0.3.14
   source:   crates.io, Cargo.lock checksum sha256 39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb
@@ -458,7 +474,7 @@ errno 0.3.14
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Chris Wong; Dan Gohman
   repository: https://github.com/lambda-fairy/rust-errno
-  texts:    LICENSE-MIT = [T-036]
+  texts:    LICENSE-MIT = [T-038]
 
 fastrand 2.5.0
   source:   crates.io, Cargo.lock checksum sha256 da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223
@@ -466,7 +482,7 @@ fastrand 2.5.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Stjepan Glavina
   repository: https://github.com/smol-rs/fastrand
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 ff 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 a1f686ab92a9fb0eaf188f6c6c87b89490baa6fdb0db4544ba4dc47f7942489f
@@ -474,7 +490,15 @@ ff 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Sean Bowe; Jack Grigg
   repository: https://github.com/zkcrypto/ff
-  texts:    LICENSE-MIT = [T-038]
+  texts:    LICENSE-MIT = [T-039]
+
+flate2 1.1.11
+  source:   crates.io, Cargo.lock checksum sha256 626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4
+  declared: MIT OR Apache-2.0
+  selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
+  authors (Cargo.toml): Alex Crichton; Josh Triplett
+  repository: https://github.com/rust-lang/flate2-rs
+  texts:    LICENSE-MIT = [T-040]
 
 fluent 0.17.0
   source:   crates.io, Cargo.lock checksum sha256 8137a6d5a2c50d6b0ebfcb9aaa91a28154e0a70605f112d30cb0cd4a78670477
@@ -482,7 +506,7 @@ fluent 0.17.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Caleb Maclennan; Bruce Mitchener; Zibi Braniecki; Staś Małolepszy
   repository: https://github.com/projectfluent/fluent-rs
-  texts:    LICENSE-MIT = [T-039]
+  texts:    LICENSE-MIT = [T-041]
 
 fluent-bundle 0.16.0
   source:   crates.io, Cargo.lock checksum sha256 01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4
@@ -490,7 +514,7 @@ fluent-bundle 0.16.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Caleb Maclennan; Bruce Mitchener; Zibi Braniecki; Staś Małolepszy
   repository: https://github.com/projectfluent/fluent-rs
-  texts:    LICENSE-MIT = [T-039]
+  texts:    LICENSE-MIT = [T-041]
 
 fluent-langneg 0.13.1
   source:   crates.io, Cargo.lock checksum sha256 7eebbe59450baee8282d71676f3bfed5689aeab00b27545e83e5f14b1195e8b0
@@ -498,7 +522,7 @@ fluent-langneg 0.13.1
   selected: Apache-2.0 (OVERRIDE (policy.json): the crates.io package ships no license file; at the packaged commit 7fdc5904 (.cargo_vcs_info.json) the upstream LICENSE-APACHE is the standard text with the appendix template unfilled; the later commit named in source fills it with 'Copyright 2017 Mozilla' (the terms are word-identical); that file is reproduced for its copyright line; no NOTICE file at either commit)
   authors (Cargo.toml): Zibi Braniecki
   repository: https://github.com/projectfluent/fluent-langneg-rs
-  texts:    upstream Apache-2.0 text (github.com/projectfluent/fluent-langneg-rs commit 945d2d8cbd1544948963743c327563a3ba834924 LICENSE-APACHE) = [T-040]
+  texts:    upstream Apache-2.0 text (github.com/projectfluent/fluent-langneg-rs commit 945d2d8cbd1544948963743c327563a3ba834924 LICENSE-APACHE) = [T-042]
 
 fluent-syntax 0.12.0
   source:   crates.io, Cargo.lock checksum sha256 54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198
@@ -506,63 +530,63 @@ fluent-syntax 0.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Caleb Maclennan; Bruce Mitchener; Zibi Braniecki; Staś Małolepszy
   repository: https://github.com/projectfluent/fluent-rs
-  texts:    LICENSE-MIT = [T-039]
+  texts:    LICENSE-MIT = [T-041]
 
 futures 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-channel 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-core 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-executor 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-io 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-sink 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-task 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 futures-util 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 generic-array 0.14.7
   source:   crates.io, Cargo.lock checksum sha256 85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a
@@ -570,7 +594,7 @@ generic-array 0.14.7
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Bartłomiej Kamiński; Aaron Trent
   repository: https://github.com/fizyk20/generic-array.git
-  texts:    LICENSE = [T-042]
+  texts:    LICENSE = [T-044]
 
 getrandom 0.4.3
   source:   crates.io, Cargo.lock checksum sha256 300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099
@@ -578,7 +602,7 @@ getrandom 0.4.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rand Project Developers
   repository: https://github.com/rust-random/getrandom
-  texts:    LICENSE-MIT = [T-043]
+  texts:    LICENSE-MIT = [T-045]
 
 group 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4
@@ -586,14 +610,14 @@ group 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Sean Bowe; Jack Grigg
   repository: https://github.com/zkcrypto/group
-  texts:    LICENSE-MIT = [T-037]; COPYRIGHT = [T-044]
+  texts:    LICENSE-MIT = [T-007]; COPYRIGHT = [T-046]
 
 hashbrown 0.17.1
   source:   crates.io, Cargo.lock checksum sha256 ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/hashbrown
-  texts:    LICENSE-MIT = [T-045]
+  texts:    LICENSE-MIT = [T-047]
 
 hkdf 0.13.0
   source:   crates.io, Cargo.lock checksum sha256 4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018
@@ -601,7 +625,7 @@ hkdf 0.13.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/KDFs/
-  texts:    LICENSE-MIT = [T-046]
+  texts:    LICENSE-MIT = [T-048]
 
 hmac 0.13.0
   source:   crates.io, Cargo.lock checksum sha256 6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f
@@ -609,7 +633,7 @@ hmac 0.13.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/MACs
-  texts:    LICENSE-MIT = [T-032]
+  texts:    LICENSE-MIT = [T-034]
 
 hpke 0.15.2
   source:   crates.io, Cargo.lock checksum sha256 34d620bb85b79e01a3447fa82ac496a7b8e1c4e63d961c18593f0a80f2f4741b
@@ -617,7 +641,7 @@ hpke 0.15.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Michael Rosenberg
   repository: https://github.com/rozbb/rust-hpke
-  texts:    LICENSE-MIT = [T-047]
+  texts:    LICENSE-MIT = [T-049]
 
 hybrid-array 0.4.15
   source:   crates.io, Cargo.lock checksum sha256 27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17
@@ -625,7 +649,7 @@ hybrid-array 0.4.15
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/hybrid-array
-  texts:    LICENSE-MIT = [T-022]
+  texts:    LICENSE-MIT = [T-023]
 
 i18n-embed 0.16.0
   source:   crates.io, Cargo.lock checksum sha256 a217bbb075dcaefb292efa78897fc0678245ca67f265d12c351e42268fcb0305
@@ -633,14 +657,14 @@ i18n-embed 0.16.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Luke Frisken
   repository: https://github.com/kellpossible/cargo-i18n/tree/master/i18n-embed
-  texts:    LICENSE.txt = [T-048]
+  texts:    LICENSE.txt = [T-050]
 
 indexmap 2.14.2
   source:   crates.io, Cargo.lock checksum sha256 cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/indexmap-rs/indexmap
-  texts:    LICENSE-MIT = [T-049]
+  texts:    LICENSE-MIT = [T-051]
 
 inout 0.2.6
   source:   crates.io, Cargo.lock checksum sha256 3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9
@@ -648,7 +672,7 @@ inout 0.2.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-050]
+  texts:    LICENSE-MIT = [T-052]
 
 intl-memoizer 0.5.3
   source:   crates.io, Cargo.lock checksum sha256 310da2e345f5eb861e7a07ee182262e94975051db9e4223e909ba90f392f163f
@@ -656,7 +680,7 @@ intl-memoizer 0.5.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Caleb Maclennan; Bruce Mitchener; Zibi Braniecki; Staś Małolepszy
   repository: https://github.com/projectfluent/fluent-rs
-  texts:    LICENSE-MIT = [T-039]
+  texts:    LICENSE-MIT = [T-041]
 
 intl_pluralrules 7.0.2
   source:   crates.io, Cargo.lock checksum sha256 078ea7b7c29a2b4df841a7f6ac8775ff6074020c6776d48491ce2268e068f972
@@ -664,21 +688,21 @@ intl_pluralrules 7.0.2
   selected: Apache-2.0 (OVERRIDE (policy.json): the crates.io package ships no license file; the upstream repository (zbraniecki/pluralrules) at the packaged commit d0715d5b (.cargo_vcs_info.json) has intl_pluralrules/LICENSE-APACHE, the standard Apache License 2.0 text without its appendix, and no NOTICE file)
   authors (Cargo.toml): Kekoa Riggin; Zibi Braniecki
   repository: https://github.com/zbraniecki/pluralrules
-  texts:    standard Apache-2.0 text = [T-008]
+  texts:    standard Apache-2.0 text = [T-009]
 
 io_tee 0.1.1
   source:   crates.io, Cargo.lock checksum sha256 4b3f7cef34251886990511df1c61443aa928499d598a9473929ab5a90a527304
   declared: MIT OR Apache-2.0
   selected: Apache-2.0 (OVERRIDE (policy.json): the crates.io package ships no license file and the upstream repository (TheOnlyMrCat/io_tee) has none either at the packaged commit 8a7adece (.cargo_vcs_info.json), nor a NOTICE file; the Apache-2.0 alternative is used with the standard Apache License 2.0 text)
   repository: https://github.com/TheOnlyMrCat/io_tee
-  texts:    standard Apache-2.0 text = [T-008]
+  texts:    standard Apache-2.0 text = [T-009]
 
 is_terminal_polyfill 1.70.2
   source:   crates.io, Cargo.lock checksum sha256 a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/polyfill-rs/is_terminal_polyfill
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 itoa 1.0.18
   source:   crates.io, Cargo.lock checksum sha256 8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682
@@ -686,7 +710,7 @@ itoa 1.0.18
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/itoa
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 keccak 0.2.2
   source:   crates.io, Cargo.lock checksum sha256 d8f198d1db720e4940b5a493201d199d9f24f568f8f746bd13706243a2f71598
@@ -694,7 +718,7 @@ keccak 0.2.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/sponges
-  texts:    LICENSE-MIT = [T-051]
+  texts:    LICENSE-MIT = [T-053]
 
 kem 0.3.0
   source:   crates.io, Cargo.lock checksum sha256 01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd
@@ -702,14 +726,14 @@ kem 0.3.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-029]
+  texts:    LICENSE-MIT = [T-031]
 
 libc 0.2.189
   source:   crates.io, Cargo.lock checksum sha256 3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/libc
-  texts:    LICENSE-MIT = [T-052]
+  texts:    LICENSE-MIT = [T-054]
 
 libssh2-sys 0.3.4
   source:   vendored at vendor/libssh2-sys
@@ -717,7 +741,7 @@ libssh2-sys 0.3.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Alex Crichton; Wez Furlong; Matteo Bigoi
   repository: https://github.com/alexcrichton/ssh2-rs
-  texts:    LICENSE-MIT = [T-019]
+  texts:    LICENSE-MIT = [T-020]
 
 libz-sys 1.1.33
   source:   crates.io, Cargo.lock checksum sha256 fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045
@@ -725,7 +749,7 @@ libz-sys 1.1.33
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Alex Crichton; Josh Triplett; Sebastian Thiel
   repository: https://github.com/rust-lang/libz-sys
-  texts:    LICENSE-MIT = [T-053]
+  texts:    LICENSE-MIT = [T-055]
 
 linux-raw-sys 0.12.1
   source:   crates.io, Cargo.lock checksum sha256 32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53
@@ -733,7 +757,7 @@ linux-raw-sys 0.12.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Dan Gohman
   repository: https://github.com/sunfishcode/linux-raw-sys
-  texts:    LICENSE-MIT = [T-037]; COPYRIGHT = [T-054]
+  texts:    LICENSE-MIT = [T-007]; COPYRIGHT = [T-056]
 
 lock_api 0.4.14
   source:   crates.io, Cargo.lock checksum sha256 224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965
@@ -741,7 +765,7 @@ lock_api 0.4.14
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Amanieu d'Antras
   repository: https://github.com/Amanieu/parking_lot
-  texts:    LICENSE-MIT = [T-055]
+  texts:    LICENSE-MIT = [T-057]
 
 log 0.4.34
   source:   crates.io, Cargo.lock checksum sha256 f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6
@@ -749,7 +773,7 @@ log 0.4.34
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rust Project Developers
   repository: https://github.com/rust-lang/log
-  texts:    LICENSE-MIT = [T-016]
+  texts:    LICENSE-MIT = [T-017]
 
 memchr 2.8.3
   source:   crates.io, Cargo.lock checksum sha256 cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98
@@ -757,21 +781,29 @@ memchr 2.8.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Andrew Gallant; bluss
   repository: https://github.com/BurntSushi/memchr
-  texts:    LICENSE-MIT = [T-056]
+  texts:    LICENSE-MIT = [T-058]
+
+miniz_oxide 0.9.1
+  source:   crates.io, Cargo.lock checksum sha256 b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c
+  declared: MIT OR Zlib OR Apache-2.0
+  selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
+  authors (Cargo.toml): Frommi; oyvindln; Rich Geldreich
+  repository: https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
+  texts:    LICENSE = [T-059]; LICENSE-MIT.md = [T-060]
 
 ml-kem 0.3.4
   source:   crates.io, Cargo.lock checksum sha256 84ca78b66f46050d49fa21693ae8adab2081d8101b65d8067316b6b70b64a0d1
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/RustCrypto/KEMs
-  texts:    LICENSE-MIT = [T-057]
+  texts:    LICENSE-MIT = [T-061]
 
 module-lattice 0.2.4
   source:   crates.io, Cargo.lock checksum sha256 c4a1e412c8ee83a1c678f427806219c49c96b2511b9f07497514f0e43fb26155
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/RustCrypto/KEMs
-  texts:    LICENSE-MIT = [T-057]
+  texts:    LICENSE-MIT = [T-061]
 
 nom 8.0.0
   source:   crates.io, Cargo.lock checksum sha256 df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405
@@ -779,7 +811,7 @@ nom 8.0.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): (address only)
   repository: https://github.com/rust-bakery/nom
-  texts:    LICENSE = [T-058]
+  texts:    LICENSE = [T-062]
 
 num-traits 0.2.19
   source:   crates.io, Cargo.lock checksum sha256 071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841
@@ -787,7 +819,7 @@ num-traits 0.2.19
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rust Project Developers
   repository: https://github.com/rust-num/num-traits
-  texts:    LICENSE-MIT = [T-016]
+  texts:    LICENSE-MIT = [T-017]
 
 once_cell 1.21.4
   source:   crates.io, Cargo.lock checksum sha256 9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50
@@ -795,7 +827,7 @@ once_cell 1.21.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Aleksey Kladov
   repository: https://github.com/matklad/once_cell
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 openssl-sys 0.9.117
   source:   crates.io, Cargo.lock checksum sha256 b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695
@@ -803,7 +835,7 @@ openssl-sys 0.9.117
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Alex Crichton; Steven Fackler
   repository: https://github.com/rust-openssl/rust-openssl
-  texts:    LICENSE-MIT = [T-019]
+  texts:    LICENSE-MIT = [T-020]
 
 p256 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a
@@ -811,7 +843,7 @@ p256 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-034]
+  texts:    LICENSE-MIT = [T-036]
 
 p384 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f
@@ -819,7 +851,7 @@ p384 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers; Frank Denis
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-059]
+  texts:    LICENSE-MIT = [T-063]
 
 p521 0.14.1
   source:   crates.io, Cargo.lock checksum sha256 8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08
@@ -827,7 +859,7 @@ p521 0.14.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-034]
+  texts:    LICENSE-MIT = [T-036]
 
 parking_lot 0.12.5
   source:   crates.io, Cargo.lock checksum sha256 93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a
@@ -835,7 +867,7 @@ parking_lot 0.12.5
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Amanieu d'Antras
   repository: https://github.com/Amanieu/parking_lot
-  texts:    LICENSE-MIT = [T-055]
+  texts:    LICENSE-MIT = [T-057]
 
 parking_lot_core 0.9.12
   source:   crates.io, Cargo.lock checksum sha256 2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1
@@ -843,7 +875,7 @@ parking_lot_core 0.9.12
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Amanieu d'Antras
   repository: https://github.com/Amanieu/parking_lot
-  texts:    LICENSE-MIT = [T-055]
+  texts:    LICENSE-MIT = [T-057]
 
 pbkdf2 0.13.0
   source:   crates.io, Cargo.lock checksum sha256 112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629
@@ -851,21 +883,21 @@ pbkdf2 0.13.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/password-hashes
-  texts:    LICENSE-MIT = [T-060]
+  texts:    LICENSE-MIT = [T-064]
 
 pin-project 1.1.13
   source:   crates.io, Cargo.lock checksum sha256 2466b2336ed02bcdca6b294417127b90ec92038d1d5c4fbeac971a922e0e0924
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/taiki-e/pin-project
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 pin-project-lite 0.2.19
   source:   crates.io, Cargo.lock checksum sha256 f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/taiki-e/pin-project-lite
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 pkcs8 0.11.0
   source:   crates.io, Cargo.lock checksum sha256 451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7
@@ -873,7 +905,7 @@ pkcs8 0.11.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-023]
+  texts:    LICENSE-MIT = [T-024]
 
 poly1305 0.9.1
   source:   crates.io, Cargo.lock checksum sha256 6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c
@@ -881,7 +913,7 @@ poly1305 0.9.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/universal-hashes
-  texts:    LICENSE-MIT = [T-061]
+  texts:    LICENSE-MIT = [T-065]
 
 primefield 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4
@@ -889,7 +921,7 @@ primefield 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-062]
+  texts:    LICENSE-MIT = [T-066]
 
 primeorder 0.14.0
   source:   crates.io, Cargo.lock checksum sha256 5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06
@@ -897,7 +929,7 @@ primeorder 0.14.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-063]
+  texts:    LICENSE-MIT = [T-067]
 
 rand 0.10.4
   source:   crates.io, Cargo.lock checksum sha256 8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11
@@ -905,7 +937,7 @@ rand 0.10.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rand Project Developers; The Rust Project Developers
   repository: https://github.com/rust-random/rand
-  texts:    LICENSE-MIT = [T-064]; COPYRIGHT = [T-065]
+  texts:    LICENSE-MIT = [T-068]; COPYRIGHT = [T-069]
 
 rand_core 0.10.1
   source:   crates.io, Cargo.lock checksum sha256 63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69
@@ -913,7 +945,7 @@ rand_core 0.10.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rand Project Developers
   repository: https://github.com/rust-random/rand_core
-  texts:    LICENSE-MIT = [T-066]; COPYRIGHT = [T-067]
+  texts:    LICENSE-MIT = [T-070]; COPYRIGHT = [T-071]
 
 rust-embed 8.12.0
   source:   crates.io, Cargo.lock checksum sha256 e9e7760e252aaba7b09f4be00e36476cf585bdb68a53552ac954cdf504ab4bc9
@@ -921,7 +953,7 @@ rust-embed 8.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): pyrossh
   repository: https://pyrossh.dev/repos/rust-embed
-  texts:    LICENSE = [T-068]
+  texts:    LICENSE = [T-072]
 
 rust-embed-utils 8.12.0
   source:   crates.io, Cargo.lock checksum sha256 42ffa149f6aa81b58a5b3011d01a857c4ed12c7a732d2c51947a4c7c692185f0
@@ -929,7 +961,7 @@ rust-embed-utils 8.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): pyrossh
   repository: https://pyrossh.dev/repos/rust-embed
-  texts:    LICENSE = [T-068]
+  texts:    LICENSE = [T-072]
 
 rustc-hash 2.1.3
   source:   crates.io, Cargo.lock checksum sha256 6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d
@@ -937,7 +969,7 @@ rustc-hash 2.1.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Rust Project Developers
   repository: https://github.com/rust-lang/rustc-hash
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 rustix 1.1.6
   source:   crates.io, Cargo.lock checksum sha256 e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa
@@ -945,7 +977,7 @@ rustix 1.1.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Dan Gohman; Jakub Konka
   repository: https://github.com/bytecodealliance/rustix
-  texts:    LICENSE-MIT = [T-037]; COPYRIGHT = [T-069]
+  texts:    LICENSE-MIT = [T-007]; COPYRIGHT = [T-073]
 
 salsa20 0.11.0
   source:   crates.io, Cargo.lock checksum sha256 2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c
@@ -953,7 +985,7 @@ salsa20 0.11.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/stream-ciphers
-  texts:    LICENSE-MIT = [T-070]
+  texts:    LICENSE-MIT = [T-074]
 
 same-file 1.0.6
   source:   crates.io, Cargo.lock checksum sha256 93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502
@@ -961,7 +993,7 @@ same-file 1.0.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Andrew Gallant
   repository: https://github.com/BurntSushi/same-file
-  texts:    LICENSE-MIT = [T-071]
+  texts:    LICENSE-MIT = [T-075]
 
 saphyr-parser 0.0.12
   source:   crates.io, Cargo.lock checksum sha256 a0b1b76852c5643f558e7347e4de549474c3ecb7154295a189f4668428c1b453
@@ -969,7 +1001,7 @@ saphyr-parser 0.0.12
   selected: MIT (OVERRIDE (policy.json): the package's top-level LICENSE is a notice, not a license text: it names the licenses, points to .licenses/ and requires 'Redistributions of this Work must include licenses of both Chen Yuheng and Ethiraric'; the package ships both authors' MIT texts in .licenses/ (reproduced below, with the LICENSE notice))
   authors (Cargo.toml): Ethiraric; David Aguilar; Yuheng Chen
   repository: https://github.com/saphyr-rs/saphyr
-  texts:    LICENSE (notice) = [T-072]; .licenses/ChenYuheng-MIT = [T-073]; .licenses/Ethiraric-MIT = [T-074]
+  texts:    LICENSE (notice) = [T-076]; .licenses/ChenYuheng-MIT = [T-077]; .licenses/Ethiraric-MIT = [T-078]
 
 scopeguard 1.2.0
   source:   crates.io, Cargo.lock checksum sha256 94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49
@@ -977,7 +1009,7 @@ scopeguard 1.2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): bluss
   repository: https://github.com/bluss/scopeguard
-  texts:    LICENSE-MIT = [T-075]
+  texts:    LICENSE-MIT = [T-079]
 
 scrypt 0.12.0
   source:   crates.io, Cargo.lock checksum sha256 d87af57419b594aa23fa95f09f0e06d80d84ba01c26148c43844cad6ff4485f0
@@ -985,7 +1017,7 @@ scrypt 0.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/password-hashes
-  texts:    LICENSE-MIT = [T-027]
+  texts:    LICENSE-MIT = [T-029]
 
 sec1 0.8.1
   source:   crates.io, Cargo.lock checksum sha256 d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d
@@ -993,7 +1025,7 @@ sec1 0.8.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-027]
+  texts:    LICENSE-MIT = [T-029]
 
 secrecy 0.10.3
   source:   crates.io, Cargo.lock checksum sha256 e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a
@@ -1001,7 +1033,7 @@ secrecy 0.10.3
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Tony Arcieri
   repository: https://github.com/iqlusioninc/crates/tree/main/secrecy
-  texts:    LICENSE-MIT = [T-076]
+  texts:    LICENSE-MIT = [T-080]
 
 self_cell 1.3.0
   source:   crates.io, Cargo.lock checksum sha256 2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813
@@ -1009,7 +1041,7 @@ self_cell 1.3.0
   selected: Apache-2.0 (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Lukas Bergdoll
   repository: https://github.com/Voultapher/self_cell
-  texts:    LICENSE-APACHE = [T-008]
+  texts:    LICENSE-APACHE = [T-009]
 
 serde 1.0.230
   source:   crates.io, Cargo.lock checksum sha256 8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9
@@ -1017,7 +1049,7 @@ serde 1.0.230
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Erick Tryzelaar; David Tolnay
   repository: https://github.com/serde-rs/serde
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 serde_core 1.0.230
   source:   crates.io, Cargo.lock checksum sha256 10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28
@@ -1025,21 +1057,21 @@ serde_core 1.0.230
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Erick Tryzelaar; David Tolnay
   repository: https://github.com/serde-rs/serde
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 serde_json 1.0.157
   source:   crates.io, Cargo.lock checksum sha256 debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/serde-rs/json
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 serde_spanned 0.6.9
   source:   crates.io, Cargo.lock checksum sha256 bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/toml-rs/toml
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 sha2 0.10.9
   source:   crates.io, Cargo.lock checksum sha256 a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283
@@ -1047,7 +1079,7 @@ sha2 0.10.9
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/hashes
-  texts:    LICENSE-MIT = [T-077]
+  texts:    LICENSE-MIT = [T-081]
 
 sha2 0.11.0
   source:   crates.io, Cargo.lock checksum sha256 446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4
@@ -1055,7 +1087,7 @@ sha2 0.11.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/hashes
-  texts:    LICENSE-MIT = [T-078]
+  texts:    LICENSE-MIT = [T-082]
 
 sha3 0.12.0
   source:   crates.io, Cargo.lock checksum sha256 bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759
@@ -1063,7 +1095,7 @@ sha3 0.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/hashes
-  texts:    LICENSE-MIT = [T-079]
+  texts:    LICENSE-MIT = [T-083]
 
 shake 0.1.0
   source:   crates.io, Cargo.lock checksum sha256 09057cb2149ad4cbd2da1e26b351f9a4c354219421229c69c3063e6f61947c4a
@@ -1071,7 +1103,15 @@ shake 0.1.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/XOFs
-  texts:    LICENSE-MIT = [T-080]
+  texts:    LICENSE-MIT = [T-084]
+
+simd-adler32 0.3.10
+  source:   crates.io, Cargo.lock checksum sha256 3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea
+  declared: MIT
+  selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
+  authors (Cargo.toml): Marvin Countryman
+  repository: https://github.com/mcountryman/simd-adler32
+  texts:    LICENSE.md = [T-085]
 
 slab 0.4.12
   source:   crates.io, Cargo.lock checksum sha256 0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5
@@ -1079,7 +1119,7 @@ slab 0.4.12
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Carl Lerche
   repository: https://github.com/tokio-rs/slab
-  texts:    LICENSE = [T-081]
+  texts:    LICENSE = [T-086]
 
 smallvec 1.16.0
   source:   crates.io, Cargo.lock checksum sha256 b9be42f50aa861c555654aa3a37f52f4b1074bacf4e48fe0ef7fa584e80f1f0f
@@ -1087,7 +1127,7 @@ smallvec 1.16.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The Servo Project Developers
   repository: https://github.com/servo/rust-smallvec
-  texts:    LICENSE-MIT = [T-082]
+  texts:    LICENSE-MIT = [T-087]
 
 spki 0.8.1
   source:   crates.io, Cargo.lock checksum sha256 7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9
@@ -1095,7 +1135,7 @@ spki 0.8.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/formats
-  texts:    LICENSE-MIT = [T-027]
+  texts:    LICENSE-MIT = [T-029]
 
 sponge-cursor 0.1.0
   source:   crates.io, Cargo.lock checksum sha256 3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620
@@ -1103,7 +1143,7 @@ sponge-cursor 0.1.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-080]
+  texts:    LICENSE-MIT = [T-084]
 
 ssh2 0.9.6
   source:   crates.io, Cargo.lock checksum sha256 c95eb3c09e378543395a3fa9796f897861862466ee331d59140ade4ea0dcfdfc
@@ -1111,7 +1151,7 @@ ssh2 0.9.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Alex Crichton; Wez Furlong; Matteo Bigoi
   repository: https://github.com/alexcrichton/ssh2-rs
-  texts:    LICENSE-MIT = [T-019]
+  texts:    LICENSE-MIT = [T-020]
 
 strsim 0.11.1
   source:   crates.io, Cargo.lock checksum sha256 7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f
@@ -1119,7 +1159,7 @@ strsim 0.11.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Danny Guo; maxbachmann
   repository: https://github.com/rapidfuzz/strsim-rs
-  texts:    LICENSE = [T-083]
+  texts:    LICENSE = [T-088]
 
 subtle 2.6.1
   source:   crates.io, Cargo.lock checksum sha256 13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292
@@ -1127,7 +1167,7 @@ subtle 2.6.1
   selected: BSD-3-Clause (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Isis Lovecruft; Henry de Valence
   repository: https://github.com/dalek-cryptography/subtle
-  texts:    LICENSE = [T-084]
+  texts:    LICENSE = [T-089]
 
 tempfile 3.27.0
   source:   crates.io, Cargo.lock checksum sha256 32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd
@@ -1135,7 +1175,7 @@ tempfile 3.27.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Steven Allen; The Rust Project Developers; Ashley Mannix; Jason White
   repository: https://github.com/Stebalien/tempfile
-  texts:    LICENSE-MIT = [T-085]
+  texts:    LICENSE-MIT = [T-090]
 
 thiserror 1.0.69
   source:   crates.io, Cargo.lock checksum sha256 b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52
@@ -1143,7 +1183,7 @@ thiserror 1.0.69
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/thiserror
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 thiserror 2.0.20
   source:   crates.io, Cargo.lock checksum sha256 ec86235f5fcc2a73650310756d2ac5b138a5780bbbdfae3eeccec992c435ba4f
@@ -1151,7 +1191,7 @@ thiserror 2.0.20
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/thiserror
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 tinystr 0.8.4
   source:   crates.io, Cargo.lock checksum sha256 b1e27c91459209c2986af3dcf603a5a74a4368754ce37414f59acc971167f643
@@ -1159,35 +1199,35 @@ tinystr 0.8.4
   selected: Unicode-3.0 (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The ICU4X Project Developers
   repository: https://github.com/unicode-org/icu4x
-  texts:    LICENSE = [T-086]
+  texts:    LICENSE = [T-091]
 
 toml 0.8.23
   source:   crates.io, Cargo.lock checksum sha256 dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/toml-rs/toml
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 toml_datetime 0.6.11
   source:   crates.io, Cargo.lock checksum sha256 22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/toml-rs/toml
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 toml_edit 0.22.27
   source:   crates.io, Cargo.lock checksum sha256 41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/toml-rs/toml
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 toml_write 0.1.2
   source:   crates.io, Cargo.lock checksum sha256 5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/toml-rs/toml
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 turboshake 0.7.1
   source:   crates.io, Cargo.lock checksum sha256 f892c6904b0bd5a9241eac848347abcbbbd2b9f3892bad23ac3e6efab8d6f06a
@@ -1195,7 +1235,7 @@ turboshake 0.7.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/XOFs
-  texts:    LICENSE-MIT = [T-080]
+  texts:    LICENSE-MIT = [T-084]
 
 type-map 0.5.1
   source:   crates.io, Cargo.lock checksum sha256 cb30dbbd9036155e74adad6812e9898d03ec374946234fbcebd5dfc7b9187b90
@@ -1203,14 +1243,14 @@ type-map 0.5.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Jacob Brown
   repository: https://github.com/kardeiz/type-map
-  texts:    LICENSE-MIT = [T-087]
+  texts:    LICENSE-MIT = [T-092]
 
 typenum 1.20.1
   source:   crates.io, Cargo.lock checksum sha256 b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/paholg/typenum
-  texts:    LICENSE-MIT = [T-088]
+  texts:    LICENSE-MIT = [T-093]
 
 unic-langid 0.9.6
   source:   crates.io, Cargo.lock checksum sha256 a28ba52c9b05311f4f6e62d5d9d46f094bd6e84cb8df7b3ef952748d752a7d05
@@ -1218,7 +1258,7 @@ unic-langid 0.9.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Zibi Braniecki
   repository: https://github.com/zbraniecki/unic-locale
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 unic-langid-impl 0.9.6
   source:   crates.io, Cargo.lock checksum sha256 dce1bf08044d4b7a94028c93786f8566047edc11110595914de93362559bc658
@@ -1226,7 +1266,7 @@ unic-langid-impl 0.9.6
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Zibi Braniecki
   repository: https://github.com/zbraniecki/unic-locale
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 universal-hash 0.6.1
   source:   crates.io, Cargo.lock checksum sha256 f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96
@@ -1234,7 +1274,7 @@ universal-hash 0.6.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/traits
-  texts:    LICENSE-MIT = [T-089]
+  texts:    LICENSE-MIT = [T-094]
 
 utf8parse 0.2.2
   source:   crates.io, Cargo.lock checksum sha256 06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821
@@ -1242,7 +1282,7 @@ utf8parse 0.2.2
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Joe Wilm; Christian Duerr
   repository: https://github.com/alacritty/vte
-  texts:    LICENSE-MIT = [T-090]
+  texts:    LICENSE-MIT = [T-095]
 
 walkdir 2.5.0
   source:   crates.io, Cargo.lock checksum sha256 29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b
@@ -1250,14 +1290,14 @@ walkdir 2.5.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Andrew Gallant
   repository: https://github.com/BurntSushi/walkdir
-  texts:    LICENSE-MIT = [T-056]
+  texts:    LICENSE-MIT = [T-058]
 
 winnow 0.7.15
   source:   crates.io, Cargo.lock checksum sha256 df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945
   declared: MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/winnow-rs/winnow
-  texts:    LICENSE-MIT = [T-091]
+  texts:    LICENSE-MIT = [T-096]
 
 wnaf 0.14.1
   source:   crates.io, Cargo.lock checksum sha256 795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa
@@ -1265,14 +1305,14 @@ wnaf 0.14.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): RustCrypto Developers
   repository: https://github.com/RustCrypto/elliptic-curves
-  texts:    LICENSE-MIT = [T-092]
+  texts:    LICENSE-MIT = [T-097]
 
 x-wing 0.1.1
   source:   crates.io, Cargo.lock checksum sha256 01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/RustCrypto/KEMs/tree/master/x-wing
-  texts:    LICENSE-MIT = [T-057]
+  texts:    LICENSE-MIT = [T-061]
 
 x25519-dalek 3.0.0
   source:   crates.io, Cargo.lock checksum sha256 e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6
@@ -1280,7 +1320,7 @@ x25519-dalek 3.0.0
   selected: BSD-3-Clause (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Isis Lovecruft; DebugSteven; Henry de Valence
   repository: https://github.com/dalek-cryptography/curve25519-dalek/tree/main/x25519-dalek
-  texts:    LICENSE = [T-093]
+  texts:    LICENSE = [T-098]
 
 zerofrom 0.1.8
   source:   crates.io, Cargo.lock checksum sha256 0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272
@@ -1288,7 +1328,7 @@ zerofrom 0.1.8
   selected: Unicode-3.0 (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The ICU4X Project Developers
   repository: https://github.com/unicode-org/icu4x
-  texts:    LICENSE = [T-086]
+  texts:    LICENSE = [T-091]
 
 zeroize 1.9.0
   source:   crates.io, Cargo.lock checksum sha256 e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e
@@ -1296,7 +1336,7 @@ zeroize 1.9.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The RustCrypto Project Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-051]
+  texts:    LICENSE-MIT = [T-053]
 
 zerovec 0.11.8
   source:   crates.io, Cargo.lock checksum sha256 bb0464e17806c1d976d5cba29399c7f08e516e279e2ba493f63123b5fca67dd8
@@ -1304,7 +1344,7 @@ zerovec 0.11.8
   selected: Unicode-3.0 (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The ICU4X Project Developers
   repository: https://github.com/unicode-org/icu4x
-  texts:    LICENSE = [T-086]
+  texts:    LICENSE = [T-091]
 
 zmij 1.0.23
   source:   crates.io, Cargo.lock checksum sha256 29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b
@@ -1312,7 +1352,7 @@ zmij 1.0.23
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/zmij
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 ==============================================================================
 PART 4. Procedural macros whose generated code is compiled in (13)
@@ -1323,14 +1363,14 @@ clap_derive 4.6.4
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/clap-rs/clap
-  texts:    LICENSE-MIT = [T-009]
+  texts:    LICENSE-MIT = [T-010]
 
 curve25519-dalek-derive 0.1.1
   source:   crates.io, Cargo.lock checksum sha256 f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3
   declared: MIT/Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/dalek-cryptography/curve25519-dalek
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 displaydoc 0.2.7
   source:   crates.io, Cargo.lock checksum sha256 c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8
@@ -1338,14 +1378,14 @@ displaydoc 0.2.7
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Jane Lusby
   repository: https://github.com/yaahc/displaydoc
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 futures-macro 0.3.34
   source:   crates.io, Cargo.lock checksum sha256 9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44
   declared: MIT OR Apache-2.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/rust-lang/futures-rs
-  texts:    LICENSE-MIT = [T-041]
+  texts:    LICENSE-MIT = [T-043]
 
 i18n-embed-fl 0.10.1
   source:   crates.io, Cargo.lock checksum sha256 602e6bd30c3db2749e13e38b363a3d98d9d41de1d8de7a79c31bb69e45b47cda
@@ -1353,7 +1393,7 @@ i18n-embed-fl 0.10.1
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Luke Frisken
   repository: https://github.com/kellpossible/cargo-i18n/tree/master/i18n-embed-fl
-  texts:    LICENSE.txt = [T-048]
+  texts:    LICENSE.txt = [T-050]
 
 i18n-embed-impl 0.8.4
   source:   crates.io, Cargo.lock checksum sha256 0f2cc0e0523d1fe6fc2c6f66e5038624ea8091b3e7748b5e8e0c84b1698db6c2
@@ -1361,14 +1401,14 @@ i18n-embed-impl 0.8.4
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Luke Frisken
   repository: https://github.com/kellpossible/cargo-i18n/tree/master/i18n-embed
-  texts:    LICENSE.txt = [T-048]
+  texts:    LICENSE.txt = [T-050]
 
 pin-project-internal 1.1.13
   source:   crates.io, Cargo.lock checksum sha256 c96395f0a926bc13b1c17622aaddda1ecb55d49c8f1bf9777e4d877800a43f8b
   declared: Apache-2.0 OR MIT
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   repository: https://github.com/taiki-e/pin-project
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 rust-embed-impl 8.12.0
   source:   crates.io, Cargo.lock checksum sha256 3bcfc4d6f53af43755f7a723e4b6b8794fcce052a178dd8c6c1dadc5f5343097
@@ -1376,7 +1416,7 @@ rust-embed-impl 8.12.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): pyrossh
   repository: https://pyrossh.dev/repos/rust-embed
-  texts:    LICENSE = [T-068]
+  texts:    LICENSE = [T-072]
 
 rustversion 1.0.23
   source:   crates.io, Cargo.lock checksum sha256 cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f
@@ -1384,7 +1424,7 @@ rustversion 1.0.23
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/rustversion
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 serde_derive 1.0.230
   source:   crates.io, Cargo.lock checksum sha256 b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e
@@ -1392,7 +1432,7 @@ serde_derive 1.0.230
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): Erick Tryzelaar; David Tolnay
   repository: https://github.com/serde-rs/serde
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 thiserror-impl 1.0.69
   source:   crates.io, Cargo.lock checksum sha256 4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1
@@ -1400,7 +1440,7 @@ thiserror-impl 1.0.69
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/thiserror
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 thiserror-impl 2.0.20
   source:   crates.io, Cargo.lock checksum sha256 bc04cd3e1236dd4a98afca4569f2deb3f120e5422a4023be2cb683f8486292af
@@ -1408,7 +1448,7 @@ thiserror-impl 2.0.20
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): David Tolnay
   repository: https://github.com/dtolnay/thiserror
-  texts:    LICENSE-MIT = [T-037]
+  texts:    LICENSE-MIT = [T-007]
 
 zeroize_derive 1.5.0
   source:   crates.io, Cargo.lock checksum sha256 3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328
@@ -1416,7 +1456,7 @@ zeroize_derive 1.5.0
   selected: MIT (first acceptable alternative (policy order) whose text the crate ships)
   authors (Cargo.toml): The RustCrypto Project Developers
   repository: https://github.com/RustCrypto/utils
-  texts:    LICENSE-MIT = [T-020]
+  texts:    LICENSE-MIT = [T-021]
 
 ==============================================================================
 PART 5. License texts
@@ -1585,6 +1625,33 @@ Copyright notice:
 
 [T-007]
 ------------------------------------------------------------------------------
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+[T-008]
+------------------------------------------------------------------------------
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 Copyright (c) 2019 MobileCoin, LLC
 
@@ -1613,7 +1680,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-008]
+[T-009]
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -1818,7 +1885,7 @@ DEALINGS IN THE SOFTWARE.
    limitations under the License.
 
 
-[T-009]
+[T-010]
 ------------------------------------------------------------------------------
 Copyright (c) Individual contributors
 
@@ -1841,7 +1908,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-010]
+[T-011]
 ------------------------------------------------------------------------------
 Copyright (c) 2017 arc-swap developers
 
@@ -1870,7 +1937,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-011]
+[T-012]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -1895,7 +1962,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-012]
+[T-013]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
 Copyright (c) 2022-2025 The RustCrypto Project Developers
@@ -1925,7 +1992,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-013]
+[T-014]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -1950,7 +2017,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-[T-014]
+[T-015]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
 Copyright (c) 2021-2025 The RustCrypto Project Developers
@@ -1980,7 +2047,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-015]
+[T-016]
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Clark Moody
 
@@ -2009,7 +2076,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-016]
+[T-017]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 The Rust Project Developers
 
@@ -2038,7 +2105,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-017]
+[T-018]
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2019 The RustCrypto Project Developers
 
@@ -2067,7 +2134,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-018]
+[T-019]
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2025 The RustCrypto Project Developers
 
@@ -2096,7 +2163,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-019]
+[T-020]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Alex Crichton
 
@@ -2125,7 +2192,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-020]
+[T-021]
 ------------------------------------------------------------------------------
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 
@@ -2154,7 +2221,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-021]
+[T-022]
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2025 RustCrypto Developers
 
@@ -2183,7 +2250,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-022]
+[T-023]
 ------------------------------------------------------------------------------
 Copyright (c) 2022-2026 The RustCrypto Project Developers
 
@@ -2212,7 +2279,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-023]
+[T-024]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 
@@ -2241,7 +2308,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-024]
+[T-025]
 ------------------------------------------------------------------------------
 Copyright (c) 2017-2023 Geoffroy Couprie
 
@@ -2265,7 +2332,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-[T-025]
+[T-026]
 ------------------------------------------------------------------------------
 Copyright (c) 2023-2026 The RustCrypto Project Developers
 
@@ -2294,7 +2361,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-026]
+[T-027]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2025 The RustCrypto Project Developers
 
@@ -2323,7 +2390,32 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-027]
+[T-028]
+------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+[T-029]
 ------------------------------------------------------------------------------
 Copyright (c) 2021-2026 The RustCrypto Project Developers
 
@@ -2352,7 +2444,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-028]
+[T-030]
 ------------------------------------------------------------------------------
 Copyright (c) 2021 RustCrypto Developers
 
@@ -2381,7 +2473,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-029]
+[T-031]
 ------------------------------------------------------------------------------
 Copyright (c) 2021-2026 RustCrypto Developers
 
@@ -2410,7 +2502,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-030]
+[T-032]
 ------------------------------------------------------------------------------
 Copyright (c) 2025-2026 The RustCrypto Project Developers
 
@@ -2439,7 +2531,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-031]
+[T-033]
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
@@ -2473,7 +2565,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-[T-032]
+[T-034]
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Artyom Pavlov
 
@@ -2502,7 +2594,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-033]
+[T-035]
 ------------------------------------------------------------------------------
 Copyright (c) 2017-2025 RustCrypto Developers
 Copyright (c) 2017 Artyom Pavlov
@@ -2532,7 +2624,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-034]
+[T-036]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2026 RustCrypto Developers
 
@@ -2561,7 +2653,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-035]
+[T-037]
 ------------------------------------------------------------------------------
 Copyright (c) 2016--2023
 
@@ -2590,7 +2682,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-036]
+[T-038]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Chris Wong
 
@@ -2619,8 +2711,35 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-037]
+[T-039]
 ------------------------------------------------------------------------------
+The MIT License (MIT)
+
+Copyright (c) 2017 Sean Bowe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+[T-040]
+------------------------------------------------------------------------------
+Copyright (c) 2014-2026 Alex Crichton
+
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the
@@ -2646,32 +2765,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-038]
-------------------------------------------------------------------------------
-The MIT License (MIT)
-
-Copyright (c) 2017 Sean Bowe
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-
-[T-039]
+[T-041]
 ------------------------------------------------------------------------------
 Copyright 2017 Mozilla
 
@@ -2694,7 +2788,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-040]
+[T-042]
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -2899,7 +2993,7 @@ SOFTWARE.
    limitations under the License.
 
 
-[T-041]
+[T-043]
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
@@ -2929,7 +3023,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-042]
+[T-044]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -2954,7 +3048,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-043]
+[T-045]
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -2984,7 +3078,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-044]
+[T-046]
 ------------------------------------------------------------------------------
 Copyrights in the "group" library are retained by their contributors. No
 copyright assignment is required to contribute to the "group" library.
@@ -3002,7 +3096,7 @@ license, shall be dual licensed as above, without any additional terms or
 conditions.
 
 
-[T-045]
+[T-047]
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Amanieu d'Antras
 
@@ -3031,7 +3125,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-046]
+[T-048]
 ------------------------------------------------------------------------------
 Copyright (c) 2015-2018 Vlad Filippov
 Copyright (c) 2018-2021 RustCrypto Developers
@@ -3061,7 +3155,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-047]
+[T-049]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3083,7 +3177,7 @@ OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-[T-048]
+[T-050]
 ------------------------------------------------------------------------------
 Copyright 2020 Luke Frisken
 
@@ -3095,7 +3189,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 © 2020 Luke Frisken
 
 
-[T-049]
+[T-051]
 ------------------------------------------------------------------------------
 Copyright (c) 2016--2017
 
@@ -3124,7 +3218,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-050]
+[T-052]
 ------------------------------------------------------------------------------
 Copyright (c) 2022-2025 The RustCrypto Project Developers
 Copyright (c) 2022 Artyom Pavlov
@@ -3154,7 +3248,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-051]
+[T-053]
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -3183,7 +3277,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-052]
+[T-054]
 ------------------------------------------------------------------------------
 Copyright (c) The Rust Project Developers
 
@@ -3212,7 +3306,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-053]
+[T-055]
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Alex Crichton
 Copyright (c) 2020 Josh Triplett
@@ -3242,7 +3336,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-054]
+[T-056]
 ------------------------------------------------------------------------------
 Short version for non-lawyers:
 
@@ -3275,7 +3369,7 @@ is licensed under:
 at your option.
 
 
-[T-055]
+[T-057]
 ------------------------------------------------------------------------------
 Copyright (c) 2016 The Rust Project Developers
 
@@ -3304,7 +3398,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-056]
+[T-058]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3329,7 +3423,64 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-[T-057]
+[T-059]
+------------------------------------------------------------------------------
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+[T-060]
+------------------------------------------------------------------------------
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+[T-061]
 ------------------------------------------------------------------------------
 Copyright (c) 2024-2026 RustCrypto Developers
 
@@ -3352,7 +3503,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-058]
+[T-062]
 ------------------------------------------------------------------------------
 Copyright (c) 2014-2019 Geoffroy Couprie
 
@@ -3376,7 +3527,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-[T-059]
+[T-063]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2021 RustCrypto Developers
 
@@ -3405,7 +3556,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-060]
+[T-064]
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Artyom Pavlov
 Copyright (c) 2018-2023 The RustCrypto Project Developers
@@ -3435,7 +3586,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-061]
+[T-065]
 ------------------------------------------------------------------------------
 Copyright (c) 2015-2026 The RustCrypto Project Developers
 
@@ -3464,7 +3615,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-062]
+[T-066]
 ------------------------------------------------------------------------------
 Copyright (c) 2024-2026 RustCrypto Developers
 
@@ -3493,7 +3644,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-063]
+[T-067]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2023 RustCrypto Developers
 
@@ -3522,7 +3673,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-064]
+[T-068]
 ------------------------------------------------------------------------------
 Copyright 2018 Developers of the Rand project
 Copyright (c) 2014 The Rust Project Developers
@@ -3552,7 +3703,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-065]
+[T-069]
 ------------------------------------------------------------------------------
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -3568,7 +3719,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 
-[T-066]
+[T-070]
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 The Rand Project Developers
 
@@ -3597,7 +3748,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-067]
+[T-071]
 ------------------------------------------------------------------------------
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -3610,7 +3761,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 
-[T-068]
+[T-072]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3635,7 +3786,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-069]
+[T-073]
 ------------------------------------------------------------------------------
 Short version for non-lawyers:
 
@@ -3668,7 +3819,7 @@ is licensed under:
 at your option.
 
 
-[T-070]
+[T-074]
 ------------------------------------------------------------------------------
 Copyright (c) 2019-2026 The RustCrypto Project Developers
 Copyright (c) 2019 Eric McCorkle
@@ -3698,7 +3849,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-071]
+[T-075]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3723,7 +3874,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 
-[T-072]
+[T-076]
 ------------------------------------------------------------------------------
 Code up to and including commit `da52a68615f2ecdd6b7e4567019f280c433c1521` is licensed by Chen Yuheng under either of:
   - [Apache License, Version 2.0](.licenses/ChenYuheng-Apache) (http://www.apache.org/licenses/LICENSE-2.0)
@@ -3736,7 +3887,7 @@ Code modifications starting with commit `1d71a23b151dcc12b289d0f06d8207dd9c76421
 Redistributions of this Work must include licenses of both Chen Yuheng and Ethiraric.
 
 
-[T-073]
+[T-077]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3761,7 +3912,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-074]
+[T-078]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3786,7 +3937,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-075]
+[T-079]
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
@@ -3815,7 +3966,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-076]
+[T-080]
 ------------------------------------------------------------------------------
 MIT License
 
@@ -3840,7 +3991,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-077]
+[T-081]
 ------------------------------------------------------------------------------
 Copyright (c) 2006-2009 Graydon Hoare
 Copyright (c) 2009-2013 Mozilla Foundation
@@ -3871,7 +4022,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-078]
+[T-082]
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
@@ -3903,7 +4054,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-079]
+[T-083]
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 Copyright (c) 2016-2023 Artyom Pavlov, Marek Kotewicz
@@ -3936,7 +4087,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-080]
+[T-084]
 ------------------------------------------------------------------------------
 Copyright (c) 2026 The RustCrypto Project Developers
 
@@ -3965,7 +4116,32 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-081]
+[T-085]
+------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) [2021] [Marvin Countryman]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+[T-086]
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Carl Lerche
 
@@ -3994,7 +4170,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-082]
+[T-087]
 ------------------------------------------------------------------------------
 Copyright (c) 2018 The Servo Project Developers
 
@@ -4023,7 +4199,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-083]
+[T-088]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -4050,7 +4226,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-084]
+[T-089]
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
 Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
@@ -4083,7 +4259,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-[T-085]
+[T-090]
 ------------------------------------------------------------------------------
 Copyright (c) 2015 Steven Allen
 
@@ -4112,7 +4288,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-086]
+[T-091]
 ------------------------------------------------------------------------------
 UNICODE LICENSE V3
 
@@ -4162,7 +4338,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 
-[T-087]
+[T-092]
 ------------------------------------------------------------------------------
 Copyright (c) 2022 Jacob Brown
 
@@ -4245,7 +4421,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-088]
+[T-093]
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -4270,7 +4446,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-[T-089]
+[T-094]
 ------------------------------------------------------------------------------
 Copyright (c) 2019-2025 RustCrypto Developers
 
@@ -4299,7 +4475,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-090]
+[T-095]
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Joe Wilm
 
@@ -4328,7 +4504,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-091]
+[T-096]
 ------------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -4350,7 +4526,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-[T-092]
+[T-097]
 ------------------------------------------------------------------------------
 Copyright (c) 2026 RustCrypto Developers
 Copyright (c) 2018-2025 `group` crate developers
@@ -4380,7 +4556,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[T-093]
+[T-098]
 ------------------------------------------------------------------------------
 Copyright (c) 2017-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2019-2021 DebugSteven. All rights reserved.
@@ -4414,4 +4590,4 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ==============================================================================
-Selected licenses: Apache-2.0 6, BSD-3-Clause 3, MIT 152, Unicode-3.0 3
+Selected licenses: Apache-2.0 6, BSD-3-Clause 3, MIT 157, Unicode-3.0 3
