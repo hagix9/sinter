@@ -4313,6 +4313,47 @@ fn s3_privileged_groups_shells_and_root_are_refused() {
     assert!(m.contains("privileged group wheel"), "{}", m);
 }
 
+/// v1.19.0 C (OD-5): any `groups_absent` is refused through the tunnel,
+/// whatever it names (also an empty list or a non-privileged group), like the
+/// privileged-group refusal above; a user without it is still accepted.
+#[test]
+fn c_groups_absent_is_refused_through_the_tunnel() {
+    let e = env();
+    let tp = wide_policy(&e);
+    let refs = |text: &str| {
+        let m = super::plan::load_for_host("a.yaml", text, None, "web01").unwrap();
+        super::policy::refusals(&m, "web01", &tp)
+    };
+    for w in [
+        "      groups_absent: [legacy]\n",
+        "      groups_absent: [wheel]\n",
+        "      groups_absent: []\n",
+        "      groups_absent: null\n",
+        "      groups: [users]\n      groups_absent: [Legacy]\n",
+    ] {
+        let r = refs(&user_recipe(w));
+        assert!(
+            r.iter()
+                .any(|x| x.contains("groups_absent") && x.contains("refused through the tunnel")),
+            "{}: {:?}",
+            w,
+            r
+        );
+    }
+    // Control: the same user without groups_absent.
+    assert!(refs(&user_recipe("      groups: [users]\n")).is_empty());
+    // Through MCP: refused before contact.
+    let e = env_with(true, "", &user_recipe("      groups_absent: [legacy]\n"));
+    rewrite(&e, "policy.toml", |t| {
+        t.replace(
+            "resource_types = [\"file\", \"directory\"]",
+            "resource_types = [\"file\", \"directory\", \"user\"]",
+        )
+    });
+    let m = request_err_in(&e, "app.yaml", None);
+    assert!(m.contains("groups_absent"), "{}", m);
+}
+
 /// S-3 and S-4 (and their re-check-2 additions) with a VALID signature: a
 /// snapshot signed with an allowed key (as one made before the fix, or by
 /// something bypassing the request tool) is refused by the runner before any

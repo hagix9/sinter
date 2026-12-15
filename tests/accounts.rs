@@ -85,7 +85,13 @@ fn account_cmds(r: &RunReport) -> Vec<String> {
         .filter(|c| {
             matches!(
                 c.program.rsplit('/').next().unwrap_or(""),
-                "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "groupmod"
+                "useradd"
+                    | "usermod"
+                    | "userdel"
+                    | "groupadd"
+                    | "groupdel"
+                    | "groupmod"
+                    | "gpasswd"
             )
         })
         .map(|c| format!("{} {}", c.program, c.args.join(" ")))
@@ -1516,4 +1522,700 @@ fn a_blocked_same_named_group_neither_refuses_the_user_in_plan_nor_in_apply() {
     let rep = apply(&r, fake());
     assert_eq!(find(&rep, "u").execution, Execution::Succeeded);
     assert_eq!(account_cmds(&rep), ["/usr/sbin/useradd -M app"]);
+}
+
+// ---------------------------------------------------------------------------
+// v1.19.0 C: groups_absent (removal of supplementary membership)
+// ---------------------------------------------------------------------------
+
+const GPASSWD: &str = "/usr/bin/gpasswd";
+
+/// A target where `gpasswd` is present.
+fn gfake() -> FakeTarget {
+    fake().with_executable(GPASSWD)
+}
+
+fn recipe_vars(label: &str, vars: &str, body: &str) -> PathBuf {
+    let dir = trusted_root(label);
+    write_recipe(
+        &dir,
+        "r.yaml",
+        &format!("version: 1\nvars:\n{}resources:\n{}", vars, body),
+    )
+}
+
+fn indeterminate() -> Output {
+    Output {
+        completion: Completion::Indeterminate {
+            started: true,
+            reason: "connection lost".into(),
+        },
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+#[test]
+fn groups_absent_literals_are_validated() {
+    for (i, w) in [
+        "      groups_absent: [\"a,b\"]\n",
+        "      groups_absent: [\"-x\"]\n",
+        "      groups_absent: [a, a]\n",
+        "      groups_absent: [1]\n",
+        "      groups_absent: legacy\n",
+        "      groups_absent: {a: b}\n",
+        "      group: a\n      groups_absent: [a]\n",
+        "      groups: [a]\n      groups_absent: [a]\n",
+        "      groups: [b, a]\n      groups_absent: [c, a]\n",
+        "      state: absent\n      groups_absent: [a]\n",
+        "      state: absent\n      groups_absent: []\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let m = load_err(&format!("ga-val-{}", i), &user("u", "app", w, ""));
+        assert!(!m.is_empty(), "{}", w);
+    }
+    // Specific wording of the new refusals.
+    let m = load_err(
+        "ga-both",
+        &user(
+            "u",
+            "app",
+            "      groups: [a]\n      groups_absent: [a]\n",
+            "",
+        ),
+    );
+    assert!(m.contains("both groups and groups_absent"), "{}", m);
+    let m = load_err(
+        "ga-prim",
+        &user("u", "app", "      group: a\n      groups_absent: [a]\n", ""),
+    );
+    assert!(m.contains("must not be listed in groups_absent"), "{}", m);
+    let m = load_err(
+        "ga-state",
+        &user(
+            "u",
+            "app",
+            "      state: absent\n      groups_absent: [a]\n",
+            "",
+        ),
+    );
+    assert!(m.contains("state: absent"), "{}", m);
+    // Accepted: an empty list, null, an interpolated value, and names that
+    // differ only in case (byte-exact comparison: `Wheel` is not `wheel`).
+    for (i, w) in [
+        "      groups_absent: []\n",
+        "      groups_absent: null\n",
+        "      groups_absent: \"{{ vars.x }}\"\n",
+        "      groups_absent: [\"{{ vars.x }}\", legacy]\n",
+        "      groups: [wheel]\n      groups_absent: [Wheel]\n",
+        "      group: app\n      groups_absent: [App]\n",
+        "      state: present\n      groups_absent: [legacy]\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let r = recipe(&format!("ga-ok-{}", i), &user("u", "app", w, ""));
+        assert!(sinter::model::load_model(&r).is_ok(), "{}", w);
+    }
+}
+
+#[test]
+fn groups_absent_interpolated_conflicts_are_refused_after_evaluation() {
+    let vars = "  x:\n    value: wheel\n  s:\n    value: absent\n";
+    for (label, w, needle) in [
+        (
+            "ga-ev-both",
+            "      groups: [wheel]\n      groups_absent: [\"{{ vars.x }}\"]\n",
+            "both groups and groups_absent",
+        ),
+        (
+            "ga-ev-prim",
+            "      group: \"{{ vars.x }}\"\n      groups_absent: [wheel]\n",
+            "must not be listed in groups_absent",
+        ),
+        (
+            "ga-ev-dup",
+            "      groups_absent: [wheel, \"{{ vars.x }}\"]\n",
+            "more than once",
+        ),
+        (
+            "ga-ev-state",
+            "      state: \"{{ vars.s }}\"\n      groups_absent: [legacy]\n",
+            "state: absent",
+        ),
+        (
+            "ga-ev-name",
+            "      groups_absent: [\"{{ vars.x }},adm\"]\n",
+            "not a valid account name",
+        ),
+    ] {
+        let r = recipe_vars(label, vars, &user("u", "app", w, ""));
+        let t = gfake()
+            .with_group("wheel", 10)
+            .with_group("legacy", 30)
+            .with_user("app", 990, 990, "/h", "/bin/sh")
+            .with_membership("wheel", "app")
+            .with_membership("legacy", "app");
+        let e = try_plan(&r, t.clone()).err().expect(label);
+        assert!(e.message.contains(needle), "{}: {}", label, e.message);
+        let m = refused_apply(&r, t);
+        assert!(m.contains(needle), "{}: {}", label, m);
+    }
+}
+
+#[test]
+fn groups_absent_removes_with_exact_gpasswd_argv_and_converges() {
+    let r = recipe(
+        "ga-argv",
+        &user("u", "app", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_group("keep", 31)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app")
+        .with_membership("keep", "app");
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app legacy"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.change, Change::Changed);
+    assert_eq!(u.execution, Execution::Succeeded);
+    assert_eq!(
+        u.verification,
+        Verification::Verified,
+        "re-observed: {:?}",
+        u.reason
+    );
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("removed from") && n.contains("legacy")),
+        "{:?}",
+        u.notes
+    );
+    assert_eq!(rep.status, AggregateStatus::Success);
+    // The state the run left (re-observed and verified above): a second
+    // apply runs no command at all.
+    let after = gfake()
+        .with_group("legacy", 30)
+        .with_group("keep", 31)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("keep", "app");
+    let rep = apply(&r, after);
+    assert_eq!(find(&rep, "u").change, Change::None);
+    assert!(account_cmds(&rep).is_empty(), "{:?}", account_cmds(&rep));
+    assert_eq!(mutation_command_count(&rep), 0);
+}
+
+#[test]
+fn groups_absent_not_a_member_or_nonexistent_is_no_change() {
+    let r = recipe(
+        "ga-noop",
+        &user("u", "app", "      groups_absent: [legacy, ghost]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh");
+    let rep = apply(&r, t.clone());
+    assert_eq!(find(&rep, "u").change, Change::None);
+    assert!(account_cmds(&rep).is_empty());
+    let rep = plan(&r, t.clone());
+    assert_eq!(find(&rep, "u").change, Change::None);
+    assert_eq!(
+        afind(&audit(&r, t), "u").status,
+        AuditResourceStatus::Compliant
+    );
+    // An empty list is a no-op too (no "remove all").
+    let r = recipe(
+        "ga-empty",
+        &user("u", "app", "      groups_absent: []\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app");
+    let rep = apply(&r, t);
+    assert_eq!(find(&rep, "u").change, Change::None);
+    assert!(account_cmds(&rep).is_empty());
+    // A user that does not exist yet is created without any removal.
+    let r = recipe(
+        "ga-create",
+        &user("u", "svc", "      groups_absent: [legacy]\n", ""),
+    );
+    let rep = apply(&r, gfake().with_group("legacy", 30));
+    assert_eq!(account_cmds(&rep), ["/usr/sbin/useradd -M svc"]);
+    assert_eq!(find(&rep, "u").verification, Verification::Verified);
+}
+
+#[test]
+fn groups_absent_runs_before_exactly_one_usermod() {
+    let w = "      groups: [wheel]\n      groups_absent: [legacy, old]\n      shell: /usr/sbin/nologin\n";
+    let r = recipe("ga-order", &user("u", "app", w, ""));
+    let t = gfake()
+        .with_group("wheel", 10)
+        .with_group("legacy", 30)
+        .with_group("old", 31)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app")
+        .with_membership("old", "app");
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        [
+            "/usr/bin/gpasswd -d app legacy",
+            "/usr/bin/gpasswd -d app old",
+            "/usr/sbin/usermod -s /usr/sbin/nologin -a -G wheel app",
+        ]
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Verified);
+    // The add-only argv of `groups` is unchanged (`-a -G`, never `-G` alone,
+    // never `-r`).
+    let usermods: Vec<_> = account_cmds(&rep)
+        .into_iter()
+        .filter(|c| c.contains("usermod"))
+        .collect();
+    assert_eq!(usermods.len(), 1);
+    assert!(!usermods[0].contains(" -r"), "{}", usermods[0]);
+    // A removal alone runs no usermod.
+    let r = recipe(
+        "ga-only",
+        &user("u", "app", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app");
+    let rep = apply(&r, t);
+    assert!(!account_cmds(&rep).iter().any(|c| c.contains("usermod")));
+}
+
+#[test]
+fn groups_absent_partial_failure_is_a_failure_and_a_rerun_converges() {
+    let w = "      groups_absent: [ga, gb]\n      shell: /usr/sbin/nologin\n";
+    let r = recipe("ga-partial", &user("u", "app", w, ""));
+    let base = || {
+        gfake()
+            .with_group("ga", 30)
+            .with_group("gb", 31)
+            .with_user("app", 990, 990, "/h", "/bin/sh")
+    };
+    let mut t = base()
+        .with_membership("ga", "app")
+        .with_membership("gb", "app");
+    t.accounts.fail_nth.insert("gpasswd".into(), 2);
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        ["/usr/bin/gpasswd -d app ga", "/usr/bin/gpasswd -d app gb"],
+        "stops at the first failure; no usermod"
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Changed, "one removal is done");
+    assert_eq!(u.verification, Verification::Unknown);
+    assert_ne!(rep.status, AggregateStatus::Success);
+    assert!(
+        u.reason.as_deref().unwrap_or("").contains("gpasswd failed"),
+        "{:?}",
+        u.reason
+    );
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("before the failure") && n.contains("ga") && !n.contains("gb")),
+        "{:?}",
+        u.notes
+    );
+    // Re-run on the state left behind: the remaining group, then usermod.
+    let rep = apply(&r, base().with_membership("gb", "app"));
+    assert_eq!(
+        account_cmds(&rep),
+        [
+            "/usr/bin/gpasswd -d app gb",
+            "/usr/sbin/usermod -s /usr/sbin/nologin app"
+        ]
+    );
+    assert_eq!(find(&rep, "u").verification, Verification::Verified);
+    assert_eq!(rep.status, AggregateStatus::Success);
+    // A non-zero exit of the first removal: failed, possible change.
+    let mut t = base().with_membership("ga", "app");
+    t.accounts
+        .forced
+        .insert("gpasswd".into(), forced(3, "gpasswd: injected"));
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Possible);
+    assert_eq!(u.verification, Verification::Unknown);
+    assert!(!account_cmds(&rep).iter().any(|c| c.contains("usermod")));
+    // Terminated by a signal.
+    let mut t = base().with_membership("ga", "app");
+    t.accounts.forced.insert(
+        "gpasswd".into(),
+        Output {
+            completion: Completion::Signaled(9),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        },
+    );
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Possible);
+    assert!(
+        u.reason.as_deref().unwrap_or("").contains("signal"),
+        "{:?}",
+        u.reason
+    );
+    assert_ne!(rep.status, AggregateStatus::Success);
+    // Indeterminate.
+    let mut t = base().with_membership("ga", "app");
+    t.accounts.forced.insert("gpasswd".into(), indeterminate());
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Indeterminate);
+    assert_eq!(u.change, Change::Possible);
+    assert_eq!(rep.status, AggregateStatus::Indeterminate);
+    // A usermod failure after a removal: failed, changed, removal noted.
+    let mut t = base().with_membership("ga", "app");
+    t.accounts
+        .forced
+        .insert("usermod".into(), forced(1, "usermod: injected"));
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.change, Change::Changed);
+    assert!(
+        u.notes.iter().any(|n| n.contains("before the failure")),
+        "{:?}",
+        u.notes
+    );
+}
+
+#[test]
+fn groups_absent_a_command_that_leaves_the_membership_fails_verification() {
+    let r = recipe(
+        "ga-verify",
+        &user("u", "app", "      groups_absent: [legacy]\n", ""),
+    );
+    let mut t = gfake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app");
+    // Exit 0 without the effect.
+    t.accounts.forced.insert("gpasswd".into(), forced(0, ""));
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    assert_eq!(u.verification, Verification::Failed);
+    assert_ne!(rep.status, AggregateStatus::Success);
+}
+
+#[test]
+fn groups_absent_refuses_the_primary_group_by_gid() {
+    // `group` is not declared; `app` (gid 990) is the current primary group.
+    for member in [false, true] {
+        let r = recipe(
+            &format!("ga-pgid-{}", member),
+            &user("u", "app", "      groups_absent: [app]\n", ""),
+        );
+        let mut t = gfake()
+            .with_group("app", 990)
+            .with_user("app", 990, 990, "/h", "/bin/sh");
+        if member {
+            t = t.with_membership("app", "app");
+        }
+        let e = try_plan(&r, t.clone()).err().expect("plan refuses");
+        assert!(e.message.contains("primary group"), "{}", e.message);
+        let m = refused_apply(&r, t.clone());
+        assert!(m.contains("primary group"), "{}", m);
+        // audit reports the membership (by gid) as drift, read-only.
+        let a = audit(&r, t);
+        let u = afind(&a, "u");
+        assert_eq!(u.status, AuditResourceStatus::Drift);
+        for c in &a.commands {
+            assert!(!is_mutation_command(&c.program, &c.args));
+        }
+    }
+}
+
+#[test]
+fn groups_absent_refuses_protected_accounts() {
+    // root.
+    let r = recipe(
+        "ga-root",
+        &user("u", "root", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_membership("legacy", "root");
+    let m = refused_apply(&r, t.clone());
+    assert!(m.contains("it is root"), "{}", m);
+    assert!(try_plan(&r, t).is_err());
+    // The account this run executes as (the fake target runs as uid 1000).
+    let r = recipe(
+        "ga-self",
+        &user("u", "runner", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("runner", 1000, 1000, "/h", "/bin/sh")
+        .with_membership("legacy", "runner");
+    let m = refused_apply(&r, t.clone());
+    assert!(m.contains("this run executes as"), "{}", m);
+    let e = try_plan(&r, t).err().expect("plan refuses");
+    assert!(e.message.contains("supplementary group"), "{}", e.message);
+    // A uid-0 alias under another name.
+    let r = recipe(
+        "ga-uid0",
+        &user("u", "toor", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("toor", 0, 0, "/root", "/bin/sh")
+        .with_membership("legacy", "toor");
+    let m = refused_apply(&r, t);
+    assert!(m.contains("it is root"), "{}", m);
+    // A protected account that is not a member: nothing to do, no refusal.
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("toor", 0, 0, "/root", "/bin/sh");
+    let rep = apply(&r, t);
+    assert_eq!(find(&rep, "u").change, Change::None);
+}
+
+#[test]
+fn groups_absent_without_gpasswd_on_the_target_is_refused() {
+    let r = recipe(
+        "ga-nogpasswd",
+        &user("u", "app", "      groups_absent: [legacy]\n", ""),
+    );
+    let t = fake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app");
+    let m = refused_apply(&r, t.clone());
+    assert!(m.contains("/usr/bin/gpasswd is not present"), "{}", m);
+    assert!(try_plan(&r, t).is_err());
+}
+
+#[test]
+fn groups_absent_nss_only_group_is_an_error() {
+    let mut t = gfake().with_user("app", 990, 990, "/h", "/bin/sh");
+    t.accounts.nss_groups.push(sinter::fakesys::FakeGroup {
+        name: "corp".into(),
+        gid: 5000,
+        members: vec!["app".into()],
+    });
+    let r = recipe(
+        "ga-nss",
+        &user("u", "app", "      groups_absent: [corp]\n", ""),
+    );
+    let m = refused_apply(&r, t.clone());
+    assert!(m.contains("non-local"), "{}", m);
+    assert!(try_plan(&r, t.clone()).is_err());
+    assert_eq!(afind(&audit(&r, t), "u").status, AuditResourceStatus::Error);
+}
+
+#[test]
+fn groups_absent_plan_and_audit_report_drift_and_never_mutate() {
+    let r = recipe(
+        "ga-readonly",
+        &user("u", "app", "      groups_absent: [legacy, ghost]\n", ""),
+    );
+    let t = gfake()
+        .with_group("legacy", 30)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("legacy", "app");
+    let rep = plan(&r, t.clone());
+    let u = find(&rep, "u");
+    assert_eq!(u.change, Change::Changed);
+    assert!(account_cmds(&rep).is_empty());
+    assert_eq!(mutation_command_count(&rep), 0);
+    match u.diff.as_ref().map(|d| &d.body) {
+        Some(sinter::result::DiffBody::Summary { current, desired }) => {
+            assert_eq!(current, "groups_absent=member of: legacy");
+            assert_eq!(desired, "groups_absent=not a member of: legacy,ghost");
+        }
+        other => panic!("{:?}", other),
+    }
+    assert!(
+        u.notes.iter().any(|n| n.contains("gpasswd -d")),
+        "{:?}",
+        u.notes
+    );
+    let a = audit(&r, t);
+    let au = afind(&a, "u");
+    assert_eq!(au.status, AuditResourceStatus::Drift);
+    assert_eq!(au.details.len(), 1);
+    assert_eq!(au.details[0].dimension, "groups_absent");
+    assert_eq!(au.details[0].observed, "member of: legacy");
+    assert_eq!(au.details[0].desired, "not a member of: legacy,ghost");
+    for c in &a.commands {
+        assert!(
+            !is_mutation_command(&c.program, &c.args),
+            "audit mutated: {} {:?}",
+            c.program,
+            c.args
+        );
+    }
+}
+
+#[test]
+fn groups_absent_compares_names_byte_for_byte() {
+    // `Wheel` and `wheel` are two groups: removing `Wheel` never touches a
+    // membership of `wheel`.
+    let r = recipe(
+        "ga-case",
+        &user("u", "app", "      groups_absent: [Wheel]\n", ""),
+    );
+    let t = gfake()
+        .with_group("wheel", 10)
+        .with_group("Wheel", 11)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("wheel", "app");
+    let rep = apply(&r, t);
+    assert_eq!(find(&rep, "u").change, Change::None);
+    assert!(account_cmds(&rep).is_empty());
+    let t = gfake()
+        .with_group("wheel", 10)
+        .with_group("Wheel", 11)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("wheel", "app")
+        .with_membership("Wheel", "app");
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app Wheel"]);
+    // A member entry that differs only in case is another account.
+    let t = gfake()
+        .with_group("Wheel", 11)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("Wheel", "App");
+    let rep = apply(&r, t);
+    assert_eq!(find(&rep, "u").change, Change::None);
+    // Adding `wheel` and removing `Wheel` in one resource is allowed.
+    let r = recipe(
+        "ga-case2",
+        &user(
+            "u",
+            "app",
+            "      groups: [wheel]\n      groups_absent: [Wheel]\n",
+            "",
+        ),
+    );
+    let t = gfake()
+        .with_group("wheel", 10)
+        .with_group("Wheel", 11)
+        .with_user("app", 990, 990, "/h", "/bin/sh")
+        .with_membership("Wheel", "app");
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        [
+            "/usr/bin/gpasswd -d app Wheel",
+            "/usr/sbin/usermod -a -G wheel app"
+        ]
+    );
+}
+
+#[test]
+fn groups_absent_on_a_sensitive_resource_withholds_names() {
+    let body = "  - id: u\n    type: user\n    sensitive: true\n    with:\n      name: topsecretname\n      groups_absent: [secretgrpa, secretgrpb]\n";
+    let r = recipe("ga-sens", body);
+    let base = || {
+        gfake()
+            .with_group("secretgrpa", 30)
+            .with_group("secretgrpb", 31)
+            .with_user("topsecretname", 990, 990, "/h", "/bin/sh")
+            .with_membership("secretgrpa", "topsecretname")
+            .with_membership("secretgrpb", "topsecretname")
+    };
+    let leaks = |s: &str| s.contains("topsecretname") || s.contains("secretgrp");
+    // Plan: redacted diff, a note without names.
+    let rep = plan(&r, base());
+    let u = find(&rep, "u");
+    assert_eq!(u.change, Change::Changed);
+    assert!(matches!(
+        u.diff.as_ref().map(|d| &d.body),
+        Some(sinter::result::DiffBody::Redacted)
+    ));
+    let shown = format!("{:?} {:?}", u.reason, u.notes);
+    assert!(!leaks(&shown), "{}", shown);
+    // Apply: notes count the removals, never name them.
+    let rep = apply(&r, base());
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Verified);
+    let shown = format!("{:?} {:?}", u.reason, u.notes);
+    assert!(!leaks(&shown), "{}", shown);
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("2 supplementary group(s)")),
+        "{:?}",
+        u.notes
+    );
+    for c in &rep.commands {
+        let line = format!("{} {:?}", c.program, c.args);
+        assert!(!leaks(&line) || c.program == "[redacted]", "{}", line);
+    }
+    // A partial failure: names withheld in the reason and the notes.
+    let mut t = base();
+    t.accounts.fail_nth.insert("gpasswd".into(), 2);
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Failed);
+    let shown = format!("{:?} {:?}", u.reason, u.notes);
+    assert!(!leaks(&shown), "{}", shown);
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("1 supplementary group(s)")),
+        "{:?}",
+        u.notes
+    );
+    // A refusal (primary gid): no names.
+    let body = "  - id: u\n    type: user\n    sensitive: true\n    with:\n      name: topsecretname\n      groups_absent: [secretgrpa]\n";
+    let r = recipe("ga-sens2", body);
+    let t =
+        gfake()
+            .with_group("secretgrpa", 990)
+            .with_user("topsecretname", 990, 990, "/h", "/bin/sh");
+    let e = try_plan(&r, t).err().expect("refused");
+    assert!(!leaks(&e.message), "{}", e.message);
+    assert!(e.message.contains("primary group"), "{}", e.message);
+    // Audit: redacted details.
+    let a = audit(&r, base());
+    let au = afind(&a, "u");
+    assert_eq!(au.status, AuditResourceStatus::Drift);
+    let shown = format!("{:?}", au.details);
+    assert!(!leaks(&shown), "{}", shown);
+}
+
+#[test]
+fn groups_absent_through_a_dependency_order_keeps_add_only_groups_unchanged() {
+    // The existing add-only behaviour with no groups_absent is untouched: the
+    // same argv as before, and gpasswd is never asked for.
+    let w = "      group: app\n      groups: [wheel]\n      shell: /usr/sbin/nologin\n      home: /srv/app\n";
+    let r = recipe("ga-addonly", &user("u", "app", w, ""));
+    let t = fake()
+        .with_group("app", 990)
+        .with_group("wheel", 10)
+        .with_group("keep", 20)
+        .with_user("app", 990, 20, "/var/lib/app", "/bin/sh")
+        .with_membership("keep", "app");
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep),
+        ["/usr/sbin/usermod -g app -s /usr/sbin/nologin -d /srv/app -a -G wheel app"]
+    );
+    assert!(!rep
+        .commands
+        .iter()
+        .any(|c| c.args.iter().any(|a| a == GPASSWD)));
 }

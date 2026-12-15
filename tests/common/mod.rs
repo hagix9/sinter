@@ -253,7 +253,7 @@ pub fn is_mutation_command(program: &str, args: &[String]) -> bool {
     match prog {
         "chmod" | "chown" | "chgrp" | "mkdir" | "rmdir" | "rm" | "mv" | "ln" | "mktemp"
         | "setfattr" | "setfacl" | "tee" | "useradd" | "usermod" | "userdel" | "groupadd"
-        | "groupmod" | "groupdel" => true,
+        | "groupmod" | "groupdel" | "gpasswd" => true,
         "sh" => {
             // A shell invocation mutates if its command line contains a mutation tool.
             args.iter().any(|a| {

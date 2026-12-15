@@ -1110,6 +1110,15 @@ fn value_refusals(r: &FrozenResource) -> Vec<String> {
         }
     }
     if r.type_ == "user" {
+        // v1.19.0 C (OD-5): removing supplementary memberships is a terminal
+        // operation only; any `groups_absent` is refused through the tunnel.
+        if r.with.contains_key("groups_absent") {
+            out.push(format!(
+                "{}: groups_absent (removing supplementary group membership) is refused through \
+                 the tunnel (apply it on the terminal)",
+                id
+            ));
+        }
         let mut groups: Vec<std::result::Result<&str, ()>> = Vec::new();
         match literal_str(r, "group") {
             Ok(Some(g)) => groups.push(Ok(g)),

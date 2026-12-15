@@ -318,7 +318,8 @@ Resource types: `file`, `directory`, `template`, `link`, `command`,
 `package`, `service`. Handlers are delayed `restart`/`reload` service actions.
 Since v1.2.0 Sinter also has two local
 account types, `group` and `user`: order by declaration and `depends_on`, local database only,
-no renumbering, additive supplementary groups, `absent` without `-r`/`-f`.
+no renumbering, additive supplementary groups (removal only of the groups named in
+`groups_absent`, v1.19.0 development, not verified on real hosts), `absent` without `-r`/`-f`.
 v1.5.1 adds `postgresql_role`, and `systemd_timer` manages a systemd timer
 unit and its enablement (since v1.15.0). `nm_connection` declares a
 NetworkManager Ethernet profile, protected by connection-risk control and a

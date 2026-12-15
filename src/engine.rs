@@ -2899,7 +2899,8 @@ fn changefield(c: Option<bool>) -> Value {
 /// The typed privileged-entry warnings of one resource that changes
 /// (V19-MIG-20 F-13, design §8.4): a `file`, `directory` or `link` below a
 /// privileged location, or a `user` whose literal `group` / `groups` name a
-/// membership-relevant group. Built only from fixed labels.
+/// membership-relevant group, or whose literal `groups_absent` names one
+/// (v1.19.0 C, removal). Built only from fixed labels.
 fn privileged_warnings(res: &FrozenResource) -> Vec<crate::result::PublicWarning> {
     use crate::result::PublicWarning;
     let mut out = Vec::new();
@@ -2934,6 +2935,23 @@ fn privileged_warnings(res: &FrozenResource) -> Vec<crate::result::PublicWarning
                     let w = PublicWarning::PrivilegedAccount { group };
                     if !out.contains(&w) {
                         out.push(w);
+                    }
+                }
+            }
+            // v1.19.0 C: a literal `groups_absent` entry that is a privileged
+            // group (byte-exact, like the additions above).
+            if let Some(Value::List(l)) = res.with.get("groups_absent") {
+                for v in l {
+                    let Value::Str(n) = v else { continue };
+                    if let Some(group) = crate::operate::policy::PRIVILEGED_GROUPS
+                        .iter()
+                        .copied()
+                        .find(|g| *g == n.as_str())
+                    {
+                        let w = PublicWarning::PrivilegedMembershipRemoved { group };
+                        if !out.contains(&w) {
+                            out.push(w);
+                        }
                     }
                 }
             }

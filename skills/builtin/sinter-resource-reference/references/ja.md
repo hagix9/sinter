@@ -56,7 +56,7 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `package` | v1.0.0 | インストール / 削除（apt、dnf） | `name`、`state`（必須）、`env`、`creates_accounts`（v1.16.0+） | 全 | 可 |
 | `service` | v1.0.0 | systemd の実行状態と有効化 | `name`、`state`、`enabled` | 全 | 可 |
 | `group` | v1.2.0 | ローカルグループ | `name`、`state`、`gid`、`system` | 全 | 可 |
-| `user` | v1.2.0 | ローカルユーザ | `name`、`state`、`uid`、`group`、`groups`、`shell`、`home`、`create_home`、`system`、`password_hash`、`password_locked` / `password_aging`（v1.18.0+） | 全 | 可（シークレットは不可） |
+| `user` | v1.2.0 | ローカルユーザ | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash`、`password_locked` / `password_aging`（v1.18.0+） | 全 | 可（シークレットは不可） |
 | `postgresql_role` | v1.5.1 | ローカル PostgreSQL サーバのロール | `name`、`state`、ロール属性、`connection_limit`、`password_verifier`、`os_user`、`psql`、`port`、`database` | RHEL 系 | 可（シークレットは不可） |
 | `systemd_timer` | v1.15.0 | タイマーユニットファイル、有効化、実行状態 | `name`、`unit`、`on_calendar`、`on_boot_sec`、`persistent`、`state`、`enabled` | 全 | 不可 |
 | `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 可（v1.17.0 以降、読み取りのみ） |

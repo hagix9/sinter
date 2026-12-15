@@ -65,7 +65,7 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `package` | v1.0.0 | Install / remove (apt, dnf) | `name`, `state` (required), `env`, `creates_accounts` (v1.16.0+) | all | yes |
 | `service` | v1.0.0 | systemd run state and enablement | `name`, `state`, `enabled` | all | yes |
 | `group` | v1.2.0 | Local group | `name`, `state`, `gid`, `system` | all | yes |
-| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+) | all | yes (no secret) |
+| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+) | all | yes (no secret) |
 | `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
 | `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | yes (v1.17.0+, read-only) |
