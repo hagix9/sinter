@@ -1,9 +1,10 @@
 # v1.19.0 design: third-party Resource Plugins without the official registry (Phase G)
 
-Status: **DESIGN — Proposed, not approved, not implemented** (2026-12-15).
-Decision record: ADR 0011 (Owner decisions OD-G1…OD-G10 required before any
-implementation). Nothing here is available in v1.19.0 until the Owner
-approves it; the product trust logic is unchanged on this branch. Developer
+Status: **DESIGN — Proposed 2026-12-15; decided 2026-12-16 (ADR 0011 §9),
+being implemented.** Decision record: ADR 0011 §9 (Owner instruction R5).
+Where this document differs from ADR 0011 §9 (notably §3.3 below: one
+store file `third-party.toml` with the publisher keys, no `publishers`
+file, third-party data under `third-party/`), §9 is the decision. Developer
 guide draft: `third-party-plugin-guide.ja.md` / `third-party-plugin-guide.en.md`.
 Sample data: `third-party-plugin-sample/`.
 
@@ -135,7 +136,7 @@ license = "Apache-2.0"
 homepage = "https://example.invalid/sinter-example-sebool"   # informational only
 
 [compat]
-sinter = ">=1.20.0, <2.0.0"      # Sinter versions this package was tested with
+sinter = ">=1.19.0, <2.0.0"      # Sinter versions this package was tested with
 plugin_format = 1
 os = ["el9", "el10"]             # informational, shown; not enforced in format 1
 
@@ -163,6 +164,11 @@ first implementation. `compat.sinter` outside the running version → refused
 with the range shown (override `--ignore-compat` shown in the plan).
 
 ### 3.3 Plugin root (new files, OD-G9)
+
+Superseded by ADR 0011 §9 (OQ-1, R4-D1): the layout below is the proposal of
+2026-12-15. Decided: no `publishers` file; `third-party.toml` holds the
+publisher keys, pins, approvals and grants; third-party data files live in
+`third-party/{catalogs,plugins,packages}/`; unsigned packages only in `dev/`.
 
 ```text
 <plugin-root>/
@@ -221,7 +227,7 @@ Package   example_sebool 0.1.0  (THIRD-PARTY, not reviewed by the Sinter project
 Publisher example-dev  ssh-ed25519 SHA256:<fingerprint>  [registered 2026-12-20]
 Signature valid (namespace sinter-plugin@v1)
 Digests   manifest <sha256>  catalog <sha256>  plugin <sha256>
-Compat    Sinter >=1.20.0, <2.0.0 (this is 1.20.0)  plugin format 1
+Compat    Sinter >=1.19.0, <2.0.0 (this is 1.19.0)  plugin format 1
 Types     example_sebool.boolean
 Observe operations you attest are read-only (run in plan, audit, apply):
   selinux_enabled  /usr/sbin/selinuxenabled

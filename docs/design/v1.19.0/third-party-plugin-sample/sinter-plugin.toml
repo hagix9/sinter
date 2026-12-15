@@ -1,5 +1,6 @@
 # DESIGN SAMPLE ONLY (ADR 0011, third-party-plugins.md §3.2).
-# This manifest format is proposed and NOT read by any Sinter release.
+# The manifest format is decided (ADR 0011 §9); this sample is not read by
+# any released Sinter.
 # The digests are those of the two sample files in this directory; a test
 # (src/plugin/third_party_tests.rs) checks that they match.
 format = 1
@@ -13,7 +14,7 @@ license = "Apache-2.0"
 homepage = "https://example.invalid/sinter-example-sebool"
 
 [compat]
-sinter = ">=1.20.0, <2.0.0"
+sinter = ">=1.19.0, <2.0.0"
 plugin_format = 1
 os = ["el9", "el10"]
 

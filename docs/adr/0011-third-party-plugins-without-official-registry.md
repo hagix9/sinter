@@ -1,14 +1,21 @@
 # ADR 0011: Third-party Resource Plugins without the official registry
 
-- Status: **Proposed (Owner approval required before implementation).**
-  Design only (v1.19.0 Phase G, 2026-12-15). No product code implements it;
-  the trust logic of the loader, `install`, `remove`, `list`, `verify`, MCP
-  and the tunnel is unchanged. Test-only compatibility tests pin the current
-  behaviour (`src/plugin/third_party_tests.rs`).
-- Date: 2026-12-15
-- Supersedes: nothing. Narrows, if approved, ADR 0008 §3.4 ("third-party
-  plugins reference first-party program profiles only") and DESIGN §38.4
-  ("third-party catalogs are not supported"). Everything else in ADR 0008,
+- Status: **Accepted** for the decisions recorded in §9 (Owner instruction
+  R5, 2026-12-16, `next-impl-r5/approval/OWNER-INSTRUCTION-R5.md` §3, with
+  `next-impl-r4/G/G-DECISION-TABLE-R4.md` as the decision table). Being
+  implemented in v1.19.0 in stages S0–S8 (`G-IMPL-PLAN-R4`). Until the
+  loader stage (S4) lands, the trust logic of the loader, `install`,
+  `remove`, `list`, `verify`, MCP and the tunnel is unchanged, and the
+  pinning tests (`src/plugin/third_party_tests.rs`, `tests/plugin_cli.rs`
+  PIN-1…PIN-7) still hold. G-1 is a release BLOCKER for v1.19.0 until its
+  independent security audit and real-host acceptance are complete (OD-G10,
+  OQ-8). Where §1–§8 below (the proposal of 2026-12-15) differ from §9,
+  §9 is the decision.
+- Date: 2026-12-15 (proposed); 2026-12-16 (accepted, §9)
+- Supersedes: nothing. Narrows ADR 0008 §3.4 ("third-party plugins
+  reference first-party program profiles only") and DESIGN §38.4
+  ("third-party catalogs are not supported") as §9 states, once the loader
+  stage is implemented. Everything else in ADR 0008,
   DESIGN §38 and ADR 0005 stays in force.
 - Related: DESIGN §38.3–§38.16; ADR 0005 (SSH signatures, `allowed_signers`);
   ADR 0008 (plugin platform); `docs/design/v1.18.0/plugin-threat-model.md`
@@ -37,7 +44,9 @@ manifest + plugin ごとの digest pin + オフライン導入優先**。中央�
 既存の Core 検証規則（データのみ、固定 program/argv、型付き slot、closed exit map、
 observe/mutate 分離、明示的 mutate 許可、MCP/Tunnel 拒否）はそのまま第三者にも
 適用し、署名は「誰が作ったか」の証明であって安全性の保証ではないと明記する。
-実装には §7 の Owner 決定（OD-G1〜OD-G10）が必要。
+§7 の Owner 決定（OD-G1〜OD-G10）は 2026-12-16 の Owner 指示 R5 で決まり、
+§9 に記録した（第三者 catalog を許可、SSHSIG、無署名は専用 root の開発用ストアのみ、
+`.tar.gz`、初版はローカル導入、format 1、自前 catalog 必須、信頼の正本は `third-party.toml` 1 つ）。
 
 ## 1. Question
 
@@ -106,7 +115,7 @@ Owner requirement.
 | F | Executable plugins (external process, WASM, dylib) | + | −− (ADR 0008 D5/D6/D7) | + | large | Rejected (unchanged) |
 | G | Third-party "program profiles" only through a curated first-party list | −− (needs a Sinter release per program) | ++ | − | none | Rejected for G-1 |
 
-## 4. Decision (proposed)
+## 4. Decision (proposed 2026-12-15; accepted with the changes of §9)
 
 Adopt **B**, offline first, with C as an explicit development mode and D
 deferred:
@@ -118,9 +127,10 @@ deferred:
    Format 2 (expansion, config types, validators, OS-profile registry data)
    stays first-party only in the first implementation (OD-G6).
 2. **Trust is local.** The root of trust is the user's plugin root on the
-   controller: a publisher key file and a third-party trust file, both
-   written only by `sinter plugin` commands after an interactive
-   confirmation, both protected like `trust.toml` (C-8). No server, account,
+   controller: one third-party trust file, `third-party.toml`, which also
+   holds the publisher keys (§9, R4-D1), written only by `sinter plugin`
+   commands after an interactive confirmation and protected like
+   `trust.toml` (C-8). No server, account,
    store or Sinter-project signature is involved.
 3. **Separate tiers.** The compiled-in first-party registry is unchanged.
    A third-party catalog is admitted only through the new third-party trust
@@ -161,15 +171,15 @@ deferred:
 | TG-02 | Who may register a publisher | Only `sinter plugin publisher add` on a terminal (no `--yes` without the full fingerprint, ADR 0005 style), writing a protected file; never MCP, tunnel, recipe, package or environment | A user who confirms an attacker's key |
 | TG-03 | Digest | SHA-256 of manifest, catalog and plugin; computed by Sinter, never typed by the user; checked at install, verify and load (load: catalog and plugin as today) | — |
 | TG-04 | Key rotation | A package may name a successor key signed by the current key; Sinter shows it and adds it only on confirmation (OD-G8). Otherwise the user adds the new key explicitly | Lost key with no successor: the user re-trusts by hand |
-| TG-05 | Revocation | `sinter plugin publisher revoke` marks the key revoked; the loader refuses every plugin pinned under it (fail closed) until removed or re-approved under another key. No online revocation list (no server) | Revocation reaches a user only when they act |
+| TG-05 | Revocation | `sinter plugin publisher revoke` marks the key revoked in `third-party.toml` in one commit; the loader refuses every plugin pinned under it (fail closed) from the next run on, until removed or re-approved under another key. No online revocation list (no server); no re-registration of a revoked key (OQ-5) | Revocation reaches a user only when they act; a run that loaded its plugins before the revocation commit finishes (R4-OQ-A) |
 | TG-06 | observe/mutate separation | Unchanged Core rules (C-10, C-11); observe lint; attestation per operation | DESIGN §38.13: an observe op that mutates (TG-15) |
 | TG-07 | Explicit mutate permission | As today: never by `--yes`, only `--allow-mutate[-for]`; C1 refusal before contact | — |
 | TG-08 | Update widens permissions | Update diff; new/changed operations and types need new confirmation and new mutate flags; mutate permissions never carried to a changed operation | — |
 | TG-09 | Install-time OS change, install scripts, native code | Packages contain no executable content; install writes only plugin-root files; nothing runs; no dylib/WASM/process plugin | — |
 | TG-10 | argv / path / env injection | Core argv templates and typed slots (C-10); baseline environment; no path slot class; `ident` never starts with `-` | Program semantics of an allowed binary (TP-05 class) |
-| TG-11 | Archive traversal, symlink/hardlink, device files, sizes | Archive read in memory, never extracted by path; only fixed member names; regular files only; no links, directories, devices, PAX/GNU long names; ≤8 members, ≤64 KiB per TOML, ≤256 KiB total; duplicates refused | — |
+| TG-11 | Archive traversal, symlink/hardlink, device files, sizes | Archive (`.tar`, `.tar.gz`; OD-G4 (b)) read in memory, never extracted by path; only fixed member names; regular files only, plus empty directory entries of the fixed names; no links, devices, PAX/GNU long names; ≤8 files, ≤64 KiB per TOML, ≤256 KiB total, ≤512 KiB decompressed, one gzip member; duplicates refused | — |
 | TG-12 | Version substitution / downgrade | Pin per `id@version` (§4.5); update refuses a lower version than the highest installed from the same publisher unless `--allow-downgrade` (shown); the signed manifest names id and version | — |
-| TG-13 | Atomic install/update/remove, locking, recovery | Reuse C-9 (temp + fsync + link/rename, `.lock`, re-plan under lock, undo, exit 0/2/5); the third-party trust file is written last, so a crash leaves untrusted files only | Crash between two durable renames is reported as partial (5), as today |
+| TG-13 | Atomic install/update/remove, locking, recovery | Reuse C-9 (temp + fsync + link/rename, `.lock`, re-plan under lock, undo, exit 0/2/5); every command commits exactly one store file (`third-party.toml` or `dev/dev.toml`) by rename, data files first, the previous store kept as `.prev` (never read by the loader), file and parent directory fsynced, a `generation` counter (§9) | A failed fsync after the commit is reported as in effect but not durable (5), as today |
 | TG-14 | Secret protection | Third-party catalogs may not declare sensitive slots or stdin secrets (first implementation); plugin values never in argv logs beyond what is logged today; packages and trust files contain no secrets | — |
 | TG-15 | Observe-claimed operation with side effects | Lint is a second line only; confirmation shows each observe argv and the §38.13 warning; audit can be run without allowing any mutate | Not technically preventable (DESIGN §38.13) |
 | TG-16 | External catalog/validator executing arbitrary commands | Programs only under `/usr/bin`/`/usr/sbin`, forbidden list, no validator class for third parties, no `role = "handler"` without explicit mutate permission; the operation still runs a host program with root (`--sudo`) | A permitted host program with dangerous options inside its fixed argv: the user's attestation |
@@ -196,20 +206,20 @@ deferred:
   its own tests (negative tests for every TG row) and an independent
   security audit before release.
 
-## 7. Owner decisions required before implementation
+## 7. Owner decisions required before implementation (decided 2026-12-16, §9)
 
 | Id | Decision | Target | Reason | Impact |
 |---|---|---|---|---|
-| OD-G1 | Admit third-party **catalogs** (new programs) under local user trust | ADR 0008 §3.4, DESIGN §38.4, `verify.rs:1224` | G-1 cannot be met otherwise (new products need new programs) | Narrows A-03/ADR 0008; residual risk TG-15/TG-16 documented |
-| OD-G2 | Trust anchor = OpenSSH SSHSIG publisher keys in an `allowed_signers`-format file, namespace `sinter-plugin@v1`, reusing `src/operate/sshsig.rs` (Ed25519/ECDSA/sk; RSA refused) | new `<root>/publishers` | Reuse an audited parser; no new crypto dependency; publishers need only `ssh-keygen` | Requires `ssh-keygen` on the controller for install/verify (already required for approvals) |
-| OD-G3 | Unsigned packages: refuse, or allow with `--unsigned` (digest-only, TOFU, every update fully re-approved) | install/update | Local development and simple distribution | Weaker identity; clearly marked `publisher = unsigned` |
-| OD-G4 | Package containers: directory and `.tar` (small Core reader, no new dependency); `.tar.gz` needs a decompressor dependency (e.g. `flate2` with `miniz_oxide`, pure Rust) | install/update | `.tar.gz` is what authors expect | New supply-chain item if `.tar.gz` |
-| OD-G5 | `github:owner/repo@version` (and HTTPS URLs) | later phase | Convenience only; trust stays in B | Needs an HTTP/TLS client dependency and network-access policy; deferred by default |
-| OD-G6 | Third-party scope in the first implementation: format 1 only; no `validator` class; `role = "handler"` allowed only with explicit mutate permission; no sensitive slots; format 2 later | loader | Keep the first step reviewable | Config-file products (Samba via files) wait for a later phase |
-| OD-G7 | Identifier rule: third-party id must not equal an embedded first-party id; catalog id must equal the plugin id (or name a first-party catalog) | loader/install | Avoid confusion and cross-publisher catalog sharing | Some names unavailable to third parties |
-| OD-G8 | Key rotation by successor key signed by the current key (shown, confirmed) | publisher file | Continuity of updates | Extra format surface |
-| OD-G9 | Separate trust files (`publishers`, `third-party.toml`) instead of extending `trust.toml` | plugin root layout | Older Sinter keeps reading `trust.toml` | Two more protected files |
-| OD-G10 | Release: G-1 is mandatory for v1.19.0; implementation + independent security audit + real-host acceptance of install/update/remove must fit v1.19.0, or the Owner moves G-1 | v1.19.0 plan | Trust-boundary change | Schedule |
+| OD-G1 | Admit third-party **catalogs** (new programs) under local user trust. **Decided (a)** | ADR 0008 §3.4, DESIGN §38.4, `verify.rs:1224` | G-1 cannot be met otherwise (new products need new programs) | Narrows A-03/ADR 0008; residual risk TG-15/TG-16 documented |
+| OD-G2 | Trust anchor = OpenSSH SSHSIG publisher keys in an `allowed_signers`-format file, namespace `sinter-plugin@v1`, reusing `src/operate/sshsig.rs` (Ed25519/ECDSA/sk; RSA refused). **Decided (a), amended by R4-D1:** the keys live in `third-party.toml`; the `allowed_signers` bytes are generated at verification time, no persistent `publishers` file | ~~new `<root>/publishers`~~ `third-party.toml` `[[publisher_key]]` | Reuse an audited parser; no new crypto dependency; publishers need only `ssh-keygen` | Requires `ssh-keygen` on the controller for install/verify (already required for approvals) |
+| OD-G3 | Unsigned packages: refuse, or allow with `--unsigned` (digest-only, TOFU, every update fully re-approved). **Decided (b), stricter (C-3, R4-D4 (b)):** a separate development store `dev/` in a dedicated root only, read only with `--dev-plugins`, never promoted | install/update | Local development and simple distribution | Weaker identity; clearly marked `publisher = unsigned` |
+| OD-G4 | Package containers: directory and `.tar` (small Core reader, no new dependency); `.tar.gz` needs a decompressor dependency (e.g. `flate2` with `miniz_oxide`, pure Rust). **Decided (b)** with DEP-1 (a) | install/update | `.tar.gz` is what authors expect | New supply-chain item if `.tar.gz` |
+| OD-G5 | `github:owner/repo@version` (and HTTPS URLs). **Decided (a): later** | later phase | Convenience only; trust stays in B | Needs an HTTP/TLS client dependency and network-access policy; deferred by default |
+| OD-G6 | Third-party scope in the first implementation: format 1 only; no `validator` class; `role = "handler"` allowed only with explicit mutate permission; no sensitive slots; format 2 later. **Decided (a)** | loader | Keep the first step reviewable | Config-file products (Samba via files) wait for a later phase |
+| OD-G7 | Identifier rule: third-party id must not equal an embedded first-party id; catalog id must equal the plugin id ~~(or name a first-party catalog)~~. **Decided (a) without the parenthesis (OQ-2, C-1):** a third-party plugin needs its own catalog | loader/install | Avoid confusion and cross-publisher catalog sharing | Some names unavailable to third parties |
+| OD-G8 | Key rotation by successor key signed by the current key (shown, confirmed). **Decided (a)**; no approval carried over (R4-D2) | publisher file | Continuity of updates | Extra format surface |
+| OD-G9 | Separate trust files (~~`publishers`,~~ `third-party.toml`) instead of extending `trust.toml`. **Decided (a), amended by R4-D1:** one store file, `third-party.toml`, is the only trust source of the signed tier | plugin root layout | Older Sinter keeps reading `trust.toml` | Two more protected files |
+| OD-G10 | Release: G-1 is mandatory for v1.19.0; implementation + independent security audit + real-host acceptance of install/update/remove must fit v1.19.0, or the Owner moves G-1. **Decided (a)**, v1.19.0 held until done | v1.19.0 plan | Trust-boundary change | Schedule |
 
 ## 8. Verification required before this ADR is called implemented
 
@@ -222,3 +232,84 @@ deferred:
   the sample plugin's install → plan → apply → audit → update → remove on
   one Linux target (the sample's exit codes must be measured first).
 - Independent security audit of the trust-boundary change.
+
+## 9. Owner decisions (R5, 2026-12-16) and the accepted design
+
+Source: Owner instruction R5 §3 (2026-12-16), which takes
+`G-DECISION-TABLE-R4.md` as the decision table. The detailed design is the
+R3 design set with the R4 delta (`G-DESIGN-R3.md`, `G-DESIGN-R4-DELTA.md`,
+`G-TEST-DESIGN.md`, `G-TEST-DESIGN-R4-DELTA.md`, `G-IMPL-PLAN-R4.md`; kept
+with the audit evidence of v1.19.0, outside the repository). Where they
+differ, the R4 delta and this section prevail.
+
+### 9.1 Decisions
+
+| Id | Decision |
+|---|---|
+| OD-G1 | (a) Third-party catalogs (new programs) are admitted under local user trust. |
+| OD-G2 | (a) SSHSIG, namespace `sinter-plugin@v1`, the existing parser and `ssh-keygen -Y verify` (Ed25519, ECDSA, sk keys; RSA and certificate authorities refused), moved unchanged to a shared module (C-7). Keys are stored as R4-D1 says. |
+| OD-G3 | (b) `--unsigned` only into the development store (C-3, R4-D4 (b)). |
+| OD-G4 | (b) Directory, `.tar` and `.tar.gz` packages. `.tar.gz` uses `flate2` with its pure-Rust backend (DEP-1 (a)): exact version pin, reviewed `Cargo.lock` diff, licences, advisories, `unsafe` and `build.rs` recorded; a new unresolved advisory or policy violation holds the stage. |
+| OD-G5 | (a) No `github:` or HTTPS source in this version: the user downloads a release asset and passes the file. |
+| OD-G6 | (a) Format 1 only; no `validator` class; no sensitive slots; `role = "handler"` only with an explicit mutate permission. No format 2 for third parties. |
+| OD-G7 | (a) A third-party id never equals an embedded first-party id; the catalog id equals the plugin id (own catalog required, OQ-2, C-1). A third-party plugin cannot reference a first-party catalog through the signed path; the existing hand-pinned path through `trust.toml` is unchanged (OQ-6). |
+| OD-G8 | (a) Key rotation by a successor key announced under the current key and confirmed by the user; a rotation never carries an approval or a mutate permission to the new key (R4-D2). |
+| OD-G9 | (a) Separate from `trust.toml`; one store file `third-party.toml` (R4-D1). |
+| OD-G10 | (a) G-1 is completed in v1.19.0; v1.19.0 is held until its independent security audit and real-host acceptance pass (OQ-8). |
+| OQ-1 / C-2 | Third-party data files live under `<root>/third-party/`, not beside the first-party files (this changes companion design §3.3). |
+| OQ-2 / C-1 | Own catalog required (above). |
+| OQ-3 | A publisher id follows the principal rule of `allowed_signers` (letters, digits, `.`, `_`, `-`, `@`; may not start with `-`; ≤64 bytes); plugin ids keep `[a-z][a-z0-9_]*` (≤32). |
+| OQ-4 | Development approvals do not expire. |
+| OQ-5 | A revoked key cannot be added again (no `--unrevoke`); the publisher registers a new key. |
+| OQ-6 | A hand-pinned plugin of another author in `trust.toml` stays `unsupported-by-this-sinter` in `verify`. |
+| OQ-7 | Real-host acceptance on one Rocky 10 KVM guest under the stated safety conditions (separate from the first real use of `lab-vm`). |
+| OQ-8 | v1.19.0 publication is held until G-1 is complete. |
+| C-3 | The development store is stricter than the original OD-G3 text (separate store, `--dev-plugins`, no promotion). |
+| C-4 | Dependency review by the existing advisory procedure plus a manual review (no `cargo deny` gate is introduced). |
+| C-5 | The design sample declares `compat.sinter = ">=1.19.0, <2.0.0"`. |
+| C-6 | `Provenance.catalog_registry` keeps its name and gains values (`third-party`, `unsigned-dev`); `tier`, `publisher` and `key` are added; a first-party result keeps ending in `registry=first-party`. Recorded in the CHANGELOG when implemented. |
+| C-7 | The SSHSIG code moves to `crate::sshsig` without a behaviour change; `operate::sshsig` keeps its interface and messages. |
+| C-8 | A non-interactive third-party `--yes` needs `--catalog-sha256` (stricter than §4.6 of the proposal). |
+| R4-D1 | (a) `third-party.toml` holds the publisher keys (`[[publisher_key]]`) and is the only trust source; `allowed_signers` content is generated for each verification (in a private 0700 directory, as today); no persistent `publishers` file. A `publishers` file in the root is never read. |
+| R4-D2 | (a) `--keep-mutate` is refused when the signing key changes; mutate operations are allowed again explicitly. |
+| R4-D3 | (a) A pin, catalog approval and mutate grant whose (id, version, catalog_sha256, key) do not match exactly refuse the plugin (fail closed; `verify` reports `inconsistent-grant`). |
+| R4-D4 | (b) Development store isolation as in the R4 delta §4 (not an OS sandbox; a warning on every run; `--dev-plugins` only on the CLI execution commands, never on `serve`, the runner, MCP or the tunnel), and in addition `install --unsigned` refuses a root that has `trust.toml` or `third-party.toml`, and an install that would write `trust.toml` or `third-party.toml` (first-party or signed) refuses a root that has a development store (no mixing in either direction; implemented with the install commands, S5). |
+| R4-OQ-A | (a) A run that loaded its plugins before a revocation commit is not stopped; the next run refuses (documented residual). |
+| DEP-1 | (a) `flate2` with `default-features = false, features = ["rust_backend"]`, pinned with `=`. |
+| KEY-1 | (a) Test keys are Ed25519, generated during tests or acceptance in a private 0700 directory and deleted afterwards; private keys never enter evidence, logs or Git. |
+| PUB-1 | (c) Local acceptance only: no external repository, push or publication of the sample. |
+
+### 9.2 Accepted design in short
+
+- **Three approvals, one store.** `third-party.toml` holds publisher keys
+  (L1, with state `active`, `retired` or `revoked`), the package pins, the
+  catalog approvals (L2) and the mutate grants (L3), plus key rotations,
+  tombstones and the highest installed version per id. Registering a key
+  makes nothing runnable. An approval (L2) and a grant (L3) are bound to the
+  tuple (id, version, catalog_sha256, key); each granted operation also
+  carries the SHA-256 of its canonical definition (`def_sha256`). The loader
+  admits a plugin only when the pin, its L2 and its L3 match exactly in one
+  snapshot of the file; anything else is refused (R4-D3).
+- **No implicit carry-over.** A new key, a re-signature, a content change or
+  a widened permission is a new tuple and needs a new approval;
+  `--keep-mutate` copies only operations with the same `def_sha256` under
+  the same key.
+- **One commit per command.** Data files are placed first (never replacing
+  an existing file), then the store file is replaced by rename after its
+  previous content is saved as `third-party.toml.prev`; the file and its
+  directory are fsynced, the store `generation` increases by one, and every
+  write command holds `<root>/.lock` and re-plans under it. The loader never
+  reads `.prev` or temporary names. An inconsistent or unparsable store
+  refuses every third-party plugin of that store (fail closed) and leaves
+  first-party plugins unaffected.
+- **Layout.** `third-party.toml` at the root; data under
+  `third-party/{catalogs,plugins,packages/<id>-<version>}/`; the development
+  store under `dev/` (`dev/dev.toml` and the same data layout).
+- **Packages.** Directory, `.tar` or `.tar.gz`, read once into memory and
+  never extracted by path; the signed manifest pins every other file by
+  SHA-256. Nothing in a package runs.
+- **Revocation** takes effect from the next run; a run already loaded
+  finishes (R4-OQ-A).
+- **Not changed:** `trust.toml`, the first-party registry and its refusals,
+  the Core rules, C1, the MCP and tunnel refusals, format 2 (first-party
+  only).

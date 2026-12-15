@@ -80,7 +80,10 @@ and the Owner's trust entry did not allow?
    only, referencing first-party program profiles and narrowing first-party
    directive schemas; Owner-attested in the trust file; CLI only; refused by
    MCP and the tunnel. **Third-party program profiles (D3x) are refused in
-   v1.18.0.**
+   v1.18.0.** (v1.19.0: ADR 0011 §9, Owner decision of 2026-12-16,
+   admits signed third-party format-1 plugins with their own catalogs
+   through a separate trust store; they cannot reference first-party
+   catalogs or program profiles, and format 2 stays first-party only.)
 5. **No external-process plugins (D5), no dylib (D7); WASM (D6) deferred.**
 6. **Unknown is refused (fail closed)** at every layer: unknown format,
    key, capability, slot type, directive, dialect without a first-party
