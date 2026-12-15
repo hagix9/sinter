@@ -22,6 +22,7 @@ Rocky Linux / RHEL 8、9、10 向けの完成したレシピです。各ファ�
 |----------|------|
 | `kernel-module-deny.yaml` | カーネルモジュール 1 つの読み込みを厳格に防ぐ。`/etc/modprobe.d` のファイルに `install <module> /bin/false` と `blacklist <module>` を書く。`kernel_module` の `state: blacklisted` は `blacklist` の行だけを書くので、明示的な `modprobe`、依存による読み込み、読み込み済みのモジュールは止められない。どちらでもできないこと（アンロード、`insmod`、initramfs）はファイル冒頭のコメントに記載 |
 | `systemd-timer.yaml` | 定期ジョブ。`file` で書く oneshot の `.service` と、有効化して開始する `systemd_timer`（毎日の `OnCalendar`、`Persistent`、ランダムな遅延） |
+| `journald-storage.yaml` | 再起動後も残るジャーナルとディスク使用量の上限。`/etc/systemd/journald.conf.d` の drop-in（`directory` + `file`）が `systemd-journald` を restart する handler に通知する。`audit` が比べるのは drop-in だけで、合成後の値や使用量は見ない（`systemd-analyze cat-config` と `journalctl --disk-usage` で確認）。実機では未測定 |
 
 シークレットは同梱していません。apply の前に作ってください。
 
