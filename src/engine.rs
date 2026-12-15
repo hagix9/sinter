@@ -2426,6 +2426,7 @@ pub(crate) fn blocked_fail_fast(res: &FrozenResource) -> ResourceResult {
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -2446,6 +2447,7 @@ pub(crate) fn blocked_by_dependency(res: &FrozenResource, reason: &str) -> Resou
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -2466,6 +2468,7 @@ pub(crate) fn unknown_result(res: &FrozenResource) -> ResourceResult {
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }
@@ -2731,6 +2734,7 @@ fn failed_result_from_error(res: &FrozenResource, e: &SinterError) -> ResourceRe
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     }
 }

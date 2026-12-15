@@ -73,6 +73,7 @@ pub(crate) fn merge(res: &FrozenResource, parts: Vec<ResourceResult>) -> Resourc
         notes: Vec::new(),
         warnings: Vec::new(),
         handler_notifications: Vec::new(),
+        membership_removals: Vec::new(),
         loop_index: res.loop_index,
     };
     let mut reasons: Vec<String> = Vec::new();
@@ -440,6 +441,7 @@ mod tests {
             notes: vec!["n".into()],
             warnings,
             handler_notifications: Vec::new(),
+            membership_removals: Vec::new(),
             loop_index: None,
         };
         let r = merge(res, vec![part(Vec::new()), part(vec![warning.clone()])]);

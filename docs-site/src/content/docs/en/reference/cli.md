@@ -2033,6 +2033,7 @@ Resource object (`plan` and `apply`):
 | `reason` | string or null | Human-readable explanation; `"<redacted>"` for a sensitive resource. |
 | `diff` | object or null | `null`, or an object whose `type` is `"redacted"`, `"summary"` (with `current`, `desired`), or `"text"` (with `removed`, `added`). |
 | `notes` | array of strings | Human-readable notes; each is `"<redacted>"` for a sensitive resource. |
+| `groups_absent_observation` | array | From v1.19.0, only on a `user` whose `groups_absent` removal did not end verified (additive): one object per group with `group` (string; `"<redacted>"` for a sensitive resource), `command` (the `gpasswd -d` result: `succeeded`, `failed`, `indeterminate`, `not_run`) and `observed` (the membership re-observed read-only afterwards: `not_member`, `member`, `unknown`). `unknown` is never a removal. |
 | `condition` | object | From v1.18.0, only on a resource whose `when` was evaluated (additive): `result` (`true`, `false`, `unknown` or `error`), `reason` (string or null: the Unknown reason code such as `apply_time_value` or `fact_unavailable`, or the error category; never a value) and `inputs` (the names the condition reads, or `"<redacted>"` when the resource or a value read is sensitive). The audit JSON has no `condition`. |
 
 A resource is identified by `id` together with `loop_index`.

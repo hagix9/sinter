@@ -1129,3 +1129,65 @@ fn mcp_refuses_a_password_hash_secret_in_manifest_text() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// v1.19.0 C (M-03): a `chpasswd` failure after a `groups_absent` removal
+/// re-observes the membership (read-only), keeps the failure, retries and
+/// re-adds nothing, and puts no hash and no name on any surface.
+#[test]
+fn m03_a_failed_chpasswd_after_a_removal_reobserves_the_membership() {
+    let f = fx("pw-m03");
+    let want = sha(1);
+    f.put("pw.age", want.as_bytes());
+    let r = f.user("      groups_absent: [legacygrp]\n");
+    let (src, notes) = f.src(true);
+    let mut t = target()
+        .with_executable("/usr/bin/gpasswd")
+        .with_group("legacygrp", 30)
+        .with_membership("legacygrp", "app");
+    t.accounts.forced.insert(
+        "chpasswd".into(),
+        Output {
+            completion: Completion::Exited(1),
+            stdout: Vec::new(),
+            stderr: b"chpasswd: password not changed CANARY-STDERR".to_vec(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        },
+    );
+    let rep = run(&r, Mode::Apply, true, Some(src), &t).unwrap();
+    assert_eq!(
+        calls(&t),
+        vec![
+            "gpasswd -d app legacygrp".to_string(),
+            "chpasswd -e".to_string()
+        ],
+        "no retry, no re-add"
+    );
+    let x = &rep.resources[0];
+    assert_eq!(x.execution, Execution::Failed);
+    assert_eq!(x.change, Change::Changed, "the removal is observed");
+    assert_ne!(x.verification, Verification::Verified);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    assert_eq!(x.membership_removals.len(), 1);
+    assert_eq!(
+        x.membership_removals[0].observed,
+        sinter::result::ObservedMembership::NotMember
+    );
+    assert_eq!(
+        x.membership_removals[0].command,
+        sinter::result::RemovalCommand::Succeeded
+    );
+    let doc = sinter::output::run_report_json(&rep, "apply");
+    assert_eq!(
+        doc["resources"][0]["groups_absent_observation"],
+        serde_json::json!([{"group": "<redacted>", "command": "succeeded", "observed": "not_member"}])
+    );
+    let surf = surfaces(&rep, "apply");
+    clean(&f, &[&want], &surf);
+    for s in &surf[..4] {
+        assert!(!s.contains("CANARY-STDERR"), "{}", s);
+        assert!(!s.contains("legacygrp"), "{}", s);
+    }
+    let n = String::from_utf8_lossy(&notes.borrow()).to_string();
+    clean(&f, &[&want], &[n]);
+}
