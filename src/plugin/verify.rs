@@ -200,6 +200,16 @@ pub(crate) fn id_ok(s: &str) -> bool {
     lower_ident(s, 32)
 }
 
+/// An operation id of a catalog (`[a-z][a-z0-9_]*`, at most 64 bytes).
+pub(crate) fn op_id_ok(s: &str) -> bool {
+    lower_ident(s, 64)
+}
+
+/// Lowercase 64-hex SHA-256.
+pub(crate) fn sha256_ok(s: &str) -> bool {
+    sha_ok(s)
+}
+
 fn sha_ok(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -379,7 +389,7 @@ struct Header {
 /// Drop double-quoted fragments from a parser message: serde reports the
 /// offending *value* in double quotes, keys in backticks. Data files are not
 /// supposed to hold secrets, but a message must never be the way one leaks.
-fn without_values(msg: &str) -> String {
+pub(crate) fn without_values(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut quoted = false;
     for c in msg.chars() {

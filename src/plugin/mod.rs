@@ -37,6 +37,10 @@ pub mod nginx;
 #[cfg(all(test, unix))]
 mod nginx_tests;
 pub mod osprofile;
+#[cfg(unix)]
+pub mod package;
+#[cfg(all(test, unix))]
+mod package_tests;
 pub mod probe;
 pub(crate) mod protect;
 pub mod publish;

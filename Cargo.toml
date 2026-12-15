@@ -33,6 +33,11 @@ tempfile = "3"
 # deliberate change.
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 zeroize = "1"
+# Gzip reader for third-party plugin packages (.tar.gz, ADR 0011 §9 OD-G4,
+# DEP-1 (a)): the pure-Rust backend only (miniz_oxide), no C zlib for
+# untrusted input. Exact pin: reviewed in v1.19.0 G-1 S2 (licences,
+# advisories, unsafe, build.rs); it moves only by a deliberate change.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 libc = "0.2"
