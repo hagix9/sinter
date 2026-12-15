@@ -1,0 +1,67 @@
+# Persistent journal with disk usage limits, on Ubuntu 24.04 / 26.04 and
+# Rocky Linux, RHEL and AlmaLinux 9 / 10, with existing resource types only
+# (`directory`, `file` and a service handler; there is no journald type).
+#
+# The settings go into a drop-in under /etc/systemd/journald.conf.d instead of
+# editing the vendor's /etc/systemd/journald.conf. `Storage=persistent` keeps
+# the journal across reboots (journald creates /var/log/journal itself);
+# `SystemMaxUse`, `SystemKeepFree` and `MaxRetentionSec` bound the disk usage.
+# The file notifies the handler, so systemd-journald is restarted once, after
+# the traversal, only when the drop-in actually changed; a second apply
+# reports no change and restarts nothing. A journald drop-in never requires
+# `systemctl daemon-reload`.
+#
+# Notes:
+# - Lowering a limit deletes the oldest journal files on the next rotation or
+#   vacuum, and switching to `Storage=volatile` or `none` loses the journal at
+#   the next reboot. Plan first and read the diff.
+# - journald reads every drop-in in file-name order and, for a single-valued
+#   setting, the LAST file wins. A drop-in with a higher number (or another
+#   package's drop-in sorting after this one) overrides these values. `audit`
+#   compares this file only: it does not see the merged values or the actual
+#   usage. Check them by hand with
+#   `systemd-analyze cat-config systemd/journald.conf` and
+#   `journalctl --disk-usage`.
+# - No `validate`: the journald documentation names no syntax check for
+#   journald.conf that could run against the staged file.
+# - Restarting systemd-journald is how this example applies the settings; the
+#   effect of the restart and of each limit has not been measured by the
+#   project on a real host yet. Try it on a disposable host first.
+# - Through MCP or the tunnel, /etc/systemd/** is a high-risk path and needs an
+#   approval; the plain CLI is not affected.
+#
+#   sinter apply examples/recipes/journald-storage.yaml --host <host> --sudo
+#   sinter apply examples/recipes/journald-storage.yaml --host <host> --sudo   # no change
+#   sinter audit examples/recipes/journald-storage.yaml --host <host> --sudo
+version: 1
+
+handlers:
+  - id: restart_journald
+    service: systemd-journald
+    action: restart
+
+resources:
+  # Not every distribution ships this directory.
+  - id: journald_dropin_dir
+    type: directory
+    with:
+      path: /etc/systemd/journald.conf.d
+      owner: root
+      group: root
+      mode: "0755"
+
+  - id: journald_storage
+    type: file
+    depends_on: [journald_dropin_dir]
+    notify: [restart_journald]
+    with:
+      path: /etc/systemd/journald.conf.d/60-sinter-storage.conf
+      content: |
+        [Journal]
+        Storage=persistent
+        SystemMaxUse=1G
+        SystemKeepFree=2G
+        MaxRetentionSec=1month
+      owner: root
+      group: root
+      mode: "0644"
