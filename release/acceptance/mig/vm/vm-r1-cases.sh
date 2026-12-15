@@ -12,10 +12,14 @@ sha_of() { tr -d '\r' < "$1" | sed -n 's/.*ciphertext sha256 \([0-9a-f]\{64\}\))
 etcssh() { find /etc/ssh -type f | sort | xargs sha256sum | sha256sum | cut -c1-64; }
 sshdT() { /usr/sbin/sshd -T 2>/dev/null | grep '^hostkey ' | sort; }
 mainpid() { systemctl show -p MainPID --value $SSHD_UNIT; }  # OD-PREP: sshd (EL) / ssh (Ubuntu), lib.sh
+RELOADED=0
 cleanup() {
   umount /etc/machine-id 2>/dev/null
   [ -f $ALB ] && { cp -p $ALB $AL; rm -f $ALB; }
-  rm -f $DROPIN $DER; rm -rf $R1
+  rm -f $DROPIN $DER
+  # b2 kit change (R1-03 (i)): a drop-in that was loaded by a reload is removed and sshd reloaded again
+  [ "$RELOADED" = 1 ] && { systemctl reload $SSHD_UNIT; RELOADED=0; sleep 2; }
+  rm -rf $R1
 }
 trap cleanup EXIT
 E0=$(etcssh); T0=$(sshdT | sha256sum | cut -c1-16); PID0=$(mainpid)
@@ -77,29 +81,51 @@ echo "-- R1-02f valid file restored: collection of the same file (expect 0)"
 col r1-02f "${PRE[@]}" --include-secret $D/app.conf --secrets-output $R1/r1-02f.age
 art r1-02f $R1/r1-02f.age; insp r1-02f $R1/r1-02f.age
 
-echo "== R1-03 custom HostKey outside /etc/ssh (drop-in on disk only; sshd is not reloaded)"
+echo "== R1-03 custom HostKey outside /etc/ssh, OFFERED by the daemon (b2 kit change, REMEASURE-PLAN-R10-X86_64 §1 R1-03 (i): drop-in + sshd reload; the un-reloaded refusal is (ii) = case K-M of the task-local k-step)"
+# old (batch 1): drop-in on disk only, sshd NOT reloaded, custom ed25519 key next to the stock ed25519 key. With the
+# V19-MIG-14 keyscan check that state is refused before classification ("1 configured but not offered"), so the
+# classification purpose of R1-03 could not be observed. New: the custom key is an ECDSA key that REPLACES the stock
+# ECDSA HostKey in the drop-in (one key per type, so the daemon can offer it) and sshd is reloaded; the stock ed25519
+# key, pinned by every connection of the kit and of the driver, stays served. The ed25519 test key is still generated
+# because R1-07 uses its fingerprint as "another key".
 install -d -m 0700 $R1/hk
 ssh-keygen -q -t ed25519 -N '' -C sinter-synthetic-test -f $R1/hk/test_host_ed25519_key
-printf '# sinter-synthetic-test\nHostKey /etc/ssh/ssh_host_rsa_key\nHostKey /etc/ssh/ssh_host_ecdsa_key\nHostKey /etc/ssh/ssh_host_ed25519_key\nHostKey %s\n' $R1/hk/test_host_ed25519_key > $DROPIN; chmod 0600 $DROPIN
-echo "   sshd -T now lists the custom key: $(/usr/sbin/sshd -T 2>/dev/null | grep -c "^hostkey $R1/hk/test_host_ed25519_key$")"
+ssh-keygen -q -t ecdsa -N '' -C sinter-synthetic-test -f $R1/hk/test_host_ecdsa_key
+CK=$R1/hk/test_host_ecdsa_key
+if [ $IS_EL = 1 ] && [ "$(getenforce 2>/dev/null)" != Disabled ]; then chcon -t sshd_key_t $CK $CK.pub; echo "   chcon sshd_key_t on the custom key rc=$?"; fi
+printf '# sinter-synthetic-test\nHostKey /etc/ssh/ssh_host_rsa_key\nHostKey %s\nHostKey /etc/ssh/ssh_host_ed25519_key\n' $CK > $DROPIN; chmod 0600 $DROPIN
+/usr/sbin/sshd -t > $W/r103-sshd-t.txt 2>&1; echo "   sshd -t with the drop-in rc=$? ($(wc -l < $W/r103-sshd-t.txt) lines)"
+RL0=$(date +%s); sleep 1
+systemctl reload $SSHD_UNIT; echo "   systemctl reload $SSHD_UNIT rc=$?"; RELOADED=1; sleep 3
+echo "   sshd -T now lists the custom key: $(/usr/sbin/sshd -T 2>/dev/null | grep -c "^hostkey $CK$") stock ecdsa listed: $(/usr/sbin/sshd -T 2>/dev/null | grep -c '^hostkey /etc/ssh/ssh_host_ecdsa_key$')"
+echo "   OBS R1-03 sshd journal since the reload: host-key load errors: $(journalctl -u $SSHD_UNIT --since "@$RL0" -o cat 2>/dev/null | grep -ciE 'could not load host key|unable to load host key|no hostkeys available') ; lines: $(journalctl -u $SSHD_UNIT --since "@$RL0" -o cat 2>/dev/null | wc -l)"
+echo "   sshd MainPID after reload unchanged: $([ "$(mainpid)" = "$PID0" ] && echo yes || echo NO)"
 echo "-- R1-03a --allow-private-keys only (expect refusal: host identity needs --allow-host-keys)"
-col r1-03a "${PRE[@]}" --allow-private-keys --include-secret $R1/hk/test_host_ed25519_key --secrets-output $R1/r1-03a.age
+col r1-03a "${PRE[@]}" --allow-private-keys --include-secret $CK --secrets-output $R1/r1-03a.age
 echo "   artifact written: $(ls $R1/r1-03a.age 2>/dev/null | wc -l)"
+echo "   OBS R1-03a keyscan refusal text: $(tr -d '\r' < $W/out-r1-03a.txt | grep -c 'could not be confirmed')"
+echo "   EXPECT R1-03a: refused (rc 4) with the host-identity reason (needs --allow-host-keys), not a keyscan refusal; no artifact [REMEASURE-PLAN §1 R1-03 (i)]"
 echo "-- R1-03b the same key inside a selected directory (expect it left out as a host key)"
 col r1-03b "${PRE[@]}" --allow-private-keys --include-secret $R1/hk --secrets-output $R1/r1-03b.age
 echo "   (full output above)"
+echo "   OBS R1-03b keyscan refusal text: $(tr -d '\r' < $W/out-r1-03b.txt | grep -c 'could not be confirmed')"
 if [ -f $R1/r1-03b.age ]; then
-  $S secrets inspect $R1/r1-03b.age --identity $W/col.key --format json 2>/dev/null | grep -o '"path": *"[^"]*test_host_ed25519_key[^"]*"' | sed 's/^/   in artifact: /'
+  $S secrets inspect $R1/r1-03b.age --identity $W/col.key --format json 2>/dev/null | grep -o '"path": *"[^"]*test_host_ecdsa_key[^"]*"' | sed 's/^/   in artifact: /'
   echo "   (no line above = the custom host key is not in the artifact)"
 fi
+echo "   EXPECT R1-03b: the custom HostKey is left out as a host key (not in the artifact); no keyscan refusal [REMEASURE-PLAN §1 R1-03 (i)]"
 echo "-- R1-03P positive control (#70 run c70 review): the custom HostKey collected with --allow-private-keys --allow-host-keys under the inventory label; the class must read host_identity"
-cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $R1/hk/test_host_ed25519_key --secrets-output $R1/r1-03p.age; echo SINTER_EXIT=\$?"
+cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret $CK --secrets-output $R1/r1-03p.age; echo SINTER_EXIT=\$?"
 printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-03p.txt 2>&1
 echo "-- case r1-03p: rc=$(tr -d '\r' < $W/out-r1-03p.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1)"
 show_out $W/out-r1-03p.txt; art r1-03p $R1/r1-03p.age; insp r1-03p $R1/r1-03p.age
-echo "   EXPECT R1-03P: the custom HostKey (listed by sshd -T) is classed host_identity, the reason R1-03a/b refuse it without --allow-host-keys [ADDENDUM-MIG-R1 :47(a)]"
+echo "   EXPECT R1-03P: the custom HostKey (listed by sshd -T and offered by the reloaded daemon) is collected and classed host_identity, the reason R1-03a/b refuse it without --allow-host-keys [ADDENDUM-MIG-R1 :47(a); REMEASURE-PLAN §1 R1-03 (i)]"
 rm -f $DROPIN
+/usr/sbin/sshd -t > $W/r103-sshd-t2.txt 2>&1; echo "   drop-in removed; sshd -t rc=$? ($(wc -l < $W/r103-sshd-t2.txt) lines)"
+systemctl reload $SSHD_UNIT; echo "   systemctl reload $SSHD_UNIT rc=$?"; RELOADED=0; sleep 3
 echo "   drop-in removed; sshd -T hostkeys back: $([ "$(sshdT | sha256sum | cut -c1-16)" = "$T0" ] && echo yes || echo NO)"
+echo "   sshd MainPID after the second reload unchanged: $([ "$(mainpid)" = "$PID0" ] && echo yes || echo NO)"
+KS_LAST=$(date +%s)
 
 echo "== R1-04 DER private key under /etc/ssh (expect a host identity: refused with --allow-private-keys only)"
 openssl genpkey -algorithm ed25519 -outform DER -out $DER 2>/dev/null; chmod 0600 $DER
@@ -142,10 +168,18 @@ echo "== R1-06 /etc/machine-id unreadable as a machine id (empty file bind-mount
 if [ $IS_EL = 1 ]; then chcon --reference=/etc/machine-id $R1/empty-machine-id; else selinux_na "chcon --reference=/etc/machine-id (empty machine-id)"; fi
 mount --bind $R1/empty-machine-id /etc/machine-id; echo "   bind mount rc=$?"
 echo "-- R1-06a host-key collection (expect refusal before any file is read)"
+# b2 kit change (REMEASURE-PLAN §1 R1-06a): the machine-id refusal comes after the keyscan check; make sure no
+# PerSourcePenalties penalty is in effect: at least 60 s since the last product keyscan (R1-04/R1-04P), journal checked
+W6=$(date +%s); sleep 60
+echo "   OBS R1-06a idle before the case: $(( $(date +%s) - W6 )) s (last product collection with --allow-private-keys: R1-04P)"
+echo "   OBS R1-06a sshd journal penalty lines in the last 60 s: $(journalctl -u $SSHD_UNIT --since "@$W6" -o cat 2>/dev/null | grep -ci 'penalt')"
+echo "   OBS R1-06a sshd journal penalty lines in this step so far: $(journalctl -u $SSHD_UNIT --since "@$RL0" -o cat 2>/dev/null | grep -ci 'penalt')"
 cmd="$S discover snmige-src --inventory $W/hosts.yaml --no-ssh-config --secrets encrypt --secret-purpose restore --recipient $(cat $W/col.pub) --allow-private-keys --allow-host-keys --include-secret /etc/ssh/ssh_host_ed25519_key --secrets-output $R1/r1-06a.age; echo SINTER_EXIT=\$?"
 printf 'yes\n%s\n' "$TAILC" | script -qc "$cmd" /dev/null > $W/out-r1-06a.txt 2>&1
 show_out $W/out-r1-06a.txt
 echo "   artifact written: $(ls $R1/r1-06a.age 2>/dev/null | wc -l)"
+echo "   OBS R1-06a refused by: machine-id=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'machine-id could not be read') keyscan-no-answer-after-retry=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'also on one retry') keyscan-other=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'ssh-keyscan did not succeed') hostkey-set=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'could not be confirmed')"
+echo "   EXPECT R1-06a: rc 4 '/etc/machine-id could not be read (32 lower-case hex digits) ... no file was read', artifact 0; a keyscan refusal instead = machine-id check NOT REACHED (recorded, not PASS) [REMEASURE-PLAN §1 R1-06a]"
 echo "-- R1-06b same-host plan (expect refusal: machine_id unavailable)"
 $S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-r1-06b.txt 2>&1; echo "   plan rc=$?"
 show_out $W/out-r1-06b.txt
