@@ -235,6 +235,17 @@ mod imp {
             self.read_file_inner(name, limit, &mut || {}, true)
         }
 
+        /// [`Self::read_file_nolink`] with the test seam of
+        /// [`Self::read_file_with`] (third-party trust store, v1.19.0 G-1).
+        pub(crate) fn read_file_nolink_with(
+            &self,
+            name: &str,
+            limit: usize,
+            after_open: &mut dyn FnMut(),
+        ) -> Result<Loaded> {
+            self.read_file_inner(name, limit, after_open, true)
+        }
+
         fn read_file_inner(
             &self,
             name: &str,
@@ -1085,7 +1096,7 @@ pub(crate) use imp::hooks;
 #[cfg(unix)]
 pub(crate) use imp::{
     create_missing_dirs, create_missing_dirs_plan, open_dir_relaxed, Ancestors, DirLock, Entry,
-    TrustedDir,
+    TrustedDir, WriteFailure,
 };
 
 #[cfg(not(unix))]
