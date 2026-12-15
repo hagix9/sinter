@@ -111,19 +111,16 @@ RECOVERY REQUIRED: the guest's ssh host key state is not verified.
     files/SHA256SUMS  sha256sum -c list of those copies
     manifest          name mode owner:group selinux-context of the originals
     fp_own            the console fingerprint given to the step
-  On the guest CONSOLE (Hyper-V serial / VM console), as root:
-    cd $HK_BK/files && sha256sum -c SHA256SUMS
-    cp -p -- $HK_BK/files/ssh_host_* $HK_SSH_DIR/
-    cd $HK_SSH_DIR && sha256sum -c $HK_BK/files/SHA256SUMS
-    stat -c '%n %a %U:%G' $HK_SSH_DIR/ssh_host_*      # compare with manifest
-    restorecon -v $HK_SSH_DIR/ssh_host_* && stat -c '%n %C' $HK_SSH_DIR/ssh_host_*   # EL only; Ubuntu: N/A
-    for k in $HK_SSH_DIR/ssh_host_*_key; do ssh-keygen -y -f \$k | ssh-keygen -l -E sha256 -f -; ssh-keygen -l -E sha256 -f \$k.pub; done
-    ssh-keygen -l -E sha256 -f $HK_SSH_DIR/ssh_host_ed25519_key.pub   # must equal: cat $HK_BK/fp_own
-    $HK_SSHD_BIN -t && systemctl restart $HK_UNIT && systemctl is-active $HK_UNIT
+  On the guest CONSOLE (Hyper-V serial / VM console), as root (bash), run the
+  recovery as one block, never command by command:
+    source /tmp/snmige-e2e-scripts/a11-console-recover.sh
+  (or paste the block from mig/A11-RECOVERY.md). It checks the backup ($HK_BK),
+  copies it back by name with /usr/bin/cp, checks content, mode, owner, the whole
+  SELinux context, the key pairs and the console fingerprint, and restarts $HK_UNIT
+  only when all of that passed. It stops at the first failure and keeps the backup.
   From the controller: connect with the console fingerprint in known_hosts
-  (StrictHostKeyChecking=yes; never accept-new / no). Then, on the guest:
-    rm -rf -- $HK_BK
-    bash /tmp/snmige-e2e-scripts/vm-r3-13-cleanup.sh   # the skipped cleanup step
+  (StrictHostKeyChecking=yes; never accept-new / no). Only when that works:
+    a11_cleanup STRICT-RECONNECT-OK
   Record the stage as NOT VERIFIED / safety stop. Procedure: mig/A11-RECOVERY.md
 EOF
 }

@@ -125,7 +125,10 @@ fx_allow() { [ "$(stat -c '%a %U:%G %F' /etc/sinter/discover-recipients)" = "644
   && grep -qxF -- "$(cat $W/col.pub)" /etc/sinter/discover-recipients && grep -qxF -- "$(cat $W/re.pub)" /etc/sinter/discover-recipients; }
 fx accounts fx_users; fx u1-ssh fx_u1ssh; fx tree fx_tree; fx symlinks fx_links; fx hardlink fx_hard
 fx acl fx_acl; fx xattr fx_xattr
-if [ $IS_EL = 1 ]; then fx selinux-context fx_selinux; echo "  getenforce: $(getenforce)"; else selinux_na "selinux-context fixture"; fi
+# v1.19.0 b2 series A kit change (REMEASURE-PLAN-R10-X86_64 §1 J): the selinux-context fixture is skipped ONLY when
+# getenforce says Disabled (no label can be set); enforcing and permissive keep the fixture check unchanged.
+if [ $IS_EL = 1 ] && [ "$(getenforce 2>/dev/null)" = Disabled ]; then echo "  fixture SKIPPED: selinux-context (getenforce: Disabled; kit change b2-J, recorded in the evidence)"
+elif [ $IS_EL = 1 ]; then fx selinux-context fx_selinux; echo "  getenforce: $(getenforce)"; else selinux_na "selinux-context fixture"; fi
 fx refusal-fixtures fx_bad; fx loopback-ssh fx_conn; fx age-identities fx_keys; fx allow-list fx_allow
 [ -z "$FXF" ] || { echo "FIXTURE-FAILED:$FXF (setup not done; later steps are not run)"; exit 1; }
 echo "SETUP_DONE"

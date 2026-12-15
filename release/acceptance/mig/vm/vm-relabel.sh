@@ -28,6 +28,13 @@ if [ $IS_UBUNTU = 1 ]; then
 fi
 echo "   SELinux mode: $(getenforce 2>/dev/null || echo unknown) (the plan expects EL with SELinux enabled; a mode other than Enforcing is reported to the reviewer)"
 echo "VERDICT BASIS: not defined numerically in the plan; reviewer compares with the design (migration-collect-restore.md:849) — audit to confirm"
+# v1.19.0 b3 kit change (MEASURE-PLAN-B3-R10-X86_64 §5, SELinux disabled): the expected value for the disabled
+# state is fixed BEFORE the run (Owner approval item OA-5). Enforcing and permissive are unchanged.
+SELD=0; [ "$(getenforce 2>/dev/null)" = Disabled ] && SELD=1
+if [ $SELD = 1 ]; then
+  echo "   EXPECT RL-DISABLED (SELinux disabled; Owner-approved expected value, plan §5): the collection succeeds (rc 0, artifact written); every audit of the --selinux-relabel recipe states relabel_0 as NOT_AUDITABLE explicitly (a NOT_AUDITABLE relabel_0 line and not_auditable >= 1 in the summary); nothing is reported as a label verification or a label restore"
+  echo "   EXPECT RL-DISABLED: the label EXPECT lines below (RL-EFFECT, RL2, RL3, RL4) presume labels and are N/A in this mode; a PASS/compliant file entry or a relabel_0 apply line is NEVER counted as a successful label verification or label restore"
+fi
 for x in $SRC $DST $RL; do [ -e $x ] && { echo "ABORT: $x exists before the test"; exit 3; }; done
 trap cleanup EXIT
 mkdir -m 0700 $RL
@@ -193,6 +200,17 @@ else
 fi
 rm -f $OUTSIDE
 echo "   EXPECT RL4: only managed paths are relabeled (no -R in the generated command); unmanaged files/dirs and the symlink target inside the root keep label, content, owner and mode; audit uses the local policy default; re-apply changes nothing [design 10.1]"
+if [ $SELD = 1 ]; then
+  n_aud=0; n_na=0
+  for f in $RL/audit-drift.txt $RL/audit-fixed.txt $RL/audit72-ok.txt $RL/audit72-drift.txt $RL/audit72-fixed.txt $RL/audit73-drift.txt $RL/audit73-fixed.txt; do
+    [ -f $f ] || continue; n_aud=$((n_aud+1)); grep -qE '^NOT_AUDITABLE +relabel_0' $f && grep -qE 'summary:.* [1-9][0-9]* not_auditable' $f && n_na=$((n_na+1))
+  done
+  echo "   OBS RL-DISABLED collection rc: $(tr -d '\r' < $W/out-rl.txt | sed -n 's/^SINTER_EXIT=\([0-9]*\)$/\1/p' | tail -1); artifact written: $(ls $RL/rl.age 2>/dev/null | wc -l)"
+  echo "   OBS RL-DISABLED audits of the marked recipe: $n_aud; of them stating NOT_AUDITABLE relabel_0 with not_auditable >= 1: $n_na"
+  echo "   OBS RL-DISABLED audit lines naming SELinux disabled as the reason (recorded, not an expectation): $(cat $RL/audit*.txt 2>/dev/null | grep -ciE 'selinux.*(disabled|not enabled)')"
+  echo "   OBS RL-DISABLED selinux_type detail lines in all audits: $(cat $RL/audit*.txt 2>/dev/null | grep -c 'selinux_type')"
+  echo "   OBS RL-DISABLED label verification / label restore: N/A (SELinux disabled); never PASS"
+fi
 echo "   canary (synthetic, setup) in outputs: $(cat $W/out-rl.txt $RL/*.log $RL/apply*.txt $RL/audit*.txt $RL/*.json 2>/dev/null | grep -cF -- "$(cat $W/canary.txt)")"
 cleanup; trap - EXIT
 echo "   fixtures left: $(ls -d $SRC $DST $RL 2>/dev/null | wc -l)"
