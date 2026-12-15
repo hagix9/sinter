@@ -150,7 +150,7 @@ not be a member of:
   the account is re-observed; a remaining membership is a verification
   failure.
 - When a removal fails, or a later step of the same resource (`usermod`, the
-  password) fails after a removal ran, or the result is not verified, the
+  password, the expiry fence) fails after a removal ran, or the result is not verified, the
   membership in each listed group is re-observed read-only (the same `getent`
   lookups) and reported apart from the command result: the JSON resource
   object gains `groups_absent_observation` (one entry per group with
@@ -159,7 +159,8 @@ not be a member of:
   sensitive resource, whose group names are `"<redacted>"`). A group is never
   reported as removed from an exit code alone: when the re-observation fails
   it is `unknown`, and the change is `changed` only when a removal is
-  observed. The failure stays a failure (`apply_failed`).
+  observed. The failure stays a failure: `apply_failed` (exit 5), or
+  `indeterminate` (exit 6) when a command did not complete.
 - `groups_absent` is refused through the MCP tunnel; apply it on the terminal.
 
 ## Password hash
