@@ -221,6 +221,16 @@ Rocky Linux・RHEL・AlmaLinux 9 / 10 の実機で受入検証されました。
 `useradd` / `usermod` / `userdel` の各次元は実機では検証しておらず、スクリプト
 化された fake ターゲットでのみ立証されています。
 
+Sinter が番号に変換するアカウント名（ファイルの `owner` / `group`、
+`postgresql_role` の OS ユーザーなど）は、書いたとおりの名前で `getent` に問い合わせます。
+名前サービスが別の名前のレコードを返した場合（大文字・小文字を区別しない
+ディレクトリサービスが `OpsAdmin` に対して `opsadmin` を返す場合など）、そのレコードの
+ID をそのまま使い、型付きの警告 `account_name_mismatch` を出します（plan と apply。audit は
+同じ内容を理由欄に書きます）。2 つの名前は注記に示しますが、sensitive なリソースでは
+示しません。状態・変更有無・終了コードは変わらず、名前を小文字にしたり、別の綴りで
+もう一度問い合わせたりはしません。この応答はメモに残さないので、その名前を使う
+すべてのリソースで報告されます。
+
 ## 関連
 
 [group](/ja/reference/resources/group/) ·

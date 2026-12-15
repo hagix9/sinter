@@ -2071,6 +2071,9 @@ impl Engine {
                 res.id, other
             ))),
         };
+        // v1.19.0 OD-4 (c): name-service answers under another name, drained
+        // before `clear_identity` drops them.
+        let nss = self.fs.take_nss_mismatches();
         self.fs.clear_identity();
         self.fs.set_redact(false);
         self.fs
@@ -2084,6 +2087,9 @@ impl Engine {
                 if r.change != Change::None {
                     r.warnings.extend(privileged_warnings(res));
                 }
+                let (w, n) = nss_mismatch_output(res, &nss);
+                r.warnings.extend(w);
+                r.notes.extend(n);
                 // FS-0d: packages, users and groups can only be changed by
                 // root. Say so in plan when the target user is not root and
                 // `--sudo` was not given. A note only: plan neither runs sudo
@@ -2900,6 +2906,62 @@ fn changefield(c: Option<bool>) -> Value {
 /// (V19-MIG-20 F-13, design §8.4): a `file`, `directory` or `link` below a
 /// privileged location, or a `user` whose literal `group` / `groups` name a
 /// membership-relevant group. Built only from fixed labels.
+/// v1.19.0 OD-4 (c): the warning (fixed wording, no name) and the note (the
+/// two names; withheld for a sensitive resource) for each name-service answer
+/// whose record name differs from the name asked for. The id was already used
+/// unchanged; nothing here changes status, change or exit code.
+pub(crate) fn nss_mismatch_output(
+    res: &FrozenResource,
+    found: &[crate::targetfs::NssNameMismatch],
+) -> (Vec<crate::result::PublicWarning>, Vec<String>) {
+    use crate::result::PublicWarning;
+    let mut warnings: Vec<PublicWarning> = Vec::new();
+    let mut notes = Vec::new();
+    for m in found {
+        let w = PublicWarning::AccountNameMismatch {
+            kind: m.kind,
+            case_only: m.case_only,
+        };
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+        notes.push(nss_mismatch_note(res, m));
+    }
+    (warnings, notes)
+}
+
+/// The note text of one [`crate::targetfs::NssNameMismatch`].
+pub(crate) fn nss_mismatch_note(
+    res: &FrozenResource,
+    m: &crate::targetfs::NssNameMismatch,
+) -> String {
+    if m.sensitive || res.sensitive || res.derived_sensitive {
+        format!(
+            "account name mismatch: the name service answered a {} name with a record \
+             under another name{} (names withheld: sensitive resource); its id was used unchanged",
+            m.kind,
+            if m.case_only {
+                " (letter case only)"
+            } else {
+                ""
+            }
+        )
+    } else {
+        format!(
+            "account name mismatch: the name service answered the {} {:?} with the record {:?}{}; \
+             its id was used unchanged",
+            m.kind,
+            m.specified,
+            m.returned,
+            if m.case_only {
+                " (letter case only)"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
 fn privileged_warnings(res: &FrozenResource) -> Vec<crate::result::PublicWarning> {
     use crate::result::PublicWarning;
     let mut out = Vec::new();

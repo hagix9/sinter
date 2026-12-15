@@ -1454,3 +1454,132 @@ fn source_host_same_host_and_rebuilt_host_paths_are_separate() {
         assert!(load_model(&r).is_err(), "{}", bad);
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 OD-4 (c): name-service answer under another name
+// ---------------------------------------------------------------------------
+
+fn getent_seen(a: &crate::audit::AuditReport) -> Vec<String> {
+    a.commands
+        .iter()
+        .map(|c| format!("{:?}", c))
+        .filter(|c| c.contains("getent"))
+        .collect()
+}
+
+fn getent_rec(line: &str) -> crate::executor::Output {
+    crate::executor::Output {
+        completion: crate::executor::Completion::Exited(0),
+        stdout: format!("{}\n", line).into_bytes(),
+        stderr: Vec::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }
+}
+
+/// A file owner `App` that the name service answers with the record `app`:
+/// plan, apply and audit use the id of that record unchanged, plan and apply
+/// carry the typed warning (no name in it) and a note with both names; a
+/// sensitive resource withholds the names; the exit-relevant fields (change,
+/// execution) are those of the same recipe with the exact name.
+#[test]
+fn account_name_mismatch_is_warned_in_plan_apply_and_audit_with_the_id_unchanged() {
+    use crate::result::PublicWarning;
+    let fx = fx();
+    let base = || {
+        FakeTarget::rocky10()
+            .with_fake_fs()
+            .with_fs_dir("/srv")
+            .with_group("app", 990)
+            .with_user("app", 990, 990, "/h", "/bin/sh")
+    };
+    let mismatched =
+        || base().with_observations("getent", vec![getent_rec("app:x:990:990::/h:/bin/sh")]);
+    let body = |owner: &str, sensitive: &str| {
+        format!(
+            "resources:\n  - id: f\n    type: file\n{}    with:\n      path: /srv/app.conf\n      content: \"x\\n\"\n      owner: {}\n      group: \"990\"\n      mode: \"0644\"\n",
+            sensitive, owner
+        )
+    };
+    let warn = PublicWarning::AccountNameMismatch {
+        kind: "user",
+        case_only: true,
+    };
+    // Reference: the exact lower-case name.
+    let exact = fx.recipe(&body("app", ""));
+    let ref_plan = run(&fx, &exact, Mode::Plan, &base());
+    assert!(
+        res(&ref_plan, "f").warnings.is_empty(),
+        "{}",
+        text(&ref_plan)
+    );
+    // Plan.
+    let r = fx.recipe(&body("App", ""));
+    let plan = run(&fx, &r, Mode::Plan, &mismatched());
+    let f = res(&plan, "f");
+    assert_eq!(f.warnings, vec![warn.clone()], "{}", text(&plan));
+    assert_eq!(f.change, res(&ref_plan, "f").change);
+    assert!(
+        f.notes.iter().any(|n| n.contains("\"App\"")
+            && n.contains("\"app\"")
+            && n.contains("letter case only")),
+        "{}",
+        text(&plan)
+    );
+    let out = render(&plan, crate::output::OutputFormat::Text, false);
+    assert!(out.contains("WARNING: account name mismatch"), "{out}");
+    let j = render(&plan, crate::output::OutputFormat::Json, false);
+    assert!(j.contains("account_name_mismatch"), "{j}");
+    assert!(
+        j.contains("\"case_only\": true") || j.contains("\"case_only\":true"),
+        "{j}"
+    );
+    // Apply: the file is owned by the id of the record (990).
+    let t = mismatched();
+    let ap = run(&fx, &r, Mode::Apply, &t);
+    let f = res(&ap, "f");
+    assert_eq!(f.execution, Execution::Succeeded, "{}", text(&ap));
+    assert_eq!(f.warnings, vec![warn.clone()], "{}", text(&ap));
+    assert!(ap
+        .fake_fs
+        .as_ref()
+        .unwrap()
+        .file_bytes("/srv/app.conf")
+        .is_some());
+    // Audit: the same wording in the reason; the id compared is 990.
+    let mut present = mismatched();
+    present.fs.get_or_insert_with(Default::default).put_file(
+        "/srv/app.conf",
+        b"x\n",
+        0o644,
+        990,
+        990,
+    );
+    let a = crate::audit::run_audit(engine(&fx, &r, Mode::Plan, &present).unwrap()).unwrap();
+    assert_eq!(
+        a.resources[0].status,
+        AuditResourceStatus::Compliant,
+        "id 990 matches the file owner: {:?}",
+        a.resources[0].reason
+    );
+    let reason = a.resources[0].reason.clone().unwrap_or_default();
+    assert!(
+        reason.contains("account name mismatch"),
+        "{reason} {:?} {:?}",
+        a.resources[0].status,
+        getent_seen(&a)
+    );
+    // Sensitive: warning kept, names withheld everywhere.
+    let rs = fx.recipe(&body("App", "    sensitive: true\n"));
+    let plan = run(&fx, &rs, Mode::Plan, &mismatched());
+    let f = res(&plan, "f");
+    assert_eq!(f.warnings, vec![warn], "{}", text(&plan));
+    let all = format!(
+        "{}{}{}",
+        text(&plan),
+        render(&plan, crate::output::OutputFormat::Text, true),
+        render(&plan, crate::output::OutputFormat::Json, true)
+    );
+    assert!(!all.contains("\"App\""), "{all}");
+    assert!(all.contains("names withheld"), "{all}");
+}

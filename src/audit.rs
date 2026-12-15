@@ -356,6 +356,12 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         engine.fs.clear_identity();
         let _ = engine.fs.take_writable_used();
         let r = audit_resource(&mut engine, &res);
+        // v1.19.0 OD-4 (c): an audit result has no warning list; the same
+        // fixed warning wording goes into its reason, names only when the
+        // resource is not sensitive.
+        let r = engine.fs.take_nss_mismatches().iter().fold(r, |r, m| {
+            append_note(r, Some(crate::engine::nss_mismatch_note(&res, m)))
+        });
         let note = engine
             .fs
             .take_writable_used()

@@ -235,6 +235,17 @@ hosts of Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and AlmaLinux 9 / 10 on
 were **not** exercised on real hosts and remain proven only against the
 scripted fake target.
 
+An account name that Sinter resolves to a number (a file's `owner`/`group`, a
+`postgresql_role` OS user, ...) is looked up with `getent` exactly as written.
+When the name service answers with a record under another name (for example
+a directory service that ignores letter case returns `opsadmin` for
+`OpsAdmin`), Sinter uses the id of that record unchanged and reports the
+typed warning `account_name_mismatch` (plan and apply; audit puts the same
+note in its reason). The two names are shown in a note, except for a
+sensitive resource. Status, change and exit code are not affected, and the
+name is never lowercased or looked up a second time. Such an answer is not
+memoized, so every resource that uses the name reports it.
+
 ## Related
 
 [group](/en/reference/resources/group/) ·

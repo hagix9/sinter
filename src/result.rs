@@ -194,6 +194,13 @@ pub enum PublicWarning {
     /// membership-relevant group (`group` or `groups`), one of
     /// `operate::policy::PRIVILEGED_GROUPS`.
     PrivilegedAccount { group: &'static str },
+    /// v1.19.0 OD-4 (c): a `user` or `group` name was resolved through the
+    /// name service and the record it returned carries a different name
+    /// (`case_only`: the names differ only in ASCII letter case). The id is
+    /// used unchanged. The names are not part of the warning (they may
+    /// belong to a sensitive resource); a note carries them when the
+    /// resource is not sensitive.
+    AccountNameMismatch { kind: &'static str, case_only: bool },
     /// A host identity file restored on the rebuilt-host recovery path.
     RebuiltHostRecovery {
         pinned: SshFingerprint,
@@ -208,6 +215,7 @@ impl PublicWarning {
             PublicWarning::RebuiltHostRecovery { .. } => "rebuilt_host_recovery",
             PublicWarning::PrivilegedPath { .. } => "privileged_path",
             PublicWarning::PrivilegedAccount { .. } => "privileged_account",
+            PublicWarning::AccountNameMismatch { .. } => "account_name_mismatch",
         }
     }
 
@@ -222,6 +230,17 @@ impl PublicWarning {
                 "WARNING: privileged account: this user is created or changed with membership \
                  of the group {}; review it before apply",
                 group
+            ),
+            PublicWarning::AccountNameMismatch { kind, case_only } => format!(
+                "WARNING: account name mismatch: the name service answered a {} name with a \
+                 record whose name {}; the numeric id of that record is used unchanged (no \
+                 case folding); check that the recipe names the intended account",
+                kind,
+                if *case_only {
+                    "differs only in letter case"
+                } else {
+                    "is different"
+                }
             ),
             PublicWarning::RebuiltHostRecovery {
                 pinned,
@@ -262,6 +281,12 @@ impl PublicWarning {
             PublicWarning::PrivilegedAccount { group } => serde_json::json!({
                 "kind": self.kind(),
                 "group": group,
+                "text": self.text(),
+            }),
+            PublicWarning::AccountNameMismatch { kind, case_only } => serde_json::json!({
+                "kind": self.kind(),
+                "account_kind": kind,
+                "case_only": case_only,
                 "text": self.text(),
             }),
             PublicWarning::RebuiltHostRecovery {

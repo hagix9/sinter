@@ -795,6 +795,11 @@ pub struct TargetFs {
     /// Successful, non-sensitive account lookups already made by this
     /// `TargetFs` (performance WP-P1). See [`IdentityMemo`].
     identity_memo: IdentityMemo,
+    /// v1.19.0 OD-4 (c): account names the name service answered with a
+    /// record whose name is not byte-identical to the name asked for (see
+    /// [`NssNameMismatch`]). Drained per resource by the engine and audit;
+    /// [`Self::clear_identity`] drops what nobody drained.
+    nss_mismatches: Vec<NssNameMismatch>,
     /// The directories the recipe lists in `allow_writable_parents` (DESIGN
     /// §63). Only the recipe of this engine: never another recipe's.
     writable_parents: std::collections::BTreeSet<String>,
@@ -901,6 +906,22 @@ pub fn writable_parent_note(dir: &str) -> String {
         "parent {} is writable by other accounts; allowed by allow_writable_parents",
         dir
     )
+}
+
+/// v1.19.0 OD-4 (c) (accounts uppercase OD-4): the name service answered a
+/// lookup by name with a record whose name field differs from the name asked
+/// for. The numeric id it returned is used unchanged; this is only reported.
+/// `specified` and `returned` are account names and are withheld from output
+/// for a sensitive resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NssNameMismatch {
+    /// `"user"` or `"group"`.
+    pub kind: &'static str,
+    /// The two names differ only in ASCII letter case.
+    pub case_only: bool,
+    pub specified: String,
+    pub returned: String,
+    pub sensitive: bool,
 }
 
 /// Memo of account lookups (`getent passwd|group <key>`) that already
@@ -1028,6 +1049,7 @@ impl TargetFs {
             shared_parent: false,
             redact: false,
             identity_memo: IdentityMemo::default(),
+            nss_mismatches: Vec::new(),
             writable_parents: std::collections::BTreeSet::new(),
             audit_writable: false,
             writable_use: WritableUse::Refuse(DEFAULT_WRITABLE_OPERATION),
@@ -1622,6 +1644,19 @@ impl TargetFs {
         self.shared_parent = false;
         self.writable_parent = None;
         self.identity_memo.gated.clear();
+        self.nss_mismatches.clear();
+    }
+
+    /// The name mismatches recorded since the last call (or since
+    /// [`Self::clear_identity`]), in order, without repeats.
+    pub fn take_nss_mismatches(&mut self) -> Vec<NssNameMismatch> {
+        let mut out: Vec<NssNameMismatch> = Vec::new();
+        for m in self.nss_mismatches.drain(..) {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        out
     }
 
     /// Mark the resource being handled as sensitive (or not): the refusals of
@@ -3973,8 +4008,12 @@ impl TargetFs {
                 return Ok(v);
             }
         }
+        let before = self.nss_mismatches.len();
         let v = self.getent_field(database, key, field, expected_fields, what, sensitive)?;
-        if !sensitive {
+        // A mismatched answer is never memoized: every lookup of that name
+        // observes it again and records it again, so the warning cannot be
+        // lost to the memo (OD-4 (c)).
+        if !sensitive && self.nss_mismatches.len() == before {
             self.identity_memo.insert(database, key, field, v);
         }
         Ok(v)
@@ -4031,7 +4070,23 @@ impl TargetFs {
                 if parts.len() != expected_fields {
                     return Err(unknown());
                 }
-                parts[field].parse::<u32>().map_err(|_| unknown())
+                let id = parts[field].parse::<u32>().map_err(|_| unknown())?;
+                // v1.19.0 OD-4 (c): a lookup by name whose record carries a
+                // different name (a directory service that ignores letter
+                // case, an alias, ...) keeps its id unchanged (compatibility:
+                // no case folding, no second lookup) and is recorded for a
+                // warning. Lookups by number (primary gid of a uid) have no
+                // name to compare.
+                if key.parse::<u32>().is_err() && parts[0] != key {
+                    self.nss_mismatches.push(NssNameMismatch {
+                        kind: if database == "group" { "group" } else { "user" },
+                        case_only: parts[0].eq_ignore_ascii_case(key),
+                        specified: key.to_string(),
+                        returned: parts[0].to_string(),
+                        sensitive,
+                    });
+                }
+                Ok(id)
             }
             Completion::Indeterminate { reason, .. } => Err(SinterError::indeterminate(format!(
                 "account lookup for {} did not complete: {}",
@@ -6902,6 +6957,151 @@ mod tests {
         assert!(!dump.contains("/bin/sh"), "{}", dump);
         assert!(!dump.contains("/h"), "{}", dump);
         assert_eq!(fs.identity_memo.entries.len(), 1);
+    }
+
+    // v1.19.0 OD-4 (c): a lookup by name answered with a record under another
+    // name keeps its id and is recorded for a warning; nothing else changes.
+
+    fn rec(line: &str) -> Output {
+        out_exit(0, format!("{}\n", line).as_bytes(), b"")
+    }
+
+    #[test]
+    fn nss_exact_name_records_nothing_and_is_memoized() {
+        let mut fs = memo_fs(memo_target());
+        assert_eq!(fs.resolve_uid("app").unwrap(), 990);
+        assert_eq!(fs.resolve_gid("app").unwrap(), 990);
+        assert!(fs.take_nss_mismatches().is_empty());
+        assert_eq!(fs.resolve_uid("app").unwrap(), 990);
+        assert_eq!(
+            getent_calls(&fs).len(),
+            2,
+            "lower-case exact names stay memoized"
+        );
+    }
+
+    #[test]
+    fn nss_case_only_answer_keeps_the_id_and_is_recorded_every_time() {
+        let t = memo_target().with_observations(
+            "getent",
+            vec![
+                rec("app:x:990:990::/h:/bin/sh"),
+                rec("app:x:990:990::/h:/bin/sh"),
+                rec("app:x:990"),
+            ],
+        );
+        let mut fs = memo_fs(t);
+        // The id of the record is used unchanged: no case folding, no
+        // second lookup under another spelling.
+        assert_eq!(fs.resolve_uid("App").unwrap(), 990);
+        assert_eq!(fs.resolve_uid("App").unwrap(), 990);
+        assert_eq!(
+            getent_calls(&fs),
+            [
+                ("passwd".to_string(), "App".to_string()),
+                ("passwd".to_string(), "App".to_string()),
+            ],
+            "a mismatched answer is never memoized, so it is observed again"
+        );
+        assert!(fs.identity_memo.entries.is_empty());
+        let m = fs.take_nss_mismatches();
+        assert_eq!(
+            m,
+            vec![NssNameMismatch {
+                kind: "user",
+                case_only: true,
+                specified: "App".to_string(),
+                returned: "app".to_string(),
+                sensitive: false,
+            }],
+            "two identical observations are reported once"
+        );
+        assert!(fs.take_nss_mismatches().is_empty(), "drained");
+        // The third queued answer is malformed: an error, and no record.
+        assert!(fs.resolve_uid("App").is_err());
+        assert!(fs.take_nss_mismatches().is_empty());
+    }
+
+    #[test]
+    fn nss_other_form_and_group_answers_are_recorded_as_different() {
+        let t = memo_target().with_observations(
+            "getent",
+            vec![
+                rec("app@corp.example:x:990:990::/h:/bin/sh"),
+                rec("App:x:990:"),
+            ],
+        );
+        let mut fs = memo_fs(t);
+        assert_eq!(fs.resolve_uid("app").unwrap(), 990);
+        assert_eq!(fs.resolve_gid("APP").unwrap(), 990);
+        let m = fs.take_nss_mismatches();
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].kind, m[0].case_only), ("user", false));
+        assert_eq!(m[0].returned, "app@corp.example");
+        assert_eq!((m[1].kind, m[1].case_only), ("group", true));
+    }
+
+    #[test]
+    fn nss_numeric_lookups_are_never_compared() {
+        let t = memo_target().with_observations("getent", vec![rec("app:x:990:990::/h:/bin/sh")]);
+        let mut fs = memo_fs(t);
+        assert_eq!(
+            fs.resolve_uid("990").unwrap(),
+            990,
+            "a number needs no lookup"
+        );
+        assert_eq!(fs.resolve_gid("990").unwrap(), 990);
+        assert_eq!(
+            fs.primary_gid_of_uid(990).unwrap(),
+            990,
+            "record app for key 990"
+        );
+        assert!(fs.take_nss_mismatches().is_empty());
+    }
+
+    #[test]
+    fn nss_failed_or_ambiguous_answers_record_nothing() {
+        let t = memo_target().with_observations(
+            "getent",
+            vec![
+                out_exit(2, b"", b""),
+                out_exit(
+                    0,
+                    b"App:x:990:990::/h:/bin/sh\napp:x:991:991::/h:/bin/sh\n",
+                    b"",
+                ),
+                out_exit(0, b"App:x:990:990::/h:/bin/sh\n", b"warning\n"),
+                out_exit(0, b"App:x:990:990::/h:/bin/sh", b""),
+                out_exit(0, b"App:x:abc:990::/h:/bin/sh\n", b""),
+            ],
+        );
+        let mut fs = memo_fs(t);
+        for i in 0..5 {
+            assert!(fs.resolve_uid("app").is_err(), "answer {} must fail", i);
+        }
+        assert!(fs.take_nss_mismatches().is_empty());
+    }
+
+    #[test]
+    fn nss_sensitive_lookup_is_recorded_as_sensitive_and_cleared_per_resource() {
+        let t = memo_target().with_observations(
+            "getent",
+            vec![
+                rec("app:x:990:990::/h:/bin/sh"),
+                rec("app:x:990:990::/h:/bin/sh"),
+            ],
+        );
+        let mut fs = memo_fs(t);
+        assert_eq!(fs.resolve_uid_sensitive("APP", true).unwrap(), 990);
+        let m = fs.take_nss_mismatches();
+        assert_eq!(m.len(), 1);
+        assert!(m[0].sensitive);
+        assert_eq!(fs.resolve_uid("APP").unwrap(), 990);
+        fs.clear_identity();
+        assert!(
+            fs.take_nss_mismatches().is_empty(),
+            "clear_identity drops undrained records"
+        );
     }
 
     #[test]
