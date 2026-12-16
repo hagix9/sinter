@@ -76,6 +76,8 @@ mod firewalld_020_tests;
 mod install_tests;
 #[cfg(all(test, unix))]
 mod manage_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod protect_acl_tests;
 #[cfg(all(test, unix))]
 mod publish_tests;
 #[cfg(all(test, unix))]

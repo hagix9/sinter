@@ -17,7 +17,9 @@
 //! A file is read from the descriptor that was checked, and its identity
 //! (device, inode, size, modification and change time) must be the same
 //! before and after the read; the digest is taken over exactly the bytes
-//! that are then parsed. ACLs are not inspected (DESIGN §38.5, limits).
+//! that are then parsed. On macOS an extended ACL that lets anyone change a
+//! trusted object is refused (R7, D-R6-2); elsewhere the mode checks cover
+//! POSIX ACLs through the ACL mask (DESIGN §38.5).
 
 use crate::error::SinterError;
 use sha2::{Digest, Sha256};
@@ -180,7 +182,7 @@ mod imp {
                     .map_err(|e| refuse(format!("{}: {}", super::shown(&walked), e.kind())))?;
                 let shown = super::shown(&walked);
                 if i == last {
-                    check_strict_dir(&md, &shown)?;
+                    check_strict_dir(&fd, &md, &shown)?;
                 } else if boundary.as_ref().is_none_or(|b| walked.starts_with(b)) {
                     if !owner_ok(&md) {
                         return Err(refuse(format!(
@@ -196,6 +198,7 @@ mod imp {
                             mode & 0o7777
                         )));
                     }
+                    acl_ok(&fd, &shown)?;
                 }
             }
             Ok(TrustedDir {
@@ -212,7 +215,7 @@ mod imp {
             let fd = openat(Some(&self.fd), std::ffi::OsStr::new(name), DIR_FLAGS)
                 .map_err(|e| open_err(&shown, e))?;
             let md = fstat(&fd).map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
-            check_strict_dir(&md, &shown)?;
+            check_strict_dir(&fd, &md, &shown)?;
             Ok(TrustedDir { fd, shown })
         }
 
@@ -288,6 +291,7 @@ mod imp {
                     before.mode() & 0o7777
                 )));
             }
+            acl_ok(&fd, &shown)?;
             if before.len() > limit as u64 {
                 return Err(refuse(format!(
                     "{}: larger than the {} byte limit",
@@ -430,8 +434,9 @@ mod imp {
             })
         }
 
-        /// Create the directory `name` (mode 0700, whatever the umask or an
-        /// inherited ACL) and open it with the strict checks. `Ok(false)`
+        /// Create the directory `name` (mode 0700, whatever the umask) and
+        /// open it with the strict checks (on macOS a dangerous ACL entry it
+        /// inherited is refused, D-R6-2). `Ok(false)`
         /// when it already existed (then it is only opened and checked).
         ///
         /// A failure after `mkdirat` created the directory says so
@@ -468,7 +473,7 @@ mod imp {
                 fchmod(&fd, 0o700, &shown).map_err(after)?;
             }
             let md = fstat(&fd).map_err(|e| after(refuse(format!("{}: {}", shown, e.kind()))))?;
-            check_strict_dir(&md, &shown).map_err(after)?;
+            check_strict_dir(&fd, &md, &shown).map_err(after)?;
             Ok((created, TrustedDir { fd, shown }))
         }
 
@@ -508,6 +513,9 @@ mod imp {
                         md.mode() & 0o7777
                     )));
                 }
+                // An entry inherited from the directory would make it
+                // writable by others although its mode is 0600.
+                acl_ok(&fd, &shown)?;
                 let mut f = File::from(
                     fd.try_clone()
                         .map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?,
@@ -864,6 +872,7 @@ mod imp {
                     md.mode() & 0o7777
                 )));
             }
+            acl_ok(&fd, &shown)?;
             // SAFETY: the descriptor is owned and open.
             if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
                 let e = std::io::Error::last_os_error();
@@ -1173,6 +1182,7 @@ mod imp {
                         mode & 0o7777
                     )));
                 }
+                acl_ok(fd, &shown)?;
             }
             Ok(())
         };
@@ -1283,7 +1293,7 @@ mod imp {
         Ok(created.clone())
     }
 
-    fn check_strict_dir(md: &std::fs::Metadata, shown: &str) -> Result<()> {
+    fn check_strict_dir(fd: &OwnedFd, md: &std::fs::Metadata, shown: &str) -> Result<()> {
         if !md.file_type().is_dir() {
             return Err(refuse(format!("{}: not a directory", shown)));
         }
@@ -1297,7 +1307,129 @@ mod imp {
                 md.mode() & 0o7777
             )));
         }
-        Ok(())
+        acl_ok(fd, shown)
+    }
+
+    /// R7 (D-R6-2): refuse an object whose extended ACL lets anyone change
+    /// it or the names in it. On macOS an ACL entry grants rights the mode
+    /// does not show, so a directory or file with mode 0700/0600 can still
+    /// be writable by others. Read through the open descriptor (never the
+    /// path again); never changed or removed. On other systems this is a
+    /// no-op: a POSIX ACL entry for a named user or group is limited by the
+    /// ACL mask, which is the group bits of the mode, so the mode checks
+    /// already refuse an entry with effective write.
+    fn acl_ok(fd: &OwnedFd, shown: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_acl::check(fd.as_raw_fd()).map_err(|why| refuse(format!("{}: {}", shown, why)))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (fd, shown);
+            Ok(())
+        }
+    }
+
+    /// The macOS extended ACL of an open object (D-R6-2). Fail closed: no
+    /// ACL is accepted; deny entries only take rights away and are accepted
+    /// (macOS puts "everyone deny delete" on the home folder and its standard
+    /// folders); an allow entry for anyone (also the owner, also one that
+    /// only children inherit) with a permission to change the object or the
+    /// names in it is refused, as is every error, an unknown entry kind and
+    /// an entry that cannot be read.
+    #[cfg(target_os = "macos")]
+    pub(super) mod macos_acl {
+        use std::os::raw::{c_int, c_void};
+
+        // <sys/acl.h> of the macOS SDK; the libc crate does not export them
+        // for Apple targets. The functions are in libSystem (always linked).
+        const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+        const ACL_FIRST_ENTRY: c_int = 0;
+        const ACL_NEXT_ENTRY: c_int = -1;
+        const ACL_EXTENDED_ALLOW: c_int = 1;
+        const ACL_EXTENDED_DENY: c_int = 2;
+
+        const ACL_WRITE_DATA: u64 = 1 << 2; // ACL_ADD_FILE on a directory
+        const ACL_DELETE: u64 = 1 << 4;
+        const ACL_APPEND_DATA: u64 = 1 << 5; // ACL_ADD_SUBDIRECTORY
+        const ACL_DELETE_CHILD: u64 = 1 << 6;
+        const ACL_WRITE_ATTRIBUTES: u64 = 1 << 8;
+        const ACL_WRITE_EXTATTRIBUTES: u64 = 1 << 10;
+        const ACL_WRITE_SECURITY: u64 = 1 << 12;
+        const ACL_CHANGE_OWNER: u64 = 1 << 13;
+
+        /// The same set for directories and files (0x3574).
+        pub(crate) const DANGEROUS: u64 = ACL_WRITE_DATA
+            | ACL_DELETE
+            | ACL_APPEND_DATA
+            | ACL_DELETE_CHILD
+            | ACL_WRITE_ATTRIBUTES
+            | ACL_WRITE_EXTATTRIBUTES
+            | ACL_WRITE_SECURITY
+            | ACL_CHANGE_OWNER;
+
+        extern "C" {
+            fn acl_get_fd_np(fd: c_int, ty: c_int) -> *mut c_void;
+            fn acl_get_entry(acl: *mut c_void, id: c_int, entry: *mut *mut c_void) -> c_int;
+            fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+            fn acl_get_permset_mask_np(entry: *mut c_void, mask: *mut u64) -> c_int;
+            fn acl_free(p: *mut c_void) -> c_int;
+        }
+
+        /// Frees the ACL on every path.
+        struct Acl(*mut c_void);
+        impl Drop for Acl {
+            fn drop(&mut self) {
+                // SAFETY: obtained from acl_get_fd_np, freed exactly once.
+                unsafe { acl_free(self.0) };
+            }
+        }
+
+        /// `Ok(())` when the object behind `fd` has no extended ACL or only
+        /// harmless entries; `Err(reason)` otherwise.
+        pub(crate) fn check(fd: c_int) -> Result<(), String> {
+            // SAFETY: `fd` is an open descriptor owned by the caller.
+            let raw = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+            if raw.is_null() {
+                let e = std::io::Error::last_os_error();
+                return match e.raw_os_error() {
+                    Some(libc::ENOENT) => Ok(()),
+                    _ => Err(format!("cannot read its ACL: {}", e.kind())),
+                };
+            }
+            let acl = Acl(raw);
+            let mut id = ACL_FIRST_ENTRY;
+            for _ in 0..1024 {
+                let mut entry: *mut c_void = std::ptr::null_mut();
+                // SAFETY: valid ACL and out pointer; the entry belongs to `acl`.
+                if unsafe { acl_get_entry(acl.0, id, &mut entry) } != 0 {
+                    return Ok(()); // no more entries
+                }
+                id = ACL_NEXT_ENTRY;
+                let mut tag: c_int = 0;
+                // SAFETY: valid entry and out pointer.
+                if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
+                    return Err("cannot read its ACL".into());
+                }
+                match tag {
+                    ACL_EXTENDED_DENY => continue,
+                    ACL_EXTENDED_ALLOW => {}
+                    _ => return Err("its ACL has an entry of an unknown kind".into()),
+                }
+                let mut mask: u64 = 0;
+                // SAFETY: valid entry and out pointer.
+                if unsafe { acl_get_permset_mask_np(entry, &mut mask) } != 0 {
+                    return Err("cannot read its ACL".into());
+                }
+                if mask & DANGEROUS != 0 {
+                    return Err(format!(
+                        "an ACL entry allows changing it (permissions {:#x}); the ACL is left unchanged (remove that entry yourself if it is not wanted)",
+                        mask & DANGEROUS
+                    ));
+                }
+            }
+            Err("its ACL has too many entries".into())
+        }
     }
 }
 

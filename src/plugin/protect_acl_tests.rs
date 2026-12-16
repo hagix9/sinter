@@ -1,0 +1,293 @@
+//! R7 (D-R6-2): macOS extended ACLs on trusted objects. Every test works in
+//! its own temporary directory, adds an ACL entry with `/bin/chmod +a`,
+//! checks that the protect layer refuses (or accepts) the object, and checks
+//! that the ACL is unchanged afterwards (never repaired or removed). The
+//! temporary directory's ACLs are removed by the test (`chmod -R -N`) only so
+//! that it can be deleted.
+
+use super::install::{self, InstallRequest, RootSpec};
+use super::protect::{self, Ancestors, TrustedDir};
+use super::{bundle::FIRST_PARTY_BUNDLE, FIRST_PARTY_CATALOGS};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Tmp {
+    _t: tempfile::TempDir,
+    boundary: PathBuf,
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = Command::new("/bin/chmod")
+            .arg("-R")
+            .arg("-N")
+            .arg(&self.boundary)
+            .status();
+    }
+}
+
+fn tmp() -> Tmp {
+    let t = tempfile::tempdir().unwrap();
+    let boundary = std::fs::canonicalize(t.path()).unwrap();
+    std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Tmp { _t: t, boundary }
+}
+
+fn dir(p: &Path) {
+    std::fs::create_dir_all(p).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn file(p: &Path, bytes: &[u8]) {
+    std::fs::write(p, bytes).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn add_acl(p: &Path, entry: &str) {
+    let st = Command::new("/bin/chmod")
+        .arg("+a")
+        .arg(entry)
+        .arg(p)
+        .status()
+        .unwrap();
+    assert!(st.success(), "chmod +a {:?} {}", entry, p.display());
+}
+
+/// `ls -led` of the object: its mode line and ACL entries.
+fn acl_of(p: &Path) -> String {
+    let o = Command::new("/bin/ls").arg("-led").arg(p).output().unwrap();
+    let s = String::from_utf8_lossy(&o.stdout).to_string();
+    // drop the date and size columns, keep mode and the ACL lines
+    let mut lines = s.lines();
+    let first = lines
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    std::iter::once(first)
+        .chain(lines.map(|l| l.trim().to_string()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn root(t: &Tmp, rel: &str) -> PathBuf {
+    t.boundary.join(rel)
+}
+
+fn open(t: &Tmp, p: &Path) -> Result<TrustedDir, String> {
+    TrustedDir::open_root(p, &Ancestors::Below(t.boundary.clone())).map_err(|e| e.message)
+}
+
+fn refused_for_acl(r: Result<impl Sized, String>, what: &str) {
+    match r {
+        Ok(_) => panic!(
+            "{}: accepted although an ACL entry allows changing it",
+            what
+        ),
+        Err(m) => assert!(
+            m.contains("an ACL entry allows changing it"),
+            "{}: {}",
+            what,
+            m
+        ),
+    }
+}
+
+const WRITE_ENTRIES: &[&str] = &[
+    "everyone allow add_file",
+    "everyone allow add_subdirectory",
+    "everyone allow delete_child",
+    "everyone allow delete",
+    "everyone allow writeattr",
+    "everyone allow writeextattr",
+    "everyone allow writesecurity",
+    "everyone allow chown",
+    "group:staff allow add_file",
+    "everyone allow add_file,directory_inherit,only_inherit",
+];
+
+#[test]
+fn a_root_with_an_allow_entry_that_changes_it_is_refused() {
+    for entry in WRITE_ENTRIES {
+        let t = tmp();
+        let r = root(&t, "plugins");
+        dir(&r);
+        add_acl(&r, entry);
+        let before = acl_of(&r);
+        refused_for_acl(open(&t, &r), entry);
+        assert_eq!(acl_of(&r), before, "{}: the ACL was changed", entry);
+    }
+}
+
+#[test]
+fn deny_entries_read_entries_and_no_acl_are_accepted() {
+    for entry in [
+        None,
+        Some("everyone deny delete"),
+        Some("everyone deny add_file,delete_child"),
+        Some("everyone allow list,search,readattr,readextattr,readsecurity"),
+    ] {
+        let t = tmp();
+        let r = root(&t, "plugins");
+        dir(&r);
+        // and a file with a read-only entry is read
+        file(&r.join("a.toml"), b"x = 1\n");
+        add_acl(&r.join("a.toml"), "everyone allow read,readattr");
+        if let Some(e) = entry {
+            add_acl(&r, e);
+        }
+        let d = open(&t, &r).unwrap_or_else(|m| panic!("{:?}: {}", entry, m));
+        assert!(
+            d.read_file_with("a.toml", 1024, &mut || {}).is_ok(),
+            "{:?}",
+            entry
+        );
+    }
+}
+
+#[test]
+fn an_ancestor_below_the_checked_range_with_an_allow_entry_is_refused() {
+    let t = tmp();
+    let anc = root(&t, "home/.config");
+    dir(&anc);
+    let r = anc.join("sinter/plugins");
+    dir(&r);
+    add_acl(&anc, "everyone allow add_subdirectory");
+    let before = acl_of(&anc);
+    refused_for_acl(open(&t, &r), "open_root ancestor");
+    refused_for_acl(
+        protect::open_dir_relaxed(&r, &Ancestors::Below(t.boundary.clone())).map_err(|e| e.message),
+        "open_dir_relaxed ancestor",
+    );
+    let missing = anc.join("new/plugins");
+    refused_for_acl(
+        protect::create_missing_dirs_plan(&missing, &Ancestors::Below(t.boundary.clone()))
+            .map_err(|e| e.message),
+        "create_missing_dirs_plan ancestor",
+    );
+    assert!(!anc.join("new").exists());
+    assert_eq!(acl_of(&anc), before);
+}
+
+#[test]
+fn a_subdirectory_and_a_file_with_an_allow_entry_are_refused() {
+    let t = tmp();
+    let r = root(&t, "plugins");
+    dir(&r);
+    dir(&r.join("catalogs"));
+    add_acl(&r.join("catalogs"), "everyone allow delete_child");
+    file(&r.join("trust.toml"), b"x = 1\n");
+    add_acl(&r.join("trust.toml"), "everyone allow append");
+    let (b1, b2) = (acl_of(&r.join("catalogs")), acl_of(&r.join("trust.toml")));
+    let d = open(&t, &r).unwrap();
+    refused_for_acl(d.subdir("catalogs").map_err(|e| e.message), "subdir");
+    refused_for_acl(
+        d.read_file_with("trust.toml", 1024, &mut || {})
+            .map_err(|e| e.message),
+        "read_file_with",
+    );
+    refused_for_acl(
+        d.read_file_nolink("trust.toml", 1024)
+            .map_err(|e| e.message),
+        "read_file_nolink",
+    );
+    // even an allow entry for this user (documented strictness)
+    let me = std::env::var("USER").unwrap_or_default();
+    if !me.is_empty() {
+        file(&r.join("own.toml"), b"x = 1\n");
+        add_acl(&r.join("own.toml"), &format!("user:{} allow write", me));
+        refused_for_acl(
+            d.read_file_with("own.toml", 1024, &mut || {})
+                .map_err(|e| e.message),
+            "own allow write",
+        );
+    }
+    assert_eq!(acl_of(&r.join("catalogs")), b1);
+    assert_eq!(acl_of(&r.join("trust.toml")), b2);
+}
+
+#[test]
+fn a_lock_file_with_an_allow_entry_is_refused_and_left_unchanged() {
+    let t = tmp();
+    let r = root(&t, "plugins");
+    dir(&r);
+    file(&r.join(".lock"), b"");
+    add_acl(&r.join(".lock"), "everyone allow write");
+    let before = acl_of(&r.join(".lock"));
+    let d = open(&t, &r).unwrap();
+    refused_for_acl(d.lock(".lock").map(|_| ()).map_err(|e| e.message), "lock");
+    assert_eq!(
+        acl_of(&r.join(".lock")),
+        before,
+        "the lock file's ACL or mode was changed"
+    );
+}
+
+#[test]
+fn a_directory_or_file_that_inherits_an_allow_entry_is_refused() {
+    let t = tmp();
+    let r = root(&t, "plugins");
+    dir(&r);
+    let d = open(&t, &r).unwrap();
+    // the entry is added after the root was opened and checked, so the new
+    // directory and the new temporary file inherit it
+    add_acl(
+        &r,
+        "everyone allow add_file,delete,file_inherit,directory_inherit,only_inherit",
+    );
+    match d.make_dir("catalogs") {
+        Ok(_) => panic!("make_dir accepted a directory with an inherited allow entry"),
+        Err(w) => {
+            assert!(
+                w.published,
+                "the directory was created: the caller must know"
+            );
+            assert!(
+                w.error.message.contains("an ACL entry allows changing it"),
+                "{}",
+                w.error.message
+            );
+        }
+    }
+    match d.place_new_file("x.toml", b"x = 1\n") {
+        Ok(_) => panic!("a new file with an inherited allow entry was placed"),
+        Err(w) => {
+            assert!(!w.published, "the file must not be linked to its name");
+            assert!(
+                w.error.message.contains("an ACL entry allows changing it"),
+                "{}",
+                w.error.message
+            );
+        }
+    }
+    assert!(!r.join("x.toml").exists());
+}
+
+#[test]
+fn a_first_party_install_into_a_root_with_an_allow_entry_changes_nothing() {
+    let t = tmp();
+    let r = root(&t, "home/.config/sinter/plugins");
+    dir(&r);
+    add_acl(&r, "everyone allow add_file,delete_child");
+    let before = acl_of(&r);
+    let spec = RootSpec {
+        path: r.clone(),
+        boundary: Some(t.boundary.clone()),
+    };
+    let rq = InstallRequest {
+        target: Some(super::PluginRef {
+            id: "firewalld".into(),
+            version: "0.2.0".into(),
+        }),
+        allow_mutate: vec![],
+        allow_mutate_for: vec![],
+    };
+    let res = install::plan_install_with(&spec, &rq, FIRST_PARTY_BUNDLE, FIRST_PARTY_CATALOGS);
+    let m = res.err().map(|e| e.message).unwrap_or_default();
+    assert!(m.contains("an ACL entry allows changing it"), "plan: {}", m);
+    assert_eq!(std::fs::read_dir(&r).unwrap().count(), 0);
+    assert_eq!(acl_of(&r), before);
+}
