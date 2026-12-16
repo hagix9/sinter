@@ -271,3 +271,15 @@ OS のサンドボックスではありません（冒頭の 2 点を参照）�
 - できないこと：導入時に OS を変えること、スクリプト、ネイティブコード（dylib、WASM、
   外部プロセスの plugin はありません）、observe と称してホストを変える操作、argv や
   パッケージに秘密を入れること。
+- 権限（v1.19.0）：plugin root、その中のディレクトリとファイル、およびその祖先は、
+  あなたが所有し、group や others が書き込めないものでなければなりません。macOS では
+  ACL も確認します。誰か（あなた自身を含む）に書き込み、追記、項目の追加や削除、属性・
+  権限・所有者の変更を許す ACL の項目があるものは、「an ACL entry allows changing it」
+  として拒否します。ACL を読めないもの（ACL に対応しないファイルシステムなど）も拒否
+  します。deny の項目（macOS はホームフォルダに `everyone deny delete` を付けます）と
+  読み取りだけの項目は受け入れます。Sinter は ACL を変更しません。項目はご自身で削除
+  してください（例：`chmod -a "<項目>" <path>`。一覧は `ls -le`）。そのため、以前の
+  版で使えていた root が、更新後に拒否されることがあります。first-party の plugin、
+  third-party の plugin、Skills registry のすべてが対象です。Linux では、書き込みを
+  許す POSIX ACL の項目は mode の group ビットに現れ、これは既に検査しています。
+  NFSv4 ACL、管理された（MDM）Mac、Windows は確認していません。

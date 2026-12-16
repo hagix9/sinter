@@ -296,3 +296,18 @@ It is not an OS sandbox (see the statements at the top).
 - Not allowed: changing the OS at install time, scripts, native code
   (no dylib, WASM or external-process plugins), operations that claim to
   observe but change the host, secrets in argv or in a package.
+- Permissions (v1.19.0): the plugin root, its directories and files and
+  their ancestors must belong to you and must not be writable by group or
+  others. On macOS this also covers access control lists: an object with an
+  ACL entry that allows anyone (including you) to write, append, add or
+  delete entries, or change its attributes, permissions or owner is refused
+  with "an ACL entry allows changing it", as is one whose ACL cannot be read
+  (for example on a file system without ACL support). Deny entries (macOS
+  puts `everyone deny delete` on your home folder) and read-only entries are
+  accepted. Sinter never changes an ACL: remove the entry yourself, for
+  example `chmod -a "<entry>" <path>` (list them with `ls -le`). A root that
+  worked with an earlier release can therefore be refused after the update.
+  This applies to first-party plugins, third-party plugins and the Skills
+  registry. On Linux, a POSIX ACL entry that grants write shows in the group
+  bits of the mode, which are already checked. NFSv4 ACLs, managed (MDM)
+  Macs and Windows are not verified.
