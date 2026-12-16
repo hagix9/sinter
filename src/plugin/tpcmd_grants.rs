@@ -9,33 +9,6 @@ use super::*;
 // permit / unpermit (L3 only)
 // ---------------------------------------------------------------------------
 
-/// The catalog of an installed store plugin, read from the store's data and
-/// checked against the pin.
-fn installed_catalog(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<(CatalogFile, PluginFile)> {
-    let root = spec.open()?;
-    let (cn, pn) = data_file_names(kind, p);
-    let base = data_dir(kind);
-    let read = |sub: &str, name: &str, sha: &str| -> Result<Vec<u8>> {
-        let mut dir = base.clone();
-        dir.push(sub.into());
-        let d =
-            open_path(&root, &dir)?.ok_or_else(|| refuse(format!("{}: missing", dir.join("/"))))?;
-        let l = d.read_file_nolink(name, verify::MAX_FILE_BYTES)?;
-        if l.sha256 != sha {
-            return Err(refuse(format!(
-                "{}/{}: does not match the sha256 pinned in {}",
-                dir.join("/"),
-                name,
-                kind.file()
-            )));
-        }
-        Ok(l.bytes)
-    };
-    let c = read("catalogs", &cn, &p.catalog_sha256)?;
-    let pl = read("plugins", &pn, &p.plugin_sha256)?;
-    Ok((verify::parse(&c, &cn)?, verify::parse(&pl, &pn)?))
-}
-
 /// Plan `permit` (add mutate operations) or `unpermit` (remove them; `all`
 /// removes every one). Only L3 of the pin's tuple changes; L2 and the pin
 /// stay. A revoked key refuses.

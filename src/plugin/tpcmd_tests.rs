@@ -164,6 +164,9 @@ fn a_signed_install_places_data_then_commits_the_store_and_loads() {
         SIGNATURE_IS_NOT_SAFETY,
         "/usr/sbin/setsebool   NEW",
         "add [[package]], [[catalog_approval]]",
+        // TG-15-b: every operation with its program and arguments
+        "observe  boolean_value  /usr/sbin/getsebool -- {boolean}",
+        "mutate   set_on_persistent  /usr/sbin/setsebool -P -- {boolean} on",
     ] {
         assert!(t.contains(want), "{}\n---\n{}", want, t);
     }

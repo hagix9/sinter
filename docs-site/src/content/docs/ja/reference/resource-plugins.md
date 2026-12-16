@@ -258,7 +258,7 @@ sinter plugin list | verify [--dev-plugins]
   の範囲にこの Sinter が入らないパッケージは、`--ignore-compat` がなければ拒否されます。
 - 公式プラグインや公式 catalog、`trust.toml` の id と同じ id は拒否されます。第三者プラグインは
   自分の catalog だけを使い、validator を持てません。
-- `update` は別の版を導入済みの版と並べて導入し、その catalog を改めて承認します。mutate の
+- `update` は別の版を導入済みの版と並べて導入し、変更点（操作と型の追加・削除・変更、`DOWNGRADE`）を表示して、その catalog を改めて承認します。mutate の
   許可は引き継ぎません。`--keep-mutate` を付けると、定義が変わっていない操作の許可だけを、
   両方の版を同じ鍵が署名している場合に限って引き継ぎます。低い版には `--allow-downgrade` が
   必要です。同じ版を別の登録済みの鍵が署名したものは pin し直し、古い承認を消してもう一度
@@ -305,11 +305,11 @@ MCP、トンネルは読み込みません。昇格の手段はありません�
 （`third-party` か `unsigned-dev`）、`publisher`、`key`（`sha256`、`fingerprint`、`type`）、
 `signature_valid`、`digests`（`manifest`、`catalog`、`plugin`）、`compat`（`sinter`、`this`、
 `ok`、`ignored`）、`programs`（`path`、`new`）、`attested_observe`、`allowed_mutate`、
-`mutate_not_allowed`、`carried_mutate`、`directories_created`、`files_written`、`files_removed`、
+`mutate_not_allowed`、`carried_mutate`、`changes`（update：操作と型の `+`／`-`／`~` 行と、`upgrade` か `DOWNGRADE`）、`directories_created`、`files_written`、`files_removed`、
 `store`、`store_change`、`generation`、`verify` です。当てはまらない項目は空か省略です。
 `plugin list --json` と `plugin verify --json` には `stores` オブジェクト
 （`third_party_generation`、`dev_generation`、`plugins`（`id`、`version`、`tier`、`publisher`、
-`key`、`status`、`allowed_mutate`、`reason`）、`development_hidden`、`findings`）が加わります。
+`key`、`status`、`allowed_mutate`、`installed_at`、`approved_at`、`granted_at`、`key_state`、`key_state_changed_at`、`reason`）、`development_hidden`、`findings`）が加わります。
 
 ## 検証
 

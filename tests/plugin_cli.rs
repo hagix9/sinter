@@ -990,7 +990,11 @@ fn install_and_remove_refuse_bad_names_and_unknown_plugins_with_exit_2() {
 fn install_and_remove_are_not_mcp_tools() {
     for n in sinter::mcp::tool_names() {
         assert!(
-            !n.contains("install") && !n.contains("remove") && !n.contains("plugin"),
+            !n.contains("install")
+                && !n.contains("remove")
+                && !n.contains("plugin")
+                && !n.contains("publisher")
+                && !n.contains("permit"),
             "{}",
             n
         );
@@ -1378,6 +1382,11 @@ fn g_s5_a_signed_package_through_the_cli() {
     let j = json_of(&o);
     assert_eq!(j["stores"]["plugins"][0]["id"], "example_sebool");
     assert_eq!(j["stores"]["plugins"][0]["status"], "installed");
+    // TG-21-b: the dates of installation, approval and key state
+    for f in ["installed_at", "approved_at", "key_state_changed_at"] {
+        assert!(j["stores"]["plugins"][0][f].is_string(), "{}: {}", f, j);
+    }
+    assert_eq!(j["stores"]["plugins"][0]["key_state"], "active");
     let o = sinter_home(&["plugin", "verify", "--json"], home, None);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert_eq!(json_of(&o)["ok"], true);

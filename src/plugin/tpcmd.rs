@@ -131,6 +131,8 @@ pub struct TpReport {
     pub mutate_not_allowed: Vec<String>,
     /// update with --keep-mutate: the operations carried (same definition).
     pub carried_mutate: Vec<String>,
+    /// update: what changes against the installed version.
+    pub changes: Vec<String>,
     pub directories_created: Vec<String>,
     pub files_written: Vec<String>,
     pub files_removed: Vec<String>,
@@ -171,6 +173,7 @@ impl TpReport {
             allowed_mutate: Vec::new(),
             mutate_not_allowed: Vec::new(),
             carried_mutate: Vec::new(),
+            changes: Vec::new(),
             directories_created: Vec::new(),
             files_written: Vec::new(),
             files_removed: Vec::new(),
@@ -838,6 +841,18 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
     r.allowed_mutate = allowed.clone();
     r.mutate_not_allowed = in_order(&catalog, &used.difference(&wanted).cloned().collect());
     r.carried_mutate = in_order(&catalog, &carried);
+    if req.update {
+        // Against the version this one replaces in the plan: the same version
+        // (re-pin) or the highest installed one.
+        let old = exact.or(highest).expect("installed");
+        let old_files = installed_catalog(spec, kind, old).map_err(|e| {
+            refuse(format!(
+                "the installed {}@{} cannot be read to show the changes ({}); run `sinter plugin verify`",
+                old.id, old.version, e.message
+            ))
+        })?;
+        r.changes = update_changes(old, &old_files, &version, &catalog, &plugin);
+    }
     let fp_programs = first_party_programs();
     r.programs = programs_of(&catalog)
         .into_iter()
@@ -1115,6 +1130,25 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         kind.file()
     ));
     r.store_change = change;
+    if req.update {
+        t.push_str("Changes against the installed version:\n");
+        if r.changes.is_empty() {
+            t.push_str("  none (same operations and types)\n");
+        }
+        for c in &r.changes {
+            t.push_str(&format!("  {}\n", c.escape_debug()));
+        }
+    }
+    t.push_str("Operations of this catalog (class, program and arguments as run on targets):\n");
+    for o in &catalog.op {
+        t.push_str(&format!(
+            "  {:<8} {}  {} {}\n",
+            o.class,
+            o.id,
+            o.program.escape_debug(),
+            o.argv.join(" ").escape_debug()
+        ));
+    }
     t.push_str("Programs this catalog runs on targets (as root with --sudo); NEW = no first-party catalog of this Sinter runs it:\n");
     for p in &r.programs {
         t.push_str(&format!(
@@ -1172,6 +1206,85 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         package_fp,
         nothing_to_do: false,
     })
+}
+
+/// The catalog of an installed store plugin, read from the store's data and
+/// checked against the pin.
+fn installed_catalog(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<(CatalogFile, PluginFile)> {
+    let root = spec.open()?;
+    let (cn, pn) = data_file_names(kind, p);
+    let base = data_dir(kind);
+    let read = |sub: &str, name: &str, sha: &str| -> Result<Vec<u8>> {
+        let mut dir = base.clone();
+        dir.push(sub.into());
+        let d =
+            open_path(&root, &dir)?.ok_or_else(|| refuse(format!("{}: missing", dir.join("/"))))?;
+        let l = d.read_file_nolink(name, verify::MAX_FILE_BYTES)?;
+        if l.sha256 != sha {
+            return Err(refuse(format!(
+                "{}/{}: does not match the sha256 pinned in {}",
+                dir.join("/"),
+                name,
+                kind.file()
+            )));
+        }
+        Ok(l.bytes)
+    };
+    let c = read("catalogs", &cn, &p.catalog_sha256)?;
+    let pl = read("plugins", &pn, &p.plugin_sha256)?;
+    Ok((verify::parse(&c, &cn)?, verify::parse(&pl, &pn)?))
+}
+
+/// What an update changes against the installed version `old` (TG-08,
+/// TG-06-b, TG-12-c): `+`/`-`/`~` lines for operations and types, and the
+/// version direction. Shown in the plan and in the JSON `changes`.
+fn update_changes(
+    old_pin: &Pin,
+    old: &(CatalogFile, PluginFile),
+    new_version: &str,
+    catalog: &CatalogFile,
+    plugin: &PluginFile,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if old_pin.version != new_version {
+        let dir = if version_key(new_version) < version_key(&old_pin.version) {
+            "DOWNGRADE"
+        } else {
+            "upgrade"
+        };
+        out.push(format!(
+            "{} from {} to {}",
+            dir, old_pin.version, new_version
+        ));
+    }
+    for o in &catalog.op {
+        match old.0.op.iter().find(|x| x.id == o.id) {
+            None => out.push(format!("+ op {} ({}, {})", o.id, o.class, o.program)),
+            Some(x) if x.class != o.class => {
+                out.push(format!("~ op {} (class {} -> {})", o.id, x.class, o.class))
+            }
+            Some(x) if def_sha256(x) != def_sha256(o) => {
+                out.push(format!("~ op {} (definition changed)", o.id))
+            }
+            Some(_) => {}
+        }
+    }
+    for x in &old.0.op {
+        if !catalog.op.iter().any(|o| o.id == x.id) {
+            out.push(format!("- op {}", x.id));
+        }
+    }
+    for t in &plugin.types {
+        if !old.1.types.iter().any(|x| x.name == t.name) {
+            out.push(format!("+ type {}", t.name));
+        }
+    }
+    for x in &old.1.types {
+        if !plugin.types.iter().any(|t| t.name == x.name) {
+            out.push(format!("- type {}", x.name));
+        }
+    }
+    out
 }
 
 /// Files of `old` that the new pin does not name.
@@ -1845,6 +1958,13 @@ pub struct StoreRow {
     /// `signature-invalid` (verify only).
     pub status: &'static str,
     pub allowed_mutate: Vec<String>,
+    /// When the package was installed, its catalog approved, its mutate
+    /// operations allowed, and its key last changed state (TG-21-b).
+    pub installed_at: String,
+    pub approved_at: Option<String>,
+    pub granted_at: Option<String>,
+    pub key_state: Option<KeyState>,
+    pub key_state_changed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -1903,6 +2023,21 @@ pub fn stores_report(
                 key: k.map(|k| openssh_fingerprint_of(&k.pubkey)),
                 status: "installed",
                 allowed_mutate: Vec::new(),
+                installed_at: p.installed_at.clone(),
+                approved_at: snap
+                    .store
+                    .catalog_approval
+                    .iter()
+                    .find(|a| a.id == p.id && a.version == p.version)
+                    .map(|a| a.approved_at.clone()),
+                granted_at: snap
+                    .store
+                    .mutate_grant
+                    .iter()
+                    .find(|g| g.id == p.id && g.version == p.version)
+                    .map(|g| g.granted_at.clone()),
+                key_state: k.map(|k| k.state),
+                key_state_changed_at: k.map(|k| k.state_changed_at.clone()),
                 reason: None,
             };
             if let Ok(Some(a)) = admit(&snap.store, kind, &p.id, &p.version) {

@@ -70,6 +70,19 @@ fn update_installs_beside_and_keeps_only_unchanged_definitions() {
     u.keep_mutate = true;
     let plan = plan_install(&e.spec(), &u).unwrap();
     assert_eq!(plan.report().carried_mutate, ["set_on_persistent"]);
+    // TG-08-b: the changed definition is shown and not carried
+    assert_eq!(
+        plan.report().changes,
+        [
+            "upgrade from 0.1.0 to 0.2.0",
+            "~ op set_off_persistent (definition changed)"
+        ]
+    );
+    assert!(
+        plan.text().contains("~ op set_off_persistent"),
+        "{}",
+        plan.text()
+    );
     assert!(plan.text().contains("--keep-mutate"));
     let rep = execute_install(&e.spec(), &u, &plan);
     assert_eq!(
@@ -99,7 +112,9 @@ fn update_installs_beside_and_keeps_only_unchanged_definitions() {
     let mut d = InstallRequest::new(p0, true);
     assert!(msg(plan_install(&e.spec(), &d)).contains("--allow-downgrade"));
     d.allow_downgrade = true;
-    assert!(plan_install(&e.spec(), &d).is_ok());
+    let plan = plan_install(&e.spec(), &d).unwrap();
+    // TG-12-c: the plan says DOWNGRADE
+    assert_eq!(plan.report().changes[0], "DOWNGRADE from 0.2.0 to 0.0.9");
     assert!(
         msg(plan_install(&e.spec(), &InstallRequest::new(p2, true))).contains("already installed")
     );
@@ -554,4 +569,31 @@ mod run_with_grant {
         assert!(c.op("set_on_persistent").unwrap().is_enabled());
         assert_eq!(c.registry(), "third-party");
     }
+}
+
+/// TG-08-a/d, TG-06-b: added and removed operations and types, and a class
+/// change, are shown; nothing new is allowed by them.
+#[test]
+fn update_shows_added_removed_and_reclassified_operations() {
+    let k = key("p");
+    let e = env_with(&k);
+    let p1 = e.pkg("0.1.0", Some(&k), &|c| c);
+    install(&e, &req(&p1));
+    let edit = |c: String| c.replace("id = \"selinux_enabled\"", "id = \"selinux_on\"");
+    let (cat, plg) = sample_at("0.2.0");
+    let cat = edit(cat);
+    let plg = plg.replace("op = \"selinux_enabled\"", "op = \"selinux_on\"");
+    let m = manifest_for(ID, "0.2.0", PUBLISHER, &cat, &plg, "");
+    let dir = e.work.path().join("v2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p2 = write_package(&dir, &m, &cat, &plg, ID, "0.2.0", Some(&k));
+    let plan = plan_install(&e.spec(), &InstallRequest::new(p2, true)).unwrap();
+    let ch = &plan.report().changes;
+    assert!(
+        ch.contains(&"+ op selinux_on (observe, /usr/sbin/selinuxenabled)".to_string()),
+        "{:?}",
+        ch
+    );
+    assert!(ch.contains(&"- op selinux_enabled".to_string()), "{:?}", ch);
+    assert!(plan.report().allowed_mutate.is_empty());
 }

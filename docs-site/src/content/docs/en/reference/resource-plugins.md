@@ -288,8 +288,9 @@ definition. When any of them changes, the approval does not apply.
   Sinter is refused unless `--ignore-compat`.
 - An id of a first-party plugin or catalog, or of `trust.toml`, is refused. A
   third-party plugin uses only its own catalog and has no validator.
-- `update` installs another version beside the installed one and approves its
-  catalog again. Mutate permissions are not carried, except with
+- `update` installs another version beside the installed one, shows what
+  changes (operations and types added, removed or changed, and `DOWNGRADE`),
+  and approves its catalog again. Mutate permissions are not carried, except with
   `--keep-mutate`, which carries only operations whose definition is
   unchanged, and only when the same key signed both versions. A lower version
   needs `--allow-downgrade`. The same version signed by another registered key
@@ -344,12 +345,12 @@ There is no promotion: sign the package and install it normally.
 `publisher`, `key` (`sha256`, `fingerprint`, `type`), `signature_valid`,
 `digests` (`manifest`, `catalog`, `plugin`), `compat` (`sinter`, `this`, `ok`,
 `ignored`), `programs` (`path`, `new`), `attested_observe`, `allowed_mutate`,
-`mutate_not_allowed`, `carried_mutate`, `directories_created`,
+`mutate_not_allowed`, `carried_mutate`, `changes` (update: `+`/`-`/`~` lines for operations and types, and `upgrade` or `DOWNGRADE`), `directories_created`,
 `files_written`, `files_removed`, `store`, `store_change`, `generation` and
 `verify`. Fields that do not apply are empty or absent. `plugin list --json`
 and `plugin verify --json` add a `stores` object (`third_party_generation`,
 `dev_generation`, `plugins` with `id`, `version`, `tier`, `publisher`, `key`,
-`status`, `allowed_mutate`, `reason`; `development_hidden`; `findings`).
+`status`, `allowed_mutate`, `installed_at`, `approved_at`, `granted_at`, `key_state`, `key_state_changed_at`, `reason`; `development_hidden`; `findings`).
 
 ## Verification
 
