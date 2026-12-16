@@ -291,3 +291,189 @@ fn a_first_party_install_into_a_root_with_an_allow_entry_changes_nothing() {
     assert_eq!(std::fs::read_dir(&r).unwrap().count(), 0);
     assert_eq!(acl_of(&r), before);
 }
+
+// ---------------------------------------------------------------------------
+// R8 (R7-ACL-N01): how the ACL enumeration ends. The real API (above and
+// below) covers: no ACL, an ACL that lists normally to its end, dangerous
+// allow, deny only, read-only allow, inherited entries, an ACL emptied of
+// its entries. A substitute `Api` covers what the real API cannot be made to
+// produce safely: a failing enumeration, an ACL that cannot be obtained, a
+// NULL without errno, an unknown entry kind, entries that cannot be read,
+// the entry limit.
+// ---------------------------------------------------------------------------
+
+use super::protect::macos_acl::{
+    self, Api, Step, ACL_EXTENDED_ALLOW, ACL_EXTENDED_DENY, ACL_MAX_ENTRIES,
+};
+use std::os::fd::AsRawFd;
+
+#[derive(Clone)]
+struct Fake {
+    open: Result<bool, i32>,
+    /// One per call of `next`: (step, tag, mask).
+    steps: Vec<(Step, Result<i32, i32>, Result<u64, i32>)>,
+    at: usize,
+}
+
+impl Api for Fake {
+    fn open(&mut self, _fd: i32) -> Result<bool, i32> {
+        self.open
+    }
+    fn next(&mut self, first: bool) -> Step {
+        assert_eq!(first, self.at == 0, "FIRST only on the first call");
+        let s = self.steps.get(self.at).map(|s| s.0).unwrap_or(Step::End);
+        self.at += 1;
+        s
+    }
+    fn tag(&mut self) -> Result<i32, i32> {
+        self.steps[self.at - 1].1
+    }
+    fn mask(&mut self) -> Result<u64, i32> {
+        self.steps[self.at - 1].2
+    }
+}
+
+fn fake(
+    open: Result<bool, i32>,
+    steps: Vec<(Step, Result<i32, i32>, Result<u64, i32>)>,
+) -> Result<(), String> {
+    macos_acl::check_with(&mut Fake { open, steps, at: 0 }, -1)
+}
+
+const ALLOW_READ: (Step, Result<i32, i32>, Result<u64, i32>) =
+    (Step::Entry, Ok(ACL_EXTENDED_ALLOW), Ok(1 << 1));
+const DENY_ALL: (Step, Result<i32, i32>, Result<u64, i32>) =
+    (Step::Entry, Ok(ACL_EXTENDED_DENY), Ok(u64::MAX));
+const END: (Step, Result<i32, i32>, Result<u64, i32>) = (Step::End, Ok(0), Ok(0));
+
+#[test]
+fn r8_the_documented_end_is_the_only_normal_end() {
+    // no ACL, an empty ACL, read entries and deny entries that end normally
+    assert_eq!(fake(Ok(false), vec![]), Ok(()));
+    assert_eq!(fake(Ok(true), vec![END]), Ok(()));
+    assert_eq!(fake(Ok(true), vec![ALLOW_READ, DENY_ALL, END]), Ok(()));
+    // the same entries, but the enumeration fails instead of ending
+    for (rc, e) in [
+        (-1, libc::EIO),
+        (-1, libc::ENOMEM),
+        (-1, 0),
+        (1, 0),
+        (-2, libc::EINVAL),
+    ] {
+        for prefix in [vec![], vec![ALLOW_READ], vec![ALLOW_READ, DENY_ALL]] {
+            let mut steps = prefix.clone();
+            steps.push((Step::Failed(rc, e), Ok(0), Ok(0)));
+            let r = fake(Ok(true), steps);
+            assert!(
+                matches!(&r, Err(m) if m.contains("listing its entries failed")),
+                "rc {} errno {} after {} entries: {:?}",
+                rc,
+                e,
+                prefix.len(),
+                r
+            );
+        }
+    }
+}
+
+#[test]
+fn r8_an_acl_that_cannot_be_obtained_is_refused() {
+    for e in [
+        libc::ENOTSUP,
+        libc::EACCES,
+        libc::EBADF,
+        libc::ENOMEM,
+        libc::EINVAL,
+    ] {
+        let r = fake(Err(e), vec![]);
+        assert!(
+            matches!(&r, Err(m) if m.contains("cannot read its ACL")),
+            "{}: {:?}",
+            e,
+            r
+        );
+    }
+    // NULL without a new errno (errno is cleared before the call), or the
+    // _FILESEC_REMOVE_ACL marker
+    let r = fake(Err(0), vec![]);
+    assert!(
+        matches!(&r, Err(m) if m.contains("no error reported")),
+        "{:?}",
+        r
+    );
+}
+
+#[test]
+fn r8_unknown_or_unreadable_entries_are_refused() {
+    for (step, want) in [
+        ((Step::Entry, Ok(0), Ok(0)), "unknown kind"), // ACL_UNDEFINED_TAG
+        ((Step::Entry, Ok(3), Ok(0)), "unknown kind"),
+        ((Step::Entry, Err(libc::EINVAL), Ok(0)), "an entry's kind"),
+        (
+            (Step::Entry, Ok(ACL_EXTENDED_ALLOW), Err(libc::EINVAL)),
+            "an entry's permissions",
+        ),
+        (
+            (Step::Entry, Ok(ACL_EXTENDED_ALLOW), Ok(1 << 2)),
+            "allows changing it",
+        ),
+    ] {
+        let r = fake(Ok(true), vec![ALLOW_READ, step, END]);
+        assert!(
+            matches!(&r, Err(m) if m.contains(want)),
+            "{}: {:?}",
+            want,
+            r
+        );
+    }
+}
+
+#[test]
+fn r8_the_entry_limit_is_the_sdk_limit() {
+    let mut steps = vec![ALLOW_READ; ACL_MAX_ENTRIES];
+    steps.push(END);
+    assert_eq!(fake(Ok(true), steps), Ok(()), "128 entries, then the end");
+    let mut steps = vec![ALLOW_READ; ACL_MAX_ENTRIES + 1];
+    steps.push(END);
+    let r = fake(Ok(true), steps);
+    assert!(
+        matches!(&r, Err(m) if m.contains("too many entries")),
+        "{:?}",
+        r
+    );
+}
+
+/// The real API: an object whose only entry was removed again (the ACL may
+/// stay, without entries) is accepted; a file with many harmless entries is
+/// listed to its documented end.
+#[test]
+fn r8_real_api_empty_and_long_acls_end_normally() {
+    let t = tmp();
+    let p = root(&t, "f");
+    file(&p, b"x");
+    add_acl(&p, "everyone allow read");
+    let st = Command::new("/bin/chmod")
+        .arg("-a")
+        .arg("everyone allow read")
+        .arg(&p)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let f = std::fs::File::open(&p).unwrap();
+    assert_eq!(macos_acl::check(f.as_raw_fd()), Ok(()), "{}", acl_of(&p));
+    let q = root(&t, "g");
+    file(&q, b"x");
+    for i in 0..20 {
+        let e = if i % 2 == 0 {
+            "everyone deny delete"
+        } else {
+            "everyone allow readattr"
+        };
+        add_acl(&q, e);
+    }
+    let g = std::fs::File::open(&q).unwrap();
+    assert_eq!(macos_acl::check(g.as_raw_fd()), Ok(()), "{}", acl_of(&q));
+    add_acl(&q, "everyone allow writeattr");
+    let g = std::fs::File::open(&q).unwrap();
+    assert!(macos_acl::check(g.as_raw_fd()).is_err());
+}

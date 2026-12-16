@@ -1338,7 +1338,7 @@ mod imp {
     /// names in it is refused, as is every error, an unknown entry kind and
     /// an entry that cannot be read.
     #[cfg(target_os = "macos")]
-    pub(super) mod macos_acl {
+    pub(crate) mod macos_acl {
         use std::os::raw::{c_int, c_void};
 
         // <sys/acl.h> of the macOS SDK; the libc crate does not export them
@@ -1346,8 +1346,14 @@ mod imp {
         const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
         const ACL_FIRST_ENTRY: c_int = 0;
         const ACL_NEXT_ENTRY: c_int = -1;
-        const ACL_EXTENDED_ALLOW: c_int = 1;
-        const ACL_EXTENDED_DENY: c_int = 2;
+        pub(crate) const ACL_EXTENDED_ALLOW: c_int = 1;
+        pub(crate) const ACL_EXTENDED_DENY: c_int = 2;
+        /// `ACL_MAX_ENTRIES` of <sys/acl.h>: an ACL holds at most this many
+        /// entries (`struct _acl` has an array of this size).
+        pub(crate) const ACL_MAX_ENTRIES: usize = 128;
+        /// `_FILESEC_REMOVE_ACL` of <sys/fcntl.h>: a marker, not an ACL,
+        /// which `acl_get_fd_np` can hand back through `filesec_get_property`.
+        const FILESEC_REMOVE_ACL: usize = 1;
 
         const ACL_WRITE_DATA: u64 = 1 << 2; // ACL_ADD_FILE on a directory
         const ACL_DELETE: u64 = 1 << 4;
@@ -1368,6 +1374,34 @@ mod imp {
             | ACL_WRITE_SECURITY
             | ACL_CHANGE_OWNER;
 
+        /// One step of the enumeration (R8, R7-ACL-N01).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Step {
+            /// `acl_get_entry` returned 0: an entry.
+            Entry,
+            /// The documented end: -1 with errno `EINVAL` after the last entry
+            /// (also at `ACL_FIRST_ENTRY` of an ACL without entries). Apple's
+            /// Libc (`posix1e/acl_entry.c`) has no other way to return -1
+            /// for an ACL obtained from `acl_get_fd_np`: its other -1 path is
+            /// an invalid ACL object (bad magic), also `EINVAL`.
+            End,
+            /// Anything else: another return value, or -1 with an errno
+            /// other than `EINVAL` (also errno left at 0). Refused.
+            Failed(c_int, c_int),
+        }
+
+        /// What `check` needs from the ACL library. The real one calls
+        /// libSystem; tests substitute one that injects failures which the
+        /// real API cannot be made to produce safely.
+        pub(crate) trait Api {
+            /// `Ok(true)`: an ACL was obtained; `Ok(false)`: the object has no
+            /// extended ACL (NULL with `ENOENT`); `Err(errno)` otherwise.
+            fn open(&mut self, fd: c_int) -> Result<bool, c_int>;
+            fn next(&mut self, first: bool) -> Step;
+            fn tag(&mut self) -> Result<c_int, c_int>;
+            fn mask(&mut self) -> Result<u64, c_int>;
+        }
+
         extern "C" {
             fn acl_get_fd_np(fd: c_int, ty: c_int) -> *mut c_void;
             fn acl_get_entry(acl: *mut c_void, id: c_int, entry: *mut *mut c_void) -> c_int;
@@ -1376,51 +1410,132 @@ mod imp {
             fn acl_free(p: *mut c_void) -> c_int;
         }
 
-        /// Frees the ACL on every path.
-        struct Acl(*mut c_void);
-        impl Drop for Acl {
+        fn errno() -> c_int {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        }
+
+        fn clear_errno() {
+            // SAFETY: __error() returns this thread's errno location.
+            unsafe { *libc::__error() = 0 };
+        }
+
+        /// The real library. Frees the ACL on every path.
+        struct Real {
+            acl: *mut c_void,
+            entry: *mut c_void,
+        }
+
+        impl Drop for Real {
             fn drop(&mut self) {
-                // SAFETY: obtained from acl_get_fd_np, freed exactly once.
-                unsafe { acl_free(self.0) };
+                if !self.acl.is_null() && self.acl as usize != FILESEC_REMOVE_ACL {
+                    // SAFETY: obtained from acl_get_fd_np, freed exactly once.
+                    unsafe { acl_free(self.acl) };
+                }
+            }
+        }
+
+        impl Api for Real {
+            fn open(&mut self, fd: c_int) -> Result<bool, c_int> {
+                // errno is cleared first, so that a NULL without a new errno
+                // is not taken for ENOENT left over from an earlier call.
+                clear_errno();
+                // SAFETY: `fd` is an open descriptor owned by the caller.
+                let raw = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
+                if raw.is_null() {
+                    return match errno() {
+                        libc::ENOENT => Ok(false),
+                        e => Err(e),
+                    };
+                }
+                if raw as usize == FILESEC_REMOVE_ACL {
+                    return Err(0);
+                }
+                self.acl = raw;
+                Ok(true)
+            }
+            fn next(&mut self, first: bool) -> Step {
+                let id = if first {
+                    ACL_FIRST_ENTRY
+                } else {
+                    ACL_NEXT_ENTRY
+                };
+                let mut entry: *mut c_void = std::ptr::null_mut();
+                clear_errno();
+                // SAFETY: valid ACL and out pointer; the entry belongs to it.
+                let rc = unsafe { acl_get_entry(self.acl, id, &mut entry) };
+                match (rc, errno()) {
+                    (0, _) if !entry.is_null() => {
+                        self.entry = entry;
+                        Step::Entry
+                    }
+                    (-1, libc::EINVAL) => Step::End,
+                    (rc, e) => Step::Failed(rc, e),
+                }
+            }
+            fn tag(&mut self) -> Result<c_int, c_int> {
+                let mut tag: c_int = 0;
+                // SAFETY: valid entry and out pointer.
+                match unsafe { acl_get_tag_type(self.entry, &mut tag) } {
+                    0 => Ok(tag),
+                    _ => Err(errno()),
+                }
+            }
+            fn mask(&mut self) -> Result<u64, c_int> {
+                let mut mask: u64 = 0;
+                // SAFETY: valid entry and out pointer.
+                match unsafe { acl_get_permset_mask_np(self.entry, &mut mask) } {
+                    0 => Ok(mask),
+                    _ => Err(errno()),
+                }
             }
         }
 
         /// `Ok(())` when the object behind `fd` has no extended ACL or only
         /// harmless entries; `Err(reason)` otherwise.
         pub(crate) fn check(fd: c_int) -> Result<(), String> {
-            // SAFETY: `fd` is an open descriptor owned by the caller.
-            let raw = unsafe { acl_get_fd_np(fd, ACL_TYPE_EXTENDED) };
-            if raw.is_null() {
-                let e = std::io::Error::last_os_error();
-                return match e.raw_os_error() {
-                    Some(libc::ENOENT) => Ok(()),
-                    _ => Err(format!("cannot read its ACL: {}", e.kind())),
-                };
+            check_with(
+                &mut Real {
+                    acl: std::ptr::null_mut(),
+                    entry: std::ptr::null_mut(),
+                },
+                fd,
+            )
+        }
+
+        pub(crate) fn check_with(api: &mut impl Api, fd: c_int) -> Result<(), String> {
+            let shown_errno = |e: c_int| std::io::Error::from_raw_os_error(e).kind();
+            match api.open(fd) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(0) => return Err("cannot read its ACL (no error reported)".into()),
+                Err(e) => return Err(format!("cannot read its ACL: {}", shown_errno(e))),
             }
-            let acl = Acl(raw);
-            let mut id = ACL_FIRST_ENTRY;
-            for _ in 0..1024 {
-                let mut entry: *mut c_void = std::ptr::null_mut();
-                // SAFETY: valid ACL and out pointer; the entry belongs to `acl`.
-                if unsafe { acl_get_entry(acl.0, id, &mut entry) } != 0 {
-                    return Ok(()); // no more entries
+            // At most ACL_MAX_ENTRIES entries, then the documented end.
+            for i in 0..=ACL_MAX_ENTRIES {
+                match api.next(i == 0) {
+                    Step::End => return Ok(()),
+                    Step::Failed(rc, e) => {
+                        return Err(format!(
+                            "cannot read its ACL: listing its entries failed (return {}, errno {})",
+                            rc, e
+                        ))
+                    }
+                    Step::Entry if i == ACL_MAX_ENTRIES => {
+                        return Err("its ACL has too many entries".into())
+                    }
+                    Step::Entry => {}
                 }
-                id = ACL_NEXT_ENTRY;
-                let mut tag: c_int = 0;
-                // SAFETY: valid entry and out pointer.
-                if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 {
-                    return Err("cannot read its ACL".into());
-                }
+                let tag = api
+                    .tag()
+                    .map_err(|e| format!("cannot read its ACL: an entry's kind (errno {})", e))?;
                 match tag {
                     ACL_EXTENDED_DENY => continue,
                     ACL_EXTENDED_ALLOW => {}
                     _ => return Err("its ACL has an entry of an unknown kind".into()),
                 }
-                let mut mask: u64 = 0;
-                // SAFETY: valid entry and out pointer.
-                if unsafe { acl_get_permset_mask_np(entry, &mut mask) } != 0 {
-                    return Err("cannot read its ACL".into());
-                }
+                let mask = api.mask().map_err(|e| {
+                    format!("cannot read its ACL: an entry's permissions (errno {})", e)
+                })?;
                 if mask & DANGEROUS != 0 {
                     return Err(format!(
                         "an ACL entry allows changing it (permissions {:#x}); the ACL is left unchanged (remove that entry yourself if it is not wanted)",
@@ -1428,13 +1543,15 @@ mod imp {
                     ));
                 }
             }
-            Err("its ACL has too many entries".into())
+            unreachable!("the loop returns at or before entry ACL_MAX_ENTRIES + 1")
         }
     }
 }
 
 #[cfg(all(unix, test))]
 pub(crate) use imp::hooks;
+#[cfg(all(target_os = "macos", test))]
+pub(crate) use imp::macos_acl;
 #[cfg(unix)]
 pub(crate) use imp::{
     create_missing_dirs, create_missing_dirs_plan, open_dir_relaxed, Ancestors, DirLock, Entry,
