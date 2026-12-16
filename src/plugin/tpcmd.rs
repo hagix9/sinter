@@ -1654,7 +1654,7 @@ pub(crate) mod seam {
     pub(crate) fn clear() {
         HOOKS.with(|h| h.borrow_mut().clear());
     }
-    pub(super) fn fire(point: &str) {
+    pub(crate) fn fire(point: &str) {
         let f = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
             v.iter()

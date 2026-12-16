@@ -807,72 +807,83 @@ pub fn refused_report(
     r
 }
 
-/// Undo what this run created before the trust file changed. `Ok` when
-/// everything was removed.
+/// What this run created before the trust file changed, for the undo
+/// (v1.19.0 R7, D-R6-4; the same contract as the third-party store's undo,
+/// G1-M05 and G1-M06). What was made under the root's lock is taken back
+/// while the lock is still held, never after it is released: another
+/// process that takes the lock next sees either this run's files or none of
+/// them, never a file that is about to be removed under it. Each item is
+/// taken back only when it is still the very file or directory this run
+/// made: opened from the root's descriptor without following a link, with
+/// the recorded (device, inode) and, for a file, one hard link, this user
+/// as owner and exactly the bytes written. The lock file is never removed:
+/// another process may hold it or wait for it, and a new lock file would
+/// let two processes hold "the" lock at once. Nothing is undone once the
+/// trust file was written.
+#[derive(Default)]
 struct Undo {
-    /// Files this run created: (directory, name, expected SHA-256). Only a
-    /// file that still has exactly these bytes is removed again.
-    placed: Vec<(PathBuf, String, &'static str)>,
-    /// Directories created, outermost first (removed innermost first).
-    dirs: Vec<PathBuf>,
-    /// The root itself was created by this run (its lock file goes too).
-    root_created: bool,
-    root: PathBuf,
+    /// Directories created before the lock was taken (the root and its
+    /// missing ancestors), outermost first, with their (device, inode).
+    pre_lock_dirs: Vec<(PathBuf, Option<(u64, u64)>)>,
+    /// Directories created under the lock (directly below the root).
+    dirs: Vec<(String, Option<(u64, u64)>)>,
+    /// Files placed under the lock.
+    placed: Vec<PlacedFile>,
 }
 
+/// A file placed under the lock: (directory below the root, name,
+/// (device, inode), expected SHA-256).
+type PlacedFile = (String, String, Option<(u64, u64)>, &'static str);
+
 impl Undo {
-    fn run(&self, spec: &RootSpec, messages: &mut Vec<Message>) -> bool {
+    /// Take back what was made under the lock, newest first, while the
+    /// caller holds the lock of `root`. `true` when all of it went.
+    fn run_locked(&self, root: &TrustedDir, messages: &mut Vec<Message>) -> bool {
         let mut clean = true;
-        let open_dir =
-            |p: &Path| -> Result<TrustedDir> { TrustedDir::open_root(p, &spec.ancestors()) };
-        for (dir, name, want) in self.placed.iter().rev() {
-            // Remove only this run's file: read it again and compare first.
-            let res = open_dir(dir).and_then(|d| {
-                let f = d.read_file_with(name, verify::MAX_FILE_BYTES, &mut || {})?;
-                if f.sha256 != *want {
-                    return Err(refuse(format!(
-                        "{}/{}: no longer the file this run wrote; it is left in place",
-                        d.shown(),
-                        name
-                    )));
-                }
-                d.remove_file_synced(name).map_err(|w| {
-                    if w.published {
-                        refuse(format!(
-                            "{} (the file was removed, but making that durable failed)",
-                            w.error.message
-                        ))
-                    } else {
-                        w.error
+        for (sub, name, ident, want) in self.placed.iter().rev() {
+            let shown = format!("{}/{}/{}", root.shown(), sub, name);
+            let res = match ident {
+                None => Err(refuse(format!(
+                    "{}: its identity was not recorded; it is left in place",
+                    shown
+                ))),
+                Some(id) => (|| -> Result<()> {
+                    if root.entry(sub)? != Entry::Dir {
+                        return Err(refuse(format!(
+                            "{}/{}: no longer a directory; {} is left in place",
+                            root.shown(),
+                            sub,
+                            name
+                        )));
                     }
-                })
-            });
+                    root.subdir(sub)?
+                        .remove_own_file(name, *id, want, verify::MAX_FILE_BYTES)
+                        .map_err(|w| {
+                            if w.published {
+                                refuse(format!(
+                                    "{} (the file was removed, but making that durable failed)",
+                                    w.error.message
+                                ))
+                            } else {
+                                w.error
+                            }
+                        })
+                })(),
+            };
             if let Err(e) = res {
                 clean = false;
                 messages.push(Message(format!("could not undo: {}", e.message)));
             }
         }
-        if self.root_created {
-            if let Ok(d) = open_dir(&self.root) {
-                let _ = d.remove_file(LOCK);
-            }
-        }
-        for dir in self.dirs.iter().rev() {
-            let (Some(parent), Some(name)) =
-                (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
-            else {
-                clean = false;
-                continue;
+        for (name, ident) in self.dirs.iter().rev() {
+            let res = match ident {
+                None => Err(refuse(format!(
+                    "{}/{}: its identity was not recorded; it is left in place",
+                    root.shown(),
+                    name
+                ))),
+                Some(id) => root.remove_own_dir(name, *id),
             };
-            // The parent of the outermost created directory is an existing
-            // ancestor, opened with the ancestor rules only.
-            let res = if dir.starts_with(&self.root) && dir != &self.root {
-                open_dir(parent)
-            } else {
-                protect::open_dir_relaxed(parent, &spec.ancestors())
-            }
-            .and_then(|d| d.remove_dir(name).and_then(|_| d.sync()));
-            // (A directory is removed only when it is empty: never another's.)
             if let Err(e) = res {
                 clean = false;
                 messages.push(Message(format!("could not undo: {}", e.message)));
@@ -880,6 +891,76 @@ impl Undo {
         }
         clean
     }
+
+    /// After the lock was released: the directories made before the lock
+    /// (the root and its missing ancestors), innermost first, each only when
+    /// it is still the directory made (device, inode), opened without
+    /// following a link, and empty. A directory that is not empty is kept,
+    /// and with it its ancestors: the root holds its lock file (never
+    /// removed), and another process may have used the root since the lock
+    /// was released. That is reported in `kept`, not as a failure. `true`
+    /// when nothing failed.
+    fn run_pre_lock(
+        &self,
+        spec: &RootSpec,
+        messages: &mut Vec<Message>,
+        kept: &mut Vec<String>,
+    ) -> bool {
+        let mut clean = true;
+        let mut keep_rest = false;
+        for (dir, ident) in self.pre_lock_dirs.iter().rev() {
+            if keep_rest {
+                kept.push(protect::shown(dir));
+                continue;
+            }
+            let res = (|| -> Result<bool> {
+                let (Some(parent), Some(name)) =
+                    (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+                else {
+                    return Err(refuse(format!("{}: no parent", protect::shown(dir))));
+                };
+                let ident = ident.ok_or_else(|| {
+                    refuse(format!(
+                        "{}: its identity was not recorded; it is left in place",
+                        protect::shown(dir)
+                    ))
+                })?;
+                let p = protect::open_dir_relaxed(parent, &spec.ancestors())?;
+                if p.entry(name)? == Entry::Dir
+                    && p.ident_of(name)? == Some(ident)
+                    && !p.subdir(name)?.list()?.is_empty()
+                {
+                    return Ok(false);
+                }
+                p.remove_own_dir(name, ident)?;
+                Ok(true)
+            })();
+            match res {
+                Ok(true) => {}
+                Ok(false) => {
+                    kept.push(protect::shown(dir));
+                    keep_rest = true;
+                }
+                Err(e) => {
+                    clean = false;
+                    keep_rest = true;
+                    messages.push(Message(format!("could not undo: {}", e.message)));
+                }
+            }
+        }
+        clean
+    }
+}
+
+/// The (device, inode) of the directory `path` (opened without following a
+/// link), for the undo of a directory created before the lock.
+fn dir_ident(spec: &RootSpec, path: &Path) -> Option<(u64, u64)> {
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_str()?;
+    protect::open_dir_relaxed(parent, &spec.ancestors())
+        .ok()?
+        .ident_of(name)
+        .ok()?
 }
 
 /// Install as planned (the Owner confirmed the plan). Takes the root's lock,
@@ -915,12 +996,10 @@ pub(crate) fn execute_install_with(
         return r;
     }
     r.result = "refused";
-    let mut undo = Undo {
-        placed: Vec::new(),
-        dirs: Vec::new(),
-        root_created: false,
-        root: spec.path.clone(),
-    };
+    let mut undo = Undo::default();
+    // `Some(clean)` once the undo under the lock ran.
+    let mut undone: Option<bool> = None;
+    let mut undo_messages: Vec<Message> = Vec::new();
     let e = match embedded_for(&plan.target, bundle, registry) {
         Ok(e) => e,
         Err(err) => {
@@ -937,123 +1016,132 @@ pub(crate) fn execute_install_with(
             Ok(c) => (c, None),
             Err((e, c)) => (c, Some(e)),
         };
-        undo.root_created = created.iter().any(|p| p == &spec.path);
         for p in &created {
             r.directories_created.push(protect::shown(p));
+            undo.pre_lock_dirs.push((p.clone(), dir_ident(spec, p)));
         }
-        undo.dirs.extend(created);
         if let Some(e) = failed {
             return Err(e);
         }
         let root = spec.open()?;
-        let _lock = root.lock(LOCK)?;
-        let mut sub = |name: &str| -> Result<TrustedDir> {
-            let (made, d) = match root.make_dir(name) {
-                Ok(x) => x,
-                Err(w) => {
-                    if w.published {
-                        undo.dirs.push(spec.path.join(name));
-                        r.directories_created
-                            .push(format!("{}/{}", root.shown(), name));
+        let lock = root.lock(LOCK)?;
+        // Everything from here to the undo runs under the lock (D-R6-4).
+        let held = (|| -> Result<()> {
+            let mut sub = |name: &str| -> Result<TrustedDir> {
+                let (made, d) = match root.make_dir(name) {
+                    Ok(x) => x,
+                    Err(w) => {
+                        if w.published {
+                            undo.dirs
+                                .push((name.to_string(), root.ident_of(name).ok().flatten()));
+                            r.directories_created
+                                .push(format!("{}/{}", root.shown(), name));
+                        }
+                        return Err(w.error);
                     }
-                    return Err(w.error);
+                };
+                if made {
+                    undo.dirs.push((name.to_string(), d.ident().ok()));
+                    r.directories_created
+                        .push(format!("{}/{}", root.shown(), name));
                 }
+                Ok(d)
             };
-            if made {
-                undo.dirs.push(spec.path.join(name));
-                r.directories_created
-                    .push(format!("{}/{}", root.shown(), name));
-            }
-            Ok(d)
-        };
-        let cdir = sub("catalogs")?;
-        let pdir = sub("plugins")?;
-        root.sync()?;
-        // Plan again under the lock: nothing may have changed.
-        let again = plan_install_with(spec, req, bundle, registry)?;
-        if again.fingerprint() != plan.fingerprint() {
-            return Err(refuse(
+            let cdir = sub("catalogs")?;
+            let pdir = sub("plugins")?;
+            root.sync()?;
+            // Plan again under the lock: nothing may have changed.
+            let again = plan_install_with(spec, req, bundle, registry)?;
+            if again.fingerprint() != plan.fingerprint() {
+                return Err(refuse(
                 "the plugin root changed after the plan was shown; nothing was installed (run the command again)",
             ));
-        }
-        // A file is recorded for the undo as soon as its link exists, also
-        // when only the directory's fsync failed (R1-02).
-        let mut place = |dir: &TrustedDir,
-                         sub: &str,
-                         name: &str,
-                         bytes: &[u8],
-                         sha: &'static str|
-         -> Result<()> {
-            let res = dir.place_new_file(name, bytes);
-            let published = match &res {
-                Ok(()) => true,
-                Err(w) => w.published,
-            };
-            if published {
-                undo.placed
-                    .push((spec.path.join(sub), name.to_string(), sha));
-                r.files_written.push(format!("{}/{}", sub, name));
             }
-            res.map_err(|w| w.error)
-        };
-        if plan.catalog_file == FileNow::Absent {
-            place(
-                &cdir,
-                "catalogs",
-                &plan.catalog_file_name,
-                e.catalog,
-                e.catalog_sha256,
-            )?;
-        }
-        fault(at, Fault::AfterCatalogFile)?;
-        if plan.plugin_file == FileNow::Absent {
-            place(
-                &pdir,
-                "plugins",
-                &plan.plugin_file_name,
-                e.plugin,
-                e.plugin_sha256,
-            )?;
-        }
-        fault(at, Fault::AfterPluginFile)?;
-        if let Some(new) = &plan.new_trust {
-            // The trust file must still be exactly what was planned on.
-            let current = match root.entry(TRUST)? {
-                Entry::Absent => None,
-                Entry::File => Some(
-                    root.read_file_with(TRUST, verify::MAX_FILE_BYTES, &mut || {})?
-                        .sha256,
-                ),
-                _ => {
-                    return Err(refuse(format!(
-                        "{}/{}: not a regular file",
-                        root.shown(),
-                        TRUST
-                    )))
+            // A file is recorded for the undo as soon as its link exists, also
+            // when only the directory's fsync failed (R1-02).
+            let mut place = |dir: &TrustedDir,
+                             sub: &str,
+                             name: &str,
+                             bytes: &[u8],
+                             sha: &'static str|
+             -> Result<()> {
+                let mut placed = protect::Placed::default();
+                let res = dir.place_new_file_at(name, bytes, &mut placed);
+                if let Some(t) = &placed.leftover_temp {
+                    r.messages.push(Message(format!(
+                    "{}/{}: the temporary name of {} could not be removed (if {} was created, this is a second hard link of it, which the undo refuses); it is not read by the loader (remove it yourself)",
+                    sub, t, name, name
+                )));
                 }
+                let published = match &res {
+                    Ok(()) => true,
+                    Err(w) => w.published,
+                };
+                if published {
+                    undo.placed
+                        .push((sub.to_string(), name.to_string(), placed.ident, sha));
+                    r.files_written.push(format!("{}/{}", sub, name));
+                }
+                res.map_err(|w| w.error)
             };
-            if current != plan.trust_before_sha {
-                return Err(refuse(
+            if plan.catalog_file == FileNow::Absent {
+                place(
+                    &cdir,
+                    "catalogs",
+                    &plan.catalog_file_name,
+                    e.catalog,
+                    e.catalog_sha256,
+                )?;
+            }
+            fault(at, Fault::AfterCatalogFile)?;
+            if plan.plugin_file == FileNow::Absent {
+                place(
+                    &pdir,
+                    "plugins",
+                    &plan.plugin_file_name,
+                    e.plugin,
+                    e.plugin_sha256,
+                )?;
+            }
+            fault(at, Fault::AfterPluginFile)?;
+            if let Some(new) = &plan.new_trust {
+                // The trust file must still be exactly what was planned on.
+                let current = match root.entry(TRUST)? {
+                    Entry::Absent => None,
+                    Entry::File => Some(
+                        root.read_file_with(TRUST, verify::MAX_FILE_BYTES, &mut || {})?
+                            .sha256,
+                    ),
+                    _ => {
+                        return Err(refuse(format!(
+                            "{}/{}: not a regular file",
+                            root.shown(),
+                            TRUST
+                        )))
+                    }
+                };
+                if current != plan.trust_before_sha {
+                    return Err(refuse(
                     "the trust file changed after the plan was shown; nothing was installed (run the command again)",
                 ));
-            }
-            fault(at, Fault::BeforeTrust)?;
-            // Once the link or rename took place the new trust file is
-            // visible, even when the directory's fsync then fails (R1-01):
-            // from here nothing is undone and a failure is partial (5).
-            let (res, what) = match current {
-                None => (root.place_new_file(TRUST, new), "created"),
-                Some(_) => (root.replace_file(TRUST, new), "appended"),
-            };
-            let published = match &res {
-                Ok(()) => true,
-                Err(w) => w.published,
-            };
-            if published {
-                trust_written = true;
-                r.trust = what;
-            }
-            res.map_err(|w| {
+                }
+                fault(at, Fault::BeforeTrust)?;
+                // Once the link or rename took place the new trust file is
+                // visible, even when the directory's fsync then fails (R1-01):
+                // from here nothing is undone and a failure is partial (5).
+                let (res, what) = match current {
+                    None => (root.place_new_file(TRUST, new), "created"),
+                    Some(_) => (root.replace_file(TRUST, new), "appended"),
+                };
+                let published = match &res {
+                    Ok(()) => true,
+                    Err(w) => w.published,
+                };
+                if published {
+                    trust_written = true;
+                    r.trust = what;
+                }
+                res.map_err(|w| {
                 if w.published {
                     refuse(format!(
                         "{} (trust.toml was {} and is in effect, but making that durable failed: after a crash the file may be the new one or the previous one)",
@@ -1063,10 +1151,23 @@ pub(crate) fn execute_install_with(
                     w.error
                 }
             })?;
+            }
+            fault(at, Fault::AfterTrust)?;
+            Ok(())
+        })();
+        if held.is_err() && !trust_written {
+            // Still under the lock: take back what this run made (D-R6-4).
+            #[cfg(test)]
+            super::tpcmd::seam::fire("before-undo");
+            undone = Some(undo.run_locked(&root, &mut undo_messages));
         }
-        fault(at, Fault::AfterTrust)?;
-        Ok(())
+        drop(lock);
+        held
     })();
+    #[cfg(test)]
+    if outcome.is_err() {
+        super::tpcmd::seam::fire("after-unlock");
+    }
     match outcome {
         Ok(()) => {
             let v = spec.verify(&plan.target, bundle, registry);
@@ -1090,15 +1191,32 @@ pub(crate) fn execute_install_with(
                 r.messages.push(Message(
                     "the trust entries were written (the files listed are in place and nothing was undone), but the installation did not finish; check with `sinter plugin verify`".into(),
                 ));
-            } else if undo.run(spec, &mut r.messages) {
-                r.result = "refused";
-                r.directories_created.clear();
-                r.files_written.clear();
             } else {
-                r.result = "partial";
-                r.messages.push(Message(
-                    "some of what this run created could not be removed (listed); the trust file is unchanged, so the loader uses none of it".into(),
-                ));
+                // What was made under the lock was taken back under it (or
+                // nothing was, when the lock was never taken: then nothing
+                // was made under it). The directories made before the lock
+                // are taken back now, each only if still the one made; a
+                // root holding the lock file is kept with its lock file.
+                let locked_clean = undone.unwrap_or(undo.placed.is_empty() && undo.dirs.is_empty());
+                let mut kept = Vec::new();
+                let pre_clean = undo.run_pre_lock(spec, &mut undo_messages, &mut kept);
+                if locked_clean && pre_clean {
+                    r.result = "refused";
+                    r.files_written.clear();
+                    r.directories_created = kept.clone();
+                    if !kept.is_empty() {
+                        r.messages.push(Message(format!(
+                            "kept: {} (not empty: the plugin root holds its lock file, which is never removed, and another process may use it)",
+                            kept.join(", ")
+                        )));
+                    }
+                } else {
+                    r.messages.extend(undo_messages);
+                    r.result = "partial";
+                    r.messages.push(Message(
+                        "some of what this run created could not be removed (listed); the trust file is unchanged, so the loader uses none of it".into(),
+                    ));
+                }
             }
         }
     }

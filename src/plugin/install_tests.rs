@@ -172,6 +172,31 @@ impl Fx {
             .map(|p| p.status)
             .unwrap()
     }
+    /// `before` plus what a failed install into a new root keeps (D-R6-4):
+    /// the root and the ancestors it created (mode 0700) and the root's lock
+    /// file (0600, empty), which is never removed. Nothing else.
+    fn with_kept_root(
+        &self,
+        before: &[(String, u32, Option<Vec<u8>>)],
+    ) -> Vec<(String, u32, Option<Vec<u8>>)> {
+        let mut out = before.to_vec();
+        let rel = self.root.strip_prefix(&self.boundary).unwrap();
+        let mut cur = PathBuf::new();
+        for c in rel.components() {
+            cur.push(c);
+            let k = cur.display().to_string();
+            if !out.iter().any(|(p, _, _)| *p == k) {
+                out.push((k, 0o700, None));
+            }
+        }
+        out.push((
+            cur.join(".lock").display().to_string(),
+            0o600,
+            Some(Vec::new()),
+        ));
+        out.sort();
+        out
+    }
     /// Every path below the boundary, for "nothing changed" checks.
     fn tree(&self) -> Vec<(String, u32, Option<Vec<u8>>)> {
         fn walk(p: &Path, base: &Path, out: &mut Vec<(String, u32, Option<Vec<u8>>)>) {
@@ -771,7 +796,9 @@ fn an_install_interrupted_before_the_trust_file_is_undone_completely() {
             at,
             r.messages
         );
-        assert_eq!(f.tree(), before, "{:?}", at);
+        // D-R6-4: the new root keeps its lock file (never removed), and
+        // nothing else of this run.
+        assert_eq!(f.tree(), f.with_kept_root(&before), "{:?}", at);
         // Running it again completes.
         let r = f.install(&req("0.2.0", &[], &[]));
         assert_eq!(r.result, "installed", "{:?}", at);
@@ -1046,7 +1073,7 @@ fn r1_a_b_a_file_linked_before_a_failed_fsync_is_undone_or_reported() {
             name,
             r.messages
         );
-        assert_eq!(f.tree(), before, "{}", name);
+        assert_eq!(f.tree(), f.with_kept_root(&before), "{}", name);
 
         // Undo succeeds next to another plugin: its files stay.
         let g = fx();
@@ -1161,7 +1188,13 @@ fn r1_a_directory_created_before_a_failed_step_is_undone() {
             point,
             r.messages
         );
-        assert_eq!(f.tree(), before, "{}", point);
+        if point.ends_with(":sinter") || point.ends_with(":plugins") {
+            // While making the root itself, before the lock: no lock file
+            // yet, everything goes.
+            assert_eq!(f.tree(), before, "{}", point);
+        } else {
+            assert_eq!(f.tree(), f.with_kept_root(&before), "{}", point);
+        }
     }
 }
 
@@ -1360,4 +1393,430 @@ fn p3_install_refuses_a_format2_plugin_before_reading_the_root() {
     );
     assert!(e.contains("sinter plugin verify nginx@0.1.0"), "{}", e);
     assert!(!f.root.exists());
+}
+
+// ---------------------------------------------------------------------------
+// R7 (D-R6-4): the undo of a failed install runs under the root's lock and
+// takes back only what this run provably made; the lock file is never
+// removed, so its inode never splits.
+// ---------------------------------------------------------------------------
+
+use super::tpcmd::seam;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn held_lock(f: &Fx) -> std::result::Result<protect::DirLock, String> {
+    let d = protect::TrustedDir::open_root(&f.root, &protect::Ancestors::Below(f.boundary.clone()))
+        .map_err(|e| e.message)?;
+    d.lock(".lock").map_err(|e| e.message)
+}
+
+fn lock_ident(f: &Fx) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(f.root.join(".lock"))
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// D-R6-4: while the undo runs, the failed run still holds the lock (no
+/// other writer can take it), and when the lock is released this run's files
+/// are already gone.
+#[test]
+fn r7_the_undo_runs_while_the_lock_is_held() {
+    let f = Rc::new(fx());
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let (f2, s2) = (f.clone(), seen.clone());
+    seam::at("before-undo", move || {
+        s2.borrow_mut().push(match held_lock(&f2) {
+            Ok(_) => "before-undo: another writer took the lock".into(),
+            Err(m) => format!("before-undo: refused: {}", m),
+        });
+    });
+    let (f3, s3) = (f.clone(), seen.clone());
+    seam::at("after-unlock", move || {
+        let cat = f3.root.join("catalogs").join(CAT2);
+        let plg = f3.root.join("plugins").join(PLG2);
+        s3.borrow_mut().push(format!(
+            "after-unlock: files still there: {}",
+            cat.exists() || plg.exists()
+        ));
+    });
+    let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile));
+    seam::clear();
+    let seen = seen.borrow().clone();
+    assert_eq!(seen.len(), 2, "{:?}", seen);
+    assert!(
+        seen[0].starts_with("before-undo: refused")
+            && seen[0].contains("another plugin install or remove"),
+        "{:?}",
+        seen
+    );
+    assert_eq!(
+        seen[1], "after-unlock: files still there: false",
+        "{:?}",
+        seen
+    );
+    assert_eq!(
+        (r.result, r.exit_code()),
+        ("refused", 2),
+        "{:?}",
+        r.messages
+    );
+}
+
+/// D-R6-4: another writer that takes the lock right after a failed run
+/// released it installs and commits; the failed run never removes the files
+/// that writer committed (it undid its own under the lock before).
+#[test]
+fn r7_a_later_writer_s_committed_files_are_never_removed() {
+    for at in [
+        Fault::AfterCatalogFile,
+        Fault::AfterPluginFile,
+        Fault::BeforeTrust,
+    ] {
+        let f = Rc::new(fx());
+        let other: Rc<RefCell<Option<&'static str>>> = Rc::default();
+        let (f2, o2) = (f.clone(), other.clone());
+        seam::at("after-unlock", move || {
+            *o2.borrow_mut() = Some(f2.install(&req("0.2.0", &[], &[])).result);
+        });
+        let r = f.install_at(&req("0.2.0", &[], &[]), Some(at));
+        seam::clear();
+        assert_eq!(*other.borrow(), Some("installed"), "{:?}", at);
+        assert_eq!(
+            f.verify("0.2.0").exit_code(),
+            0,
+            "{:?}: the later writer's plugin was damaged",
+            at
+        );
+        assert_eq!(f.status("0.2.0"), "installed", "{:?}", at);
+        assert_eq!(
+            (r.result, r.exit_code()),
+            ("refused", 2),
+            "{:?}: {:?}",
+            at,
+            r.messages
+        );
+    }
+}
+
+/// D-R6-4: a failed install into a new root keeps the root's lock file, the
+/// very inode it locked; a writer that holds the lock after it keeps the
+/// only lock (a third writer is refused, never handed a second lock file).
+#[test]
+fn r7_the_lock_file_is_never_removed_and_never_splits() {
+    let f = Rc::new(fx());
+    type Held = Option<(protect::DirLock, Option<(u64, u64)>)>;
+    let held: Rc<RefCell<Held>> = Rc::default();
+    let (f2, h2) = (f.clone(), held.clone());
+    seam::at("after-unlock", move || {
+        let l = held_lock(&f2).expect("the lock is free after the failed run released it");
+        *h2.borrow_mut() = Some((l, lock_ident(&f2)));
+    });
+    let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile));
+    seam::clear();
+    assert_eq!(
+        (r.result, r.exit_code()),
+        ("refused", 2),
+        "{:?}",
+        r.messages
+    );
+    let id_then = held.borrow().as_ref().and_then(|h| h.1);
+    assert!(id_then.is_some());
+    assert_eq!(
+        lock_ident(&f),
+        id_then,
+        "the lock file was removed or replaced"
+    );
+    // B still holds the lock: C is refused (no second lock file exists).
+    match held_lock(&f) {
+        Ok(_) => panic!("a third writer got a lock while another holds it (split lock inode)"),
+        Err(m) => assert!(m.contains("another plugin install or remove"), "{}", m),
+    }
+    let r2 = f.install(&req("0.2.0", &[], &[]));
+    assert_eq!(
+        (r2.result, r2.exit_code()),
+        ("refused", 2),
+        "{:?}",
+        r2.messages
+    );
+    drop(held.borrow_mut().take());
+    // Released: the next install completes in the kept root.
+    let r3 = f.install(&req("0.2.0", &[], &[]));
+    assert_eq!(r3.result, "installed", "{:?}", r3.messages);
+    assert_eq!(lock_ident(&f), id_then);
+}
+
+/// D-R6-4 (G1-M06 for first-party): the undo never removes what it did not
+/// place: a file replaced by other bytes, a directory replaced by a link to
+/// an unrelated directory, a file with a second hard link. Each is left in
+/// place, listed, and the result is partial (5).
+#[test]
+fn r7_the_undo_never_removes_what_it_did_not_place() {
+    for case in ["other-bytes", "linked-dir", "hard-link", "other-inode"] {
+        let f = fx();
+        let outside = f.boundary.join(format!("unrelated-{}", case));
+        std::fs::create_dir_all(&outside).unwrap();
+        mode(&outside, 0o700);
+        let plg_bytes = b"unrelated plugin file".to_vec();
+        std::fs::write(outside.join(PLG2), &plg_bytes).unwrap();
+        let (pl, o2) = (f.root.join("plugins"), outside.clone());
+        seam::at("before-undo", move || match case {
+            "other-bytes" => {
+                std::fs::remove_file(pl.join(PLG2)).unwrap();
+                std::fs::write(pl.join(PLG2), b"someone else's file").unwrap();
+                mode(&pl.join(PLG2), 0o600);
+            }
+            "other-inode" => {
+                let b = std::fs::read(pl.join(PLG2)).unwrap();
+                std::fs::remove_file(pl.join(PLG2)).unwrap();
+                std::fs::write(pl.join(PLG2), b).unwrap();
+                mode(&pl.join(PLG2), 0o600);
+            }
+            "linked-dir" => {
+                std::fs::rename(&pl, pl.with_extension("moved")).unwrap();
+                std::os::unix::fs::symlink(&o2, &pl).unwrap();
+            }
+            _ => std::fs::hard_link(pl.join(PLG2), o2.join("second-link")).unwrap(),
+        });
+        let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile));
+        seam::clear();
+        assert_eq!(
+            (r.result, r.exit_code()),
+            ("partial", 5),
+            "{}: {:?}",
+            case,
+            r.messages
+        );
+        assert!(
+            r.messages.iter().any(|m| m.0.contains("could not undo")),
+            "{}: {:?}",
+            case,
+            r.messages
+        );
+        assert_eq!(
+            std::fs::read(outside.join(PLG2)).unwrap(),
+            plg_bytes,
+            "{}",
+            case
+        );
+        assert!(
+            f.root.join(".lock").exists(),
+            "{}: the lock file was removed",
+            case
+        );
+        if case != "linked-dir" {
+            assert!(
+                f.root.join("plugins").join(PLG2).exists(),
+                "{}: removed what it did not place",
+                case
+            );
+        }
+        // trust.toml was never written: nothing is in effect
+        assert!(!f.root.join("trust.toml").exists(), "{}", case);
+    }
+}
+
+/// D-R6-4: nothing is undone once the trust file was written (the undo
+/// seam never fires; the result is partial and the files stay).
+#[test]
+fn r7_a_failure_after_the_trust_file_undoes_nothing() {
+    let f = fx();
+    let fired = Rc::new(RefCell::new(false));
+    let fl = fired.clone();
+    seam::at("before-undo", move || *fl.borrow_mut() = true);
+    let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterTrust));
+    seam::clear();
+    assert_eq!(
+        (r.result, r.exit_code()),
+        ("partial", 5),
+        "{:?}",
+        r.messages
+    );
+    assert!(
+        !*fired.borrow(),
+        "an undo ran after the trust file was written"
+    );
+    assert_eq!(f.verify("0.2.0").exit_code(), 0);
+}
+
+// --- real OS processes (D-R6-4) ---------------------------------------------
+
+const R7_CHILD: &str = "SINTER_R7_CHILD";
+
+/// The child side of the process tests: does nothing unless started by
+/// `r7_child` (the test binary run again with `SINTER_R7_CHILD` set).
+#[test]
+fn r7_child_process() {
+    let Ok(what) = std::env::var(R7_CHILD) else {
+        return;
+    };
+    let root = PathBuf::from(std::env::var("SINTER_R7_ROOT").unwrap());
+    let boundary = PathBuf::from(std::env::var("SINTER_R7_BOUNDARY").unwrap());
+    let spec = RootSpec {
+        path: root.clone(),
+        boundary: Some(boundary.clone()),
+    };
+    let lock = || {
+        protect::TrustedDir::open_root(&root, &protect::Ancestors::Below(boundary.clone()))
+            .and_then(|d| d.lock(".lock"))
+    };
+    match what.as_str() {
+        "install" => {
+            let rq = req("0.2.0", &[], &[]);
+            let plan =
+                install::plan_install_with(&spec, &rq, FIRST_PARTY_BUNDLE, FIRST_PARTY_CATALOGS)
+                    .unwrap();
+            let r = install::execute_install_with(
+                &spec,
+                &rq,
+                &plan,
+                FIRST_PARTY_BUNDLE,
+                FIRST_PARTY_CATALOGS,
+                None,
+            );
+            println!("R7CHILD pid={} result={}", std::process::id(), r.result);
+        }
+        "hold" => {
+            let l = lock();
+            println!(
+                "R7CHILD pid={} hold={}",
+                std::process::id(),
+                if l.is_ok() { "LOCKED" } else { "REFUSED" }
+            );
+            use std::io::Read;
+            let mut sink = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut sink);
+            drop(l);
+        }
+        _ => {
+            let l = lock();
+            println!(
+                "R7CHILD pid={} try={}",
+                std::process::id(),
+                if l.is_ok() { "LOCKED" } else { "REFUSED" }
+            );
+        }
+    }
+}
+
+fn r7_command(f: &Fx, what: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args([
+        "--exact",
+        "plugin::install_tests::r7_child_process",
+        "--nocapture",
+        "--test-threads=1",
+        "--quiet",
+    ])
+    .env(R7_CHILD, what)
+    .env("SINTER_R7_ROOT", &f.root)
+    .env("SINTER_R7_BOUNDARY", &f.boundary);
+    c
+}
+
+fn r7_line(out: &str) -> String {
+    out.lines()
+        .find(|l| l.starts_with("R7CHILD "))
+        .unwrap_or_else(|| panic!("no child line in: {}", out))
+        .to_string()
+}
+
+fn r7_child(f: &Fx, what: &str) -> String {
+    let o = r7_command(f, what).output().unwrap();
+    r7_line(&String::from_utf8_lossy(&o.stdout))
+}
+
+/// D-R6-4 with real OS processes: process A fails before the trust file and
+/// releases the lock; at that moment process B (another OS process) installs
+/// and commits the same plugin, then process C (another OS process) takes and
+/// holds the lock. Afterwards B's plugin is intact, A never removed it, the
+/// lock file is the one C holds, and process D is refused while C holds it.
+#[test]
+fn r7_real_processes_never_lose_a_commit_or_split_the_lock() {
+    use std::io::BufRead;
+    let f = Rc::new(fx());
+    type Holder = (
+        std::process::Child,
+        std::io::BufReader<std::process::ChildStdout>,
+        String,
+        Option<(u64, u64)>,
+    );
+    let state: Rc<RefCell<(Option<String>, Option<Holder>)>> = Rc::default();
+    let (f2, s2) = (f.clone(), state.clone());
+    seam::at("after-unlock", move || {
+        let b = r7_child(&f2, "install");
+        let mut c = r7_command(&f2, "hold")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut rd = std::io::BufReader::new(c.stdout.take().unwrap());
+        while !line.starts_with("R7CHILD ") {
+            line.clear();
+            assert!(
+                rd.read_line(&mut line).unwrap() > 0,
+                "process C ended early"
+            );
+        }
+        let id = lock_ident(&f2);
+        *s2.borrow_mut() = (Some(b), Some((c, rd, line.trim().to_string(), id)));
+    });
+    let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile));
+    seam::clear();
+    let (b, holder) = std::mem::take(&mut *state.borrow_mut());
+    let (mut c, mut c_out, c_line, c_id) = holder.expect("the seam ran");
+    let b = b.unwrap();
+    // Every check is collected, so that the negative control shows each
+    // effect of the base code at once.
+    let mut problems: Vec<String> = Vec::new();
+    if !b.ends_with("result=installed") {
+        problems.push(format!("process B: {}", b));
+    }
+    if !c_line.ends_with("hold=LOCKED") {
+        problems.push(format!("process C: {}", c_line));
+    }
+    let v = f.verify("0.2.0").exit_code();
+    if v != 0 {
+        problems.push(format!(
+            "B's committed plugin was damaged by A (verify exit {})",
+            v
+        ));
+    }
+    if lock_ident(&f) != c_id {
+        problems.push(format!(
+            "A removed or replaced the lock file C holds ({:?} -> {:?})",
+            c_id,
+            lock_ident(&f)
+        ));
+    }
+    let d = r7_child(&f, "try");
+    if !d.ends_with("try=REFUSED") {
+        problems.push(format!(
+            "process D got a second lock while C holds it: {}",
+            d
+        ));
+    }
+    if (r.result, r.exit_code()) != ("refused", 2) {
+        problems.push(format!("A: {} {:?}", r.result, r.messages));
+    }
+    drop(c.stdin.take());
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut c_out, &mut rest).unwrap();
+    if !c.wait().unwrap().success() {
+        problems.push(format!("process C failed: {}", rest));
+    }
+    let d2 = r7_child(&f, "try");
+    if !d2.ends_with("try=LOCKED") {
+        problems.push(format!("after C ended: {}", d2));
+    }
+    println!(
+        "R7 processes: A=pid {} B: {} C: {} D: {} D2: {}",
+        std::process::id(),
+        b,
+        c_line,
+        d,
+        d2
+    );
+    assert!(problems.is_empty(), "{:#?}", problems);
 }
