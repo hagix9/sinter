@@ -46,6 +46,12 @@ pub(crate) mod protect;
 pub mod publish;
 pub mod publish_fs;
 pub mod reason;
+#[cfg(unix)]
+pub mod tier;
+#[cfg(all(test, unix))]
+mod tier_tests;
+#[cfg(all(test, unix))]
+mod tp_testkit;
 // The third-party trust store (v1.19.0 G-1 S3). Not read by the loader or
 // written by any command until stages S4-S6 wire it in; until then only its
 // tests use it.
@@ -276,7 +282,13 @@ impl PluginSet {
                     catalog_id: p.catalog().map(|r| r.id.clone()).unwrap_or_default(),
                     catalog_version: p.catalog().map(|r| r.version.clone()).unwrap_or_default(),
                     catalog_sha256: c.map(|c| c.sha256().to_string()).unwrap_or_default(),
-                    catalog_registry: "first-party",
+                    catalog_registry: c.map(|c| c.registry()).unwrap_or("first-party"),
+                    publisher: c.and_then(|c| c.origin()).and_then(|o| o.publisher.clone()),
+                    key: c.and_then(|c| c.origin()).and_then(|o| o.key.clone()),
+                    key_fingerprint: c
+                        .and_then(|c| c.origin())
+                        .and_then(|o| o.key_fingerprint.clone()),
+                    store_generation: c.and_then(|c| c.origin()).map(|o| o.generation),
                     types: p.type_names(),
                 }
             })
@@ -293,9 +305,22 @@ pub struct Provenance {
     pub catalog_id: String,
     pub catalog_version: String,
     pub catalog_sha256: String,
-    /// Which registry admitted the catalog. Always `first-party`: only the
-    /// release's first-party registry admits a catalog.
+    /// Which registry or store admitted the catalog: `first-party` (the
+    /// release's registry, through `trust.toml`), `third-party` (a signed
+    /// package in `third-party.toml`) or `unsigned-dev` (the development
+    /// store, only with `--dev-plugins`), ADR 0011 §9 C-6.
     pub catalog_registry: &'static str,
+    /// Store tiers only: the publisher, the signing key (SHA-256 hex of the
+    /// key blob and the `SHA256:` form) and the store's generation. Absent
+    /// for first-party plugins (their JSON is unchanged).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store_generation: Option<u64>,
     pub types: Vec<String>,
 }
 
@@ -309,6 +334,11 @@ pub struct Provenance {
 pub enum PluginContext {
     Disabled(&'static str),
     Root(PathBuf),
+    /// The CLI's root with `--dev-plugins` (validate, explain, plan, apply,
+    /// audit only): the development store `dev/dev.toml` is read too. No
+    /// other caller builds it (serve, runner, MCP, Tunnel and operate have
+    /// no such option).
+    RootDev(PathBuf),
     /// Tests: a root checked only below `boundary`, and a test registry of
     /// first-party catalogs in place of the release's.
     #[cfg(all(test, unix))]
@@ -363,6 +393,14 @@ impl PluginContext {
                 why
             ))),
             PluginContext::Root(p) => load(&PluginRoot::open(p)?, enabled),
+            PluginContext::RootDev(p) => load_tiers(
+                &PluginRoot::open(p)?,
+                enabled,
+                FIRST_PARTY_CATALOGS,
+                &v2::V2Registry::release(),
+                true,
+                &mut |_| {},
+            ),
             #[cfg(all(test, unix))]
             PluginContext::Test {
                 root,
@@ -542,6 +580,20 @@ pub(crate) fn load_with_v2(
     v2_registry: &v2::V2Registry,
     after_open: &mut dyn FnMut(&str),
 ) -> Result<PluginSet> {
+    load_tiers(root, enabled, first_party, v2_registry, false, after_open)
+}
+
+/// The loader (v1.19.0 G-1 S4): `trust.toml` exactly as before, plus the
+/// third-party store `third-party.toml` and, with `dev` (`--dev-plugins`
+/// only), the development store `dev/dev.toml` (see [`tier`]).
+pub(crate) fn load_tiers(
+    root: &PluginRoot,
+    enabled: &[PluginRef],
+    first_party: &[FirstPartyCatalog],
+    v2_registry: &v2::V2Registry,
+    dev: bool,
+    after_open: &mut dyn FnMut(&str),
+) -> Result<PluginSet> {
     if enabled.is_empty() {
         return Ok(PluginSet::default());
     }
@@ -557,18 +609,42 @@ pub(crate) fn load_with_v2(
         }
     }
     let mut seam = |name: &str| after_open(name);
-    let trust_file = root
-        .dir
-        .read_file_with("trust.toml", verify::MAX_FILE_BYTES, &mut || {
-            seam("trust.toml")
-        })?;
-    let trust_shown = format!("{}/trust.toml", root.dir.shown());
-    let trust = verify::verify_trust(&trust_file.bytes, &trust_shown)?;
+    #[cfg(unix)]
+    let stores = tier::Stores::open(&root.dir, dev, &mut seam)?;
+    #[cfg(not(unix))]
+    let _ = dev;
+    // A root with only a third-party or development store has no trust.toml;
+    // every other root reads it exactly as before (also its absence error).
+    #[cfg(unix)]
+    let trust_absent_ok = stores.any() && root.dir.entry("trust.toml")? == protect::Entry::Absent;
+    #[cfg(not(unix))]
+    let trust_absent_ok = false;
+    let trust = if trust_absent_ok {
+        verify::TrustIndex {
+            catalogs: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+        }
+    } else {
+        let trust_file =
+            root.dir
+                .read_file_with("trust.toml", verify::MAX_FILE_BYTES, &mut || {
+                    seam("trust.toml")
+                })?;
+        let trust_shown = format!("{}/trust.toml", root.dir.shown());
+        verify::verify_trust(&trust_file.bytes, &trust_shown)?
+    };
 
-    let plugins_dir = root.dir.subdir("plugins")?;
+    // Opened when the first trust.toml plugin needs it (a root with only a
+    // store has no plugins/), in the same order as before for such roots.
+    let mut plugins_dir_opt: Option<TrustedDir> = None;
     let mut catalogs_dir: Option<TrustedDir> = None;
     let mut set = PluginSet::default();
     for r in enabled {
+        #[cfg(unix)]
+        if let Some(kind) = tier::choose(r, &trust, &stores, first_party)? {
+            tier::load_one(&root.dir, &stores, kind, r, &mut set, &mut seam)?;
+            continue;
+        }
         let trusted = trust
             .plugins
             .get(&(r.id.clone(), r.version.clone()))
@@ -578,6 +654,10 @@ pub(crate) fn load_with_v2(
                     r.id, r.version
                 ))
             })?;
+        if plugins_dir_opt.is_none() {
+            plugins_dir_opt = Some(root.dir.subdir("plugins")?);
+        }
+        let plugins_dir = plugins_dir_opt.as_ref().expect("opened above");
         let name = format!("{}-{}.plugin.toml", r.id, r.version);
         let loaded =
             plugins_dir.read_file_with(&name, verify::MAX_FILE_BYTES, &mut || seam(&name))?;
@@ -603,6 +683,18 @@ pub(crate) fn load_with_v2(
         };
         if let Some(cref) = &cref {
             let key = (cref.id.clone(), cref.version.clone());
+            if let Some(c) = set.catalogs.get(&key) {
+                // A trust.toml plugin never uses a catalog a store admitted.
+                if c.registry() != "first-party" {
+                    return Err(refuse(format!(
+                        "{}: catalog {}@{} is a {} catalog; a trust.toml plugin uses only first-party catalogs",
+                        shown,
+                        cref.id,
+                        cref.version,
+                        c.registry()
+                    )));
+                }
+            }
             if let std::collections::btree_map::Entry::Vacant(slot) =
                 set.catalogs.entry(key.clone())
             {

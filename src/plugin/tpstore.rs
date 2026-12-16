@@ -1008,6 +1008,33 @@ pub fn data_names(id: &str, version: &str) -> (String, String, String) {
     )
 }
 
+/// The catalog and plugin file names of a pin in its store's `catalogs/`
+/// and `plugins/`. The development store adds the first 16 hex of the
+/// digest, so `--replace` places new bytes under a new name and never
+/// replaces a file (Δ §3.5.5).
+pub fn data_file_names(kind: Kind, p: &Pin) -> (String, String) {
+    match kind {
+        Kind::ThirdParty => (
+            format!("{}-{}.catalog.toml", p.id, p.version),
+            format!("{}-{}.plugin.toml", p.id, p.version),
+        ),
+        Kind::Dev => (
+            format!(
+                "{}-{}.{}.catalog.toml",
+                p.id,
+                p.version,
+                &p.catalog_sha256[..16]
+            ),
+            format!(
+                "{}-{}.{}.plugin.toml",
+                p.id,
+                p.version,
+                &p.plugin_sha256[..16]
+            ),
+        ),
+    }
+}
+
 /// The stored signature name for a key (one per key, so a re-signature
 /// never replaces another key's file, Δ §3.5.2).
 pub fn signature_name(key: &str) -> String {

@@ -120,13 +120,14 @@ impl Engine {
             catalog.version()
         );
         let provenance = format!(
-            "plugin={}@{} plugin_sha256={} catalog={}@{} catalog_sha256={} registry=first-party",
+            "plugin={}@{} plugin_sha256={} catalog={}@{} catalog_sha256={} {}",
             plugin.id(),
             plugin.version(),
             plugin.sha256(),
             catalog.id(),
             catalog.version(),
-            catalog.sha256()
+            catalog.sha256(),
+            catalog.registry_note()
         );
         let evaluated = self.eval_with(res, item)?;
         let mut sensitive = res.sensitive || res.derived_sensitive;
@@ -526,14 +527,15 @@ impl Engine {
                 ))
             })?;
         let provenance = format!(
-            "plugin={}@{} plugin_sha256={} catalog={}@{} catalog_sha256={} op={} registry=first-party",
+            "plugin={}@{} plugin_sha256={} catalog={}@{} catalog_sha256={} op={} {}",
             plugin.id(),
             plugin.version(),
             plugin.sha256(),
             catalog.id(),
             catalog.version(),
             catalog.sha256(),
-            op_id
+            op_id,
+            catalog.registry_note()
         );
         let result = |state: HandlerOutcomeState, reason: Option<String>| HandlerResult {
             id: h.id.clone(),

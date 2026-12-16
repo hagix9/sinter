@@ -1088,6 +1088,35 @@ fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
     assert_eq!(left, ["x.tar", "x.tar.gz"]);
 }
 
+/// v1.19.0 G-1 S4: `--dev-plugins` is an option of validate, plan, apply
+/// and audit only; it prints the fixed "not an OS sandbox" warning on
+/// stderr and still refuses a recipe whose plugin no store pins.
+#[test]
+fn g_s4_dev_plugins_is_an_option_of_the_loading_commands() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("r.yml");
+    std::fs::write(&r, PLUGIN_RECIPE).unwrap();
+    let r = r.to_str().unwrap();
+    for args in [
+        vec!["validate", r, "--dev-plugins"],
+        vec!["plan", r, "--host", "h.invalid", "--dev-plugins"],
+        vec!["apply", r, "--host", "h.invalid", "--dev-plugins"],
+        vec!["audit", r, "--host", "h.invalid", "--dev-plugins"],
+    ] {
+        let o = sinter_home(&args, d.path(), None);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!err.contains("unexpected argument"), "{:?}: {}", args, err);
+        assert!(err.contains("is not an OS sandbox"), "{:?}: {}", args, err);
+        assert_ne!(o.status.code(), Some(0), "{:?}: {}", args, text(&o));
+    }
+    let o = sinter_home(&["validate", "--help"], d.path(), None);
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("not an OS sandbox"),
+        "{}",
+        text(&o)
+    );
+}
+
 /// PIN-5 (pre-G behaviour): the flags and subcommands of the planned
 /// third-party tier are refused by the argument parser (exit 2, nothing
 /// created): `--dev-plugins`, `--unsigned`, `--keep-mutate`,
@@ -1100,14 +1129,9 @@ fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
 #[test]
 fn g_pin5_the_third_party_flags_and_subcommands_do_not_exist() {
     let d = tempfile::tempdir().unwrap();
-    let r = d.path().join("r.yml");
-    std::fs::write(&r, PLUGIN_RECIPE).unwrap();
-    let r = r.to_str().unwrap();
+    // Stage S4 (intended change): `--dev-plugins` exists on validate, plan,
+    // apply and audit; see g_s4_dev_plugins_is_an_option_of_the_loading_commands.
     let cases: Vec<Vec<&str>> = vec![
-        vec!["validate", r, "--dev-plugins"],
-        vec!["plan", r, "--host", "h.invalid", "--dev-plugins"],
-        vec!["apply", r, "--host", "h.invalid", "--dev-plugins"],
-        vec!["audit", r, "--host", "h.invalid", "--dev-plugins"],
         vec!["plugin", "list", "--dev-plugins"],
         vec!["plugin", "verify", "firewalld@0.2.0", "--dev-plugins"],
         vec![

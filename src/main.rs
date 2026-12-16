@@ -1176,6 +1176,15 @@ struct ExecOpts {
     /// only when a recipe enables plugins (`plugins:`).
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Also load plugins installed with `sinter plugin install --unsigned`
+    /// (the development store dev/dev.toml of the plugin root; development
+    /// only, every result is marked unsigned-dev). The development store is
+    /// not an OS sandbox: its operations run real programs on the targets
+    /// (as root with --sudo) and can change them. Use disposable targets and
+    /// a dedicated plugin root. Only this command-line option enables it
+    /// (no project file, environment variable or recipe can).
+    #[arg(long)]
+    dev_plugins: bool,
 }
 
 /// What a run took from its project file (DESIGN §40), and what its static checks
@@ -2116,7 +2125,20 @@ fn mutation_gate(
 
 /// The controller's plugin context for these options (DESIGN §38.7).
 fn plugin_ctx(exec: &ExecOpts) -> sinter::plugin::PluginContext {
-    sinter::plugin::PluginContext::controller(exec.plugin_root.as_deref())
+    use sinter::plugin::PluginContext;
+    let ctx = PluginContext::controller(exec.plugin_root.as_deref());
+    match ctx {
+        #[cfg(unix)]
+        PluginContext::Root(p) if exec.dev_plugins => {
+            eprintln!(
+                "{} --dev-plugins: development plugins (unsigned) are loaded too. {}",
+                style::status("sinter: warning:", style::stderr_color()),
+                sinter::plugin::tier::DEV_NOT_A_SANDBOX
+            );
+            PluginContext::RootDev(p)
+        }
+        other => other,
+    }
 }
 
 #[derive(Args, Debug)]

@@ -554,9 +554,58 @@ pub struct VerifiedCatalog {
     version: String,
     sha256: String,
     ops: BTreeMap<String, VerifiedOp>,
+    /// `None`: admitted by the release's first-party registry. Otherwise
+    /// the store that admitted it (v1.19.0 G-1).
+    origin: Option<std::sync::Arc<StoreOrigin>>,
+}
+
+/// Where a catalog admitted by a third-party or development store came from
+/// (ADR 0011 §9, G-DESIGN-R4-DELTA §2.3 step 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreOrigin {
+    /// `third-party` or `unsigned-dev`.
+    pub tier: &'static str,
+    pub publisher: Option<String>,
+    /// SHA-256 hex of the key blob.
+    pub key: Option<String>,
+    /// The same key as `SHA256:<base64>` (the form `ssh-keygen -l` shows).
+    pub key_fingerprint: Option<String>,
+    pub generation: u64,
 }
 
 impl VerifiedCatalog {
+    pub(crate) fn with_origin(mut self, o: StoreOrigin) -> Self {
+        self.origin = Some(std::sync::Arc::new(o));
+        self
+    }
+    /// The registry or store that admitted this catalog.
+    pub fn registry(&self) -> &'static str {
+        self.origin
+            .as_ref()
+            .map(|o| o.tier)
+            .unwrap_or("first-party")
+    }
+    pub fn origin(&self) -> Option<&StoreOrigin> {
+        self.origin.as_deref()
+    }
+    /// The end of a result's provenance line: `registry=first-party` for a
+    /// first-party catalog (unchanged), else the tier, publisher and key.
+    pub fn registry_note(&self) -> String {
+        match self.origin.as_deref() {
+            None => "registry=first-party".to_string(),
+            Some(o) => {
+                let mut s = format!("registry={}", o.tier);
+                if let Some(p) = &o.publisher {
+                    s.push_str(&format!(" publisher={}", p));
+                }
+                if let Some(k) = &o.key_fingerprint {
+                    s.push_str(&format!(" key={}", k));
+                }
+                s.push_str(&format!(" store_generation={}", o.generation));
+                s
+            }
+        }
+    }
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -1320,6 +1369,7 @@ pub(crate) fn verify_catalog_core(
         version: c.version,
         sha256: sha256.to_string(),
         ops,
+        origin: None,
     })
 }
 

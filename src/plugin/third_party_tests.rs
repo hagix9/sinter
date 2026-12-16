@@ -373,11 +373,15 @@ fn load_recording(f: &Fx, enabled: &[PluginRef]) -> (Result<PluginSet>, Vec<Stri
     (res, opened)
 }
 
-/// PIN-1 (pre-G behaviour): a plugin pinned only in a root-level
-/// `third-party.toml` (proposed schema, with its files in place) is refused
-/// as "not trusted (no entry in the trust file)"; the loader reads only
-/// `trust.toml`. Expected to change at stage S4 (the loader's third-party
-/// tier admits a full four-part match), an intended change.
+/// PIN-1, changed at stage S4 as planned (G-IMPL-PLAN-R4 §3): the loader
+/// now reads a root-level `third-party.toml`. This one is the R4 draft of
+/// the schema without the fields the accepted store requires (`added_at`,
+/// `manifest_sha256`, ...) and with its files outside `third-party/`, so
+/// the store is refused as a whole (I-4) and the plugin with it; the
+/// `trust.toml` plugin of the same root still loads and no third-party data
+/// file is opened for it. Before S4 the refusal was "not trusted (no entry
+/// in the trust file)" and only `trust.toml` was opened. The admission of a
+/// complete store is tested in `tier_tests`.
 #[test]
 fn g_pin1_a_plugin_pinned_only_in_third_party_toml_is_not_trusted() {
     let f = acme_root();
@@ -395,24 +399,29 @@ fn g_pin1_a_plugin_pinned_only_in_third_party_toml_is_not_trusted() {
 
     let (res, opened) = load_recording(&f, &[r("example_sebool", "0.1.0")]);
     let Err(e) = res else {
-        panic!("a plugin pinned only in third-party.toml must be refused today");
+        panic!("an incomplete third-party.toml must refuse its plugin");
     };
     assert_eq!(e.kind, crate::error::ErrorKind::Schema, "{}", e.message);
     assert!(
-        e.message
-            .contains("plugin example_sebool@0.1.0 is not trusted (no entry in the trust file)"),
+        e.message.contains(
+            "plugin example_sebool@0.1.0 is not trusted: plugin trust store: third-party.toml: invalid format"
+        ),
         "{}",
         e.message
     );
-    assert_eq!(opened, ["trust.toml"]);
+    assert_eq!(opened, ["third-party.toml", "trust.toml"]);
 
     // The plugin `trust.toml` pins still loads next to it, unchanged.
     let (res, opened) = load_recording(&f, &[r("acme_fw", "1.0.0")]);
     res.expect("trust.toml path unchanged");
-    assert!(
-        opened.iter().all(|n| !n.contains("third-party")),
-        "{:?}",
-        opened
+    assert_eq!(
+        opened,
+        [
+            "third-party.toml",
+            "trust.toml",
+            "acme_fw-1.0.0.plugin.toml",
+            "firewalld-0.2.0.catalog.toml"
+        ]
     );
 }
 
