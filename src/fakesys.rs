@@ -1990,6 +1990,11 @@ pub struct FakeAccounts {
     /// reached the target, the local group named second is gone (removed by
     /// someone else), whatever the command itself returns.
     pub group_vanishes_after: Option<(String, String)>,
+    /// v1.19.0 R6 (GA-M01): the local groups named here are gone (removed
+    /// by someone else) right after a `gpasswd -d` for that group returned
+    /// success, so the run's own command succeeded but the group does not
+    /// exist when the run re-observes it.
+    pub groups_vanish_after_removal: BTreeSet<String>,
     /// Stored shadow password fields by user name (what `getent -s files
     /// shadow` shows after the name). A local user without an entry has
     /// `initial_shadow`.
@@ -2034,6 +2039,7 @@ impl Default for FakeAccounts {
             files_lookup_fails: None,
             lookups_fail_after: None,
             group_vanishes_after: None,
+            groups_vanish_after_removal: BTreeSet::new(),
             shadows: BTreeMap::new(),
             initial_shadow: "!".to_string(),
             no_shadow_users: BTreeSet::new(),
@@ -2426,6 +2432,13 @@ impl FakeAccounts {
             "gpasswd" => self.gpasswd(args),
             _ => self.userdel(args),
         };
+        if prog == "gpasswd" && result.is_success() {
+            if let Some(g) = args.last() {
+                if self.groups_vanish_after_removal.contains(g) {
+                    self.groups.retain(|x| &x.name != g);
+                }
+            }
+        }
         if self.fail_after_effect.contains(prog) && result.is_success() {
             return Some(out(
                 1,

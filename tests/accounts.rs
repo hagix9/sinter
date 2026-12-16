@@ -2403,6 +2403,193 @@ fn m03_r3_a_vanished_group_is_not_claimed_as_this_runs_change() {
     );
 }
 
+/// R6 GA-M01: the apply text and JSON of resource `id`.
+fn ga_m01_rendered(rep: &RunReport) -> (String, String) {
+    let mut out = Vec::new();
+    for fmt in [
+        sinter::output::OutputFormat::Text,
+        sinter::output::OutputFormat::Json,
+    ] {
+        let ro = sinter::output::RenderOptions {
+            verbose: true,
+            format: fmt,
+            color: false,
+        };
+        let mut b = Vec::new();
+        sinter::output::render_apply(rep, &ro, &mut b).unwrap();
+        out.push(String::from_utf8_lossy(&b).into_owned());
+    }
+    (out.remove(0), out.remove(0))
+}
+
+const GA_M01_NOT_ATTRIBUTED: &str =
+    "no longer exist, so their removal is not attributed to this run";
+
+/// R6 GA-M01: gpasswd -d succeeded, then the only listed group was removed
+/// by someone else. The run converges (verified: the user is in no listed
+/// group) but cannot prove the change was its own: `possible`, never
+/// `changed`, in the result, the TEXT and the JSON. No retry, no re-add.
+#[test]
+fn r6_ga_m01_the_only_group_vanishing_after_success_is_possible() {
+    let r = recipe(
+        "ga-m01-one",
+        &user("u", "app", "      groups_absent: [ga]\n", ""),
+    );
+    let mut t = ga3();
+    t.accounts.groups_vanish_after_removal.insert("ga".into());
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep), ["/usr/bin/gpasswd -d app ga"]);
+    let u = find(&rep, "u");
+    assert_eq!(u.execution, Execution::Succeeded);
+    assert_eq!(
+        u.verification,
+        Verification::Verified,
+        "convergence is kept"
+    );
+    assert_eq!(u.change, Change::Possible, "attribution is not proven");
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [obs("ga", "succeeded", "not_member")]
+    );
+    assert!(
+        u.notes.iter().any(|n| n.contains(GA_M01_NOT_ATTRIBUTED)),
+        "{:?}",
+        u.notes
+    );
+    assert!(
+        !u.notes.iter().any(|n| n.contains("was removed")),
+        "{:?}",
+        u.notes
+    );
+    assert_eq!(
+        json_change_status(&rep, "u"),
+        ("possible".to_string(), "success".to_string())
+    );
+    let (text, json) = ga_m01_rendered(&rep);
+    assert!(
+        text.contains("POSSIBLE") && !text.contains("CHANGED"),
+        "{}",
+        text
+    );
+    assert!(
+        json.contains("\"possible\"") && !json.contains("\"changed\""),
+        "{}",
+        json
+    );
+}
+
+/// R6 GA-M01: every listed group vanished after its successful removal.
+#[test]
+fn r6_ga_m01_all_groups_vanishing_after_success_is_possible() {
+    let r = recipe(
+        "ga-m01-all",
+        &user("u", "app", "      groups_absent: [ga, gb, gc]\n", ""),
+    );
+    let mut t = ga3();
+    for g in ["ga", "gb", "gc"] {
+        t.accounts.groups_vanish_after_removal.insert(g.into());
+    }
+    let rep = apply(&r, t);
+    assert_eq!(account_cmds(&rep).len(), 3, "no retry and no re-add");
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Verified);
+    assert_eq!(u.change, Change::Possible);
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("3 group(s) no longer exist")),
+        "{:?}",
+        u.notes
+    );
+    assert_eq!(json_change_status(&rep, "u").0, "possible");
+}
+
+/// R6 GA-M01: one group vanished, the other is still a local group without
+/// the user: the observed removal is the run's change (`changed`), and the
+/// vanished one is still not attributed.
+#[test]
+fn r6_ga_m01_a_vanished_group_beside_an_observed_removal_is_changed() {
+    let r = recipe(
+        "ga-m01-mixed",
+        &user("u", "app", "      groups_absent: [ga, gb]\n", ""),
+    );
+    let mut t = ga3();
+    t.accounts.groups_vanish_after_removal.insert("ga".into());
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Verified);
+    assert_eq!(u.change, Change::Changed);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [
+            obs("ga", "succeeded", "not_member"),
+            obs("gb", "succeeded", "not_member"),
+        ]
+    );
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("1 group(s) no longer exist")),
+        "{:?}",
+        u.notes
+    );
+    assert_eq!(json_change_status(&rep, "u").0, "changed");
+}
+
+/// R6 GA-M01: the groups vanished, but a usermod (another account change)
+/// also ran and was verified: the account was changed by the run.
+#[test]
+fn r6_ga_m01_another_account_change_keeps_changed() {
+    let r = recipe("ga-m01-usermod", &user("u", "app", GA3, ""));
+    let mut t = ga3();
+    for g in ["ga", "gb", "gc"] {
+        t.accounts.groups_vanish_after_removal.insert(g.into());
+    }
+    let rep = apply(&r, t);
+    assert_eq!(
+        account_cmds(&rep).last().map(String::as_str),
+        Some("/usr/sbin/usermod -s /usr/sbin/nologin app")
+    );
+    let u = find(&rep, "u");
+    assert_eq!(u.verification, Verification::Verified);
+    assert_eq!(u.change, Change::Changed);
+    assert!(
+        u.notes
+            .iter()
+            .any(|n| n.contains("3 group(s) no longer exist")),
+        "{:?}",
+        u.notes
+    );
+}
+
+/// R6 GA-M01: the same on a sensitive resource keeps every name out of the
+/// result, the TEXT and the JSON.
+#[test]
+fn r6_ga_m01_a_sensitive_resource_withholds_names() {
+    let body = "  - id: u\n    type: user\n    sensitive: true\n    with:\n      name: topsecretname\n      groups_absent: [secretgrpa]\n";
+    let r = recipe("ga-m01-sens", body);
+    let mut t = gfake()
+        .with_group("secretgrpa", 30)
+        .with_user("topsecretname", 990, 990, "/h", "/bin/sh")
+        .with_membership("secretgrpa", "topsecretname");
+    t.accounts
+        .groups_vanish_after_removal
+        .insert("secretgrpa".into());
+    let rep = apply(&r, t);
+    let u = find(&rep, "u");
+    assert_eq!(u.change, Change::Possible);
+    assert_eq!(
+        ga_observation(&rep, "u").unwrap(),
+        [obs("<redacted>", "succeeded", "not_member")]
+    );
+    let leaks = |s: &str| s.contains("topsecretname") || s.contains("secretgrp");
+    let shown = format!("{:?} {:?}", u.reason, u.notes);
+    assert!(!leaks(&shown), "{}", shown);
+    let (text, json) = ga_m01_rendered(&rep);
+    assert!(!leaks(&text), "{}", text);
+    assert!(!leaks(&json), "{}", json);
+}
+
 #[test]
 fn m03_a_failed_reobservation_is_unknown_and_claims_no_removal() {
     let r = recipe("m03-unknown", &user("u", "app", GA3, ""));

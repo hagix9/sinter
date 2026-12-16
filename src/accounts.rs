@@ -2555,8 +2555,21 @@ impl Engine {
         }
         // M-03: "removed" only when verified; otherwise the command result
         // and the re-observed membership per group.
+        // R6 GA-M01: convergence (verified) and attribution are decided
+        // apart. A verified run claims the removals as its change only when
+        // every group it removed the user from is still observed as a local
+        // group; a group that vanished (or cannot be looked up) after a
+        // successful gpasswd -d goes through the same attribution as a
+        // failed run, so a removal the run cannot prove is not claimed.
         if !removed.is_empty() {
-            if r.verification == Verification::Verified {
+            let attributable = r.verification == Verification::Verified
+                && removed.iter().all(|g| {
+                    matches!(
+                        lookup_group(&mut self.fs, g, sensitive),
+                        Ok(Lookup::Local(_))
+                    )
+                });
+            if attributable {
                 r.notes.push(removed_note(&removed, sensitive));
             } else {
                 r.notes.push(gpasswd_note(&removed, sensitive, false));
