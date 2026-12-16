@@ -960,3 +960,175 @@ fn the_undo_never_removes_what_it_did_not_place() {
         assert!(e.loads("0.1.0", false).is_err(), "{}", case);
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-N03: a temporary name that cannot be removed again.
+// ---------------------------------------------------------------------------
+
+/// G1-N03: when the temporary name of a placed file cannot be removed, the
+/// command says so apart from its outcome (the file itself is published),
+/// the leftover is never removed by a later command, and `verify` lists it
+/// as `orphan-temp` (also inside a package directory and beside the store
+/// files). A leftover after the link is a second hard link of the new file:
+/// where the stored manifest is concerned, `verify` refuses it.
+#[test]
+fn a_temporary_file_left_behind_is_reported_and_kept() {
+    let k = key("p");
+    let e = env_with(&k);
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    super::super::protect::hooks::fail_at(&["unlink-temp:example_sebool-0.1.0.catalog.toml"]);
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    super::super::protect::hooks::clear();
+    // the install itself took effect
+    assert_eq!(
+        (rep.result, rep.exit_code()),
+        ("installed", 0),
+        "{:?}",
+        rep.messages
+    );
+    assert!(e.loads("0.1.0", false).is_ok());
+    assert_eq!(
+        rep.messages
+            .iter()
+            .filter(|m| m.0.contains(
+                "temporary name of example_sebool-0.1.0.catalog.toml could not be removed"
+            ))
+            .count(),
+        1,
+        "{:?}",
+        rep.messages
+    );
+    let list = |rel: &str| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(e.r.root.join(rel))
+            .unwrap()
+            .map(|x| x.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        v.sort();
+        v
+    };
+    let in_cats = list("third-party/catalogs");
+    assert_eq!(in_cats.len(), 1);
+    // a temporary name inside a package directory is orphan-temp as well
+    let pkg_tmp = "third-party/packages/example_sebool-0.1.0/.sinter-plugin.toml.tmp-1-00000000";
+    e.r.put(pkg_tmp, b"x");
+    let mut f = findings(&e);
+    f.sort();
+    assert_eq!(
+        f,
+        vec![
+            format!("orphan-temp third-party/catalogs/{}", in_cats[0]),
+            format!("orphan-temp {}", pkg_tmp),
+        ]
+    );
+    // a later remove never removes them (they are not recorded files); it
+    // commits, and keeps the catalog that has a second link (partial)
+    let rep = store_cmd(
+        &e,
+        &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+        "removed",
+    );
+    assert_eq!(
+        (rep.result, rep.exit_code()),
+        ("partial", 5),
+        "{:?}",
+        rep.messages
+    );
+    assert!(e.r.store().package.is_empty());
+    assert!(e.exists("third-party/catalogs/example_sebool-0.1.0.catalog.toml"));
+    assert_eq!(list("third-party/catalogs"), in_cats);
+    assert!(e.exists(pkg_tmp));
+    // temporary files of the store file are reported too
+    e.r.put(".third-party.toml.tmp-1-00000000", b"x");
+    e.r.put(".third-party.toml.prev.tmp-1-00000000", b"x");
+    e.r.put(".trust.toml.tmp-1-00000000", b"x"); // first-party: not a store temp
+    let f = findings(&e);
+    assert!(
+        f.contains(&"orphan-temp .third-party.toml.tmp-1-00000000".to_string()),
+        "{:?}",
+        f
+    );
+    assert!(
+        f.contains(&"orphan-temp .third-party.toml.prev.tmp-1-00000000".to_string()),
+        "{:?}",
+        f
+    );
+    assert!(!f.iter().any(|x| x.contains("trust.toml")), "{:?}", f);
+
+    // the stored manifest with a leftover second link: verify refuses it
+    let e = env_with(&k);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    super::super::protect::hooks::fail_at(&["unlink-temp:sinter-plugin.toml"]);
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    super::super::protect::hooks::clear();
+    assert_eq!(rep.result, "installed", "{:?}", rep.messages);
+    let v = stores_report(&e.spec(), false, true, Path::new(KEYGEN)).unwrap();
+    assert_eq!(v.plugins[0].status, "signature-invalid", "{:?}", v);
+    assert!(
+        v.plugins[0]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("more than one hard link")),
+        "{:?}",
+        v
+    );
+    assert!(
+        v.findings.iter().any(|f| f.starts_with(
+            "orphan-temp third-party/packages/example_sebool-0.1.0/.sinter-plugin.toml.tmp-"
+        )),
+        "{:?}",
+        v.findings
+    );
+}
+
+/// G1-N03: before the commit, a file whose temporary name was left behind
+/// has two hard links, so the undo refuses to remove it (it cannot prove
+/// the second name is not someone else's); both stay, the result is
+/// `partial` (exit 5), never `refused` ("nothing was changed"), and verify
+/// lists them.
+#[test]
+fn a_temporary_file_left_behind_makes_a_failed_command_partial() {
+    let k = key("p");
+    let e = env_with(&k);
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    super::super::protect::hooks::fail_at(&[
+        "unlink-temp:example_sebool-0.1.0.catalog.toml",
+        &format!("sync-after-link:{}", signature_name(&k.fp)),
+    ]);
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    super::super::protect::hooks::clear();
+    assert_eq!(
+        (rep.result, rep.exit_code()),
+        ("partial", 5),
+        "{:?}",
+        rep.messages
+    );
+    assert!(
+        rep.messages
+            .iter()
+            .any(|m| m.0.contains("could not undo")
+                && m.0.contains("example_sebool-0.1.0.catalog.toml")),
+        "{:?}",
+        rep.messages
+    );
+    // the other placed files were taken back; the store is unchanged
+    assert!(!e.exists("third-party/plugins"));
+    assert!(!e.exists("third-party/packages"));
+    assert_eq!(e.r.store().generation, 1);
+    let mut f = findings(&e);
+    f.sort();
+    assert_eq!(f.len(), 2, "{:?}", f);
+    assert_eq!(
+        f[0],
+        "orphan-file third-party/catalogs/example_sebool-0.1.0.catalog.toml"
+    );
+    assert!(
+        f[1].starts_with(
+            "orphan-temp third-party/catalogs/.example_sebool-0.1.0.catalog.toml.tmp-"
+        ),
+        "{:?}",
+        f
+    );
+}

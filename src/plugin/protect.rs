@@ -475,12 +475,20 @@ mod imp {
         /// Write `bytes` to a new temporary file of this directory (mode
         /// 0600, checked on its descriptor) and fsync it. Returns its name.
         fn write_temp(&self, name: &str, bytes: &[u8]) -> Result<String> {
-            self.write_temp_ident(name, bytes).map(|(t, _)| t)
+            self.write_temp_ident(name, bytes, &mut None)
+                .map(|(t, _)| t)
         }
 
         /// [`Self::write_temp`], also returning the (device, inode) of the
-        /// new file, read from its own descriptor.
-        fn write_temp_ident(&self, name: &str, bytes: &[u8]) -> Result<(String, (u64, u64))> {
+        /// new file, read from its own descriptor. When the write fails and
+        /// the temporary file cannot be removed again, its name is put in
+        /// `left` (G1-N03: reported, never removed later by guesswork).
+        fn write_temp_ident(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            left: &mut Option<String>,
+        ) -> Result<(String, (u64, u64))> {
             use std::io::Write;
             let tmp = format!(".{}.tmp-{}-{:08x}", name, pid(), temp_nonce());
             let shown = format!("{}/{}", self.shown, tmp);
@@ -512,7 +520,9 @@ mod imp {
             match result {
                 Ok(id) => Ok((tmp, id)),
                 Err(e) => {
-                    let _ = self.unlink(&tmp);
+                    if self.unlink_temp(name, &tmp).is_err() {
+                        *left = Some(tmp);
+                    }
                     Err(e)
                 }
             }
@@ -546,7 +556,7 @@ mod imp {
             let shown = format!("{}/{}", self.shown, name);
             let c = cname(name, &shown).map_err(WriteFailure::before)?;
             let (tmp, id) = self
-                .write_temp_ident(name, bytes)
+                .write_temp_ident(name, bytes, &mut out.leftover_temp)
                 .map_err(WriteFailure::before)?;
             let ct = cname(&tmp, &shown).map_err(WriteFailure::before)?;
             // SAFETY: valid names, both relative to the owned descriptor.
@@ -570,7 +580,16 @@ mod imp {
                     refuse(format!("{}: cannot create: {}", shown, e.kind()))
                 })
             };
-            let _ = self.unlink(&tmp);
+            // The temporary name goes whether or not the link was made. When
+            // it cannot be removed, that is reported apart from the outcome
+            // of the link (G1-N03): the new file is published (or not)
+            // either way. After a link the leftover is a second name of the
+            // new file (two hard links: readers that refuse linked files, and
+            // the undo, then refuse it); `sinter plugin verify` lists the
+            // name as orphan-temp. Nothing removes it later.
+            if self.unlink_temp(name, &tmp).is_err() {
+                out.leftover_temp = Some(tmp);
+            }
             linked.map_err(WriteFailure::before)?;
             hook(&format!("sync-after-link:{}", name))
                 .and_then(|_| self.sync())
@@ -612,6 +631,15 @@ mod imp {
             hook(&format!("sync-after-rename:{}", name))
                 .and_then(|_| self.sync())
                 .map_err(WriteFailure::after)
+        }
+
+        /// Remove the temporary file `tmp` made for `name` (test builds can
+        /// make it fail at `unlink-temp:<name>`).
+        fn unlink_temp(&self, name: &str, tmp: &str) -> std::io::Result<()> {
+            if hook(&format!("unlink-temp:{}", name)).is_err() {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            self.unlink(tmp)
         }
 
         fn unlink(&self, name: &str) -> std::io::Result<()> {
@@ -876,10 +904,15 @@ mod imp {
     }
 
     /// What [`TrustedDir::place_new_file_at`] made: the (device, inode) of
-    /// the new file once its name exists.
+    /// the new file once its name exists, and a temporary file left behind.
     #[derive(Debug, Default, Clone)]
     pub(crate) struct Placed {
         pub ident: Option<(u64, u64)>,
+        /// The temporary name of this call that could not be removed again
+        /// (in the same directory). After the link it is a second hard link
+        /// of the new file. No reader opens it by that name; it is reported,
+        /// never removed later.
+        pub leftover_temp: Option<String>,
     }
 
     /// A write that failed, and whether its change was already visible

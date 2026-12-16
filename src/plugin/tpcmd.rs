@@ -1677,6 +1677,15 @@ fn execute(
                 let d = make_path(&root, &spec.path, &f.dir, &mut undo, &mut r)?;
                 let mut placed = protect::Placed::default();
                 let res = d.place_new_file_at(&f.name, &f.bytes, &mut placed);
+                if let Some(t) = &placed.leftover_temp {
+                    r.messages.push(Message(format!(
+                        "{}/{}: the temporary name of {} could not be removed (if {} was created, this is a second hard link of it, which `sinter plugin verify` and the undo refuse); it is not part of the store, no reader opens it by this name, and `sinter plugin verify` lists it as orphan-temp (remove it yourself)",
+                        f.dir.join("/"),
+                        t,
+                        f.name,
+                        f.name
+                    )));
+                }
                 let published = match &res {
                     Ok(()) => true,
                     Err(w) => w.published,
@@ -2406,8 +2415,14 @@ fn reverify_signature(spec: &RootSpec, store: &Store, p: &Pin, keygen: &Path) ->
     Ok(())
 }
 
-/// Files in the store data directories that no pin names, temporary names,
-/// and an unreadable `.prev`.
+/// A temporary name of `TrustedDir::write_temp` (`.<name>.tmp-<pid>-<nonce>`).
+fn is_temp_name(name: &str) -> bool {
+    name.starts_with('.') && name.contains(".tmp-")
+}
+
+/// Files in the store data directories that no pin names, temporary names
+/// (also in the package directories and beside the store files), and an
+/// unreadable `.prev`.
 fn orphans(spec: &RootSpec, state: &RootState, dev: bool) -> Result<Vec<String>> {
     let root = spec.open()?;
     let mut out = Vec::new();
@@ -2435,7 +2450,7 @@ fn orphans(spec: &RootSpec, state: &RootState, dev: bool) -> Result<Vec<String>>
             };
             for (name, e) in d.list()? {
                 let path = format!("{}/{}", dir.join("/"), name);
-                if name.starts_with('.') && name.contains(".tmp-") {
+                if is_temp_name(&name) {
                     out.push(format!("orphan-temp {}", path));
                 } else if sub == "packages" && e == Entry::Dir {
                     if !named.contains(&path) {
@@ -2445,7 +2460,9 @@ fn orphans(spec: &RootSpec, state: &RootState, dev: bool) -> Result<Vec<String>>
                     {
                         for (n2, _) in pd.list()? {
                             let p2 = format!("{}/{}", path, n2);
-                            if !named.contains(&p2) {
+                            if is_temp_name(&n2) {
+                                out.push(format!("orphan-temp {}", p2));
+                            } else if !named.contains(&p2) {
                                 out.push(format!("orphan-file {}", p2));
                             }
                         }
@@ -2460,6 +2477,20 @@ fn orphans(spec: &RootSpec, state: &RootState, dev: bool) -> Result<Vec<String>>
             Kind::Dev => open_path(&root, &[DEV_DIR.to_string()])?,
         };
         if let Some(sd) = sdir {
+            // Temporary files of the store file and its `.prev` (a commit
+            // whose temporary name could not be removed again, G1-N03).
+            let shown_dir = match kind {
+                Kind::ThirdParty => String::new(),
+                Kind::Dev => format!("{}/", DEV_DIR),
+            };
+            for (name, _) in sd.list()? {
+                if is_temp_name(&name)
+                    && (name.starts_with(&format!(".{}.tmp-", kind.file()))
+                        || name.starts_with(&format!(".{}.tmp-", kind.prev())))
+                {
+                    out.push(format!("orphan-temp {}{}", shown_dir, name));
+                }
+            }
             if sd.entry(kind.prev())? == Entry::File {
                 let ok = sd
                     .read_file_nolink(kind.prev(), verify::MAX_FILE_BYTES)
