@@ -906,3 +906,74 @@ fn install_never_adopts_records_that_no_pin_names() {
     let adm = admit(&s, Kind::ThirdParty, ID, "0.1.0").unwrap().unwrap();
     assert!(adm.grant.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-N09: the public key file argument.
+// ---------------------------------------------------------------------------
+
+/// G1-N09: `publisher add` with a FIFO (no writer), a directory or a device
+/// as the key file is refused at once, never blocked waiting for a writer;
+/// a regular file larger than 16 KiB is refused before it is read.
+#[test]
+fn publisher_add_never_blocks_on_a_fifo_or_reads_a_non_regular_file() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let e = env();
+    let fifo = e.work.path().join("key.pub");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let (tx, rx) = mpsc::channel();
+    let (root, boundary, f2) = (e.r.root.clone(), e.r.boundary.clone(), fifo.clone());
+    std::thread::spawn(move || {
+        let spec = RootSpec {
+            path: root,
+            boundary: Some(boundary),
+        };
+        let r = plan_publisher_key(&spec, PUBLISHER, &f2, None, false, false, false, None)
+            .map(|_| ())
+            .map_err(|x| x.message);
+        let _ = tx.send(r);
+    });
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    if got.is_err() {
+        // release the blocked open (a writer appears), then fail
+        let _ = std::fs::OpenOptions::new().write(true).open(&fifo);
+        panic!("publisher add blocked on a FIFO");
+    }
+    let m = got.unwrap().unwrap_err();
+    assert!(m.contains("not a regular file"), "{}", m);
+    // a directory and a device: refused as well
+    for p in [e.work.path().to_path_buf(), PathBuf::from("/dev/null")] {
+        let m = msg(plan_publisher_key(
+            &e.spec(),
+            PUBLISHER,
+            &p,
+            None,
+            false,
+            false,
+            false,
+            None,
+        ));
+        assert!(
+            m.contains("not a regular file") || m.contains("Directory") || m.contains("directory"),
+            "{}: {}",
+            p.display(),
+            m
+        );
+    }
+    // a regular file over 16 KiB
+    let big = e.work.path().join("big.pub");
+    std::fs::write(&big, vec![b'a'; 16 * 1024 + 1]).unwrap();
+    let m = msg(plan_publisher_key(
+        &e.spec(),
+        PUBLISHER,
+        &big,
+        None,
+        false,
+        false,
+        false,
+        None,
+    ));
+    assert!(m.contains("larger than 16 KiB"), "{}", m);
+}

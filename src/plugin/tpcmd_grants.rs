@@ -187,15 +187,29 @@ pub fn plan_permit(
 // ---------------------------------------------------------------------------
 
 /// Read a one-line OpenSSH public key file (≤16 KiB, a regular file).
+///
+/// Opened with `O_NONBLOCK`, so that a FIFO (or a device) named here never
+/// blocks the command waiting for a writer (G1-N09); the type and size are
+/// then checked on the opened descriptor before anything is read. (A
+/// symbolic link to a key file is followed: the path is the operator's own
+/// argument.)
 fn read_pubkey_file(path: &Path) -> Result<(String, String)> {
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
     let shown = path.to_string_lossy().escape_debug().to_string();
-    let f = std::fs::File::open(path).map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
     let md = f
         .metadata()
         .map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
     if !md.is_file() {
         return Err(refuse(format!("{}: not a regular file", shown)));
+    }
+    if md.len() > 16 * 1024 {
+        return Err(refuse(format!("{}: larger than 16 KiB", shown)));
     }
     let mut buf = Vec::new();
     f.take(16 * 1024 + 1)
