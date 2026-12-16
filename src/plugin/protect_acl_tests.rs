@@ -307,11 +307,14 @@ use super::protect::macos_acl::{
 };
 use std::os::fd::AsRawFd;
 
+/// One call of `next`: (step, tag, mask).
+type FakeStep = (Step, Result<i32, i32>, Result<u64, i32>);
+
 #[derive(Clone)]
 struct Fake {
     open: Result<bool, i32>,
     /// One per call of `next`: (step, tag, mask).
-    steps: Vec<(Step, Result<i32, i32>, Result<u64, i32>)>,
+    steps: Vec<FakeStep>,
     at: usize,
 }
 
@@ -333,18 +336,13 @@ impl Api for Fake {
     }
 }
 
-fn fake(
-    open: Result<bool, i32>,
-    steps: Vec<(Step, Result<i32, i32>, Result<u64, i32>)>,
-) -> Result<(), String> {
+fn fake(open: Result<bool, i32>, steps: Vec<FakeStep>) -> Result<(), String> {
     macos_acl::check_with(&mut Fake { open, steps, at: 0 }, -1)
 }
 
-const ALLOW_READ: (Step, Result<i32, i32>, Result<u64, i32>) =
-    (Step::Entry, Ok(ACL_EXTENDED_ALLOW), Ok(1 << 1));
-const DENY_ALL: (Step, Result<i32, i32>, Result<u64, i32>) =
-    (Step::Entry, Ok(ACL_EXTENDED_DENY), Ok(u64::MAX));
-const END: (Step, Result<i32, i32>, Result<u64, i32>) = (Step::End, Ok(0), Ok(0));
+const ALLOW_READ: FakeStep = (Step::Entry, Ok(ACL_EXTENDED_ALLOW), Ok(1 << 1));
+const DENY_ALL: FakeStep = (Step::Entry, Ok(ACL_EXTENDED_DENY), Ok(u64::MAX));
+const END: FakeStep = (Step::End, Ok(0), Ok(0));
 
 #[test]
 fn r8_the_documented_end_is_the_only_normal_end() {
