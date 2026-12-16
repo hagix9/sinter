@@ -291,6 +291,12 @@ areas = ["network"]
 globs = ["src/plugin/**", "plugins/**"]
 areas = ["plugin"]
 
+# v1.19.0 G-1 S1: the SSHSIG verification moved out of src/operate (tunnel approvals) and is
+# now shared by the operate approvals and the third-party plugin signatures.
+[[path]]
+globs = ["src/sshsig.rs"]
+areas = ["tunnel", "plugin"]
+
 [[path]]
 globs = ["src/discover.rs"]
 areas = ["discover"]
