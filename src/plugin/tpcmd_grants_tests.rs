@@ -597,3 +597,312 @@ fn update_shows_added_removed_and_reclassified_operations() {
     assert!(ch.contains(&"- op selinux_enabled".to_string()), "{:?}", ch);
     assert!(plan.report().allowed_mutate.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-N01 / G1-M04 / G1-M08: no command turns an inconsistent or
+// unpinned approval record into a valid grant.
+// ---------------------------------------------------------------------------
+
+fn changed_on(c: String) -> String {
+    c.replace(
+        "\"{boolean}\", \"on\"]\ntimeout_secs = 120",
+        "\"{boolean}\", \"on\"]\ntimeout_secs = 90",
+    )
+}
+
+/// The definition digest of `op` in catalog text `cat`.
+fn op_digest(cat: &str, op: &str) -> String {
+    let c: super::super::format::CatalogFile =
+        super::super::verify::parse(cat.as_bytes(), "catalog").unwrap();
+    def_sha256(c.op.iter().find(|o| o.id == op).unwrap())
+}
+
+/// 0.1.0 installed with `set_on_persistent` allowed, then `edit` applied to
+/// the store.
+fn installed_then(k: &Key, edit: &dyn Fn(&mut Store)) -> Env {
+    let e = env_with(k);
+    let mut r = req(&e.pkg("0.1.0", Some(k), &|c| c));
+    r.allow_mutate = vec!["set_on_persistent".into()];
+    assert_eq!(install(&e, &r).result, "installed");
+    let mut s = e.r.store();
+    edit(&mut s);
+    write_store(&e.r, &s);
+    e
+}
+
+/// G1-M04: `update --keep-mutate` carries an operation only from an
+/// installed grant the loader admits and that agrees with the installed
+/// catalog, from the same publisher and key, with the same definition in
+/// the new catalog. Every inconsistency refuses the plan; nothing is
+/// carried silently and nothing inconsistent becomes a new grant.
+#[test]
+fn keep_mutate_never_carries_an_inconsistent_grant() {
+    let k = key("p");
+    let k2 = key("q");
+    let (new_cat, _) = sample_at("0.2.0");
+    let new_on = op_digest(&changed_on(new_cat), "set_on_persistent");
+    type Edit = Box<dyn Fn(&mut Store)>;
+    let cases: Vec<(&str, Edit, &str)> = vec![
+        (
+            "duplicate grant",
+            Box::new(|s: &mut Store| {
+                let g = s.mutate_grant[0].clone();
+                s.mutate_grant.push(g);
+            }),
+            "more than one mutate grant",
+        ),
+        (
+            "duplicate approval",
+            Box::new(|s: &mut Store| {
+                let a = s.catalog_approval[0].clone();
+                s.catalog_approval.push(a);
+            }),
+            "more than one catalog approval",
+        ),
+        (
+            // the recorded digest is not the installed definition's, but it is
+            // the new catalog's: before R6 it was carried as a valid grant
+            "digest of another definition",
+            Box::new(move |s: &mut Store| s.mutate_grant[0].ops[0].def_sha256 = new_on.clone()),
+            "definition of granted operation set_on_persistent changed",
+        ),
+        (
+            "grant of another catalog digest",
+            Box::new(|s: &mut Store| s.mutate_grant[0].catalog_sha256 = "a".repeat(64)),
+            "mutate grant does not match",
+        ),
+        (
+            "grant of an observe operation",
+            Box::new(|s: &mut Store| s.mutate_grant[0].ops[0].op = "boolean_value".into()),
+            "not a mutate operation",
+        ),
+        (
+            "approved programs differ",
+            Box::new(|s: &mut Store| s.catalog_approval[0].programs.pop().map(|_| ()).unwrap()),
+            "approved programs differ",
+        ),
+        (
+            "pin's publisher does not own the key",
+            Box::new(|s: &mut Store| s.package[0].publisher = "other-dev".into()),
+            "publisher",
+        ),
+    ];
+    for (what, edit, why) in cases {
+        let e = installed_then(&k, &*edit);
+        let before = e.r.bytes(STORE);
+        let mut u = InstallRequest::new(e.pkg("0.2.0", Some(&k), &changed_on), true);
+        u.keep_mutate = true;
+        let m = msg(plan_install(&e.spec(), &u));
+        assert!(m.contains(why), "{}: {}", what, m);
+        assert!(
+            m.contains("--keep-mutate") || what.starts_with("pin's publisher"),
+            "{}: {}",
+            what,
+            m
+        );
+        assert_eq!(e.r.bytes(STORE), before, "{}", what);
+    }
+    // a revoked key: refused (the new package's signature already is)
+    let e = installed_then(&k, &|s| s.publisher_key[0].state = KeyState::Revoked);
+    let mut u = InstallRequest::new(e.pkg("0.2.0", Some(&k), &|c| c), true);
+    u.keep_mutate = true;
+    assert!(msg(plan_install(&e.spec(), &u)).contains("revoked"));
+    // another key (even of the same publisher): refused (R4-D2)
+    let e = installed_then(&k, &|s| {
+        s.publisher_key.push(pk(PUBLISHER, &k2, KeyState::Active))
+    });
+    let mut u = InstallRequest::new(e.pkg("0.2.0", Some(&k2), &|c| c), true);
+    u.keep_mutate = true;
+    assert!(msg(plan_install(&e.spec(), &u)).contains("R4-D2"));
+    // consistent: carried only with the same definition; an explicit
+    // --allow-mutate is an approval, not an inheritance
+    let e = installed_then(&k, &|_| {});
+    let mut u = InstallRequest::new(e.pkg("0.2.0", Some(&k), &changed_on), true);
+    u.keep_mutate = true;
+    let plan = plan_install(&e.spec(), &u).unwrap();
+    assert!(
+        plan.report().carried_mutate.is_empty(),
+        "the definition changed"
+    );
+    let e = installed_then(&k, &|_| {});
+    let mut u = InstallRequest::new(e.pkg("0.2.0", Some(&k), &|c| c), true);
+    u.keep_mutate = true;
+    assert_eq!(
+        plan_install(&e.spec(), &u).unwrap().report().carried_mutate,
+        ["set_on_persistent"]
+    );
+    u.allow_mutate = vec!["set_on_persistent".into()];
+    let plan = plan_install(&e.spec(), &u).unwrap();
+    assert!(plan.report().carried_mutate.is_empty());
+    assert_eq!(plan.report().allowed_mutate, ["set_on_persistent"]);
+    let rep = execute_install(&e.spec(), &u, &plan);
+    assert_eq!(rep.result, "updated", "{:?}", rep.messages);
+    let s = e.r.store();
+    let g = s
+        .mutate_grant
+        .iter()
+        .find(|g| g.version == "0.2.0")
+        .unwrap();
+    assert_eq!(g.granted_by, GrantedBy::Update);
+}
+
+/// G1-M08: permit adds to a grant only when the grant agrees with the
+/// installed catalog; it never rewrites recorded digests. unpermit keeps the
+/// operations it keeps exactly as recorded, so an inconsistent grant stays
+/// refused until `unpermit --all` removes it.
+#[test]
+fn permit_and_unpermit_never_rewrite_an_inconsistent_grant() {
+    let k = key("p");
+    let t = PluginRef {
+        id: ID.into(),
+        version: "0.1.0".into(),
+    };
+    let none: [String; 0] = [];
+    let off = ["set_off_persistent".to_string()];
+    let bad = |s: &mut Store| s.mutate_grant[0].ops[0].def_sha256 = "b".repeat(64);
+    // permit: refused, the store unchanged, the loader still refuses
+    let e = installed_then(&k, &bad);
+    assert!(e.loads("0.1.0", false).is_err());
+    let before = e.r.bytes(STORE);
+    let m = msg(plan_permit(&e.spec(), &t, false, true, &off, &none, false));
+    assert!(
+        m.contains("definition of granted operation set_on_persistent changed")
+            && m.contains("--all"),
+        "{}",
+        m
+    );
+    assert_eq!(e.r.bytes(STORE), before);
+    // other inconsistencies: refused too
+    for (what, edit) in [
+        (
+            "duplicate grant",
+            Box::new(|s: &mut Store| {
+                let g = s.mutate_grant[0].clone();
+                s.mutate_grant.push(g);
+            }) as Box<dyn Fn(&mut Store)>,
+        ),
+        (
+            "revoked key",
+            Box::new(|s: &mut Store| s.publisher_key[0].state = KeyState::Revoked),
+        ),
+        (
+            "another publisher",
+            Box::new(|s: &mut Store| s.package[0].publisher = "other-dev".into()),
+        ),
+        (
+            "approved programs differ",
+            Box::new(|s: &mut Store| {
+                s.catalog_approval[0].programs.pop();
+            }),
+        ),
+    ] {
+        let e = installed_then(&k, &*edit);
+        let before = e.r.bytes(STORE);
+        assert!(
+            plan_permit(&e.spec(), &t, false, true, &off, &none, false).is_err(),
+            "{}",
+            what
+        );
+        assert_eq!(e.r.bytes(STORE), before, "{}", what);
+    }
+    // unpermit of another operation keeps the bad record as it is
+    let e = installed_then(&k, &|s| {
+        s.mutate_grant[0].ops[0].def_sha256 = "b".repeat(64);
+        let (cat, _) = sample_at("0.1.0");
+        s.mutate_grant[0].ops.push(GrantedOp {
+            op: "set_off_persistent".into(),
+            def_sha256: op_digest(&cat, "set_off_persistent"),
+        });
+    });
+    let rep = store_cmd(
+        &e,
+        &|| plan_permit(&e.spec(), &t, false, false, &off, &none, false),
+        "unpermitted",
+    );
+    assert_eq!(rep.result, "unpermitted", "{:?}", rep.messages);
+    let s = e.r.store();
+    assert_eq!(s.mutate_grant[0].ops.len(), 1);
+    assert_eq!(s.mutate_grant[0].ops[0].def_sha256, "b".repeat(64));
+    assert!(e.loads("0.1.0", false).is_err(), "still inconsistent");
+    // unpermit --all removes it: the plugin loads again, audit only
+    let rep = store_cmd(
+        &e,
+        &|| plan_permit(&e.spec(), &t, false, false, &none, &none, true),
+        "unpermitted",
+    );
+    assert_eq!(rep.result, "unpermitted", "{:?}", rep.messages);
+    assert!(e.r.store().mutate_grant.is_empty());
+    assert!(e.loads("0.1.0", false).is_ok());
+    // a consistent grant: permit keeps the recorded digest and adds the new one
+    let e = installed_then(&k, &|_| {});
+    let rec = e.r.store().mutate_grant[0].ops[0].clone();
+    let rep = store_cmd(
+        &e,
+        &|| plan_permit(&e.spec(), &t, false, true, &off, &none, false),
+        "permitted",
+    );
+    assert_eq!(rep.result, "permitted", "{:?}", rep.messages);
+    let s = e.r.store();
+    assert!(s.mutate_grant[0].ops.contains(&rec));
+    let mut ops = grant_ops(&s, "0.1.0");
+    ops.sort();
+    assert_eq!(ops, ["set_off_persistent", "set_on_persistent"]);
+    assert!(e.loads("0.1.0", false).is_ok());
+}
+
+/// G1-N01: approval records of an id@version that no pin names (a store
+/// edited by hand) are never adopted by a new install of that version: the
+/// plan drops them and says so, and only this plan's approvals are
+/// recorded.
+#[test]
+fn install_never_adopts_records_that_no_pin_names() {
+    let k = key("p");
+    let e = env_with(&k);
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let (cat, _) = sample_at("0.1.0");
+    let mut s = e.r.store();
+    let csha = super::super::protect::sha256_hex(cat.as_bytes());
+    s.mutate_grant.push(MutateGrant {
+        id: ID.into(),
+        version: "0.1.0".into(),
+        catalog_sha256: csha.clone(),
+        key: k.fp.clone(),
+        ops: vec![GrantedOp {
+            op: "set_on_persistent".into(),
+            def_sha256: op_digest(&cat, "set_on_persistent"),
+        }],
+        granted_at: T.into(),
+        granted_by: GrantedBy::Permit,
+    });
+    s.catalog_approval.push(CatalogApproval {
+        id: ID.into(),
+        version: "0.1.0".into(),
+        catalog_sha256: csha,
+        key: k.fp.clone(),
+        attested_observe: vec!["selinux_enabled".into()],
+        programs: vec!["/usr/sbin/selinuxenabled".into()],
+        approved_at: T.into(),
+    });
+    write_store(&e.r, &s);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    assert!(plan.report().allowed_mutate.is_empty());
+    assert!(
+        plan.text()
+            .contains("drop 2 approval record(s) of example_sebool@0.1.0 that no pin names"),
+        "{}",
+        plan.text()
+    );
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    assert_eq!(
+        (rep.result, rep.verify),
+        ("installed", Some("ok")),
+        "{:?}",
+        rep.messages
+    );
+    let s = e.r.store();
+    assert!(s.mutate_grant.is_empty(), "{:?}", s.mutate_grant);
+    assert_eq!(s.catalog_approval.len(), 1);
+    assert_eq!(s.catalog_approval[0].attested_observe.len(), 2);
+    let adm = admit(&s, Kind::ThirdParty, ID, "0.1.0").unwrap().unwrap();
+    assert!(adm.grant.is_none());
+}

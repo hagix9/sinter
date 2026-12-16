@@ -44,6 +44,19 @@ pub fn plan_permit(
         ))
     })?;
     let (catalog, plugin) = installed_catalog(spec, kind, adm.pin)?;
+    // permit adds to a grant only when the grant agrees with the installed
+    // catalog the way the loader checks it (G1-M08): an inconsistent grant
+    // is never rewritten into a consistent one. unpermit only removes: the
+    // operations it keeps are kept as recorded (an inconsistent grant stays
+    // inconsistent, and `unpermit --all` removes it).
+    if add {
+        check_against_catalog(&adm, &catalog).map_err(|e| {
+            refuse(format!(
+                "{}; permit does not rewrite it (run `sinter plugin unpermit {}@{} --all`, then permit the operations again)",
+                e.message, t.id, t.version
+            ))
+        })?;
+    }
     let command = if add { "permit" } else { "unpermit" };
     let mut r = TpReport::new(command, Some(spec.shown()), false);
     r.plugin = Some(format!("{}@{}", t.id, t.version));
@@ -80,6 +93,29 @@ pub fn plan_permit(
     };
     let mut next = snap.store.clone();
     let pin = adm.pin.clone();
+    // An operation already granted keeps its recorded definition digest; a
+    // new one gets the digest of the installed catalog's definition.
+    let recorded: BTreeMap<String, GrantedOp> = adm
+        .grant
+        .map(|g| g.ops.iter().map(|o| (o.op.clone(), o.clone())).collect())
+        .unwrap_or_default();
+    let mut ops: Vec<GrantedOp> = Vec::new();
+    for o in in_order(&catalog, &target) {
+        ops.push(match recorded.get(&o) {
+            Some(r) => r.clone(),
+            None => GrantedOp {
+                op: o.clone(),
+                def_sha256: def_sha256(catalog.op.iter().find(|d| d.id == o).expect("in catalog")),
+            },
+        });
+    }
+    // Recorded operations the catalog does not have (only in an
+    // inconsistent grant) stay as they are when unpermit keeps them.
+    for (o, r) in &recorded {
+        if target.contains(o) && !ops.iter().any(|x| &x.op == o) {
+            ops.push(r.clone());
+        }
+    }
     next.mutate_grant
         .retain(|g| !(g.id == t.id && g.version == t.version));
     if !target.is_empty() {
@@ -88,15 +124,7 @@ pub fn plan_permit(
             version: pin.version.clone(),
             catalog_sha256: pin.catalog_sha256.clone(),
             key: pin.key.clone(),
-            ops: in_order(&catalog, &target)
-                .iter()
-                .map(|o| GrantedOp {
-                    op: o.clone(),
-                    def_sha256: def_sha256(
-                        catalog.op.iter().find(|d| &d.id == o).expect("in catalog"),
-                    ),
-                })
-                .collect(),
+            ops,
             granted_at: tpstore::now(),
             granted_by: GrantedBy::Permit,
         });

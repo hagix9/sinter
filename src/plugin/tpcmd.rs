@@ -807,26 +807,16 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
             return Err(refuse("--keep-mutate is an option of update"));
         }
         let prev = highest.expect("installed");
-        if prev.key != key {
-            return Err(refuse(format!(
-                "--keep-mutate: {} is signed by another key than {}@{}; a key change never carries mutate permissions (R4-D2). Allow the operations again with --allow-mutate",
-                version, id, prev.version
-            )));
-        }
-        if let Some(g) = snap.store.mutate_grant.iter().find(|g| {
-            g.id == prev.id
-                && g.version == prev.version
-                && g.catalog_sha256 == prev.catalog_sha256
-                && g.key == prev.key
-        }) {
-            for o in &g.ops {
-                if let Some(d) = catalog.op.iter().find(|d| d.id == o.op) {
-                    if d.class == "mutate" && def_sha256(d) == o.def_sha256 {
-                        carried.insert(o.op.clone());
-                    }
-                }
-            }
-        }
+        carried = inherited_mutate(spec, &snap.store, kind, prev, &publisher, &key, &catalog)
+            .map_err(|e| {
+                refuse(format!(
+                    "--keep-mutate: {}; nothing was changed. Allow the operations again with --allow-mutate (or update without --keep-mutate)",
+                    e.message
+                ))
+            })?;
+        // An operation also allowed explicitly is an explicit approval, not
+        // an inherited one.
+        carried.retain(|o| !wanted.contains(o));
     }
     wanted.extend(carried.iter().cloned());
     let allowed = in_order(&catalog, &wanted);
@@ -956,6 +946,19 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
 
     let mut next = snap.store.clone();
     let mut stale = Vec::new();
+    // Approval records of this id@version that no pin names (only a store
+    // edited by hand has them) are dropped, never adopted: the new pin gets
+    // only the approvals of this plan (G1-N01).
+    let unpinned = if replaced.is_none() && exact.is_none() {
+        let before = next.catalog_approval.len() + next.mutate_grant.len();
+        next.catalog_approval
+            .retain(|a| !(a.id == id && a.version == version));
+        next.mutate_grant
+            .retain(|g| !(g.id == id && g.version == version));
+        before - next.catalog_approval.len() - next.mutate_grant.len()
+    } else {
+        0
+    };
     if let Some(old) = replaced {
         // The old tuple goes in the same commit (re-pin, or a development
         // reinstall with other bytes): its approvals are never carried.
@@ -1103,6 +1106,12 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
             t.push_str(&format!("  write file (0600): {}\n", path));
         }
     }
+    if unpinned > 0 {
+        t.push_str(&format!(
+            "  drop {} approval record(s) of {}@{} that no pin names (never carried to the new pin)\n",
+            unpinned, id, version
+        ));
+    }
     for s in &stale {
         t.push_str(&format!(
             "  remove after the commit (if unchanged): {}/{}\n",
@@ -1210,6 +1219,58 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         package_fp,
         nothing_to_do: false,
     })
+}
+
+/// The mutate operations `update --keep-mutate` may carry from the
+/// installed `prev` to the new catalog (G1-M04). Inheritance is never an
+/// approval of anything new: the installed tuple must be admitted exactly
+/// as the loader admits it (its key known, not revoked and owned by the
+/// pin's publisher; one catalog approval and at most one grant, both naming
+/// the pin's catalog digest and key), the installed catalog must match the
+/// pin's digest and agree with the grant (each granted operation a mutate
+/// operation whose definition digest is the recorded one), the new package
+/// must come from the same publisher and key, and an operation is carried
+/// only when the new catalog has it as a mutate operation with the same
+/// definition digest. Any inconsistency refuses (fail closed); none is
+/// turned into a new grant.
+fn inherited_mutate(
+    spec: &RootSpec,
+    store: &Store,
+    kind: Kind,
+    prev: &Pin,
+    publisher: &str,
+    key: &str,
+    catalog: &CatalogFile,
+) -> Result<BTreeSet<String>> {
+    if prev.key != key {
+        return Err(refuse(format!(
+            "{}@{} is signed by another key than the new package; a key change never carries mutate permissions (R4-D2)",
+            prev.id, prev.version
+        )));
+    }
+    if prev.publisher != publisher {
+        return Err(refuse(format!(
+            "{}@{} is from publisher {}, the new package from {}",
+            prev.id, prev.version, prev.publisher, publisher
+        )));
+    }
+    let adm = admit(store, kind, &prev.id, &prev.version)?
+        .ok_or_else(|| refuse(format!("{}@{} is not installed", prev.id, prev.version)))?;
+    let Some(grant) = adm.grant else {
+        return Ok(BTreeSet::new());
+    };
+    let (old_catalog, _) = installed_catalog(spec, kind, adm.pin)?;
+    check_against_catalog(&adm, &old_catalog)?;
+    let mut out = BTreeSet::new();
+    for o in &grant.ops {
+        let Some(d) = catalog.op.iter().find(|d| d.id == o.op) else {
+            continue;
+        };
+        if d.class == "mutate" && def_sha256(d) == o.def_sha256 {
+            out.insert(o.op.clone());
+        }
+    }
+    Ok(out)
 }
 
 /// The catalog of an installed store plugin, read from the store's data and
