@@ -1231,6 +1231,18 @@ pub(crate) fn verify_catalog(
             shown
         )));
     }
+    admit_first_party(sha256, shown, trusted, first_party)?;
+    verify_catalog_core(bytes, sha256, shown, trusted)
+}
+
+/// The first-party admission of a catalog (v1.19.0 G-1 S4 split, no change
+/// of behaviour): the release's registry must list it with this digest.
+fn admit_first_party(
+    sha256: &str,
+    shown: &str,
+    trusted: &TrustedCatalog,
+    first_party: &[super::FirstPartyCatalog],
+) -> Result<()> {
     if !first_party
         .iter()
         .any(|f| f.id == trusted.id && f.version == trusted.version && f.sha256 == sha256)
@@ -1240,6 +1252,18 @@ pub(crate) fn verify_catalog(
             shown
         )));
     }
+    Ok(())
+}
+
+/// The Core rules of a catalog whose digest and admission were checked by
+/// the caller (first-party registry, or the third-party tuple match of
+/// `tpstore::admit`).
+pub(crate) fn verify_catalog_core(
+    bytes: &[u8],
+    sha256: &str,
+    shown: &str,
+    trusted: &TrustedCatalog,
+) -> Result<VerifiedCatalog> {
     let c: CatalogFile = parse(bytes, shown)?;
     if c.id != trusted.id || c.version != trusted.version {
         return Err(refuse(format!(
