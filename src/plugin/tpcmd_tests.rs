@@ -581,7 +581,9 @@ fn a_root_changed_after_the_plan_is_refused() {
 }
 
 #[test]
-fn a_crash_before_the_commit_leaves_the_old_store_and_no_data() {
+fn a_crash_before_the_commit_leaves_the_old_store() {
+    // A crash is a stop without undo (S7: the data files placed so far stay,
+    // as orphans that the store does not name; see tpcmd_crash_tests).
     let k = key("p");
     for point in ["before-prev", "after-prev"] {
         let e = env_with(&k);
@@ -591,9 +593,8 @@ fn a_crash_before_the_commit_leaves_the_old_store_and_no_data() {
         fault::crash_at(point);
         let rep = execute_install(&e.spec(), &req(&p), &plan);
         fault::clear();
-        assert_eq!(rep.result, "refused", "{}: {:?}", point, rep.messages);
+        assert_eq!(rep.result, "crashed", "{}: {:?}", point, rep.messages);
         assert_eq!(e.r.bytes(STORE), before, "{}", point);
-        assert!(!e.exists("third-party"), "{}", point);
         assert!(e.loads("0.1.0", false).is_err());
     }
     // after the rename the store is the new one: the command is partial
@@ -702,6 +703,8 @@ fn verify_finds_orphans_and_a_bad_stored_signature() {
 }
 
 // The S6 tests (update, permit / unpermit, publisher) share these helpers.
+#[path = "tpcmd_crash_tests.rs"]
+mod crash_tests;
 #[path = "tpcmd_grants_tests.rs"]
 mod grants_tests;
 

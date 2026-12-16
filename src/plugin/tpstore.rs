@@ -892,7 +892,7 @@ pub(crate) mod fault {
         AT.with(|a| *a.borrow_mut() = None);
         LOG.with(|l| l.borrow_mut().clear());
     }
-    pub(super) fn armed(point: &str) -> bool {
+    pub(crate) fn armed(point: &str) -> bool {
         AT.with(|a| a.borrow().as_deref() == Some(point))
     }
     pub(super) fn log(e: String) {

@@ -1461,6 +1461,23 @@ fn execute(
 ) -> TpReport {
     let mut undo = Undo::default();
     let mut committed = false;
+    // Test builds: a simulated crash (`tpstore::fault`) stops here without
+    // undo, as if the process had been killed at that point.
+    #[allow(unused_mut)]
+    let mut crashed = false;
+    #[cfg(test)]
+    macro_rules! crash_point {
+        ($p:expr) => {
+            if tpstore::fault::armed($p) {
+                crashed = true;
+                return Err(refuse(format!("simulated crash at {}", $p)));
+            }
+        };
+    }
+    #[cfg(not(test))]
+    macro_rules! crash_point {
+        ($p:expr) => {};
+    }
     let outcome = (|| -> Result<()> {
         let (created, failed) = match protect::create_missing_dirs(&spec.path, &spec.ancestors()) {
             Ok(c) => (c, None),
@@ -1473,6 +1490,7 @@ fn execute(
         if let Some(e) = failed {
             return Err(e);
         }
+        crash_point!("after-dirs");
         let root = spec.open()?;
         let lock: DirLock = root.lock(".lock")?;
         let (fp, planned) = replan()?;
@@ -1497,7 +1515,9 @@ fn execute(
                 .push(spec.path.join(f.dir.join("/")).join(&f.name));
             r.files_written
                 .push(format!("{}/{}", f.dir.join("/"), f.name));
+            crash_point!("after-first-data");
         }
+        crash_point!("before-commit");
         let store_dir = match kind {
             Kind::ThirdParty => None,
             Kind::Dev => Some(make_path(
@@ -1525,6 +1545,7 @@ fn execute(
             #[cfg(test)]
             Err(CommitError::Crashed(p)) => {
                 committed = p == "after-rename";
+                crashed = true;
                 return Err(refuse(format!("simulated crash at {}", p)));
             }
         }
@@ -1538,6 +1559,7 @@ fn execute(
                         d.remove_file_synced(&s.name).map_err(|w| w.error)?;
                         r.files_removed
                             .push(format!("{}/{}", s.dir.join("/"), s.name));
+                        crash_point!("after-first-cleanup");
                     } else {
                         r.messages.push(Message(format!(
                             "{}/{}: kept (its bytes changed since they were recorded)",
@@ -1578,7 +1600,10 @@ fn execute(
         }
         Err(e) => {
             r.messages.push(Message(e.message));
-            if committed {
+            if crashed {
+                // As if killed: no undo, the result is what the disk shows.
+                r.result = if committed { "partial" } else { "crashed" };
+            } else if committed {
                 r.result = "partial";
             } else if undo.run() {
                 r.result = "refused";
