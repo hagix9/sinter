@@ -696,7 +696,7 @@ fn commit_saves_prev_increments_generation_and_replaces_once() {
     let lock = d.lock(".lock").unwrap();
     let s0 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
     assert_eq!((s0.sha256.as_deref(), s0.store.generation), (None, 0));
-    let c1 = commit(&d, &lock, Kind::ThirdParty, &s0, store(&k)).unwrap();
+    let c1 = commit(&d, &lock, &d, Kind::ThirdParty, &s0, store(&k)).unwrap();
     assert_eq!(c1.generation, 1);
     assert!(c1.durable);
     assert!(r.bytes(STORE_PREV).is_none(), "no previous store, no .prev");
@@ -711,7 +711,7 @@ fn commit_saves_prev_increments_generation_and_replaces_once() {
     let s1 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
     let mut next = s1.store.clone();
     next.mutate_grant.clear();
-    let c2 = commit(&d, &lock, Kind::ThirdParty, &s1, next).unwrap();
+    let c2 = commit(&d, &lock, &d, Kind::ThirdParty, &s1, next).unwrap();
     assert_eq!(c2.generation, 2);
     assert_eq!(r.bytes(STORE_PREV).unwrap(), b1);
     let s2 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
@@ -719,7 +719,7 @@ fn commit_saves_prev_increments_generation_and_replaces_once() {
     // TG-13-ac: planned against generation 1, the store moved on: nothing
     // is written.
     let before = r.bytes(STORE).unwrap();
-    let e = commit(&d, &lock, Kind::ThirdParty, &s1, store(&k)).unwrap_err();
+    let e = commit(&d, &lock, &d, Kind::ThirdParty, &s1, store(&k)).unwrap_err();
     match e {
         CommitError::NotCommitted(e) => {
             assert!(e.message.contains("changed since this command was planned"))
@@ -739,7 +739,7 @@ fn commit_saves_prev_increments_generation_and_replaces_once() {
     let mut bad = s2.store.clone();
     bad.package.push(bad.package[0].clone());
     assert!(matches!(
-        commit(&d, &lock, Kind::ThirdParty, &s2, bad),
+        commit(&d, &lock, &d, Kind::ThirdParty, &s2, bad),
         Err(CommitError::NotCommitted(_))
     ));
     assert_eq!(r.bytes(STORE).unwrap(), before);
@@ -757,13 +757,13 @@ fn a_crash_at_any_commit_point_leaves_the_old_or_the_new_store() {
         let d = r.dir();
         let lock = d.lock(".lock").unwrap();
         let s0 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
-        commit(&d, &lock, Kind::ThirdParty, &s0, store(&k)).unwrap();
+        commit(&d, &lock, &d, Kind::ThirdParty, &s0, store(&k)).unwrap();
         let old = r.bytes(STORE).unwrap();
         let s1 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
         let mut next = s1.store.clone();
         next.mutate_grant.clear();
         fault::crash_at(point);
-        let res = commit(&d, &lock, Kind::ThirdParty, &s1, next);
+        let res = commit(&d, &lock, &d, Kind::ThirdParty, &s1, next);
         fault::clear();
         assert!(
             matches!(res, Err(CommitError::Crashed(p)) if p == point),
@@ -798,7 +798,7 @@ fn a_crash_at_any_commit_point_leaves_the_old_or_the_new_store() {
         let again = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
         let mut next = again.store.clone();
         next.mutate_grant.clear();
-        let c = commit(&d, &lock, Kind::ThirdParty, &again, next).unwrap();
+        let c = commit(&d, &lock, &d, Kind::ThirdParty, &again, next).unwrap();
         assert_eq!(c.generation, again.store.generation + 1);
     }
 }
@@ -811,7 +811,7 @@ fn a_failed_fsync_after_the_rename_is_in_effect_but_not_durable() {
     let lock = d.lock(".lock").unwrap();
     let s0 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
     protect::hooks::fail_at(&["sync-after-rename:third-party.toml"]);
-    let c = commit(&d, &lock, Kind::ThirdParty, &s0, store(&k));
+    let c = commit(&d, &lock, &d, Kind::ThirdParty, &s0, store(&k));
     protect::hooks::clear();
     let c = c.unwrap();
     assert!(!c.durable);
@@ -820,7 +820,7 @@ fn a_failed_fsync_after_the_rename_is_in_effect_but_not_durable() {
     let s1 = read_snapshot(&d, Kind::ThirdParty, &mut || {}).unwrap();
     let before = r.bytes(STORE).unwrap();
     protect::hooks::fail_at(&["sync-after-rename:third-party.toml.prev"]);
-    let e = commit(&d, &lock, Kind::ThirdParty, &s1, Store::default());
+    let e = commit(&d, &lock, &d, Kind::ThirdParty, &s1, Store::default());
     protect::hooks::clear();
     assert!(matches!(e, Err(CommitError::NotCommitted(_))));
     assert_eq!(r.bytes(STORE).unwrap(), before);
@@ -935,7 +935,7 @@ fn the_development_store_lives_in_its_own_directory() {
     s.package[0].signature_sha256 = None;
     s.catalog_approval[0].key = UNSIGNED.into();
     s.mutate_grant[0].key = UNSIGNED.into();
-    commit(&dev, &lock, Kind::Dev, &s0, s).unwrap();
+    commit(&d, &lock, &dev, Kind::Dev, &s0, s).unwrap();
     assert!(r.root.join("dev/dev.toml").exists());
     assert!(
         !r.root.join(STORE).exists(),
@@ -958,4 +958,28 @@ fn the_development_store_lives_in_its_own_directory() {
         )
     );
     assert!(timestamp_ok(&now()));
+}
+
+#[test]
+fn a_commit_needs_the_lock_of_the_same_root() {
+    let k = key("a");
+    let (r1, r2) = (root(), root());
+    let (d1, d2) = (r1.dir(), r2.dir());
+    let other_lock = d2.lock(".lock").unwrap();
+    let s0 = read_snapshot(&d1, Kind::ThirdParty, &mut || {}).unwrap();
+    match commit(&d1, &other_lock, &d1, Kind::ThirdParty, &s0, store(&k)) {
+        Err(CommitError::NotCommitted(e)) => {
+            assert!(e.message.contains("does not hold this plugin root's lock"))
+        }
+        _ => panic!("another root's lock must be refused"),
+    }
+    assert!(r1.bytes(STORE).is_none());
+    // The right lock, but the store directory of another root.
+    let lock = d1.lock(".lock").unwrap();
+    assert!(matches!(
+        commit(&d1, &lock, &d2, Kind::ThirdParty, &s0, store(&k)),
+        Err(CommitError::NotCommitted(_))
+    ));
+    assert!(r2.bytes(STORE).is_none());
+    commit(&d1, &lock, &d1, Kind::ThirdParty, &s0, store(&k)).unwrap();
 }

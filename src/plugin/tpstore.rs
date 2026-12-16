@@ -934,13 +934,25 @@ fn crash(_point: &'static str) -> std::result::Result<(), CommitError> {
 /// replaced by rename (the single commit point). The data files it refers to
 /// must already be in place (I-2).
 pub(crate) fn commit(
+    root: &TrustedDir,
+    lock: &DirLock,
     dir: &TrustedDir,
-    _lock: &DirLock,
     kind: Kind,
     planned: &Snapshot,
     mut next: Store,
 ) -> std::result::Result<Committed, CommitError> {
     let nc = CommitError::NotCommitted;
+    // The caller must hold this root's `.lock`, and `dir` must be the root
+    // (signed store) or its `dev/` (development store).
+    let same_dir = match kind {
+        Kind::ThirdParty => root.ident().map_err(nc)? == dir.ident().map_err(nc)?,
+        Kind::Dev => root.ident_of(DEV_DIR).map_err(nc)? == Some(dir.ident().map_err(nc)?),
+    };
+    if !root.holds(lock, ".lock").map_err(nc)? || !same_dir {
+        return Err(nc(refuse(
+            "internal error: the commit does not hold this plugin root's lock; nothing was written",
+        )));
+    }
     next.generation = planned
         .store
         .generation

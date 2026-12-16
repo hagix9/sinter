@@ -731,7 +731,51 @@ mod imp {
                     refuse(format!("{}: cannot lock: {}", shown, e.kind()))
                 });
             }
-            Ok(DirLock { _fd: fd })
+            Ok(DirLock {
+                _fd: fd,
+                id: (md.dev(), md.ino()),
+            })
+        }
+
+        /// The (device, inode) of this directory.
+        pub(crate) fn ident(&self) -> Result<(u64, u64)> {
+            let md =
+                fstat(&self.fd).map_err(|e| refuse(format!("{}: {}", self.shown, e.kind())))?;
+            Ok((md.dev(), md.ino()))
+        }
+
+        /// The (device, inode) of `name` in this directory, without following
+        /// a final link; `None` when it does not exist.
+        pub(crate) fn ident_of(&self, name: &str) -> Result<Option<(u64, u64)>> {
+            let shown = format!("{}/{}", self.shown, name);
+            let c = cname(name, &shown)?;
+            // SAFETY: an all-zero `stat` is a valid value to be overwritten.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: `c` is NUL-terminated, `st` is a valid out pointer and
+            // the descriptor is owned by `self`.
+            let rc = unsafe {
+                libc::fstatat(
+                    self.fd.as_raw_fd(),
+                    c.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(None);
+                }
+                return Err(refuse(format!("{}: {}", shown, e.kind())));
+            }
+            #[allow(clippy::unnecessary_cast)]
+            Ok(Some((st.st_dev as u64, st.st_ino as u64)))
+        }
+
+        /// Whether `lock` is the lock file `name` of this directory (the S3
+        /// audit note: a commit checks that the caller holds this root's lock).
+        pub(crate) fn holds(&self, lock: &DirLock, name: &str) -> Result<bool> {
+            Ok(self.ident_of(name)? == Some(lock.id))
         }
     }
 
@@ -830,6 +874,8 @@ mod imp {
     /// An exclusive `flock` held until dropped.
     pub(crate) struct DirLock {
         _fd: OwnedFd,
+        /// (device, inode) of the lock file.
+        id: (u64, u64),
     }
 
     impl Drop for DirLock {
