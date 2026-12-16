@@ -857,54 +857,70 @@ fn permit_and_unpermit_never_rewrite_an_inconsistent_grant() {
 #[test]
 fn install_never_adopts_records_that_no_pin_names() {
     let k = key("p");
-    let e = env_with(&k);
-    let p = e.pkg("0.1.0", Some(&k), &|c| c);
-    let (cat, _) = sample_at("0.1.0");
-    let mut s = e.r.store();
-    let csha = super::super::protect::sha256_hex(cat.as_bytes());
-    s.mutate_grant.push(MutateGrant {
-        id: ID.into(),
-        version: "0.1.0".into(),
-        catalog_sha256: csha.clone(),
-        key: k.fp.clone(),
-        ops: vec![GrantedOp {
-            op: "set_on_persistent".into(),
-            def_sha256: op_digest(&cat, "set_on_persistent"),
-        }],
-        granted_at: T.into(),
-        granted_by: GrantedBy::Permit,
-    });
-    s.catalog_approval.push(CatalogApproval {
-        id: ID.into(),
-        version: "0.1.0".into(),
-        catalog_sha256: csha,
-        key: k.fp.clone(),
-        attested_observe: vec!["selinux_enabled".into()],
-        programs: vec!["/usr/sbin/selinuxenabled".into()],
-        approved_at: T.into(),
-    });
-    write_store(&e.r, &s);
-    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
-    assert!(plan.report().allowed_mutate.is_empty());
-    assert!(
-        plan.text()
-            .contains("drop 2 approval record(s) of example_sebool@0.1.0 that no pin names"),
-        "{}",
-        plan.text()
-    );
-    let rep = execute_install(&e.spec(), &req(&p), &plan);
-    assert_eq!(
-        (rep.result, rep.verify),
-        ("installed", Some("ok")),
-        "{:?}",
-        rep.messages
-    );
-    let s = e.r.store();
-    assert!(s.mutate_grant.is_empty(), "{:?}", s.mutate_grant);
-    assert_eq!(s.catalog_approval.len(), 1);
-    assert_eq!(s.catalog_approval[0].attested_observe.len(), 2);
-    let adm = admit(&s, Kind::ThirdParty, ID, "0.1.0").unwrap().unwrap();
-    assert!(adm.grant.is_none());
+    // (1) an unpinned grant alone: before R6 the new pin adopted it, and the
+    //     loader allowed set_on_persistent without any approval in the plan;
+    // (2) an unpinned grant and approval: before R6 the install ended with
+    //     two approvals, which the loader refuses.
+    for with_approval in [false, true] {
+        let e = env_with(&k);
+        let p = e.pkg("0.1.0", Some(&k), &|c| c);
+        let (cat, _) = sample_at("0.1.0");
+        let mut s = e.r.store();
+        let csha = super::super::protect::sha256_hex(cat.as_bytes());
+        s.mutate_grant.push(MutateGrant {
+            id: ID.into(),
+            version: "0.1.0".into(),
+            catalog_sha256: csha.clone(),
+            key: k.fp.clone(),
+            ops: vec![GrantedOp {
+                op: "set_on_persistent".into(),
+                def_sha256: op_digest(&cat, "set_on_persistent"),
+            }],
+            granted_at: T.into(),
+            granted_by: GrantedBy::Permit,
+        });
+        if with_approval {
+            s.catalog_approval.push(CatalogApproval {
+                id: ID.into(),
+                version: "0.1.0".into(),
+                catalog_sha256: csha,
+                key: k.fp.clone(),
+                attested_observe: vec!["selinux_enabled".into()],
+                programs: vec!["/usr/sbin/selinuxenabled".into()],
+                approved_at: T.into(),
+            });
+        }
+        write_store(&e.r, &s);
+        let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+        assert!(plan.report().allowed_mutate.is_empty());
+        let rep = execute_install(&e.spec(), &req(&p), &plan);
+        assert_eq!(
+            (rep.result, rep.verify),
+            ("installed", Some("ok")),
+            "{}: {:?}",
+            with_approval,
+            rep.messages
+        );
+        let s = e.r.store();
+        assert!(
+            s.mutate_grant.is_empty(),
+            "{}: an unpinned grant was adopted: {:?}",
+            with_approval,
+            s.mutate_grant
+        );
+        assert_eq!(s.catalog_approval.len(), 1);
+        assert_eq!(s.catalog_approval[0].attested_observe.len(), 2);
+        let adm = admit(&s, Kind::ThirdParty, ID, "0.1.0").unwrap().unwrap();
+        assert!(adm.grant.is_none());
+        assert!(
+            plan.text().contains(&format!(
+                "drop {} approval record(s) of example_sebool@0.1.0 that no pin names",
+                if with_approval { 2 } else { 1 }
+            )),
+            "{}",
+            plan.text()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
