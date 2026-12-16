@@ -450,22 +450,40 @@ enum PluginCommand {
     /// this Sinter's embedded files, and loading. Without ID@VERSION every
     /// plugin the trust file pins is verified. Exit 0 when all pass, else 2.
     Verify(PluginVerifyArgs),
-    /// Install a first-party plugin of this Sinter into the plugin root.
+    /// Install a first-party plugin of this Sinter (ID@VERSION), or a
+    /// third-party plugin package from a local directory or .tar / .tar.gz
+    /// file (PACKAGE: an argument with a `/` or an archive suffix).
     ///
-    /// Writes the embedded plugin and catalog files and appends their entries
-    /// to trust.toml (existing bytes are never changed, an existing file is
-    /// never replaced). The confirmation attests that the catalog's observe
-    /// operations are read-only; mutate operations are allowed only by
-    /// --allow-mutate / --allow-mutate-for (by default none: audit only).
-    /// Exit 0 installed, nothing to do or dry run; 2 refused, nothing
-    /// changed; 5 a failure after a change began.
+    /// First-party: writes the embedded plugin and catalog files and appends
+    /// their entries to trust.toml (existing bytes are never changed, an
+    /// existing file is never replaced). Third-party: the package must be
+    /// signed by a key registered with `sinter plugin publisher add`; its
+    /// files go to third-party/ and its pin and catalog approval to
+    /// third-party.toml (one commit; the previous content is kept in
+    /// third-party.toml.prev). A valid signature shows who published the
+    /// files, not that they are safe. --unsigned installs an unsigned
+    /// package into the development store dev/ of a plugin root of its own;
+    /// the development store is not an OS sandbox (its operations run real
+    /// programs on the targets, as root with --sudo); recipes use it only
+    /// with --dev-plugins. github: sources and URLs are refused: download
+    /// the file yourself (offline install).
+    ///
+    /// The confirmation attests that the catalog's observe operations are
+    /// read-only (and approves a third-party catalog); mutate operations are
+    /// allowed only by --allow-mutate / --allow-mutate-for (by default none:
+    /// audit only). Exit 0 installed, nothing to do or dry run; 2 refused,
+    /// nothing changed; 5 a failure after a change began.
     Install(PluginInstallArgs),
-    /// Remove an installed first-party plugin from the plugin root.
+    /// Remove an installed plugin from the plugin root.
     ///
-    /// Rewrites trust.toml without its entries (the previous content is kept
-    /// in trust.toml.prev; comments are not kept) and removes its files only
-    /// when they are exactly the first-party bytes. A catalog another plugin
-    /// uses is kept. Exit codes as for install.
+    /// First-party: rewrites trust.toml without its entries (the previous
+    /// content is kept in trust.toml.prev; comments are not kept) and removes
+    /// its files only when they are exactly the first-party bytes. A catalog
+    /// another plugin uses is kept. Third-party (or development with --dev):
+    /// removes its pin and approvals from the store in one commit (a
+    /// tombstone keeps the version from being reused with other bytes unless
+    /// --forget), then its files when they are unchanged. Exit codes as for
+    /// install.
     Remove(PluginRemoveArgs),
     /// Describe a first-party plugin of this Sinter: its types, fields and
     /// their documentation, OS profiles, facets or expansion parts,
@@ -495,9 +513,22 @@ struct PluginDescribeArgs {
 
 #[derive(Args, Debug)]
 struct PluginInstallArgs {
-    /// The first-party plugin, as ID@VERSION (see `sinter plugin list`).
-    #[arg(value_name = "ID@VERSION")]
+    /// A first-party plugin as ID@VERSION (see `sinter plugin list`), or a
+    /// local third-party package: a directory, .tar or .tar.gz file.
+    #[arg(value_name = "ID@VERSION|PACKAGE")]
     plugin: String,
+    /// Install an unsigned package into the development store (dev/) of a
+    /// plugin root of its own (refused in a root with trust.toml or
+    /// third-party.toml). Development only, and not an OS sandbox.
+    #[arg(long)]
+    unsigned: bool,
+    /// The catalog digest shown in the plan; required with --yes for a
+    /// package (it confirms that the approved catalog is the one reviewed).
+    #[arg(long, value_name = "HEX")]
+    catalog_sha256: Option<String>,
+    /// Install a package whose compat.sinter range excludes this Sinter.
+    #[arg(long)]
+    ignore_compat: bool,
     /// Resource Plugin root on this controller [default:
     /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
@@ -523,9 +554,16 @@ struct PluginInstallArgs {
 
 #[derive(Args, Debug)]
 struct PluginRemoveArgs {
-    /// The installed first-party plugin, as ID@VERSION.
+    /// The installed plugin, as ID@VERSION.
     #[arg(value_name = "ID@VERSION")]
     plugin: String,
+    /// Remove from the development store (dev/).
+    #[arg(long)]
+    dev: bool,
+    /// Third-party and development: also forget the version (no tombstone),
+    /// so it can be installed again with other bytes.
+    #[arg(long)]
+    forget: bool,
     /// Resource Plugin root on this controller [default:
     /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
@@ -547,6 +585,9 @@ struct PluginListArgs {
     /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Also show the development store's plugins.
+    #[arg(long)]
+    dev_plugins: bool,
     /// Print one JSON document on stdout (messages stay on stderr).
     #[arg(long)]
     json: bool,
@@ -561,6 +602,9 @@ struct PluginVerifyArgs {
     /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Also verify the development store's plugins.
+    #[arg(long)]
+    dev_plugins: bool,
     /// Print one JSON document on stdout (messages stay on stderr).
     #[arg(long)]
     json: bool,
@@ -2629,51 +2673,66 @@ fn serve_setup_command(_cmd: ServeCommand) -> Result<u8, SinterError> {
     ))
 }
 
-/// `sinter plugin list|verify` (DESIGN §38.15): read-only reports;
-/// `sinter plugin install|remove` (DESIGN §38.16).
+/// `sinter plugin ...` (DESIGN §38.15, §38.16; third-party G-CLI-SPEC).
 fn plugin_command(a: PluginArgs) -> Result<u8, SinterError> {
+    match a.command {
+        PluginCommand::Install(a) => plugin_install(a),
+        PluginCommand::Remove(a) => plugin_remove(a),
+        PluginCommand::Describe(a) => plugin_describe(a),
+        PluginCommand::List(a) => plugin_list_all(a),
+        PluginCommand::Verify(a) => plugin_verify_all(a),
+    }
+}
+
+/// `sinter plugin list` without the store part (no Unix controller).
+#[cfg(not(unix))]
+fn plugin_list_all(a: PluginListArgs) -> Result<u8, SinterError> {
     use sinter::plugin::manage;
-    let (json, text, messages, code) = match a.command {
-        PluginCommand::Install(a) => return plugin_install(a),
-        PluginCommand::Remove(a) => return plugin_remove(a),
-        PluginCommand::Describe(a) => return plugin_describe(a),
-        PluginCommand::List(a) => {
-            let source = manage::Source::controller(a.plugin_root.as_deref());
-            let r = manage::list(&source);
-            let text = plugin_list_text(&r);
-            let json = a.json.then(|| serde_json::to_string_pretty(&r));
-            (json, text, r.messages.clone(), r.exit_code())
-        }
-        PluginCommand::Verify(a) => {
-            let mut targets = Vec::new();
-            for t in &a.plugins {
-                targets.push(
-                    manage::parse_target(t)
-                        .map_err(|m| SinterError::schema(format!("plugin verify: {}", m)))?,
-                );
-            }
-            let source = manage::Source::controller(a.plugin_root.as_deref());
-            let r = manage::verify(&source, &targets);
-            let text = plugin_verify_text(&r);
-            let json = a.json.then(|| serde_json::to_string_pretty(&r));
-            (json, text, r.messages.clone(), r.exit_code())
-        }
-    };
-    for m in &messages {
+    let source = manage::Source::controller(a.plugin_root.as_deref());
+    let r = manage::list(&source);
+    plugin_print_report(&r, &r.messages, &plugin_list_text(&r), a.json)?;
+    Ok(r.exit_code())
+}
+
+/// `sinter plugin verify` without the store part (no Unix controller).
+#[cfg(not(unix))]
+fn plugin_verify_all(a: PluginVerifyArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::manage;
+    let mut targets = Vec::new();
+    for t in &a.plugins {
+        targets.push(
+            manage::parse_target(t)
+                .map_err(|m| SinterError::schema(format!("plugin verify: {}", m)))?,
+        );
+    }
+    let source = manage::Source::controller(a.plugin_root.as_deref());
+    let r = manage::verify(&source, &targets);
+    plugin_print_report(&r, &r.messages, &plugin_verify_text(&r), a.json)?;
+    Ok(r.exit_code())
+}
+
+#[cfg(not(unix))]
+fn plugin_print_report<T: serde::Serialize>(
+    r: &T,
+    messages: &[sinter::plugin::manage::Message],
+    text: &str,
+    json: bool,
+) -> Result<(), SinterError> {
+    for m in messages {
         eprintln!(
             "{} {}",
             style::status("sinter:", style::stderr_color()),
             sanitize_line(&m.0)
         );
     }
-    match json {
-        Some(j) => {
-            let j = j.map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
-            println!("{}", j);
-        }
-        None => print!("{}", text),
+    if json {
+        let j = serde_json::to_string_pretty(r)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        println!("{}", j);
+    } else {
+        print!("{}", text);
     }
-    Ok(code)
+    Ok(())
 }
 
 /// `sinter plugin describe` (plugin-platform §3.4): read-only.
@@ -2904,11 +2963,309 @@ fn plugin_finish(r: sinter::plugin::install::ChangeReport, json: bool) -> Result
     Ok(r.exit_code())
 }
 
-/// `sinter plugin install` (DESIGN §38.16).
+/// Print a store command's messages and report; the exit code.
+#[cfg(unix)]
+fn plugin_tp_finish(r: sinter::plugin::tpcmd::TpReport, json: bool) -> Result<u8, SinterError> {
+    for m in &r.messages {
+        eprintln!(
+            "{} {}",
+            style::status("sinter:", style::stderr_color()),
+            sanitize_line(&m.0)
+        );
+    }
+    if json {
+        let j = serde_json::to_string_pretty(&r)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        println!("{}", j);
+    } else {
+        for d in &r.directories_created {
+            println!("created directory: {}", sanitize_line(d));
+        }
+        for f in &r.files_written {
+            println!("wrote: {}", sanitize_line(f));
+        }
+        for f in &r.files_removed {
+            println!("removed: {}", sanitize_line(f));
+        }
+        if let (Some(store), true) = (r.store, r.result != "refused" && !r.dry_run) {
+            if let Some(g) = r.generation {
+                println!("{}: {} (generation {})", store, r.store_change, g);
+            }
+        }
+        match r.verify {
+            Some(v) => println!("Result: {} (verify: {})", r.result, v),
+            None => println!("Result: {}", r.result),
+        }
+    }
+    Ok(r.exit_code())
+}
+
+/// The plugin root of a store command, or the refusal.
+#[cfg(unix)]
+fn plugin_spec(
+    root: Option<&std::path::Path>,
+    what: &str,
+) -> Result<sinter::plugin::install::RootSpec, SinterError> {
+    sinter::plugin::install::RootSpec::controller(root).ok_or_else(|| {
+        SinterError::schema(format!(
+            "plugin {}: no plugin root: pass --plugin-root (HOME is not set)",
+            what
+        ))
+    })
+}
+
+/// Install or update a local package (third-party or, with --unsigned,
+/// development).
+#[cfg(unix)]
+fn plugin_package(
+    spec: &sinter::plugin::install::RootSpec,
+    req: sinter::plugin::tpcmd::InstallRequest,
+    dry_run: bool,
+    json: bool,
+) -> Result<u8, SinterError> {
+    use sinter::plugin::tpcmd;
+    let command = if req.update { "update" } else { "install" };
+    let report = match tpcmd::plan_install(spec, &req) {
+        Err(e) => tpcmd::TpReport::refused(command, Some(spec.shown()), dry_run, e),
+        Ok(plan) => {
+            plugin_show_plan(&sanitize_block(plan.text()), json);
+            if plan.nothing_to_do() || dry_run {
+                plan.report_planned(dry_run, None)
+            } else {
+                match plugin_confirm(req.yes, plan.confirm_what()) {
+                    Ok(()) => tpcmd::execute_install(spec, &req, &plan),
+                    Err(m) => plan.report_planned(false, Some(m)),
+                }
+            }
+        }
+    };
+    plugin_tp_finish(report, json)
+}
+
+/// Each line of a block through `sanitize_line`.
+#[cfg(unix)]
+fn sanitize_block(text: &str) -> String {
+    let mut out = String::new();
+    for l in text.lines() {
+        out.push_str(&sanitize_line(l));
+        out.push('\n');
+    }
+    out
+}
+
+/// Run a store-only plan (remove, permit, unpermit, publisher).
+#[cfg(unix)]
+fn plugin_store_cmd(
+    spec: &sinter::plugin::install::RootSpec,
+    command: &'static str,
+    plan: &dyn Fn() -> Result<sinter::plugin::tpcmd::StorePlan, SinterError>,
+    done: &'static str,
+    yes: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<u8, SinterError> {
+    use sinter::plugin::tpcmd;
+    let report = match plan() {
+        Err(e) => tpcmd::TpReport::refused(command, Some(spec.shown()), dry_run, e),
+        Ok(p) => {
+            plugin_show_plan(&sanitize_block(p.text()), json);
+            if p.nothing_to_do() || dry_run {
+                p.report_planned(dry_run, None)
+            } else {
+                match plugin_confirm(yes, p.confirm_what()) {
+                    Ok(()) => tpcmd::execute_store(spec, &p, plan, done),
+                    Err(m) => p.report_planned(false, Some(m)),
+                }
+            }
+        }
+    };
+    plugin_tp_finish(report, json)
+}
+
+/// `sinter plugin list` with the store plugins.
+#[cfg(unix)]
+fn plugin_list_all(a: PluginListArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::{install, manage, tpcmd};
+    let source = manage::Source::controller(a.plugin_root.as_deref());
+    let r = manage::list(&source);
+    let mut code = r.exit_code();
+    let mut messages = r.messages.clone();
+    // The store part only for a root that opened (an unset, absent or
+    // refused root is reported by the first-party part).
+    let spec = install::RootSpec::controller(a.plugin_root.as_deref()).filter(|_| r.root == "ok");
+    let stores = match spec {
+        None => tpcmd::StoresReport::default(),
+        Some(spec) => match tpcmd::stores_report(
+            &spec,
+            a.dev_plugins,
+            false,
+            std::path::Path::new(sinter::operate::SSH_KEYGEN),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                messages.push(manage::Message(e.message));
+                code = 2;
+                tpcmd::StoresReport::default()
+            }
+        },
+    };
+    for m in &messages {
+        eprintln!(
+            "{} {}",
+            style::status("sinter:", style::stderr_color()),
+            sanitize_line(&m.0)
+        );
+    }
+    if a.json {
+        let mut v = serde_json::to_value(&r)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        v["stores"] = serde_json::to_value(&stores)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&v)
+                .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?
+        );
+    } else {
+        print!("{}", plugin_list_text(&r));
+        print!("{}", sanitize_block(&tpcmd::stores_text(&stores)));
+    }
+    Ok(code)
+}
+
+/// `sinter plugin verify` with the store plugins: a named store plugin is
+/// verified by the store check; the others as before.
+#[cfg(unix)]
+fn plugin_verify_all(a: PluginVerifyArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::{install, manage, tpcmd};
+    let mut targets = Vec::new();
+    for t in &a.plugins {
+        targets.push(
+            manage::parse_target(t)
+                .map_err(|m| SinterError::schema(format!("plugin verify: {}", m)))?,
+        );
+    }
+    let source = manage::Source::controller(a.plugin_root.as_deref());
+    let root_ok = manage::list(&source).root == "ok";
+    let spec = install::RootSpec::controller(a.plugin_root.as_deref()).filter(|_| root_ok);
+    let mut messages = Vec::new();
+    let mut stores = tpcmd::StoresReport::default();
+    let mut store_ok = true;
+    let mut fp_targets = Vec::new();
+    if let Some(spec) = &spec {
+        match tpcmd::stores_report(
+            spec,
+            a.dev_plugins,
+            true,
+            std::path::Path::new(sinter::operate::SSH_KEYGEN),
+        ) {
+            Ok(s) => stores = s,
+            Err(e) => {
+                messages.push(manage::Message(e.message));
+                store_ok = false;
+            }
+        }
+        for t in &targets {
+            let in_store = stores
+                .plugins
+                .iter()
+                .any(|p| p.id == t.id && p.version == t.version);
+            if !in_store {
+                fp_targets.push(t.clone());
+            }
+        }
+        if !targets.is_empty() {
+            stores.plugins.retain(|p| {
+                targets
+                    .iter()
+                    .any(|t| t.id == p.id && t.version == p.version)
+            });
+            stores.problems = stores.plugins.iter().filter(|p| p.reason.is_some()).count()
+                + stores
+                    .findings
+                    .iter()
+                    .filter(|f| !f.starts_with("stale-prev"))
+                    .count();
+        }
+    } else {
+        fp_targets = targets.clone();
+    }
+    let skip_fp = !targets.is_empty() && fp_targets.is_empty();
+    let r = manage::verify(&source, &fp_targets);
+    let store_has = !stores.plugins.is_empty();
+    // Nothing first-party to verify is not a failure when store plugins were.
+    let fp_ok = skip_fp
+        || r.ok
+        || (store_has
+            && matches!(
+                r.nothing_verified,
+                Some("trust-absent") | Some("nothing-pinned")
+            ));
+    if !(skip_fp || (store_has && fp_ok && !r.ok)) {
+        messages.splice(0..0, r.messages.iter().cloned());
+    }
+    let ok = fp_ok && store_ok && stores.problems == 0;
+    for m in &messages {
+        eprintln!(
+            "{} {}",
+            style::status("sinter:", style::stderr_color()),
+            sanitize_line(&m.0)
+        );
+    }
+    if a.json {
+        let mut v = serde_json::to_value(&r)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        v["ok"] = serde_json::Value::Bool(ok);
+        v["stores"] = serde_json::to_value(&stores)
+            .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&v)
+                .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?
+        );
+    } else {
+        if !skip_fp {
+            print!("{}", plugin_verify_text(&r));
+        }
+        print!("{}", sanitize_block(&tpcmd::stores_text(&stores)));
+    }
+    Ok(if ok { 0 } else { 2 })
+}
+
+/// `sinter plugin install` (DESIGN §38.16; third-party G-CLI-SPEC §2).
 #[cfg(unix)]
 fn plugin_install(a: PluginInstallArgs) -> Result<u8, SinterError> {
     use sinter::plugin::install;
     use sinter::plugin::manage::{self, Message};
+    use sinter::plugin::tpcmd::{self, Source};
+    match tpcmd::classify(&a.plugin) {
+        Err(m) => return Err(SinterError::schema(format!("plugin install: {}", m))),
+        Ok(Source::Package(path)) => {
+            let spec = plugin_spec(a.plugin_root.as_deref(), "install")?;
+            let mut req = tpcmd::InstallRequest::new(path, false);
+            req.unsigned = a.unsigned;
+            req.allow_mutate = a.allow_mutate.clone();
+            req.allow_mutate_for = a.allow_mutate_for.clone();
+            req.catalog_sha256 = a.catalog_sha256.clone();
+            req.ignore_compat = a.ignore_compat;
+            req.yes = a.yes;
+            return plugin_package(&spec, req, a.dry_run, a.json);
+        }
+        Ok(Source::FirstParty) => {
+            for (set, flag) in [
+                (a.unsigned, "--unsigned"),
+                (a.catalog_sha256.is_some(), "--catalog-sha256"),
+                (a.ignore_compat, "--ignore-compat"),
+            ] {
+                if set {
+                    return Err(SinterError::schema(format!(
+                        "plugin install: {} is an option for a local package; a first-party plugin (ID@VERSION) is part of this Sinter",
+                        flag
+                    )));
+                }
+            }
+        }
+    }
     let target = manage::parse_target(&a.plugin)
         .map_err(|m| SinterError::schema(format!("plugin install: {}", m)))?;
     let Some(spec) = install::RootSpec::controller(a.plugin_root.as_deref()) else {
@@ -2949,6 +3306,7 @@ fn plugin_install(a: PluginInstallArgs) -> Result<u8, SinterError> {
 fn plugin_remove(a: PluginRemoveArgs) -> Result<u8, SinterError> {
     use sinter::plugin::install;
     use sinter::plugin::manage::{self, Message};
+    use sinter::plugin::tpcmd;
     let target = manage::parse_target(&a.plugin)
         .map_err(|m| SinterError::schema(format!("plugin remove: {}", m)))?;
     let Some(spec) = install::RootSpec::controller(a.plugin_root.as_deref()) else {
@@ -2956,6 +3314,21 @@ fn plugin_remove(a: PluginRemoveArgs) -> Result<u8, SinterError> {
             "plugin remove: no plugin root: pass --plugin-root (HOME is not set)",
         ));
     };
+    // A third-party or development plugin is removed from its store.
+    let kind = if a.dev {
+        Some(sinter::plugin::tpstore::Kind::Dev)
+    } else {
+        tpcmd::store_of(&spec, &target, false)?
+    };
+    if let Some(kind) = kind {
+        let plan = || tpcmd::plan_remove(&spec, &target, kind, a.forget);
+        return plugin_store_cmd(&spec, "remove", &plan, "removed", a.yes, a.dry_run, a.json);
+    }
+    if a.forget {
+        return Err(SinterError::schema(
+            "plugin remove: --forget is for third-party and development plugins",
+        ));
+    }
     let shown = Some(spec.path.to_string_lossy().escape_debug().to_string());
     let report = match install::plan_remove(&spec, &target) {
         Err(e) => install::refused_report("remove", &target, shown, a.dry_run, e),

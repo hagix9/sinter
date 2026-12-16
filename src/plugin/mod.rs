@@ -46,19 +46,21 @@ pub(crate) mod protect;
 pub mod publish;
 pub mod publish_fs;
 pub mod reason;
+pub(crate) mod run;
 #[cfg(unix)]
 pub mod tier;
 #[cfg(all(test, unix))]
 mod tier_tests;
 #[cfg(all(test, unix))]
 mod tp_testkit;
-// The third-party trust store (v1.19.0 G-1 S3). Not read by the loader or
-// written by any command until stages S4-S6 wire it in; until then only its
-// tests use it.
-pub(crate) mod run;
 #[cfg(unix)]
-#[allow(dead_code)]
-pub(crate) mod tpstore;
+pub mod tpcmd;
+#[cfg(all(test, unix))]
+mod tpcmd_tests;
+/// The third-party trust store (v1.19.0 G-1 S3): read by the loader
+/// ([`tier`]) and written by the store commands ([`tpcmd`]).
+#[cfg(unix)]
+pub mod tpstore;
 #[cfg(all(test, unix))]
 mod tpstore_tests;
 pub mod v2;

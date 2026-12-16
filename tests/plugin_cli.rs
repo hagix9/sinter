@@ -1033,14 +1033,14 @@ fn install_under_a_default_acl_still_gives_private_modes() {
 // planned third-party tier does not exist yet.
 // ---------------------------------------------------------------------------
 
-/// PIN-4 (pre-G behaviour): `sinter plugin install` takes only `ID@VERSION`.
-/// A local archive path (`./x.tar.gz`, even when the file exists), a bare
-/// archive name (`x.tar`), a `github:` source and a URL are refused with
-/// exit 2 before any root is created, and the archive is not changed.
-/// Expected to change at stage S5: the first two become the package install
-/// path; `github:` and URLs stay exit 2 with a new message.
+/// PIN-4, changed at stage S5 (intended): a local archive path
+/// (`./x.tar.gz`) and a bare archive name (`x.tar`) are now package
+/// arguments; a file that is not a valid archive is refused by the package
+/// reader. A `github:` source and a URL stay refused, now with the offline
+/// install message. In every case: exit 2, no root created, the archive not
+/// changed, nothing extracted next to it.
 #[test]
-fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
+fn g_pin4_install_refuses_bad_archives_github_and_url_sources_with_exit_2() {
     let d = tempfile::tempdir().unwrap();
     let home = d.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -1050,11 +1050,11 @@ fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
     std::fs::write(work.join("x.tar.gz"), archive).unwrap();
     std::fs::write(work.join("x.tar"), archive).unwrap();
     let root = d.path().join("root");
-    for src in [
-        "./x.tar.gz",
-        "x.tar",
-        "github:o/r@1.0.0",
-        "https://example.invalid/r@1.0.0",
+    for (src, want) in [
+        ("./x.tar.gz", "plugin"),
+        ("x.tar", "plugin"),
+        ("github:o/r@1.0.0", "offline install"),
+        ("https://example.invalid/r@1.0.0", "offline install"),
     ] {
         for extra in [&[][..], &["--plugin-root", root.to_str().unwrap()][..]] {
             let mut args = vec!["plugin", "install", src, "--yes"];
@@ -1068,12 +1068,7 @@ fn g_pin4_install_refuses_archive_github_and_url_sources_with_exit_2() {
                 .output()
                 .unwrap();
             assert_eq!(o.status.code(), Some(2), "{:?}: {}", args, text(&o));
-            assert!(
-                text(&o).contains("a plugin is named ID@VERSION"),
-                "{:?}: {}",
-                args,
-                text(&o)
-            );
+            assert!(text(&o).contains(want), "{:?}: {}", args, text(&o));
             assert!(!home.join(".config").exists(), "{:?}", args);
             assert!(!root.exists(), "{:?}", args);
         }
@@ -1117,23 +1112,17 @@ fn g_s4_dev_plugins_is_an_option_of_the_loading_commands() {
     );
 }
 
-/// PIN-5 (pre-G behaviour): the flags and subcommands of the planned
-/// third-party tier are refused by the argument parser (exit 2, nothing
-/// created): `--dev-plugins`, `--unsigned`, `--keep-mutate`,
-/// `plugin update`, `plugin permit`, `plugin unpermit`, `plugin publisher`.
-/// Expected to change at S4 (`--dev-plugins` on the loading commands), S5
-/// (`install --unsigned`, `--dev-plugins` on install/remove/list/verify)
-/// and S6 (`update`, `--keep-mutate`, `permit`, `unpermit`, `publisher`).
-/// `--dev-plugins` on `serve`, `runner` and `mcp` is expected to stay
-/// refused unchanged.
+/// PIN-5, changed at stages S4-S5 (intended): `--dev-plugins` exists on
+/// validate, plan, apply and audit (S4) and on `plugin list` / `plugin
+/// verify` (S5); `install --unsigned` exists (S5). Still refused by the
+/// argument parser until S6: `plugin update`, `permit`, `unpermit`,
+/// `publisher`. Refused unchanged: `--dev-plugins` on `serve`, `runner` and
+/// `mcp`, on `plugin install` and `plugin remove` (they take `--unsigned`
+/// and `--dev`), and `--keep-mutate` on `install`.
 #[test]
-fn g_pin5_the_third_party_flags_and_subcommands_do_not_exist() {
+fn g_pin5_dev_plugins_stays_refused_where_it_does_not_belong() {
     let d = tempfile::tempdir().unwrap();
-    // Stage S4 (intended change): `--dev-plugins` exists on validate, plan,
-    // apply and audit; see g_s4_dev_plugins_is_an_option_of_the_loading_commands.
     let cases: Vec<Vec<&str>> = vec![
-        vec!["plugin", "list", "--dev-plugins"],
-        vec!["plugin", "verify", "firewalld@0.2.0", "--dev-plugins"],
         vec![
             "plugin",
             "install",
@@ -1153,18 +1142,11 @@ fn g_pin5_the_third_party_flags_and_subcommands_do_not_exist() {
             "install",
             "firewalld@0.2.0",
             "--yes",
-            "--unsigned",
-        ],
-        vec![
-            "plugin",
-            "install",
-            "firewalld@0.2.0",
-            "--yes",
             "--keep-mutate",
         ],
-        vec!["plugin", "update", "firewalld@0.2.0", "--yes"],
-        vec!["plugin", "permit", "firewalld@0.2.0", "add_port_runtime"],
-        vec!["plugin", "unpermit", "firewalld@0.2.0", "add_port_runtime"],
+        vec!["plugin", "update", "./x", "--yes"],
+        vec!["plugin", "permit", "x_y@0.1.0", "--allow-mutate", "op"],
+        vec!["plugin", "unpermit", "x_y@0.1.0", "op"],
         vec!["plugin", "publisher", "list"],
         vec!["serve", "--dev-plugins"],
         vec!["runner", "--dev-plugins"],
@@ -1183,4 +1165,216 @@ fn g_pin5_the_third_party_flags_and_subcommands_do_not_exist() {
         assert!(o.stdout.is_empty(), "{:?}", args);
         assert!(!d.path().join(".config").exists(), "{:?}", args);
     }
+    // The new arguments parse (each refused for its own reason, exit 2,
+    // nothing created: no package, no installed plugin, no terminal).
+    for args in [
+        vec!["plugin", "list", "--dev-plugins", "--json"],
+        vec!["plugin", "verify", "--dev-plugins"],
+        vec![
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--yes",
+            "--unsigned",
+        ],
+    ] {
+        let o = sinter_home(&args, d.path(), None);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !err.contains("unexpected argument") && !err.contains("unrecognized subcommand"),
+            "{:?}: {}",
+            args,
+            err
+        );
+        assert!(!d.path().join(".config").exists(), "{:?}", args);
+    }
+    // a first-party ID@VERSION takes none of the package options
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--yes",
+            "--unsigned",
+        ],
+        d.path(),
+        None,
+    );
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        text(&o).contains("option for a local package"),
+        "{}",
+        text(&o)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// v1.19.0 G-1 S5-S6: third-party and development packages through the CLI
+// ---------------------------------------------------------------------------
+
+const SAMPLE_CAT: &str = include_str!(
+    "../docs/design/v1.19.0/third-party-plugin-sample/catalogs/example_sebool-0.1.0.catalog.toml"
+);
+const SAMPLE_PLG: &str = include_str!(
+    "../docs/design/v1.19.0/third-party-plugin-sample/plugins/example_sebool-0.1.0.plugin.toml"
+);
+const SEBOOL_RECIPE: &str = "version: 1\nplugins:\n  - { id: example_sebool, version: 0.1.0 }\nresources:\n  - id: b\n    type: example_sebool.boolean\n    with: { boolean: httpd_can_network_connect, value: \"on\" }\n";
+
+/// A package directory of the design sample; signed with `key` when given
+/// (`ssh-keygen -Y sign`, namespace sinter-plugin@v1).
+fn sample_package(dir: &Path, key: Option<&Path>) -> std::path::PathBuf {
+    let p = dir.join("example_sebool-0.1.0");
+    std::fs::create_dir_all(p.join("catalogs")).unwrap();
+    std::fs::create_dir_all(p.join("plugins")).unwrap();
+    let manifest = format!(
+        "format = 1\n\n[package]\nid = \"example_sebool\"\nversion = \"0.1.0\"\npublisher = \"example-dev\"\nsummary = {{ en = \"SELinux booleans (sample)\" }}\nlicense = \"Apache-2.0\"\n\n[compat]\nsinter = \">=1.18.0, <2.0.0\"\nplugin_format = 1\n\n[[file]]\npath = \"catalogs/example_sebool-0.1.0.catalog.toml\"\nsha256 = \"{}\"\n\n[[file]]\npath = \"plugins/example_sebool-0.1.0.plugin.toml\"\nsha256 = \"{}\"\n\n[permissions]\nobserve = [\"selinux_enabled\", \"boolean_value\"]\nmutate = [\"set_on_persistent\", \"set_off_persistent\"]\n",
+        sha256_hex(SAMPLE_CAT.as_bytes()),
+        sha256_hex(SAMPLE_PLG.as_bytes())
+    );
+    std::fs::write(p.join("sinter-plugin.toml"), &manifest).unwrap();
+    std::fs::write(
+        p.join("catalogs/example_sebool-0.1.0.catalog.toml"),
+        SAMPLE_CAT,
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("plugins/example_sebool-0.1.0.plugin.toml"),
+        SAMPLE_PLG,
+    )
+    .unwrap();
+    if let Some(k) = key {
+        let o = Command::new("/usr/bin/ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", "sinter-plugin@v1", "-f"])
+            .arg(k)
+            .arg(p.join("sinter-plugin.toml"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    p
+}
+
+#[test]
+fn g_s5_an_unsigned_package_goes_to_a_development_root_only() {
+    let Some(d) = trusted_home() else { return };
+    let home = d.path();
+    let work = tempfile::tempdir().unwrap();
+    let pkg = sample_package(work.path(), None);
+    let pkg = pkg.to_str().unwrap();
+    // without --unsigned: refused (not signed)
+    let o = sinter_home(&["plugin", "install", pkg, "--yes"], home, None);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    // into the default root, which then holds trust.toml: refused (R4-D4)
+    let o = sinter_home(
+        &["plugin", "install", "firewalld@0.2.0", "--yes"],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let csha = sha256_hex(SAMPLE_CAT.as_bytes());
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            pkg,
+            "--unsigned",
+            "--yes",
+            "--catalog-sha256",
+            &csha,
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("root of its own"), "{}", text(&o));
+    // a dedicated development root
+    let dev = home.join("dev-root");
+    let devs = dev.to_str().unwrap();
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            pkg,
+            "--unsigned",
+            "--plugin-root",
+            devs,
+            "--dry-run",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("is not an OS sandbox"), "{}", text(&o));
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            pkg,
+            "--unsigned",
+            "--plugin-root",
+            devs,
+            "--yes",
+            "--catalog-sha256",
+            &csha,
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(dev.join("dev/dev.toml").exists());
+    // loaded only with --dev-plugins; list hides it without
+    let r = work.path().join("r.yml");
+    std::fs::write(&r, SEBOOL_RECIPE).unwrap();
+    let rs = r.to_str().unwrap();
+    let o = sinter_home(&["validate", rs, "--plugin-root", devs], home, None);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let o = sinter_home(
+        &["validate", rs, "--plugin-root", devs, "--dev-plugins"],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("is not an OS sandbox"), "{}", text(&o));
+    let o = sinter_home(
+        &["plugin", "list", "--plugin-root", devs, "--json"],
+        home,
+        None,
+    );
+    assert_eq!(json_of(&o)["stores"]["development_hidden"], 1);
+    let o = sinter_home(
+        &["plugin", "list", "--plugin-root", devs, "--dev-plugins"],
+        home,
+        None,
+    );
+    assert!(text(&o).contains("unsigned-dev"), "{}", text(&o));
+    // first-party into the development root: refused (R4-D4)
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            "firewalld@0.2.0",
+            "--plugin-root",
+            devs,
+            "--yes",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("development store"), "{}", text(&o));
+    // remove --dev
+    let o = sinter_home(
+        &[
+            "plugin",
+            "remove",
+            "example_sebool@0.1.0",
+            "--dev",
+            "--plugin-root",
+            devs,
+            "--yes",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }

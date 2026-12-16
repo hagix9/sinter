@@ -62,7 +62,7 @@ impl RootSpec {
         }
     }
 
-    fn ancestors(&self) -> Ancestors {
+    pub(crate) fn ancestors(&self) -> Ancestors {
         #[cfg(test)]
         if let Some(b) = &self.boundary {
             return Ancestors::Below(b.clone());
@@ -70,11 +70,11 @@ impl RootSpec {
         Ancestors::All
     }
 
-    fn shown(&self) -> String {
+    pub fn shown(&self) -> String {
         protect::shown(&self.path)
     }
 
-    fn open(&self) -> Result<TrustedDir> {
+    pub(crate) fn open(&self) -> Result<TrustedDir> {
         TrustedDir::open_root(&self.path, &self.ancestors())
     }
 
@@ -480,6 +480,8 @@ pub(crate) fn plan_install_with(
         .clone()
         .ok_or_else(|| refuse("install needs ID@VERSION"))?;
     let e = embedded_for(&target, bundle, registry)?;
+    // R4-D4 (b): a root with a development store takes no trust.toml.
+    super::tpcmd::first_party_root_ok(spec)?;
     // v1.18.0 P3: install writes format-1 trust entries only (observe and
     // mutate operations). A format-2 plugin with a validator needs the
     // Owner's explicit `attested_validator`, which install never writes; it
