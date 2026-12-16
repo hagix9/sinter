@@ -1639,6 +1639,50 @@ fn r7_a_failure_after_the_trust_file_undoes_nothing() {
     assert_eq!(f.verify("0.2.0").exit_code(), 0);
 }
 
+/// D-R6-4: when the undo itself fails (the unlink is refused, or the file
+/// was removed but the fsync that makes it durable failed), the result is
+/// partial (5), the failure is reported, and the lock file stays; a later
+/// install still works once the leftover is dealt with.
+#[test]
+fn r7_a_failed_undo_is_partial_and_keeps_the_lock_file() {
+    for (point, says) in [
+        (format!("before-undo-unlink:{}", PLG2), "could not undo"),
+        (
+            format!("sync-after-unlink:{}", PLG2),
+            "the file was removed, but making that durable failed",
+        ),
+    ] {
+        let f = fx();
+        let r = failing(&[&point], || {
+            f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile))
+        });
+        assert_eq!(
+            (r.result, r.exit_code()),
+            ("partial", 5),
+            "{}: {:?}",
+            point,
+            r.messages
+        );
+        assert!(
+            r.messages.iter().any(|m| m.0.contains(says)),
+            "{}: {:?}",
+            point,
+            r.messages
+        );
+        assert!(
+            f.root.join(".lock").exists(),
+            "{}: the lock file was removed",
+            point
+        );
+        assert!(!f.root.join("trust.toml").exists(), "{}", point);
+        // nothing is in effect; a second run installs (the leftover plugin
+        // file has exactly the bytes, so it is kept as it is)
+        let r2 = f.install(&req("0.2.0", &[], &[]));
+        assert_eq!(r2.result, "installed", "{}: {:?}", point, r2.messages);
+        assert_eq!(f.verify("0.2.0").exit_code(), 0, "{}", point);
+    }
+}
+
 // --- real OS processes (D-R6-4) ---------------------------------------------
 
 const R7_CHILD: &str = "SINTER_R7_CHILD";
