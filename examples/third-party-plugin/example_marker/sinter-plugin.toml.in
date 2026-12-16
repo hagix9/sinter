@@ -1,0 +1,24 @@
+format = 1
+
+[package]
+id = "example_marker"
+version = "@VERSION@"
+publisher = "@PUBLISHER@"
+summary = { en = "Marker file (sample third-party plugin)", ja = "目印ファイル（第三者 plugin のサンプル）" }
+license = "Apache-2.0"
+
+[compat]
+sinter = ">=1.18.0, <2.0.0"
+plugin_format = 1
+
+[[file]]
+path = "catalogs/example_marker-@VERSION@.catalog.toml"
+sha256 = "@CATALOG_SHA256@"
+
+[[file]]
+path = "plugins/example_marker-@VERSION@.plugin.toml"
+sha256 = "@PLUGIN_SHA256@"
+
+[permissions]
+observe = ["marker_present"]
+mutate = ["create_marker"]

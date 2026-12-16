@@ -1,0 +1,23 @@
+# Sample third-party catalog (v1.19.0, local acceptance only; not published).
+# It observes and creates one empty marker file. The path is a literal:
+# build-package.sh can replace /var/tmp/sinter-example-marker with another
+# directory (for example a test's temporary directory) before signing.
+format = 1
+id = "example_marker"
+version = "0.1.0"
+
+[[op]]
+id = "marker_present"
+class = "observe"
+program = "/usr/bin/stat"
+argv = ["--", "/var/tmp/sinter-example-marker/ready"]
+timeout_secs = 10
+exit = { "0" = "present", "1" = "absent" }
+
+[[op]]
+id = "create_marker"
+class = "mutate"
+program = "/usr/bin/touch"
+argv = ["--", "/var/tmp/sinter-example-marker/ready"]
+timeout_secs = 10
+exit = { "0" = "ok" }

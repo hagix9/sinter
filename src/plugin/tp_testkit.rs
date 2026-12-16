@@ -20,6 +20,15 @@ pub(crate) const CAT: &str = include_str!(
 pub(crate) const PLG: &str = include_str!(
     "../../docs/design/v1.19.0/third-party-plugin-sample/plugins/example_sebool-0.1.0.plugin.toml"
 );
+/// The sample third-party plugin of `examples/third-party-plugin/` (S7).
+pub(crate) const MARKER_CAT: &str = include_str!(
+    "../../examples/third-party-plugin/example_marker/catalogs/example_marker-0.1.0.catalog.toml"
+);
+pub(crate) const MARKER_PLG: &str = include_str!(
+    "../../examples/third-party-plugin/example_marker/plugins/example_marker-0.1.0.plugin.toml"
+);
+pub(crate) const MARKER_MANIFEST_IN: &str =
+    include_str!("../../examples/third-party-plugin/example_marker/sinter-plugin.toml.in");
 pub(crate) const T: &str = "2026-12-16T00:00:00Z";
 
 pub(crate) fn mode(p: &Path, m: u32) {
@@ -286,6 +295,32 @@ pub(crate) fn signed_root(k: &Key, mutate: &[&str]) -> Root {
     r.put(
         "third-party/plugins/example_sebool-0.1.0.plugin.toml",
         PLG.as_bytes(),
+    );
+    r
+}
+
+/// A root with `catalog`/`plugin` (one id, version 0.1.0) installed by
+/// hand in the signed store under `k`.
+pub(crate) fn signed_root_with(k: &Key, catalog: &str, plugin: &str, mutate: &[&str]) -> Root {
+    let r = root();
+    let (pin, l2, l3) = records(catalog, plugin, "example-dev", &k.fp, mutate);
+    let (id, v) = (pin.id.clone(), pin.version.clone());
+    let s = Store {
+        generation: 1,
+        publisher_key: vec![pk("example-dev", k, KeyState::Active)],
+        package: vec![pin],
+        catalog_approval: vec![l2],
+        mutate_grant: l3.into_iter().collect(),
+        ..Store::default()
+    };
+    r.put(STORE, &to_bytes(&s, Kind::ThirdParty).unwrap());
+    r.put(
+        &format!("third-party/catalogs/{}-{}.catalog.toml", id, v),
+        catalog.as_bytes(),
+    );
+    r.put(
+        &format!("third-party/plugins/{}-{}.plugin.toml", id, v),
+        plugin.as_bytes(),
     );
     r
 }

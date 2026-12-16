@@ -52,6 +52,8 @@ pub mod tier;
 #[cfg(all(test, unix))]
 mod tier_tests;
 #[cfg(all(test, unix))]
+mod tp_sample_tests;
+#[cfg(all(test, unix))]
 mod tp_testkit;
 #[cfg(unix)]
 pub mod tpcmd;

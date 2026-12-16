@@ -3478,6 +3478,11 @@ pub struct FakeTarget {
     /// flags included). Each query pops the front entry; when the queue is
     /// empty the configured `query_completion` or the package state applies.
     pub query_results: std::collections::VecDeque<Output>,
+    /// Marker files (`with_marker_files`): `/usr/bin/touch -- PATH` creates
+    /// one and `/usr/bin/stat -- PATH` reports it (exit 0) or its absence
+    /// (exit 1). `None`: not modeled (the sample third-party plugin
+    /// `example_marker`, v1.19.0 G-1 S7).
+    pub marker_files: Option<std::collections::BTreeSet<String>>,
     /// Enabled dnf repositories as the fake models them — whether each
     /// repo's repodata and resolved mirror list are present in the local
     /// metadata cache snapshot.
@@ -3855,6 +3860,7 @@ impl FakeTarget {
             program_outputs: BTreeMap::new(),
             query_completion: None,
             query_results: std::collections::VecDeque::new(),
+            marker_files: None,
             dnf_repos: vec![DnfRepo {
                 id: "baseos".to_string(),
                 mirrors: true,
@@ -3934,6 +3940,7 @@ impl FakeTarget {
             program_outputs: BTreeMap::new(),
             query_completion: None,
             query_results: std::collections::VecDeque::new(),
+            marker_files: None,
             dnf_repos: vec![DnfRepo {
                 id: "baseos".to_string(),
                 mirrors: true,
@@ -4004,6 +4011,7 @@ impl FakeTarget {
             program_outputs: BTreeMap::new(),
             query_completion: None,
             query_results: std::collections::VecDeque::new(),
+            marker_files: None,
             dnf_repos: Vec::new(),
             dnf_repolist_output: None,
             dnf_makecache_output: None,
@@ -4072,6 +4080,7 @@ impl FakeTarget {
             program_outputs: BTreeMap::new(),
             query_completion: None,
             query_results: std::collections::VecDeque::new(),
+            marker_files: None,
             dnf_repos: Vec::new(),
             dnf_repolist_output: None,
             dnf_makecache_output: None,
@@ -4134,6 +4143,7 @@ impl FakeTarget {
             program_outputs: BTreeMap::new(),
             query_completion: None,
             query_results: std::collections::VecDeque::new(),
+            marker_files: None,
             dnf_repos: Vec::new(),
             dnf_repolist_output: None,
             dnf_makecache_output: None,
@@ -4271,6 +4281,13 @@ impl FakeTarget {
     /// `rpm -q`/`dpkg-query` invocations.
     pub fn with_query_results(mut self, results: Vec<Output>) -> Self {
         self.query_results = results.into();
+        self
+    }
+
+    /// Model marker files under absolute paths (see `marker_files`); the
+    /// given ones exist already.
+    pub fn with_marker_files(mut self, present: &[&str]) -> Self {
+        self.marker_files = Some(present.iter().map(|p| p.to_string()).collect());
         self
     }
 
@@ -5025,6 +5042,27 @@ impl FakeExecutor {
                     )
                 } else {
                     Self::exited(0, String::new(), String::new())
+                }
+            }
+            "stat" | "touch"
+                if self.target.marker_files.is_some()
+                    && req.args.len() == 2
+                    && req.args[0] == "--"
+                    && req.args[1].starts_with('/') =>
+            {
+                let files = self.target.marker_files.as_mut().expect("modeled");
+                let path = req.args[1].clone();
+                if req.program == "/usr/bin/touch" {
+                    files.insert(path);
+                    Self::exited(0, String::new(), String::new())
+                } else if files.contains(&path) {
+                    Self::exited(0, format!("  File: {}\n", path), String::new())
+                } else {
+                    Self::exited(
+                        1,
+                        String::new(),
+                        format!("stat: cannot statx '{}': No such file or directory\n", path),
+                    )
                 }
             }
             "stat" => self.run_stat(&req.args),

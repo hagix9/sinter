@@ -1589,3 +1589,45 @@ fn g_s5_an_unsigned_package_goes_to_a_development_root_only() {
     );
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
 }
+
+/// S7: the local acceptance script of the sample third-party plugin
+/// (`examples/third-party-plugin/e2e-local-acceptance.sh`) against this
+/// build. On Linux it also runs plan, apply and audit on the local target;
+/// elsewhere it reports those steps as SKIP. Its log must not contain key
+/// material.
+#[test]
+fn g_s7_the_local_acceptance_script_passes() {
+    let Some(d) = trusted_home() else { return };
+    if !Path::new("/usr/bin/ssh-keygen").exists() {
+        eprintln!("no /usr/bin/ssh-keygen; skipped");
+        return;
+    }
+    let log = d.path().join("e2e.log");
+    let o = Command::new("/bin/sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/third-party-plugin/e2e-local-acceptance.sh"
+        ))
+        .args(["--work-base", d.path().to_str().unwrap(), "--log"])
+        .arg(&log)
+        .arg(env!("CARGO_BIN_EXE_sinter"))
+        .env("TMPDIR", d.path())
+        .output()
+        .unwrap();
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", text(&o), log);
+    assert!(
+        log.contains("RESULT: ") && log.contains(" 0 failed"),
+        "{}",
+        log
+    );
+    for bad in ["PRIVATE KEY", "ssh-ed25519 AAAA", "BEGIN SSH SIGNATURE"] {
+        assert!(!log.contains(bad), "{}", bad);
+    }
+    // only the log is left below the base: the work directory is removed
+    let left: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [std::ffi::OsString::from("e2e.log")]);
+}
