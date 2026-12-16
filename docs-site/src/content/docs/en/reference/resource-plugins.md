@@ -33,9 +33,11 @@ No other plugin is part of v1.18.0. Plugins for Samba, MariaDB, Squid or Caddy,
 the generic `config.directive` editor, third-party catalogs and separately
 distributed plugins are designed or proposed only and are not available.
 
-Catalogs from anyone else are not supported: a catalog is used only when it is one
-of the reviewed first-party catalogs compiled into this Sinter, and any other
-catalog is refused, even when it is pinned. A release before v1.12.0 refuses
+In `trust.toml`, catalogs from anyone else are not supported: a catalog pinned
+there is used only when it is one of the reviewed first-party catalogs compiled
+into this Sinter, and any other catalog is refused. The development line of
+v1.19.0 adds signed third-party packages in a separate store; see
+[Third-party and development plugins](#third-party-and-development-plugins). A release before v1.12.0 refuses
 firewalld 0.2.0, and a release before v1.15.0 refuses firewalld 0.3.0.
 
 A recipe without `plugins:` behaves as before, and the plugin root is not read.
@@ -232,6 +234,122 @@ interface and source changes always need an approval; removals need one when
 they touch the management connection; anything Sinter cannot judge is
 refused. A reload runs only when the permanent configuration still allows the
 management connection. Rich rules are not supported.
+
+## Third-party and development plugins
+
+*In development for v1.19.0; not released and not yet independently audited.*
+
+A third-party plugin is a package (a directory, `.tar` or `.tar.gz`) with a
+manifest `sinter-plugin.toml`, its own catalog and plugin (format 1 only), and
+an SSH signature of the manifest (`sinter-plugin.toml.sig`, namespace
+`sinter-plugin@v1`). Sinter never downloads it: `github:` sources and URLs are
+refused; download the file yourself and pass it.
+
+> A valid signature shows who published these files. It does not show that they
+> are safe, or that an observe operation cannot change the host.
+
+```text
+sinter plugin publisher add PUBLISHER KEY.pub [--fingerprint SHA256:...]
+sinter plugin install PACKAGE [--allow-mutate OP]... [--allow-mutate-for TYPE]...
+                      [--catalog-sha256 HEX] [--ignore-compat] [--unsigned]
+sinter plugin update  PACKAGE [--keep-mutate] [--allow-downgrade] [...]
+sinter plugin permit  ID@VERSION --allow-mutate OP | --allow-mutate-for TYPE
+sinter plugin unpermit ID@VERSION [OP]... [--all]
+sinter plugin remove  ID@VERSION [--forget] [--dev]
+sinter plugin publisher list | revoke PUBLISHER [--key SHA256:...]
+sinter plugin publisher rotate PUBLISHER NEW_KEY.pub [--retire-old]
+sinter plugin list | verify [--dev-plugins]
+```
+
+Every command takes `--plugin-root`, `--yes`, `--dry-run` and `--json` (except
+`publisher list`, which takes `--plugin-root` and `--json`). Exit codes: 0
+done, nothing to do or dry run; 2 refused, nothing changed; 5 a failure after
+the change began (the report lists what remains).
+
+What is recorded. Publisher keys, installed packages, catalog approvals and
+mutate permissions are all in one file, `<plugin-root>/third-party.toml` (mode
+0600, a `generation` counter; the previous content is kept in
+`third-party.toml.prev`). The package files go to `third-party/`. Every
+approval is bound to the package id, version, catalog SHA-256 and signing key;
+a mutate permission is also bound to the digest of each operation's
+definition. When any of them changes, the approval does not apply.
+
+- `publisher add` registers a public key (one OpenSSH line; Ed25519 or ECDSA;
+  RSA refused). Check its fingerprint with the publisher through another
+  channel. With `--yes`, `--fingerprint` with the full fingerprint is required.
+  Registering a key approves no catalog and allows no operation.
+- `install` shows the publisher and key, the digests, the compatibility range,
+  every program the catalog runs on targets (`NEW` when no first-party catalog
+  of this Sinter runs it), the observe operations you attest and the mutate
+  operations allowed. Confirming approves the catalog. With `--yes`,
+  `--catalog-sha256` with the digest shown in the plan is required. `--yes`
+  never allows a mutate operation; only `--allow-mutate` and
+  `--allow-mutate-for` do. A package whose `compat.sinter` range excludes this
+  Sinter is refused unless `--ignore-compat`.
+- An id of a first-party plugin or catalog, or of `trust.toml`, is refused. A
+  third-party plugin uses only its own catalog and has no validator.
+- `update` installs another version beside the installed one and approves its
+  catalog again. Mutate permissions are not carried, except with
+  `--keep-mutate`, which carries only operations whose definition is
+  unchanged, and only when the same key signed both versions. A lower version
+  needs `--allow-downgrade`. The same version signed by another registered key
+  is re-pinned: its old approvals are removed and asked for again.
+- `permit` and `unpermit` change only the mutate permissions of an installed
+  package.
+- `publisher revoke` marks a key revoked in one write. Every plugin it signed
+  is refused from the next run that loads plugins; a run that has already
+  loaded it finishes with it. The records are kept, so `list` and `verify`
+  show them as `revoked-key`. `publisher rotate` adds the next key;
+  `--retire-old` retires the current one (packages it signed keep loading; it
+  signs no new install). No approval moves to a new key.
+- `remove` deletes the package's records and files. A tombstone keeps the same
+  version from being installed again with other bytes; `--forget` removes it.
+- `verify` checks every installed package as the loader does, verifies the
+  stored signatures again (it needs `/usr/bin/ssh-keygen`, OpenSSH 8.1 or
+  later), and reports files no record names (`orphan-file`, `orphan-temp`,
+  `orphan-dir`). It removes nothing.
+
+Each write takes the root's `.lock` without waiting, plans again under the
+lock and refuses when anything changed, writes the new package files (never
+replacing an existing file), then replaces `third-party.toml` in one step.
+Files of an interrupted command are removed again, or reported by `verify`;
+the loader never reads them.
+
+Results of a third-party plugin resource name it: `registry=third-party
+publisher=... key=SHA256:... store_generation=N`.
+
+### Development store
+
+`install --unsigned` puts an unsigned package into the development store
+`dev/` of a plugin root of its own. A root that has `trust.toml` or
+`third-party.toml` refuses it, and a root with a development store refuses
+first-party and signed installs. Recipes use a development plugin only with
+`--dev-plugins` on `validate`, `plan`, `apply` and `audit`, which prints a
+warning on every run. `serve`, the runner, MCP and the tunnel never load it.
+There is no promotion: sign the package and install it normally.
+
+> The development store (--unsigned, --dev-plugins) is not an OS sandbox.
+> Sinter isolates only which trust records it reads. Development plugin
+> operations run real programs on the target over SSH (as root with --sudo),
+> like any plugin, and can change it; without a signature nobody vouches for
+> who wrote them. Use them with disposable targets (test VMs or containers)
+> and a dedicated plugin root.
+
+### JSON reports
+
+`--json` prints one document (`format` 1) with: `command`, `result`
+(`planned`, `installed`, `updated`, `removed`, `permitted`, `unpermitted`,
+`added`, `revoked`, `rotated`, `nothing-to-do`, `refused` or `partial`),
+`dry_run`, `plugin_root`, `plugin`, `tier` (`third-party` or `unsigned-dev`),
+`publisher`, `key` (`sha256`, `fingerprint`, `type`), `signature_valid`,
+`digests` (`manifest`, `catalog`, `plugin`), `compat` (`sinter`, `this`, `ok`,
+`ignored`), `programs` (`path`, `new`), `attested_observe`, `allowed_mutate`,
+`mutate_not_allowed`, `carried_mutate`, `directories_created`,
+`files_written`, `files_removed`, `store`, `store_change`, `generation` and
+`verify`. Fields that do not apply are empty or absent. `plugin list --json`
+and `plugin verify --json` add a `stores` object (`third_party_generation`,
+`dev_generation`, `plugins` with `id`, `version`, `tier`, `publisher`, `key`,
+`status`, `allowed_mutate`, `reason`; `development_hidden`; `findings`).
 
 ## Verification
 

@@ -32,8 +32,10 @@ v1.18.0 に含まれるプラグインはこれだけです。Samba、MariaDB、
 汎用の `config.directive`、他者の catalog、本体と別に配布するプラグインは、設計または提案の
 段階で、利用できません。
 
-他者の catalog には対応していません。catalog は、この Sinter に組み込まれたレビュー済みの
-公式 catalog である場合にだけ使われ、それ以外は pin してあっても拒否されます。v1.12.0 より前の
+`trust.toml` では他者の catalog に対応していません。そこに pin した catalog は、この Sinter に
+組み込まれたレビュー済みの公式 catalog である場合にだけ使われ、それ以外は拒否されます。v1.19.0 の
+開発版では、署名付きの第三者パッケージを別のストアに導入できます
+（[第三者・開発用プラグイン](#第三者開発用プラグイン)）。v1.12.0 より前の
 リリースは firewalld 0.2.0 を、v1.15.0 より前のリリースは firewalld 0.3.0 を拒否します。
 
 `plugins:` のないレシピの動作はこれまでと同じで、プラグインルートは読みません。
@@ -209,6 +211,105 @@ handlers:
 ```
 
 `plugin` handler は、有効にした plugin の handler 操作を 1 つ実行します。その操作が trust ファイルで許可されていなければ、plan と apply はどのホストにも接続する前に実行を拒否します。firewalld 0.3.0 の変更はすべて接続リスクの制御を通ります（[CLI: 接続リスクの承認](/ja/reference/cli/)）。interface と source の変更には常に承認が要り、削除は管理接続に当たる場合に承認が要り、Sinter が判定できないものは拒否します。reload は、permanent の設定が管理接続を許したままの場合だけ実行します。rich rule には対応していません。
+
+## 第三者・開発用プラグイン
+
+*v1.19.0 に向けて開発中です。リリースされておらず、独立監査も済んでいません。*
+
+第三者プラグインはパッケージ（ディレクトリ、`.tar`、`.tar.gz`）で、manifest
+`sinter-plugin.toml`、専用の catalog と plugin（形式 1 のみ）、manifest の SSH 署名
+（`sinter-plugin.toml.sig`、namespace `sinter-plugin@v1`）を含みます。Sinter はダウンロード
+しません。`github:` や URL は拒否されます。ファイルを自分で取得して渡してください。
+
+> 有効な署名は、これらのファイルを誰が公開したかを示すだけです。安全であること、observe
+> 操作がホストを変更しないことは示しません。
+
+```text
+sinter plugin publisher add PUBLISHER KEY.pub [--fingerprint SHA256:...]
+sinter plugin install PACKAGE [--allow-mutate OP]... [--allow-mutate-for TYPE]...
+                      [--catalog-sha256 HEX] [--ignore-compat] [--unsigned]
+sinter plugin update  PACKAGE [--keep-mutate] [--allow-downgrade] [...]
+sinter plugin permit  ID@VERSION --allow-mutate OP | --allow-mutate-for TYPE
+sinter plugin unpermit ID@VERSION [OP]... [--all]
+sinter plugin remove  ID@VERSION [--forget] [--dev]
+sinter plugin publisher list | revoke PUBLISHER [--key SHA256:...]
+sinter plugin publisher rotate PUBLISHER NEW_KEY.pub [--retire-old]
+sinter plugin list | verify [--dev-plugins]
+```
+
+どのコマンドも `--plugin-root`、`--yes`、`--dry-run`、`--json` を取ります（`publisher list` は
+`--plugin-root` と `--json` だけ）。終了コードは、0 が完了・何もすることがない・dry run、2 が
+拒否（何も変更していない）、5 が変更開始後の失敗（残ったものを報告に列挙）です。
+
+記録の場所：発行者の鍵、導入したパッケージ、catalog の承認、mutate の許可は、すべて
+`<plugin-root>/third-party.toml` 1 つにあります（モード 0600、`generation` カウンタ付き、直前の
+内容は `third-party.toml.prev`）。パッケージのファイルは `third-party/` に置かれます。承認は
+パッケージの id、version、catalog の SHA-256、署名鍵の組に結び付き、mutate の許可はさらに
+操作ごとの定義のダイジェストにも結び付きます。どれかが変わると、その承認は適用されません。
+
+- `publisher add` は公開鍵（OpenSSH 形式 1 行。Ed25519 または ECDSA、RSA は拒否）を登録します。
+  指紋は発行者と別の経路で確かめてください。`--yes` では指紋全体の `--fingerprint` が必要です。
+  鍵の登録は catalog を承認せず、操作も許可しません。
+- `install` は、発行者と鍵、ダイジェスト、互換範囲、catalog が対象で実行するすべての
+  プログラム（この Sinter の公式 catalog が実行しないものは `NEW`）、読み取り専用だと表明する
+  observe 操作、許可する mutate 操作を表示します。確認すると catalog を承認します。`--yes` では
+  計画に表示したダイジェストを `--catalog-sha256` で渡す必要があります。`--yes` は mutate 操作を
+  許可しません。許可するのは `--allow-mutate` と `--allow-mutate-for` だけです。`compat.sinter`
+  の範囲にこの Sinter が入らないパッケージは、`--ignore-compat` がなければ拒否されます。
+- 公式プラグインや公式 catalog、`trust.toml` の id と同じ id は拒否されます。第三者プラグインは
+  自分の catalog だけを使い、validator を持てません。
+- `update` は別の版を導入済みの版と並べて導入し、その catalog を改めて承認します。mutate の
+  許可は引き継ぎません。`--keep-mutate` を付けると、定義が変わっていない操作の許可だけを、
+  両方の版を同じ鍵が署名している場合に限って引き継ぎます。低い版には `--allow-downgrade` が
+  必要です。同じ版を別の登録済みの鍵が署名したものは pin し直し、古い承認を消してもう一度
+  確認を求めます。
+- `permit` と `unpermit` は、導入済みパッケージの mutate の許可だけを変えます。
+- `publisher revoke` は鍵を 1 回の書込で失効させます。その鍵が署名したプラグインは、次に
+  プラグインを読み込む実行から拒否されます。すでに読み込んだ実行は、そのまま最後まで動きます。
+  記録は残るので、`list` と `verify` は `revoked-key` と表示します。`publisher rotate` は次の鍵を
+  追加し、`--retire-old` で今の鍵を退役させます（その鍵が署名した導入済みパッケージは引き続き
+  読み込まれ、新しい導入には使えません）。承認は新しい鍵に移りません。
+- `remove` はパッケージの記録とファイルを消します。tombstone が残り、同じ版を別の中身で
+  導入し直すことを防ぎます。`--forget` で消せます。
+- `verify` は、導入済みのパッケージをローダーと同じ方法で確かめ、保存した署名を検証し直し
+  （`/usr/bin/ssh-keygen`、OpenSSH 8.1 以降が必要）、どの記録も指していないファイル
+  （`orphan-file`、`orphan-temp`、`orphan-dir`）を報告します。何も消しません。
+
+書込は、ルートの `.lock` を待たずに取り、ロックの下で計画をやり直して何かが変わっていれば
+拒否し、新しいパッケージのファイルを書き（既存のファイルは置き換えません）、最後に
+`third-party.toml` を 1 回で置き換えます。中断したコマンドのファイルは消されるか、`verify` で
+報告されます。ローダーはそれを読みません。
+
+第三者プラグインのリソースの結果には `registry=third-party publisher=... key=SHA256:...
+store_generation=N` が付きます。
+
+### 開発用ストア
+
+`install --unsigned` は、無署名のパッケージを専用のプラグインルートの開発用ストア `dev/` に
+入れます。`trust.toml` か `third-party.toml` があるルートは拒否し、開発用ストアがあるルートは
+公式・署名付きの導入を拒否します。レシピが開発用プラグインを使うのは、`validate`、`plan`、
+`apply`、`audit` に `--dev-plugins` を付けたときだけで、毎回警告を表示します。`serve`、runner、
+MCP、トンネルは読み込みません。昇格の手段はありません。署名して通常どおり導入してください。
+
+> 開発用ストア（`--unsigned`／`--dev-plugins`）は OS の sandbox ではありません。Sinter が
+> 隔離するのは「どの信頼記録を読むか」だけです。開発用 plugin の操作は、通常の plugin と同じく
+> 対象ホスト上の実プログラムを SSH 経由で（`--sudo` なら root で）実行し、対象を変更できます。
+> 署名がないため、誰が作ったかも保証されません。使い捨ての対象（試験用 VM・コンテナ）と専用の
+> plugin root で使ってください。
+
+### JSON の報告
+
+`--json` は 1 つの文書（`format` 1）を出力します。項目は `command`、`result`（`planned`、
+`installed`、`updated`、`removed`、`permitted`、`unpermitted`、`added`、`revoked`、`rotated`、
+`nothing-to-do`、`refused`、`partial`）、`dry_run`、`plugin_root`、`plugin`、`tier`
+（`third-party` か `unsigned-dev`）、`publisher`、`key`（`sha256`、`fingerprint`、`type`）、
+`signature_valid`、`digests`（`manifest`、`catalog`、`plugin`）、`compat`（`sinter`、`this`、
+`ok`、`ignored`）、`programs`（`path`、`new`）、`attested_observe`、`allowed_mutate`、
+`mutate_not_allowed`、`carried_mutate`、`directories_created`、`files_written`、`files_removed`、
+`store`、`store_change`、`generation`、`verify` です。当てはまらない項目は空か省略です。
+`plugin list --json` と `plugin verify --json` には `stores` オブジェクト
+（`third_party_generation`、`dev_generation`、`plugins`（`id`、`version`、`tier`、`publisher`、
+`key`、`status`、`allowed_mutate`、`reason`）、`development_hidden`、`findings`）が加わります。
 
 ## 検証
 

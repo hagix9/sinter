@@ -1,11 +1,22 @@
 # 第三者 Resource Plugin 開発ガイド（設計ドラフト）
 
-> **設計ドラフト — v1.19.0 では利用できません。** この文書は ADR 0011
-> （Proposed、Owner 承認待ち）の設計を開発者向けに説明する草案です。
-> ここに書いた `sinter plugin install <パッケージ>`、`update`、
-> `publisher` サブコマンド、`sinter-plugin.toml` は**未実装**です。
-> 承認と実装、独立監査が終わるまで、仕様は変わる可能性があります。
+> **設計ドラフト。v1.19.0 の開発版で一部実装済み（リリース前、独立監査前）。**
+> ADR 0011 は決定済みの部分について Accepted です（Owner 決定 R5、2026-12-16）。
+> `sinter plugin install <パッケージ>`、`update`、`remove`、`permit`、`unpermit`、
+> `publisher` サブコマンド、`--dev-plugins` は実装済みです（段階 S0〜S6）。現在の
+> コマンドの説明は、Resource Plugins リファレンスの「第三者・開発用プラグイン」の節です。
+> 以下で「設計案」とある節は、ガイドの改訂（段階 S7）まで実装と異なる場合があります。
 > 英語版: `third-party-plugin-guide.en.md`。設計: `third-party-plugins.md`。
+>
+> 以下のすべてについて、次の 2 点が成り立ちます。
+>
+> - 有効な署名は、これらのファイルを誰が公開したかを示すだけです。安全であること、
+>   observe 操作がホストを変更しないことは示しません。
+> - 開発用ストア（`--unsigned`／`--dev-plugins`）は OS の sandbox ではありません。Sinter が
+>   隔離するのは「どの信頼記録を読むか」だけです。開発用 plugin の操作は、通常の plugin と
+>   同じく対象ホスト上の実プログラムを SSH 経由で（`--sudo` なら root で）実行し、対象を
+>   変更できます。署名がないため、誰が作ったかも保証されません。使い捨ての対象（試験用
+>   VM・コンテナ）と専用の plugin root で使ってください。
 
 ## 1. 目的と前提
 

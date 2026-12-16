@@ -1,12 +1,27 @@
 # Third-party Resource Plugin developer guide (design draft)
 
-> **Design draft — not available in v1.19.0.** This document explains the
-> design of ADR 0011 (Proposed, awaiting Owner approval) to plugin authors.
-> `sinter plugin install <package>`, `update`, the `publisher` subcommands
-> and `sinter-plugin.toml` described here are **not implemented**. The
-> specification may change until it is approved, implemented and
-> independently audited. Japanese version: `third-party-plugin-guide.ja.md`.
+> **Design draft, partly implemented in the v1.19.0 development line
+> (not released, not independently audited).** ADR 0011 is Accepted for
+> the decided parts (Owner decision R5, 2026-12-16). `sinter plugin install
+> <package>`, `update`, `remove`, `permit`, `unpermit`, the `publisher`
+> subcommands and `--dev-plugins` are implemented (stages S0-S6); the
+> current command reference is the "Third-party and development plugins"
+> section of the Resource Plugins reference. Sections marked "proposed"
+> below may still differ from the implementation until the guide is
+> revised (stage S7). Japanese version: `third-party-plugin-guide.ja.md`.
 > Design: `third-party-plugins.md`.
+>
+> Two statements hold for everything below:
+>
+> - A valid signature shows who published these files. It does not show
+>   that they are safe, or that an observe operation cannot change the
+>   host.
+> - The development store (--unsigned, --dev-plugins) is not an OS
+>   sandbox. Sinter isolates only which trust records it reads. Development
+>   plugin operations run real programs on the target over SSH (as root
+>   with --sudo), like any plugin, and can change it; without a signature
+>   nobody vouches for who wrote them. Use them with disposable targets
+>   (test VMs or containers) and a dedicated plugin root.
 
 ## 1. Goal and premises
 
