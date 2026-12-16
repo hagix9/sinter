@@ -1631,3 +1631,536 @@ fn g_s7_the_local_acceptance_script_passes() {
         .collect();
     assert_eq!(left, [std::ffi::OsString::from("e2e.log")]);
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R10, TG-13-ab: two real `sinter` processes installing third-party
+// packages into one plugin root at the same time (G-1 review R-1).
+//
+// Each process gets its own pseudo-terminal, so it stops at the confirmation
+// prompt that comes after its plan and before the root lock. The test sees
+// both prompts before it answers either, so both processes provably planned
+// against the same store (the contention is set up, not left to timing).
+// Every assertion is an invariant that holds in any interleaving: exactly
+// one process commits, the other is refused with exit 2, the generation
+// moves by one, the winner's files stay byte for byte, and the loader and
+// `sinter plugin verify` agree afterwards.
+// ---------------------------------------------------------------------------
+
+struct Tg13Pty {
+    master: std::fs::File,
+    slave: std::fs::File,
+}
+
+fn tg13_open_pty() -> Tg13Pty {
+    use std::os::fd::FromRawFd;
+    let (mut m, mut s) = (0, 0);
+    // SAFETY: openpty writes two new descriptors; nothing else is passed.
+    let r = unsafe {
+        libc::openpty(
+            &mut m,
+            &mut s,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(r, 0, "openpty");
+    // SAFETY: both descriptors were just opened and are owned here.
+    unsafe {
+        Tg13Pty {
+            master: std::fs::File::from_raw_fd(m),
+            slave: std::fs::File::from_raw_fd(s),
+        }
+    }
+}
+
+/// One `sinter plugin install --json` process on its own terminal: stdin and
+/// stderr (prompt and plan) on the terminal, stdout (the JSON report) on a
+/// pipe drained by a thread.
+struct Tg13Proc {
+    child: std::process::Child,
+    master: std::fs::File,
+    screen: std::sync::Arc<std::sync::Mutex<String>>,
+    stdout: std::sync::Arc<std::sync::Mutex<String>>,
+    label: String,
+}
+
+const TG13_PROMPT: &str =
+    "Type yes to approve this catalog, attest its observe operations and install";
+
+fn tg13_drain<R: std::io::Read + Send + 'static>(
+    mut r: R,
+) -> std::sync::Arc<std::sync::Mutex<String>> {
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let b = buf.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => b
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&chunk[..n])),
+            }
+        }
+    });
+    buf
+}
+
+fn tg13_start(home: &Path, pkg: &Path, csha: &str, label: &str) -> Tg13Proc {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let pty = tg13_open_pty();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sinter"));
+    c.args(["plugin", "install"])
+        .arg(pkg)
+        .args(["--catalog-sha256", csha, "--json"])
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env("NO_COLOR", "1")
+        .stdin(pty.slave.try_clone().unwrap())
+        .stderr(pty.slave.try_clone().unwrap())
+        .stdout(std::process::Stdio::piped());
+    let fd = pty.slave.as_raw_fd();
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            libc::setsid();
+            libc::ioctl(fd, libc::TIOCSCTTY as _, 0);
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    drop(pty.slave);
+    let stdout = tg13_drain(child.stdout.take().unwrap());
+    let screen = tg13_drain(pty.master.try_clone().unwrap());
+    Tg13Proc {
+        child,
+        master: pty.master,
+        screen,
+        stdout,
+        label: label.to_string(),
+    }
+}
+
+impl Tg13Proc {
+    fn screen(&self) -> String {
+        self.screen.lock().unwrap().clone()
+    }
+
+    /// Bounded wait for the prompt; the process must still be running there.
+    fn wait_prompt(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !self.screen().contains(TG13_PROMPT) {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                panic!(
+                    "{} ended before its prompt ({}): {}",
+                    self.label,
+                    st,
+                    self.screen()
+                );
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{}: no prompt within 60 s: {}",
+                self.label,
+                self.screen()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            self.child.try_wait().unwrap().is_none(),
+            "{} is not waiting",
+            self.label
+        );
+    }
+
+    fn confirm(&mut self) {
+        use std::io::Write;
+        self.master.write_all(b"yes\n").unwrap();
+        self.master.flush().unwrap();
+    }
+
+    /// Bounded wait for the exit; returns (exit code, JSON report, terminal).
+    fn finish(mut self) -> (i32, serde_json::Value, String) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let st = loop {
+            if let Some(st) = self.child.try_wait().unwrap() {
+                break st;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("{} did not end within 120 s: {}", self.label, self.screen());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        // The stdout pipe closes at the exit; give its reader a bounded moment.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let out = loop {
+            let s = self.stdout.lock().unwrap().clone();
+            if serde_json::from_str::<serde_json::Value>(&s).is_ok()
+                || std::time::Instant::now() >= end
+            {
+                break s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let j = serde_json::from_str(&out).unwrap_or_else(|e| {
+            panic!(
+                "{}: no JSON report ({}): {:?} / {}",
+                self.label,
+                e,
+                out,
+                self.screen()
+            )
+        });
+        (st.code().unwrap_or(-1), j, self.screen())
+    }
+}
+
+/// The design sample under another package id (every occurrence renamed).
+fn tg13_package(dir: &Path, key: &Path, id: &str) -> std::path::PathBuf {
+    let base = sample_package(&dir.join(format!("src-{}", id)), None);
+    let p = dir.join(format!("{}-0.1.0", id));
+    std::fs::create_dir_all(p.join("catalogs")).unwrap();
+    std::fs::create_dir_all(p.join("plugins")).unwrap();
+    let cat = SAMPLE_CAT.replace("example_sebool", id);
+    let plg = SAMPLE_PLG.replace("example_sebool", id);
+    let manifest = std::fs::read_to_string(base.join("sinter-plugin.toml"))
+        .unwrap()
+        .replace("example_sebool", id)
+        .replace(
+            &sha256_hex(SAMPLE_CAT.as_bytes()),
+            &sha256_hex(cat.as_bytes()),
+        )
+        .replace(
+            &sha256_hex(SAMPLE_PLG.as_bytes()),
+            &sha256_hex(plg.as_bytes()),
+        );
+    std::fs::write(p.join("sinter-plugin.toml"), &manifest).unwrap();
+    std::fs::write(p.join(format!("catalogs/{}-0.1.0.catalog.toml", id)), &cat).unwrap();
+    std::fs::write(p.join(format!("plugins/{}-0.1.0.plugin.toml", id)), &plg).unwrap();
+    let o = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "sinter-plugin@v1", "-f"])
+        .arg(key)
+        .arg(p.join("sinter-plugin.toml"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    p
+}
+
+/// Every entry below the plugin root: relative path -> kind and content
+/// digest (files), so that "nothing changed" is a byte-for-byte statement.
+fn tg13_tree(root: &Path) -> std::collections::BTreeMap<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().to_string();
+            let md = std::fs::symlink_metadata(&p).unwrap();
+            let v = if md.file_type().is_symlink() {
+                "symlink".to_string()
+            } else if md.is_dir() {
+                todo.push(p.clone());
+                format!("dir {:o}", md.mode() & 0o7777)
+            } else {
+                format!(
+                    "file {:o} nlink={} {}",
+                    md.mode() & 0o7777,
+                    md.nlink(),
+                    sha256_hex(&std::fs::read(&p).unwrap())
+                )
+            };
+            out.insert(rel, v);
+        }
+    }
+    out
+}
+
+fn tg13_generation(home: &Path) -> u64 {
+    let o = sinter_home(&["plugin", "list", "--json"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    json_of(&o)["stores"]["third_party_generation"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no generation: {}", text(&o)))
+}
+
+fn tg13_installed(home: &Path) -> Vec<String> {
+    let o = sinter_home(&["plugin", "list", "--json"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let mut v: Vec<String> = json_of(&o)["stores"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            format!(
+                "{}@{} {}",
+                p["id"].as_str().unwrap_or("?"),
+                p["version"].as_str().unwrap_or("?"),
+                p["status"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// `sinter plugin verify --json`: exit 0, ok, and no finding at all.
+fn tg13_verify_clean(home: &Path, ctx: &str) {
+    let o = sinter_home(&["plugin", "verify", "--json"], home, None);
+    let j = json_of(&o);
+    assert_eq!(o.status.code(), Some(0), "{}: {}", ctx, text(&o));
+    assert_eq!(j["ok"], true, "{}: {}", ctx, j);
+    // `findings` is always present (orphan-file, orphan-temp, stale-prev).
+    let findings = &j["stores"]["findings"];
+    assert!(
+        findings.as_array().is_some_and(|a| a.is_empty()),
+        "{}: {}",
+        ctx,
+        j
+    );
+}
+
+/// A recipe naming `id` loads (the loader's verdict, no target contacted).
+fn tg13_loads(home: &Path, work: &Path, id: &str) -> bool {
+    let r = work.join(format!("load-{}.yml", id));
+    std::fs::write(
+        &r,
+        format!(
+            "version: 1\nplugins:\n  - {{ id: {id}, version: 0.1.0 }}\nresources:\n  - id: b\n    type: {id}.boolean\n    with: {{ boolean: httpd_can_network_connect, value: \"on\" }}\n"
+        ),
+    )
+    .unwrap();
+    sinter_home(&["validate", r.to_str().unwrap()], home, None)
+        .status
+        .success()
+}
+
+/// Whether this process can take the root lock right now (a real `flock`,
+/// like the one `sinter` takes), released at once.
+fn tg13_lock_free(root: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(".lock"))
+        .unwrap();
+    // SAFETY: the descriptor is open for the whole call.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    r == 0
+}
+
+const TG13_STALE: &str = "the plugin root changed after the plan was shown; nothing was changed";
+const TG13_BUSY: &str = "another plugin install or remove is running on this root";
+
+#[test]
+fn g_r10_tg13ab_two_processes_install_into_one_root() {
+    use std::os::unix::fs::MetadataExt;
+    let Some(d) = trusted_home() else { return };
+    let home = d.path();
+    let root = home.join(".config/sinter/plugins");
+    let (_kd, key, fp) = test_key();
+    let work = tempfile::tempdir().unwrap();
+    let pubf = key.with_extension("pub");
+    let o = sinter_home(
+        &[
+            "plugin",
+            "publisher",
+            "add",
+            "example-dev",
+            pubf.to_str().unwrap(),
+            "--yes",
+            "--fingerprint",
+            &fp,
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let mut evidence: Vec<String> = Vec::new();
+
+    // --- (1) Two processes plan against one store, then both confirm in turn.
+    let pa = tg13_package(work.path(), &key, "tg13ab_a");
+    let pb = tg13_package(work.path(), &key, "tg13ab_b");
+    let sa = sha256_hex(SAMPLE_CAT.replace("example_sebool", "tg13ab_a").as_bytes());
+    let sb = sha256_hex(SAMPLE_CAT.replace("example_sebool", "tg13ab_b").as_bytes());
+    let g0 = tg13_generation(home);
+    let before = tg13_tree(&root);
+    let mut a = tg13_start(home, &pa, &sa, "A");
+    let mut b = tg13_start(home, &pb, &sb, "B");
+    a.wait_prompt();
+    b.wait_prompt();
+    // Both processes are alive at their prompt, and neither changed anything.
+    assert_eq!(tg13_tree(&root), before, "a plan wrote to the root");
+    evidence.push(format!(
+        "s1 A pid={} B pid={} both at the prompt, root unchanged, generation {}",
+        a.child.id(),
+        b.child.id(),
+        g0
+    ));
+    a.confirm();
+    let (ca, ja, sa_screen) = a.finish();
+    assert_eq!(ca, 0, "A: {} {}", ja, sa_screen);
+    assert_eq!(ja["result"], "installed", "{}", ja);
+    assert_eq!(ja["verify"], "ok", "{}", ja);
+    assert_eq!(ja["generation"].as_u64(), Some(g0 + 1), "{}", ja);
+    let after_a = tg13_tree(&root);
+    b.confirm();
+    let (cb, jb, sb_screen) = b.finish();
+    assert_eq!(cb, 2, "B: {} {}", jb, sb_screen);
+    assert_eq!(jb["result"], "refused", "{}", jb);
+    // The reason is on the terminal (stderr); the JSON report has none.
+    assert!(sb_screen.contains(TG13_STALE), "B: {}", sb_screen);
+    assert!(jb["generation"].is_null(), "B claims a commit: {}", jb);
+    // B changed nothing at all: A's catalog, plugin, signature, store and
+    // trust records are byte for byte what A left.
+    assert_eq!(
+        tg13_tree(&root),
+        after_a,
+        "the refused process changed the root"
+    );
+    assert_eq!(tg13_generation(home), g0 + 1);
+    assert_eq!(
+        tg13_installed(home),
+        vec!["tg13ab_a@0.1.0 installed".to_string()]
+    );
+    assert!(tg13_loads(home, work.path(), "tg13ab_a"));
+    assert!(!tg13_loads(home, work.path(), "tg13ab_b"));
+    tg13_verify_clean(home, "s1");
+    assert!(
+        !after_a.keys().any(|k| k.contains("tg13ab_b")),
+        "B left files: {:?}",
+        after_a
+    );
+    let lock_md = std::fs::symlink_metadata(root.join(".lock")).unwrap();
+    assert!(lock_md.is_file() && lock_md.nlink() == 1, "{:?}", lock_md);
+    assert!(
+        tg13_lock_free(&root),
+        "a lock is still held after both ended"
+    );
+    evidence.push(format!(
+        "s1 A exit {} generation {} / B exit {} refused: stale plan; root after B == root after A ({} entries)",
+        ca,
+        g0 + 1,
+        cb,
+        after_a.len()
+    ));
+
+    // --- (2) The lock held by another real process: a confirmed install waits
+    // for nobody and writes nothing.
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(".lock"))
+        .unwrap();
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor stays open until `holder` is dropped.
+        let r = unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(r, 0, "could not take the lock for the holder");
+    }
+    let before2 = tg13_tree(&root);
+    let mut c = tg13_start(home, &pb, &sb, "C");
+    c.wait_prompt();
+    c.confirm();
+    let (cc, jc, sc) = c.finish();
+    assert_eq!(cc, 2, "C: {} {}", jc, sc);
+    assert_eq!(jc["result"], "refused", "{}", jc);
+    assert!(sc.contains(TG13_BUSY), "C: {}", sc);
+    assert_eq!(tg13_tree(&root), before2, "C changed the root while locked");
+    drop(holder);
+    assert!(tg13_lock_free(&root));
+    evidence.push(format!(
+        "s2 C exit {} refused: lock held by pid {}",
+        cc,
+        std::process::id()
+    ));
+
+    // --- (3) Rounds of two processes confirmed back to back. Which one wins
+    // and why the other is refused depends on timing; the invariants do not.
+    let rounds = 8;
+    let (mut by_lock, mut by_stale) = (0, 0);
+    let mut expected: Vec<String> = vec!["tg13ab_a@0.1.0 installed".to_string()];
+    for i in 0..rounds {
+        let (ix, iy) = (format!("tg13ab_r{}x", i), format!("tg13ab_r{}y", i));
+        let px = tg13_package(work.path(), &key, &ix);
+        let py = tg13_package(work.path(), &key, &iy);
+        let sx = sha256_hex(SAMPLE_CAT.replace("example_sebool", &ix).as_bytes());
+        let sy = sha256_hex(SAMPLE_CAT.replace("example_sebool", &iy).as_bytes());
+        let g = tg13_generation(home);
+        let mut x = tg13_start(home, &px, &sx, "X");
+        let mut y = tg13_start(home, &py, &sy, "Y");
+        x.wait_prompt();
+        y.wait_prompt();
+        let (xpid, ypid) = (x.child.id(), y.child.id());
+        x.confirm();
+        y.confirm();
+        let (cx, jx, tx) = x.finish();
+        let (cy, jy, ty) = y.finish();
+        let codes = [cx, cy];
+        assert!(
+            codes == [0, 2] || codes == [2, 0],
+            "round {}: exit codes {:?}: {} {} / {} {}",
+            i,
+            codes,
+            jx,
+            tx,
+            jy,
+            ty
+        );
+        let (win, lose, jl, lm) = if cx == 0 {
+            (&ix, &iy, &jy, &ty)
+        } else {
+            (&iy, &ix, &jx, &tx)
+        };
+        assert_eq!(jl["result"], "refused", "round {}: {}", i, jl);
+        if lm.contains(TG13_BUSY) {
+            by_lock += 1;
+        } else if lm.contains(TG13_STALE) {
+            by_stale += 1;
+        } else {
+            panic!("round {}: refused for another reason: {}", i, lm);
+        }
+        assert_eq!(tg13_generation(home), g + 1, "round {}", i);
+        expected.push(format!("{}@0.1.0 installed", win));
+        expected.sort();
+        assert_eq!(tg13_installed(home), expected, "round {}", i);
+        assert!(tg13_loads(home, work.path(), win), "round {}", i);
+        assert!(!tg13_loads(home, work.path(), lose), "round {}", i);
+        assert!(
+            !tg13_tree(&root).keys().any(|k| k.contains(lose.as_str())),
+            "round {}: the refused process left files",
+            i
+        );
+        tg13_verify_clean(home, &format!("round {}", i));
+        assert!(tg13_lock_free(&root), "round {}", i);
+        evidence.push(format!(
+            "s3 round {} pids {}/{} winner {} loser {} refused by {}",
+            i,
+            xpid,
+            ypid,
+            win,
+            lose,
+            if lm.contains(TG13_BUSY) {
+                "lock"
+            } else {
+                "stale plan"
+            }
+        ));
+    }
+    // The earliest committed install is intact at the end.
+    assert!(tg13_loads(home, work.path(), "tg13ab_a"));
+    evidence.push(format!(
+        "s3 {} rounds: refused by the lock {}, by the stale plan {}; final generation {}",
+        rounds,
+        by_lock,
+        by_stale,
+        tg13_generation(home)
+    ));
+    println!("TG-13-ab evidence:\n{}", evidence.join("\n"));
+}
