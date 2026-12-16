@@ -787,3 +787,176 @@ fn the_store_commands_start_no_process_but_ssh_keygen() {
         assert!(c.starts_with("-Y verify"), "{}", c);
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-M05 / G1-M06: who owns the undo before the commit, and what
+// it may remove.
+// ---------------------------------------------------------------------------
+
+/// Arm a failure after the last data file of an install was linked (its
+/// name exists, then the directory's fsync fails): a failure before the
+/// commit that has something to undo.
+fn fail_after_the_last_data_file(k: &Key) {
+    super::super::protect::hooks::fail_at(&[&format!("sync-after-link:{}", signature_name(&k.fp))]);
+}
+
+/// G1-M05: the undo of a failed command runs while it still holds the
+/// root's `.lock`. Another process that takes the lock as soon as it is
+/// released (here: at the `after-unlock` seam) never sees the files the
+/// failed command is about to take back, so it cannot keep them as "same
+/// bytes" and commit a store that names them, only to have them removed
+/// under it. Before the fix the undo ran after the lock was released and
+/// the other process's committed plugin lost its data files.
+#[test]
+fn the_undo_before_the_commit_runs_while_the_lock_is_held() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let k = key("p");
+    let e = env_with(&k);
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    let cat =
+        e.r.root
+            .join("third-party/catalogs/example_sebool-0.1.0.catalog.toml");
+    let seen: Rc<RefCell<Option<(bool, TpReport)>>> = Rc::default();
+    let (seen2, root, boundary, pkg) = (
+        seen.clone(),
+        e.r.root.clone(),
+        e.r.boundary.clone(),
+        p.clone(),
+    );
+    super::seam::at("after-unlock", move || {
+        super::super::protect::hooks::clear();
+        let spec = RootSpec {
+            path: root,
+            boundary: Some(boundary),
+        };
+        let still_there = cat.exists();
+        // the other process: plan and install the same package now
+        let other = plan_install(&spec, &req(&pkg)).unwrap();
+        let rep = execute_install(&spec, &req(&pkg), &other);
+        *seen2.borrow_mut() = Some((still_there, rep));
+    });
+    fail_after_the_last_data_file(&k);
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    super::super::protect::hooks::clear();
+    super::seam::clear();
+    let (still_there, other) = seen.borrow_mut().take().expect("the seam ran");
+    assert_eq!(other.result, "installed", "{:?}", other.messages);
+    // the other process's committed plugin must still load
+    assert!(
+        e.loads("0.1.0", false).is_ok(),
+        "the committed plugin lost its data files: {:?} / {:?}",
+        rep.messages,
+        e.loads("0.1.0", false).err()
+    );
+    assert!(
+        !still_there,
+        "the failed command's files were still there after it released the lock"
+    );
+    assert_eq!(rep.result, "refused", "{:?}", rep.messages);
+    let r = stores_report(&e.spec(), false, true, Path::new(KEYGEN)).unwrap();
+    assert_eq!((r.problems, r.findings.len()), (0, 0), "{:?}", r);
+}
+
+/// G1-M05: nothing is ever undone once the store was committed (a failure
+/// after the commit is `partial`, and the committed plugin keeps its files).
+#[test]
+fn a_failure_after_the_commit_undoes_nothing() {
+    let k = key("p");
+    let e = env_with(&k);
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    super::seam::at("before-undo", || panic!("an undo after the commit"));
+    super::super::protect::hooks::fail_at(&["sync-after-rename:third-party.toml"]);
+    let rep = execute_install(&e.spec(), &req(&p), &plan);
+    super::super::protect::hooks::clear();
+    super::seam::clear();
+    assert_eq!(
+        (rep.result, rep.exit_code()),
+        ("partial", 5),
+        "{:?}",
+        rep.messages
+    );
+    assert!(e.loads("0.1.0", false).is_ok());
+}
+
+/// G1-M06: the undo removes a file only when it is still the very file the
+/// command placed (same inode, one link, its bytes), opened from the root's
+/// descriptor without following a link; anything else is left in place and
+/// the result is `partial`, never a removal of an unrelated file.
+#[test]
+fn the_undo_never_removes_what_it_did_not_place() {
+    let k = key("p");
+    // (a) the placed catalog was replaced by another file (other bytes)
+    // (b) catalogs/ was replaced by a symbolic link to an unrelated
+    //     directory holding a file of the same name
+    // (c) the placed catalog got a second hard link
+    for case in ["other-bytes", "linked-dir", "hard-link"] {
+        let e = env_with(&k);
+        let p = e.pkg("0.1.0", Some(&k), &|c| c);
+        let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+        let name = "example_sebool-0.1.0.catalog.toml";
+        let cats = e.r.root.join("third-party/catalogs");
+        let outside = e.r.boundary.join(format!("unrelated-{}", case));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join(name), CAT).unwrap();
+        let (c2, o2) = (cats.clone(), outside.clone());
+        super::seam::at("before-undo", move || match case {
+            "other-bytes" => {
+                std::fs::remove_file(c2.join(name)).unwrap();
+                std::fs::write(c2.join(name), b"someone else's file").unwrap();
+                std::fs::set_permissions(
+                    c2.join(name),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o600),
+                )
+                .unwrap();
+            }
+            "linked-dir" => {
+                std::fs::rename(&c2, c2.with_extension("moved")).unwrap();
+                std::os::unix::fs::symlink(&o2, &c2).unwrap();
+            }
+            _ => {
+                std::fs::hard_link(c2.join(name), o2.join("second-link")).unwrap();
+            }
+        });
+        fail_after_the_last_data_file(&k);
+        let rep = execute_install(&e.spec(), &req(&p), &plan);
+        super::super::protect::hooks::clear();
+        super::seam::clear();
+        assert_eq!(
+            (rep.result, rep.exit_code()),
+            ("partial", 5),
+            "{}: {:?}",
+            case,
+            rep.messages
+        );
+        assert!(
+            rep.messages.iter().any(|m| m.0.contains("could not undo")),
+            "{}: {:?}",
+            case,
+            rep.messages
+        );
+        // the unrelated file is untouched
+        assert_eq!(
+            std::fs::read(outside.join(name)).unwrap(),
+            CAT.as_bytes(),
+            "{}",
+            case
+        );
+        match case {
+            "other-bytes" => assert_eq!(
+                std::fs::read(cats.join(name)).unwrap(),
+                b"someone else's file"
+            ),
+            "linked-dir" => assert!(cats.with_extension("moved").join(name).exists()),
+            _ => {
+                assert!(cats.join(name).exists());
+                assert!(outside.join("second-link").exists());
+            }
+        }
+        // the store was never changed
+        assert_eq!(e.r.store().generation, 1, "{}", case);
+        assert!(e.loads("0.1.0", false).is_err(), "{}", case);
+    }
+}

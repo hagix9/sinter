@@ -475,6 +475,12 @@ mod imp {
         /// Write `bytes` to a new temporary file of this directory (mode
         /// 0600, checked on its descriptor) and fsync it. Returns its name.
         fn write_temp(&self, name: &str, bytes: &[u8]) -> Result<String> {
+            self.write_temp_ident(name, bytes).map(|(t, _)| t)
+        }
+
+        /// [`Self::write_temp`], also returning the (device, inode) of the
+        /// new file, read from its own descriptor.
+        fn write_temp_ident(&self, name: &str, bytes: &[u8]) -> Result<(String, (u64, u64))> {
             use std::io::Write;
             let tmp = format!(".{}.tmp-{}-{:08x}", name, pid(), temp_nonce());
             let shown = format!("{}/{}", self.shown, tmp);
@@ -484,7 +490,7 @@ mod imp {
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
             )
             .map_err(|e| refuse(format!("{}: cannot create: {}", shown, e.kind())))?;
-            let result = (|| -> Result<()> {
+            let result = (|| -> Result<(u64, u64)> {
                 fchmod(&fd, 0o600, &shown)?;
                 let md = fstat(&fd).map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
                 if !md.file_type().is_file() || !owner_ok(&md) || md.mode() & 0o077 != 0 {
@@ -500,13 +506,16 @@ mod imp {
                 );
                 f.write_all(bytes)
                     .and_then(|_| f.sync_all())
-                    .map_err(|e| refuse(format!("{}: cannot write: {}", shown, e.kind())))
+                    .map_err(|e| refuse(format!("{}: cannot write: {}", shown, e.kind())))?;
+                Ok((md.dev(), md.ino()))
             })();
-            if let Err(e) = result {
-                let _ = self.unlink(&tmp);
-                return Err(e);
+            match result {
+                Ok(id) => Ok((tmp, id)),
+                Err(e) => {
+                    let _ = self.unlink(&tmp);
+                    Err(e)
+                }
             }
-            Ok(tmp)
         }
 
         /// Create the new file `name` with `bytes`: written to a private
@@ -521,9 +530,24 @@ mod imp {
             name: &str,
             bytes: &[u8],
         ) -> std::result::Result<(), WriteFailure> {
+            self.place_new_file_at(name, bytes, &mut Placed::default())
+        }
+
+        /// [`Self::place_new_file`], recording in `out` what the caller needs
+        /// to take the file back safely (the third-party store's undo,
+        /// v1.19.0 G1-M06): the (device, inode) of the new file once it
+        /// exists, also when the call then fails.
+        pub(crate) fn place_new_file_at(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            out: &mut Placed,
+        ) -> std::result::Result<(), WriteFailure> {
             let shown = format!("{}/{}", self.shown, name);
             let c = cname(name, &shown).map_err(WriteFailure::before)?;
-            let tmp = self.write_temp(name, bytes).map_err(WriteFailure::before)?;
+            let (tmp, id) = self
+                .write_temp_ident(name, bytes)
+                .map_err(WriteFailure::before)?;
             let ct = cname(&tmp, &shown).map_err(WriteFailure::before)?;
             // SAFETY: valid names, both relative to the owned descriptor.
             let rc = unsafe {
@@ -536,6 +560,7 @@ mod imp {
                 )
             };
             let linked = if rc == 0 {
+                out.ident = Some(id);
                 Ok(())
             } else {
                 let e = std::io::Error::last_os_error();
@@ -632,6 +657,77 @@ mod imp {
                 return Err(refuse(format!("{}: cannot remove: {}", shown, e.kind())));
             }
             Ok(())
+        }
+
+        /// Take back a file this process created (the third-party store's
+        /// undo before a commit, v1.19.0 G1-M06): `name` is removed only when
+        /// it is still that file. It must be a regular file (never a link),
+        /// of this user, with one hard link, the recorded (device, inode),
+        /// and exactly the bytes with `sha256` (read through the opened
+        /// descriptor). The name is checked again just before `unlinkat`,
+        /// and the directory is fsynced afterwards. Anything else is a
+        /// refusal and nothing is removed.
+        pub(crate) fn remove_own_file(
+            &self,
+            name: &str,
+            ident: (u64, u64),
+            sha256: &str,
+            limit: usize,
+        ) -> std::result::Result<(), WriteFailure> {
+            let shown = format!("{}/{}", self.shown, name);
+            let not_ours = |why: &str| {
+                WriteFailure::before(refuse(format!("{}: {}; it is left in place", shown, why)))
+            };
+            cname(name, &shown).map_err(WriteFailure::before)?;
+            let fd = openat(
+                Some(&self.fd),
+                std::ffi::OsStr::new(name),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+            .map_err(|e| {
+                WriteFailure::before(refuse(format!("{}: cannot open: {}", shown, e.kind())))
+            })?;
+            let md = fstat(&fd)
+                .map_err(|e| WriteFailure::before(refuse(format!("{}: {}", shown, e.kind()))))?;
+            if !md.file_type().is_file() || !owner_ok(&md) || md.nlink() != 1 {
+                return Err(not_ours(
+                    "not a regular file of this user with one hard link",
+                ));
+            }
+            if (md.dev(), md.ino()) != ident {
+                return Err(not_ours("no longer the file this command created"));
+            }
+            let mut bytes = Vec::new();
+            File::from(fd)
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| {
+                    WriteFailure::before(refuse(format!("{}: cannot read: {}", shown, e.kind())))
+                })?;
+            if bytes.len() > limit || sha256_hex(&bytes) != sha256 {
+                return Err(not_ours("its bytes are not the ones this command wrote"));
+            }
+            hook(&format!("before-undo-unlink:{}", name)).map_err(WriteFailure::before)?;
+            if self.ident_of(name).map_err(WriteFailure::before)? != Some(ident) {
+                return Err(not_ours("no longer the file this command created"));
+            }
+            self.remove_file_synced(name)
+        }
+
+        /// Take back a directory this process created: removed only when
+        /// `name` is still a directory with the recorded (device, inode)
+        /// (never through a link) and empty (`rmdir` semantics); the
+        /// directory is fsynced afterwards.
+        pub(crate) fn remove_own_dir(&self, name: &str, ident: (u64, u64)) -> Result<()> {
+            let shown = format!("{}/{}", self.shown, name);
+            if self.entry(name)? != Entry::Dir || self.ident_of(name)? != Some(ident) {
+                return Err(refuse(format!(
+                    "{}: no longer the directory this command created; it is left in place",
+                    shown
+                )));
+            }
+            self.remove_dir(name)?;
+            self.sync()
         }
 
         /// fsync this directory.
@@ -777,6 +873,13 @@ mod imp {
         pub(crate) fn holds(&self, lock: &DirLock, name: &str) -> Result<bool> {
             Ok(self.ident_of(name)? == Some(lock.id))
         }
+    }
+
+    /// What [`TrustedDir::place_new_file_at`] made: the (device, inode) of
+    /// the new file once its name exists.
+    #[derive(Debug, Default, Clone)]
+    pub(crate) struct Placed {
+        pub ident: Option<(u64, u64)>,
     }
 
     /// A write that failed, and whether its change was already visible
@@ -1142,7 +1245,7 @@ pub(crate) use imp::hooks;
 #[cfg(unix)]
 pub(crate) use imp::{
     create_missing_dirs, create_missing_dirs_plan, open_dir_relaxed, Ancestors, DirLock, Entry,
-    TrustedDir, WriteFailure,
+    Placed, TrustedDir, WriteFailure,
 };
 
 #[cfg(not(unix))]

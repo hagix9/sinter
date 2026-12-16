@@ -11,8 +11,10 @@
 //! file the command changes (`tpstore::commit`: `.prev`, rename, fsync,
 //! generation + 1); only then remove data files the new store no longer
 //! names, each after its bytes were checked. A failure before the commit
-//! removes what this command placed; nothing is visible to the loader until
-//! the commit. No command runs a program except `ssh-keygen -Y verify`.
+//! removes what this command placed, while it still holds the lock, and
+//! only what is still provably its own (G1-M05, G1-M06); nothing is visible
+//! to the loader until the commit, and nothing is undone after it. No
+//! command runs a program except `ssh-keygen -Y verify`.
 
 use super::format::{CatalogFile, PluginFile};
 use super::install::RootSpec;
@@ -1385,29 +1387,154 @@ fn file_state(root: &TrustedDir, dir: &[String], name: &str, bytes: &[u8]) -> Re
     }
 }
 
-/// What this command created, for the undo before the commit.
+/// A file this command placed below the root (before the commit): where,
+/// which inode, and its bytes' digest.
+struct PlacedFile {
+    dir: Vec<String>,
+    name: String,
+    ident: Option<(u64, u64)>,
+    sha256: String,
+}
+
+/// A directory this command created below the root, under the lock.
+struct MadeDir {
+    /// Its parent, as names below the root (empty: the root itself).
+    parent: Vec<String>,
+    name: String,
+    ident: Option<(u64, u64)>,
+}
+
+/// What this command created, for the undo before the commit (G1-M05,
+/// G1-M06). The undo is owned by the holder of the root's `.lock`: what was
+/// made under the lock is taken back while the lock is still held, never
+/// after it is released, and never once the store was committed. Each item
+/// is taken back only when it is still the very file or directory this
+/// command made: opened from the root's descriptor without following a
+/// link, with the recorded (device, inode), and for a file one hard link and
+/// the bytes this command wrote. Anything else is left in place and
+/// reported; the result is then `partial` (exit 5), never a removal of
+/// something this command cannot prove it made.
 #[derive(Default)]
 struct Undo {
-    dirs: Vec<PathBuf>,
-    files: Vec<PathBuf>,
+    /// Directories created before the lock was taken (the root and its
+    /// missing ancestors), outermost first, with their (device, inode).
+    pre_lock_dirs: Vec<(PathBuf, Option<(u64, u64)>)>,
+    /// Directories created under the lock, outermost first.
+    dirs: Vec<MadeDir>,
+    /// Files placed under the lock, in order.
+    files: Vec<PlacedFile>,
 }
 
 impl Undo {
-    /// Remove what was created, newest first. `true` when all of it went.
-    fn run(&self) -> bool {
+    /// Take back what was made under the lock, newest first, while the
+    /// caller holds the root's lock (`root` is the locked root). `true`
+    /// when all of it went.
+    fn run_locked(&self, root: &TrustedDir, messages: &mut Vec<Message>) -> bool {
         let mut ok = true;
+        let mut fail = |what: String, messages: &mut Vec<Message>| {
+            ok = false;
+            messages.push(Message(format!("could not undo: {}", what)));
+        };
         for f in self.files.iter().rev() {
-            if std::fs::remove_file(f).is_err() {
-                ok = false;
+            let shown = format!("{}/{}", f.dir.join("/"), f.name);
+            let Some(ident) = f.ident else {
+                fail(
+                    format!(
+                        "{}: its identity was not recorded; it is left in place",
+                        shown
+                    ),
+                    messages,
+                );
+                continue;
+            };
+            let res = open_path(root, &f.dir).and_then(|d| match d {
+                None => Err(refuse(format!("{}: its directory is gone", shown))),
+                Some(d) => d
+                    .remove_own_file(&f.name, ident, &f.sha256, package::MAX_INPUT_BYTES)
+                    .map_err(|w| {
+                        if w.published {
+                            refuse(format!(
+                                "{} (the file was removed, but making that durable failed)",
+                                w.error.message
+                            ))
+                        } else {
+                            w.error
+                        }
+                    }),
+            });
+            if let Err(e) = res {
+                fail(e.message, messages);
             }
         }
         for d in self.dirs.iter().rev() {
-            if std::fs::remove_dir(d).is_err() {
-                ok = false;
+            let shown = format!("{}/{}", d.parent.join("/"), d.name);
+            let Some(ident) = d.ident else {
+                fail(
+                    format!(
+                        "{}: its identity was not recorded; it is left in place",
+                        shown
+                    ),
+                    messages,
+                );
+                continue;
+            };
+            let parent = if d.parent.is_empty() {
+                Ok(None)
+            } else {
+                open_path(root, &d.parent).and_then(|p| {
+                    p.map(Some)
+                        .ok_or_else(|| refuse(format!("{}: its parent is gone", shown)))
+                })
+            };
+            let res =
+                parent.and_then(|p| p.as_ref().unwrap_or(root).remove_own_dir(&d.name, ident));
+            if let Err(e) = res {
+                fail(e.message, messages);
             }
         }
         ok
     }
+
+    /// Take back the directories made before the lock (the root and its
+    /// missing ancestors), innermost first: each only when it is still the
+    /// directory made (device, inode), opened without following a link, and
+    /// empty. A root that holds the lock file stays (the lock file is never
+    /// removed: another process may hold or wait for it).
+    fn run_pre_lock(&self, spec: &RootSpec, messages: &mut Vec<Message>) -> bool {
+        let mut ok = true;
+        for (dir, ident) in self.pre_lock_dirs.iter().rev() {
+            let res = (|| -> Result<()> {
+                let (Some(parent), Some(name)) =
+                    (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
+                else {
+                    return Err(refuse(format!("{}: no parent", protect::shown(dir))));
+                };
+                let ident = ident.ok_or_else(|| {
+                    refuse(format!(
+                        "{}: its identity was not recorded; it is left in place",
+                        protect::shown(dir)
+                    ))
+                })?;
+                protect::open_dir_relaxed(parent, &spec.ancestors())?.remove_own_dir(name, ident)
+            })();
+            if let Err(e) = res {
+                ok = false;
+                messages.push(Message(format!("could not undo: {}", e.message)));
+            }
+        }
+        ok
+    }
+}
+
+/// The (device, inode) of the directory `path` (opened without following a
+/// link), for the undo of a directory created before the lock.
+fn dir_ident(spec: &RootSpec, path: &Path) -> Option<(u64, u64)> {
+    let parent = path.parent()?;
+    let name = path.file_name()?.to_str()?;
+    protect::open_dir_relaxed(parent, &spec.ancestors())
+        .ok()?
+        .ident_of(name)
+        .ok()?
 }
 
 /// Make the directories of `dir` below `root` (each new one fsynced in its
@@ -1421,21 +1548,26 @@ fn make_path(
 ) -> Result<TrustedDir> {
     let mut cur: Option<TrustedDir> = None;
     let mut path = root_path.to_path_buf();
-    for d in dir {
+    for (i, d) in dir.iter().enumerate() {
         path.push(d);
         let parent = cur.as_ref().unwrap_or(root);
+        let made_dir = |ident| MadeDir {
+            parent: dir[..i].to_vec(),
+            name: d.clone(),
+            ident,
+        };
         let (made, next) = match ensure_dir(parent, d) {
             Ok(x) => x,
             Err(w) => {
                 if w.published {
-                    undo.dirs.push(path.clone());
+                    undo.dirs.push(made_dir(parent.ident_of(d).ok().flatten()));
                     r.directories_created.push(protect::shown(&path));
                 }
                 return Err(w.error);
             }
         };
         if made {
-            undo.dirs.push(path.clone());
+            undo.dirs.push(made_dir(next.ident().ok()));
             r.directories_created.push(protect::shown(&path));
         }
         cur = Some(next);
@@ -1443,9 +1575,47 @@ fn make_path(
     Ok(cur.expect("a data path has at least one part"))
 }
 
+/// Test-only seams (G1-M05, G1-M06 regressions), each called once on a
+/// failed command: `before-undo` right before the undo of what was made
+/// under the lock (still under it), `after-unlock` right after this process
+/// released the root's `.lock` and before the result is decided, as if
+/// another process ran at that moment.
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::cell::RefCell;
+    type Hook = Box<dyn FnOnce()>;
+    thread_local! {
+        static HOOKS: RefCell<Vec<(&'static str, Hook)>> = const { RefCell::new(Vec::new()) };
+    }
+    pub(crate) fn at(point: &'static str, f: impl FnOnce() + 'static) {
+        HOOKS.with(|h| h.borrow_mut().push((point, Box::new(f))));
+    }
+    pub(crate) fn clear() {
+        HOOKS.with(|h| h.borrow_mut().clear());
+    }
+    pub(super) fn fire(point: &str) {
+        let f = HOOKS.with(|h| {
+            let mut v = h.borrow_mut();
+            v.iter()
+                .position(|(p, _)| *p == point)
+                .map(|i| v.remove(i).1)
+        });
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
 /// The shared execution: root, lock, re-plan, data files, commit, cleanup.
 /// `replan` must return the plan's fingerprints computed again under the
 /// lock.
+///
+/// Lock scope and undo ownership (G1-M05): everything from the re-plan to
+/// the cleanup after the commit happens under the root's `.lock`. A failure
+/// before the commit is undone while the lock is still held, so no other
+/// process can see, keep or reuse a file this command is about to take
+/// back. Nothing is undone once the store was committed (the result is
+/// then `partial`), and a simulated crash undoes nothing.
 #[allow(clippy::too_many_arguments)]
 fn execute(
     spec: &RootSpec,
@@ -1461,6 +1631,9 @@ fn execute(
 ) -> TpReport {
     let mut undo = Undo::default();
     let mut committed = false;
+    // `Some(clean)` once the undo under the lock ran.
+    let mut undone: Option<bool> = None;
+    let mut undo_messages: Vec<Message> = Vec::new();
     // Test builds: a simulated crash (`tpstore::fault`) stops here without
     // undo, as if the process had been killed at that point.
     #[allow(unused_mut)]
@@ -1485,101 +1658,117 @@ fn execute(
         };
         for p in &created {
             r.directories_created.push(protect::shown(p));
+            undo.pre_lock_dirs.push((p.clone(), dir_ident(spec, p)));
         }
-        undo.dirs.extend(created);
         if let Some(e) = failed {
             return Err(e);
         }
         crash_point!("after-dirs");
         let root = spec.open()?;
         let lock: DirLock = root.lock(".lock")?;
-        let (fp, planned) = replan()?;
-        if fp != fingerprint {
-            return Err(refuse(
-                "the plugin root changed after the plan was shown; nothing was changed (run the command again)",
-            ));
-        }
-        for f in files.iter().filter(|f| !f.same) {
-            let d = make_path(&root, &spec.path, &f.dir, &mut undo, &mut r)?;
-            match d.place_new_file(&f.name, &f.bytes) {
-                Ok(()) => {}
-                Err(w) => {
-                    if w.published {
-                        undo.files
-                            .push(spec.path.join(f.dir.join("/")).join(&f.name));
-                    }
-                    return Err(w.error);
+        let held = (|| -> Result<()> {
+            let (fp, planned) = replan()?;
+            if fp != fingerprint {
+                return Err(refuse(
+                    "the plugin root changed after the plan was shown; nothing was changed (run the command again)",
+                ));
+            }
+            for f in files.iter().filter(|f| !f.same) {
+                let d = make_path(&root, &spec.path, &f.dir, &mut undo, &mut r)?;
+                let mut placed = protect::Placed::default();
+                let res = d.place_new_file_at(&f.name, &f.bytes, &mut placed);
+                let published = match &res {
+                    Ok(()) => true,
+                    Err(w) => w.published,
+                };
+                if published {
+                    undo.files.push(PlacedFile {
+                        dir: f.dir.clone(),
+                        name: f.name.clone(),
+                        ident: placed.ident,
+                        sha256: sha256_hex(&f.bytes),
+                    });
                 }
+                res.map_err(|w| w.error)?;
+                r.files_written
+                    .push(format!("{}/{}", f.dir.join("/"), f.name));
+                crash_point!("after-first-data");
             }
-            undo.files
-                .push(spec.path.join(f.dir.join("/")).join(&f.name));
-            r.files_written
-                .push(format!("{}/{}", f.dir.join("/"), f.name));
-            crash_point!("after-first-data");
-        }
-        crash_point!("before-commit");
-        let store_dir = match kind {
-            Kind::ThirdParty => None,
-            Kind::Dev => Some(make_path(
-                &root,
-                &spec.path,
-                &[DEV_DIR.to_string()],
-                &mut undo,
-                &mut r,
-            )?),
-        };
-        let sd = store_dir.as_ref().unwrap_or(&root);
-        match commit(&root, &lock, sd, kind, &planned, next.clone()) {
-            Ok(c) => {
-                committed = true;
-                r.generation = Some(c.generation);
-                if !c.durable {
-                    r.messages.push(Message(format!(
-                        "{} is in effect, but its directory could not be synced (durability not confirmed)",
-                        store_name(kind)
-                    )));
-                    return Err(refuse("durability not confirmed"));
-                }
-            }
-            Err(CommitError::NotCommitted(e)) => return Err(e),
-            #[cfg(test)]
-            Err(CommitError::Crashed(p)) => {
-                committed = p == "after-rename";
-                crashed = true;
-                return Err(refuse(format!("simulated crash at {}", p)));
-            }
-        }
-        // After the commit: remove what the new store no longer names, each
-        // file only when its bytes are still the recorded ones.
-        for s in stale {
-            if let Some(d) = open_path(&root, &s.dir)? {
-                if d.entry(&s.name)? == Entry::File {
-                    let l = d.read_file_nolink(&s.name, package::MAX_INPUT_BYTES)?;
-                    if l.sha256 == s.sha256 {
-                        d.remove_file_synced(&s.name).map_err(|w| w.error)?;
-                        r.files_removed
-                            .push(format!("{}/{}", s.dir.join("/"), s.name));
-                        crash_point!("after-first-cleanup");
-                    } else {
+            crash_point!("before-commit");
+            let store_dir = match kind {
+                Kind::ThirdParty => None,
+                Kind::Dev => Some(make_path(
+                    &root,
+                    &spec.path,
+                    &[DEV_DIR.to_string()],
+                    &mut undo,
+                    &mut r,
+                )?),
+            };
+            let sd = store_dir.as_ref().unwrap_or(&root);
+            match commit(&root, &lock, sd, kind, &planned, next.clone()) {
+                Ok(c) => {
+                    committed = true;
+                    r.generation = Some(c.generation);
+                    if !c.durable {
                         r.messages.push(Message(format!(
-                            "{}/{}: kept (its bytes changed since they were recorded)",
-                            s.dir.join("/"),
-                            s.name
+                            "{} is in effect, but its directory could not be synced (durability not confirmed)",
+                            store_name(kind)
                         )));
+                        return Err(refuse("durability not confirmed"));
                     }
                 }
-                if s.dir.len() == 3 && s.dir[1] == "packages" && d.list()?.is_empty() {
-                    let parent = open_path(&root, &s.dir[..s.dir.len() - 1])?;
-                    if let Some(p) = parent {
-                        p.remove_dir(s.dir.last().expect("len > 1"))?;
-                        p.sync()?;
+                Err(CommitError::NotCommitted(e)) => return Err(e),
+                #[cfg(test)]
+                Err(CommitError::Crashed(p)) => {
+                    committed = p == "after-rename";
+                    crashed = true;
+                    return Err(refuse(format!("simulated crash at {}", p)));
+                }
+            }
+            // After the commit: remove what the new store no longer names,
+            // each file only when its bytes are still the recorded ones.
+            for s in stale {
+                if let Some(d) = open_path(&root, &s.dir)? {
+                    if d.entry(&s.name)? == Entry::File {
+                        let l = d.read_file_nolink(&s.name, package::MAX_INPUT_BYTES)?;
+                        if l.sha256 == s.sha256 {
+                            d.remove_file_synced(&s.name).map_err(|w| w.error)?;
+                            r.files_removed
+                                .push(format!("{}/{}", s.dir.join("/"), s.name));
+                            crash_point!("after-first-cleanup");
+                        } else {
+                            r.messages.push(Message(format!(
+                                "{}/{}: kept (its bytes changed since they were recorded)",
+                                s.dir.join("/"),
+                                s.name
+                            )));
+                        }
+                    }
+                    if s.dir.len() == 3 && s.dir[1] == "packages" && d.list()?.is_empty() {
+                        let parent = open_path(&root, &s.dir[..s.dir.len() - 1])?;
+                        if let Some(p) = parent {
+                            p.remove_dir(s.dir.last().expect("len > 1"))?;
+                            p.sync()?;
+                        }
                     }
                 }
             }
+            Ok(())
+        })();
+        if held.is_err() && !committed && !crashed {
+            // Still under the lock: take back what this command made.
+            #[cfg(test)]
+            seam::fire("before-undo");
+            undone = Some(undo.run_locked(&root, &mut undo_messages));
         }
         drop(lock);
-        Ok(())
+        held
     })();
+    #[cfg(test)]
+    if outcome.is_err() {
+        seam::fire("after-unlock");
+    }
     match outcome {
         Ok(()) => {
             r.result = done;
@@ -1605,16 +1794,25 @@ fn execute(
                 r.result = if committed { "partial" } else { "crashed" };
             } else if committed {
                 r.result = "partial";
-            } else if undo.run() {
-                r.result = "refused";
-                r.directories_created.clear();
-                r.files_written.clear();
-                r.messages.push(Message("nothing was changed".into()));
             } else {
-                r.result = "partial";
-                r.messages.push(Message(
-                    "some created files or directories could not be removed again; the store was not changed, so the loader does not read them (`sinter plugin verify` lists them as orphans)".into(),
-                ));
+                // What was made under the lock was taken back under it (or
+                // nothing was, when the lock was never taken: then nothing
+                // was made under it). The directories made before the lock
+                // are taken back now, each only if still the one made.
+                let locked_clean = undone.unwrap_or(undo.files.is_empty() && undo.dirs.is_empty());
+                let pre_clean = undo.run_pre_lock(spec, &mut undo_messages);
+                if locked_clean && pre_clean {
+                    r.result = "refused";
+                    r.directories_created.clear();
+                    r.files_written.clear();
+                    r.messages.push(Message("nothing was changed".into()));
+                } else {
+                    r.messages.extend(undo_messages);
+                    r.result = "partial";
+                    r.messages.push(Message(
+                        "some created files or directories could not be removed again (listed); the store was not changed, so the loader does not read them (`sinter plugin verify` lists them as orphans)".into(),
+                    ));
+                }
             }
         }
     }
