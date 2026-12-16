@@ -1,15 +1,15 @@
-# Third-party Resource Plugin developer guide (design draft)
+# Third-party Resource Plugins: author and operator guide
 
-> **Design draft, partly implemented in the v1.19.0 development line
-> (not released, not independently audited).** ADR 0011 is Accepted for
-> the decided parts (Owner decision R5, 2026-12-16). `sinter plugin install
-> <package>`, `update`, `remove`, `permit`, `unpermit`, the `publisher`
-> subcommands and `--dev-plugins` are implemented (stages S0-S6); the
-> current command reference is the "Third-party and development plugins"
-> section of the Resource Plugins reference. Sections marked "proposed"
-> below may still differ from the implementation until the guide is
-> revised (stage S7). Japanese version: `third-party-plugin-guide.ja.md`.
-> Design: `third-party-plugins.md`.
+> **Implemented in the v1.19.0 development line (not released, not
+> independently audited).** ADR 0011 is Accepted for the decided parts
+> (Owner decision R5, 2026-12-16). The command reference is the
+> "Third-party and development plugins" section of the Resource Plugins
+> reference (docs-site); this guide explains how to use the commands. Part A
+> is for plugin authors, part B for the people who install and run plugins.
+> Japanese version: `third-party-plugin-guide.ja.md`. Design:
+> `third-party-plugins.md`. A complete local example (sample plugin, build
+> and signing script, end-to-end acceptance script):
+> `examples/third-party-plugin/`.
 >
 > Two statements hold for everything below:
 >
@@ -23,147 +23,260 @@
 >   nobody vouches for who wrote them. Use them with disposable targets
 >   (test VMs or containers) and a dedicated plugin root.
 
-## 1. Goal and premises
+## Premises
 
-You write, distribute and let users install your own Resource Plugin
-without a change to Sinter, without a new Sinter release, without an
-individual approval by the Sinter project and without registration in an
-official registry. No central server, store or account is involved. Each
-user decides on their own machine whom to trust.
+You can write, distribute and install a Resource Plugin without a change
+to Sinter, without a Sinter release, without an approval by the Sinter
+project and without an official registry. There is no central server,
+store or account. Each user decides on their own machine whom to trust.
 
-A Sinter plugin is **data only**: no code, scripts, executables or install
-hooks. Sinter verifies it with fixed Core rules and runs it only through
-two Core-implemented channels (observe and mutate).
+A plugin is **data only**: no code, scripts, executables or install hooks.
+Sinter checks it with fixed Core rules and runs it only through two
+channels that Sinter implements: observe (read state) and mutate (change
+it). Installing a plugin runs nothing on any host; the only program Sinter
+starts while installing, updating, listing or verifying is `ssh-keygen`
+(to check signatures).
 
-## 2. What works today (v1.19.0)
+# Part A: writing a plugin
 
-Today a third party can only write a format-1 plugin that uses the
-operations of an **existing first-party catalog**; the user copies it into
-the plugin root, computes its SHA-256 and appends a `[[plugin]]` entry to
-`trust.toml` by hand (ADR 0011 §2 C-5). A catalog with a new program is
-refused even when pinned ("not a reviewed first-party catalog of this
-Sinter"), and `sinter plugin verify` reports the hand-written plugin as
-`unsupported-by-this-sinter`.
-
-## 3. Package layout (proposed)
+## A1. Package layout
 
 ```text
-sinter-example-sebool-0.1.0/
-  sinter-plugin.toml                         package manifest (signed)
-  sinter-plugin.toml.sig                     SSH signature (namespace sinter-plugin@v1)
-  catalogs/example_sebool-0.1.0.catalog.toml operations (program, argv, exit codes)
-  plugins/example_sebool-0.1.0.plugin.toml   resource types
-  README.md, LICENSE                         optional (never installed)
+example_marker-0.1.0/
+  sinter-plugin.toml                          manifest (signed)
+  sinter-plugin.toml.sig                      SSH signature, namespace sinter-plugin@v1
+  catalogs/example_marker-0.1.0.catalog.toml  operations: program, argv, exit codes
+  plugins/example_marker-0.1.0.plugin.toml    resource types
+  README.md, LICENSE                          optional; read for display only, never stored
 ```
 
-Distribute the directory itself or a `.tar` (`.tar.gz` depends on Owner
-decision OD-G4). Links, special files and any other member name are
-refused; each TOML file is at most 64 KiB, the package at most 256 KiB.
+A package is that directory, or a `.tar`, `.tar.gz` or `.tgz` of it. The
+archive holds the files either below one top directory `<id>-<version>/`
+or at its top (`./`). Sinter refuses, before anything is written:
 
-Sample: `docs/design/v1.19.0/third-party-plugin-sample/` (data only; not
-embedded in Sinter, never installed).
+- absolute names, `..`, backslashes, names longer than 100 bytes, two
+  members with the same name, and any member not listed above;
+- symbolic and hard links, devices, FIFOs, PAX and GNU long-name headers
+  and macOS AppleDouble (`._*`) files;
+- more than 8 files or 4 directories, an input over 1 MiB, more than
+  512 KiB unpacked, a TOML file over 64 KiB, a signature over 16 KiB.
 
-## 4. Catalog (operation) rules
+Build the archive as plain ustar:
 
-Each `[[op]]` is checked by Sinter's Core rules (DESIGN §38.6):
+```sh
+COPYFILE_DISABLE=1 tar --format ustar -czf example_marker-0.1.0.tar.gz example_marker-0.1.0
+```
 
-- `class` is `observe` (reads state) or `mutate` (changes it). Third
-  parties cannot use `validator` (OD-G6).
-- `program` is an absolute path directly under `/usr/bin/` or `/usr/sbin/`;
-  shells, interpreters, `env`, `sudo`, transfer and file tools are refused.
-- `argv` has at most 16 tokens; a value slot is either a whole token
-  `{name}` after a literal `--`, or `--option={name}`.
+(`COPYFILE_DISABLE=1` keeps macOS from adding AppleDouble files; GNU tar
+accepts the same options.) `examples/third-party-plugin/build-package.sh`
+does all of this for the sample, digests and signature included.
+
+## A2. Catalog rules
+
+Each `[[op]]` is checked by the Core rules (DESIGN §38.6):
+
+- `class` is `observe` or `mutate`. Third-party catalogs have no
+  `validator` operations.
+- `program` is an absolute path directly under `/usr/bin/` or
+  `/usr/sbin/`; shells, interpreters, `env`, `sudo`, transfer tools, `cp`,
+  `mv`, `rm`, `chmod`, `tee`, `dd` and similar are refused.
+- `argv` has at most 16 tokens. Literals are 1–128 printable ASCII
+  characters without spaces. A value slot is a whole token `{name}` after a
+  literal `--`, or `--option={name}`; a slot is never part of a longer
+  literal, so a value can never be a path.
 - Slots are typed (`ident`, `port_spec`, `ifname`, `cidr`, `ifaddr`); an
-  `ident` starts with a letter or digit, so a value can never be an option.
-  There is no path type.
-- `exit` is a closed map; any other exit status is an error; mutate
-  operations map to `ok` only.
-- An observe operation may map output lines to states with `stdout_map`.
-- Mutating-looking tokens (`--add`, `set`, `on`, …) in an observe argv are
-  refused by a lint. The lint is a second line only: **Sinter cannot prove
-  that an observe operation is read-only** (DESIGN §38.13).
+  `ident` value starts with a letter or digit, so it can never be an option.
+  There is no `sensitive` attribute and no path type.
+- `exit` is a closed map of exit codes to states; any other exit status is
+  an error. Mutate operations map only to `ok`.
+- An observe operation may map trimmed output lines to states
+  (`stdout_map`). Mutating-looking tokens (`--add`, `set`, `on`, …) in an
+  observe argv are refused by a lint, but the lint is only a second line:
+  **Sinter cannot prove that an observe operation is read-only**. Users
+  attest it when they approve your catalog.
 - `timeout_secs` is 1–120.
+- A catalog whose mutate operations run `firewall-cmd`, `nmcli`, `ip` or
+  `busctl` can change the management connection; without a reviewed
+  connection-risk classification (first-party only) plan and apply refuse
+  its resources.
 
-## 5. Plugin (resource type) rules
+## A3. Plugin rules
 
-- A type is named `<plugin id>.<name>`; ids are `[a-z][a-z0-9_]*` (≤32
-  bytes), versions `MAJOR.MINOR.PATCH`.
+- Format 1 only. A third-party plugin uses only its own catalog (same id
+  and version); it cannot reference a first-party catalog.
+- Ids are `[a-z][a-z0-9_]*` (at most 32 bytes); versions are
+  `MAJOR.MINOR.PATCH`; types are named `<plugin id>.<name>`.
+- An id that a first-party plugin of the user's Sinter (or the user's
+  `trust.toml`) already uses is refused (id collision).
 - `fields` (`ident`, `port_spec`, `port_single`, `enum`), `precheck`
-  (observe + expected state), `facet` (observe, `want`, `ensure` = state →
-  mutate operation), `deny` (refused value combinations).
-- A third-party plugin id may not equal a first-party plugin id of the
-  Sinter it runs on (OD-G7).
+  (observe operation and expected state), `facet` (observe, `want`,
+  `ensure` = state → mutate operation) and `deny` (refused combinations).
 
-## 6. Manifest and compatibility declaration
+## A4. Manifest
 
-`sinter-plugin.toml` names the id, version, publisher, summary (en/ja),
-licence, the compatible Sinter range (`compat.sinter`), the plugin format,
-the SHA-256 of each file and the declared permissions (observe and mutate
-operation names). See `third-party-plugins.md` §3.2 and the sample's
-`sinter-plugin.toml`. The declared permissions must equal what Sinter
-computes from the catalog. Packages have no dependencies on other packages
-(first implementation).
+`sinter-plugin.toml` names `[package]` (`id`, `version`, `publisher`,
+`summary` en and optional ja, `license`, optional `homepage`),
+`[compat]` (`sinter` range such as `">=1.19.0, <2.0.0"`, `plugin_format =
+1`, optional `os` list), one `[[file]]` per catalog and plugin with its
+SHA-256, and `[permissions]` (the observe and mutate operation ids, which
+must equal those of the catalog). An optional `[rotation] next_key`
+announces your next public key; Sinter shows it but never registers it.
+Every table refuses unknown keys. See the sample's
+`sinter-plugin.toml.in`.
 
-## 7. Local validation (proposed)
+## A5. Signing
 
-```text
-sinter plugin describe ./sinter-example-sebool-0.1.0/     # types, operations, permissions
-sinter plugin install ./sinter-example-sebool-0.1.0/ --dry-run --unsigned
-sinter audit --host <host> recipe.yaml                    # observe only (works without mutate permission)
-sinter plan  --host <host> recipe.yaml                    # after allowing mutate (refused before contact otherwise)
+Use your own key; no account is needed. Ed25519 and ECDSA keys are
+accepted, RSA keys are refused.
+
+```sh
+ssh-keygen -t ed25519 -f ~/keys/sinter-plugin-signing -C example-dev
+ssh-keygen -Y sign -f ~/keys/sinter-plugin-signing -n sinter-plugin@v1 sinter-plugin.toml
+# writes sinter-plugin.toml.sig; then build the archive
+ssh-keygen -l -E sha256 -f ~/keys/sinter-plugin-signing.pub   # the fingerprint users check
 ```
 
-**Measure on real hosts**, per OS and program version: exit codes, output
-lines and idempotence (a second apply changes nothing). The Sinter project
-does not measure third-party plugins; publish your measurements in the
-README.
+The signature covers the manifest, and the manifest holds the digest of
+every file, so changing any file after signing makes the package refused.
+Publish the public key and its `SHA256:` fingerprint where users can check
+them through another channel than the package (your web site, the
+repository README). Never put a private key into a package or repository.
 
-## 8. Signing
+## A6. Testing your plugin
 
-Create your own key (no account is needed):
-
-```text
-ssh-keygen -t ed25519 -f ~/.ssh/sinter-plugin-signing -C example-dev
-ssh-keygen -Y sign -f ~/.ssh/sinter-plugin-signing -n sinter-plugin@v1 sinter-plugin.toml
-# -> sinter-plugin.toml.sig
+```sh
+sinter plugin describe ./example_marker-0.1.0.tar.gz       # what users will see; Core rules
+sinter plugin install ./example_marker-0.1.0.tar.gz --unsigned --plugin-root ~/dev-root
+sinter audit  recipe.yaml --plugin-root ~/dev-root --dev-plugins --host test-vm
+sinter apply  recipe.yaml --plugin-root ~/dev-root --dev-plugins --host test-vm
 ```
 
-Publish the public key (`.pub`) and its fingerprint where users can check
-it through another channel (your website, the repository README). Never
-put the private key into a package or repository. To change keys, name a
-successor key in a manifest signed by the current key (OD-G8), or ask users
-to register the new key.
+Use the development store with a plugin root of its own and a disposable
+target. **Measure on real hosts**, per OS and program version: exit codes,
+output lines, and idempotence (a second apply changes nothing). The Sinter
+project does not measure third-party plugins; publish your measurements.
+`examples/third-party-plugin/e2e-local-acceptance.sh` shows the whole
+cycle on one host.
 
-**A signature shows who published the files. It is not a safety guarantee.**
+## A7. Distribution and updates
 
-## 9. Distribution and installation (proposed)
+Distribute the file anywhere (a release page, a web server, a file share).
+Sinter never downloads: `github:` references and URLs are refused, and the
+user installs from a local file.
 
-Distribute anywhere: GitHub Releases, your own web server, a company file
-share. The user then runs:
+A new version is a new package (a new version number). The same version
+with other bytes is refused, even after a remove (unless the user removes
+it with `--forget`). A new version is installed beside the old one; users
+approve its catalog again, and mutate permissions are carried only for
+operations whose definition did not change, only when the user asks
+(`--keep-mutate`), and never across a change of signing key.
 
-```text
-sinter plugin publisher add example-dev ./example-dev.pub     # check the fingerprint, type yes
-sinter plugin install ./sinter-example-sebool-0.1.0.tar       # review content and permissions (audit only)
-sinter plugin install ./sinter-example-sebool-0.1.0.tar --allow-mutate-for example_sebool.boolean
+# Part B: installing and running plugins
+
+## B1. Register the publisher's key
+
+Get the public key and its fingerprint from the publisher through a
+channel you trust, separately from the package. Then:
+
+```sh
+sinter plugin publisher add example-dev ./example-dev.pub                  # shows the fingerprint, asks
+sinter plugin publisher add example-dev ./example-dev.pub --yes --fingerprint SHA256:...
+sinter plugin publisher list
 ```
 
-Users never compute a digest or edit `trust.toml`. A recipe still enables
-the plugin explicitly: `plugins: [{ id: example_sebool, version: 0.1.0 }]`.
-Plugin types, third-party ones included, are not available through MCP or
-the ChatGPT tunnel.
+`--yes` needs `--fingerprint`, which must equal the key's fingerprint.
 
-## 10. Updates
+## B2. Review and install
 
-A new version is installed beside the old one and Sinter shows the
-difference (types, operations and permissions added or changed). An update
-that widens permissions always needs a new approval. A package with the
-same version but other bytes, a signature by another key, or a lower
-version replacing a higher one is refused.
+```sh
+sinter plugin describe ./example_marker-0.1.0.tar.gz     # operations, programs, digests
+sinter plugin install  ./example_marker-0.1.0.tar.gz --dry-run
+sinter plugin install  ./example_marker-0.1.0.tar.gz     # review, then confirm
+sinter plugin install  ./example_marker-0.1.0.tar.gz --yes --catalog-sha256 <digest from the plan>
+```
 
-## 11. Not allowed
+The plan shows the publisher and key, the digests, the compat range, every
+operation with its program and arguments (`NEW` marks a program no
+first-party catalog runs), the observe operations you attest are read-only,
+and the files it will write. Confirming approves the catalog for audit:
+observe operations only. **No mutate operation is allowed by install
+itself** unless you name it (`--allow-mutate OP`, `--allow-mutate-for
+TYPE`); `--yes` alone never allows one. Allow them later with:
 
-- changing the OS at install time, or running any script
-- native code inside the Sinter process (no dylib, WASM or external-process
-  plugins)
-- operations that claim to observe but change the host
-- secrets in argv or in a package
+```sh
+sinter plugin permit example_marker@0.1.0 --allow-mutate create_marker
+sinter plugin unpermit example_marker@0.1.0 --all
+```
+
+A permission is bound to the exact package, catalog digest, signing key
+and operation definition.
+
+## B3. Use
+
+A recipe enables the plugin explicitly:
+
+```yaml
+version: 1
+plugins:
+  - { id: example_marker, version: 0.1.0 }
+resources:
+  - id: marker
+    type: example_marker.marker
+    with: { state: present }
+```
+
+`audit` runs observe operations only. `plan` and `apply` refuse, before
+contacting any target, a resource that could need a mutate operation you
+have not allowed. Results name the source:
+`registry=third-party publisher=… key=SHA256:… store_generation=N`.
+`serve`, the runner, MCP and the ChatGPT tunnel do not offer third-party
+or development plugins.
+
+## B4. Update, remove, revoke
+
+```sh
+sinter plugin update ./example_marker-0.2.0.tar.gz            # shows the changes, approve again
+sinter plugin update ./example_marker-0.2.0.tar.gz --keep-mutate
+sinter plugin remove example_marker@0.1.0                     # keeps a tombstone
+sinter plugin publisher revoke example-dev                    # every package of that key
+sinter plugin publisher rotate example-dev ./next.pub --retire-old
+```
+
+- `update` shows what changed (`+`, `-`, `~` for operations and types,
+  `DOWNGRADE`); a lower version needs `--allow-downgrade`.
+- `revoke` takes effect from the next run: a validate, plan, apply or audit
+  that already loaded its plugins finishes with them (Sinter does not stop
+  running commands). Stop such a run yourself if needed.
+- `rotate --retire-old`: packages signed by the old key keep loading; the
+  old key signs no new install.
+
+## B5. Check
+
+`sinter plugin list` and `sinter plugin verify` show every store plugin
+with its status (`installed`, `retired-key`, `revoked-key`,
+`inconsistent-grant`, `refused`; verify also checks stored signatures:
+`signature-invalid`). `verify` reports files no store names (`orphan-file`,
+`orphan-temp`, `orphan-dir`) and never deletes them.
+
+## B6. The development store
+
+`install --unsigned` puts an unsigned package into `dev/` of a plugin root
+that has neither `trust.toml` nor `third-party.toml`; a root with a
+development store refuses signed and first-party installs. Development
+plugins load only with `--dev-plugins` on validate, plan, apply, audit or
+explain, each run prints a warning, and their results are marked
+`unsigned-dev`. Nothing promotes a development plugin to the signed store.
+It is not an OS sandbox (see the statements at the top).
+
+## B7. Files and limits
+
+- `third-party.toml` (mode 0600) is the only record of trust: publisher
+  keys, packages, catalog approvals and mutate permissions. Each command
+  writes it once (`third-party.toml.prev` keeps the previous content) under
+  the root's `.lock`. Do not edit it: an inconsistent record makes the
+  affected plugins refused (fail closed).
+- Package data is in `third-party/` (catalogs, plugins and the signed
+  manifests); development data in `dev/`.
+- Not allowed: changing the OS at install time, scripts, native code
+  (no dylib, WASM or external-process plugins), operations that claim to
+  observe but change the host, secrets in argv or in a package.

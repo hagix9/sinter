@@ -225,6 +225,7 @@ handlers:
 > 操作がホストを変更しないことは示しません。
 
 ```text
+sinter plugin describe PACKAGE [--json]
 sinter plugin publisher add PUBLISHER KEY.pub [--fingerprint SHA256:...]
 sinter plugin install PACKAGE [--allow-mutate OP]... [--allow-mutate-for TYPE]...
                       [--catalog-sha256 HEX] [--ignore-compat] [--unsigned]
@@ -247,6 +248,10 @@ sinter plugin list | verify [--dev-plugins]
 パッケージの id、version、catalog の SHA-256、署名鍵の組に結び付き、mutate の許可はさらに
 操作ごとの定義のダイジェストにも結び付きます。どれかが変わると、その承認は適用されません。
 
+- `describe PACKAGE` は導入前のパッケージを表示します：manifest、digest（catalog の digest は、
+  内容を確認した後で `install --catalog-sha256` に渡す値）、すべての操作とそのプログラム・引数、
+  資源型、Core 規則で受理されるか（Core 規則か compat の範囲で受理されないときは exit 2）。
+  プラグインルートを開かず、プロセスを起動せず、署名も検査しません（検査は `install` が行います）。
 - `publisher add` は公開鍵（OpenSSH 形式 1 行。Ed25519 または ECDSA、RSA は拒否）を登録します。
   指紋は発行者と別の経路で確かめてください。`--yes` では指紋全体の `--fingerprint` が必要です。
   鍵の登録は catalog を承認せず、操作も許可しません。

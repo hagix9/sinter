@@ -249,6 +249,7 @@ refused; download the file yourself and pass it.
 > are safe, or that an observe operation cannot change the host.
 
 ```text
+sinter plugin describe PACKAGE [--json]
 sinter plugin publisher add PUBLISHER KEY.pub [--fingerprint SHA256:...]
 sinter plugin install PACKAGE [--allow-mutate OP]... [--allow-mutate-for TYPE]...
                       [--catalog-sha256 HEX] [--ignore-compat] [--unsigned]
@@ -274,6 +275,12 @@ approval is bound to the package id, version, catalog SHA-256 and signing key;
 a mutate permission is also bound to the digest of each operation's
 definition. When any of them changes, the approval does not apply.
 
+- `describe PACKAGE` shows a package before it is installed: the manifest,
+  the digests (the catalog digest is the one to give to `install
+  --catalog-sha256` after reviewing), every operation with its program and
+  arguments, the types, and whether the Core rules accept it (exit 2 when they
+  or the compatibility range do not). It opens no plugin root, starts no
+  process and does not check the signature; `install` does.
 - `publisher add` registers a public key (one OpenSSH line; Ed25519 or ECDSA;
   RSA refused). Check its fingerprint with the publisher through another
   channel. With `--yes`, `--fingerprint` with the full fingerprint is required.
