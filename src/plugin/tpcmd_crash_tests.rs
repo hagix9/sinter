@@ -373,9 +373,11 @@ fn every_store_command_survives_a_crash_at_every_point() {
                     "removed",
                 );
             }
+            // (R6 G1-N07: orphan-dir counts too; before R6 the signature file
+            // of an interrupted remove stayed, and its directory with it)
             let left: Vec<String> = findings(&e)
                 .into_iter()
-                .filter(|f| f.starts_with("orphan-file") || f.starts_with("orphan-temp"))
+                .filter(|f| f.starts_with("orphan-"))
                 .collect();
             if c.name == "re-pin" && *point == "after-rename" {
                 // Known limit: the old signature file, whose removal the
@@ -1195,4 +1197,184 @@ fn a_hard_linked_lock_file_is_refused_and_its_other_name_untouched() {
             0o600
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-N07: what an interrupted remove or re-pin leaves.
+// ---------------------------------------------------------------------------
+
+/// G1-N07: the tombstone records the stored signature's digest, so a remove
+/// interrupted after its commit, run again, removes the signature file
+/// (only with those bytes) and the package directory, and nothing is left.
+#[test]
+fn an_interrupted_remove_run_again_removes_the_signature_too() {
+    let k = Keys {
+        k1: key("k1"),
+        k2: key("k2"),
+    };
+    for point in ["after-rename", "after-first-cleanup"] {
+        let e = fresh(&k);
+        installed_v1(&e, &k);
+        let sig = format!(
+            "third-party/packages/example_sebool-0.1.0/{}",
+            signature_name(&k.k1.fp)
+        );
+        let sig_sha = super::super::protect::sha256_hex(&e.r.bytes(&sig).unwrap());
+        fault::crash_at(point);
+        let rep = run_store(
+            &e,
+            &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+            "removed",
+        )
+        .unwrap();
+        fault::clear();
+        assert_eq!(rep.result, "partial", "{}", point);
+        let s = e.r.store();
+        assert_eq!(
+            s.tombstone[0].signature_sha256.as_deref(),
+            Some(sig_sha.as_str()),
+            "{}",
+            point
+        );
+        let plan = plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false).unwrap();
+        assert!(
+            plan.text()
+                .contains(&format!("remove file (if unchanged): {}", sig)),
+            "{}: {}",
+            point,
+            plan.text()
+        );
+        let again = run_store(
+            &e,
+            &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+            "removed",
+        )
+        .unwrap();
+        assert_eq!(again.result, "removed", "{}: {:?}", point, again.messages);
+        assert!(
+            !e.exists("third-party/packages/example_sebool-0.1.0"),
+            "{}",
+            point
+        );
+        assert_eq!(findings(&e), Vec::<String>::new(), "{}", point);
+    }
+    // a signature file with other bytes than the tombstone's is kept
+    let e = fresh(&k);
+    installed_v1(&e, &k);
+    fault::crash_at("after-rename");
+    let _ = run_store(
+        &e,
+        &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+        "removed",
+    );
+    fault::clear();
+    let sig = format!(
+        "third-party/packages/example_sebool-0.1.0/{}",
+        signature_name(&k.k1.fp)
+    );
+    e.r.put(&sig, b"other bytes");
+    let again = run_store(
+        &e,
+        &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+        "removed",
+    )
+    .unwrap();
+    assert!(
+        again.messages.iter().any(|m| m.0.contains("kept")),
+        "{:?}",
+        again.messages
+    );
+    assert_eq!(e.r.bytes(&sig).unwrap(), b"other bytes");
+}
+
+/// G1-N07, known limit kept and pinned precisely: a re-pin interrupted
+/// after its commit leaves the old key's signature file. No record names
+/// it, so no command removes it: the loader is unaffected, `verify` reports
+/// it as `orphan-file` while the version is pinned, the update cannot be
+/// run again (the version is pinned with the new key), and a later remove
+/// says in its plan that it keeps the file, removes everything recorded,
+/// and leaves the directory, which `verify` then reports as `orphan-dir`.
+#[test]
+fn an_interrupted_re_pin_leaves_one_reported_signature_file() {
+    let k = Keys {
+        k1: key("k1"),
+        k2: key("k2"),
+    };
+    let e = fresh(&k);
+    installed_v1(&e, &k);
+    let mut s = e.r.store();
+    s.publisher_key.push(pk(PUBLISHER, &k.k2, KeyState::Active));
+    write_store(&e.r, &s);
+    let old_sig = format!(
+        "third-party/packages/example_sebool-0.1.0/{}",
+        signature_name(&k.k1.fp)
+    );
+    let old_bytes = e.r.bytes(&old_sig).unwrap();
+    let u = InstallRequest::new(e.pkg("0.1.0", Some(&k.k2), &|c| c), true);
+    fault::crash_at("after-rename");
+    let rep = run_install(&e, &u).unwrap();
+    fault::clear();
+    assert_eq!(rep.result, "partial");
+    assert!(e.loads("0.1.0", false).is_ok());
+    assert_eq!(e.r.store().package[0].key, k.k2.fp);
+    assert_eq!(findings(&e), vec![format!("orphan-file {}", old_sig)]);
+    assert!(run_install(&e, &u)
+        .unwrap_err()
+        .contains("already installed"));
+    let plan = plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false).unwrap();
+    assert!(
+        plan.text().contains(&format!(
+            "keep file (no record names it; never removed): {}",
+            old_sig
+        )),
+        "{}",
+        plan.text()
+    );
+    let rep = run_store(
+        &e,
+        &|| plan_remove(&e.spec(), &the_ref(), Kind::ThirdParty, false),
+        "removed",
+    )
+    .unwrap();
+    assert_eq!(rep.result, "removed", "{:?}", rep.messages);
+    assert_eq!(e.r.bytes(&old_sig).unwrap(), old_bytes);
+    assert_eq!(
+        findings(&e),
+        vec!["orphan-dir third-party/packages/example_sebool-0.1.0".to_string()]
+    );
+}
+
+/// G1-N07: the tombstone's signature digest is validated (a digest in the
+/// signed store, absent in the development store; absent is accepted for
+/// tombstones written before R6).
+#[test]
+fn a_tombstone_signature_digest_is_validated() {
+    let tb = |sig: Option<&str>, key: &str| Tombstone {
+        id: ID.into(),
+        version: "0.1.0".into(),
+        key: key.into(),
+        manifest_sha256: "a".repeat(64),
+        signature_sha256: sig.map(|s| s.to_string()),
+        catalog_sha256: "b".repeat(64),
+        plugin_sha256: "c".repeat(64),
+        removed_at: T.into(),
+    };
+    let store = |t: Tombstone| Store {
+        tombstone: vec![t],
+        ..Store::default()
+    };
+    let k = "d".repeat(64);
+    let good = "e".repeat(64);
+    assert!(validate(&store(tb(Some(&good), &k)), Kind::ThirdParty).is_ok());
+    assert!(validate(&store(tb(None, &k)), Kind::ThirdParty).is_ok());
+    assert!(validate(&store(tb(Some("xyz"), &k)), Kind::ThirdParty).is_err());
+    assert!(validate(&store(tb(None, UNSIGNED)), Kind::Dev).is_ok());
+    assert!(validate(&store(tb(Some(&good), UNSIGNED)), Kind::Dev).is_err());
+    // it round-trips through the store's bytes
+    let s = store(tb(Some(&good), &k));
+    let bytes = to_bytes(&s, Kind::ThirdParty).unwrap();
+    assert_eq!(
+        parse(&bytes, Kind::ThirdParty).unwrap().tombstone,
+        s.tombstone
+    );
 }

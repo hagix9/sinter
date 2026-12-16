@@ -2059,6 +2059,7 @@ pub fn plan_remove(spec: &RootSpec, t: &PluginRef, kind: Kind, forget: bool) -> 
                     version: p.version.clone(),
                     key: p.key.clone(),
                     manifest_sha256: p.manifest_sha256.clone(),
+                    signature_sha256: p.signature_sha256.clone(),
                     catalog_sha256: p.catalog_sha256.clone(),
                     plugin_sha256: p.plugin_sha256.clone(),
                     removed_at: tpstore::now(),
@@ -2073,20 +2074,9 @@ pub fn plan_remove(spec: &RootSpec, t: &PluginRef, kind: Kind, forget: bool) -> 
         }
         (None, Some(tb)) => {
             // Leftovers of an interrupted remove (Δ-6): the files that still
-            // match the tombstone.
-            let p = Pin {
-                id: tb.id.clone(),
-                version: tb.version.clone(),
-                publisher: String::new(),
-                key: tb.key.clone(),
-                manifest_sha256: tb.manifest_sha256.clone(),
-                signature_sha256: None,
-                catalog_sha256: tb.catalog_sha256.clone(),
-                plugin_sha256: tb.plugin_sha256.clone(),
-                plugin_format: 1,
-                installed_at: tb.removed_at.clone(),
-            };
-            stale.extend(all_files(kind, &p));
+            // match the tombstone, the signature file included when the
+            // tombstone recorded its digest (G1-N07).
+            stale.extend(all_files(kind, &tomb_pin(tb)));
             if forget {
                 next.tombstone
                     .retain(|x| !(x.id == t.id && x.version == t.version));
@@ -2147,6 +2137,33 @@ pub fn plan_remove(spec: &RootSpec, t: &PluginRef, kind: Kind, forget: bool) -> 
             s.name
         ));
     }
+    // Files of the package directory that no record names (for example the
+    // signature file of a key that a re-pin replaced, when the re-pin was
+    // interrupted after its commit): never removed, so the directory stays
+    // (`verify` reports it). Shown so that the plan says so (G1-N07).
+    let tomb_files = tomb.as_ref().map(tomb_pin);
+    if let Some(p) = pin.as_ref().or(tomb_files.as_ref()) {
+        let pdir: Vec<String> = data_dir(kind)
+            .into_iter()
+            .chain(["packages".to_string(), pin_package_dir(kind, p)])
+            .collect();
+        if let Some(d) = open_path(&root, &pdir)? {
+            let named: BTreeSet<String> = all_files(kind, p)
+                .into_iter()
+                .filter(|s| s.dir == pdir)
+                .map(|s| s.name)
+                .collect();
+            for (n, _) in d.list()? {
+                if !named.contains(&n) {
+                    text.push_str(&format!(
+                        "  keep file (no record names it; never removed): {}/{}\n",
+                        pdir.join("/"),
+                        n
+                    ));
+                }
+            }
+        }
+    }
     if nothing {
         text.push_str("  not installed and no leftover files; nothing to do\n");
     } else {
@@ -2162,6 +2179,22 @@ pub fn plan_remove(spec: &RootSpec, t: &PluginRef, kind: Kind, forget: bool) -> 
         nothing_to_do: nothing,
         what: "remove this plugin",
     })
+}
+
+/// The files a tombstone names, as a pin (for [`all_files`]).
+fn tomb_pin(tb: &Tombstone) -> Pin {
+    Pin {
+        id: tb.id.clone(),
+        version: tb.version.clone(),
+        publisher: String::new(),
+        key: tb.key.clone(),
+        manifest_sha256: tb.manifest_sha256.clone(),
+        signature_sha256: tb.signature_sha256.clone(),
+        catalog_sha256: tb.catalog_sha256.clone(),
+        plugin_sha256: tb.plugin_sha256.clone(),
+        plugin_format: 1,
+        installed_at: tb.removed_at.clone(),
+    }
 }
 
 fn all_files(kind: Kind, p: &Pin) -> Vec<Stale> {

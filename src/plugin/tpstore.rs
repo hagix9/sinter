@@ -200,6 +200,11 @@ pub struct Tombstone {
     pub version: String,
     pub key: String,
     pub manifest_sha256: String,
+    /// The stored signature's digest (signed store; G1-N07): an interrupted
+    /// remove, run again, removes the signature file only with these bytes.
+    /// Absent in the development store and in tombstones written before R6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_sha256: Option<String>,
     pub catalog_sha256: String,
     pub plugin_sha256: String,
     pub removed_at: String,
@@ -486,9 +491,14 @@ pub fn validate(s: &Store, kind: Kind) -> Result<()> {
         }
     }
     for t in &s.tombstone {
+        let sig_ok = match kind {
+            Kind::ThirdParty => t.signature_sha256.as_deref().is_none_or(sha256_ok),
+            Kind::Dev => t.signature_sha256.is_none(),
+        };
         if !id_ok(&t.id)
             || !version_ok(&t.version)
             || !key_ok(kind, &t.key)
+            || !sig_ok
             || !sha256_ok(&t.manifest_sha256)
             || !sha256_ok(&t.catalog_sha256)
             || !sha256_ok(&t.plugin_sha256)

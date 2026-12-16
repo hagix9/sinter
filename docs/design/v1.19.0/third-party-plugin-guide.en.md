@@ -258,6 +258,22 @@ with its status (`installed`, `retired-key`, `revoked-key`,
 `signature-invalid`). `verify` reports files no store names (`orphan-file`,
 `orphan-temp`, `orphan-dir`) and never deletes them.
 
+An interrupted command leaves the store wholly old or wholly new. Files it
+left behind:
+
+- A `remove` interrupted after its commit: run the same
+  `sinter plugin remove ID@VERSION` again. The tombstone keeps the digests
+  of every stored file (the signature included), and only files with those
+  bytes are removed.
+- A re-pin (`update` of the same version with another key) interrupted
+  after its commit leaves the old key's signature file. No record names it,
+  so no command removes it (the plan of a later `remove` says it keeps it):
+  it does not affect loading, and `verify` reports it (`orphan-file`, then
+  `orphan-dir` after the version is removed). Remove it yourself.
+- A temporary name (`.NAME.tmp-...`) that could not be removed is reported
+  as `orphan-temp` (next to a data file it can be a second hard link of
+  it, which `verify` then also reports). Remove it yourself.
+
 ## B6. The development store
 
 `install --unsigned` puts an unsigned package into `dev/` of a plugin root
