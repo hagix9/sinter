@@ -1132,3 +1132,67 @@ fn a_temporary_file_left_behind_makes_a_failed_command_partial() {
         f
     );
 }
+
+// ---------------------------------------------------------------------------
+// v1.19.0 R6 G1-M02: the lock file and hard links.
+// ---------------------------------------------------------------------------
+
+/// G1-M02: a `.lock` that is a second hard link of another file of this
+/// user is refused before any mode change (both when it cannot be opened,
+/// the `fchmodat` path, and when it opens with another mode, the `fchmod`
+/// path), so the other file's mode never changes. A lone lock file with a
+/// wrong mode is still set back to 0600.
+#[test]
+fn a_hard_linked_lock_file_is_refused_and_its_other_name_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+    let k = key("p");
+    for m in [0o000, 0o644, 0o400] {
+        let e = env_with(&k);
+        let other = e.r.boundary.join(format!("someone-elses-file-{:o}", m));
+        std::fs::write(&other, b"data").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(m)).unwrap();
+        let lock = e.r.root.join(".lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::hard_link(&other, &lock).unwrap();
+        let root = e.spec().open().unwrap();
+        let err = match root.lock(".lock") {
+            Ok(_) => panic!("mode {:o}: a hard-linked lock file was accepted", m),
+            Err(x) => x.message,
+        };
+        let now = std::fs::symlink_metadata(&other).unwrap().mode() & 0o7777;
+        assert_eq!(
+            now, m,
+            "mode {:o}: the other name's mode changed ({})",
+            m, err
+        );
+        assert!(
+            err.contains("more than one hard link") || err.contains("cannot open"),
+            "mode {:o}: {}",
+            m,
+            err
+        );
+        // a store command refuses as well, and writes nothing
+        let p = e.pkg("0.1.0", Some(&k), &|c| c);
+        let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+        let rep = execute_install(&e.spec(), &req(&p), &plan);
+        assert_eq!(rep.result, "refused", "{:?}", rep.messages);
+        assert_eq!(
+            std::fs::symlink_metadata(&other).unwrap().mode() & 0o7777,
+            m
+        );
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // a lone lock file with a wrong mode: set back to 0600, as before
+    let e = env_with(&k);
+    let lock = e.r.root.join(".lock");
+    std::fs::write(&lock, b"").unwrap();
+    for m in [0o000, 0o644] {
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(m)).unwrap();
+        let root = e.spec().open().unwrap();
+        drop(root.lock(".lock").unwrap());
+        assert_eq!(
+            std::fs::symlink_metadata(&lock).unwrap().mode() & 0o7777,
+            0o600
+        );
+    }
+}

@@ -794,11 +794,18 @@ mod imp {
                     refuse(format!("{}: cannot open: {}", shown, e.kind()))
                 }
             };
+            // The mode is set back only on this user's own lock file: a
+            // regular file with exactly one hard link (G1-M02: never a second
+            // name of another file of this user), and the file opened
+            // afterwards must be that very inode.
+            let mut repaired: Option<(u64, u64)> = None;
             let fd = match open() {
                 Ok(fd) => fd,
-                Err(e)
-                    if e.raw_os_error() == Some(libc::EACCES) && self.own_regular_file(name)? =>
-                {
+                Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
+                    let Some(id) = self.own_regular_file(name)? else {
+                        return Err(refused(e));
+                    };
+                    repaired = Some(id);
                     // SAFETY: valid name relative to the owned descriptor; the
                     // flag makes the call act on the name itself, never on the
                     // target of a link.
@@ -826,6 +833,20 @@ mod imp {
             if !md.file_type().is_file() || !owner_ok(&md) {
                 return Err(refuse(format!(
                     "{}: not a regular file of this user",
+                    shown
+                )));
+            }
+            // A lock file is never linked: a second hard link could be
+            // another file of this user, whose mode must not change (G1-M02).
+            if md.nlink() != 1 {
+                return Err(refuse(format!(
+                    "{}: has more than one hard link (a lock file never has); remove it if it is a leftover",
+                    shown
+                )));
+            }
+            if repaired.is_some_and(|id| id != (md.dev(), md.ino())) {
+                return Err(refuse(format!(
+                    "{}: changed while its mode was set back",
                     shown
                 )));
             }
@@ -975,8 +996,9 @@ mod imp {
     }
 
     impl TrustedDir {
-        /// Whether `name` is a regular file (not a link) owned by this user.
-        fn own_regular_file(&self, name: &str) -> Result<bool> {
+        /// The (device, inode) of `name` when it is a regular file (not a
+        /// link) owned by this user with exactly one hard link.
+        fn own_regular_file(&self, name: &str) -> Result<Option<(u64, u64)>> {
             let shown = format!("{}/{}", self.shown, name);
             let c = cname(name, &shown)?;
             // SAFETY: an all-zero `stat` is a valid value to be overwritten.
@@ -991,9 +1013,15 @@ mod imp {
                 )
             };
             if rc != 0 {
-                return Ok(false);
+                return Ok(None);
             }
-            Ok(st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_uid == euid())
+            #[allow(clippy::unnecessary_cast)]
+            let one_link = st.st_nlink as u64 == 1;
+            #[allow(clippy::unnecessary_cast)]
+            Ok(
+                (st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_uid == euid() && one_link)
+                    .then_some((st.st_dev as u64, st.st_ino as u64)),
+            )
         }
     }
 
