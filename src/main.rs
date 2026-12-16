@@ -516,8 +516,11 @@ enum PluginCommand {
 
 #[derive(Args, Debug)]
 struct PluginDescribeArgs {
-    /// The first-party plugin, as ID@VERSION (see `sinter plugin list`).
-    #[arg(value_name = "ID@VERSION")]
+    /// The first-party plugin, as ID@VERSION (see `sinter plugin list`), or
+    /// a local third-party package (a directory, .tar or .tar.gz file): its
+    /// manifest, digests, operations and types, before it is installed
+    /// (nothing is written, the signature is not checked here).
+    #[arg(value_name = "ID@VERSION|PACKAGE")]
     plugin: String,
     /// Only this resource type of the plugin.
     #[arg(value_name = "TYPE")]
@@ -656,13 +659,17 @@ struct PluginPermitArgs {
     /// The plugin is in the development store.
     #[arg(long)]
     dev: bool,
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
     /// Confirm without a prompt (allows only the operations named).
     #[arg(long)]
     yes: bool,
+    /// Show what would be done and change nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
     #[arg(long)]
     json: bool,
 }
@@ -678,14 +685,20 @@ struct PluginUnpermitArgs {
     /// Remove every mutate permission.
     #[arg(long)]
     all: bool,
+    /// The plugin is in the development store.
     #[arg(long)]
     dev: bool,
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Confirm without a prompt.
     #[arg(long)]
     yes: bool,
+    /// Show what would be done and change nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
     #[arg(long)]
     json: bool,
 }
@@ -730,37 +743,51 @@ struct PluginPublisherKeyArgs {
     /// rotate: the current key, when the publisher has more than one.
     #[arg(long, value_name = "SHA256:...")]
     key: Option<String>,
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Confirm without a prompt.
     #[arg(long)]
     yes: bool,
+    /// Show what would be done and change nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Args, Debug)]
 struct PluginPublisherListArgs {
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
     #[arg(long)]
     json: bool,
 }
 
 #[derive(Args, Debug)]
 struct PluginPublisherRevokeArgs {
+    /// The publisher id whose key is revoked.
     #[arg(value_name = "PUBLISHER")]
     publisher: String,
     /// The key to revoke, when the publisher has more than one.
     #[arg(long, value_name = "SHA256:...")]
     key: Option<String>,
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
     #[arg(long, value_name = "DIR")]
     plugin_root: Option<PathBuf>,
+    /// Confirm without a prompt.
     #[arg(long)]
     yes: bool,
+    /// Show what would be done and change nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
     #[arg(long)]
     json: bool,
 }
@@ -2928,6 +2955,31 @@ fn plugin_print_report<T: serde::Serialize>(
 /// `sinter plugin describe` (plugin-platform §3.4): read-only.
 fn plugin_describe(a: PluginDescribeArgs) -> Result<u8, SinterError> {
     use sinter::plugin::{describe, manage, v2::Lang};
+    #[cfg(unix)]
+    {
+        use sinter::plugin::tpcmd;
+        match tpcmd::classify(&a.plugin) {
+            Ok(tpcmd::Source::FirstParty) => {}
+            Ok(tpcmd::Source::Package(path)) => {
+                if a.type_name.is_some() {
+                    return Err(SinterError::schema(
+                        "plugin describe: TYPE is for first-party plugins; a package is described as a whole",
+                    ));
+                }
+                let d = tpcmd::describe_package(&path, env!("CARGO_PKG_VERSION"))
+                    .map_err(|e| SinterError::schema(format!("plugin describe: {}", e.message)))?;
+                if a.json {
+                    let j = serde_json::to_string_pretty(&d)
+                        .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+                    println!("{}", j);
+                } else {
+                    print!("{}", sanitize_block(&tpcmd::describe_text(&d)));
+                }
+                return Ok(d.exit_code());
+            }
+            Err(m) => return Err(SinterError::schema(format!("plugin describe: {}", m))),
+        }
+    }
     let target = manage::parse_target(&a.plugin)
         .map_err(|m| SinterError::schema(format!("plugin describe: {}", m)))?;
     let lang = match a.lang.as_str() {
@@ -3634,10 +3686,25 @@ fn plugin_verify_all(a: PluginVerifyArgs) -> Result<u8, SinterError> {
                 .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?
         );
     } else {
-        if !skip_fp {
+        // Nothing first-party verified while store plugins were: the
+        // first-party part is not a failure, so it does not print one.
+        let fp_quiet = !skip_fp && store_has && fp_ok && !r.ok;
+        if fp_quiet {
+            print!(
+                "{}",
+                plugin_root_line(r.plugin_root.as_deref(), r.root, r.trust)
+            );
+            println!("No first-party plugin to verify.");
+        } else if !skip_fp {
             print!("{}", plugin_verify_text(&r));
         }
         print!("{}", sanitize_block(&tpcmd::stores_text(&stores)));
+        if store_has || !stores.findings.is_empty() {
+            println!(
+                "Result (first-party and stores): {}",
+                if ok { "OK" } else { "FAILED" }
+            );
+        }
     }
     Ok(if ok { 0 } else { 2 })
 }

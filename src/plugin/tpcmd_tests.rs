@@ -704,3 +704,73 @@ fn verify_finds_orphans_and_a_bad_stored_signature() {
 // The S6 tests (update, permit / unpermit, publisher) share these helpers.
 #[path = "tpcmd_grants_tests.rs"]
 mod grants_tests;
+
+// ---------------------------------------------------------------------------
+// S7: the Core rules before writing; describe PACKAGE
+// ---------------------------------------------------------------------------
+
+/// TG-10-b, TG-16-b: a catalog the loader would refuse (a forbidden program)
+/// is refused by install before anything is written (it used to be caught
+/// only by the check after the commit).
+#[test]
+fn install_applies_the_core_rules_before_writing() {
+    let k = key("p");
+    let e = env_with(&k);
+    for (bad, why) in [
+        ("/usr/bin/env", "permitted program"),
+        ("/usr/local/bin/getsebool", "permitted program"),
+        ("/usr/bin/../sbin/getsebool", "permitted program"),
+    ] {
+        let p = e.pkg("0.1.0", Some(&k), &|c| {
+            c.replace(
+                "program = \"/usr/sbin/getsebool\"",
+                &format!("program = \"{}\"", bad),
+            )
+        });
+        let before = e.r.bytes(STORE);
+        let m = msg(plan_install(&e.spec(), &req(&p)));
+        assert!(m.contains(why), "{}: {}", bad, m);
+        assert_eq!(e.r.bytes(STORE), before);
+        assert!(!e.exists("third-party"));
+        // describe shows the same refusal, and exits 2
+        let d = describe_package(&p, "1.19.0").unwrap();
+        assert!(d.core_rules.contains(why), "{}", d.core_rules);
+        assert_eq!(d.exit_code(), 2);
+    }
+}
+
+#[test]
+fn describe_shows_a_package_without_a_root_or_a_process() {
+    let k = key("p");
+    let e = env();
+    let p = e.pkg("0.1.0", Some(&k), &|c| c);
+    let d = describe_package(&p, "1.18.1").unwrap();
+    assert_eq!(d.plugin, "example_sebool@0.1.0");
+    assert_eq!(d.container, "directory");
+    assert_eq!(d.core_rules, "ok");
+    assert!(d.signed && !d.signature_checked);
+    assert_eq!(d.operations.len(), 4);
+    assert_eq!(
+        d.types[0].mutate,
+        ["set_off_persistent", "set_on_persistent"]
+    );
+    let t = describe_text(&d);
+    for want in [
+        "Package example_sebool@0.1.0 (directory), publisher example-dev",
+        "mutate   set_on_persistent  /usr/sbin/setsebool -P -- {boolean} on",
+        "not checked here",
+        &d.digests.catalog,
+        SIGNATURE_IS_NOT_SAFETY,
+    ] {
+        assert!(t.contains(want), "{}\n{}", want, t);
+    }
+    // out of the compat range: shown, exit 2
+    let d = describe_package(&p, "0.9.0").unwrap();
+    assert!(!d.compat.ok);
+    assert_eq!(d.exit_code(), 2);
+    // a broken package is an error, as for install
+    std::fs::write(p.join("sinter-plugin.toml"), "format = 1\n").unwrap();
+    assert!(describe_package(&p, "1.18.1").is_err());
+    // nothing was created in the root
+    assert!(!e.exists("third-party.toml"));
+}

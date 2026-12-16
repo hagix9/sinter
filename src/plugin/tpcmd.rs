@@ -773,7 +773,9 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         )));
     }
 
-    // What is approved and allowed.
+    // What is approved and allowed. The Core rules first, so that a package
+    // the loader would refuse is refused before anything is written.
+    core_check(pkg)?;
     let catalog: CatalogFile = verify::parse(&pkg.catalog, "catalog")?;
     let plugin: PluginFile = verify::parse(&pkg.plugin, "plugin")?;
     if let Some(c) = &req.catalog_sha256 {
@@ -1938,6 +1940,58 @@ pub fn execute_store(
 #[path = "tpcmd_grants.rs"]
 mod grants;
 pub use grants::*;
+
+#[path = "tpcmd_describe.rs"]
+mod describe_pkg;
+pub use describe_pkg::*;
+
+/// The Core verification rules (the ones the loader applies to every
+/// catalog and plugin) on a package's catalog and plugin, with every
+/// operation of the catalog taken as attested and allowed: a package that
+/// fails them is refused before install or update writes anything.
+pub(crate) fn core_check(pkg: &Package) -> Result<()> {
+    use super::format::{TrustedCatalog, TrustedPlugin};
+    let id = pkg.id().to_string();
+    let version = pkg.version().to_string();
+    let catalog: CatalogFile = verify::parse(&pkg.catalog, &package::catalog_path(&id, &version))?;
+    let of = |class: &str| -> Vec<String> {
+        catalog
+            .op
+            .iter()
+            .filter(|o| o.class == class)
+            .map(|o| o.id.clone())
+            .collect()
+    };
+    let tc = TrustedCatalog {
+        id: id.clone(),
+        version: version.clone(),
+        sha256: pkg.catalog_sha256.clone(),
+        attested_observe: of("observe"),
+        allowed_mutate: of("mutate"),
+        attested_validator: Vec::new(),
+    };
+    let vc = verify::verify_catalog_core(
+        &pkg.catalog,
+        &pkg.catalog_sha256,
+        &package::catalog_path(&id, &version),
+        &tc,
+    )?;
+    let mut catalogs = BTreeMap::new();
+    catalogs.insert((id.clone(), version.clone()), vc);
+    let tp = TrustedPlugin {
+        id: id.clone(),
+        version: version.clone(),
+        sha256: pkg.plugin_sha256.clone(),
+    };
+    verify::verify_plugin(
+        &pkg.plugin,
+        &pkg.plugin_sha256,
+        &package::plugin_path(&id, &version),
+        &tp,
+        &catalogs,
+    )?;
+    Ok(())
+}
 
 fn openssh_fingerprint_of(pubkey: &str) -> String {
     key_info(pubkey).fingerprint
