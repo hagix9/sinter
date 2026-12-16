@@ -474,6 +474,26 @@ enum PluginCommand {
     /// audit only). Exit 0 installed, nothing to do or dry run; 2 refused,
     /// nothing changed; 5 a failure after a change began.
     Install(PluginInstallArgs),
+    /// Update an installed third-party (or, with --unsigned, development)
+    /// plugin from a newer local package. The new version is installed
+    /// beside the old one; recipes are not changed. Its catalog is approved
+    /// again; mutate permissions are not carried unless --keep-mutate, and
+    /// then only for operations whose definition is unchanged and only when
+    /// the same key signed both versions. The same version signed by
+    /// another registered key is re-pinned (approvals asked again).
+    /// Exit codes as for install.
+    Update(PluginUpdateArgs),
+    /// Allow mutate operations of an installed third-party or development
+    /// plugin (its catalog approval and pin stay). --yes never allows more
+    /// than the operations named. Exit codes as for install.
+    Permit(PluginPermitArgs),
+    /// Remove mutate permissions of an installed third-party or development
+    /// plugin. Exit codes as for install.
+    Unpermit(PluginUnpermitArgs),
+    /// Register, list, revoke and rotate the publisher keys that sign
+    /// third-party packages (kept in third-party.toml). A registered key
+    /// approves no catalog and allows no operation.
+    Publisher(PluginPublisherArgs),
     /// Remove an installed plugin from the plugin root.
     ///
     /// First-party: rewrites trust.toml without its entries (the previous
@@ -575,6 +595,172 @@ struct PluginRemoveArgs {
     #[arg(long)]
     dry_run: bool,
     /// Print one JSON document on stdout (the plan and messages go to stderr).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginUpdateArgs {
+    /// The local package: a directory, .tar or .tar.gz file.
+    #[arg(value_name = "PACKAGE")]
+    package: String,
+    /// Resource Plugin root on this controller [default:
+    /// $XDG_CONFIG_HOME/sinter/plugins, else ~/.config/sinter/plugins].
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    /// Allow this mutate operation (repeat, or separate with commas).
+    #[arg(long, value_name = "OP", value_delimiter = ',')]
+    allow_mutate: Vec<String>,
+    /// Allow every operation that changes resources of this type.
+    #[arg(long, value_name = "TYPE", value_delimiter = ',')]
+    allow_mutate_for: Vec<String>,
+    /// Carry the mutate permissions of the installed version for operations
+    /// whose definition is unchanged (same signing key only).
+    #[arg(long)]
+    keep_mutate: bool,
+    /// Accept a version lower than the highest installed one.
+    #[arg(long)]
+    allow_downgrade: bool,
+    /// The catalog digest shown in the plan; required with --yes.
+    #[arg(long, value_name = "HEX")]
+    catalog_sha256: Option<String>,
+    /// Update in the development store (unsigned packages; not an OS
+    /// sandbox).
+    #[arg(long)]
+    unsigned: bool,
+    /// Accept a package whose compat.sinter range excludes this Sinter.
+    #[arg(long)]
+    ignore_compat: bool,
+    /// Confirm without a prompt (needs --catalog-sha256).
+    #[arg(long)]
+    yes: bool,
+    /// Show what would be done and change nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Print one JSON document on stdout (the plan and messages go to stderr).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginPermitArgs {
+    /// The installed third-party or development plugin, as ID@VERSION.
+    #[arg(value_name = "ID@VERSION")]
+    plugin: String,
+    /// Allow this mutate operation (repeat, or separate with commas).
+    #[arg(long, value_name = "OP", value_delimiter = ',')]
+    allow_mutate: Vec<String>,
+    /// Allow every operation that changes resources of this type.
+    #[arg(long, value_name = "TYPE", value_delimiter = ',')]
+    allow_mutate_for: Vec<String>,
+    /// The plugin is in the development store.
+    #[arg(long)]
+    dev: bool,
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    /// Confirm without a prompt (allows only the operations named).
+    #[arg(long)]
+    yes: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginUnpermitArgs {
+    /// The installed third-party or development plugin, as ID@VERSION.
+    #[arg(value_name = "ID@VERSION")]
+    plugin: String,
+    /// The mutate operations to remove.
+    #[arg(value_name = "OP")]
+    ops: Vec<String>,
+    /// Remove every mutate permission.
+    #[arg(long)]
+    all: bool,
+    #[arg(long)]
+    dev: bool,
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginPublisherArgs {
+    #[command(subcommand)]
+    command: PluginPublisherCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum PluginPublisherCommand {
+    /// Register a publisher's public key (one OpenSSH line; Ed25519 or
+    /// ECDSA, RSA refused). Check the fingerprint with the publisher through
+    /// another channel; with --yes, --fingerprint is required.
+    Add(PluginPublisherKeyArgs),
+    /// List the registered keys, their state and the rotations.
+    List(PluginPublisherListArgs),
+    /// Revoke a publisher key: every plugin it signed stops loading from the
+    /// next run (a run that already started finishes).
+    Revoke(PluginPublisherRevokeArgs),
+    /// Add the publisher's next key (and, with --retire-old, retire the
+    /// current one: its installed packages keep loading, it signs no new
+    /// install). Approvals are never carried to the new key.
+    Rotate(PluginPublisherKeyArgs),
+}
+
+#[derive(Args, Debug)]
+struct PluginPublisherKeyArgs {
+    /// The publisher id (the principal its packages name).
+    #[arg(value_name = "PUBLISHER")]
+    publisher: String,
+    /// The public key file (one line).
+    #[arg(value_name = "PUBKEY_FILE")]
+    pubkey: PathBuf,
+    /// The expected fingerprint (SHA256:...); required with --yes.
+    #[arg(long, value_name = "SHA256:...")]
+    fingerprint: Option<String>,
+    /// rotate: retire the current key.
+    #[arg(long)]
+    retire_old: bool,
+    /// rotate: the current key, when the publisher has more than one.
+    #[arg(long, value_name = "SHA256:...")]
+    key: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginPublisherListArgs {
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct PluginPublisherRevokeArgs {
+    #[arg(value_name = "PUBLISHER")]
+    publisher: String,
+    /// The key to revoke, when the publisher has more than one.
+    #[arg(long, value_name = "SHA256:...")]
+    key: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    plugin_root: Option<PathBuf>,
+    #[arg(long)]
+    yes: bool,
+    #[arg(long)]
+    dry_run: bool,
     #[arg(long)]
     json: bool,
 }
@@ -2679,6 +2865,10 @@ fn plugin_command(a: PluginArgs) -> Result<u8, SinterError> {
         PluginCommand::Install(a) => plugin_install(a),
         PluginCommand::Remove(a) => plugin_remove(a),
         PluginCommand::Describe(a) => plugin_describe(a),
+        PluginCommand::Update(a) => plugin_update(a),
+        PluginCommand::Permit(a) => plugin_permit(a),
+        PluginCommand::Unpermit(a) => plugin_unpermit(a),
+        PluginCommand::Publisher(a) => plugin_publisher(a),
         PluginCommand::List(a) => plugin_list_all(a),
         PluginCommand::Verify(a) => plugin_verify_all(a),
     }
@@ -2772,6 +2962,34 @@ fn plugin_install(_a: PluginInstallArgs) -> Result<u8, SinterError> {
 fn plugin_remove(_a: PluginRemoveArgs) -> Result<u8, SinterError> {
     Err(SinterError::schema(
         "plugin remove: Resource Plugins require a Unix controller",
+    ))
+}
+
+#[cfg(not(unix))]
+fn plugin_update(_a: PluginUpdateArgs) -> Result<u8, SinterError> {
+    Err(SinterError::schema(
+        "plugin update: Resource Plugins require a Unix controller",
+    ))
+}
+
+#[cfg(not(unix))]
+fn plugin_permit(_a: PluginPermitArgs) -> Result<u8, SinterError> {
+    Err(SinterError::schema(
+        "plugin permit: Resource Plugins require a Unix controller",
+    ))
+}
+
+#[cfg(not(unix))]
+fn plugin_unpermit(_a: PluginUnpermitArgs) -> Result<u8, SinterError> {
+    Err(SinterError::schema(
+        "plugin unpermit: Resource Plugins require a Unix controller",
+    ))
+}
+
+#[cfg(not(unix))]
+fn plugin_publisher(_a: PluginPublisherArgs) -> Result<u8, SinterError> {
+    Err(SinterError::schema(
+        "plugin publisher: Resource Plugins require a Unix controller",
     ))
 }
 
@@ -3080,6 +3298,198 @@ fn plugin_store_cmd(
         }
     };
     plugin_tp_finish(report, json)
+}
+
+/// `sinter plugin update` (G-CLI-SPEC §3).
+#[cfg(unix)]
+fn plugin_update(a: PluginUpdateArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::tpcmd::{self, Source};
+    let path = match tpcmd::classify(&a.package) {
+        Err(m) => return Err(SinterError::schema(format!("plugin update: {}", m))),
+        Ok(Source::FirstParty) => {
+            return Err(SinterError::schema(format!(
+                "plugin update: {}: update takes a local package (a directory or .tar / .tar.gz file); a first-party plugin is updated by installing its new version",
+                a.package.escape_debug()
+            )))
+        }
+        Ok(Source::Package(p)) => p,
+    };
+    let spec = plugin_spec(a.plugin_root.as_deref(), "update")?;
+    let mut req = tpcmd::InstallRequest::new(path, true);
+    req.unsigned = a.unsigned;
+    req.allow_mutate = a.allow_mutate;
+    req.allow_mutate_for = a.allow_mutate_for;
+    req.keep_mutate = a.keep_mutate;
+    req.allow_downgrade = a.allow_downgrade;
+    req.catalog_sha256 = a.catalog_sha256;
+    req.ignore_compat = a.ignore_compat;
+    req.yes = a.yes;
+    plugin_package(&spec, req, a.dry_run, a.json)
+}
+
+/// `sinter plugin permit` (G-CLI-SPEC §5).
+#[cfg(unix)]
+fn plugin_permit(a: PluginPermitArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::{manage, tpcmd};
+    let t = manage::parse_target(&a.plugin)
+        .map_err(|m| SinterError::schema(format!("plugin permit: {}", m)))?;
+    let spec = plugin_spec(a.plugin_root.as_deref(), "permit")?;
+    let plan = || {
+        tpcmd::plan_permit(
+            &spec,
+            &t,
+            a.dev,
+            true,
+            &a.allow_mutate,
+            &a.allow_mutate_for,
+            false,
+        )
+    };
+    plugin_store_cmd(
+        &spec,
+        "permit",
+        &plan,
+        "permitted",
+        a.yes,
+        a.dry_run,
+        a.json,
+    )
+}
+
+/// `sinter plugin unpermit` (G-CLI-SPEC §5).
+#[cfg(unix)]
+fn plugin_unpermit(a: PluginUnpermitArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::{manage, tpcmd};
+    let t = manage::parse_target(&a.plugin)
+        .map_err(|m| SinterError::schema(format!("plugin unpermit: {}", m)))?;
+    if a.all && !a.ops.is_empty() {
+        return Err(SinterError::schema(
+            "plugin unpermit: name operations or --all, not both",
+        ));
+    }
+    let spec = plugin_spec(a.plugin_root.as_deref(), "unpermit")?;
+    let plan = || tpcmd::plan_permit(&spec, &t, a.dev, false, &a.ops, &[], a.all);
+    plugin_store_cmd(
+        &spec,
+        "unpermit",
+        &plan,
+        "unpermitted",
+        a.yes,
+        a.dry_run,
+        a.json,
+    )
+}
+
+/// `sinter plugin publisher add|list|revoke|rotate` (G-CLI-SPEC §6).
+#[cfg(unix)]
+fn plugin_publisher(a: PluginPublisherArgs) -> Result<u8, SinterError> {
+    use sinter::plugin::tpcmd;
+    match a.command {
+        PluginPublisherCommand::List(l) => {
+            let spec = plugin_spec(l.plugin_root.as_deref(), "publisher list")?;
+            let r = tpcmd::publisher_list(&spec)?;
+            if l.json {
+                let j = serde_json::to_string_pretty(&r)
+                    .map_err(|e| SinterError::schema(format!("plugin: JSON: {}", e)))?;
+                println!("{}", j);
+            } else {
+                println!(
+                    "Plugin root: {} (third-party.toml generation {})",
+                    sanitize_line(r.plugin_root.as_deref().unwrap_or("-")),
+                    r.generation
+                );
+                if r.keys.is_empty() {
+                    println!("No publisher key is registered.");
+                }
+                for k in &r.keys {
+                    println!(
+                        "  {:<20} {:<12} {} {:?}  added {}",
+                        sanitize_line(&k.publisher),
+                        k.key.key_type,
+                        k.key.fingerprint,
+                        k.state,
+                        k.added_at
+                    );
+                }
+                for x in &r.rotations {
+                    println!(
+                        "  rotation {}: {} -> {} ({})",
+                        sanitize_line(&x.publisher),
+                        &x.from[..16.min(x.from.len())],
+                        &x.to[..16.min(x.to.len())],
+                        x.confirmed_at
+                    );
+                }
+            }
+            Ok(0)
+        }
+        PluginPublisherCommand::Add(k) => {
+            if k.retire_old || k.key.is_some() {
+                return Err(SinterError::schema(
+                    "plugin publisher add: --retire-old and --key are options of rotate",
+                ));
+            }
+            let spec = plugin_spec(k.plugin_root.as_deref(), "publisher add")?;
+            let plan = || {
+                tpcmd::plan_publisher_key(
+                    &spec,
+                    &k.publisher,
+                    &k.pubkey,
+                    k.fingerprint.as_deref(),
+                    k.yes,
+                    false,
+                    false,
+                    None,
+                )
+            };
+            plugin_store_cmd(
+                &spec,
+                "publisher add",
+                &plan,
+                "added",
+                k.yes,
+                k.dry_run,
+                k.json,
+            )
+        }
+        PluginPublisherCommand::Rotate(k) => {
+            let spec = plugin_spec(k.plugin_root.as_deref(), "publisher rotate")?;
+            let plan = || {
+                tpcmd::plan_publisher_key(
+                    &spec,
+                    &k.publisher,
+                    &k.pubkey,
+                    k.fingerprint.as_deref(),
+                    k.yes,
+                    true,
+                    k.retire_old,
+                    k.key.as_deref(),
+                )
+            };
+            plugin_store_cmd(
+                &spec,
+                "publisher rotate",
+                &plan,
+                "rotated",
+                k.yes,
+                k.dry_run,
+                k.json,
+            )
+        }
+        PluginPublisherCommand::Revoke(k) => {
+            let spec = plugin_spec(k.plugin_root.as_deref(), "publisher revoke")?;
+            let plan = || tpcmd::plan_revoke(&spec, &k.publisher, k.key.as_deref());
+            plugin_store_cmd(
+                &spec,
+                "publisher revoke",
+                &plan,
+                "revoked",
+                k.yes,
+                k.dry_run,
+                k.json,
+            )
+        }
+    }
 }
 
 /// `sinter plugin list` with the store plugins.

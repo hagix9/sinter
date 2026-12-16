@@ -1112,13 +1112,13 @@ fn g_s4_dev_plugins_is_an_option_of_the_loading_commands() {
     );
 }
 
-/// PIN-5, changed at stages S4-S5 (intended): `--dev-plugins` exists on
+/// PIN-5, changed at stages S4-S6 (intended): `--dev-plugins` exists on
 /// validate, plan, apply and audit (S4) and on `plugin list` / `plugin
-/// verify` (S5); `install --unsigned` exists (S5). Still refused by the
-/// argument parser until S6: `plugin update`, `permit`, `unpermit`,
-/// `publisher`. Refused unchanged: `--dev-plugins` on `serve`, `runner` and
-/// `mcp`, on `plugin install` and `plugin remove` (they take `--unsigned`
-/// and `--dev`), and `--keep-mutate` on `install`.
+/// verify` (S5); `install --unsigned` (S5), `plugin update` with
+/// `--keep-mutate`, `permit`, `unpermit` and `publisher` (S6) exist. What
+/// stays refused by the argument parser, unchanged: `--dev-plugins` on
+/// `serve`, `runner` and `mcp`, on `plugin install` and `plugin remove`
+/// (they take `--unsigned` and `--dev`), and `--keep-mutate` on `install`.
 #[test]
 fn g_pin5_dev_plugins_stays_refused_where_it_does_not_belong() {
     let d = tempfile::tempdir().unwrap();
@@ -1144,10 +1144,6 @@ fn g_pin5_dev_plugins_stays_refused_where_it_does_not_belong() {
             "--yes",
             "--keep-mutate",
         ],
-        vec!["plugin", "update", "./x", "--yes"],
-        vec!["plugin", "permit", "x_y@0.1.0", "--allow-mutate", "op"],
-        vec!["plugin", "unpermit", "x_y@0.1.0", "op"],
-        vec!["plugin", "publisher", "list"],
         vec!["serve", "--dev-plugins"],
         vec!["runner", "--dev-plugins"],
         vec!["mcp", "--dev-plugins"],
@@ -1177,6 +1173,16 @@ fn g_pin5_dev_plugins_stays_refused_where_it_does_not_belong() {
             "--yes",
             "--unsigned",
         ],
+        vec![
+            "plugin",
+            "update",
+            "./missing-package",
+            "--yes",
+            "--keep-mutate",
+        ],
+        vec!["plugin", "permit", "x_y@0.1.0", "--allow-mutate", "op"],
+        vec!["plugin", "unpermit", "x_y@0.1.0", "op"],
+        vec!["plugin", "publisher", "list"],
     ] {
         let o = sinter_home(&args, d.path(), None);
         let err = String::from_utf8_lossy(&o.stderr);
@@ -1252,6 +1258,202 @@ fn sample_package(dir: &Path, key: Option<&Path>) -> std::path::PathBuf {
         assert!(o.status.success(), "{}", text(&o));
     }
     p
+}
+
+/// An Ed25519 key in a private 0700 directory (KEY-1: removed with it).
+fn test_key() -> (tempfile::TempDir, std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let k = d.path().join("k");
+    let o = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(&k)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let o = Command::new("/usr/bin/ssh-keygen")
+        .args(["-l", "-E", "sha256", "-f"])
+        .arg(k.with_extension("pub"))
+        .output()
+        .unwrap();
+    let fp = String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    (d, k, fp)
+}
+
+#[test]
+fn g_s5_a_signed_package_through_the_cli() {
+    let Some(d) = trusted_home() else { return };
+    let home = d.path();
+    let root = home.join(".config/sinter/plugins");
+    let (_kd, key, fp) = test_key();
+    let work = tempfile::tempdir().unwrap();
+    let pkg = sample_package(work.path(), Some(&key));
+    let pkg = pkg.to_str().unwrap();
+    let pubf = key.with_extension("pub");
+    let pubf = pubf.to_str().unwrap();
+
+    // publisher add: --yes needs --fingerprint
+    let o = sinter_home(
+        &["plugin", "publisher", "add", "example-dev", pubf, "--yes"],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("--fingerprint"), "{}", text(&o));
+    let o = sinter_home(
+        &[
+            "plugin",
+            "publisher",
+            "add",
+            "example-dev",
+            pubf,
+            "--yes",
+            "--fingerprint",
+            &fp,
+            "--json",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(json_of(&o)["result"], "added");
+    assert_eq!(mode_of(&root.join("third-party.toml")), 0o600);
+
+    // install: dry run shows the plan; --yes needs --catalog-sha256
+    let o = sinter_home(&["plugin", "install", pkg, "--dry-run"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for want in [
+        "THIRD-PARTY",
+        &fp,
+        "A valid signature shows who published these files",
+        "/usr/sbin/setsebool   NEW",
+    ] {
+        assert!(text(&o).contains(want), "{}: {}", want, text(&o));
+    }
+    assert!(!root.join("third-party").exists());
+    let o = sinter_home(&["plugin", "install", pkg, "--yes"], home, None);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("--catalog-sha256"), "{}", text(&o));
+    let csha = sha256_hex(SAMPLE_CAT.as_bytes());
+    let o = sinter_home(
+        &[
+            "plugin",
+            "install",
+            pkg,
+            "--yes",
+            "--catalog-sha256",
+            &csha,
+            "--json",
+        ],
+        home,
+        Some("000"),
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let j = json_of(&o);
+    assert_eq!(
+        (
+            j["result"].as_str(),
+            j["verify"].as_str(),
+            j["tier"].as_str()
+        ),
+        (Some("installed"), Some("ok"), Some("third-party"))
+    );
+    assert_eq!(j["allowed_mutate"], serde_json::json!([]));
+    assert_eq!(
+        mode_of(&root.join("third-party/catalogs/example_sebool-0.1.0.catalog.toml")),
+        0o600
+    );
+    assert_eq!(mode_of(&root.join("third-party/catalogs")), 0o700);
+
+    // list and verify show it; a recipe loads it (validate)
+    let o = sinter_home(&["plugin", "list", "--json"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let j = json_of(&o);
+    assert_eq!(j["stores"]["plugins"][0]["id"], "example_sebool");
+    assert_eq!(j["stores"]["plugins"][0]["status"], "installed");
+    let o = sinter_home(&["plugin", "verify", "--json"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(json_of(&o)["ok"], true);
+    let o = sinter_home(&["plugin", "verify", "example_sebool@0.1.0"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let r = work.path().join("r.yml");
+    std::fs::write(&r, SEBOOL_RECIPE).unwrap();
+    let o = sinter_home(&["validate", r.to_str().unwrap()], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+
+    // permit / unpermit, publisher list
+    let o = sinter_home(
+        &[
+            "plugin",
+            "permit",
+            "example_sebool@0.1.0",
+            "--allow-mutate",
+            "set_on_persistent",
+            "--yes",
+            "--json",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(
+        json_of(&o)["allowed_mutate"],
+        serde_json::json!(["set_on_persistent"])
+    );
+    let o = sinter_home(
+        &[
+            "plugin",
+            "unpermit",
+            "example_sebool@0.1.0",
+            "--all",
+            "--yes",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let o = sinter_home(&["plugin", "publisher", "list", "--json"], home, None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(json_of(&o)["keys"][0]["key"]["fingerprint"], fp);
+
+    // revoke: the plugin stops loading from the next run
+    let o = sinter_home(
+        &["plugin", "publisher", "revoke", "example-dev", "--yes"],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let o = sinter_home(&["validate", r.to_str().unwrap()], home, None);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("revoked"), "{}", text(&o));
+    let o = sinter_home(&["plugin", "verify"], home, None);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(text(&o).contains("revoked-key"), "{}", text(&o));
+
+    // remove: files go, a tombstone stays
+    let o = sinter_home(
+        &[
+            "plugin",
+            "remove",
+            "example_sebool@0.1.0",
+            "--yes",
+            "--json",
+        ],
+        home,
+        None,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(json_of(&o)["result"], "removed");
+    assert!(!root
+        .join("third-party/catalogs/example_sebool-0.1.0.catalog.toml")
+        .exists());
 }
 
 #[test]

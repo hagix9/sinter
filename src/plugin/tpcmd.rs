@@ -1821,6 +1821,11 @@ pub fn execute_store(
     )
 }
 
+// The S6 commands (permit / unpermit / publisher) are in tpcmd_grants.rs.
+#[path = "tpcmd_grants.rs"]
+mod grants;
+pub use grants::*;
+
 fn openssh_fingerprint_of(pubkey: &str) -> String {
     key_info(pubkey).fingerprint
 }

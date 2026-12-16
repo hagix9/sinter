@@ -697,3 +697,7 @@ fn verify_finds_orphans_and_a_bad_stored_signature() {
         text
     );
 }
+
+// The S6 tests (update, permit / unpermit, publisher) share these helpers.
+#[path = "tpcmd_grants_tests.rs"]
+mod grants_tests;
