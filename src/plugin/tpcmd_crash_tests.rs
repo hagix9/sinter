@@ -869,6 +869,7 @@ fn a_failure_after_the_commit_undoes_nothing() {
     let e = env_with(&k);
     let p = e.pkg("0.1.0", Some(&k), &|c| c);
     let plan = plan_install(&e.spec(), &req(&p)).unwrap();
+    let g0 = e.r.store().generation;
     super::seam::at("before-undo", || panic!("an undo after the commit"));
     super::super::protect::hooks::fail_at(&["sync-after-rename:third-party.toml"]);
     let rep = execute_install(&e.spec(), &req(&p), &plan);
@@ -881,6 +882,36 @@ fn a_failure_after_the_commit_undoes_nothing() {
         rep.messages
     );
     assert!(e.loads("0.1.0", false).is_ok());
+    // TG-13-s (R10): the user is told the change is in effect and only its
+    // durability is unconfirmed; nothing claims it was refused or taken back.
+    let msgs: Vec<&str> = rep.messages.iter().map(|m| m.0.as_str()).collect();
+    assert!(
+        msgs.contains(
+            &"third-party.toml is in effect, but its directory could not be synced (durability not confirmed)"
+        ),
+        "{:?}",
+        msgs
+    );
+    for wrong in [
+        "nothing was changed",
+        "could not undo",
+        "taken back",
+        "rolled back",
+        "simulated crash",
+    ] {
+        assert!(
+            msgs.iter().all(|m| !m.contains(wrong)),
+            "{}: {:?}",
+            wrong,
+            msgs
+        );
+    }
+    // The commit stands: the report names the new generation, which is the
+    // one on disk (one step past the one planned against), and no verify
+    // verdict is claimed for a command that stopped after the commit.
+    assert_eq!(rep.generation, Some(g0 + 1), "{:?}", msgs);
+    assert_eq!(e.r.store().generation, g0 + 1);
+    assert_eq!(rep.verify, None);
 }
 
 /// G1-M06: the undo removes a file only when it is still the very file the
