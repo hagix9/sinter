@@ -1635,6 +1635,42 @@ mod tests {
         assert!(text.contains("total evaluation work"), "{text}");
     }
 
+    /// v1.20.0: a value refused before anything is contacted is named by
+    /// resource and field in every tool's answer, never shown.
+    #[test]
+    fn a_refused_static_value_is_never_in_an_answer() {
+        const CANARY: &str = "MCP-SV-CANARY-NOT-REAL";
+        for (resource, why) in [
+            (
+                "sensitive: true\n    with: { name: a, state: \"{{ item.s }}\" }",
+                "details redacted",
+            ),
+            (
+                "with: { name: a, state: \"{{ item.s }}\" }",
+                "service state must resolve",
+            ),
+            (
+                "with: { name: a, state: \"{{ vars.s }}\" }",
+                "details redacted",
+            ),
+        ] {
+            let m = format!("version: 1\nvars:\n  s: {{ value: {CANARY}, sensitive: true }}\nresources:\n  - id: r\n    type: service\n    loop: [{{ s: {CANARY} }}]\n    {resource}\n");
+            let args = json!({ "manifest": m, "target": "rocky9" });
+            let out = tool_validate_manifest(&args).unwrap();
+            assert_eq!(out["valid"], json!(false), "{out}");
+            let text = out.to_string();
+            assert!(text.contains("r[0]") && text.contains(why), "{text}");
+            assert!(!text.contains(CANARY), "{text}");
+            for e in [
+                tool_inspect_manifest(&args).unwrap_err(),
+                tool_plan(&args).unwrap_err(),
+            ] {
+                let text = format!("{e:?}");
+                assert!(text.contains(why) && !text.contains(CANARY), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn many_references_to_a_large_value_stay_cheap_in_validate() {
         // The audit's shape, scaled: 2,000 `length(vars.big)` over a list of

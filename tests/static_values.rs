@@ -506,9 +506,22 @@ fn no_message_holds_a_sensitive_value_or_expression() {
         format!("version: 1\nvars:\n  s: {{ value: {CANARY}, sensitive: true }}\nresources:\n  - id: r\n    type: service\n    with: {{ name: a, state: \"{{{{ vars.s }}}}\" }}\n"),
         format!("version: 1\nvars:\n  s: {{ value: {{ a: 1 }}, sensitive: true }}\nresources:\n  - id: r\n    type: directory\n    with: {{ path: /etc/a, owner: \"{{{{ vars.s['{CANARY}'] }}}}\" }}\n"),
     ];
+    let dir = trusted_root("sv-canary");
     for body in cases {
         let e = refused(&body);
         assert!(!e.contains(CANARY), "{e}");
+        // Nor does anything the command prints, as text or JSON.
+        let p = write_recipe(&dir, "r.yaml", &body);
+        for format in ["text", "json"] {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_sinter"))
+                .args(["validate", "--format", format])
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2));
+            let all = format!("{out:?}");
+            assert!(!all.contains(CANARY), "{all}");
+        }
     }
     // Not sensitive: the value itself is still not repeated.
     let e = refused(&one(
