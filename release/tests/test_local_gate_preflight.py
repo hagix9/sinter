@@ -1,0 +1,357 @@
+"""Launch checks and failure collection of release/local-gate (v1.20.0, NR-20 E1-E3).
+
+No VM, network or real SSH: a fake `ssh` runs the host's commands in a local
+shell and answers for the guest, a stub replaces the VM driver and the gate
+record. These are mock results. Each condition that cost a v1.19.0 run is
+reproduced and must be named by the check meant for it.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+
+REL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LG = os.path.join(REL, "local-gate")
+PREFLIGHT = os.path.join(LG, "preflight.sh")
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+import hashlib, json, os, re, subprocess, sys
+args = sys.argv[1:]
+cmd = args[-1]
+sc = json.load(open(os.environ["FAKE_SCENARIO"]))
+root = os.environ["FAKE_GUEST"]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(args[-2] + "\t" + cmd.replace("\n", " ")[:300] + "\n")
+def out(s, rc=0):
+    sys.stdout.write(s); sys.stdout.flush(); os._exit(rc)
+def local(c):
+    r = subprocess.run(["/bin/sh", "-c", c], stdin=subprocess.DEVNULL)
+    os._exit(r.returncode)
+m = sc.get("ssh", "")
+if m == "down": os._exit(255)
+if m == "lose-status": subprocess.run(["/bin/sh", "-c", cmd]); os._exit(0)
+if m == "unquote": cmd = cmd.replace("'", "")
+if m == "wait-child" and "echo END" in cmd: cmd += "; wait"
+if cmd == "date +%s" and "skew" in sc: local("echo $(( $(date +%s) + " + str(sc["skew"]) + " ))")
+if "df -Pk" in cmd and "free_kb" in sc: out(str(sc["free_kb"]) + "\n")
+if "getenforce" in cmd: out(sc.get("selinux", "Enforcing") + "\n")
+if "systemd-run --quiet --wait" in cmd: os._exit(1 if sc.get("unit") == "denied" else 0)
+if "@127.0.0.1" not in args[-2]: local(cmd)
+# ---- the guest
+if cmd == "hostname -s": out("lima-inst\n")
+if cmd == "echo $HOME": out("/home/g\n")
+if "MARK-OK" in cmd: out("MARK-OK\n")
+if "SPACE-OK" in cmd: out("SPACE-OK\n")
+if "UNPACK-OK" in cmd: out("UNPACK-OK\n")
+if cmd.startswith("umask 077; cat >"): sys.stdin.buffer.read(); out("")
+if "boot_id" in cmd:
+    n = os.path.join(root, "boots"); k = len(open(n).read()) if os.path.exists(n) else 0
+    open(n, "a").write("x"); out("boot-%d\n" % min(k, 1))
+if "REBOOT-SCHEDULED" in cmd: out("REBOOT-SCHEDULED\n")
+if "lg-step.sh' start" in cmd: out("STEP-STARTED\n")
+if "lg-step.sh' status" in cmd:
+    s = re.search(r"status '([a-z-]+)'", cmd).group(1)
+    out("RC=%d\nOUT_BYTES=1\n" % sc.get("rc", {}).get(s, 0))
+if "remote-sha256-manifest" in cmd:
+    if sc.get("collect") == "fail": os._exit(1)
+    out("")
+p = re.search(r"'(/[^']+)'", cmd)
+f = root + p.group(1) if p else ""
+if cmd.startswith("cat '"):
+    if not os.path.exists(f): os._exit(1)
+    sys.stdout.buffer.write(open(f, "rb").read()); sys.stdout.flush(); os._exit(0)
+if cmd.startswith("test -f '"): os._exit(0 if os.path.exists(f) else 1)
+if cmd.startswith("sha256sum '"): out(hashlib.sha256(open(f, "rb").read()).hexdigest() + "  x\n")
+local(cmd)
+'''
+STUB_DRIVER = r'''#!/bin/bash
+set -u
+if [ "$1" = up ]; then
+  d="$2/lima-runs/r1"; mkdir -p "$d/key"; echo k > "$d/key/id"; echo h > "$d/known_hosts"
+  printf 'PORT=60022\nGUSER=g\nINST=inst\nFINAL=UP\n' > "$d/state.env"; echo UP > "$d/lima-result"; echo "up" >> "$FAKE_LOG"
+else echo DOWN > "$2/lima-result"; printf 'vm-deleted\n' >> "$FAKE_LOG"; fi
+'''
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.t = os.path.realpath(tempfile.mkdtemp(prefix="sinter-preflight-"))
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        self.bin = os.path.join(self.t, "bin")
+        self.groot = os.path.join(self.t, "guest")
+        self.tmp = os.path.join(self.t, "tmp")
+        for d in (self.bin, self.groot, self.tmp):
+            os.mkdir(d)
+        self.log = os.path.join(self.t, "ssh.log")
+        open(self.log, "w").close()
+        self.put(os.path.join(self.bin, "ssh"), FAKE_SSH, 0o755)
+        self.scen = os.path.join(self.t, "scenario.json")
+        self.scenario()
+        self.env = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.t, "TMPDIR": self.tmp,
+                    "FAKE_SCENARIO": self.scen, "FAKE_GUEST": self.groot, "FAKE_LOG": self.log,
+                    "GIT_CONFIG_NOSYSTEM": "1", "SINTER_LG_CAFFEINATED": "1"}
+
+    def put(self, p, text, mode=0o644):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+
+    def scenario(self, **s):
+        with open(self.scen, "w") as f:
+            json.dump(s, f)
+
+
+class Preflight(Base):
+    def run_(self, *args, umask=0o022, env=None, out=None, cwd=None):
+        e = dict(self.env, **(env or {}))
+        t0 = time.monotonic()
+        r = sh(["/bin/bash", PREFLIGHT, "--out", out or os.path.join(self.t, "out dir"), "--min-free-gib", "0", *args],
+               env=e, cwd=cwd or self.t, preexec_fn=lambda: os.umask(umask), timeout=120)
+        self.assertLess(time.monotonic() - t0, 110)
+        got = {}
+        for line in r.stdout.splitlines():
+            w = line.split(" ", 3)
+            if w[0] == "PREFLIGHT":
+                self.assertNotIn(w[1], got)
+                got[w[1]] = w[2]
+        self.assertEqual(r.returncode, 2 if "FAIL" in got.values() else 0, r.stdout + r.stderr)
+        last = r.stdout.splitlines()[-1]
+        self.assertTrue(last.startswith("PREFLIGHT-RESULT " + ("FAIL" if r.returncode else "PASS")), last)
+        return got
+
+    def failed(self, *a, **kw):
+        return sorted(k for k, v in self.run_(*a, **kw).items() if v == "FAIL")
+
+    SSH = ("--ssh", "vmhost", "--timeout", "3")
+
+    def test_good_conditions_pass_and_what_was_not_asked_is_skip(self):
+        got = self.run_()
+        self.assertEqual({k for k, v in got.items() if v == "SKIP"},
+                         {"commands", "node-dir", "refspec", "ssh-exit", "ssh-quoting", "ssh-end", "clock",
+                          "remote-selinux", "remote-space", "unit-output"})
+        node = os.path.join(self.t, "node", "bin", "node")
+        self.put(node, "#!/bin/sh\necho v22.0.0\n", 0o755)
+        got = self.run_(*self.SSH, "--remote-dir", "/", "--remote-free-gib", "0", "--unit-output", "/var/lib/relv",
+                        "--need", "git", "--node-dir", os.path.join(self.t, "node"),
+                        "--refspec", "a" * 40 + ":refs/heads/main", "--refspec", "b" * 40 + ":refs/tags/v1.20.0")
+        self.assertEqual(set(got.values()), {"OK"}, got)
+        self.assertEqual(len(got), 16)
+        self.assertEqual(os.listdir(os.path.join(self.t, "out dir")), [])
+
+    def test_the_local_conditions_that_cost_a_run(self):
+        self.assertIn("out-absolute", self.failed(out="rel"))
+        self.assertEqual(self.failed(umask=0o077), ["umask"])
+        self.assertEqual(self.failed(umask=0o002), [])
+        link = os.path.join(self.t, "link")
+        os.symlink(self.tmp, link)
+        self.assertEqual(self.failed(env={"TMPDIR": link}), ["tmpdir"])
+        self.assertEqual(self.failed(env={"TMPDIR": os.path.join(self.t, "none")}), ["tmpdir"])
+        self.assertEqual(self.failed("--need", "git", "--need", "no-such-command"), ["commands"])
+        # Node.js unpacked one directory higher than the PATH says
+        self.put(os.path.join(self.t, "node-v22", "bin", "node"), "#!/bin/sh\necho v22.0.0\n", 0o755)
+        self.assertEqual(self.failed("--node-dir", os.path.join(self.t, "node", "node-v22")), ["node-dir"])
+        for bad in ("efs/heads/main", "a" * 40 + ":main", "a" * 39 + ":refs/heads/main", "a" * 40 + ":refs/heads/x..y",
+                    "a" * 40 + ":refs/heads/main extra", ""):
+            self.assertEqual(self.failed("--refspec", "a" * 40 + ":refs/heads/ok", "--refspec", bad), ["refspec"], bad)
+        self.assertEqual(self.failed("--min-free-gib", "999999"), ["out-space"])
+
+    def test_the_connection_conditions_that_cost_a_run(self):
+        for scen, want in (({"ssh": "lose-status"}, ["ssh-exit"]), ({"ssh": "down"}, ["ssh-exit"]),
+                           ({"ssh": "unquote"}, ["ssh-quoting"]), ({"ssh": "wait-child"}, ["ssh-end"]),
+                           ({"skew": 3600}, ["clock"]), ({"skew": -3600}, ["clock"]), ({"skew": 5}, [])):
+            with self.subTest(scen=scen):
+                self.scenario(**scen)
+                self.assertEqual(self.failed(*self.SSH), want)
+        self.scenario(free_kb=1024)
+        self.assertEqual(self.failed(*self.SSH, "--remote-dir", "/data"), ["remote-space"])
+        self.scenario(free_kb="")
+        self.assertEqual(self.failed(*self.SSH, "--remote-dir", "/data", "--remote-free-gib", "0"), ["remote-space"])
+        self.scenario(unit="denied")
+        self.assertEqual(self.failed(*self.SSH, "--unit-output", "/home/g/evidence"), ["unit-output"])
+        self.scenario(selinux="?")
+        self.assertEqual(self.failed(*self.SSH), ["remote-selinux"])
+
+    def test_no_unit_is_started_unless_asked(self):
+        self.run_(*self.SSH, "--remote-dir", "/")
+        with open(self.log) as f:
+            self.assertNotRegex(f.read(), r"sudo|systemd-run|rm ")
+
+    def test_usage(self):
+        for a in (["--out"], ["--nope", "x"], ["--unit-output", "/x"], ["--ssh", "h", "--remote-dir", "/a;b"],
+                  ["--max-skew", "x"], ["--timeout", "0"]):
+            r = sh(["/bin/bash", PREFLIGHT, "--out", self.t, *a], env=self.env)
+            self.assertEqual(r.returncode, 64, a)
+        self.assertEqual(sh(["/bin/bash", PREFLIGHT], env=self.env).returncode, 64)
+
+
+class Controller(Base):
+    """run-local-gate.sh from a small repository, with the same fakes."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.t, "re po")
+        shutil.copytree(LG, os.path.join(self.repo, "release", "local-gate"), ignore=shutil.ignore_patterns("__pycache__"))
+        self.put(os.path.join(self.repo, "release", "acceptance-harness", "run-lima-target.sh"), STUB_DRIVER, 0o755)
+        self.put(os.path.join(self.repo, "release", "local-gate", "gate-record.py"), "print('RECORD-STUB')\n")
+        self.put(os.path.join(self.bin, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for a in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+            subprocess.run(git + a, check=True, env=self.env)
+        self.sha = sh(git + ["rev-parse", "HEAD"], env=self.env).stdout.strip()
+        self.env.update({"SINTER_LIMA_" + k: "x" for k in ("SSH", "HOME", "WS", "VOLUME", "VOLUME_UUID", "LIMACTL", "BASE_DIR")})
+        self.env.update({"SINTER_LIMA_SSH": "vmhost", "SINTER_LG_RUSTUP_INIT_SHA256": "c" * 64, "SINTER_LG_FACTOR": "1",
+                         "SINTER_LG_MIN_FREE_GIB": "0"})
+        for k in ("GATE", "BUILD"):
+            self.env.update({f"SINTER_LG_{k}_IMAGE": "img", f"SINTER_LG_{k}_IMAGE_SHA256": "d" * 64})
+
+    def go(self, *args, umask=0o022, out="o ut", env=None):
+        mode = list(args)
+        i = mode.index("gate") if "gate" in mode else mode.index("build")
+        a = mode[:i + 1] + [out, self.sha] + mode[i + 1:]
+        r = sh(["/bin/bash", os.path.join(self.repo, "release", "local-gate", "run-local-gate.sh"), *a],
+               env=dict(self.env, **(env or {})), cwd=self.t, preexec_fn=lambda: os.umask(umask), timeout=120)
+        d = os.path.join(self.t, out)
+        runs = sorted(os.listdir(d)) if os.path.isdir(d) else []
+        self.rundir = os.path.join(d, runs[-1]) if runs else ""
+        return r.returncode
+
+    def rd(self, *p):
+        with open(os.path.join(self.rundir, *p)) as f:
+            return f.read()
+
+    def vm(self):
+        with open(self.log) as f:
+            lines = f.read().splitlines()
+        return "up" in lines, "vm-deleted" in lines
+
+    def guest(self, path, data):
+        self.put(self.guest_path(path), data)
+
+    def guest_path(self, path):
+        return os.path.join(self.env["FAKE_GUEST"], path.lstrip("/"))
+
+    def test_preflight_mode_survives_the_two_v1190_launches_and_makes_no_vm(self):
+        # the 1st gate of v1.19.0 was started with a relative output path, the 2nd under umask 077
+        for args in (("preflight", "gate"), ("preflight", "build", "1.20.0")):
+            rc = self.go(*args, umask=0o077)
+            self.assertEqual((rc, self.rd("RESULT").strip()), (0, "PREFLIGHT-PASS"), self.rd("controller.log")[-3000:])
+            self.assertEqual(self.vm(), (False, False))
+            tv = sh(["tar", "tvf", os.path.join(self.rundir, "payload", "payload.tar")]).stdout.splitlines()
+            self.assertGreater(len(tv), 8)
+            for line in tv:
+                self.assertRegex(line, r"^-rw.r..r..")
+            # nothing was written into the repository, and the run directory stays private
+            self.assertEqual(sh(["git", "-C", self.repo, "status", "--porcelain"], env=self.env).stdout, "")
+            self.assertEqual(stat.S_IMODE(os.stat(self.rundir).st_mode), 0o700)
+
+    def test_a_failed_preflight_stops_before_the_vm(self):
+        self.scenario(skew=3600)
+        self.assertEqual(self.go("gate"), 3)
+        self.assertEqual(self.vm(), (False, False))
+        self.assertIn("PREFLIGHT clock FAIL", self.rd("preflight.txt"))
+        self.assertIn("REASON=preflight", self.rd("state.env"))
+        self.assertEqual(self.go("gate", out="o2", env={"TMPDIR": os.path.join(self.t, "none")}), 2)
+
+    def test_a_guest_that_refuses_unit_output_stops_before_the_first_step(self):
+        self.scenario(unit="denied")
+        self.assertEqual(self.go("gate"), 3)
+        self.assertEqual(self.vm(), (True, True))
+        self.assertIn("PREFLIGHT unit-output FAIL", self.rd("guest-preflight.txt"))
+        with open(self.log) as f:
+            self.assertNotIn("lg-step.sh' start", f.read())
+
+    def collected(self, text="log\n"):
+        import hashlib
+        self.guest("/var/lib/relv/out/linux-gate.log", text)
+        self.guest("/var/lib/relv/out/MANIFEST.sha256", hashlib.sha256(text.encode()).hexdigest() + "  linux-gate.log\n")
+
+    def test_rehearsal_of_a_gate_passes_and_a_failed_gate_keeps_log_and_exit_code(self):
+        self.collected()
+        self.assertEqual(self.go("gate"), 0, self.rd("controller.log")[-3000:])
+        self.assertEqual(self.rd("RESULT").strip(), "PASS-EMULATED")
+        self.scenario(rc={"linux-gate": 101})
+        os.unlink(os.path.join(self.guest_dir(), "boots"))
+        self.assertEqual(self.go("gate", out="o2"), 1)
+        self.assertEqual(self.rd("RESULT").strip(), "FAIL")
+        self.assertIn("GATE_RC=101", self.rd("state.env"))
+        self.assertEqual(self.rd("vm-out", "linux-gate.log"), "log\n")
+        self.assertEqual(self.vm(), (True, True))
+
+    def guest_dir(self):
+        return self.env["FAKE_GUEST"]
+
+    def test_a_step_failure_before_the_gate_keeps_the_step_output(self):
+        self.collected("prepare output\n")
+        self.scenario(rc={"prepare": 4})
+        self.assertEqual(self.go("gate"), 3)
+        self.assertIn("REASON=prepare rc=4", self.rd("state.env"))
+        self.assertEqual(self.rd("vm-out", "linux-gate.log"), "prepare output\n")
+        self.assertEqual(self.vm(), (True, True))
+
+    def test_a_failed_inspection_keeps_the_binary_before_the_vm_is_deleted(self):
+        self.collected()
+        self.guest("/home/g/sinter-v1.20.0-build/src/target/release/sinter", "ELF")
+        self.scenario(rc={"inspect": 4})
+        self.assertEqual(self.go("build", "1.20.0"), 1, self.rd("controller.log")[-3000:])
+        self.assertEqual(self.rd("RESULT").strip(), "FAIL")
+        self.assertEqual(self.rd("quarantine", "sinter"), "ELF")
+        self.assertIn("NOT a release artifact", self.rd("quarantine", "QUARANTINE.txt"))
+        self.assertIn("REASON=inspect rc=4", self.rd("quarantine", "QUARANTINE.txt"))
+        self.assertIn("quarantine/sinter", self.rd("SHA256SUMS"))
+        self.assertEqual(self.vm(), (True, True))
+
+    def test_a_binary_that_cannot_be_fetched_keeps_the_vm(self):
+        self.collected()
+        self.scenario(rc={"inspect": 4})
+        self.assertEqual(self.go("build", "1.20.0"), 75)
+        self.assertEqual(self.vm(), (True, False))
+        self.assertFalse(os.path.exists(os.path.join(self.rundir, "RESULT")))
+        self.assertIn("REASON=inspect rc=4", self.rd("state.env"))
+        script = os.path.join(self.repo, "release", "local-gate", "run-local-gate.sh")
+        # resume collects it once it can be read, and the failure stays a failure
+        self.guest("/home/g/sinter-v1.20.0-build/src/target/release/sinter", "ELF")
+        self.assertEqual(sh(["/bin/bash", script, "resume", self.rundir], env=self.env, cwd=self.t).returncode, 1)
+        self.assertEqual(self.rd("RESULT").strip(), "FAIL")
+        self.assertEqual(self.vm(), (True, True))
+
+
+class VerifyLocal(unittest.TestCase):
+    def test_a_missing_command_stops_before_the_first_step(self):
+        repo = os.path.dirname(REL)
+        with tempfile.TemporaryDirectory() as t:
+            b = os.path.join(t, "bin")
+            os.mkdir(b)
+            for c in ("bash", "git", "date", "mkdir", "wc", "tr", "tee", "cat", "env", "dirname", "uname", "cut"):
+                os.symlink(shutil.which(c), os.path.join(b, c))
+            env = {"PATH": b, "HOME": t, "VERIFY_LOG_DIR": os.path.join(t, "log")}
+            r = sh([shutil.which("bash"), "release/verify-local.sh", "--only", "env,tutorial-tests,advisories"], cwd=repo, env=env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("tutorial-tests:node", r.stderr)
+            self.assertIn("advisories:osv-scanner", r.stderr)
+            self.assertNotIn("==> env", r.stdout)
+
+    def test_the_short_checks_come_first_and_the_list_is_what_runs(self):
+        repo = os.path.dirname(REL)
+        names = sh(["release/verify-local.sh", "--list"], cwd=repo).stdout.split()
+        ran = [s["name"] for s in json.loads(sh(["release/verify-local.sh", "--print-steps-json"], cwd=repo).stdout)]
+        self.assertEqual(names, ran)
+        self.assertEqual(len(names), 21)
+        first = names.index("clippy")
+        for n in ("fmt", "versions", "third-party", "public-tree"):
+            self.assertLess(names.index(n), first)
+        self.assertLess(names.index("build"), names.index("examples"))
+        self.assertLess(names.index("build"), names.index("gateway-tests"))
+        self.assertEqual(names.index("release-coverage"), names.index("release-tests") + 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

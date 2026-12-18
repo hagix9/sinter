@@ -53,9 +53,11 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-STEPS=(env fmt clippy test-build unit-tests installer versions third-party release-tests release-coverage
-       gateway-fmt gateway-clippy build public-tree examples-selftest examples
-       openstack-secrets tutorial-tests tutorial-commands gateway-tests advisories)
+# Order: checks that take seconds and stop a release (versions, third-party licences, ignored and tracked
+# files) before the long ones, so that a small mistake is not found after an hour (v1.20.0, E4).
+STEPS=(env fmt gateway-fmt versions third-party public-tree clippy test-build build examples-selftest
+       examples unit-tests installer openstack-secrets tutorial-tests tutorial-commands gateway-clippy
+       gateway-tests release-tests release-coverage advisories)
 
 usage() { echo "usage: release/verify-local.sh [--jobs N] [--only STEP,...] [--shard K] [--records DIR] [--expect-commit SHA] [--tee] | --list | --print-steps-json | --validate-args ARGS..." >&2; exit 2; }
 
@@ -290,26 +292,42 @@ advisories() {
   release/osv-scan.sh "$bin"
 }
 
+# A missing tool of a selected step stops the run before the first step, not after an hour.
+if [ "$print_json" != 1 ]; then
+  lack=""
+  need() { # need <step> <command>
+    ! selected "$1" || command -v "$2" > /dev/null 2>&1 || lack="$lack $1:$2"
+  }
+  need tutorial-tests node; need tutorial-commands node
+  need release-tests shasum; need release-tests python3; need third-party python3; need versions python3
+  if selected advisories && [ -z "${OSV_SCANNER:-}" ]; then need advisories osv-scanner; fi
+  if [ -n "$lack" ]; then
+    echo "missing commands (step:command):$lack" | tee -a "$summary" >&2
+    echo "install them, or name the other steps with --only" >&2
+    exit 1
+  fi
+fi
+
 run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); rustc --version; cargo --version; python3 --version; node --version 2>/dev/null || echo "node: not installed (tutorial steps need it)"'
 run_step fmt cargo fmt --check
-run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
-run_step test-build cargo test --locked --all-targets --all-features --no-run
-run_step unit-tests unit_tests
-run_step --linux-only installer python3 tests/installer/test_install.py
+run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
 run_step versions versions
 run_step third-party python3 release/third-party/gen_third_party.py --check
-run_step release-tests release_tests
-run_step release-coverage release_coverage
-run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
-run_step gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
-run_step build cargo build --locked --all-features
 run_step public-tree .github/scripts/check-public-tree.sh
+run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings
+run_step test-build cargo test --locked --all-targets --all-features --no-run
+run_step build cargo build --locked --all-features
 run_step examples-selftest .github/scripts/validate-examples.sh "$bin" --self-test
 run_step examples .github/scripts/validate-examples.sh "$bin"
+run_step unit-tests unit_tests
+run_step --linux-only installer python3 tests/installer/test_install.py
 run_step openstack-secrets cargo test --locked --all-features --test openstack_gen_secrets
 run_step tutorial-tests node --test docs-site/scripts/check-tutorial-commands.test.mjs
 run_step tutorial-commands env SINTER_BIN="$bin" TUTORIAL_REQUIRE_PIN=1 node docs-site/scripts/check-tutorial-commands.mjs
+run_step gateway-clippy cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings
 run_step gateway-tests env SINTER_BIN="$bin" cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features
+run_step release-tests release_tests
+run_step release-coverage release_coverage
 run_step advisories advisories
 
 if [ "$print_json" = 1 ]; then

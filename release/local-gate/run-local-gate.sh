@@ -20,6 +20,8 @@
 # Usage:
 #   run-local-gate.sh gate   <out-dir> <commit> [--label L]
 #   run-local-gate.sh build  <out-dir> <commit> <version> [--label L]
+#   run-local-gate.sh preflight gate|build <the same arguments>   everything before the VM (launch
+#                                          conditions, source, payload), then stop: minutes, not hours
 #   run-local-gate.sh resume <run-dir>     continue a run whose controller stopped
 #   run-local-gate.sh down   <run-dir>     collect what exists, delete the VM
 # Exit: 0 = PASS; 1 = FAIL (a gate step, an ABI/identity STOP, a verification);
@@ -58,12 +60,24 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 die() { echo "run-local-gate: $1" >&2; exit "${2:-64}"; }
 sha() { shasum -a 256 "$@"; }
 
+# v1.20.0 (E1): what the caller's shell hands over. The payload is read by the VM's users, so an inherited
+# umask 077 must not reach it (private directories are made with -m 700); tools compare real paths, and on
+# macOS both /tmp and the default TMPDIR are behind a symbolic link.
+umask 022
+TMPDIR=$(cd "${TMPDIR:-/tmp}" 2> /dev/null && pwd -P) || die "TMPDIR does not exist" 2
+export TMPDIR
+
 # Keep a laptop controller awake for the whole run (a sleeping controller
 # would only DETACH the run, but it would also stop its observation).
 if [ -z "${SINTER_LG_CAFFEINATED:-}" ] && command -v caffeinate > /dev/null 2>&1; then
   SINTER_LG_CAFFEINATED=1 exec caffeinate -i "$0" "$@"
 fi
 
+PREFLIGHT_ONLY=0
+if [ "${1:-}" = preflight ]; then   # preflight gate|build ...: everything before the VM, then stop
+  PREFLIGHT_ONLY=1; shift
+  case "${1:-}" in gate | build) ;; *) die "usage: preflight gate <out> <commit> | preflight build <out> <commit> <version>" ;; esac
+fi
 MODE=${1:-}
 HSSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 
@@ -196,6 +210,8 @@ make_payload() { # VM scripts + source, one tar with PAYLOAD.sha256 (the kit's p
   (cd "$p/root" && { echo PAYLOAD.sha256; awk '{print $2}' PAYLOAD.sha256; } > ../members.txt &&
     COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 -cf ../payload.tar -T ../members.txt) || return 1
   [ "$(tar tf "$p/payload.tar" | LC_ALL=C sort)" = "$(LC_ALL=C sort "$p/members.txt")" ] || { echo "payload members differ"; return 1; }
+  # every member is readable by the VM's users after the unpack
+  [ -z "$(find "$p/root" -type f ! -perm -0044)" ] || { echo "payload files are not readable by all (umask)"; return 1; }
   PSHA=$(sha "$p/payload.tar" | cut -d' ' -f1); state_set PSHA "$PSHA"
   cat "$p/root/PAYLOAD.sha256"; echo "PAYLOAD sha256=$PSHA"
 }
@@ -222,6 +238,23 @@ collect_steps() { # step outputs (+ the gate log) into one VM directory with a m
   gssh "set -e; [ -d /var/lib/relv/out ] || exit 0; $extra cd /var/lib/relv/out; sudo -n chmod a+r ./*; sudo -n bash -c 'ls | grep -E \"^[A-Za-z0-9._-]+\$\" | grep -v \"^MANIFEST\" | xargs bash $OPT/remote-sha256-manifest.sh . > MANIFEST.sha256'; sudo -n chmod a+r MANIFEST.sha256" 600 ||
     { echo "WARN: the step outputs could not be gathered on the VM"; return 1; }
   fetch_manifest_dir /var/lib/relv/out "$RUN/vm-out"
+}
+
+collect_quarantine() { # a build that finished but whose later step failed: keep what it made, marked as not released
+  local q="$RUN/quarantine" bd
+  [ "$(state_get QUARANTINE)" = OK ] && return 0
+  phase quarantine
+  rm -rf "$q"; mkdir -m 700 "$q" || return 1
+  bd=$(gssh "echo \$HOME" 60) || return 1
+  bd="$bd/sinter-v$VERSION${LABEL:+-$LABEL}-build"
+  gget "$bd/src/target/release/sinter" "$q/sinter" 1800 || return 1
+  [ "$(gssh "sha256sum '$bd/src/target/release/sinter'" 600 | cut -d' ' -f1)" = "$(sha "$q/sinter" | cut -d' ' -f1)" ] || return 1
+  if ! gssh "test -f '$bd/relv-evidence/MANIFEST.sha256'" 60; then   # the collection step did not run yet
+    step bcollect "$TMO_SHORT" "$GUSER" bash "$OPT/builder-collect.sh" "$VERSION" || echo "WARN: builder-collect did not pass"
+  fi
+  fetch_manifest_dir "$bd/relv-evidence" "$q/build-evidence" || echo "WARN: the build evidence is incomplete"
+  { echo "NOT a release artifact: the run failed after the build"; echo "REASON=$(state_get REASON)"; echo "UTC=$(ts)"; } > "$q/QUARANTINE.txt"
+  state_set QUARANTINE OK
 }
 
 # ---- teardown ----------------------------------------------------------------------
@@ -259,6 +292,12 @@ fail() { # fail <RESULT> <exit> <reason>: evidence first, then the VM is deleted
   if [ "$2" = 75 ]; then
     printf 'DETACHED: %s\n' "$3" > "$RUN/DETACHED"
     echo "DETACHED: the VM is kept. Continue with: $0 resume $RUN   (or delete it with: $0 down $RUN)"
+    exit 75
+  fi
+  if [ "$KIND" = build ] && done_p build && ! { guest_conn && collect_quarantine; }; then
+    # the binary exists only on the VM: nothing is deleted, `resume` tries the collection again
+    printf 'DETACHED: %s; the build output could not be collected\n' "$3" > "$RUN/DETACHED"
+    echo "DETACHED: $1 ($3), build output not collected: the VM is kept. Use $0 resume $RUN, or $0 down $RUN"
     exit 75
   fi
   if guest_conn; then collect_steps || echo "WARN: evidence collection incomplete"; fi
@@ -345,6 +384,21 @@ p_reboot() { # reboot the gate host after the preparation (RELEASE.md); a qemu i
   return 1
 }
 
+p_preflight() { # launch conditions of this shell and of the VM host connection (preflight.sh), before any VM
+  local a x=()
+  for a in "${HSSH_OPTS[@]}"; do x+=(--ssh-arg "$a"); done
+  bash "$HERE/preflight.sh" --out "$OUT" --min-free-gib "${SINTER_LG_MIN_FREE_GIB:-5}" --need git --need perl --need python3 \
+    --need shasum --need tar --need curl --ssh "$SINTER_LIMA_SSH" "${x[@]}" --timeout 30 | tee "$RUN/preflight.txt"
+  return "${PIPESTATUS[0]}"
+}
+p_guestcheck() { # the same for the new guest, with a unit started the way the steps are
+  local a x=()
+  for a in "${GSSH_OPTS[@]}"; do x+=(--ssh-arg "$a"); done
+  bash "$HERE/preflight.sh" --out "$RUN" --ssh "$GUSER@127.0.0.1" "${x[@]}" --timeout $(( 60 * FACTOR )) \
+    --remote-dir / --remote-free-gib 10 --unit-output /var/lib/relv | tee "$RUN/guest-preflight.txt"
+  return "${PIPESTATUS[0]}"
+}
+
 # ============================================================================
 # main
 # ============================================================================
@@ -369,12 +423,13 @@ gate | build)
   fi
   printf '%s' "$RUSTUP_SHA" | grep -Eq '^[0-9a-f]{64}$' || die "no usable rustup-init SHA-256" 2
   mkdir -p "$OUT" || die "cannot create $OUT" 2
+  OUT=$(cd "$OUT" && pwd -P) || die "cannot use $OUT" 2   # absolute: git -C resolves a relative path elsewhere
   RID="$KIND-${COMMIT:0:12}-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   RUN="$OUT/$RID"
   mkdir -m 700 "$RUN" 2> /dev/null || die "REFUSING to reuse a run directory: $RUN" 2
   {
     echo "RID=$RID"; echo "KIND=$KIND"; echo "COMMIT=$COMMIT"; echo "VERSION=$VERSION"; echo "LABEL=$LABEL"; echo "REPO=$REPO"
-    echo "IMG=$IMG"; echo "ISHA=$ISHA"; echo "RUSTUP_SHA=$RUSTUP_SHA"; echo "FACTOR=$FACTOR"
+    echo "IMG=$IMG"; echo "ISHA=$ISHA"; echo "RUSTUP_SHA=$RUSTUP_SHA"; echo "FACTOR=$FACTOR"; echo "PREFLIGHT_ONLY=$PREFLIGHT_ONLY"
     echo "TOOLS_HEAD=$(git -C "$HERE" rev-parse HEAD 2> /dev/null)"
     echo "TOOLS_DIRTY=$(git -C "$HERE" status --porcelain -- . ../acceptance-harness 2> /dev/null | grep -c . || true)"
   } > "$RUN/state.env"
@@ -383,6 +438,7 @@ resume | down)
   RUN=${2:-}
   [ -d "$RUN" ] && [ -s "$RUN/state.env" ] || die "usage: run-local-gate.sh resume|down <run-dir>"
   RUN=$(cd "$RUN" && pwd)
+  OUT=$(dirname "$RUN")
   [ -z "$(state_get RESULT)" ] || die "the run already has a result: $(state_get RESULT)"
   load_settings
   KIND=$(state_get KIND); COMMIT=$(state_get COMMIT); VERSION=$(state_get VERSION); LABEL=$(state_get LABEL); REPO=$(state_get REPO)
@@ -417,8 +473,10 @@ run_phase() { # run_phase <name> <function> [args...]: once per run
 }
 
 # ---- common: source, payload, VM, marker, space, payload -------------------------
+if ! done_p preflight; then phase preflight; p_preflight || fail INFRA_FAILURE 3 "preflight (see preflight.txt)"; mark_done preflight; fi
 if ! done_p source; then phase source; make_source || fail INFRA_FAILURE 3 "source archive"; mark_done source; fi
 if ! done_p payload; then phase payload; make_payload || fail INFRA_FAILURE 3 "payload"; mark_done payload; fi
+if [ "$(state_get PREFLIGHT_ONLY)" = 1 ]; then finish PREFLIGHT-PASS 0; fi   # no VM was made
 if [ "$KIND" = gate ]; then
   UPARGS=(gate "$IMG" "$ISHA" "${SINTER_LG_GATE_CPUS:-4}" "${SINTER_LG_GATE_MEM_GIB:-6}" "${SINTER_LG_GATE_DISK_GIB:-40}")
   SPACE=(21474836480 32212254720 53687091200)   # >= 20 GiB free on a 30-50 GiB root
@@ -436,6 +494,7 @@ guest_conn || fail INFRA_FAILURE 3 "no pinned guest connection"
 if ! done_p mark; then phase mark; p_mark || fail INFRA_FAILURE 3 "run marker"; mark_done mark; fi
 if ! done_p space; then phase space; p_space "${SPACE[@]}" || fail INFRA_FAILURE 3 "space check"; mark_done space; fi
 if ! done_p put; then phase put; p_put || fail INFRA_FAILURE 3 "payload transfer"; mark_done put; fi
+if ! done_p guestcheck; then phase guestcheck; p_guestcheck || fail INFRA_FAILURE 3 "guest preflight (see guest-preflight.txt)"; mark_done guestcheck; fi
 
 judge() { # judge <phase> <rc>: 0 ok; 75 detached; else FAIL (gate/build result) or INFRA
   case $2 in

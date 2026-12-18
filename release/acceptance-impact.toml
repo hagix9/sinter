@@ -62,7 +62,7 @@ full_scope = [
   "release/local-gate/vm/builder-record.sh", "release/local-gate/vm/builder-collect.sh",
   "release/local-gate/vm/remote-sha256-manifest.sh",
   # shared by the builder and the gate (controller, sourced library, step runners)
-  "release/local-gate/run-local-gate.sh", "release/local-gate/vm/relv-host-lib.sh", "release/local-gate/vm/lg-step.sh",
+  "release/local-gate/run-local-gate.sh", "release/local-gate/preflight.sh", "release/local-gate/vm/relv-host-lib.sh", "release/local-gate/vm/lg-step.sh",
   "release/local-gate/vm/lg-exec.sh",
   # the third-party license documents packed into the release archive and their generator and policy (#86 L-1):
   # archive contents, checked by verify-artifact.sh. Explicit paths: a new file there is "unknown" (full scope).

@@ -123,6 +123,36 @@ directory (`RELV_BUILD_LABEL`); leave it out for a release build.
   (an investigation trigger, not a kill), and keeps a laptop controller awake
   with `caffeinate`.
 
+## Check the launch first (v1.20.0)
+
+```bash
+release/local-gate/run-local-gate.sh preflight gate  <out-dir> <commit>
+release/local-gate/run-local-gate.sh preflight build <out-dir> <commit> <version>
+```
+
+runs everything that comes before the VM with the same shell, arguments and
+connection as the real run (launch conditions, source archive, payload) and
+stops with `PREFLIGHT-PASS`; no VM is made. The same checks run at the start
+of every gate and build.
+
+`preflight.sh` is the list of launch conditions and can be called on its own,
+also for an acceptance run: output path, umask, quoting, free space, `TMPDIR`,
+commands, the unpacked Node.js, refspecs, and over SSH the exit status,
+quoting, end of the session, clock, SELinux state, free space and whether a
+systemd unit may write its output. Each was a cause of a lost v1.19.0 run.
+A check that was not asked for is printed as `SKIP`, never as `OK`. After the
+payload is unpacked the controller runs it against the new guest, with a unit
+started there; `--unit-output` is for disposable guests only.
+
+When a step after the build fails, the binary and the build evidence are
+fetched to `quarantine/` (not a release artifact) before the VM is deleted. If
+that fails the run is `DETACHED` and the VM is kept: `resume` tries again,
+`down` gives up.
+
+**Rehearsal before the RC.** One pass of gate, build and one OS with the
+development commit finds the rest. It needs the Owner's approval for the VM;
+its results are never release evidence.
+
 ## Run directory
 
 `state.env` (phases done, digests), `controller.log`, `timing.tsv`,
