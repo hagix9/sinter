@@ -468,10 +468,15 @@ fn several_problems_are_reported_together_up_to_twenty() {
     }
     let e = refused(&one("service", with, &items(21), ""));
     assert!(
-        e.starts_with("21 resources have values that are not accepted, the first 20 are listed: (1) "),
+        e.starts_with(
+            "21 resources have values that are not accepted, the first 20 are listed: (1) "
+        ),
         "{e}"
     );
-    assert!(e.contains("; (20) r[19]: ") && !e.contains("r[20]: "), "{e}");
+    assert!(
+        e.contains("; (20) r[19]: ") && !e.contains("r[20]: "),
+        "{e}"
+    );
     // What a user sees: the same text, no escaped line break in it.
     let dir = trusted_root("sv-cli");
     let p = write_recipe(&dir, "r.yaml", &one("service", with, &items(2), ""));
