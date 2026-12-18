@@ -1548,11 +1548,21 @@ fn r7_the_lock_file_is_never_removed_and_never_splits() {
 
 /// D-R6-4 (G1-M06 for first-party): the undo never removes what it did not
 /// place: a file replaced by other bytes, a directory replaced by a link to
-/// an unrelated directory, a file with a second hard link. Each is left in
+/// an unrelated directory, a file with a second hard link, a file replaced
+/// by one with a different inode (created before the old name was removed,
+/// so the inode is guaranteed to differ), or the placed file unlinked and
+/// recreated with the same bytes (the held descriptor keeps the old inode
+/// allocated, so the new file cannot reuse its number). Each is left in
 /// place, listed, and the result is partial (5).
 #[test]
 fn r7_the_undo_never_removes_what_it_did_not_place() {
-    for case in ["other-bytes", "linked-dir", "hard-link", "other-inode"] {
+    for case in [
+        "other-bytes",
+        "linked-dir",
+        "hard-link",
+        "other-inode",
+        "recreated",
+    ] {
         let f = fx();
         let outside = f.boundary.join(format!("unrelated-{}", case));
         std::fs::create_dir_all(&outside).unwrap();
@@ -1567,10 +1577,41 @@ fn r7_the_undo_never_removes_what_it_did_not_place() {
                 mode(&pl.join(PLG2), 0o600);
             }
             "other-inode" => {
-                let b = std::fs::read(pl.join(PLG2)).unwrap();
-                std::fs::remove_file(pl.join(PLG2)).unwrap();
-                std::fs::write(pl.join(PLG2), b).unwrap();
-                mode(&pl.join(PLG2), 0o600);
+                let path = pl.join(PLG2);
+                let before = std::fs::symlink_metadata(&path).unwrap();
+                let b = std::fs::read(&path).unwrap();
+                // The replacement exists while the placed file still does, so
+                // the file system has to give it a different inode.
+                let replacement = pl.join(".other-inode-replacement");
+                std::fs::write(&replacement, b).unwrap();
+                mode(&replacement, 0o600);
+                let middle = std::fs::symlink_metadata(&replacement).unwrap();
+                assert_ne!(
+                    (before.dev(), before.ino()),
+                    (middle.dev(), middle.ino()),
+                    "other-inode: replacement must have a different inode"
+                );
+                std::fs::rename(&replacement, &path).unwrap();
+                let after = std::fs::symlink_metadata(&path).unwrap();
+                assert_eq!(
+                    (after.dev(), after.ino()),
+                    (middle.dev(), middle.ino()),
+                    "other-inode: replacement must keep its own inode"
+                );
+            }
+            "recreated" => {
+                let path = pl.join(PLG2);
+                let before = std::fs::symlink_metadata(&path).unwrap();
+                let b = std::fs::read(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, b).unwrap();
+                mode(&path, 0o600);
+                let after = std::fs::symlink_metadata(&path).unwrap();
+                assert_ne!(
+                    (before.dev(), before.ino()),
+                    (after.dev(), after.ino()),
+                    "recreated: the placed inode must stay allocated while the undo is pending"
+                );
             }
             "linked-dir" => {
                 std::fs::rename(&pl, pl.with_extension("moved")).unwrap();
@@ -1614,6 +1655,49 @@ fn r7_the_undo_never_removes_what_it_did_not_place() {
         // trust.toml was never written: nothing is in effect
         assert!(!f.root.join("trust.toml").exists(), "{}", case);
     }
+}
+
+/// D-R6-4: a created directory that is removed and recreated in place while
+/// the undo is pending is not removed again. The held descriptor keeps the
+/// old directory inode allocated, so the new directory has a different inode
+/// and the undo refuses it and reports partial (5).
+#[test]
+fn r7_the_undo_never_removes_a_recreated_directory() {
+    let f = fx();
+    let plugins = f.root.join("plugins");
+    seam::at("before-undo", move || {
+        let before = std::fs::symlink_metadata(&plugins).unwrap();
+        std::fs::remove_file(plugins.join(PLG2)).unwrap();
+        std::fs::remove_dir(&plugins).unwrap();
+        std::fs::create_dir(&plugins).unwrap();
+        mode(&plugins, 0o700);
+        let after = std::fs::symlink_metadata(&plugins).unwrap();
+        assert_ne!(
+            (before.dev(), before.ino()),
+            (after.dev(), after.ino()),
+            "recreated directory: the placed inode must stay allocated while the undo is pending"
+        );
+    });
+    let r = f.install_at(&req("0.2.0", &[], &[]), Some(Fault::AfterPluginFile));
+    seam::clear();
+    assert_eq!(
+        (r.result, r.exit_code()),
+        ("partial", 5),
+        "{:?}",
+        r.messages
+    );
+    assert!(
+        r.messages.iter().any(|m| m.0.contains("could not undo")),
+        "{:?}",
+        r.messages
+    );
+    assert!(
+        f.root.join("plugins").is_dir(),
+        "the recreated directory was removed: {:?}",
+        r.messages
+    );
+    assert!(f.root.join(".lock").exists());
+    assert!(!f.root.join("trust.toml").exists());
 }
 
 /// D-R6-4: nothing is undone once the trust file was written (the undo

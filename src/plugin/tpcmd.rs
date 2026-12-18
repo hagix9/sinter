@@ -1449,20 +1449,30 @@ fn file_state(root: &TrustedDir, dir: &[String], name: &str, bytes: &[u8]) -> Re
 }
 
 /// A file this command placed below the root (before the commit): where,
-/// which inode, and its bytes' digest.
+/// which inode, an open descriptor of that inode, and its bytes' digest.
 struct PlacedFile {
     dir: Vec<String>,
     name: String,
     ident: Option<(u64, u64)>,
     sha256: String,
+    guard: Option<std::fs::File>,
 }
 
-/// A directory this command created below the root, under the lock.
+/// A directory this command created below the root, under the lock, with an
+/// open descriptor of it so its inode cannot be reused while the undo is
+/// pending.
 struct MadeDir {
     /// Its parent, as names below the root (empty: the root itself).
     parent: Vec<String>,
     name: String,
     ident: Option<(u64, u64)>,
+    guard: Option<TrustedDir>,
+}
+
+struct PreLockDir {
+    path: PathBuf,
+    ident: Option<(u64, u64)>,
+    guard: Option<TrustedDir>,
 }
 
 /// What this command created, for the undo before the commit (G1-M05,
@@ -1470,16 +1480,20 @@ struct MadeDir {
 /// made under the lock is taken back while the lock is still held, never
 /// after it is released, and never once the store was committed. Each item
 /// is taken back only when it is still the very file or directory this
-/// command made: opened from the root's descriptor without following a
-/// link, with the recorded (device, inode), and for a file one hard link and
-/// the bytes this command wrote. Anything else is left in place and
-/// reported; the result is then `partial` (exit 5), never a removal of
-/// something this command cannot prove it made.
+/// command made: the open descriptor recorded at creation still is that
+/// object with the recorded (device, inode), the name has the recorded
+/// (device, inode), and for a file one hard link and the bytes this command
+/// wrote. Holding the descriptors keeps the inodes allocated, so a later
+/// file or directory at the same name cannot reuse their numbers while the
+/// undo is pending. Anything else is left in place and reported; the result
+/// is then `partial` (exit 5), never a removal of something this command
+/// cannot prove it made.
 #[derive(Default)]
 struct Undo {
     /// Directories created before the lock was taken (the root and its
-    /// missing ancestors), outermost first, with their (device, inode).
-    pre_lock_dirs: Vec<(PathBuf, Option<(u64, u64)>)>,
+    /// missing ancestors), outermost first, with their (device, inode) and
+    /// open descriptor.
+    pre_lock_dirs: Vec<PreLockDir>,
     /// Directories created under the lock, outermost first.
     dirs: Vec<MadeDir>,
     /// Files placed under the lock, in order.
@@ -1511,7 +1525,13 @@ impl Undo {
             let res = open_path(root, &f.dir).and_then(|d| match d {
                 None => Err(refuse(format!("{}: its directory is gone", shown))),
                 Some(d) => d
-                    .remove_own_file(&f.name, ident, &f.sha256, package::MAX_INPUT_BYTES)
+                    .remove_own_file(
+                        &f.name,
+                        ident,
+                        &f.sha256,
+                        package::MAX_INPUT_BYTES,
+                        f.guard.as_ref(),
+                    )
                     .map_err(|w| {
                         if w.published {
                             refuse(format!(
@@ -1547,8 +1567,11 @@ impl Undo {
                         .ok_or_else(|| refuse(format!("{}: its parent is gone", shown)))
                 })
             };
-            let res =
-                parent.and_then(|p| p.as_ref().unwrap_or(root).remove_own_dir(&d.name, ident));
+            let res = parent.and_then(|p| {
+                p.as_ref()
+                    .unwrap_or(root)
+                    .remove_own_dir(&d.name, ident, d.guard.as_ref())
+            });
             if let Err(e) = res {
                 fail(e.message, messages);
             }
@@ -1563,20 +1586,25 @@ impl Undo {
     /// removed: another process may hold or wait for it).
     fn run_pre_lock(&self, spec: &RootSpec, messages: &mut Vec<Message>) -> bool {
         let mut ok = true;
-        for (dir, ident) in self.pre_lock_dirs.iter().rev() {
+        for entry in self.pre_lock_dirs.iter().rev() {
+            let dir = &entry.path;
             let res = (|| -> Result<()> {
                 let (Some(parent), Some(name)) =
                     (dir.parent(), dir.file_name().and_then(|n| n.to_str()))
                 else {
                     return Err(refuse(format!("{}: no parent", protect::shown(dir))));
                 };
-                let ident = ident.ok_or_else(|| {
+                let ident = entry.ident.ok_or_else(|| {
                     refuse(format!(
                         "{}: its identity was not recorded; it is left in place",
                         protect::shown(dir)
                     ))
                 })?;
-                protect::open_dir_relaxed(parent, &spec.ancestors())?.remove_own_dir(name, ident)
+                protect::open_dir_relaxed(parent, &spec.ancestors())?.remove_own_dir(
+                    name,
+                    ident,
+                    entry.guard.as_ref(),
+                )
             })();
             if let Err(e) = res {
                 ok = false;
@@ -1587,15 +1615,17 @@ impl Undo {
     }
 }
 
-/// The (device, inode) of the directory `path` (opened without following a
-/// link), for the undo of a directory created before the lock.
-fn dir_ident(spec: &RootSpec, path: &Path) -> Option<(u64, u64)> {
-    let parent = path.parent()?;
-    let name = path.file_name()?.to_str()?;
-    protect::open_dir_relaxed(parent, &spec.ancestors())
-        .ok()?
-        .ident_of(name)
-        .ok()?
+/// The (device, inode) and open descriptor of the directory `path` (opened
+/// without following a link), for the undo of a directory created before the
+/// lock. The descriptor keeps the inode allocated while the undo is pending.
+fn dir_ident_guard(spec: &RootSpec, path: &Path) -> (Option<(u64, u64)>, Option<TrustedDir>) {
+    match protect::open_dir_relaxed(path, &spec.ancestors()) {
+        Ok(guard) => {
+            let ident = guard.ident().ok();
+            (ident, Some(guard))
+        }
+        Err(_) => (None, None),
+    }
 }
 
 /// Make the directories of `dir` below `root` (each new one fsynced in its
@@ -1612,23 +1642,31 @@ fn make_path(
     for (i, d) in dir.iter().enumerate() {
         path.push(d);
         let parent = cur.as_ref().unwrap_or(root);
-        let made_dir = |ident| MadeDir {
+        let made_dir = |ident, guard| MadeDir {
             parent: dir[..i].to_vec(),
             name: d.clone(),
             ident,
+            guard,
         };
         let (made, next) = match ensure_dir(parent, d) {
             Ok(x) => x,
             Err(w) => {
                 if w.published {
-                    undo.dirs.push(made_dir(parent.ident_of(d).ok().flatten()));
+                    let guard = parent.subdir(d).ok();
+                    let ident = guard
+                        .as_ref()
+                        .and_then(|g| g.ident().ok())
+                        .or_else(|| parent.ident_of(d).ok().flatten());
+                    undo.dirs.push(made_dir(ident, guard));
                     r.directories_created.push(protect::shown(&path));
                 }
                 return Err(w.error);
             }
         };
         if made {
-            undo.dirs.push(made_dir(next.ident().ok()));
+            let ident = next.ident().ok();
+            let guard = next.try_clone().ok();
+            undo.dirs.push(made_dir(ident, guard));
             r.directories_created.push(protect::shown(&path));
         }
         cur = Some(next);
@@ -1719,7 +1757,12 @@ fn execute(
         };
         for p in &created {
             r.directories_created.push(protect::shown(p));
-            undo.pre_lock_dirs.push((p.clone(), dir_ident(spec, p)));
+            let (ident, guard) = dir_ident_guard(spec, p);
+            undo.pre_lock_dirs.push(PreLockDir {
+                path: p.clone(),
+                ident,
+                guard,
+            });
         }
         if let Some(e) = failed {
             return Err(e);
@@ -1757,6 +1800,7 @@ fn execute(
                         name: f.name.clone(),
                         ident: placed.ident,
                         sha256: sha256_hex(&f.bytes),
+                        guard: placed.guard,
                     });
                 }
                 res.map_err(|w| w.error)?;

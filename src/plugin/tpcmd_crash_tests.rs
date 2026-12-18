@@ -917,15 +917,19 @@ fn a_failure_after_the_commit_undoes_nothing() {
 /// G1-M06: the undo removes a file only when it is still the very file the
 /// command placed (same inode, one link, its bytes), opened from the root's
 /// descriptor without following a link; anything else is left in place and
-/// the result is `partial`, never a removal of an unrelated file.
+/// the result is `partial`, never a removal of an unrelated file. The placed
+/// file's descriptor stays open until the undo decision, so unlinking and
+/// recreating the file with the same bytes cannot reuse its inode number.
 #[test]
 fn the_undo_never_removes_what_it_did_not_place() {
+    use std::os::unix::fs::MetadataExt;
     let k = key("p");
     // (a) the placed catalog was replaced by another file (other bytes)
     // (b) catalogs/ was replaced by a symbolic link to an unrelated
     //     directory holding a file of the same name
     // (c) the placed catalog got a second hard link
-    for case in ["other-bytes", "linked-dir", "hard-link"] {
+    // (d) the placed catalog was unlinked and recreated with the same bytes
+    for case in ["other-bytes", "linked-dir", "hard-link", "recreated"] {
         let e = env_with(&k);
         let p = e.pkg("0.1.0", Some(&k), &|c| c);
         let plan = plan_install(&e.spec(), &req(&p)).unwrap();
@@ -944,6 +948,24 @@ fn the_undo_never_removes_what_it_did_not_place() {
                     std::os::unix::fs::PermissionsExt::from_mode(0o600),
                 )
                 .unwrap();
+            }
+            "recreated" => {
+                let path = c2.join(name);
+                let before = std::fs::symlink_metadata(&path).unwrap();
+                let b = std::fs::read(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, b).unwrap();
+                std::fs::set_permissions(
+                    &path,
+                    std::os::unix::fs::PermissionsExt::from_mode(0o600),
+                )
+                .unwrap();
+                let after = std::fs::symlink_metadata(&path).unwrap();
+                assert_ne!(
+                    (before.dev(), before.ino()),
+                    (after.dev(), after.ino()),
+                    "recreated: the placed inode must stay allocated while the undo is pending"
+                );
             }
             "linked-dir" => {
                 std::fs::rename(&c2, c2.with_extension("moved")).unwrap();
@@ -982,6 +1004,7 @@ fn the_undo_never_removes_what_it_did_not_place() {
                 std::fs::read(cats.join(name)).unwrap(),
                 b"someone else's file"
             ),
+            "recreated" => assert_eq!(std::fs::read(cats.join(name)).unwrap(), CAT.as_bytes()),
             "linked-dir" => assert!(cats.with_extension("moved").join(name).exists()),
             _ => {
                 assert!(cats.join(name).exists());

@@ -348,6 +348,16 @@ mod imp {
                 .map_err(|e| refuse(format!("{}: {}", self.shown, e.kind())))
         }
 
+        /// A duplicate of this directory's checked descriptor with its shown
+        /// path. The undo keeps it open so the directory's inode cannot be
+        /// reused while the undo is pending.
+        pub(crate) fn try_clone(&self) -> Result<TrustedDir> {
+            Ok(TrustedDir {
+                fd: self.dup_fd()?,
+                shown: self.shown.clone(),
+            })
+        }
+
         /// The entries of this directory (without `.` and `..`), read from
         /// its descriptor, each classified without following links. Sorted
         /// by name. A name that is not UTF-8 is refused.
@@ -554,7 +564,10 @@ mod imp {
         /// [`Self::place_new_file`], recording in `out` what the caller needs
         /// to take the file back safely (the third-party store's undo,
         /// v1.19.0 G1-M06): the (device, inode) of the new file once it
-        /// exists, also when the call then fails.
+        /// exists and an open descriptor of that very inode, also when the
+        /// call then fails. The open descriptor keeps the inode allocated,
+        /// so a later file at the same name cannot reuse its number while the
+        /// undo is pending.
         pub(crate) fn place_new_file_at(
             &self,
             name: &str,
@@ -579,14 +592,45 @@ mod imp {
             };
             let linked = if rc == 0 {
                 out.ident = Some(id);
-                Ok(())
+                match openat(
+                    Some(&self.fd),
+                    std::ffi::OsStr::new(name),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                ) {
+                    Ok(fd) => match fstat(&fd) {
+                        Ok(md)
+                            if md.file_type().is_file()
+                                && owner_ok(&md)
+                                && (md.dev(), md.ino()) == id =>
+                        {
+                            out.guard = Some(File::from(fd));
+                            Ok(())
+                        }
+                        Ok(_) => Err(WriteFailure::after(refuse(format!(
+                            "{}: the file just linked is not the one created; it is left in place",
+                            shown
+                        )))),
+                        Err(e) => Err(WriteFailure::after(refuse(format!(
+                            "{}: {}",
+                            shown,
+                            e.kind()
+                        )))),
+                    },
+                    Err(e) => Err(WriteFailure::after(refuse(format!(
+                        "{}: cannot hold the file just linked: {}",
+                        shown,
+                        e.kind()
+                    )))),
+                }
             } else {
                 let e = std::io::Error::last_os_error();
-                Err(if e.raw_os_error() == Some(libc::EEXIST) {
-                    refuse(format!("{}: already exists; it is never replaced", shown))
-                } else {
-                    refuse(format!("{}: cannot create: {}", shown, e.kind()))
-                })
+                Err(WriteFailure::before(
+                    if e.raw_os_error() == Some(libc::EEXIST) {
+                        refuse(format!("{}: already exists; it is never replaced", shown))
+                    } else {
+                        refuse(format!("{}: cannot create: {}", shown, e.kind()))
+                    },
+                ))
             };
             // The temporary name goes whether or not the link was made. When
             // it cannot be removed, that is reported apart from the outcome
@@ -598,7 +642,7 @@ mod imp {
             if self.unlink_temp(name, &tmp).is_err() {
                 out.leftover_temp = Some(tmp);
             }
-            linked.map_err(WriteFailure::before)?;
+            linked?;
             hook(&format!("sync-after-link:{}", name))
                 .and_then(|_| self.sync())
                 .map_err(WriteFailure::after)
@@ -697,23 +741,42 @@ mod imp {
 
         /// Take back a file this process created (the third-party store's
         /// undo before a commit, v1.19.0 G1-M06): `name` is removed only when
-        /// it is still that file. It must be a regular file (never a link),
-        /// of this user, with one hard link, the recorded (device, inode),
-        /// and exactly the bytes with `sha256` (read through the opened
-        /// descriptor). The name is checked again just before `unlinkat`,
-        /// and the directory is fsynced afterwards. Anything else is a
-        /// refusal and nothing is removed.
+        /// it is still that file. The open descriptor of the placed inode
+        /// (`guard`) must still be that regular file, of this user, with one
+        /// hard link and the recorded (device, inode); because it keeps the
+        /// inode allocated, another file cannot reuse its number. The name is
+        /// then opened without following a link and must be that same inode
+        /// with exactly the bytes with `sha256` (read through the opened
+        /// descriptor). The name is checked again just before `unlinkat`, and
+        /// the directory is fsynced afterwards. Anything else is a refusal
+        /// and nothing is removed.
         pub(crate) fn remove_own_file(
             &self,
             name: &str,
             ident: (u64, u64),
             sha256: &str,
             limit: usize,
+            guard: Option<&File>,
         ) -> std::result::Result<(), WriteFailure> {
             let shown = format!("{}/{}", self.shown, name);
             let not_ours = |why: &str| {
                 WriteFailure::before(refuse(format!("{}: {}; it is left in place", shown, why)))
             };
+            let Some(guard) = guard else {
+                return Err(not_ours(
+                    "the descriptor of the file this command created is not held",
+                ));
+            };
+            let gmd = guard
+                .metadata()
+                .map_err(|e| WriteFailure::before(refuse(format!("{}: {}", shown, e.kind()))))?;
+            if !gmd.file_type().is_file()
+                || !owner_ok(&gmd)
+                || gmd.nlink() != 1
+                || (gmd.dev(), gmd.ino()) != ident
+            {
+                return Err(not_ours("no longer the file this command created"));
+            }
             cname(name, &shown).map_err(WriteFailure::before)?;
             let fd = openat(
                 Some(&self.fd),
@@ -750,12 +813,33 @@ mod imp {
             self.remove_file_synced(name)
         }
 
-        /// Take back a directory this process created: removed only when
-        /// `name` is still a directory with the recorded (device, inode)
-        /// (never through a link) and empty (`rmdir` semantics); the
-        /// directory is fsynced afterwards.
-        pub(crate) fn remove_own_dir(&self, name: &str, ident: (u64, u64)) -> Result<()> {
+        /// Take back a directory this process created: removed only when the
+        /// open descriptor of the placed inode (`guard`) is still that
+        /// directory with the recorded (device, inode), and `name` is still
+        /// that same directory (never through a link) and empty (`rmdir`
+        /// semantics); the directory is fsynced afterwards. Holding `guard`
+        /// keeps the inode allocated, so another directory cannot reuse its
+        /// number while the undo is pending.
+        pub(crate) fn remove_own_dir(
+            &self,
+            name: &str,
+            ident: (u64, u64),
+            guard: Option<&TrustedDir>,
+        ) -> Result<()> {
             let shown = format!("{}/{}", self.shown, name);
+            let Some(guard) = guard else {
+                return Err(refuse(format!(
+                    "{}: the descriptor of the directory this command created is not held; it is left in place",
+                    shown
+                )));
+            };
+            let gmd = fstat(&guard.fd).map_err(|e| refuse(format!("{}: {}", shown, e.kind())))?;
+            if !gmd.file_type().is_dir() || (gmd.dev(), gmd.ino()) != ident {
+                return Err(refuse(format!(
+                    "{}: no longer the directory this command created; it is left in place",
+                    shown
+                )));
+            }
             if self.entry(name)? != Entry::Dir || self.ident_of(name)? != Some(ident) {
                 return Err(refuse(format!(
                     "{}: no longer the directory this command created; it is left in place",
@@ -934,10 +1018,15 @@ mod imp {
     }
 
     /// What [`TrustedDir::place_new_file_at`] made: the (device, inode) of
-    /// the new file once its name exists, and a temporary file left behind.
-    #[derive(Debug, Default, Clone)]
+    /// the new file once its name exists, an open descriptor of that inode
+    /// (held by the caller until the undo decision so its number cannot be
+    /// reused), and a temporary file left behind.
+    #[derive(Debug, Default)]
     pub(crate) struct Placed {
         pub ident: Option<(u64, u64)>,
+        /// An open descriptor of the file just linked. `None` when opening
+        /// it failed; the undo then refuses to remove the file.
+        pub guard: Option<File>,
         /// The temporary name of this call that could not be removed again
         /// (in the same directory). After the link it is a second hard link
         /// of the new file. No reader opens it by that name; it is reported,

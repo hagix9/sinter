@@ -807,6 +807,18 @@ pub fn refused_report(
     r
 }
 
+struct PreLockDir {
+    path: PathBuf,
+    ident: Option<(u64, u64)>,
+    guard: Option<TrustedDir>,
+}
+
+struct UndoDir {
+    name: String,
+    ident: Option<(u64, u64)>,
+    guard: Option<TrustedDir>,
+}
+
 /// What this run created before the trust file changed, for the undo
 /// (v1.19.0 R7, D-R6-4; the same contract as the third-party store's undo,
 /// G1-M05 and G1-M06). What was made under the root's lock is taken back
@@ -814,33 +826,43 @@ pub fn refused_report(
 /// process that takes the lock next sees either this run's files or none of
 /// them, never a file that is about to be removed under it. Each item is
 /// taken back only when it is still the very file or directory this run
-/// made: opened from the root's descriptor without following a link, with
-/// the recorded (device, inode) and, for a file, one hard link, this user
-/// as owner and exactly the bytes written. The lock file is never removed:
-/// another process may hold it or wait for it, and a new lock file would
-/// let two processes hold "the" lock at once. Nothing is undone once the
-/// trust file was written.
+/// made: the open descriptor recorded at creation still is that object with
+/// the recorded (device, inode), the name has the recorded (device, inode)
+/// and for a file one hard link, this user as owner and exactly the bytes
+/// written. Holding the descriptors keeps the inodes allocated, so a later
+/// file or directory at the same name cannot reuse their numbers while the
+/// undo is pending. The lock file is never removed: another process may hold
+/// it or wait for it, and a new lock file would let two processes hold
+/// "the" lock at once. Nothing is undone once the trust file was written.
 #[derive(Default)]
 struct Undo {
     /// Directories created before the lock was taken (the root and its
-    /// missing ancestors), outermost first, with their (device, inode).
-    pre_lock_dirs: Vec<(PathBuf, Option<(u64, u64)>)>,
-    /// Directories created under the lock (directly below the root).
-    dirs: Vec<(String, Option<(u64, u64)>)>,
+    /// missing ancestors), outermost first, with their (device, inode) and
+    /// open descriptor.
+    pre_lock_dirs: Vec<PreLockDir>,
+    /// Directories created under the lock (directly below the root), with
+    /// their (device, inode) and open descriptor.
+    dirs: Vec<UndoDir>,
     /// Files placed under the lock.
     placed: Vec<PlacedFile>,
 }
 
 /// A file placed under the lock: (directory below the root, name,
-/// (device, inode), expected SHA-256).
-type PlacedFile = (String, String, Option<(u64, u64)>, &'static str);
+/// (device, inode), expected SHA-256, open descriptor of that inode).
+type PlacedFile = (
+    String,
+    String,
+    Option<(u64, u64)>,
+    &'static str,
+    Option<std::fs::File>,
+);
 
 impl Undo {
     /// Take back what was made under the lock, newest first, while the
     /// caller holds the lock of `root`. `true` when all of it went.
     fn run_locked(&self, root: &TrustedDir, messages: &mut Vec<Message>) -> bool {
         let mut clean = true;
-        for (sub, name, ident, want) in self.placed.iter().rev() {
+        for (sub, name, ident, want, guard) in self.placed.iter().rev() {
             let shown = format!("{}/{}/{}", root.shown(), sub, name);
             let res = match ident {
                 None => Err(refuse(format!(
@@ -857,7 +879,7 @@ impl Undo {
                         )));
                     }
                     root.subdir(sub)?
-                        .remove_own_file(name, *id, want, verify::MAX_FILE_BYTES)
+                        .remove_own_file(name, *id, want, verify::MAX_FILE_BYTES, guard.as_ref())
                         .map_err(|w| {
                             if w.published {
                                 refuse(format!(
@@ -875,14 +897,14 @@ impl Undo {
                 messages.push(Message(format!("could not undo: {}", e.message)));
             }
         }
-        for (name, ident) in self.dirs.iter().rev() {
-            let res = match ident {
+        for d in self.dirs.iter().rev() {
+            let res = match d.ident {
                 None => Err(refuse(format!(
                     "{}/{}: its identity was not recorded; it is left in place",
                     root.shown(),
-                    name
+                    d.name
                 ))),
-                Some(id) => root.remove_own_dir(name, *id),
+                Some(id) => root.remove_own_dir(&d.name, id, d.guard.as_ref()),
             };
             if let Err(e) = res {
                 clean = false;
@@ -908,7 +930,8 @@ impl Undo {
     ) -> bool {
         let mut clean = true;
         let mut keep_rest = false;
-        for (dir, ident) in self.pre_lock_dirs.iter().rev() {
+        for entry in self.pre_lock_dirs.iter().rev() {
+            let dir = &entry.path;
             if keep_rest {
                 kept.push(protect::shown(dir));
                 continue;
@@ -919,7 +942,7 @@ impl Undo {
                 else {
                     return Err(refuse(format!("{}: no parent", protect::shown(dir))));
                 };
-                let ident = ident.ok_or_else(|| {
+                let ident = entry.ident.ok_or_else(|| {
                     refuse(format!(
                         "{}: its identity was not recorded; it is left in place",
                         protect::shown(dir)
@@ -932,7 +955,7 @@ impl Undo {
                 {
                     return Ok(false);
                 }
-                p.remove_own_dir(name, ident)?;
+                p.remove_own_dir(name, ident, entry.guard.as_ref())?;
                 Ok(true)
             })();
             match res {
@@ -952,15 +975,17 @@ impl Undo {
     }
 }
 
-/// The (device, inode) of the directory `path` (opened without following a
-/// link), for the undo of a directory created before the lock.
-fn dir_ident(spec: &RootSpec, path: &Path) -> Option<(u64, u64)> {
-    let parent = path.parent()?;
-    let name = path.file_name()?.to_str()?;
-    protect::open_dir_relaxed(parent, &spec.ancestors())
-        .ok()?
-        .ident_of(name)
-        .ok()?
+/// The (device, inode) and open descriptor of the directory `path` (opened
+/// without following a link), for the undo of a directory created before the
+/// lock. The descriptor keeps the inode allocated while the undo is pending.
+fn dir_ident_guard(spec: &RootSpec, path: &Path) -> (Option<(u64, u64)>, Option<TrustedDir>) {
+    match protect::open_dir_relaxed(path, &spec.ancestors()) {
+        Ok(guard) => {
+            let ident = guard.ident().ok();
+            (ident, Some(guard))
+        }
+        Err(_) => (None, None),
+    }
 }
 
 /// Install as planned (the Owner confirmed the plan). Takes the root's lock,
@@ -1018,7 +1043,12 @@ pub(crate) fn execute_install_with(
         };
         for p in &created {
             r.directories_created.push(protect::shown(p));
-            undo.pre_lock_dirs.push((p.clone(), dir_ident(spec, p)));
+            let (ident, guard) = dir_ident_guard(spec, p);
+            undo.pre_lock_dirs.push(PreLockDir {
+                path: p.clone(),
+                ident,
+                guard,
+            });
         }
         if let Some(e) = failed {
             return Err(e);
@@ -1032,8 +1062,16 @@ pub(crate) fn execute_install_with(
                     Ok(x) => x,
                     Err(w) => {
                         if w.published {
-                            undo.dirs
-                                .push((name.to_string(), root.ident_of(name).ok().flatten()));
+                            let guard = root.subdir(name).ok();
+                            let ident = guard
+                                .as_ref()
+                                .and_then(|g| g.ident().ok())
+                                .or_else(|| root.ident_of(name).ok().flatten());
+                            undo.dirs.push(UndoDir {
+                                name: name.to_string(),
+                                ident,
+                                guard,
+                            });
                             r.directories_created
                                 .push(format!("{}/{}", root.shown(), name));
                         }
@@ -1041,7 +1079,13 @@ pub(crate) fn execute_install_with(
                     }
                 };
                 if made {
-                    undo.dirs.push((name.to_string(), d.ident().ok()));
+                    let ident = d.ident().ok();
+                    let guard = d.try_clone().ok();
+                    undo.dirs.push(UndoDir {
+                        name: name.to_string(),
+                        ident,
+                        guard,
+                    });
                     r.directories_created
                         .push(format!("{}/{}", root.shown(), name));
                 }
@@ -1078,8 +1122,13 @@ pub(crate) fn execute_install_with(
                     Err(w) => w.published,
                 };
                 if published {
-                    undo.placed
-                        .push((sub.to_string(), name.to_string(), placed.ident, sha));
+                    undo.placed.push((
+                        sub.to_string(),
+                        name.to_string(),
+                        placed.ident,
+                        sha,
+                        placed.guard,
+                    ));
                     r.files_written.push(format!("{}/{}", sub, name));
                 }
                 res.map_err(|w| w.error)
