@@ -957,7 +957,7 @@ impl Executor {
     /// asked for. Otherwise it is the connected/local target user (measured).
     pub fn target_identity(&mut self) -> Result<(u32, u32, String)> {
         if self.is_sudo() {
-            return Ok((0, 0, "/root".to_string()));
+            return Ok((0, 0, crate::paths::ROOT_HOME.to_string()));
         }
         match self {
             Executor::Local(l) => {
@@ -1049,7 +1049,7 @@ impl LocalExecutor {
         // Resolve the default working directory before capability probes run.
         // The controller environment is never used for target execution.
         let home = if sudo {
-            "/root".to_string()
+            crate::paths::ROOT_HOME.to_string()
         } else {
             resolve_local_home(unsafe { libc::getuid() })?
         };
@@ -1109,7 +1109,7 @@ impl LocalExecutor {
         }
         let cwd = req.cwd.clone().unwrap_or_else(|| {
             if self.sudo {
-                "/root".to_string()
+                crate::paths::ROOT_HOME.to_string()
             } else {
                 self.home.clone()
             }
@@ -1309,7 +1309,10 @@ impl LocalExecutor {
     /// command as root or refuses it.
     fn wrap(&self, req: &ExecRequest, wrap: bool) -> (String, Vec<String>) {
         if wrap {
-            let cwd = req.cwd.clone().unwrap_or_else(|| "/root".to_string());
+            let cwd = req
+                .cwd
+                .clone()
+                .unwrap_or_else(|| crate::paths::ROOT_HOME.to_string());
             let mut args: Vec<String> = SUDO_WRAPPER_ARGS.iter().map(|a| a.to_string()).collect();
             args.push("/usr/bin/env".to_string());
             args.push("-i".to_string());
@@ -1508,7 +1511,7 @@ impl SshExecutor {
 
         let stats = ExecStatsHandle::default();
         let home = if sudo {
-            "/root".to_string()
+            crate::paths::ROOT_HOME.to_string()
         } else {
             let started = Instant::now();
             let looked_up = detect_home(&session, &cfg.user, setup_deadline);
@@ -3225,7 +3228,7 @@ pub fn build_remote_command_with(
     let mut parts: Vec<String> = Vec::new();
     let cwd = req.cwd.clone().unwrap_or_else(|| {
         if root_defaults {
-            "/root".to_string()
+            crate::paths::ROOT_HOME.to_string()
         } else {
             home.to_string()
         }
@@ -4260,7 +4263,7 @@ impl FakeTarget {
     pub fn as_root(mut self) -> Self {
         self.uid = 0;
         self.gid = 0;
-        self.home = "/root".to_string();
+        self.home = crate::paths::ROOT_HOME.to_string();
         self
     }
 
@@ -4678,7 +4681,7 @@ impl FakeExecutor {
         };
         let fixed: Vec<String> = rest.cloned().collect();
         let default_cwd = if self.sudo {
-            "/root".to_string()
+            crate::paths::ROOT_HOME.to_string()
         } else {
             self.target.home.clone()
         };
@@ -5272,7 +5275,7 @@ impl FakeExecutor {
         match db {
             "passwd" => {
                 let (uid, gid, home) = if self.sudo {
-                    (0, 0, "/root")
+                    (0, 0, crate::paths::ROOT_HOME)
                 } else {
                     (self.target.uid, self.target.gid, self.target.home.as_str())
                 };

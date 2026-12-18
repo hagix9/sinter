@@ -1,5 +1,23 @@
 use crate::error::{Result, SinterError};
 
+static ROOT_HOME_BYTES: [u8; 5] = *b"/root";
+
+/// root's home directory, for everything that runs or is judged as root: the
+/// default HOME and working directory of a root command, and the tree no
+/// unattended change may enter.
+///
+/// A `static`, not a literal at each use (v1.20.0): the compiler may place a
+/// copy of a literal for every use, and the linker then puts some of them
+/// right before a constant that starts with `/` (`/etc/sudoers`,
+/// `/bin/bash`), which reads as a path below `/root`. The release builder's
+/// B-9 inspection (`release/local-gate/vm/b9-inspect.py`) refuses those, as a
+/// build home must never be embedded, and accepts one separate `/root`
+/// object, which this is.
+pub static ROOT_HOME: &str = match std::str::from_utf8(&ROOT_HOME_BYTES) {
+    Ok(s) => s,
+    Err(_) => panic!("not UTF-8"),
+};
+
 /// Validate a managed filesystem path per DESIGN §4.10.
 /// Must be absolute UTF-8, no `.`/`..`, no repeated separators, no trailing slash
 /// except root, no NUL, no empty.
@@ -130,5 +148,48 @@ mod tests {
         assert_eq!(parse_mode("0600").unwrap(), 0o600);
         assert!(parse_mode("644").is_err());
         assert!(parse_mode("0899").is_err());
+    }
+}
+
+#[cfg(test)]
+mod root_home_tests {
+    /// The value is fixed, and product code has no second copy of it: the
+    /// literal appears only in test code, where the release binary has none.
+    #[test]
+    fn root_home_is_defined_once() {
+        assert_eq!(super::ROOT_HOME, "/root");
+        let literal = format!("\"{}\"", super::ROOT_HOME);
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src];
+        let mut found = Vec::new();
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    dirs.push(p);
+                    continue;
+                }
+                if !name.ends_with(".rs") || name.contains("tests") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                // A file's test modules are at its end or marked one by one.
+                let product = text.split("#[cfg(test)]\nmod ").next().unwrap();
+                found.extend(
+                    product
+                        .lines()
+                        .filter(|l| {
+                            let l = l.trim_start();
+                            !l.starts_with("//") && l.contains(&literal)
+                        })
+                        .map(|l| format!("{name}: {}", l.trim())),
+                );
+            }
+        }
+        assert_eq!(
+            found,
+            ["paths.rs: static ROOT_HOME_BYTES: [u8; 5] = *b\"/root\";"]
+        );
     }
 }

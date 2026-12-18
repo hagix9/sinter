@@ -778,16 +778,11 @@ const HIGH_PATHS: &[&str] = &[
     "/usr/local/libexec/**",
 ];
 
-/// root's home directory, a high-risk tree: `/root` itself and every path
-/// below it are high ([`is_high_path`], [`under_root_home`]), as a
-/// `"/root/**"` entry of [`HIGH_PATHS`] made them before. It is one named
-/// constant with explicit prefix logic, not a glob literal, because the
-/// release builder's B-9 inspection (`release/local-gate/vm/builder-inspect.sh`,
-/// `b9-inspect.py`) refuses any `/root/` byte run in the binary (a build
-/// home must never be embedded) and accepts only a standalone `/root`
-/// constant. This is the intended, documented form, not a way to hide a
-/// literal; the check itself is unchanged.
-pub(crate) const ROOT_HOME: &str = "/root";
+// root's home directory, a high-risk tree: `/root` itself and every path
+// below it are high ([`is_high_path`], [`under_root_home`]), as a
+// `"/root/**"` entry of [`HIGH_PATHS`] made them before. Explicit prefix logic,
+// not a glob literal: see [`crate::paths::ROOT_HOME`] (release check B-9).
+pub(crate) use crate::paths::ROOT_HOME;
 
 /// Whether `p` is [`ROOT_HOME`] or a path below it (`/root`, `/root/`,
 /// `/root/.bashrc`; not `/rootX`).

@@ -300,7 +300,7 @@ pub(crate) fn privileged_root(path: &str) -> Option<&'static str> {
         return Some("authorized_keys*");
     }
     for r in [
-        "/root",
+        crate::paths::ROOT_HOME,
         "/etc/sudoers",
         "/etc/sudoers.d",
         "/etc/ssh",

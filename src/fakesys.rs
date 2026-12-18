@@ -2080,7 +2080,7 @@ impl FakeAccounts {
             name: "root".into(),
             uid: 0,
             gid: 0,
-            home: "/root".into(),
+            home: crate::paths::ROOT_HOME.into(),
             shell: "/bin/bash".into(),
         }
     }

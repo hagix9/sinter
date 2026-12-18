@@ -2069,7 +2069,7 @@ impl TargetFs {
 impl TargetFs {
     pub fn home_env(&self) -> String {
         if self.sudo {
-            "/root".to_string()
+            crate::paths::ROOT_HOME.to_string()
         } else {
             self.home.clone()
         }
