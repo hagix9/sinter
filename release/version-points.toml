@@ -271,6 +271,23 @@ note = "v1.18.1 development sources and a dependency version: version mentions a
 
 # ---- known: v1.19.0 development files naming a release as data ----
 [[point]]
+id = "H-v1190"
+paths = [
+  "examples/third-party-plugin/README.md", "examples/third-party-plugin/build-package.sh", "examples/third-party-plugin/e2e-local-acceptance.sh", "examples/third-party-plugin/example_marker/catalogs/example_marker-0.1.0.catalog.toml",
+  "examples/third-party-plugin/example_marker/plugins/example_marker-0.1.0.plugin.toml", "release/acceptance/mig/vm/vm-setup.sh", "src/discover_assoc.rs", "src/discover_assoc_tests.rs",
+  "src/discover_b2_tests.rs", "src/discover_hints.rs", "src/discover_inventory.rs", "src/discover_md5.rs",
+  "src/discover_rpm.rs", "src/discover_tests.rs", "src/dnf_repository.rs", "src/inventory.rs",
+  "src/operate/sshsig.rs", "src/plugin/package.rs", "src/plugin/protect.rs", "src/plugin/third_party_tests.rs",
+  "src/plugin/tier.rs", "src/plugin/tier_tests.rs", "src/plugin/tp_sample_tests.rs", "src/plugin/tpcmd.rs",
+  "src/plugin/tpcmd_crash_tests.rs", "src/plugin/tpcmd_describe.rs", "src/plugin/tpcmd_grants.rs", "src/plugin/tpcmd_grants_tests.rs",
+  "src/plugin/tpstore.rs", "src/plugin/tpstore_tests.rs", "src/plugin/verify.rs", "src/serve_setup.rs",
+  "src/snapshot_cli_tests.rs", "src/sshsig.rs", "tests/accounts.rs", "tests/accounts_upper_case.rs",
+  "tests/cli_project.rs", "tests/cli_selector.rs", "tests/password_hash.rs", "tests/postgresql_role.rs"
+]
+owner = "known"
+note = "v1.19.0 development sources, examples and acceptance scripts: version mentions are stable facts, reviewed at step 3"
+
+[[point]]
 id = "H-v1190-release-data"
 paths = ["release/public-images/public-image-ledger.json", "release/planned-gates.json"]
 owner = "known"
