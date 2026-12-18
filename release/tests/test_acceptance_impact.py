@@ -137,12 +137,13 @@ class Table(unittest.TestCase):
         full = ["make-source-archive.sh", "vm/builder-source-verify.sh", "vm/builder-prepare.sh", "vm/build-remote.sh",
                 "vm/relv-remap.sh", "verify-artifact.sh", "vm/builder-inspect.sh", "vm/b9-inspect.py",
                 "vm/builder-record.sh", "vm/builder-collect.sh", "vm/remote-sha256-manifest.sh", "run-local-gate.sh",
+                "preflight.sh",  # v1.20.0: decides whether a run starts
                 "vm/relv-host-lib.sh", "vm/lg-step.sh", "vm/lg-exec.sh"]
         gate_only = ["gate-record.py", "vm/gate-checkout.sh", "vm/gate-host-prepare.sh",
                      "vm/gate-host-postreboot-check.sh", "vm/linux-gate.sh",
                      # v1.18.1 Phase 3: the gate reuse decision (GATE-REUSE.md)
                      "step_inputs.py", "step-inputs.json"]
-        self.assertEqual(len(full) + len(gate_only), 22)
+        self.assertEqual(len(full) + len(gate_only), 23)
         for f in full:
             with self.subTest(f):
                 self.assertTrue(self.sel(["release/local-gate/" + f])["full_scope"])

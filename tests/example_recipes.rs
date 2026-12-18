@@ -92,7 +92,6 @@ fn every_example_recipe_loads() {
     assert_eq!(labels[9], "90_backup");
 }
 
-/// The new v1.5.1 recipes use the features they document.
 /// A pair `x.yaml` / `x.toml` is one recipe in two notations: every field of
 /// the loaded model is the same.
 #[test]
@@ -166,6 +165,7 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
     }
 }
 
+/// The new v1.5.1 recipes use the features they document.
 #[test]
 fn the_v151_recipes_use_the_features_they_document() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes");
