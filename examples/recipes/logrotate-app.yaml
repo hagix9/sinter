@@ -1,0 +1,54 @@
+# Rotate one log file, on Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and
+# AlmaLinux 9 / 10, with existing resource types only. The log is the one
+# rsyslog-dropin.yaml writes.
+#
+# The rule is a file of its own in /etc/logrotate.d; /etc/logrotate.conf and
+# the packages' own rules are not touched. The distribution runs logrotate
+# (logrotate.timer), not this recipe.
+#
+# Notes:
+# - The path must not be in another rule: logrotate reports a duplicate and
+#   ignores one of them.
+# - `postrotate` asks rsyslog to open the new file. For a program that writes
+#   its own log, use the signal or command that program documents.
+# - No `validate`: the rule depends on /etc/logrotate.conf (Ubuntu sets `su`
+#   there), so a check of this file alone can fail although the rule is right.
+#   Check by hand with `logrotate --debug /etc/logrotate.conf`, which changes
+#   nothing.
+# - logrotate ignores a rule that group or others may write, so `mode` and
+#   `owner` matter.
+# - `rotate 8` deletes the ninth oldest file. Choose the number first: lowering
+#   it later deletes logs at the next rotation.
+# - `audit` compares the rule only, not whether logs are rotated.
+# - Not measured by the project on a real host yet. Try it on a disposable
+#   host first.
+#
+#   sinter apply examples/recipes/logrotate-app.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: logrotate_package
+    type: package
+    with: { name: logrotate, state: present }
+
+  - id: logrotate_rule
+    type: file
+    depends_on: [logrotate_package]
+    with:
+      path: /etc/logrotate.d/sinter-exampleapp
+      content: |
+        # Managed by Sinter.
+        /var/log/exampleapp.log {
+            weekly
+            rotate 8
+            missingok
+            notifempty
+            compress
+            delaycompress
+            postrotate
+                /usr/bin/systemctl kill --signal=HUP rsyslog.service
+            endscript
+        }
+      owner: root
+      group: root
+      mode: "0644"

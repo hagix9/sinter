@@ -47,11 +47,53 @@ resources:
     loop: [jq, curl]
 ```
 
-Each expansion gets an instance id — `tool[0]`, `tool[1]`, … — which is how
-other resources must address it in `depends_on` (e.g.
-`depends_on: [tool[0]]`). Depending on the bare loop id (`tool`) or on the
-loop declaration from a resource outside the loop is a validation error, as
-is `register` inside a loop.
+Each expansion gets an instance id: `tool[0]`, `tool[1]`, and so on. Another
+resource can depend on one instance (`depends_on: ["tool[0]"]`) or, from
+v1.20.0, on the whole loop (`depends_on: [tool]`), which means every instance:
+
+- `{ id: tool, allow_skipped: true }` applies to every instance. An instance
+  listed on its own as well must say the same.
+- A loop without items counts as satisfied; `validate` and `plan` say so in a
+  warning.
+- A loop that depends on itself, and a cycle through a loop, are refused, also
+  when the loop has no items.
+- A loop that depends on a loop makes one dependency per pair of instances. At
+  most 65,536 dependencies, and 16 MiB of ids, may come from loop ids in one
+  recipe (`loop_dependency_limit`). Ids written one by one are not counted.
+
+A loop has no result of its own: `resources.tool` cannot be read, and
+`register` is refused inside a loop.
+
+### Shared values and exceptions
+
+An item may be a map. `??` gives the value for the items that do not have the
+key, so the common case is written once:
+
+```yaml
+version: 1
+
+resources:
+  - id: app_dir
+    type: directory
+    with:
+      path: "{{ item.path }}"
+      owner: "{{ item.owner ?? 'root' }}"
+      mode: "{{ item.mode ?? '0755' }}"
+    loop:
+      - { path: /srv/app }
+      - { path: /srv/app/private, mode: "0700" }
+```
+
+From v1.20.0 the values that items and variables give are checked when the
+recipe is loaded, before any connection: a misspelt `state`, a `mode` that is
+not four octal digits or a missing key is refused with exit 2, and up to 20
+such problems are listed together. With a `when` that only the run can decide
+(it reads a fact, for example) a missing key is left to the run; a wrong value
+is still refused. A resource whose `when` is false in every run is not judged.
+
+A complete recipe with many directories and services is
+`examples/recipes/many-directories-and-services.yaml`, with the same recipe in
+TOML beside it.
 
 ## Ordering and dependencies
 

@@ -453,7 +453,7 @@ a path read-only (see [audit](/en/reference/cli/)).
 | `with` | yes | map | Type-specific parameters (see each resource page). |
 | `when` | no | string | Boolean expression gating this resource and dependents. |
 | `loop` | no | list | Expand once per item; `{{ item }}` in fields. |
-| `depends_on` | no | list | Resource ids that must complete first. From v1.18.0 an entry may also be `{ id: <id>, allow_skipped: true }` (see [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)). |
+| `depends_on` | no | list | Resource ids that must complete first. From v1.20.0 the id of a [loop](/en/concepts/resources/#loops) means all its instances. From v1.18.0 an entry may also be `{ id: <id>, allow_skipped: true }` (see [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)). |
 | `notify` | no | list | Handler ids triggered on change. |
 | `sensitive` | no | bool | Redact all of this resource's values. |
 

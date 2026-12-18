@@ -10,11 +10,11 @@
         "source": "path にコピーするコントローラ側のファイル。content とは排他。",
         "owner": "ファイルの所有者名。",
         "group": "ファイルのグループ名。",
-        "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0644\"）。",
+        "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0644\"）。v1.20.0 からは item と変数の式も書ける（トンネル経由では不可）。",
         "validate": "公開前に staging ファイルに対して実行する検証コマンド。program（絶対パス）、args（リスト。v1.5.1 から {{ staged }} で staging ファイルのパスを引数の中に置ける。置かなければ末尾に付く）、timeout_seconds（1〜86400、既定 300）。終了コード 0 のときだけ公開し、本番のパスは渡さない。",
-        "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
+        "on_conflict": "replace または refuse（v1.18.0 から）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
         "selinux_relabel": "true にすると、このリソースを読み取り専用の SELinux タイプ確認の対象にする（v1.18.0 から）。false または未指定は対象外。audit は現在のラベルのタイプをポリシーの既定（matchpathcon）と比べ、違いを selinux_type のドリフトとして報告する。同じレシピの /usr/sbin/restorecon の command リソースが成功した後、apply はその command が指定した対象パスがポリシーのタイプになったことを確かめ、なっていなければその command を失敗させる。ラベル自体は変更しない。SELinux が適用されない対象（無効、または EL 以外）ではラベルを比較せず、その旨を注記し判定は変えない。SELinux のモードや OS ファミリーが判定できない場合はエラー。sinter secrets restore-recipe --selinux-relabel が出力する。",
-        "source_host": "v1.18.0 から、未公開。content が秘密参照の file だけ。sinter secrets restore-recipe がホストを識別するファイル（SSH ホスト鍵、/etc/krb5.keytab）に書く。同じホスト: { ssh_host_key_sha256, machine_id（秘密参照） }。ターゲットのホスト鍵が記録したものでなく、machine id が一致しなければ plan が拒否する（mismatch と unavailable は拒否）。再構築したホスト: --rebuilt-host-recovery による { ssh_host_key_sha256, machine_id: null, recovery: { target_ssh_host_key_sha256 } }。plan はほかのホスト鍵を拒否し、machine id は比較せず WARNING を表示する。"
+        "source_host": "v1.18.0 から。content が秘密参照の file だけ。sinter secrets restore-recipe がホストを識別するファイル（SSH ホスト鍵、/etc/krb5.keytab）に書く。同じホスト: { ssh_host_key_sha256, machine_id（秘密参照） }。ターゲットのホスト鍵が記録したものでなく、machine id が一致しなければ plan が拒否する（mismatch と unavailable は拒否）。再構築したホスト: --rebuilt-host-recovery による { ssh_host_key_sha256, machine_id: null, recovery: { target_ssh_host_key_sha256 } }。plan はほかのホスト鍵を拒否し、machine id は比較せず WARNING を表示する。"
       }
     },
     "directory": {
@@ -24,9 +24,9 @@
         "state": "present または absent。",
         "owner": "ディレクトリの所有者名。",
         "group": "ディレクトリのグループ名。",
-        "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0755\"）。",
+        "mode": "引用符付きの 4 桁 8 進数文字列（例 \"0755\"）。v1.20.0 からは item と変数の式も書ける（トンネル経由では不可）。",
         "parents": "存在しない親ディレクトリも作成します（モード 0755、変更を実行するアカウントの所有）。既存のディレクトリは変更しません。v1.16.0 から。",
-        "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
+        "on_conflict": "replace または refuse（v1.18.0 から）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。",
         "selinux_relabel": "true にすると、このリソースを読み取り専用の SELinux タイプ確認の対象にする（v1.18.0 から）。false または未指定は対象外。audit は現在のラベルのタイプをポリシーの既定（matchpathcon）と比べ、違いを selinux_type のドリフトとして報告する。同じレシピの /usr/sbin/restorecon の command リソースが成功した後、apply はその command が指定した対象パスがポリシーのタイプになったことを確かめ、なっていなければその command を失敗させる。ラベル自体は変更しない。SELinux が適用されない対象（無効、または EL 以外）ではラベルを比較せず、その旨を注記し判定は変えない。SELinux のモードや OS ファミリーが判定できない場合はエラー。sinter secrets restore-recipe --selinux-relabel が出力する。"
       }
     },
@@ -36,7 +36,7 @@
         "path": "シンボリックリンクの絶対パス。",
         "target": "リンク先。state が present の場合は必須。",
         "state": "present または absent。",
-        "on_conflict": "replace または refuse（v1.18.0 から、未公開）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。"
+        "on_conflict": "replace または refuse（v1.18.0 から）。refuse: 対象が既に存在して異なると、plan は競合を報告し、apply は何も変更する前にリソースを失敗させる。同じ対象は unchanged。sinter secrets restore-recipe は refuse を出力する。"
       }
     },
     "template": {
@@ -49,7 +49,7 @@
         "syntax": "1（既定）: {{ 式 }} の埋め込みだけ。{% %} と {# #} は拒否。2（v1.18.0 から）: {% if %} / {% elif %} / {% else %}、loop.* つきの {% for %}、{# コメント #}、{% raw %}、- による空白の制御、フィルタ default、join、length、lower、upper、trim、indent、sort、items、keys、values、quote、string も使える。vars の値はほかの with の値と同じく評価される。include、import、macro、set は無い。本文は 1 MiB まで。入れ子、ループの反復、評価の手数、出力（4 MiB）に上限がある。",
         "owner": "ファイルの所有者名。",
         "group": "ファイルのグループ名。",
-        "mode": "引用符付きの 4 桁 8 進数文字列。",
+        "mode": "引用符付きの 4 桁 8 進数文字列。v1.20.0 からは item と変数の式も書ける（トンネル経由では不可）。",
         "validate": "公開前に staging ファイルに対して実行する検証コマンド。program（絶対パス）、args（リスト。v1.5.1 から {{ staged }} で staging ファイルのパスを引数の中に置ける。置かなければ末尾に付く）、timeout_seconds（1〜86400、既定 300）。終了コード 0 のときだけ公開し、本番のパスは渡さない。"
       }
     },
@@ -119,14 +119,14 @@
         "uid": "必須の uid（1〜4294967294）。uid が異なる既存ユーザーは番号を振り直さず拒否される。",
         "group": "プライマリグループ（名前）。存在している必要がある。作成する group リソースを depends_on に挙げる。",
         "groups": "補助グループ（名前）。追加のみで、メンバーシップは削除しない。",
-        "groups_absent": "v1.19.0 から、未公開。ユーザーを所属させない補助グループ（名前）。所属しているグループごとに gpasswd -d USER GROUP を 1 回ずつ、usermod より先に実行する。所属していない、または存在しないグループは変更なし。プライマリグループ、root・uid 0・実行や接続に使うアカウントからは外さない。state: absent や groups と同じ名前との併用は不可。[] は何も外さない。MCP 経由は拒否。実機では未検証。",
+        "groups_absent": "v1.19.0 から。ユーザーを所属させない補助グループ（名前）。所属しているグループごとに gpasswd -d USER GROUP を 1 回ずつ、usermod より先に実行する。所属していない、または存在しないグループは変更なし。プライマリグループ、root・uid 0・実行や接続に使うアカウントからは外さない。state: absent や groups と同じ名前との併用は不可。[] は何も外さない。MCP 経由は拒否。実機では未検証。",
         "shell": "ログインシェル。",
         "home": "ホームディレクトリの記録。作成も移動も行わない。",
         "create_home": "ホームディレクトリを作成（useradd -m）。作成時のみ。",
         "system": "システムユーザーとして作成。作成時のみ。",
         "password_hash": "パスワードのハッシュ（パスワード自体ではない）。暗号化シークレットとして保持し、$y$ または $6$ のハッシュ 1 つ。--sudo が必要。常に sensitive で、chpasswd -e の標準入力で設定する。",
-        "password_locked": "v1.18.0 から、未公開。password_hash が必要。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。失効の柵のもとで適用。現時点では Rocky Linux 10 aarch64 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
-        "password_aging": "v1.18.0 から、未公開。password_hash が必要。last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。現時点では Rocky Linux 10 aarch64 だけ。"
+        "password_locked": "v1.18.0 から。password_hash が必要。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。失効の柵のもとで適用。現時点では Rocky Linux 10 aarch64 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
+        "password_aging": "v1.18.0 から。password_hash が必要。last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。現時点では Rocky Linux 10 aarch64 だけ。"
       }
     },
     "postgresql_role": {
@@ -172,7 +172,7 @@
         "create": "ファイルが無いときに作ってよいか（state: present のときだけ意味がある）。",
         "owner": "所有者名。指定しなければ既存のファイルの所有者のまま。",
         "group": "グループ名。指定しなければ既存のファイルのグループのまま。",
-        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。",
+        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。v1.20.0 からは item と変数の式も書ける（トンネル経由では不可）。",
         "line": "merge: line のとき必須。ちょうど 1 行。空や空白だけは不可。改行、CR、NUL、マーカー行の語句を含まない。",
         "marker": "merge: block のとき必須。ブロックの名前。[A-Za-z0-9_.-] の 1〜64 文字。",
         "content": "merge: block で present のとき必須。2 つのマーカー行の間に置く行。複数行でも空でもよい。",
@@ -191,7 +191,7 @@
         "create_sections": "既存のファイルに無いセクションを、ファイルの末尾に追加してよいか。",
         "owner": "所有者名。指定しなければ既存のファイルの所有者のまま。",
         "group": "グループ名。指定しなければ既存のファイルのグループのまま。",
-        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。"
+        "mode": "引用符で囲んだ 4 桁の 8 進数（例 \"0600\"）。指定しなければ既存のファイルの mode のまま。v1.20.0 からは item と変数の式も書ける（トンネル経由では不可）。"
       }
     },
     "dnf_repository": {

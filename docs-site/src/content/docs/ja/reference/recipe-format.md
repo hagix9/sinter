@@ -423,7 +423,7 @@ allow_writable_parents = ["/opt/myapp/drop"]
 | `with` | はい | map | タイプ固有のパラメータ（各リソースページを参照）。 |
 | `when` | いいえ | string | このリソースと依存先をゲートする boolean 式。 |
 | `loop` | いいえ | list | アイテムごとに 1 回展開。フィールド内で `{{ item }}`。 |
-| `depends_on` | いいえ | list | 先に完了している必要があるリソース id。v1.18.0 からは `{ id: <id>, allow_skipped: true }` の形も書ける（[リソースの結果と `allow_skipped`](#リソースの結果と-allow_skippedv1180-から)）。 |
+| `depends_on` | いいえ | list | 先に完了している必要があるリソース id。v1.20.0 からは[ループ](/ja/concepts/resources/#ループ)の id で全インスタンスを指せる。v1.18.0 からは `{ id: <id>, allow_skipped: true }` の形も書ける（[リソースの結果と `allow_skipped`](#リソースの結果と-allow_skippedv1180-から)）。 |
 | `notify` | いいえ | list | 変更時に起動されるハンドラ id。 |
 | `sensitive` | いいえ | bool | このリソースのすべての値をマスクする。 |
 

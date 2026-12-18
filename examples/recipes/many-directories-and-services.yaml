@@ -1,0 +1,89 @@
+# Many directories and services from one list each, with shared values and
+# single exceptions, on Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and
+# AlmaLinux 9 / 10. Needs Sinter v1.20.0 or later. The same recipe in TOML is
+# many-directories-and-services.toml.
+#
+# How it works:
+# - The common owner, group and mode are written once, after `??`. An item
+#   names only what differs (`mode`, `group`, `state`).
+# - `depends_on: [app_dirs]` names the whole loop: every directory is ready
+#   before the first unit file is written.
+# - The values of all items are checked before anything connects: a misspelt
+#   `state` or a `mode` that is not four octal digits stops `validate` with
+#   every wrong item listed (at most 20).
+#
+# Notes:
+# - To remove a directory or stop a service, change its item to
+#   `state: absent` / `state: stopped`. An item that is only deleted from the
+#   list is no longer managed, and nothing is undone on the host.
+# - Deleting or reordering items renumbers the instances (`app_dirs[2]`). Add
+#   new items at the end, and depend on the loop rather than on one number.
+# - A directory is removed only when it is empty.
+# - Through the tunnel a `mode` must be written out, so this recipe is for the
+#   plain CLI.
+# - The units run `sleep` as a stand-in; replace ExecStart.
+#
+#   sinter validate examples/recipes/many-directories-and-services.yaml
+#   sinter plan examples/recipes/many-directories-and-services.yaml --host <host> --sudo
+#   sinter apply examples/recipes/many-directories-and-services.yaml --host <host> --sudo
+version: 1
+
+vars:
+  app_group: { value: exampleapp }
+
+resources:
+  - id: app_group
+    type: group
+    with: { name: "{{ vars.app_group }}", system: true }
+
+  - id: app_dirs
+    type: directory
+    depends_on: [app_group]
+    with:
+      path: "{{ item.path }}"
+      state: "{{ item.state ?? 'present' }}"
+      owner: root
+      group: "{{ item.group ?? vars.app_group }}"
+      mode: "{{ item.mode ?? '0755' }}"
+    loop:
+      - { path: /srv/exampleapp }
+      - { path: /srv/exampleapp/releases }
+      - { path: /srv/exampleapp/shared, mode: "0775" }
+      - { path: /srv/exampleapp/shared/uploads, mode: "0775" }
+      - { path: /srv/exampleapp/shared/cache, mode: "0775" }
+      - { path: /srv/exampleapp/private, mode: "0750" }
+      - { path: /srv/exampleapp/backup, group: root, mode: "0700" }
+      - { path: /srv/exampleapp/old, state: absent }
+
+  - id: app_units
+    type: file
+    depends_on: [app_dirs]
+    with:
+      path: "/etc/systemd/system/exampleapp-{{ item }}.service"
+      content: |
+        [Unit]
+        Description=Example worker {{ item }}
+
+        [Service]
+        ExecStart=/usr/bin/sleep infinity
+        DynamicUser=yes
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+      group: root
+      mode: "0644"
+    loop: [web, queue, mail, report]
+
+  - id: app_services
+    type: service
+    depends_on: [app_units]
+    with:
+      name: "exampleapp-{{ item.name }}"
+      state: "{{ item.state ?? 'running' }}"
+      enabled: "{{ item.enabled ?? true }}"
+    loop:
+      - { name: web }
+      - { name: queue }
+      - { name: mail }
+      - { name: report, state: stopped, enabled: false }

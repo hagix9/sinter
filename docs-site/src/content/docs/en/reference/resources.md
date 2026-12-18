@@ -39,7 +39,12 @@ complete supported set — unknown `with` fields are schema errors.
   shared directories such as `/tmp` and `/var/tmp` are accepted, and when
   running as root a path inside an unprivileged account's own directory is
   accepted — see [file § Trust boundary](/en/reference/resources/file/#trust-boundary)).
-- `mode` is always a quoted four-digit octal string (`"0644"`).
+- `mode` is a quoted four-digit octal string (`"0644"`). From v1.20.0 it may
+  also be an expression of the loop `item` and of variables
+  (`mode: "{{ item.mode ?? '0644' }}"`) that gives such a string, or null for
+  "not set". It is resolved and checked when the recipe is loaded. Facts,
+  command results and sensitive variables may not be used, and through the
+  tunnel only a literal is accepted.
 - `state` defaults to `present` for filesystem resources; `package` requires
   it explicitly.
 - Content publication is atomic (rename); existing metadata is preserved when

@@ -2,6 +2,23 @@
 
 All notable changes to Sinter are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `mode` of `file`, `directory`, `template`, `ini_file` and `file_merge` may be an expression of the loop item and of variables (`"{{ item.mode ?? '0644' }}"`). It is resolved and checked before connecting and bound to an approval. Through the tunnel only a literal mode is accepted, as before.
+- `depends_on` may name a loop: the resource then depends on every instance, also with `allow_skipped`. A loop without items counts as satisfied and is reported in a warning. At most 65,536 dependencies may come from loop ids in one recipe.
+- Official recipes: many directories and services from one list (YAML and TOML), an additional time source for chrony, an rsyslog drop-in and a logrotate rule (existing resource types only; not yet measured on a real host).
+
+### Changed
+
+- The values that loop items and variables give are checked when the recipe is loaded. A recipe with a misspelt `state`, a missing item key, an empty `owner` or a value of the wrong type is refused with exit 2 before any host is contacted, and up to 20 problems are listed together. Before, the run failed at that resource. A recipe that could run is not affected; a resource whose `when` is false in every run is not judged.
+- A refusal of `--skip-resource` / `--skip-recipe` shows the first 20 broken dependencies and the number of the others in text; the JSON has all of them.
+
+### Fixed
+
+- Documentation: fields released in v1.18.0 and v1.19.0 were still marked "not released".
+
 ## [1.19.0] - 2026-12-16
 
 The verification state of each item is stated with it; the results of the release acceptance are in the release notes.

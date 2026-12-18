@@ -36,7 +36,7 @@ hostname = {{ facts.hostname }}
 | `syntax` | no | integer | `1` | Template syntax: `1` (only `{{ expression }}`) or `2` (control structures, since v1.18.0; see [Template syntax 2](#template-syntax-2)). Any other value fails validation. |
 | `owner` | no | string | — | Owner name. |
 | `group` | no | string | — | Group name. |
-| `mode` | no | string | — | Quoted four-digit octal. |
+| `mode` | no | string | — | Quoted four-digit octal. From v1.20.0 also an expression of `item` and variables ([shared conventions](/en/reference/resources/#shared-conventions)). |
 | `validate` | no | map | — | Command run against the staged file before publication (`program`, `args`, `timeout_seconds`). (`{{ staged }}` places the staged path inside an argument; since v1.5.1) |
 
 ## Expected behavior

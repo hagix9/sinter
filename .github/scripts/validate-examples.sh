@@ -13,6 +13,10 @@
 #   field fails). Fragments, schema illustrations with `<placeholder>` tokens
 #   and bundle examples (top-level `recipes:`, which name files that are not
 #   in the docs) are skipped.
+# * TOML recipes the same way: examples/**/*.toml with `[[resources]]` (plugin
+#   and catalog files have none), and ```toml blocks of the docs that start
+#   with `version = 1`. That a pair `x.yaml` / `x.toml` is one recipe is tested
+#   by tests/example_recipes.rs.
 # * A `{ secret: <path> }` reference gets a placeholder copy of an existing
 #   age fixture (tests/fixtures/secrets/go-recipient.age): validate checks
 #   the reference and the age header only, never decrypts.
@@ -28,7 +32,8 @@
 # * Recipes with `plugins:` are validated against a temporary plugin root that
 #   holds this repository's first-party plugin and catalog files, pinned by
 #   sha256 and attesting nothing (see the comment where it is built).
-# --self-test also proves, against synthetic inputs, that an invalid example, a
+# --self-test also proves, against synthetic inputs, that an invalid example
+# (YAML and TOML), a
 # docs recipe without `version`, an example with a missing source, a plugin
 # example with an unknown field and one naming a plugin version the root does
 # not hold each make this script fail, and that a handler fragment, a
@@ -63,6 +68,13 @@ for d, _, files in os.walk(src):
             if not is_recipe or is_bundle or re.search(r"<[a-z_]+>", block):
                 continue
             name = rel.replace(os.sep, "__").rsplit(".", 1)[0] + f"__{i}.yaml"
+            open(os.path.join(dst, name), "w", encoding="utf-8").write(block)
+            n += 1
+        for i, block in enumerate(re.findall(r"```toml[^\n]*\n(.*?)```", text, re.S)):
+            first = next((l for l in block.splitlines() if l.strip() and not l.lstrip().startswith("#")), "")
+            if first.strip() != "version = 1" or "[[resources]]" not in block or re.search(r"<[a-z_]+>", block):
+                continue
+            name = rel.replace(os.sep, "__").rsplit(".", 1)[0] + f"__t{i}.toml"
             open(os.path.join(dst, name), "w", encoding="utf-8").write(block)
             n += 1
 print(f"docs: {n} complete recipe block(s) extracted")
@@ -127,6 +139,7 @@ MD
   [ "$(find "$WORK/docs" -name 'zz-self-test__*.yaml' | wc -l | tr -d ' ')" = 2 ] \
     || { echo "::error::self-test: expected exactly 2 synthetic docs recipes to be extracted"; exit 1; }
   printf 'version: 1\nresources:\n  - id: bad\n    type: file\n    with:\n      path: relative/path\n      no_such_field: 1\n' > "$WORK/examples/zz-self-test-invalid.yaml"
+  printf 'version = 1\n[[resources]]\nid = "bad"\ntype = "file"\n[resources.with]\npath = "relative/path"\n' > "$WORK/examples/zz-self-test-invalid.toml"
   printf 'version: 1\nresources:\n  - id: bad_source\n    type: file\n    with:\n      path: /etc/zz-self-test.conf\n      source: ""\n' > "$WORK/examples/zz-self-test-empty-source.yaml"
   # Plugin examples are checked against the first-party plugin root: an unknown
   # field of a plugin type and a plugin version the root does not hold must fail.
@@ -259,15 +272,17 @@ while IFS= read -r f; do
   else
     failed=$((failed + 1)); failed_list="$failed_list$rel"$'\n'; echo "::error::$rel: $out"
   fi
-done < <(find "$WORK/examples" "$WORK/docs" -name '*.yaml' -type f | sort)
+done < <({ find "$WORK/examples" "$WORK/docs" -name '*.yaml' -type f
+  find "$WORK/examples" "$WORK/docs" -name '*.toml' -type f -exec grep -l '^\[\[resources\]\]' {} +
+} | sort)
 
 echo "validated $checked recipe(s); $failed failed; $skipped_ph generated placeholder(s) not validated"
 if [ "${2:-}" = --self-test ]; then
   # Exactly these, no more and no less: a broken extraction or a missing
   # rejection must not hide behind a matching count.
-  expected=$'docs/zz-self-test__1.yaml\nexamples/zz-self-test-empty-source.yaml\nexamples/zz-self-test-invalid.yaml\nexamples/zz-self-test-plugin-field.yaml\nexamples/zz-self-test-plugin-version.yaml'
+  expected=$'docs/zz-self-test__1.yaml\nexamples/zz-self-test-empty-source.yaml\nexamples/zz-self-test-invalid.toml\nexamples/zz-self-test-invalid.yaml\nexamples/zz-self-test-plugin-field.yaml\nexamples/zz-self-test-plugin-version.yaml'
   if [ "$(printf '%s' "$failed_list" | sort)" = "$expected" ]; then
-    echo "self-test: the 5 invalid synthetic recipes were rejected; the valid, fragment and placeholder inputs were not"; exit 0
+    echo "self-test: the 6 invalid synthetic recipes were rejected; the valid, fragment and placeholder inputs were not"; exit 0
   fi
   echo "::error::self-test: expected exactly the failures [$(echo "$expected" | tr '\n' ' ')], got [$(printf '%s' "$failed_list" | tr '\n' ' ')]"; exit 1
 fi

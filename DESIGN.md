@@ -174,7 +174,7 @@ when: optional expression string
 
 loop: optional static list
 
-depends_on: optional list of resource IDs
+depends_on: optional list of resource IDs; the ID of a loop stands for all its instances (§6)
 
 notify: optional list of handler IDs
 
@@ -518,11 +518,19 @@ resource ID for loop element N becomes <id>[N], with N zero-based
 
 generated IDs participate in duplicate checks
 
-dependency references to the unexpanded parent loop ID are forbidden
-
-users reference generated IDs explicitly only where needed
+a dependency on the parent loop ID is a dependency on every instance (v1.20.0, below); a dependency on one generated ID is a dependency on that instance
 
 facts and register values may not alter loop count or order
+
+Dependencies on a loop (v1.20.0). Before v1.20.0 a dependency on the parent loop ID was refused; every recipe that loaded before loads as before, with the same order and the same plan, model and approval digests.
+
+- In `depends_on`, and only there, the ID of a loop is replaced by the IDs of its instances in item order (for a loop of a plugin resource, by the expanded parts of every instance) before ordering, skips, plans and approvals look at it. They see plain resource IDs, so a failed, blocked, indeterminate or unknown instance blocks the dependent as it does when its ID is written. `allow_skipped` applies to every instance. An instance listed several times counts once; an instance listed on its own and through its loop must have the same `allow_skipped`, otherwise the recipe is refused: neither entry may weaken the other.
+- A loop without items counts as satisfied, and the load warns: `<id>: depends_on names the loop <loop>, which has no items; the dependency counts as satisfied`.
+- A self-dependency and a cycle are judged on the declarations as written, so a loop without items hides neither.
+- An ID that is both a loop and another resource may not be named in `depends_on`.
+- `resources.<loop id>` is refused: a loop has no result. `backup.resources` keeps its own rule.
+- Bound: the loop IDs of one load may stand for at most 65,536 dependencies and 16 MiB of ID bytes; every mention counts in full, before duplicates are removed. More is the load error `loop_dependency_limit` (exit 2), raised from the counts before any dependency is made. IDs written one by one are not counted, so no recipe that loaded before is affected, and the size bound of the expansion (above) is unchanged. Measured at the bound (release build, Apple silicon): loading 0.02 s and 15 MB, the same as with the IDs written out.
+- A refusal of `--skip-resource` / `--skip-recipe` names the first 20 broken dependencies and the number of the others; its JSON holds all of them.
 
 7. Expressions
 
@@ -725,6 +733,18 @@ Limits.
 - A reference reads its value in place and never copies it, so it costs the same whatever the size of the value. All evaluation of one load of a recipe, and of one run (plan, apply or audit) on one host, shares a total budget of 20,000,000 work units: one per step, plus one per value node and one per 8 bytes of string that an evaluation compares, scans, builds or copies out (the result of an expression, text put into an interpolated string). Exceeding it is evaluation_limit (at load: exit 2, a diagnostic in the MCP validate tool; in a run: an error), and every later evaluation in the same load or run fails too. Many small expressions over a large value therefore cannot add up to unbounded work (E0 audit finding M-1). Measuring a value for this budget never walks more than the budget left, and the left side of `in` is charged at least once, also against an empty list (recheck finding R-1). Plan and apply have separate budgets and do not see the same work: in plan a register is Unknown, so an expression over it is nearly free, while apply charges the size of the real register value (up to 1 MiB of captured output). A recipe that plans successfully can therefore stop in apply with evaluation_limit; the stop happens while evaluating that resource, before any change to it, with the earlier resources already applied, like any other run-time expression error (recheck finding R-2). The default 20,000,000 is kept.
 
 Not changed by E0: has_interpolation and the operate policy's literal checks (a value with {{ }} is not a literal whatever is inside it, so S-1, S-3, S-4, A-1 and F-1 still refuse such values through the tunnel); the namespaces available in each context (§7.3, design §4.4); the register rules (§10.5); template bodies render only {{ }} (§26.4). Recording the four outcomes of a condition (true / false / unknown / error), new namespaces (probes, resources, outputs), optional variables (Absent variables) and provenance of values come with later steps (W1, F1, F3, F4, V1, V2). V2 (§4.4.1) adds Absent optional variables and makes a reference rooted at an Absent value stay Absent along the rest of its keys and indexes (before V2, `vars.environment.x` without `--env` was an error even inside `??` or `defined()`).
+
+7.10 Values known before connecting (v1.20.0)
+
+Every value of `with` that loop items and variables decide is evaluated and checked when the recipe is frozen for a host, before anything is contacted, by the rules a run applies to the same value. Before v1.20.0 a wrong value (`state: "{{ item.state }}"` giving `runing`) was found only when the resource ran, after the resources before it had changed the host.
+
+- What is checked: that each value evaluates (a missing key, an index past the end and a type error are refused), and the type's own rules for the values it gives: `state`, booleans, an empty or ill-typed `owner`, `group` or link target, and for the types with a checked specification (accounts, `ini_file`, `file_merge`, `sysctl`, `systemd_timer`, `dnf_repository`, ...) that whole check. `command` is checked for evaluation only. Plugin types and the resources they expand into keep their own checks.
+- What is left to the run: a value that reads a fact, probe, register, resource result or template field, and a variable the recipe does not declare (a component that another recipe includes is validated on its own this way; a run refuses it as before). Every check of a run stays.
+- `when` (D-01). It is evaluated first, with what is known. False in every run: the resource is skipped as before and none of its values is judged. True in every run, or no `when`: all of the above. Not decided before the run, or an error in its evaluation (which stays the resource's error in plan, OD-W2): a value that does not evaluate is left to the run, a value that does and is not accepted is refused. `defined()`, `??`, `&&` and `||` keep their meaning: a missing key is not null, and what short-circuiting leaves out is not evaluated. The structural checks (unknown and required fields, literals, the syntax and types of `when`) never depend on `when`.
+- Report: exit 2. One problem is reported by its own message; more are listed together, at most 20, with the total. A message names the resource and the field, never the value; for a sensitive resource or value it has no details.
+- The evaluation uses its own budget, the same size as a run's. What it cannot finish is left to the run, except `mode`.
+
+`mode` as an expression. The `mode` of `file`, `directory`, `template`, `ini_file` and `file_merge` may be an expression of `item` and variables. It must give a four-digit octal string, or null for "not set". Facts, probes, registers, resource results and sensitive values are refused whatever `when` says. The resolved mode is kept with the resource: it is in the plan record and in the approval binding (only for a `mode` written as an expression, so the digests of other recipes are unchanged), and a run refuses a mode that evaluates to anything else. Resources expanded from a plugin still need a literal. The operate policy is unchanged: through the tunnel a mode that is not written out is refused, whatever it resolves to (S-1).
 
 8. Evaluation phases
 
@@ -1909,7 +1929,7 @@ owner: optional static user name or numeric ID
 
 group: optional static group name or numeric ID
 
-mode: optional quoted four-digit octal string
+mode: optional quoted four-digit octal string, or (v1.20.0) an expression of item and variables that gives one (§7.10)
 
 content and source are mutually exclusive.
 

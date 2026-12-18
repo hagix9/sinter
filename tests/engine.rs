@@ -970,7 +970,9 @@ resources:
 #[test]
 fn template_unknown_runtime_state_writes_nothing() {
     // A resolved state other than present/absent used to render and publish
-    // the template as if it were `present`.
+    // the template as if it were `present`. Only a fact is resolved that
+    // late since v1.20.0 (tests/static_values.rs has the values known at
+    // load).
     let dir = trusted_root("template-unknown-state");
     std::fs::write(dir.join("t.tmpl"), "port=8080\n").unwrap();
     let out = dir.join("out.conf");
@@ -978,7 +980,7 @@ fn template_unknown_runtime_state_writes_nothing() {
         &dir,
         "r.yaml",
         &format!(
-            "version: 1\nvars:\n  s:\n    value: banana\nresources:\n  - id: t\n    type: template\n    with:\n      path: {}\n      source: t.tmpl\n      state: \"{{{{ vars.s }}}}\"\n",
+            "version: 1\nresources:\n  - id: t\n    type: template\n    with:\n      path: {}\n      source: t.tmpl\n      state: \"{{{{ facts.os.family }}}}\"\n",
             out.display()
         ),
     );

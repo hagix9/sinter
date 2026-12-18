@@ -247,7 +247,7 @@ How it is applied and observed:
   compare it; this is as sensitive as the declared one and is documented, not
   hidden. This `password_hash` behavior was accepted on real hosts on
   2026-10-04, including `sudo-rs` on Ubuntu 26.04; see
-  [Supported Platforms](/en/compatibility/platforms/#real-host-acceptance-of-the-unreleased-secrets-features).
+  [Supported Platforms](/en/compatibility/platforms/#real-host-acceptance-of-the-secrets-features-before-v120).
 
 ## Dependencies
 

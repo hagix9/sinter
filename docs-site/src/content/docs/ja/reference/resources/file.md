@@ -29,7 +29,7 @@ description: 通常ファイルの内容とメタデータを管理する。
 | `source` | いいえ | string | — | `path` にコピーするコントローラ側ファイル。相対パスはレシピファイルのディレクトリから解決されます。`content` とは排他。v1.18.0 から、実行が最初に必要としたときに読み込みごとに一度だけ読みます。上限は 16 MiB（一回の読み込みの controller ファイル全体で 64 MiB）で、切り詰めず、読み取り中に変わったものは拒否します。承認経路（`--approval`）はシンボリックリンクも拒否します。 |
 | `owner` | いいえ | string | — | 所有者名。 |
 | `group` | いいえ | string | — | グループ名。 |
-| `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。例: `"0644"`。 |
+| `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。例: `"0644"`。 v1.20.0 からは `item` と変数の式も可（[共通の規則](/ja/reference/resources/#共通の規約)）。 |
 | `validate` | いいえ | map | — | 公開前に staging ファイルへ実行する検証コマンド（`program`、`args`、`timeout_seconds`）。（`{{ staged }}` で staging ファイルのパスを引数の中に置ける。v1.5.1 から） |
 | `on_conflict` | いいえ | string（リテラル） | `replace` | *v1.18.0 から。* `refuse`: 対象が既に存在して異なると、`plan` が競合を報告し、`apply` は何も変更する前にこのリソースを失敗させます。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
 | `selinux_relabel` | いいえ | boolean（リテラル） | `false` | *v1.18.0 から。* `true` にすると、このファイルを読み取り専用の SELinux タイプ確認の対象にします。`audit` は現在のラベルのタイプをポリシーの既定と比べ、違いを `selinux_type` のドリフトとして報告します。同じレシピの `/usr/sbin/restorecon` の command の後、`apply` は対象パスがポリシーのタイプになったことを確かめます。ラベル自体は変更しません。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |

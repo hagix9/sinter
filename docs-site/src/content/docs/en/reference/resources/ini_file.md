@@ -52,7 +52,7 @@ settings = [
 | `create_sections` | no | boolean | `false` | Whether a missing section of an existing file may be added at the end of the file. |
 | `owner` | no | string | — | Owner name. Unset keeps an existing file's owner. |
 | `group` | no | string | — | Group name. Unset keeps an existing file's group. |
-| `mode` | no | string | — | Quoted four-digit octal, e.g. `"0600"`. Unset keeps an existing file's mode. |
+| `mode` | no | string | — | Quoted four-digit octal, e.g. `"0600"`. Unset keeps an existing file's mode. From v1.20.0 also an expression of `item` and variables ([shared conventions](/en/reference/resources/#shared-conventions)). |
 
 - `section`: 1–64 characters of `[A-Za-z0-9_.:@+ -]`, not starting or ending
   with a space. `key`: 1–128 characters of `[A-Za-z0-9_.-]`. Both must be

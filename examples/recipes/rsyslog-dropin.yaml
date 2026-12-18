@@ -1,0 +1,54 @@
+# Write the messages of one syslog facility to a file of their own, on Ubuntu
+# 24.04 / 26.04 and Rocky Linux, RHEL and AlmaLinux 9 / 10, with existing
+# resource types only.
+#
+# The rule is a file in /etc/rsyslog.d, which the packaged /etc/rsyslog.conf
+# of these distributions includes; /etc/rsyslog.conf itself is not touched.
+# Rotate the log with logrotate-app.yaml.
+#
+# Notes:
+# - `stop` ends the processing of these messages, so they are not written to
+#   /var/log/syslog or /var/log/messages as well. Files are read in name
+#   order: a file that sorts before 30- still sees them.
+# - No `validate`: rsyslog judges the whole configuration, so a check of this
+#   file alone would miss an error that only shows together with the others.
+#   Check by hand with `rsyslogd -N1` after the apply. rsyslog may start with
+#   a faulty file skipped: look at `journalctl -u rsyslog` too.
+# - rsyslog is restarted once, only when the file changed.
+# - On Ubuntu rsyslog runs as the user `syslog`, which creates the log file.
+# - Test: `logger -p local5.info hello`, then read /var/log/exampleapp.log.
+# - Removing the file (`state: absent`) keeps the log already written.
+# - Not measured by the project on a real host yet. Try it on a disposable
+#   host first.
+#
+#   sinter apply examples/recipes/rsyslog-dropin.yaml --host <host> --sudo
+version: 1
+
+handlers:
+  - id: restart_rsyslog
+    service: rsyslog
+    action: restart
+
+resources:
+  - id: rsyslog_package
+    type: package
+    with: { name: rsyslog, state: present }
+
+  - id: rsyslog_rule
+    type: file
+    depends_on: [rsyslog_package]
+    notify: [restart_rsyslog]
+    with:
+      path: /etc/rsyslog.d/30-sinter-exampleapp.conf
+      content: |
+        # Managed by Sinter.
+        local5.* /var/log/exampleapp.log
+        & stop
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: rsyslog_service
+    type: service
+    depends_on: [rsyslog_rule]
+    with: { name: rsyslog, state: running, enabled: true }

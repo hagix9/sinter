@@ -36,7 +36,7 @@ hostname = {{ facts.hostname }}
 | `syntax` | いいえ | integer | `1` | テンプレートの構文。`1`（`{{ 式 }}` だけ）または `2`（制御構文。v1.18.0 から。[テンプレート構文 2](#テンプレート構文-2) を参照）。それ以外の値は validate でエラーになります。 |
 | `owner` | いいえ | string | — | 所有者名。 |
 | `group` | いいえ | string | — | グループ名。 |
-| `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。 |
+| `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。 v1.20.0 からは `item` と変数の式も可（[共通の規則](/ja/reference/resources/#共通の規約)）。 |
 | `validate` | いいえ | map | — | 公開前に staging ファイルへ実行する検証コマンド（`program`、`args`、`timeout_seconds`）。（`{{ staged }}` で staging ファイルのパスを引数の中に置ける。v1.5.1 から） |
 
 ## 期待される動作

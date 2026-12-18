@@ -374,7 +374,7 @@ fn sensitive_invalid_mode_reaches_validation_without_leaking_value() {
         "validation path was not reached: {combined}"
     );
     assert!(
-        combined.contains("invalid mode"),
+        combined.contains("mode may not be built from sensitive values"),
         "wrong validation error: {combined}"
     );
     assert!(

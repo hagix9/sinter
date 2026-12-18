@@ -24,6 +24,16 @@ Rocky Linux / RHEL 8、9、10 向けの完成したレシピです。各ファ�
 | `systemd-timer.yaml` | 定期ジョブ。`file` で書く oneshot の `.service` と、有効化して開始する `systemd_timer`（毎日の `OnCalendar`、`Persistent`、ランダムな遅延） |
 | `journald-storage.yaml` | 再起動後も残るジャーナルとディスク使用量の上限。`/etc/systemd/journald.conf.d` の drop-in（`directory` + `file`）が `systemd-journald` を restart する handler に通知する。`audit` が比べるのは drop-in だけで、合成後の値や使用量は見ない（`systemd-analyze cat-config` と `journalctl --disk-usage` で確認）。実機では未測定 |
 
+v1.20.0 からのプラットフォーム共通レシピ（既存のリソース型だけを使用。実機では未確認で、
+残る確認事項は各ファイルに書いてあります）:
+
+| ファイル | 設定するもの |
+|----------|--------------|
+| `many-directories-and-services.yaml`、`many-directories-and-services.toml` | 多数のディレクトリ、ユニットファイル、サービスを、それぞれ 1 つの一覧から作る。共通の値は 1 度だけ書き、例外だけを個別に指定する。2 つのファイルは同じレシピ |
+| `chrony-source.yaml` | 時刻の参照先を 1 つ追加する。Debian 系は `/etc/chrony/sources.d` のファイル、Red Hat 系は `/etc/chrony.conf` の目印付きブロック。既存の参照先は残る |
+| `rsyslog-dropin.yaml` | 1 つの facility のメッセージを専用のログに書く。`/etc/rsyslog.d` のファイルと再起動ハンドラ |
+| `logrotate-app.yaml` | そのログを回転させる `/etc/logrotate.d` の規則 |
+
 シークレットは同梱していません。apply の前に作ってください。
 
 - `secrets/app-verifier.age` — PostgreSQL のロール `app` の SCRAM-SHA-256 の

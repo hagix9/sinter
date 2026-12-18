@@ -1,0 +1,81 @@
+# One additional time source for chrony, on Ubuntu 24.04 / 26.04 and Rocky
+# Linux, RHEL and AlmaLinux 9 / 10, with existing resource types only.
+#
+# The distributions read different places:
+# - Debian family: /etc/chrony/chrony.conf reads /etc/chrony/sources.d
+#   (`sourcedir`), so the source is a file of its own there. Service: chrony.
+# - Red Hat family: the packaged /etc/chrony.conf names no directory for local
+#   files, so the source is one marked block in /etc/chrony.conf
+#   (`file_merge`); every other line is kept as it is. Service: chronyd.
+#
+# The sources that are already configured (the distribution's pool, DHCP) are
+# not removed: chrony chooses among all of them.
+#
+# Notes:
+# - Replace ntp.example.com first; it is not a time server.
+# - On Ubuntu, installing chrony replaces systemd-timesyncd. Install chrony
+#   yourself first if `plan` refuses that removal.
+# - No `validate`: what chrony reads is the whole configuration, not this
+#   part. Check by hand with `chronyd -p -f <main configuration file>` (chrony
+#   4 and later), and the result with `chronyc sources`.
+# - The service is restarted once, only when the configuration changed.
+# - `audit` compares the managed part only. It does not see whether the clock
+#   is synchronised.
+# - Not measured by the project on a real host yet: the directories each
+#   release reads, the restart and SELinux. Try it on a disposable host first.
+#
+#   sinter apply examples/recipes/chrony-source.yaml --host <host> --sudo
+version: 1
+
+vars:
+  ntp_server: { value: ntp.example.com }
+
+handlers:
+  - id: restart_chrony
+    service: chrony
+    action: restart
+  - id: restart_chronyd
+    service: chronyd
+    action: restart
+
+resources:
+  - id: chrony_package
+    type: package
+    with: { name: chrony, state: present }
+
+  - id: chrony_source_debian
+    type: file
+    when: facts.os.family == "debian"
+    depends_on: [chrony_package]
+    notify: [restart_chrony]
+    with:
+      path: /etc/chrony/sources.d/60-sinter.sources
+      content: |
+        server {{ vars.ntp_server }} iburst
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: chrony_source_redhat
+    type: file_merge
+    when: facts.os.family == "redhat"
+    depends_on: [chrony_package]
+    notify: [restart_chronyd]
+    with:
+      path: /etc/chrony.conf
+      merge: block
+      marker: sinter-time-source
+      content: |
+        server {{ vars.ntp_server }} iburst
+
+  - id: chrony_service_debian
+    type: service
+    when: facts.os.family == "debian"
+    depends_on: [chrony_source_debian]
+    with: { name: chrony, state: running, enabled: true }
+
+  - id: chrony_service_redhat
+    type: service
+    when: facts.os.family == "redhat"
+    depends_on: [chrony_source_redhat]
+    with: { name: chronyd, state: running, enabled: true }

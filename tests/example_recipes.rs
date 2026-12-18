@@ -93,6 +93,79 @@ fn every_example_recipe_loads() {
 }
 
 /// The new v1.5.1 recipes use the features they document.
+/// A pair `x.yaml` / `x.toml` is one recipe in two notations: every field of
+/// the loaded model is the same.
+#[test]
+fn a_toml_example_is_the_same_recipe_as_its_yaml() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let dir = trusted_root("example-pairs");
+    copy_dir(&root, &dir);
+    let mut pairs = Vec::new();
+    for e in std::fs::read_dir(dir.join("recipes")).unwrap() {
+        let toml = e.unwrap().path();
+        if toml.extension().and_then(|x| x.to_str()) != Some("toml") {
+            continue;
+        }
+        let yaml = toml.with_extension("yaml");
+        let shape = |p: &Path| {
+            let m = load_model(p).unwrap_or_else(|e| panic!("{}: {}", p.display(), e.message));
+            assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+            // The file name is the only thing that may differ.
+            let name = p.file_name().unwrap().to_str().unwrap();
+            format!("{:#?}\n{:#?}\n{:#?}", m.resources, m.handlers, m.vars).replace(name, "RECIPE")
+        };
+        assert_eq!(shape(&yaml), shape(&toml), "{}", toml.display());
+        pairs.push(toml.file_stem().unwrap().to_str().unwrap().to_string());
+    }
+    assert_eq!(pairs, ["many-directories-and-services"]);
+    let m = load_model(&dir.join("recipes/many-directories-and-services.yaml")).unwrap();
+    assert_eq!(m.resources.len(), 1 + 8 + 4 + 4);
+    let unit = m.resources.iter().find(|r| r.id == "app_units[0]").unwrap();
+    assert_eq!(unit.depends_on.len(), 8);
+}
+
+/// v1.20.0 S5: the service recipes touch only their own files (and, for
+/// chrony on the Red Hat family, one marked block).
+#[test]
+fn the_v1200_service_recipes_manage_only_their_own_part() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes");
+    let dir = trusted_root("example-services");
+    copy_dir(&root, &dir);
+    for (name, paths) in [
+        (
+            "chrony-source",
+            vec![
+                "/etc/chrony/sources.d/60-sinter.sources",
+                "/etc/chrony.conf",
+            ],
+        ),
+        (
+            "rsyslog-dropin",
+            vec!["/etc/rsyslog.d/30-sinter-exampleapp.conf"],
+        ),
+        ("logrotate-app", vec!["/etc/logrotate.d/sinter-exampleapp"]),
+    ] {
+        let m = load_model(&dir.join(format!("{name}.yaml")))
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let mut seen = Vec::new();
+        for r in &m.resources {
+            match r.type_.as_str() {
+                "file" | "file_merge" => {
+                    let p = r.with["path"].as_str().unwrap().to_string();
+                    if p == "/etc/chrony.conf" {
+                        assert_eq!(r.type_, "file_merge");
+                        assert_eq!(r.with["merge"].as_str(), Some("block"));
+                    }
+                    seen.push(p);
+                }
+                "package" | "service" => {}
+                other => panic!("{name}: {other}"),
+            }
+        }
+        assert_eq!(seen, paths, "{name}");
+    }
+}
+
 #[test]
 fn the_v151_recipes_use_the_features_they_document() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes");

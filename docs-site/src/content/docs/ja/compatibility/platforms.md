@@ -210,7 +210,7 @@ AlmaLinux 9、AlmaLinux 10、その他バイナリがビルドできる x86_64 L
 ディストリビューション別アセットを維持します
 （[インストール](/ja/getting-started/installation/)を参照）。
 
-## 未リリースのシークレット機能の実機受入検証
+## v1.2.0 公開前のシークレット機能の実機受入検証
 
 暗号化シークレット機能（`sinter secrets`、`file.content: { secret: … }`、
 `user.password_hash`）は v1.2.0 に含まれますが、リリース前の

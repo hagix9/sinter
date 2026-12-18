@@ -1,0 +1,72 @@
+# The same recipe as many-directories-and-services.yaml; its notes apply here
+# too. Two rules of TOML matter: `loop` and `depends_on` come before
+# `[resources.with]`, and an inline table (`{ ... }`) stays on one line.
+version = 1
+
+[vars.app_group]
+value = "exampleapp"
+
+[[resources]]
+id = "app_group"
+type = "group"
+[resources.with]
+name = "{{ vars.app_group }}"
+system = true
+
+[[resources]]
+id = "app_dirs"
+type = "directory"
+depends_on = ["app_group"]
+loop = [
+  { path = "/srv/exampleapp" },
+  { path = "/srv/exampleapp/releases" },
+  { path = "/srv/exampleapp/shared", mode = "0775" },
+  { path = "/srv/exampleapp/shared/uploads", mode = "0775" },
+  { path = "/srv/exampleapp/shared/cache", mode = "0775" },
+  { path = "/srv/exampleapp/private", mode = "0750" },
+  { path = "/srv/exampleapp/backup", group = "root", mode = "0700" },
+  { path = "/srv/exampleapp/old", state = "absent" },
+]
+[resources.with]
+path = "{{ item.path }}"
+state = "{{ item.state ?? 'present' }}"
+owner = "root"
+group = "{{ item.group ?? vars.app_group }}"
+mode = "{{ item.mode ?? '0755' }}"
+
+[[resources]]
+id = "app_units"
+type = "file"
+depends_on = ["app_dirs"]
+loop = ["web", "queue", "mail", "report"]
+[resources.with]
+path = "/etc/systemd/system/exampleapp-{{ item }}.service"
+content = """
+[Unit]
+Description=Example worker {{ item }}
+
+[Service]
+ExecStart=/usr/bin/sleep infinity
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target
+"""
+owner = "root"
+group = "root"
+mode = "0644"
+
+[[resources]]
+id = "app_services"
+type = "service"
+depends_on = ["app_units"]
+loop = [
+  { name = "web" },
+  { name = "queue" },
+  { name = "mail" },
+  { name = "report", state = "stopped", enabled = false },
+]
+[resources.with]
+name = "exampleapp-{{ item.name }}"
+state = "{{ item.state ?? 'running' }}"
+enabled = "{{ item.enabled ?? true }}"

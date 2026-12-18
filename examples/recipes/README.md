@@ -23,6 +23,16 @@ Platform-neutral recipes (v1.19.0; Ubuntu 24.04 / 26.04 and the RHEL family
 | `systemd-timer.yaml` | A periodic job: a oneshot `.service` written by `file` and a `systemd_timer` (daily `OnCalendar`, `Persistent`, randomized delay) that is enabled and started |
 | `journald-storage.yaml` | A persistent journal with disk usage limits: a drop-in in `/etc/systemd/journald.conf.d` (`directory` + `file`) that notifies a `systemd-journald` restart handler. `audit` compares the drop-in only, not the merged values or the usage (check with `systemd-analyze cat-config` and `journalctl --disk-usage`); not yet measured on a real host |
 
+Platform-neutral recipes since v1.20.0 (existing resource types only; not yet
+measured on a real host, each file says what is open):
+
+| File | What it sets up |
+|------|-----------------|
+| `many-directories-and-services.yaml`, `many-directories-and-services.toml` | Many directories, unit files and services from one list each, with the common values written once and single exceptions. The two files are the same recipe |
+| `chrony-source.yaml` | One additional time source: a file in `/etc/chrony/sources.d` on the Debian family, a marked block in `/etc/chrony.conf` on the Red Hat family. Existing sources stay |
+| `rsyslog-dropin.yaml` | The messages of one facility in a log file of their own: a file in `/etc/rsyslog.d` with a restart handler |
+| `logrotate-app.yaml` | A rule in `/etc/logrotate.d` for that log |
+
 `../bundles/postgresql-pgdg17/` builds the same PGDG server as a bundle of
 seven small recipes (repository, module, package, initdb, directory, config,
 service) with the newer types (`dnf_repository`, `dnf_module`,

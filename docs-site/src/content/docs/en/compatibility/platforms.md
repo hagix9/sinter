@@ -251,7 +251,7 @@ supported controller and manage an EL8 host over SSH. Sinter release binaries us
 published v0.2.1 retains distro-specific assets (see
 [Installation](/en/getting-started/installation/)).
 
-## Real-host acceptance of the unreleased secrets features
+## Real-host acceptance of the secrets features before v1.2.0
 
 The encrypted-secret features (`sinter secrets`, `file.content: { secret: … }`,
 `user.password_hash`) shipped in v1.2.0, but they were accepted on real hosts
