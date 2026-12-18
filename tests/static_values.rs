@@ -457,19 +457,36 @@ fn several_problems_are_reported_together_up_to_twenty() {
         let e = refused(&one("service", with, &items(n), ""));
         assert!(
             e.starts_with(&format!(
-                "{n} resources have values that are not accepted:\n"
+                "{n} resources have values that are not accepted: (1) r[0]: service state"
             )),
             "{e}"
         );
-        assert_eq!(e.lines().count(), n + 1, "{e}");
+        assert!(
+            e.contains(&format!("; ({n}) r[{}]: service state", n - 1)),
+            "{e}"
+        );
     }
     let e = refused(&one("service", with, &items(21), ""));
     assert!(
-        e.starts_with("21 resources have values that are not accepted, the first 20 are listed:\n"),
+        e.starts_with("21 resources have values that are not accepted, the first 20 are listed: (1) "),
         "{e}"
     );
-    assert_eq!(e.lines().count(), 21, "{e}");
-    assert!(e.contains("r[19]: ") && !e.contains("r[20]: "), "{e}");
+    assert!(e.contains("; (20) r[19]: ") && !e.contains("r[20]: "), "{e}");
+    // What a user sees: the same text, no escaped line break in it.
+    let dir = trusted_root("sv-cli");
+    let p = write_recipe(&dir, "r.yaml", &one("service", with, &items(2), ""));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sinter"))
+        .arg("validate")
+        .arg(&p)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "sinter: 2 resources have values that are not accepted: \
+         (1) r[0]: service state must resolve to running or stopped; \
+         (2) r[1]: service state must resolve to running or stopped\n"
+    );
 }
 
 #[test]

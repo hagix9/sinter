@@ -85,7 +85,9 @@ impl StaticChecks {
         }
     }
 
-    /// One problem is reported by its own message; several as a list.
+    /// One problem is reported by its own message; several as a numbered list
+    /// on one line: an error is printed with its line breaks escaped, so that
+    /// text from a recipe cannot look like a line of its own.
     pub(super) fn finish(self) -> Result<()> {
         match self.total {
             0 => Ok(()),
@@ -97,10 +99,15 @@ impl StaticChecks {
                     String::new()
                 };
                 Err(SinterError::schema(format!(
-                    "{} resources have values that are not accepted{}:\n  {}",
+                    "{} resources have values that are not accepted{}: {}",
                     n,
                     more,
-                    self.listed.join("\n  ")
+                    self.listed
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| format!("({}) {m}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join("; ")
                 )))
             }
         }
