@@ -188,6 +188,13 @@ pub(crate) fn frozen_part(r: &crate::model::FrozenResource) -> std::result::Resu
     if !r.resource_refs.is_empty() {
         body["resource_refs"] = json!(r.resource_refs);
     }
+    // v1.20.0: the `mode` resolved at load, only when it is an expression.
+    if r.mode_is_expression() {
+        body["frozen"]["mode"] = match &r.mode {
+            Some(v) => typed(v)?,
+            None => J::Null,
+        };
+    }
     Ok(body)
 }
 

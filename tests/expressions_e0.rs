@@ -284,9 +284,14 @@ fn many_unclosed_interpolation_openers_load_in_linear_time() {
     let r = format!(
         "version: 1\nresources:\n  - id: f\n    type: file\n    with:\n      path: /etc/e0-test\n      content: \"{openers}\"\n"
     );
-    // Unchanged behavior: an unclosed `{{` in content is plain text to the
-    // loader's scans (evaluation reports it when the content is rendered).
-    load("e0-unclosed", &r).unwrap();
+    // An unclosed `{{` in content is plain text to the loader's scans;
+    // evaluation reports it, since v1.20.0 (S2) already when the recipe is
+    // loaded (a run always failed on it).
+    let m = load("e0-unclosed", &r).unwrap_err();
+    assert_eq!(
+        m,
+        "f: cannot evaluate with.content: unterminated interpolation {{ ... }}"
+    );
 }
 
 /// RECHECK R-3: a loop of 16 instances whose total size is exactly the limit

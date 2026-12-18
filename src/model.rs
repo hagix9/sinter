@@ -7,12 +7,14 @@ use crate::expressions::{
 use crate::ir::{HandlerAction, HandlerKind, ResourceDecl};
 use crate::paths::{parse_mode, validate_path};
 use crate::value::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 mod file_merge;
 mod ini_file;
+mod loop_deps;
 mod owned;
+mod static_values;
 
 #[derive(Debug, Clone)]
 pub struct VarDef {
@@ -105,6 +107,11 @@ pub struct FrozenResource {
     /// against the recipe that names it. Such a resource is always sensitive.
     pub secret: Option<crate::secret_source::SecretRef>,
     pub register: Option<String>,
+    /// The value of a `mode` written as an expression (v1.20.0): a string
+    /// checked as a mode, or null. `None` when `mode` is not an expression,
+    /// or when its value could not be settled before a run (a `when` that is
+    /// false, or that only a run decides together with a missing value).
+    pub mode: Option<Value>,
     /// The register names this resource reads through `registers.<name>.*`
     /// anywhere an expression is written (`when`, a `with` value, a
     /// template body; v1.18.0 R1). Each producer is a direct dependency
@@ -117,6 +124,14 @@ pub struct FrozenResource {
     /// model is frozen). Bound per resource by a local approval
     /// (`inputs_digest`) and checked on approval paths (design §11.7).
     pub fact_refs: crate::facts::FactRefs,
+}
+
+impl FrozenResource {
+    /// Whether the `mode` of a built-in type is written as an expression
+    /// (v1.20.0). A plugin's own type judges a field of that name itself.
+    pub(crate) fn mode_is_expression(&self) -> bool {
+        mode_is_expression(&self.with) && !crate::plugin::run::is_plugin_type(&self.type_)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -407,6 +422,7 @@ fn prepare_in_budget(
         plugin_ctx: plugin_ctx.clone(),
         plugins: None,
         expanded: BTreeMap::new(),
+        loops: BTreeMap::new(),
         loop_expanded_bytes: 0,
         controller_files: crate::ctlfile::Registry::default(),
     };
@@ -984,6 +1000,9 @@ struct LoadState {
     /// Plugin resource id (and loop instance id) -> the ids of the built-in
     /// resources it expanded into (plugin-platform §6.1.1).
     expanded: BTreeMap<String, Vec<String>>,
+    /// Loop id -> its instances (the parts of every instance for a plugin
+    /// resource), for `depends_on` only (v1.20.0, [`loop_deps`]).
+    loops: BTreeMap<String, loop_deps::LoopIds>,
     /// Size of every loop instance expanded so far ([`loop_instance_bytes`]),
     /// bounded by [`MAX_LOOP_EXPANSION_BYTES`] (RECHECK R-3).
     loop_expanded_bytes: usize,
@@ -992,6 +1011,8 @@ struct LoadState {
     /// at most once ([`crate::ctlfile`]).
     controller_files: crate::ctlfile::Registry,
 }
+
+pub use loop_deps::{MAX_LOOP_DEPENDENCIES, MAX_LOOP_DEPENDENCY_BYTES};
 
 /// Most total size of the resources one load may expand from loops: each
 /// loop instance copies the declaration's `with` and its item, so a large
@@ -1501,6 +1522,11 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
         }
         Some(items) => {
             charge_loop_expansion(state, &decl.id, decl_with, items)?;
+            state
+                .loops
+                .entry(decl.id.clone())
+                .or_default()
+                .add((0..items.len()).map(|i| format!("{}[{}]", decl.id, i)));
             for (i, item) in items.iter().enumerate() {
                 state.resources.push(RawResource {
                     id: format!("{}[{}]", decl.id, i),
@@ -1699,6 +1725,11 @@ fn expand_plugin_resource(
             .flat_map(|(i, _, _)| state.expanded.get(i).cloned().unwrap_or_default())
             .collect();
         let _ = items;
+        state
+            .loops
+            .entry(decl.id.clone())
+            .or_default()
+            .add(all.iter().cloned());
         state.expanded.insert(decl.id.clone(), all);
     }
     state.declarations.push(Declaration {
@@ -1772,7 +1803,8 @@ fn validate_declarations(
         }
     }
 
-    // Dependency references to unexpanded loop parents are forbidden, and
+    // A dependency names a resource, a loop instance or a whole loop (which
+    // `loop_deps` has replaced by its instances in the resources), and
     // register references require a direct dependency on the producer.
     let all_resource_ids: BTreeSet<String> = declarations
         .iter()
@@ -1795,10 +1827,7 @@ fn validate_declarations(
     for d in declarations {
         for dep in &d.depends_on {
             if loop_parent_ids.contains(dep) {
-                return Err(SinterError::schema(format!(
-                    "{}: dependency on unexpanded loop id {} is forbidden",
-                    d.id, dep
-                )));
+                continue;
             }
             if !all_resource_ids.contains(dep) {
                 return Err(SinterError::schema(format!(
@@ -1841,6 +1870,13 @@ fn validate_declarations(
         // v1.18.0 W1 (design §12.2): `resources.<id>` reads only a direct
         // dependency, also in an empty loop.
         for id in &d.resource_refs {
+            if loop_parent_ids.contains(id) {
+                return Err(SinterError::schema(format!(
+                    "{}: resources.{} names a loop; a loop has no result of its own",
+                    d.id,
+                    crate::diff::sanitize_line(id)
+                )));
+            }
             if !d.depends_on.contains(id) {
                 return Err(resource_ref_not_direct(&d.id, id));
             }
@@ -2661,9 +2697,41 @@ fn collect_dynamic_refs(
     }
 }
 
+/// Whether `mode` is written as an expression (v1.20.0).
+fn mode_is_expression(with: &BTreeMap<String, Value>) -> bool {
+    matches!(with.get("mode"), Some(Value::Str(s)) if crate::expressions::has_interpolation(s))
+}
+
+/// What holds for a `mode` expression whatever its value is and whatever the
+/// `when` says: it is not built from a sensitive variable, and a resource a
+/// plugin expanded into writes its mode literally, as before.
+fn mode_expression_rules(fr: &FrozenResource, sensitive_vars: &BTreeSet<String>) -> Result<()> {
+    if !fr.mode_is_expression() {
+        return Ok(());
+    }
+    if value_may_be_sensitive(&fr.with["mode"], sensitive_vars) {
+        return Err(SinterError::schema(format!(
+            "{}: mode may not be built from sensitive values",
+            fr.id
+        )));
+    }
+    if fr.plugin_origin.is_some() {
+        return Err(SinterError::schema(format!(
+            "{}: mode must be a quoted four-digit octal string",
+            fr.id
+        )));
+    }
+    Ok(())
+}
+
 fn require_optional_mode(with: &BTreeMap<String, Value>, ctx: &str, sensitive: bool) -> Result<()> {
     match with.get("mode") {
         None | Some(Value::Null) => Ok(()),
+        // v1.20.0: an expression of variables and the loop item; its value
+        // is checked by `static_values` once the variables are known.
+        Some(Value::Str(s)) if crate::expressions::has_interpolation(s) => {
+            require_static_identifier_string(s, "mode", ctx, sensitive)
+        }
         Some(Value::Str(s)) => crate::paths::parse_mode(s).map(|_| ()).map_err(|e| {
             if sensitive {
                 SinterError::schema(format!("{}: invalid mode", ctx))
@@ -2763,6 +2831,7 @@ fn freeze(state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Mo
 
 fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides) -> Result<Model> {
     check_plugin_id_namespace(&state)?;
+    let loop_notes = loop_deps::expand(&mut state)?;
     // A dependency on a plugin resource that was expanded is a dependency on
     // every part it expanded into (plugin-platform §6.1.1).
     if !state.expanded.is_empty() {
@@ -3000,6 +3069,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         let mut out = Vec::new();
         for d in &state.probe_decls {
@@ -3083,6 +3153,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     // Fields referencing an overridden variable, per frozen resource (the
     // other side of an ownership conflict). Empty without a variables file.
     let mut peer_refs: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    let mut static_checks = static_values::StaticChecks::default();
     for r_written in &state.resources {
         // v1.18.0 R1 (design §13.2): `register` may be written on every
         // Core type. Outside `command` (where it stays a field, unchanged)
@@ -3140,6 +3211,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 item: item_eval.as_ref(),
                 result: None,
                 template: None,
+                unresolved: None,
             };
             let tol = Tolerance {
                 on: overrides.structure_only,
@@ -3258,6 +3330,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 controller_file: None,
                 secret: None,
                 register: register_name.clone(),
+                mode: None,
                 register_refs: BTreeSet::new(),
                 plugin_origin: r.plugin_origin.clone(),
                 fact_refs: Default::default(),
@@ -4772,10 +4845,35 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
             fr.register_refs = register_fields.into_iter().map(|(n, _)| n).collect();
             fr.fact_refs = fact_refs;
             fr.derived_sensitive = derived;
+            mode_expression_rules(&fr, &sensitive_var_names)?;
             Ok(fr)
         })();
         match checked {
-            Ok(fr) => frozen.push(fr),
+            Ok(mut fr) => {
+                // v1.20.0 (DESIGN §7.10): the values known before anything is
+                // contacted. Every problem is collected, so one run of
+                // `validate` names them together.
+                let known = if overrides.structure_only {
+                    None
+                } else {
+                    Some((&static_vars, &absent_vars))
+                };
+                match static_checks.check(&fr, known) {
+                    Ok(mode) => fr.mode = mode,
+                    Err(e) => {
+                        let e = withhold_override_values(
+                            r,
+                            &Stage::Unattributed,
+                            &refs,
+                            &peer_refs,
+                            overrides,
+                            e,
+                        );
+                        static_checks.record(e.message);
+                    }
+                }
+                frozen.push(fr)
+            }
             Err(e) if overrides.is_empty() => return Err(e),
             Err(e) => {
                 let original = e.message.clone();
@@ -4789,6 +4887,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         }
         peer_refs.insert(r.id.clone(), refs);
     }
+
+    static_checks.finish()?;
 
     // Static loop input must be statically known: already guaranteed by IR being
     // literal values (facts/registers cannot form loop input).
@@ -4815,7 +4915,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
 
     // R-3: `template.vars` values are passed to the template as written; a
     // `{{ ... }}` inside one is not evaluated and would be rendered literally.
-    let mut warnings = Vec::new();
+    let mut warnings = loop_notes;
     // DESIGN §63.2: every listed directory is named once per load.
     for d in &state.writable_parents {
         warnings.push(format!(
@@ -5287,7 +5387,9 @@ fn validate_file_common(
                 ctx
             )));
         }
-        if let Some(Value::Str(s)) = with.get("mode") {
+        if mode_is_expression(with) {
+            // Checked by `static_values`.
+        } else if let Some(Value::Str(s)) = with.get("mode") {
             let _ = parse_mode(s).map_err(|e| {
                 if fr.sensitive {
                     SinterError::schema(format!("{}: invalid mode", ctx))

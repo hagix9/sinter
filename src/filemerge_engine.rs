@@ -22,7 +22,10 @@ use crate::value::Value;
 
 /// The fully checked spec of an evaluated `file_merge`. An unknown value
 /// stops the resource as for every other type.
-fn evaluated_spec(res: &FrozenResource, vals: &BTreeMap<String, EvalVal>) -> Result<MergeSpec> {
+pub(crate) fn evaluated_spec(
+    res: &FrozenResource,
+    vals: &BTreeMap<String, EvalVal>,
+) -> Result<MergeSpec> {
     let mut plain: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in vals {
         match &v.val {

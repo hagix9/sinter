@@ -1614,6 +1614,7 @@ impl Ctx<'_, '_> {
             item: self.base.item,
             result: None,
             template: Some(&self.tmap),
+            unresolved: None,
         };
         let v = eval_expr(e, &scope).map_err(|err| TemplateError::expr(pos, err))?;
         self.sensitive |= v.sensitive;

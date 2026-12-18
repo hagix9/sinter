@@ -8,9 +8,10 @@
 //! that path.
 
 use super::{
-    require_optional_mode, require_optional_static_string, require_static_string_field, staged,
-    staged_field, static_string, validate_path, validate_with_fields, value_may_be_sensitive,
-    value_references_sensitive_var, Declaration, FrozenResource, RawResource, Stage, Tolerance,
+    mode_is_expression, require_optional_mode, require_optional_static_string,
+    require_static_string_field, staged, staged_field, static_string, validate_path,
+    validate_with_fields, value_may_be_sensitive, value_references_sensitive_var, Declaration,
+    FrozenResource, RawResource, Stage, Tolerance,
 };
 use crate::error::{Result, SinterError};
 use crate::expressions::Scope;
@@ -129,7 +130,9 @@ pub(super) fn freeze_fields(
     };
     staged(stage, Stage::ValueFree, || {
         validate_with_fields(&r.with, FIELDS, ctx)?;
-        if let Some(Value::Str(s)) = r.with.get("mode") {
+        if mode_is_expression(&r.with) {
+            // Checked by `static_values`.
+        } else if let Some(Value::Str(s)) = r.with.get("mode") {
             crate::paths::parse_mode(s).map_err(|e| {
                 if r.sensitive {
                     SinterError::schema(format!("{}: invalid mode", ctx))

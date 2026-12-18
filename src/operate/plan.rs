@@ -97,6 +97,12 @@ fn resolved(r: &FrozenResource) -> Map<String, J> {
             _ => {}
         }
     }
+    // v1.20.0: the `mode` resolved from variables and the loop item. Only
+    // when it is written as an expression, so every other digest is unchanged
+    // (the tunnel refuses such a mode; `super::policy`).
+    if r.mode_is_expression() {
+        m.insert("mode".into(), json!(r.mode.as_ref().map(value_json)));
+    }
     m
 }
 

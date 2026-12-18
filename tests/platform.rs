@@ -1202,17 +1202,22 @@ fn interpolated_link_state(dir: &std::path::Path, state: &str) -> std::path::Pat
         dir,
         "r.yaml",
         &format!(
-            "version: 1\nvars:\n  s:\n    value: \"{state}\"\nresources:\n  - id: l\n    type: link\n    with:\n      path: /opt/link\n      target: /opt/target\n      state: \"{{{{ vars.s }}}}\"\n"
+            "version: 1\nvars:\n  s:\n    value: banana\nresources:\n  - id: l\n    type: link\n    with:\n      path: /opt/link\n      target: /opt/target\n      state: \"{state}\"\n"
         ),
     )
 }
 
 #[test]
 fn interpolated_invalid_link_state_fails_closed_at_runtime() {
-    // Validation cannot know an interpolated value; the resolved value must
-    // never fall back to `present`.
+    // Loading cannot know a value that reads a fact; the resolved value must
+    // never fall back to `present`. A value it does know is refused there
+    // (v1.20.0 S2).
     let dir = trusted_root("plat-link-state-runtime");
-    let recipe = interpolated_link_state(&dir, "banana");
+    let e = load_model(&interpolated_link_state(&dir, "{{ vars.s }}"))
+        .expect_err("a known bad state is refused at load");
+    assert_eq!(e.kind.exit_code(), 2);
+    assert_eq!(e.message, "l: link state must resolve to present or absent");
+    let recipe = interpolated_link_state(&dir, "{{ facts.os.family }}");
     load_model(&recipe).expect("an interpolated state is resolved at runtime");
 
     let Err(e) = try_run_recipe_fake(&recipe, Mode::Plan, false, FakeTarget::ubuntu2404()) else {
@@ -1274,7 +1279,7 @@ fn interpolated_state(dir: &std::path::Path, kind: &str, state: &str) -> std::pa
         dir,
         "r.yaml",
         &format!(
-            "version: 1\nvars:\n  s:\n    value: \"{state}\"\nresources:\n  - id: r\n    type: {kind}\n    with:\n{base}      state: \"{{{{ vars.s }}}}\"\n"
+            "version: 1\nvars:\n  s:\n    value: banana\nresources:\n  - id: r\n    type: {kind}\n    with:\n{base}      state: \"{state}\"\n"
         ),
     )
 }
@@ -1283,7 +1288,14 @@ fn interpolated_state(dir: &std::path::Path, kind: &str, state: &str) -> std::pa
 fn interpolated_invalid_resource_state_fails_closed_at_runtime() {
     for kind in ["file", "directory", "template"] {
         let dir = trusted_root(&format!("plat-{kind}-state-runtime"));
-        let recipe = interpolated_state(&dir, kind, "banana");
+        let e = load_model(&interpolated_state(&dir, kind, "{{ vars.s }}"))
+            .expect_err("a known bad state is refused at load");
+        assert_eq!(e.kind.exit_code(), 2);
+        assert_eq!(
+            e.message,
+            format!("r: {kind} state must resolve to present or absent")
+        );
+        let recipe = interpolated_state(&dir, kind, "{{ facts.os.family }}");
         load_model(&recipe).expect("an interpolated state is resolved at runtime");
         let message = format!("{kind} state must be present or absent");
 
@@ -1318,11 +1330,19 @@ fn interpolated_invalid_resource_state_fails_closed_at_runtime() {
 #[test]
 fn interpolated_non_boolean_service_enabled_fails_closed_at_runtime() {
     let dir = trusted_root("plat-service-enabled-runtime");
-    let recipe = write_recipe(
-        &dir,
-        "r.yaml",
-        "version: 1\nvars:\n  b:\n    value: \"yes\"\nresources:\n  - id: s\n    type: service\n    with:\n      name: fakehttpd\n      enabled: \"{{ vars.b }}\"\n",
-    );
+    let recipe = |value: &str| {
+        write_recipe(
+            &dir,
+            "r.yaml",
+            &format!("version: 1\nvars:\n  b:\n    value: \"yes\"\nresources:\n  - id: s\n    type: service\n    with:\n      name: fakehttpd\n      enabled: \"{value}\"\n"),
+        )
+    };
+    // A value known at load is refused there (v1.20.0 S2).
+    let e =
+        load_model(&recipe("{{ vars.b }}")).expect_err("a known non-boolean is refused at load");
+    assert_eq!(e.kind.exit_code(), 2);
+    assert_eq!(e.message, "s: with.enabled must be a boolean, got string");
+    let recipe = recipe("{{ facts.os.family }}");
     load_model(&recipe).expect("an interpolated value is resolved at runtime");
     let t = FakeTarget::rocky9().with_service("fakehttpd", ("loaded", "active", "disabled"));
     let r = run_recipe_fake(&recipe, Mode::Apply, false, t);

@@ -726,7 +726,7 @@ resources:
 }
 
 #[test]
-fn loop_parent_id_dependency_forbidden() {
+fn loop_parent_id_dependency_means_every_instance() {
     let dir = trusted_root("loop-parent-dep");
     let recipe = write_recipe(
         &dir,
@@ -746,8 +746,11 @@ resources:
     depends_on: [pkg]
 "#,
     );
-    // The unexpanded parent loop id must not be referenced.
-    assert!(sinter::model::load_model(&recipe).is_err());
+    // Refused before v1.20.0 (S3); the refusals that remain are in
+    // tests/loop_dependencies.rs.
+    let m = sinter::model::load_model(&recipe).unwrap();
+    let after = m.resources.iter().find(|r| r.id == "after").unwrap();
+    assert_eq!(after.depends_on, ["pkg[0]", "pkg[1]"]);
 }
 
 #[test]

@@ -13463,6 +13463,72 @@ resources:
         assert_eq!(run.untouched_targets, 1);
     }
 
+    /// v1.20.0 S2 and S3: a `mode` from an item or a variable and a
+    /// dependency on a loop are bound to an approval by what they resolved
+    /// to: changing the item, the variable or the loop afterwards refuses
+    /// the approval, and the recipe as approved applies.
+    #[test]
+    fn v1200_resolved_modes_and_loop_dependencies_are_bound_to_the_approval() {
+        const OK: &str = "version: 1\nvars:\n  m: { value: \"0640\" }\nresources:\n  - id: d\n    type: directory\n    with: { path: \"/etc/perf/{{ item.n }}\", mode: \"{{ item.m }}\" }\n    loop: [{ n: a, m: \"0755\" }, { n: b, m: \"0700\" }]\n  - id: f\n    type: file\n    depends_on: [d]\n    with: { path: /etc/perf/f1.conf, content: \"x\\n\", mode: \"{{ vars.m }}\" }\n";
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", OK);
+        for (from, to) in [
+            ("m: \"0700\"", "m: \"0750\""),
+            ("value: \"0640\"", "value: \"0644\""),
+            ("mode: \"{{ vars.m }}\"", "mode: \"0640\""),
+            (
+                "{ n: b, m: \"0700\" }",
+                "{ n: b, m: \"0700\" }, { n: c, m: \"0700\" }",
+            ),
+            ("depends_on: [d]", "depends_on: [\"d[0]\"]"),
+        ] {
+            assert!(OK.contains(from), "{from}");
+            fx.write("r.yaml", OK);
+            let (id, _) = fx.plan_and_approve(&[&r]);
+            fx.write("r.yaml", &OK.replace(from, to));
+            let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+            let e = run.result.expect_err("a changed recipe");
+            // A changed variable is refused before contact (its value is
+            // bound by name), the others by the re-plan.
+            assert!(
+                e.message.contains("nothing was changed")
+                    || e.message.contains("approval_vars_mismatch")
+                        && e.message.contains("no host was contacted"),
+                "{to}: {}",
+                e.message
+            );
+            // At most the re-plan ran.
+            assert!(run.untouched_targets >= 1, "{to}");
+        }
+        fx.write("r.yaml", OK);
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+        // An allowed skip stays refused on this path, also through a loop.
+        let n = fx.write(
+            "n.yaml",
+            &OK.replace(
+                "depends_on: [d]",
+                "depends_on: [{ id: d, allow_skipped: true }]",
+            ),
+        );
+        let reqdir = fx.state.path().join("req-s3");
+        let run = fx.run(
+            Phase::Plan,
+            &[&n, "--approval-request", &reqdir.display().to_string()],
+            1,
+        );
+        let e = run.result.expect_err("allow_skipped on an approval path");
+        assert!(
+            e.message
+                .contains("refused_until_approved_plan_binding: f: depends_on lists d[0]"),
+            "{}",
+            e.message
+        );
+        assert_eq!(run.untouched_targets, 1, "contacted");
+    }
+
     // -----------------------------------------------------------------------
     // v1.18.0 R1 (design §13.7, Owner instruction 2026-12-06 #4 §3.5): a
     // resource that reads `registers.<name>.*` (any producer type, any

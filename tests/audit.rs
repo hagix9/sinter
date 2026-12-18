@@ -2931,12 +2931,14 @@ fn package_name_option_injection_stays_rejected() {
 #[test]
 fn audit_interpolated_invalid_link_state_is_error_not_compliant() {
     // A runtime-resolved link state outside present/absent must not be
-    // audited as `present`.
+    // audited as `present`. Since v1.20.0 (S2) only a fact is resolved at
+    // run time; a variable's value is refused when the recipe is loaded
+    // (tests/static_values.rs).
     let dir = trusted_root("audit-link-state-invalid");
     let recipe = write_recipe(
         &dir,
         "r.yaml",
-        "version: 1\nvars:\n  s:\n    value: banana\nresources:\n  - id: l\n    type: link\n    with:\n      path: /opt/link\n      target: /desired/target\n      state: \"{{ vars.s }}\"\n",
+        "version: 1\nresources:\n  - id: l\n    type: link\n    with:\n      path: /opt/link\n      target: /desired/target\n      state: \"{{ facts.os.family }}\"\n",
     );
     let r = audit_fake(&recipe, FakeTarget::ubuntu2404());
     let l = afind(&r, "l");
@@ -2978,7 +2980,7 @@ fn audit_interpolated_invalid_state_is_error_for_every_path_resource() {
             &dir,
             "r.yaml",
             &format!(
-                "version: 1\nvars:\n  s:\n    value: banana\nresources:\n  - id: r\n    type: {kind}\n    with:\n{base}      state: \"{{{{ vars.s }}}}\"\n"
+                "version: 1\nresources:\n  - id: r\n    type: {kind}\n    with:\n{base}      state: \"{{{{ facts.os.family }}}}\"\n"
             ),
         );
         let r = audit_fake(&recipe, FakeTarget::ubuntu2404());

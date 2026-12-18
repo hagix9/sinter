@@ -36,7 +36,7 @@ pub struct UnitView<'a> {
 }
 
 /// An included resource that depends on an excluded one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Blocked {
     pub recipe: String,
     pub resource: String,
@@ -59,6 +59,10 @@ struct UnitSkip {
     /// No host runs this recipe in any case.
     unfrozen: bool,
 }
+
+/// How many broken dependencies a text shows; the JSON document has all of
+/// them. A dependency on a loop is one per instance (v1.20.0).
+const MAX_BLOCKED_SHOWN: usize = 20;
 
 /// A checked request, and what it means for each recipe of the run.
 #[derive(Debug, Clone, Default)]
@@ -288,6 +292,7 @@ impl SkipPlan {
             )));
         }
         let mut blocked = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for (i, u) in units.iter().enumerate() {
             let skip = &mut out[i];
             for m in &u.models {
@@ -317,7 +322,7 @@ impl SkipPlan {
                                 resource: r.id.clone(),
                                 depends_on: d.clone(),
                             };
-                            if !blocked.contains(&edge) {
+                            if seen.insert(edge.clone()) {
                                 blocked.push(edge);
                             }
                         }
@@ -349,9 +354,10 @@ impl SkipPlan {
     /// The error of a request that cannot run.
     pub fn refusal(&self) -> Option<SinterError> {
         if !self.blocked.is_empty() {
-            let edges: Vec<String> = self
+            let mut edges: Vec<String> = self
                 .blocked
                 .iter()
+                .take(MAX_BLOCKED_SHOWN)
                 .map(|b| {
                     format!(
                         "{}/{} depends on {}",
@@ -361,6 +367,12 @@ impl SkipPlan {
                     )
                 })
                 .collect();
+            if self.blocked.len() > MAX_BLOCKED_SHOWN {
+                edges.push(format!(
+                    "and {} more",
+                    self.blocked.len() - MAX_BLOCKED_SHOWN
+                ));
+            }
             return Some(SinterError::schema(format!(
                 "the exclusions would break dependencies: {}; exclude the dependent resources as \
                  well, or do not exclude what they need (nothing is excluded automatically); no \
@@ -461,7 +473,7 @@ impl SkipPlan {
         if self.blocked.is_empty() {
             writeln!(out, "  none")?;
         }
-        for b in &self.blocked {
+        for b in self.blocked.iter().take(MAX_BLOCKED_SHOWN) {
             writeln!(
                 out,
                 "  {}/{} depends on {}  {}",
@@ -470,6 +482,9 @@ impl SkipPlan {
                 sanitize_line(&b.depends_on),
                 style::status("BLOCKED", color)
             )?;
+        }
+        if self.blocked.len() > MAX_BLOCKED_SHOWN {
+            writeln!(out, "  and {} more", self.blocked.len() - MAX_BLOCKED_SHOWN)?;
         }
         Ok(())
     }
@@ -583,6 +598,39 @@ mod tests {
         // Excluding the dependent as well is what the operator can ask for.
         let p = SkipPlan::build(&req(&[], &["a", "b"]), &[view("r", &m)]).unwrap();
         assert!(p.refusal().is_none());
+    }
+
+    #[test]
+    fn a_dependency_on_a_loop_is_judged_per_instance_and_shown_in_part() {
+        let body = |n: usize, m: usize| {
+            let items = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            format!(
+                "resources:\n  - id: l\n    type: directory\n    with: {{ path: \"/etc/l{{{{ item }}}}\" }}\n    loop: [{}]\n  - id: x\n    type: directory\n    with: {{ path: \"/etc/x{{{{ item }}}}\" }}\n    depends_on: [l]\n    loop: [{}]\n",
+                items(m),
+                items(n)
+            )
+        };
+        let (_d, m) = model(&body(1, 20));
+        let p = SkipPlan::build(&req(&[], &["l"]), &[view("r", &m)]).unwrap();
+        assert_eq!(p.blocked.len(), 20);
+        let e = p.refusal().unwrap().message;
+        assert!(e.contains("r/x[0] depends on l[19]; exclude"), "{e}");
+        // At the limit of a load (65,536 dependencies) the judgement stays
+        // complete and quick, and the text short.
+        let (_d, m) = model(&body(256, 256));
+        let t = std::time::Instant::now();
+        let p = SkipPlan::build(&req(&[], &["l"]), &[view("r", &m)]).unwrap();
+        assert!(t.elapsed().as_secs() < 10, "{:?}", t.elapsed());
+        assert_eq!(p.blocked.len(), 65_536);
+        assert_eq!(p.json()["blocked"].as_array().unwrap().len(), 65_536);
+        let e = p.refusal().unwrap().message;
+        assert!(
+            e.contains("; and 65516 more; exclude") && e.len() < 2_000,
+            "{e}"
+        );
+        // Both excluded: nothing is broken.
+        let p = SkipPlan::build(&req(&[], &["l", "x"]), &[view("r", &m)]).unwrap();
+        assert!(p.blocked.is_empty());
     }
 
     #[test]

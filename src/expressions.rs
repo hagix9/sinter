@@ -1518,6 +1518,13 @@ pub struct Scope<'a> {
     pub item: Option<&'a EvalVal>,
     pub result: Option<&'a BTreeMap<String, EvalVal>>,
     pub template: Option<&'a BTreeMap<String, EvalVal>>,
+    /// v1.20.0 (D-01): evaluation before anything is contacted. `Some`: what
+    /// only a run knows (facts, probes, registers, resource results, command
+    /// results, and the variables when `vars` is `None`) reads as Unknown
+    /// instead of an error, and the cell is set when that happens, so the
+    /// caller can tell a failure that holds in every run from one that a
+    /// run-time value may avoid. `None` in every run.
+    pub unresolved: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Scope<'a> {
@@ -1531,6 +1538,7 @@ impl<'a> Scope<'a> {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         }
     }
 
@@ -1544,6 +1552,7 @@ impl<'a> Scope<'a> {
             item,
             result: None,
             template: None,
+            unresolved: None,
         }
     }
 
@@ -1696,6 +1705,25 @@ fn with_eval_budget_of<R>(limit: usize, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Run `f` under a total evaluation budget of its own, leaving an enclosing
+/// one untouched (v1.20.0): the check of the values known before anything is
+/// contacted never uses up what the load itself may spend, so a recipe that
+/// loaded before still does.
+/// `work` is what is left of it (`None`: a full budget); the rest is returned
+/// with the result, 0 once it was exhausted.
+pub(crate) fn with_own_eval_budget<R>(work: Option<usize>, f: impl FnOnce() -> R) -> (R, usize) {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TOTAL_WORK.with(|t| t.set(self.0));
+        }
+    }
+    let _restore =
+        Restore(TOTAL_WORK.with(|t| t.replace(Some(work.unwrap_or(MAX_TOTAL_EVAL_WORK)))));
+    let out = f();
+    (out, remaining_work())
+}
+
 /// Charge `n` units to the open budget. Once it is exhausted every later
 /// charge in the same budget fails too.
 fn charge_total(n: usize) -> Result<(), ExprError> {
@@ -1815,8 +1843,32 @@ impl<'a> Ctx<'_, 'a> {
         }
     }
 
+    /// Whether `e` reads something this evaluation may leave Unknown
+    /// ([`Scope::unresolved`]); the read is recorded.
+    fn reads_unresolved(&self, e: &Expr) -> bool {
+        let Some(seen) = self.scope.unresolved else {
+            return false;
+        };
+        let unresolved = match e {
+            Expr::Var(_) => self.scope.vars.is_none(),
+            Expr::Fact(_) | Expr::Probe(..) => self.scope.facts.is_none(),
+            Expr::Register(..) => self.scope.registers.is_none(),
+            Expr::Resource(..) => self.scope.resources.is_none(),
+            Expr::ResultField(_) => self.scope.result.is_none(),
+            Expr::TemplateVar(_) => self.scope.template.is_none(),
+            _ => false,
+        };
+        if unresolved {
+            seen.set(true);
+        }
+        unresolved
+    }
+
     fn out(&self, e: &Expr) -> Result<Out<'a>, ExprError> {
         self.step(1)?;
+        if self.reads_unresolved(e) {
+            return Ok(Out::V(IV::unknown_from(None, false)));
+        }
         Ok(Out::V(match e {
             Expr::Or(items) => self.logic(items, LogicOp::Or)?,
             Expr::And(items) => self.logic(items, LogicOp::And)?,
@@ -2875,6 +2927,7 @@ mod tests {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         }
     }
 
@@ -2947,6 +3000,7 @@ mod tests {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
 
         fn run(src: &str, s: &Scope) -> Option<bool> {
@@ -2989,6 +3043,7 @@ mod tests {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         let v = eval_interpolated("{{ vars.n }}", &s).unwrap();
         assert_eq!(v.val, Some(Value::Int(5)));
@@ -3020,6 +3075,7 @@ mod tests {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         let v = eval_interpolated("pw={{ vars.secret }}", &s).unwrap();
         assert!(v.sensitive);
@@ -3231,6 +3287,7 @@ mod tests {
             item: Some(&item),
             result: None,
             template: Some(&template),
+            unresolved: None,
         };
         eval_expr(&parse_expr(src)?, &s)
     }
@@ -3442,6 +3499,7 @@ mod tests {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         let e = eval_expr(&parse_expr("registers.r[\"stdout\"]").unwrap(), &sc).unwrap_err();
         assert!(e.0.contains("incomplete"), "{}", e.0);

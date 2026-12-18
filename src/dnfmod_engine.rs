@@ -27,7 +27,7 @@ struct Evaluated {
 
 /// The `with` values without `env` (a map the spec does not read); an
 /// unknown value stops the resource as for every other type.
-fn spec_values(vals: &BTreeMap<String, EvalVal>) -> Result<BTreeMap<String, Value>> {
+pub(crate) fn spec_values(vals: &BTreeMap<String, EvalVal>) -> Result<BTreeMap<String, Value>> {
     let mut out = BTreeMap::new();
     for (k, v) in vals {
         if k == "env" {

@@ -6232,8 +6232,26 @@ fn e0_new_syntax_keeps_the_literal_requirements() {
     let m = request_err_in(&e, "app.yaml", Some("m.vars.yaml"));
     assert_eq!(
         m,
-        "operate: tool: mode must be a quoted four-digit octal string, got \"{{ vars.m.tool }}\""
+        "the operate policy refused the request: tool: mode must be a literal four-digit octal string through the tunnel"
     );
+    // v1.20.0 S2: such a mode loads now, and the value it has does not
+    // matter: the tunnel takes no mode that is not written out, from a
+    // variable or from a loop item.
+    for (with_mode, tail) in [
+        ("\"{{ vars.m.tool }}\"", ""),
+        ("\"{{ item }}\"", "    loop: [\"0644\"]\n"),
+    ] {
+        let mode = format!("version: 1\nvars:\n  m:\n    value: {{ tool: \"0644\" }}\nresources:\n  - id: tool\n    type: file\n    with:\n      path: /etc/app/tool\n      content: x\n      mode: {with_mode}\n{tail}");
+        let e = env_with(true, "", &mode);
+        let m = request_err_in(&e, "app.yaml", None);
+        assert!(
+            m.starts_with("the operate policy refused the request: tool")
+                && m.ends_with(
+                    ": mode must be a literal four-digit octal string through the tunnel"
+                ),
+            "{m}"
+        );
+    }
     // F-1: validate.program from a list variable.
     let prog = "version: 1\nvars:\n  p:\n    value: [/usr/bin/true]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: x\n      validate:\n        program: \"{{ vars.p[0] }}\"\n";
     let e = env_with(true, "", prog);
@@ -6626,7 +6644,7 @@ fn w1_request_tool_refuses_resource_results_and_plan_errors() {
     );
     let m = request_err_in(&e, "app.yaml", None);
     assert!(
-        m.contains("mode must be a quoted four-digit octal string"),
+        m.contains("mode may not be built from facts or command results"),
         "{m}"
     );
     // OD-W2: the plan records the error and returns; the request tool

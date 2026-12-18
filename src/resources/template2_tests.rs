@@ -64,6 +64,7 @@ impl Fx {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         render(&t, &scope, self.tvars.clone(), limits)
     }
@@ -990,6 +991,7 @@ fn syntax1_compatible_bodies_render_the_same() {
             item: None,
             result: None,
             template: None,
+            unresolved: None,
         };
         let v1 = crate::expressions::eval_interpolated(body, &scope).unwrap();
         let v1 = v1.val.unwrap().canonical_scalar_string().unwrap();

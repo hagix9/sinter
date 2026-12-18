@@ -3851,6 +3851,7 @@ impl Engine {
             item: None,
             result: Some(&fields),
             template: None,
+            unresolved: None,
         };
         match eval_boolean(&expr, &scope) {
             Ok(v) => match v.val {

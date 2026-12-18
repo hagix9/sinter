@@ -2249,6 +2249,7 @@ impl Engine {
             item,
             result,
             template,
+            unresolved: None,
         }
     }
 
@@ -2276,6 +2277,17 @@ impl Engine {
                 }
             })?;
             out.insert(k.clone(), ev);
+        }
+        // v1.20.0: a `mode` written as an expression was resolved and checked
+        // when the recipe was loaded; only that value is ever applied.
+        if res.mode_is_expression()
+            && !matches!((&res.mode, out.get("mode").and_then(|v| v.val.as_ref())),
+                (Some(a), Some(b)) if a == b)
+        {
+            return Err(SinterError::apply(format!(
+                "{}: mode differs from the one resolved when the recipe was loaded",
+                res.id
+            )));
         }
         Ok(out)
     }

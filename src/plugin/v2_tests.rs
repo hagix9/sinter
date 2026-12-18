@@ -1313,6 +1313,42 @@ fn a_plugin_resource_id_is_in_one_namespace_with_every_other_id() {
     assert_eq!(after.depends_on, vec!["web/package", "web/service", "cron"]);
 }
 
+/// v1.20.0 S3: the id of a looped plugin resource names the parts of every
+/// instance, with `allow_skipped` as written; without items it is satisfied
+/// and noted; on itself it is refused.
+#[test]
+fn a_dependency_on_a_looped_plugin_resource_names_every_part() {
+    let s = Setup::with_demo();
+    let recipe = |loop_: &str, own: &str, dep: &str| {
+        demo_recipe(&format!(
+            "  - id: web\n    type: demo.server\n{own}    loop: [{loop_}]\n    with: {{ package: nginx }}\n  - id: after\n    type: service\n    depends_on: [{dep}]\n    with: {{ name: crond.service, state: running }}\n"
+        ))
+    };
+    let parts = ["web[0]/package", "web[0]/service"];
+    for (dep, allowed) in [("web", 0), ("{ id: web, allow_skipped: true }", 2)] {
+        let m = s.model(&recipe("a", "", dep)).expect("one instance");
+        let after = m.resources.iter().find(|r| r.id == "after").unwrap();
+        assert_eq!(after.depends_on, parts);
+        assert_eq!(after.allow_skipped.len(), allowed);
+        assert!(m.warnings.iter().all(|w| !w.contains("no items")));
+    }
+    let m = s.model(&recipe("", "", "web")).expect("no items");
+    let after = m.resources.iter().find(|r| r.id == "after").unwrap();
+    assert!(after.depends_on.is_empty());
+    assert!(
+        m.warnings.iter().any(|w| w.contains("names the loop web")),
+        "{:?}",
+        m.warnings
+    );
+    for items in ["", "a"] {
+        let e = msg(s.model(&recipe(items, "    depends_on: [web]\n", "web")));
+        assert!(
+            e.contains("web: depends_on names the resource itself"),
+            "{e}"
+        );
+    }
+}
+
 #[test]
 fn a_unit_name_without_suffix_collides_with_the_same_unit() {
     // L-1: `nginx` and `nginx.service` are one unit for systemctl.

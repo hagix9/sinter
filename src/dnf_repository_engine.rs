@@ -31,7 +31,10 @@ pub(crate) struct RepoAudit {
 }
 
 /// The fully checked spec of an evaluated `dnf_repository`.
-fn evaluated_spec(res: &FrozenResource, vals: &BTreeMap<String, EvalVal>) -> Result<RepoSpec> {
+pub(crate) fn evaluated_spec(
+    res: &FrozenResource,
+    vals: &BTreeMap<String, EvalVal>,
+) -> Result<RepoSpec> {
     let plain = crate::timer_engine::plain_values(vals)?;
     let spec = RepoSpec::check(&plain, &res.id, false)?.ok_or_else(|| {
         SinterError::apply(format!(

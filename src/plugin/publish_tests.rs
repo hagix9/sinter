@@ -1397,6 +1397,7 @@ fn p3_res() -> crate::model::FrozenResource {
         controller_file: None,
         secret: None,
         register: None,
+        mode: None,
         register_refs: Default::default(),
         plugin_origin: None,
         fact_refs: Default::default(),

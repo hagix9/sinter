@@ -25,7 +25,10 @@ use crate::result::{DiffBody, ResourceResult};
 use crate::targetfs::{ObjKind, Observed, Stat};
 use crate::value::Value;
 
-fn evaluated_spec(res: &FrozenResource, vals: &BTreeMap<String, EvalVal>) -> Result<IniSpec> {
+pub(crate) fn evaluated_spec(
+    res: &FrozenResource,
+    vals: &BTreeMap<String, EvalVal>,
+) -> Result<IniSpec> {
     let plain = crate::timer_engine::plain_values(vals)?;
     IniSpec::check(&plain, &res.id, false)?.ok_or_else(|| {
         SinterError::apply(format!(
