@@ -29,15 +29,16 @@ setup, recipe and limits are in the [Nginx plugin guide](/en/guides/nginx-plugin
 v1.18.0 also adds `apache` 0.2.0 (`apache.install` and `apache.vhost`; Rocky Linux and
 AlmaLinux 9 and 10 x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 and 26.04 x86_64), set up the same way; see the [Apache plugin guide](/en/guides/apache-plugin/).
 
-No other plugin is part of v1.18.0. Plugins for Samba, MariaDB, Squid or Caddy,
-the generic `config.directive` editor, third-party catalogs and separately
-distributed plugins are designed or proposed only and are not available.
+Plugins for Samba, MariaDB, Squid or Caddy, the generic `config.directive`
+editor and separately distributed first-party plugins are designed or proposed
+only and are not available. From v1.19.0, signed third-party packages can be
+installed in a separate store; see
+[Third-party and development plugins](#third-party-and-development-plugins).
 
 In `trust.toml`, catalogs from anyone else are not supported: a catalog pinned
 there is used only when it is one of the reviewed first-party catalogs compiled
-into this Sinter, and any other catalog is refused. The development line of
-v1.19.0 adds signed third-party packages in a separate store; see
-[Third-party and development plugins](#third-party-and-development-plugins). A release before v1.12.0 refuses
+into this Sinter, and any other catalog is refused. Third-party packages are
+recorded separately in `third-party.toml`. A release before v1.12.0 refuses
 firewalld 0.2.0, and a release before v1.15.0 refuses firewalld 0.3.0.
 
 A recipe without `plugins:` behaves as before, and the plugin root is not read.
@@ -237,7 +238,7 @@ management connection. Rich rules are not supported.
 
 ## Third-party and development plugins
 
-*In development for v1.19.0; not released and not yet independently audited.*
+*Available from v1.19.0.*
 
 A third-party plugin is a package (a directory, `.tar` or `.tar.gz`) with a
 manifest `sinter-plugin.toml`, its own catalog and plugin (format 1 only), and

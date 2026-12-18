@@ -6,20 +6,25 @@ description: RHEL 9 and 10 x86_64 managed-target guide — dnf backend.
 RHEL 9 and RHEL 10 x86_64 are supported, acceptance-tested managed targets.
 Both use the **dnf** package backend.
 
-**Acceptance references:** RHEL 9.8 x86_64 and RHEL 10.2 x86_64 — verified
-for package install/remove/idempotency, file, service, and command resources
-over real SSH with `sudo -n`, including package payload download through
-natively authenticated repositories. RHEL 9/10 are the supported version
-lines; 9.8 and 10.2 are the verified references, not independent evidence
-for every other minor release.
+**Acceptance references:** RHEL 9.9 x86_64 and RHEL 10.3 x86_64 passed the
+v1.19.0 full-scope release acceptance on the frozen release artifact: RHEL 9.9
+had 111 passed + 1 not applicable (single installed `kernel-core` version) and
+RHEL 10.3 had 110 passed + 2 not applicable (no DNF module streams; single
+installed `kernel-core` version), with 0 failed, 0 skipped and 0 not run on
+both. Not applicable is never counted as passed; the not-applicable checks
+are recorded with their reasons and proof lines in the acceptance manifest.
+This confirms RHEL 9.9 and RHEL 10.3 x86_64 only; other RHEL 9/10 minor
+releases were not individually tested. Earlier real-host checks covered
+RHEL 9.8 and RHEL 10.2 for package install/remove/idempotency, file, service
+and command resources over real SSH with `sudo -n`.
 
-**v1.17.0, v1.17.1, v1.18.0 and v1.18.1:** RHEL 9 and RHEL 10 were **not run** in the v1.17.0, v1.17.1, v1.18.0 and v1.18.1 release
-acceptances (no approved Red Hat subscription path; published under
+**v1.17.0–v1.18.1 history:** RHEL 9 and RHEL 10 were **not run** in the
+v1.17.0, v1.17.1, v1.18.0 and v1.18.1 release acceptances (published under
 written Owner exceptions: until 2027-01-31 for v1.17.0 to v1.18.0, limited to
-the release artifact for v1.18.1). The references above come
-from earlier releases, last v1.16.0. The v1.17.0, v1.17.1, v1.18.0 and v1.18.1 results on Rocky Linux and
-AlmaLinux are not RHEL results: RHEL-specific behaviour and compatibility are
-not verified for v1.17.0, v1.17.1, v1.18.0 or v1.18.1. See [Supported Platforms](/en/compatibility/platforms/).
+the release artifact for v1.18.1). The v1.18.1 results on Rocky Linux and
+AlmaLinux are not RHEL results: RHEL-specific behaviour and compatibility
+were not verified for those releases. See
+[Supported Platforms](/en/compatibility/platforms/).
 
 ## Requirements
 
@@ -84,6 +89,6 @@ backend.
 ## Limitations
 
 - Only x86_64 is validated; do not assume aarch64 support.
-- RHEL 9.8 and 10.2 are the acceptance references — other minors share the
+- RHEL 9.9 and 10.3 are the v1.19.0 acceptance references — other RHEL 9/10 minors share the
   same interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).

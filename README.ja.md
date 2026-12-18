@@ -10,7 +10,7 @@
 
 [![GitHub Codespaces で開く](https://github.com/codespaces/badge.svg)](https://codespaces.new/hagix9/sinter?quickstart=1)
 
-ブラウザ上の使い捨て Ubuntu コンテナで Sinter v1.18.1 を試せます。ローカルへの
+ブラウザ上の使い捨て Ubuntu コンテナで Sinter v1.19.0 を試せます。ローカルへの
 インストール、SSH、サーバーは不要です。[スタートガイド](examples/start/README.ja.md)を参照してください。
 
 Sinterは、Itamaeに着想を得た軽量なエージェントレス構成管理ツールです。
@@ -85,20 +85,22 @@ embedded scriptingは依然として実装対象に含めません。
 
 ## インストール
 
-Sinter **v1.18.1** は現在のリリースです。対応するすべての Linux x86_64 プラットフォーム
-ライン（Ubuntu、Rocky Linux、RHEL 9 / 10、AlmaLinux 9 / 10）向けに、
-1つの `sinter-v1.18.1-linux-x86_64.tar.gz` アーティファクトとして公開しています。
+Sinter **v1.19.0** は現在のリリースです。対応するすべての Linux x86_64 プラットフォーム
+ライン（Ubuntu 24.04 / 26.04 LTS、Rocky Linux 9 / 10、RHEL 9 / 10、AlmaLinux 9 / 10）向けに、
+1つの `sinter-v1.19.0-linux-x86_64.tar.gz` アーティファクトとして公開しています。
 
 ```sh
 curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 $HOME/.local/bin/sinter --version
 ```
 
-受入検証したpoint release（v1.18.1 リリース成果物、full の受入）は Ubuntu 24.04、
-Ubuntu 26.04、Rocky Linux 9.9、Rocky Linux 10.3、AlmaLinux 9.9、AlmaLinux 10.3
-（すべてx86_64）です。
-**RHEL 9 と RHEL 10 は v1.18.1 では実行していません**（このリリースに限った
-Owner の例外のもとで公開）。このリリースでの RHEL 固有の動作と互換性は未確認です。
+受入検証したpoint release（v1.19.0 リリース成果物、full の受入）は Ubuntu 24.04.5、
+Ubuntu 26.04.1、Rocky Linux 9.9、Rocky Linux 10.3、RHEL 9.9、RHEL 10.3、AlmaLinux 9.9、
+AlmaLinux 10.3（すべて x86_64）です。リリース受入は全 8 ターゲットで各 112 チェックを
+実行し、合計 896 チェック、通過 877、対象外 19、失敗 0、スキップ 0、未実行 0 でした。
+対象外は合格として数えず、各対象外チェックは理由と証明行とともに受入 manifest に
+記録されています。RHEL は RHEL 9.9 と RHEL 10.3 の x86_64 をこのリリースで受入検証
+しましたが、他の RHEL 9/10 マイナーリリースを個別に検証したものではありません。
 他の各point releaseを個別に受入検証したという意味ではありません。
 [サポートプラットフォーム](#サポートプラットフォーム)を参照してください。
 
@@ -106,6 +108,52 @@ Owner の例外のもとで公開）。このリリースでの RHEL 固有の�
 sudoを使わず `$HOME/.local/bin` に配置します。必要なら自分でPATHへ追加して
 ください。シェル設定は変更しません。実行前の内容確認と手動ダウンロードは
 [インストール](https://sinter.fulltrust.co.jp/ja/getting-started/installation/)を参照してください。
+
+## v1.19.0 の新機能
+
+完全な一覧と各項目の検証状態は [`CHANGELOG.md`](CHANGELOG.md) を参照してください。
+
+- **第三者の Resource Plugin:** `sinter plugin` で、公開者鍵の登録、ローカルの署名付き
+  パッケージ（ディレクトリ、`.tar`、`.tar.gz`。リモートの `github:` と URL は拒否）の
+  インストール・更新・許可・削除ができます。公開者鍵、pin、catalog の承認、変更権限は
+  `third-party.toml` に保存されます。`describe PACKAGE` はインストール前に内容を表示します。
+  有効な署名は公開者を示すだけで安全性を示さず、`observe` は OS サンドボックスでは
+  ありません。`--unsigned` は別の開発用ストアにだけ入れられ、`--dev-plugins` を付けた
+  ときだけ読み込まれます（OS サンドボックスではありません）。
+- **新しいリソースと拡張:** `ini_file` は INI 形式ファイル 1 つの名前付きセクションで
+  宣言したキーを、管理外のバイトを変えずに設定・削除します。`dnf_repository` に
+  `priority`、`cost`、`excludepkgs`、`includepkgs`、`module_hotfixes`、
+  `skip_if_unavailable`、`metadata_expire`、`countme`、`timeout`、`retries`、`proxy`
+  が加わりました（資格情報と proxy の userinfo は拒否）。`user` に `groups_absent` が
+  加わり、`user` と `group` の名前は ASCII の大文字を受け付けます（書いたとおりに保持し、
+  小文字にしません。対象 OS が受け付けるかは OS 側の規則です）。
+- **discover、snapshot、inventory:** opt-in の discover プロファイル `unit-config` と
+  `package-config`（Debian と Ubuntu。Red Hat 系では非対応）、`--inventory-candidate`、
+  `sinter snapshot verify|explain|render|diff`（オフライン。復号もファイル内容の表示も
+  しません）、`sinter inventory list [SELECTOR]`（接続せずにホストとグループを一覧）。
+- **CLI とレシピ:** `@all`、連結した選択引数、一部オプションのプロジェクトファイル
+  `defaults`、`sinter approve` が 16 文字の確認値を専用行に表示、カーネルモジュールの
+  読み込み拒否・systemd timer ジョブ・永続 journal の上限の公式レシピ、新しいチュートリアル
+  「既存サーバーを Sinter の管理下へ移す」。
+- **安全性と正直な報告:** 暗号化収集は禁止集合を正しい権限で確認し、`--allow-private-keys`
+  は設定したホスト鍵が `sshd -T` と一致することを要求して鍵集合を確認し、
+  `restore-recipe` は uid 0 の別名アカウントを作らなくなり、`snapshot diff` は比較でき
+  なかったものがあるときに `same` ではなく `not_determined` を報告します。
+
+**既知の制限:** リリース成果物は x86_64 のみです。aarch64 はリリースされておらず受入検証
+もされておらず、aarch64 の実機も確認していません。暗号化収集（`discover --secrets`）、
+`password_locked` / `password_aging` の期限フェンス、公式 nginx 0.1.0 plugin は Rocky
+Linux 10 aarch64 だけで実測しており、Red Hat 系の `package-config` の形式は未実測のため、
+リリース版バイナリでは対応するどのプラットフォームでも拒否されます（オフラインの
+snapshot 検査と `restore-recipe` は別です）。`user.groups_absent`、大文字を含む
+アカウント名、新しい公式レシピ、`sinter serve` の大文字の `User=`/`Group=` 経路は実機で
+未検証です。`ini_file` と新しい `dnf_repository` オプションはスクリプト化された対象でのみ
+検証しています。Secure MCP Tunnel
+経由の ChatGPT 接続は正式な受入試験を完了しておらず、端から端までの動作は未確認です
+（HOLD / NOT-RUN であり、PASS ではありません）。隔離した、所有者1人の環境でのプレビュー
+として扱ってください。第三者の plugin は信頼した公開者と plugin に依存します。NFSv4、MDM
+管理、Windows の ACL は未検証です。未検証: Windows コントローラのビルド、macOS の
+`F_FULLFSYNC` 耐久性、aarch64 実機。
 
 ## ビルド
 
@@ -258,6 +306,12 @@ sinter apply nginx.yaml --inventory hosts.yaml
   Resource Plugins（firewalld 0.1.0 と 0.2.0、v1.15.0 からは 0.3.0 も）をプラグインルートで管理できます。何もダウンロードしません。
   インストールは、名前を指定しない限り mutate 操作を許可しません（`--allow-mutate`、`--allow-mutate-for`）。
   observe だけの trust エントリでは、`plan` と `apply` はターゲットに接続する前に拒否され、`audit` は使えます。
+  [Resource Plugins](docs-site/src/content/docs/ja/reference/resource-plugins.md) を参照してください。
+- v1.19.0 から: `sinter plugin publisher`、`describe`、`install`、`update`、`permit`、
+  `unpermit`、`remove`、`list`、`verify` は、別のストア（`third-party.toml`）で
+  ローカルの署名付き第三者パッケージも管理します。`--unsigned` は開発用ストアに入れ、
+  `--dev-plugins` を付けたときだけ読み込みます。有効な署名は公開するファイルを示すだけで
+  安全であることは示さず、`observe` は OS サンドボックスではありません。
   [Resource Plugins](docs-site/src/content/docs/ja/reference/resource-plugins.md) を参照してください。
 - v1.18.0 から: 型つきのレシピ変数と environment、`in`・`??`・`is null` と決まった関数を使える式、
   追加の facts、`when` で使える読み取り専用の probe、前のリソースの結果による条件
@@ -418,8 +472,8 @@ managed target:
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1, v1.18.0 and v1.18.1 |
-| RHEL 10 | x86_64 | dnf | Supported; acceptance-tested up to v1.16.0, **not run** for v1.17.0, v1.17.1, v1.18.0 and v1.18.1 |
+| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested（v1.19.0 で RHEL 9.9 x86_64） |
+| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested（v1.19.0 で RHEL 10.3 x86_64） |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
@@ -443,13 +497,15 @@ v1.8.0 から、apt / dnf ターゲットの
 場合に限り検出されます）。削除は `dnf history` / `/var/log/apt/history.log` に記録されません。ロックは
 apt では厳密（dpkg のロック）、dnf ターゲットでは dnf・dnf-automatic・yum を排他しますが、
 PackageKit・`microdnf`・手で実行した `rpm` は**排他しません**。依存による拒否、ロックの競合、
-失敗の場合まで実機で確認済み: Ubuntu 24.04、Rocky Linux 9.8 / 10.2。Ubuntu 26.04 と
-AlmaLinux 9/10 で確認済みなのは、リリース受入での 1 パッケージの削除だけです（v1.18.1）。
-RHEL 9/10 でこの削除を最後に確認したのは v1.16.0 のリリース受入です。**未検証**:
+失敗の場合まで実機で確認済み: Ubuntu 24.04、Rocky Linux 9.8 / 10.2。v1.19.0 のリリース受入では
+全 8 ターゲット（Ubuntu 24.04/26.04、Rocky Linux 9/10、RHEL 9/10、AlmaLinux 9/10）で
+1 パッケージの削除を実施し、ネイティブのパッケージツールで確認しました。**未検証**:
 Oracle Linux、Rocky Linux 8。dnf ターゲットでは、小さな VM で 1 回の削除に数秒から数分かかります。
 詳細・失敗の種類・dpkg の `deinstall ok installed` の注意は
 [package リファレンス](docs-site/src/content/docs/ja/reference/resources/package.md)
 を参照してください。
+
+## 検証と受入
 
 v1.0.0 以降の各リリースは、公開前にリリース成果物そのものを受入検証し、その受入証跡
 （manifest、raw log、チェックサム）をリリースと一緒に公開します。v1.17.0 からは、
@@ -457,39 +513,68 @@ v1.0.0 以降の各リリースは、公開前にリリース成果物そのも�
 対応ターゲットですべてのチェック）か、full が必要な条件に当たらない場合は、AlmaLinux と
 RHEL を互換プロファイルで行う代表受入です。
 
-Sinter v1.18.1 のリリースは、Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
-（`sinter-v1.18.1-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。Ubuntu 24.04、
-Ubuntu 26.04、Rocky Linux 9.9、Rocky Linux 10.3、AlmaLinux 9.9、AlmaLinux 10.3 で
-すべてのチェックを実行し、ターゲットごとに新しいローカルの x86_64 仮想マシン
-（エミュレーションではなく、ハードウェアによる native の仮想化）を使いました。
-v1.16.0 は同じ full の受入を、RHEL を含む8台のクラウドの x86_64 ホストで行いました。
-v1.17.0、v1.17.1、v1.18.0、v1.18.1 の違いは次の2点です。
+Sinter v1.19.0 のリリースは、Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
+（`sinter-v1.19.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
+全 8 対応ターゲットで各 112 チェックを実行し、各ターゲットは新しいローカルの x86_64 KVM
+仮想マシン（エミュレーションではなく、ハードウェアによる native の仮想化）で検証しました。
+成果物と実行ファイルの SHA-256 は全ターゲットで再確認しました。合計は **896 チェック、
+通過 877、対象外 19、失敗 0、スキップ 0、未実行 0** です。**対象外（not applicable）は
+合格として数えません。** 各対象外チェックは、固定された適用可否表の理由と証明行とともに
+受入 manifest に記録されています。
 
-- **8ターゲットではなく6ターゲットです。RHEL 9 と RHEL 10 は実行していません。**
-  受入のために承認された Red Hat の購読経路がありませんでした。各リリースは、両ターゲットを
-  名指しした書面の Owner の例外（v1.17.0 から v1.18.0 は期限 2027-01-31、v1.18.1 はそのリリース成果物に限定）のもとで公開します。Rocky Linux と
-  AlmaLinux の結果は RHEL の結果ではありません。**v1.18.1 での RHEL 固有の動作と互換性は
-  未確認です。**
-- クラウドのホストではなく、**ローカルの仮想マシン**で実行しました。
+| ターゲット | 通過 / 総チェック | 対象外 | 判定 |
+|------------|-------------------|--------|------|
+| Ubuntu 24.04.5 LTS x86_64 | 106 / 112 | 6 | PASS |
+| Ubuntu 26.04.1 LTS x86_64 | 106 / 112 | 6 | PASS |
+| Rocky Linux 9.9 x86_64 | 111 / 112 | 1 | PASS |
+| Rocky Linux 10.3 x86_64 | 111 / 112 | 1 | PASS |
+| RHEL 9.9 x86_64 | 111 / 112 | 1 | PASS |
+| RHEL 10.3 x86_64 | 110 / 112 | 2 | PASS |
+| AlmaLinux 9.9 x86_64 | 111 / 112 | 1 | PASS |
+| AlmaLinux 10.3 x86_64 | 111 / 112 | 1 | PASS |
+
+19 件の対象外は、記録された適用可否表の項目です（EL9 は `kernel-core` が単一版、EL10 は
+DNF module stream なし、Ubuntu は NetworkManager 未導入と DNF ホストでないための
+PostgreSQL チェック）。RHEL の結果は RHEL 9.9 と RHEL 10.3 の x86_64 に限られ、
+他の RHEL 9/10 マイナーリリースは個別に検証していません。
 
 各ターゲットで tarball と展開したバイナリがバイト単位で同一（SHA-256）であることを確認し、
-リリースの受入シナリオを実行しました。v1.16.0 のシナリオ（成果物同一性、プラットフォーム検出、
-SSHコマンド実行、`package` のinstall/removeとネイティブ検証・冪等性、パッケージの進捗出力、
-`file`、`service`、`command` のguard、変更前失敗、機密の秘匿、strict と default の audit policy を
-含む `audit`、plugin コマンド、`recipe_vars`、`systemd_timer`、接続リスクによる拒否と承認つきの
-apply、使い捨ての対象への firewalld 0.3.0、非活性の `nm_connection` プロファイル、
-`sinter discover`、v1.16.0 のリソースと bundle のチェック）に、v1.17.0 のチェック
-（`2025-03-26` と `2026-07-28` のプロトコルと組み込みの Skills による stdio 上の `sinter mcp`、
-`package` の `timeout_seconds` の値（検証のみ）、複数版の `kernel-core`、`plan` と `audit` の
-SSH 観測のバッチ化）を加えたものです。ターゲットごとの結果と、対象外のチェックとその理由は
-[v1.18.1 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.18.1)と
-[manifest](release/evidence/v1.18.1/acceptance-manifest.json)にあります。
-v1.18.1 は同じ6ターゲットで同じシナリオを実行しました（672チェックのうち656が通過、失敗0、対象外16）。v1.18.0 と v1.17.1（Tunnel Apply のセキュリティ修正リリース）も同じ件数で通過しています。v1.18.1 のリリースには既知の制限があります。RHEL 9 と RHEL 10 は実行していません（このリリースに限った Owner の例外）。Secure MCP Tunnel 経由の ChatGPT 接続は正式な受入試験を完了しておらず、端から端までの動作は未確認です。隔離した、所有者1人の環境でのプレビューとして扱ってください。v1.18.0 の受入証跡にも既知の制限があります。Linux x86_64 検証ゲートは、製品の入力（ソース、依存関係、Rust のテスト）が同一の以前のリリース候補コミットで実行したため、公開した manifest はゲートのコミットについてリリースの checker で不合格になります（限定的な Owner の例外として記録）。
+112 チェックのリリース受入シナリオを実行しました。v1.16.0 のシナリオ（成果物同一性、
+プラットフォーム検出、SSHコマンド実行、`package` のinstall/removeとネイティブ検証・
+冪等性、パッケージの進捗出力、`file`、`service`、`command` のguard、変更前失敗、
+機密の秘匿、strict と default の audit policy を含む `audit`、plugin コマンド、
+`recipe_vars`、`systemd_timer`、接続リスクによる拒否と承認つきのapply、使い捨ての対象への
+firewalld 0.3.0、非活性の `nm_connection` プロファイル、`sinter discover`、v1.16.0 の
+リソースと bundle のチェック）に、v1.17.0 のチェック（`2025-03-26` と `2026-07-28` の
+プロトコルと組み込みの Skills による stdio 上の `sinter mcp`、`package` の
+`timeout_seconds` の値（検証のみ）、複数版の `kernel-core`、`plan` と `audit` の SSH 観測の
+バッチ化）を加えたものです。ターゲットごとの結果と対象外のチェックとその理由は
+[v1.19.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.19.0)と
+[manifest](release/evidence/v1.19.0/acceptance-manifest.json)にあります。
+
 リリース受入では、実際の ChatGPT との接続や公式の Secure MCP Tunnel クライアント、
 Tunnel Apply（`sinter runner`、署名つきの承認、FIDO2 のハードウェアキー）、名前付きの
 複数トンネルのプロファイル、Skills の取り込み、300 秒を超えて動くパッケージのコマンド、
 aarch64 の実機（リリース成果物は x86_64 のみ）は確認していません。
-リリース受入は、宣言した loopback の管理経路で、使い捨ての対象（zone、ダミーの interface、source のネットワーク）にだけ firewalld 0.3.0 を適用します。firewalld 0.2.0 plugin は install、verify、remove を行いますが、その規則は適用しません。また、`nm_connection` の活性化・非活性化と NetworkManager のチェックポイント、v1.14.0 で追加された `sinter serve` と、v1.11.0 で追加された機能（ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、`inventory.*` の名前）と v1.10.0 で追加された機能（selector、inventory の自動検出、project file、複数の variables file、backup store、partial run）は実行していません（[v1.18.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.18.0)参照）。
+リリース受入は、宣言した loopback の管理経路で、使い捨ての対象（zone、ダミーの interface、
+source のネットワーク）にだけ firewalld 0.3.0 を適用します。firewalld 0.2.0 plugin は
+install、verify、remove を行いますが、その規則は適用しません。また、`nm_connection` の
+活性化・非活性化と NetworkManager のチェックポイント、`sinter serve`（v1.14.0 で追加）と、
+v1.11.0 で追加された機能（ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、
+`inventory.*` の名前）と v1.10.0 で追加された機能（selector、inventory の自動検出、
+project file、複数の variables file、backup store、partial run）は実行していません
+（[v1.19.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.19.0)参照）。
+v1.19.0 の新機能の制限は [v1.19.0 の新機能](#v1190-の新機能)と
+[サポートプラットフォーム](#サポートプラットフォーム)に記載しています。
+
+履歴: v1.18.1 は同じ 112 チェックのシナリオを 6 ターゲットで実行しました（672 チェックの
+うち 656 が通過、失敗 0、対象外 16）。RHEL 9 と RHEL 10 は実行していません（そのリリースに
+限った Owner の例外）。Secure MCP Tunnel 経由の ChatGPT 接続は正式な受入試験を完了して
+おらず、端から端までの動作は未確認でした。v1.18.0 と v1.17.1（Tunnel Apply のセキュリティ
+修正リリース）も同じ件数で通過しています。v1.18.0 の受入証跡には既知の制限があります。
+Linux x86_64 検証ゲートは、製品の入力（ソース、依存関係、Rust のテスト）が同一の以前の
+リリース候補コミットで実行したため、公開した manifest はゲートのコミットについてリリースの
+checker で不合格になります（限定的な Owner の例外として記録）。
 Sinter v1.18.0 も同じ6ターゲットでの full の受入検証（672チェックのうち656が通過、失敗0、対象外16。[v1.18.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.18.0)と[manifest](release/evidence/v1.18.0/acceptance-manifest.json)）を通過しています。
 Sinter v1.17.0 も同じ6ターゲットでの full の受入検証（672チェックのうち656が通過、失敗0、対象外16。[v1.17.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.17.0)と[manifest](release/evidence/v1.17.0/acceptance-manifest.json)）を通過しています。
 Sinter v1.16.0 も以前の同じ8台での受入検証（840チェックのうち827が通過、失敗0、対象外13。[v1.16.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.16.0)と[manifest](release/evidence/v1.16.0/acceptance-manifest.json)）を通過しています。

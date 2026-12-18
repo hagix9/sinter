@@ -23,18 +23,20 @@ Commands:
   runs       Show runs of the operate store, sign cancellations, export the ledger head (ADR 0005 §4.5, §6)
   discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
   snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
+  inventory  Show the hosts and groups of an inventory without connecting
   help       Print this message or the help of the given subcommand(s)
 ```
 
 `mcp`サブコマンドと`--targets-file`については[Core MCP](/ja/reference/mcp/)を、
 `secrets`サブコマンドについては[sinter secrets](/ja/reference/secrets/)を、
-`sinter plugin list`、`verify`、`install`、`remove`（v1.12.0 から）、`describe`（v1.18.0 から）については
-[Resource Plugins](/ja/reference/resource-plugins/#プラグインをインストールする)を参照してください。
+`sinter plugin list`、`verify`、`install`、`remove`、`describe`、および v1.19.0 からの第三者向け
+`update`、`permit`、`unpermit`、`publisher` コマンドと `--unsigned` / `--dev-plugins` については
+[Resource Plugins](/ja/reference/resource-plugins/)を参照してください。
 `sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
-`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot`（v1.19.0 から）、`skills`（v1.17.0 から）は
+`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot` と `inventory`（v1.19.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`vars`、`runner`、`runs` は [環境とコマンドラインの変数](#環境とコマンドラインの変数) と [Tunnel apply](/ja/guides/tunnel-apply/) で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
-`sinter --version` はバージョンを表示します（例: `sinter 1.18.1`）。
+`sinter --version` はバージョンを表示します（例: `sinter 1.19.0`）。
 
 ## validate
 
@@ -302,6 +304,15 @@ sinter snapshot diff    <OLD> <NEW> [--format text|json] [-q] [--cross-host]
 | `diff OLD NEW [--format text\|json] [-q] [--cross-host]` | 2 つの snapshot を比べます（どちらも上の検査を受けます。何も書きません）。比べるもの: パッケージと unit（あるかないか）、グループ（gid）、ユーザー（uid、group、home、shell）、ファイル（種類、モード、所有者、グループ、内容が違うかどうか。内容は出さない）、ディレクトリ（種類、モード、所有者、グループ）、リンク（リンク先）。件数だけでなく 1 件ずつ照合するもの: 暗号化成果物（id と暗号文の SHA-256。復号はしない）、取り込まなかったもの（種類、キー、理由）、警告（文字列）、設定の関連付け（記録されたすべての項目）。照合できなかったものは「比べられなかった」として理由とともに表示します。パッケージの版、unit の preset と実行状態、ファイルの §5.2 の状態は snapshot に記録されないので、毎回「比較の範囲外」として表示し、結果の判定には使いません。結果は `same`、`different`（比べた項目に違いがある）、`not_determined`（比べた項目に違いはないが、比べられなかったものがある）のどれかです。別のホスト、OS の版、アーキテクチャの snapshot は `--cross-host` を付けたときだけ比べます。`-q` は何も表示しません。JSON のスキーマは `sinter-discover-diff/1` で、`result` と `determined` を含みます。出力は英語だけです。 | 0 same、7 different または not_determined（`-q` と JSON でも同じ）、2 不正または拒否、5 読み取りの失敗 |
 
 snapshot には署名がありません。SHA-256 で破損や差し替えを検出できるのは、その値を別の場所に記録しておいた場合だけです。複数の snapshot の一括処理、`--output-dir`、`diff` での成果物の復号、日本語の `explain` と `diff` はありません。
+
+## inventory（v1.19.0 から）
+
+```sh
+sinter inventory list [SELECTOR]... [--inventory <PATH>] [--env <NAME>]
+                      [--config <PATH> | --no-config] [--format text|json]
+```
+
+インベントリのホストとグループ、またはセレクタが選ぶホストだけを、接続せずに表示します。`ssh` も `ssh -G` も実行せず、variables ファイルも読まず、JSON 出力では `contacted: false` とします。読むインベントリは、セレクタが使うものと同じです。プロジェクトファイルに `environments` がある場合は `--env NAME` でその環境に結び付いたインベントリを、`--inventory PATH` を指定するとそのファイルだけを（フォールバックなしで）読みます。それ以外はプロジェクトファイルの `inventory`、またはカレントディレクトリで検出した単一のインベントリファイル（`hosts.yaml`、`hosts.yml`、`hosts.toml`、`inventory.yaml`、`inventory.yml`、`inventory.toml`）を使います。セレクタは `plan` と同じ文法と検査に従います。`@all` は書いたときだけ全ホストを選び、未定義のホストやグループは終了コード 2 です。text 出力は、選択された各ホストの名前、設定されていればアドレス・ポート・ユーザー、グループ、宣言されていれば `management_path loopback` の印を表示し、続けてすべてのグループとそのメンバーを表示します。JSON のスキーマは `sinter-inventory-list/1` で、`inventory`、`inventory_source`（`--inventory`、`project file`、`auto-detected`）、`selector`、`hosts`（`name`、`address`、`port`、`user`、`groups`、`management_path`）、`groups`、`contacted` を含みます。`known_hosts` や `identity_files` のパス、変数の値は表示しません。終了コードは 0 が表示成功、2 がインベントリなし・不正、未定義のセレクタ、環境エラー、未知の形式です。
 
 ## secrets
 

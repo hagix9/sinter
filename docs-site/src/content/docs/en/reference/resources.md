@@ -1,9 +1,9 @@
 ---
 title: Resource Reference
-description: All built-in Sinter resource types implemented in v1.17.0.
+description: All built-in Sinter resource types implemented in v1.19.0.
 ---
 
-Sinter v1.17.0 implements twenty-two built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
+Sinter v1.19.0 implements twenty-three built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0; `ini_file` and the `dnf_repository` options are new in v1.19.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
 complete supported set — unknown `with` fields are schema errors.
 
 | Type | Purpose | Key parameters |
@@ -18,9 +18,10 @@ complete supported set — unknown `with` fields are schema errors.
 | [systemd_timer](/en/reference/resources/systemd_timer/) | systemd timer unit + enablement | `name`, `on_calendar`, `on_boot_sec`, `state`, `enabled` |
 | [nm_connection](/en/reference/resources/nm_connection/) | NetworkManager Ethernet profile (since v1.15.0) | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` |
 | [group](/en/reference/resources/group/) | Local Linux group | `name`, `state`, `gid`, `system` |
-| [user](/en/reference/resources/user/) | Local Linux user | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash` |
+| [user](/en/reference/resources/user/) | Local Linux user (`groups_absent` since v1.19.0; ASCII upper case in names) | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash` |
 | [file_merge](/en/reference/resources/file_merge/) | One part of an existing text file: a line, a marked block or a `key = value` (since v1.16.0) | `path`, `merge`, `line` / `marker`+`content` / `key`+`value`, `state`, `create` |
-| [dnf_repository](/en/reference/resources/dnf_repository/) | One repository section in `/etc/yum.repos.d` (since v1.16.0) | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state` |
+| [ini_file](/en/reference/resources/ini_file/) | Declared keys in named sections of one INI-style file, keeping unmanaged bytes (since v1.19.0) | `path`, `settings` (`section`, `key`, `value` or `state: absent`), `create`, `create_sections`, `owner`, `group`, `mode` |
+| [dnf_repository](/en/reference/resources/dnf_repository/) | One repository section in `/etc/yum.repos.d` (since v1.16.0) | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state`; options since v1.19.0: `priority`, `cost`, `excludepkgs`, `includepkgs`, `module_hotfixes`, `skip_if_unavailable`, `metadata_expire`, `countme`, `timeout`, `retries`, `proxy` |
 | [dnf_module](/en/reference/resources/dnf_module/) | DNF 4 module stream state (since v1.16.0) | `name`, `stream`, `state` |
 | [crypto_policy](/en/reference/resources/crypto_policy/) | System-wide cryptographic policy, RHEL family (since v1.16.0) | `policy`, `allow_weaker` |
 | [sysctl](/en/reference/resources/sysctl/) | One kernel parameter: running value and persistent setting (since v1.16.0) | `name`, `value`, `state`, `runtime`, `persist` |

@@ -49,7 +49,7 @@ never changed and never audited.
 | `uid` | no | integer | unmanaged | Required uid, 1–4294967294. Never `0`. |
 | `group` | no | string | unmanaged | Primary group, **by name**. It must already exist (see Dependencies). |
 | `groups` | no | list of strings | unmanaged | Supplementary groups, by name. **Additive**: the user is added to these, never removed from any group. May not repeat the primary group. |
-| `groups_absent` | no | list of strings | unmanaged | *v1.19.0+, not released.* Supplementary groups, by name, the user must **not** be a member of. Only these groups are removed (see [Removing supplementary groups](#removing-supplementary-groups)); `[]` removes nothing. May not repeat the primary group or a name in `groups`. |
+| `groups_absent` | no | list of strings | unmanaged | *v1.19.0+.* Supplementary groups, by name, the user must **not** be a member of. Only these groups are removed (see [Removing supplementary groups](#removing-supplementary-groups)); `[]` removes nothing. May not repeat the primary group or a name in `groups`. |
 | `shell` | no | string | unmanaged | Absolute path of the login shell (`/usr/sbin/nologin`). Not validated against `/etc/shells`. Same path rules as `home`. |
 | `home` | no | string | unmanaged | Absolute path stored as the home directory. **Only the record is set**; nothing is created or moved. See [Path rules](#path-rules-for-home-and-shell). |
 | `create_home` | no | boolean | `false` | Create the home directory (`useradd -m`). Create-time only. With `false`, `-M` is passed explicitly. |
@@ -105,7 +105,7 @@ home directory itself.
 
 ## Removing supplementary groups
 
-*v1.19.0+, not released; verified only against the scripted fake target, not
+*v1.19.0+; verified only against the scripted fake target, not
 on real hosts.* `groups_absent` names the supplementary groups the user must
 not be a member of:
 

@@ -23,25 +23,28 @@ Commands:
   runs       Show runs of the operate store, sign cancellations, export the ledger head (ADR 0005 §4.5, §6)
   discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
   snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
+  inventory  Show the hosts and groups of an inventory without connecting
   help       Print this message or the help of the given subcommand(s)
 ```
 
 See [Core MCP](/en/reference/mcp/) for the `mcp` subcommand and `--targets-file`,
 [sinter secrets](/en/reference/secrets/) for the `secrets`
-subcommand, and [Resource Plugins](/en/reference/resource-plugins/#install-a-plugin) for
-`sinter plugin list`, `verify`, `install` and `remove` (from v1.12.0) and `describe`
-(from v1.18.0).
+subcommand, and [Resource Plugins](/en/reference/resource-plugins/) for
+`sinter plugin list`, `verify`, `install`, `remove`, `describe` and, from
+v1.19.0, the third-party `update`, `permit`, `unpermit` and `publisher`
+commands and `--unsigned` / `--dev-plugins`.
 `sinter serve` (from v1.14.0) is described in
 [ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/), and its named
 profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
 in [Multiple tunnels](/en/guides/multi-tunnel/); `approve` and
-`approvals` (from v1.15.0), `discover` (from v1.15.0), `snapshot` (since v1.19.0)
-and `skills` (since v1.17.0) have their own sections below. `vars`, `runner` and
+`approvals` (from v1.15.0), `discover` (from v1.15.0), `snapshot` and
+`inventory` (since v1.19.0) and `skills` (since v1.17.0) have their own
+sections below. `vars`, `runner` and
 `runs` are described with [environments](#environments-and-command-line-variables)
 and in [Tunnel apply](/en/guides/tunnel-apply/). `help` prints the list above or the help of a
 subcommand.
 
-`sinter --version` prints the version (e.g. `sinter 1.18.1`).
+`sinter --version` prints the version (e.g. `sinter 1.19.0`).
 
 ## validate
 
@@ -415,6 +418,33 @@ A snapshot is not signed: its SHA-256 detects damage or substitution only if
 you keep the digest somewhere else. Several snapshots at once, `--output-dir`,
 decrypting artifacts for `diff`, and a Japanese `explain` or `diff` are not
 available.
+
+## inventory (since v1.19.0)
+
+```sh
+sinter inventory list [SELECTOR]... [--inventory <PATH>] [--env <NAME>]
+                      [--config <PATH> | --no-config] [--format text|json]
+```
+
+Shows the hosts and groups of an inventory, or only the hosts a selector
+names, without connecting. It runs no `ssh` or `ssh -G`, reads no variables
+file, and sets `contacted: false` in the JSON output. The inventory is the
+one a selector would use: with a project file that has `environments`,
+`--env NAME` lists the inventory that environment is bound to;
+`--inventory PATH` reads that file with no fallback; otherwise the project
+file's `inventory` or the single inventory file detected in the current
+directory (`hosts.yaml`, `hosts.yml`, `hosts.toml`, `inventory.yaml`,
+`inventory.yml` or `inventory.toml`). A selector uses the same grammar and
+checks as `plan`: `@all` only when written, and an undefined host or group is
+exit 2. Text output lists each selected host's name, address, port and user
+when set, groups, and a `management_path loopback` marker when declared, then
+every group and its members. JSON uses schema `sinter-inventory-list/1` with
+`inventory`, `inventory_source` (`--inventory`, `project file` or
+`auto-detected`), `selector`, `hosts` (`name`, `address`, `port`, `user`,
+`groups`, `management_path`), `groups` and `contacted`; paths from
+`known_hosts` or `identity_files` and variable values are never shown. Exit 0
+listed; 2 no or invalid inventory, an undefined selector, an environment error
+or an unknown format.
 
 ## secrets
 

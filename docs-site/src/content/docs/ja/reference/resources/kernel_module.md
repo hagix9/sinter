@@ -95,4 +95,5 @@ state = "blacklisted"
 
 Ubuntu 24.04 と 26.04、Rocky Linux、RHEL、AlmaLinux の 9 と 10。
 
-v1.18.1 のリリース受入（2026-12-13）で、Rocky Linux 9・10、AlmaLinux 9・10、Ubuntu 24.04・26.04 の x86_64 仮想マシンに対し、`dummy` モジュールと既定の `present`（`runtime` と `persist`）で実測した。`modprobe -n -v` は終了コード 0 だった。`plan` は変更ありを報告し、`apply` は `/etc/modules-load.d/sinter-dummy.conf` を期待どおりの内容で書き、2 回目の `apply` は何も変えず、`audit` は compliant、`state: absent` はファイルを削除してモジュールは読み込まれたまま残した。どのホストでも `dummy` は実行前から読み込まれていたため、読み込みそのもの（`modprobe -- <name>` とその終了コード）はここでは実行されていない。**実ホストでは検証していないもの:** 読み込まれていないモジュールの読み込み。`blacklisted`。各カーネルで組み込みモジュールが `/sys/module` にどう現れるか。起動時に systemd-modules-load と modprobe が Sinter のファイルを読むこと（再起動は試験していない）。RHEL。
+v1.18.1 のリリース受入（2026-12-13）で Rocky Linux 9・10、AlmaLinux 9・10、Ubuntu 24.04・26.04、
+さらに v1.19.0 のリリース受入（2026-12-18）で RHEL 9.9・10.3 を含む全 8 ターゲットの x86_64 仮想マシンに対し、`dummy` モジュールと既定の `present`（`runtime` と `persist`）で実測した。`modprobe -n -v` は終了コード 0 だった。`plan` は変更ありを報告し、`apply` は `/etc/modules-load.d/sinter-dummy.conf` を期待どおりの内容で書き、2 回目の `apply` は何も変えず、`audit` は compliant、`state: absent` はファイルを削除してモジュールは読み込まれたまま残した。どのホストでも `dummy` は実行前から読み込まれていたため、読み込みそのもの（`modprobe -- <name>` とその終了コード）はここでは実行されていない。**実ホストでは検証していないもの:** 読み込まれていないモジュールの読み込み。`blacklisted`。各カーネルで組み込みモジュールが `/sys/module` にどう現れるか。起動時に systemd-modules-load と modprobe が Sinter のファイルを読むこと（再起動は試験していない）。

@@ -1,9 +1,9 @@
 ---
 title: リソースリファレンス
-description: v1.17.0 に実装されているすべての組み込み Sinter リソースタイプ。
+description: v1.19.0 に実装されているすべての組み込み Sinter リソースタイプ。
 ---
 
-Sinter v1.17.0 は 22 の組み込みリソースタイプを実装しています（`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
+Sinter v1.19.0 は 23 の組み込みリソースタイプを実装しています（`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加、`ini_file` と `dnf_repository` のオプションは v1.19.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
 パラメータはサポートされる完全なセットであり、未知の `with`
 フィールドはスキーマエラーです。
 
@@ -19,9 +19,10 @@ Sinter v1.17.0 は 22 の組み込みリソースタイプを実装していま�
 | [systemd_timer](/ja/reference/resources/systemd_timer/) | systemd タイマーのユニットと有効化 | `name`、`on_calendar`、`on_boot_sec`、`state`、`enabled` |
 | [nm_connection](/ja/reference/resources/nm_connection/) | NetworkManager の Ethernet プロファイル(v1.15.0 から) | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` |
 | [group](/ja/reference/resources/group/) | ローカル Linux グループ | `name`、`state`、`gid`、`system` |
-| [user](/ja/reference/resources/user/) | ローカル Linux ユーザー | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash` |
+| [user](/ja/reference/resources/user/) | ローカル Linux ユーザー（`groups_absent` は v1.19.0 から、名前は ASCII 大文字可） | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash` |
 | [file_merge](/ja/reference/resources/file_merge/) | 既存テキストファイルの一部（行、目印付きブロック、`key = value`）（v1.16.0 から） | `path`、`merge`、`line` / `marker`+`content` / `key`+`value`、`state`、`create` |
-| [dnf_repository](/ja/reference/resources/dnf_repository/) | `/etc/yum.repos.d` のリポジトリ 1 セクション（v1.16.0 から） | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state` |
+| [ini_file](/ja/reference/resources/ini_file/) | INI 形式ファイル 1 つの名前付きセクションの宣言キー（管理外のバイトを保持）（v1.19.0 から） | `path`、`settings`（`section`、`key`、`value` または `state: absent`）、`create`、`create_sections`、`owner`、`group`、`mode` |
+| [dnf_repository](/ja/reference/resources/dnf_repository/) | `/etc/yum.repos.d` のリポジトリ 1 セクション（v1.16.0 から） | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state`。v1.19.0 から: `priority`、`cost`、`excludepkgs`、`includepkgs`、`module_hotfixes`、`skip_if_unavailable`、`metadata_expire`、`countme`、`timeout`、`retries`、`proxy` |
 | [dnf_module](/ja/reference/resources/dnf_module/) | DNF 4 のモジュールストリームの状態（v1.16.0 から） | `name`、`stream`、`state` |
 | [crypto_policy](/ja/reference/resources/crypto_policy/) | システム全体の暗号ポリシー（RHEL 系）（v1.16.0 から） | `policy`、`allow_weaker` |
 | [sysctl](/ja/reference/resources/sysctl/) | カーネルパラメータ 1 つ: 実行中の値と永続設定（v1.16.0 から） | `name`、`value`、`state`、`runtime`、`persist` |

@@ -9,16 +9,20 @@ Ubuntu 26.04 LTS amd64 も同じ `apt` バックエンドでサポートされ�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.18.1では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.19.0 では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
 
-Sinter v1.18.1 のリリース成果物は、Ubuntu 24.04、Ubuntu 26.04、Rocky Linux 9.9、
-Rocky Linux 10.3、AlmaLinux 9.9、AlmaLinux 10.3（すべてx86_64、ローカルの仮想マシン）で
-full の受入（すべてのチェック）を通過しました。
-RHEL 9 と RHEL 10 は v1.18.1 では実行していません（このリリースに限った Owner の例外）。
-[対応プラットフォーム](/ja/compatibility/platforms/)を参照してください。
+Sinter v1.19.0 のリリース成果物は、全 8 対応ターゲット（すべて x86_64、各ターゲットは
+新しいローカルの x86_64 KVM 仮想マシン。ハードウェアによる native の仮想化であり、
+エミュレーションではありません）で **full の受入**（各ターゲット 112 チェック）に合格しました。
+Ubuntu 24.04.5 LTS と Ubuntu 26.04.1 LTS はそれぞれ 112 中 106 チェックが通過し、
+6 チェック（NetworkManager 未導入、および DNF ホストでないための PostgreSQL 4 件と
+kernel-core 複数版）が対象外でした。対象外は理由と証明行とともに受入 manifest に記録され、
+合格としては数えません。失敗 0、スキップ 0、未実行 0 で、8 ターゲット合計は
+896 チェック、通過 877、対象外 19 です。v1.19.0 では RHEL 9.9 と RHEL 10.3 の
+x86_64 も実行しました。[対応プラットフォーム](/ja/compatibility/platforms/)を参照してください。
 他の各point releaseや将来のリリースを個別に検証したという意味ではありません。
 過去の v0.2.1 は従来のディストリビューション別アセットのままです。
 現在のダウンロードは[インストール](https://sinter.fulltrust.co.jp/ja/getting-started/installation/)

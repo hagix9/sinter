@@ -138,15 +138,16 @@ the `file` resource's redaction.
 Ubuntu 24.04 and 26.04, and Rocky Linux, RHEL and AlmaLinux 9 and 10.
 
 Measured in the v1.18.1 release acceptance (2026-12-13) on Rocky Linux 9
-and 10, AlmaLinux 9 and 10 and Ubuntu 24.04 and 26.04, x86_64 virtual
-machines, with the `dummy` module and the default `present` with `runtime`
-and `persist`: `modprobe -n -v` exited 0; `plan` reported
-a change, `apply` wrote `/etc/modules-load.d/sinter-dummy.conf` with exactly
-the expected content, a second `apply` changed nothing, `audit` was
-compliant, and `state: absent` removed the file and left the module loaded.
-On every one of these hosts `dummy` was already loaded before the run, so
-the load itself (`modprobe -- <name>` and its exit codes) was not exercised
+and 10, AlmaLinux 9 and 10 and Ubuntu 24.04 and 26.04, and again in the
+v1.19.0 release acceptance (2026-12-18) on all eight targets including RHEL
+9.9 and RHEL 10.3, x86_64 virtual machines, with the `dummy` module and the
+default `present` with `runtime` and `persist`: `modprobe -n -v` exited 0;
+`plan` reported a change, `apply` wrote `/etc/modules-load.d/sinter-dummy.conf`
+with exactly the expected content, a second `apply` changed nothing, `audit`
+was compliant, and `state: absent` removed the file and left the module
+loaded. On every one of these hosts `dummy` was already loaded before the run,
+so the load itself (`modprobe -- <name>` and its exit codes) was not exercised
 there. **Not verified on real hosts:** loading a module that is not loaded;
 `blacklisted`; how built-in modules appear in `/sys/module` on each kernel;
-that systemd-modules-load and modprobe read Sinter's files at boot (no
-reboot was tested); RHEL.
+that systemd-modules-load and modprobe read Sinter's files at boot (no reboot
+was tested).

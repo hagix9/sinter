@@ -28,15 +28,15 @@ validator を attest できるのは利用者本人だけなので、`sinter plu
 v1.18.0 では `apache` 0.2.0 (`apache.install` と `apache.vhost`。Rocky Linux と
 AlmaLinux 9、10 の x86_64、Rocky Linux 10 aarch64、Ubuntu 24.04、26.04 の x86_64) も加わり、同じ方法で準備します。[Apache プラグインのガイド](/ja/guides/apache-plugin/) を参照してください。
 
-v1.18.0 に含まれるプラグインはこれだけです。Samba、MariaDB、Squid、Caddy のプラグイン、
-汎用の `config.directive`、他者の catalog、本体と別に配布するプラグインは、設計または提案の
-段階で、利用できません。
+Samba、MariaDB、Squid、Caddy のプラグイン、汎用の `config.directive`、および別配布の
+公式プラグインは、設計または提案の段階で、利用できません。v1.19.0 から、署名付きの
+第三者パッケージを別のストアに導入できます
+（[第三者・開発用プラグイン](#第三者開発用プラグイン)）。
 
 `trust.toml` では他者の catalog に対応していません。そこに pin した catalog は、この Sinter に
-組み込まれたレビュー済みの公式 catalog である場合にだけ使われ、それ以外は拒否されます。v1.19.0 の
-開発版では、署名付きの第三者パッケージを別のストアに導入できます
-（[第三者・開発用プラグイン](#第三者開発用プラグイン)）。v1.12.0 より前の
-リリースは firewalld 0.2.0 を、v1.15.0 より前のリリースは firewalld 0.3.0 を拒否します。
+組み込まれたレビュー済みの公式 catalog である場合にだけ使われ、それ以外は拒否されます。
+第三者パッケージは別の `third-party.toml` に記録されます。v1.12.0 より前のリリースは
+firewalld 0.2.0 を、v1.15.0 より前のリリースは firewalld 0.3.0 を拒否します。
 
 `plugins:` のないレシピの動作はこれまでと同じで、プラグインルートは読みません。
 
@@ -214,7 +214,7 @@ handlers:
 
 ## 第三者・開発用プラグイン
 
-*v1.19.0 に向けて開発中です。リリースされておらず、独立監査も済んでいません。*
+*v1.19.0 から利用できます。*
 
 第三者プラグインはパッケージ（ディレクトリ、`.tar`、`.tar.gz`）で、manifest
 `sinter-plugin.toml`、専用の catalog と plugin（形式 1 のみ）、manifest の SSH 署名
