@@ -423,6 +423,8 @@ pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[
     ("ubuntu", "26.04", "x86_64"),
     // v1.20.0 NR-12, 2026-12-19, Ubuntu 24.04
     ("ubuntu", "24.04", "x86_64"),
+    // v1.20.0 NR-12, 2026-12-19, AlmaLinux 10.3
+    ("almalinux", "10", "x86_64"),
 ];
 
 /// The measured environments of `measured` for a message, derived from the
