@@ -1,0 +1,35 @@
+# Nginx 0.1.1 (v1.20.0): the two operations of 0.1.0, unchanged; only the OS
+# profile of the plugin has one more measured architecture.
+# - check: the validator of the managed-publication pipeline. It runs only in
+#   apply, under the mutation permit, against a staged validation tree built
+#   by Sinter in the configuration root; never in plan, audit or MCP. The
+#   Owner must attest it (attested_validator) after reading the residual risk
+#   (it runs the nginx binary as root on a staged configuration).
+# - reload: the reload handler. A resource of type nginx.site must notify a
+#   plugin handler of this operation; Sinter runs it only when a file
+#   changed, inside the worker_generation effect probe (Owner decision
+#   OD-P5). The Owner must allow it (allowed_mutate).
+# Exit codes measured on Rocky Linux 10 aarch64 and x86_64 (nginx 1.26,
+# SELinux enforcing): nginx -t answers 0 for a valid configuration and 1 otherwise;
+# systemctl reload answers 0 when the reload was signalled (which does not
+# prove the new configuration took effect: the probe decides).
+format = 1
+id = "nginx"
+version = "0.1.1"
+
+[[op]]
+id = "check"
+class = "validator"
+program = "/usr/sbin/nginx"
+argv = ["-t", "-q", "-c", "{staged_root_conf}"]
+timeout_secs = 30
+exit = { "0" = "ok" }
+
+[[op]]
+id = "reload"
+class = "mutate"
+program = "/usr/bin/systemctl"
+argv = ["reload", "--", "nginx.service"]
+timeout_secs = 60
+exit = { "0" = "ok" }
+role = "handler"

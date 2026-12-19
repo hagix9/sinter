@@ -382,6 +382,65 @@ fn an_unsupported_os_or_architecture_is_refused() {
     }
 }
 
+/// v1.20.0 NR-13: 0.1.1 is 0.1.0 with one more measured architecture. The
+/// operations and types are the same, 0.1.0 keeps its bytes and its refusal,
+/// and nothing else is admitted.
+#[test]
+fn version_011_adds_only_rocky_10_x86_64() {
+    use super::osprofile::{verify, HostFacts, OsProfiles};
+    let admits = |p: &OsProfiles, h: HostFacts<'_>| p.profiles.values().any(|o| o.matches(h));
+    let body = |s: &str| -> String {
+        s.lines()
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let c = include_str!("../../plugins/first-party/catalogs/nginx-0.1.1.catalog.toml");
+    let f = include_str!("../../plugins/first-party/profiles/nginx-0.1.1.profile.toml");
+    let p = include_str!("../../plugins/first-party/plugins/nginx-0.1.1.plugin.toml");
+    assert_eq!(body(c).replace("0.1.1", "0.1.0"), body(CATALOG));
+    assert_eq!(
+        body(f).replace("[\"aarch64\", \"x86_64\"]", "[\"aarch64\"]"),
+        body(PROFILE)
+    );
+    assert_eq!(
+        p.replace("0.1.1", "0.1.0")
+            .replace(&sha256_hex(f.as_bytes()), &sha256_hex(PROFILE.as_bytes())),
+        PLUGIN
+    );
+    let old = verify(
+        PROFILE.as_bytes(),
+        PROFILE_FILE,
+        &sha256_hex(PROFILE.as_bytes()),
+        "nginx",
+    )
+    .unwrap();
+    let new = verify(
+        f.as_bytes(),
+        "profiles/nginx-0.1.1.profile.toml",
+        &sha256_hex(f.as_bytes()),
+        "nginx",
+    )
+    .unwrap();
+    for (os_id, family, version, arch, in_old, in_new) in [
+        ("rocky", "redhat", "10.3", "aarch64", true, true),
+        ("rocky", "redhat", "10.3", "x86_64", false, true),
+        ("rocky", "redhat", "9.9", "x86_64", false, false),
+        ("almalinux", "redhat", "10.3", "x86_64", false, false),
+        ("rhel", "redhat", "10.3", "x86_64", false, false),
+        ("ubuntu", "debian", "24.04", "x86_64", false, false),
+    ] {
+        let h = HostFacts {
+            os_id,
+            family,
+            version,
+            arch,
+        };
+        let got = (admits(&old, h), admits(&new, h));
+        assert_eq!(got, (in_old, in_new), "{os_id} {version} {arch}");
+    }
+}
+
 #[test]
 fn a_main_configuration_without_the_managed_include_is_refused() {
     let s = Setup::new();

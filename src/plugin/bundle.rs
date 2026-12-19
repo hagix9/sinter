@@ -88,6 +88,16 @@ pub const FIRST_PARTY_BUNDLE: &[EmbeddedPlugin] = &[
         catalog_sha256: "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b",
         catalog: first_party_file!("catalogs/nginx-0.1.0.catalog.toml"),
     },
+    EmbeddedPlugin {
+        id: "nginx",
+        version: "0.1.1",
+        plugin_sha256: "c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429",
+        plugin: first_party_file!("plugins/nginx-0.1.1.plugin.toml"),
+        catalog_id: "nginx",
+        catalog_version: "0.1.1",
+        catalog_sha256: "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51",
+        catalog: first_party_file!("catalogs/nginx-0.1.1.catalog.toml"),
+    },
 ];
 
 /// The embedded plugin with this id and version, if this Sinter has one.

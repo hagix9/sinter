@@ -314,7 +314,8 @@ fn plugin_list_without_a_root_shows_the_embedded_plugins_as_json() {
             "firewalld@0.1.0",
             "firewalld@0.2.0",
             "firewalld@0.3.0",
-            "nginx@0.1.0"
+            "nginx@0.1.0",
+            "nginx@0.1.1"
         ]
     );
     assert!(plugins

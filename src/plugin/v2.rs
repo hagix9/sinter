@@ -99,7 +99,8 @@ const MAX_ENUM_VALUES: usize = 32;
 /// the plugin file)`. A product plugin is registered only after its
 /// real-host measurement (plugin-platform §11 P3+). nginx 0.1.0 (v1.18.0
 /// P3): measured on Rocky Linux 10 aarch64, SELinux enforcing; its profile
-/// lists only that combination (OD-P10).
+/// lists only that combination (OD-P10). nginx 0.1.1 (v1.20.0 NR-13): the same
+/// plugin, its profile with Rocky Linux 10 x86_64 as well.
 /// apache 0.2.0 (v1.18.0 P4-R1; replaces the unreleased 0.1.0 of P4, which
 /// was measured on Rocky Linux 10 aarch64 only): its profile lists only the
 /// (OS, version, architecture) rows measured on real hosts (EL 9 and EL 10
@@ -116,6 +117,11 @@ pub const FIRST_PARTY_PLUGINS_V2: &[(&str, &str, &str)] = &[
         "nginx",
         "0.1.0",
         "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
+    ),
+    (
+        "nginx",
+        "0.1.1",
+        "c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429",
     ),
 ];
 
@@ -136,6 +142,14 @@ pub const FIRST_PARTY_DATA: &[(&str, &str, &[u8])] = &[
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/plugins/first-party/profiles/nginx-0.1.0.profile.toml"
+        )),
+    ),
+    (
+        "profiles/nginx-0.1.1.profile.toml",
+        "6caeeccf3a21097854765e64747b9245e842321be9631de5954f05ad8aca23e5",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plugins/first-party/profiles/nginx-0.1.1.profile.toml"
         )),
     ),
 ];

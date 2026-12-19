@@ -1,0 +1,17 @@
+# OS profiles of the Nginx plugin 0.1.1 (v1.20.0). Only the combinations
+# measured on a real host with the distribution's nginx package are listed
+# (OD-P10): Rocky Linux 10, aarch64 (0.1.0) and x86_64 (NR-13, 2026-12-19),
+# SELinux enforcing. Every other
+# distribution, version or architecture is os_unsupported until measured.
+format = 2
+kind = "os_profiles"
+id = "nginx"
+
+[profile.el10]
+family = "redhat"
+os_id = ["rocky"]
+version_major = [10, 10]
+arch = ["aarch64", "x86_64"]
+paths = { conf_root = "/etc/nginx", main_conf = "/etc/nginx/nginx.conf", confd = "/etc/nginx/conf.d", modules = "/usr/share/nginx/modules", pidfile = "/run/nginx.pid", error_log = "/var/log/nginx/error.log", web_root = "/var/www" }
+units = { nginx = "nginx.service" }
+packages = { nginx = "nginx" }

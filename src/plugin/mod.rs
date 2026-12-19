@@ -178,6 +178,13 @@ pub const FIRST_PARTY_CATALOGS: &[FirstPartyCatalog] = &[
         version: "0.1.0",
         sha256: "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b",
     },
+    // nginx 0.1.1 (v1.20.0 NR-13): the operations of 0.1.0 unchanged; measured
+    // on Rocky Linux 10 x86_64 as well.
+    FirstPartyCatalog {
+        id: "nginx",
+        version: "0.1.1",
+        sha256: "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51",
+    },
 ];
 
 /// A plugin a recipe enables (`plugins: [{ id, version }]`, DESIGN §38.7).

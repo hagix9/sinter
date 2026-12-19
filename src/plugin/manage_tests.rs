@@ -210,7 +210,7 @@ fn snapshot(root: &Path) -> Vec<String> {
 
 #[test]
 fn the_embedded_files_are_the_repository_files_with_their_digests() {
-    assert_eq!(FIRST_PARTY_BUNDLE.len(), 5);
+    assert_eq!(FIRST_PARTY_BUNDLE.len(), 6);
     for e in FIRST_PARTY_BUNDLE {
         let p = repo(&format!("plugins/{}-{}.plugin.toml", e.id, e.version));
         let c = repo(&format!(
@@ -254,7 +254,7 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
         );
     }
     // The exact digests reviewed for apache 0.2.0, firewalld 0.1.0, 0.2.0,
-    // 0.3.0 and nginx 0.1.0.
+    // 0.3.0, nginx 0.1.0 and 0.1.1.
     let digests: Vec<(&str, &str)> = FIRST_PARTY_BUNDLE
         .iter()
         .map(|e| (e.plugin_sha256, e.catalog_sha256))
@@ -281,6 +281,10 @@ fn the_embedded_files_are_the_repository_files_with_their_digests() {
             (
                 "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee",
                 "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
+            ),
+            (
+                "c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429",
+                "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51"
             ),
         ]
     );
@@ -378,7 +382,7 @@ fn list_without_a_root_shows_the_embedded_plugins_and_creates_nothing() {
     let r = f.list();
     assert_eq!(r.root, "absent");
     assert_eq!(r.exit_code(), 0);
-    assert_eq!(r.plugins.len(), 5);
+    assert_eq!(r.plugins.len(), 6);
     let ng = r.plugins.iter().find(|p| p.id == "nginx").unwrap();
     assert!(ng.available);
     assert_eq!(ng.plugin_format, Some(2));
@@ -651,7 +655,8 @@ fn list_orders_plugins_deterministically() {
             "firewalld@0.2.0",
             "firewalld@0.3.0",
             "firewalld@0.10.0",
-            "nginx@0.1.0"
+            "nginx@0.1.0",
+            "nginx@0.1.1"
         ]
     );
 }
@@ -810,7 +815,7 @@ fn reports_serialize_to_json_with_states_only() {
     assert_eq!(l["format"], 1);
     assert_eq!(l["command"], "list");
     assert_eq!(l["root"], "absent");
-    assert_eq!(l["plugins"].as_array().unwrap().len(), 5);
+    assert_eq!(l["plugins"].as_array().unwrap().len(), 6);
     assert!(l.get("messages").is_none());
     let v = serde_json::to_value(f.verify(&[])).unwrap();
     assert_eq!(v["plugins"], serde_json::json!([]));

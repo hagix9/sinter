@@ -358,11 +358,11 @@ const ATTESTED_PLUGIN_SHA256: &str =
 
 #[test]
 fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
-    // Exactly five entries, each the digest of a repository file measured on
+    // Exactly six entries, each the digest of a repository file measured on
     // real hosts: apache 0.2.0 (v1.18.0 P4-R1; replaces the unreleased
     // 0.1.0 of P4), firewalld 0.1.0 (2026-11-01),
     // 0.2.0 (2026-11-09) and 0.3.0 (2026-11-20, v1.15.0 P7-R1), nginx 0.1.0
-    // (v1.18.0 P3).
+    // (v1.18.0 P3) and 0.1.1 (v1.20.0 NR-13).
     const CATALOG_020: &str =
         include_str!("../../plugins/first-party/catalogs/firewalld-0.2.0.catalog.toml");
     let entries: Vec<(&str, &str, &str)> = FIRST_PARTY_CATALOGS
@@ -393,6 +393,11 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
                 "0.1.0",
                 "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
             ),
+            (
+                "nginx",
+                "0.1.1",
+                "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51"
+            ),
         ]
     );
     assert_eq!(sha256_hex(CATALOG_020.as_bytes()), entries[2].2);
@@ -412,7 +417,8 @@ fn the_registry_lists_exactly_the_attested_firewalld_catalogs() {
             "firewalld-0.1.0.catalog.toml",
             "firewalld-0.2.0.catalog.toml",
             "firewalld-0.3.0.catalog.toml",
-            "nginx-0.1.0.catalog.toml"
+            "nginx-0.1.0.catalog.toml",
+            "nginx-0.1.1.catalog.toml"
         ]
     );
     assert_eq!(sha256_hex(CATALOG.as_bytes()), ATTESTED_CATALOG_SHA256);
