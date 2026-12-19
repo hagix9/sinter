@@ -5,7 +5,7 @@ description: 公式 Nginx プラグイン (format 2)。nginx をインストー�
 
 *v1.18.0 の新機能です。*
 
-公式の `nginx` プラグイン 0.1.0 は、次の 2 つのリソースタイプを追加します。
+公式の `nginx` プラグイン 0.1.1 は、次の 2 つのリソースタイプを追加します。
 
 | タイプ | 管理するもの |
 |--------|--------------|
@@ -19,27 +19,32 @@ Sinter 自身が書きます。プラグインが実行できるプログラム�
 
 ## 対応システム
 
-実機で測定した組み合わせだけに対応します。
+実機で測定した組み合わせだけに対応します (プラグイン 0.1.1 は v1.20.0 以降)。
 
 | OS | アーキテクチャ | nginx | SELinux |
 |----|----------------|-------|---------|
 | Rocky Linux 10 | aarch64 | ディストリビューションのパッケージ (1.26.3) | enforcing |
+| Rocky Linux 10 | x86_64 (プラグイン 0.1.1) | ディストリビューションのパッケージ (1.26.3) | enforcing |
 
 それ以外の OS、バージョン、アーキテクチャでは、どちらのタイプも何も実行する前に
-`os_unsupported` でリソースを拒否します。Rocky Linux 9、RHEL、AlmaLinux、Ubuntu、
-x86_64 もまだ測定していないため拒否します。Sinter がほかのリポジトリから nginx を
+`os_unsupported` でリソースを拒否します。Rocky Linux 9、RHEL、AlmaLinux、Ubuntu
+もまだ測定していないため拒否します。Sinter がほかのリポジトリから nginx を
 インストールすることはありません。
+
+プラグイン 0.1.0 (v1.18.0) は変更せずに残してあり、aarch64 だけに対応します。
+0.1.1 のタイプと操作は 0.1.0 と同じです。移行するには、古いものの横に次の 2 ファイルと
+2 エントリを追加し、レシピのバージョンを変えます。
 
 ## プラグインルートの準備
 
-`sinter plugin install` は format 1 のプラグインだけを書き込み、`nginx@0.1.0` は
+`sinter plugin install` は format 1 のプラグインだけを書き込み、`nginx@0.1.1` は
 拒否します。Nginx プラグインには validator があり、validator を `trust.toml` で
 attest できるのは利用者本人だけなので、手作業で準備します。
 
 1. [`plugins/first-party/`](https://github.com/hagix9/sinter/tree/main/plugins/first-party)
    から次の 2 ファイルを、1 バイトも変えずにプラグインルートへコピーします
    (モード 0600、所有者は本人)。
-   `catalogs/nginx-0.1.0.catalog.toml` と `plugins/nginx-0.1.0.plugin.toml` です。
+   `catalogs/nginx-0.1.1.catalog.toml` と `plugins/nginx-0.1.1.plugin.toml` です。
    OS プロファイルは Sinter に組み込まれており、プラグインルートには置きません。
 2. `trust.toml` にエントリを追加します (新しく作る `trust.toml` は、1 行目に
    `format = 1` を書きます)。
@@ -47,19 +52,19 @@ attest できるのは利用者本人だけなので、手作業で準備しま�
    ```toml
    [[catalog]]
    id = "nginx"
-   version = "0.1.0"
-   sha256 = "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
+   version = "0.1.1"
+   sha256 = "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51"
    attested_observe = []
    attested_validator = ["check"]
    allowed_mutate = ["reload"]
 
    [[plugin]]
    id = "nginx"
-   version = "0.1.0"
-   sha256 = "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee"
+   version = "0.1.1"
+   sha256 = "c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429"
    ```
 
-3. `sinter plugin verify nginx@0.1.0` で結果を確認します。
+3. `sinter plugin verify nginx@0.1.1` で結果を確認します。
 
 `attested_validator` に `check` を書くと、apply が対象ホストで
 `/usr/sbin/nginx -t -q -c <複製した設定>` を root で実行することを受け入れたことに
@@ -73,7 +78,7 @@ pin と違うときも拒否します。`audit` にはどちらの許可も要�
 ```yaml
 version: 1
 plugins:
-  - { id: nginx, version: 0.1.0 }
+  - { id: nginx, version: 0.1.1 }
 handlers:
   - { id: reload-nginx, type: plugin, plugin: nginx, op: reload }
 resources:
@@ -237,8 +242,9 @@ reload pending の確認には次の既知の限界があります。
 
 ## 検証
 
-Rocky Linux 10.2 aarch64 (ネイティブ仮想化) で、ディストリビューションの
-nginx 1.26.3 と SELinux enforcing の環境で、次のことを測定しました。
+Rocky Linux 10.2 aarch64 (プラグイン 0.1.0) と Rocky Linux 10.3 x86_64
+(2026-12-19) の、どちらもネイティブ仮想化、ディストリビューションの nginx 1.26.3、
+SELinux enforcing の環境で、次のことを測定しました。
 
 - `nginx.install` による `nginx.service` の起動と自動起動の有効化、および変更の
   ない 2 回目の apply

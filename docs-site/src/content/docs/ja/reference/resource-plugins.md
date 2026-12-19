@@ -18,6 +18,7 @@ Sinter v1.17.0 は、公式プラグインを 3 つ（それぞれの catalog �
 | `firewalld` 0.2.0 | `firewalld.service`、`firewalld.port`、`firewalld.port_range`、`firewalld.protocol` | v1.12.0 以降 |
 | `firewalld` 0.3.0 | 0.2.0 のタイプと `firewalld.interface`、`firewalld.source`、`firewalld.zone`、handler の操作 `reload` | v1.15.0 以降 |
 | `nginx` 0.1.0（ファイル形式 2） | `nginx.install`、`nginx.site`、handler の操作 `reload`（Rocky Linux 10 aarch64 のみ） | v1.18.0 以降 |
+| `nginx` 0.1.1（ファイル形式 2） | 0.1.0 と同じ。Rocky Linux 10 x86_64 にも対応 | v1.20.0 以降 |
 | `apache` 0.2.0（ファイル形式 2） | `apache.install`、`apache.vhost`、handler の操作 `reload` | v1.18.0 以降 |
 
 v1.18.0 では、ファイル形式 2 の最初のプラグイン `nginx` 0.1.0 が加わります。

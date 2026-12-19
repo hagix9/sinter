@@ -3,9 +3,9 @@ title: Nginx Plugin
 description: The first-party Nginx plugin (format 2) installs nginx and manages Sinter-owned server files in conf.d. Each file is validated with nginx -t on a staged copy, published atomically and reloaded only when it changed, and the reload is confirmed by an effect probe.
 ---
 
-*New in v1.18.0.*
+*New in v1.18.0; plugin 0.1.1 from v1.20.0.*
 
-The first-party `nginx` plugin 0.1.0 adds two resource types:
+The first-party `nginx` plugin 0.1.1 adds two resource types:
 
 | Type | What it manages |
 |------|-----------------|
@@ -19,27 +19,32 @@ handler).
 
 ## Supported systems
 
-Only the combination measured on a real host is supported:
+Only the combinations measured on a real host are supported:
 
 | OS | Architecture | nginx | SELinux |
 |----|--------------|-------|---------|
 | Rocky Linux 10 | aarch64 | the distribution package (1.26.3) | enforcing |
+| Rocky Linux 10 | x86_64 (plugin 0.1.1) | the distribution package (1.26.3) | enforcing |
 
 On any other OS, version or architecture, both types refuse the resource with
 `os_unsupported` before anything runs. This includes Rocky Linux 9, RHEL,
-AlmaLinux, Ubuntu and x86_64, which are not measured yet. Sinter never
-installs nginx from another repository.
+AlmaLinux and Ubuntu, which are not measured yet. Sinter never installs nginx
+from another repository.
+
+Plugin 0.1.0 (v1.18.0) stays available and unchanged; it supports aarch64 only.
+0.1.1 has the same types and operations. To move to it, add the two files and
+the two entries below beside the old ones and change the version in the recipe.
 
 ## Set up the plugin root
 
 `sinter plugin install` writes format-1 plugins only, and refuses
-`nginx@0.1.0`. The Nginx plugin has a validator, and only you can attest a
+`nginx@0.1.1`. The Nginx plugin has a validator, and only you can attest a
 validator in `trust.toml`, so you set it up by hand:
 
 1. Copy these two files from
    [`plugins/first-party/`](https://github.com/hagix9/sinter/tree/main/plugins/first-party)
    into the plugin root without changing a byte (mode 0600, owned by you):
-   `catalogs/nginx-0.1.0.catalog.toml` and `plugins/nginx-0.1.0.plugin.toml`.
+   `catalogs/nginx-0.1.1.catalog.toml` and `plugins/nginx-0.1.1.plugin.toml`.
    The OS profile is compiled into Sinter and does not go in the plugin root.
 2. Add the entries to `trust.toml` (a new `trust.toml` starts with the line
    `format = 1`):
@@ -47,19 +52,19 @@ validator in `trust.toml`, so you set it up by hand:
    ```toml
    [[catalog]]
    id = "nginx"
-   version = "0.1.0"
-   sha256 = "88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b"
+   version = "0.1.1"
+   sha256 = "d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51"
    attested_observe = []
    attested_validator = ["check"]
    allowed_mutate = ["reload"]
 
    [[plugin]]
    id = "nginx"
-   version = "0.1.0"
-   sha256 = "6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee"
+   version = "0.1.1"
+   sha256 = "c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429"
    ```
 
-3. Check the result with `sinter plugin verify nginx@0.1.0`.
+3. Check the result with `sinter plugin verify nginx@0.1.1`.
 
 When you list `check` in `attested_validator`, you accept that apply runs
 `/usr/sbin/nginx -t -q -c <staged copy>` as root on the target. The staged
@@ -74,7 +79,7 @@ permission.
 ```yaml
 version: 1
 plugins:
-  - { id: nginx, version: 0.1.0 }
+  - { id: nginx, version: 0.1.1 }
 handlers:
   - { id: reload-nginx, type: plugin, plugin: nginx, op: reload }
 resources:
@@ -247,8 +252,9 @@ The reload-pending check has known limits:
 
 ## Verification
 
-Measured on Rocky Linux 10.2 aarch64 (native virtualization), with the
-distribution's nginx 1.26.3 and SELinux enforcing:
+Measured on Rocky Linux 10.2 aarch64 (plugin 0.1.0) and on Rocky Linux 10.3
+x86_64 (2026-12-19), both with native virtualization, the distribution's nginx
+1.26.3 and SELinux enforcing:
 
 - `nginx.install` starting and enabling `nginx.service`, and a second apply
   with no change;

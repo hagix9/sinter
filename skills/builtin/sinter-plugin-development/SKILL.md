@@ -151,6 +151,7 @@ choose permissions.
 | Plugin | Types | Supported targets (measured) |
 |---|---|---|
 | `nginx` 0.1.0 | `nginx.install`, `nginx.site` (`conf.d/sinter-<name>.conf`); `plugin` handler `reload` | Rocky Linux 10 aarch64 only |
+| `nginx` 0.1.1 (v1.20.0+) | the same as 0.1.0 | Rocky Linux 10 aarch64 and x86_64 |
 | `apache` 0.2.0 | `apache.install`, `apache.vhost` (`sinter-<name>.conf`); `plugin` handler `reload` | Rocky Linux / AlmaLinux 9 and 10 x86_64, Rocky Linux 10 aarch64, Ubuntu 24.04 / 26.04 x86_64 |
 
 Every other OS, version or architecture is `os_unsupported` before anything

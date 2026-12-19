@@ -3143,6 +3143,8 @@ Restore (OD-P4, plugin-platform §6.3 step 11, §6.9). After `reload_failed`, `r
 
 Nginx 0.1.0 (`plugins/first-party/`, registered in `FIRST_PARTY_CATALOGS`, `FIRST_PARTY_PLUGINS_V2`, `FIRST_PARTY_DATA` and the bundle). Catalog: `check` (validator, `/usr/sbin/nginx -t -q -c {staged_root_conf}`, exit 0 = ok) and `reload` (mutate, handler, `/usr/bin/systemctl reload -- nginx.service`, exit 0 = ok). Types: `nginx.install` (expansion: package and service via `{os.*}`) and `nginx.site` (config, `conf.d/sinter-<name>.conf`, 0644). Profile `el10`: Rocky Linux 10, aarch64 only; every other target is `os_unsupported`. `sinter plugin install` refuses format-2 plugins (it never writes `attested_validator`); `list` shows format 2 and the type names; `describe` reads the embedded format-2 file.
 
+Nginx 0.1.1 (v1.20.0 NR-13): the catalog operations, types and fields of 0.1.0 unchanged; profile `el10` admits Rocky Linux 10 x86_64 as well (measured 2026-12-19 on Rocky Linux 10.3 x86_64, SELinux enforcing). 0.1.0 keeps its bytes, digests and aarch64-only profile, and both may be pinned in one trust file; a recipe enables one of them.
+
 Not in P3: starting a stopped service after a restore (no start operation is registered), TLS, `location`/proxy directives, other distributions and architectures (OD-P10, not measured), Apache (P4), MCP/Tunnel exposure (refused).
 
 38.20 The Apache plugin (v1.18.0 P4, P4-R1)

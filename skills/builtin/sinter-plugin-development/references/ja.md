@@ -138,6 +138,7 @@ sinter plugin remove firewalld@0.3.0
 | プラグイン | タイプ | 対応するターゲット（実測済み） |
 |---|---|---|
 | `nginx` 0.1.0 | `nginx.install`、`nginx.site`（`conf.d/sinter-<name>.conf`）、`plugin` ハンドラ `reload` | Rocky Linux 10 aarch64 のみ |
+| `nginx` 0.1.1（v1.20.0 以降） | 0.1.0 と同じ | Rocky Linux 10 の aarch64 と x86_64 |
 | `apache` 0.2.0 | `apache.install`、`apache.vhost`（`sinter-<name>.conf`）、`plugin` ハンドラ `reload` | Rocky Linux / AlmaLinux 9、10 の x86_64、Rocky Linux 10 aarch64、Ubuntu 24.04 / 26.04 の x86_64 |
 
 それ以外の OS、バージョン、アーキテクチャは、何かを実行する前に

@@ -19,6 +19,7 @@ Sinter v1.17.0 carries three first-party plugins, each with its catalog:
 | `firewalld` 0.2.0 | `firewalld.service`, `firewalld.port`, `firewalld.port_range`, `firewalld.protocol` | v1.12.0 and later |
 | `firewalld` 0.3.0 | the 0.2.0 types and `firewalld.interface`, `firewalld.source`, `firewalld.zone`; handler operation `reload` | v1.15.0 and later |
 | `nginx` 0.1.0 (file format 2) | `nginx.install`, `nginx.site`; handler operation `reload` (Rocky Linux 10 aarch64 only) | v1.18.0 and later |
+| `nginx` 0.1.1 (file format 2) | the same as 0.1.0, also on Rocky Linux 10 x86_64 | v1.20.0 and later |
 | `apache` 0.2.0 (file format 2) | `apache.install`, `apache.vhost`; handler operation `reload` | v1.18.0 and later |
 
 v1.18.0 adds `nginx` 0.1.0, the first plugin in file format 2:

@@ -10,6 +10,8 @@ All notable changes to Sinter are documented in this file.
 - `depends_on` may name a loop: the resource then depends on every instance, also with `allow_skipped`. A loop without items counts as satisfied and is reported in a warning. At most 65,536 dependencies may come from loop ids in one recipe.
 - Official recipes: many directories and services from one list (YAML and TOML), an additional time source for chrony, an rsyslog drop-in and a logrotate rule (existing resource types only; measured on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 x86_64, not on RHEL or AlmaLinux).
 
+- First-party plugin nginx 0.1.1: 0.1.0 with Rocky Linux 10 x86_64 in its OS profile (measured on a real host with SELinux enforcing). Types and operations are the same; 0.1.0 is unchanged and stays available. The new files are pinned by hand, as for 0.1.0.
+
 ### Changed
 
 - The values that loop items and variables give are checked when the recipe is loaded. A recipe with a misspelt `state`, a missing item key, an empty `owner` or a value of the wrong type is refused with exit 2 before any host is contacted, and up to 20 problems are listed together. Before, the run failed at that resource. A recipe that could run is not affected; a resource whose `when` is false in every run is not judged. A recipe too large for these checks is still accepted; `validate` then warns `static_checks_deferred` with the number of resources that only `plan` and `apply` check.

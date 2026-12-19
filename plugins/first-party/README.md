@@ -21,12 +21,15 @@ and a new registry entry.
 | `plugins/firewalld-0.3.0.plugin.toml` | `df3a558edef094e7d4ca8200cc6f7d1b03d392e81b06bde12a1324f8c74ff215` |
 | `catalogs/nginx-0.1.0.catalog.toml` | `88be279f36b8c29a536f13a21b9fcb531606292f6725e4671be9c5095854be2b` |
 | `plugins/nginx-0.1.0.plugin.toml` | `6e7ad077b42f2e364fa183dd8ea4608501d1fc8116d82e98d9ab0897294190ee` |
+| `catalogs/nginx-0.1.1.catalog.toml` | `d617ef18021b364a1dc61b8f88cd788aa3c53f459737314a2209b74c52e8cc51` |
+| `plugins/nginx-0.1.1.plugin.toml` | `c41f4d3d63aa8d3d1c038daa92bb13888556a7404f79363097c95edb7e2fa429` |
 | `catalogs/apache-0.2.0.catalog.toml` | `c2276edc02df87b2cdcd101acfc2a3ff8a9775cc7cd7a84ebde063c92e0a5b96` |
 | `plugins/apache-0.2.0.plugin.toml` | `661a1c7fa81bd50010b570c86bbc81f3d2ba830240bb45e15a170a52ee27c2b9` |
 
-The registry has five entries: firewalld 0.1.0, 0.2.0 and 0.3.0 (plugin
+The registry has six entries: firewalld 0.1.0, 0.2.0 and 0.3.0 (plugin
 file format 1), and, from v1.18.0, nginx 0.1.0 and apache 0.2.0 (plugin file
-format 2). The firewalld versions can be pinned in the same trust file; a
+format 2), and, from v1.20.0, nginx 0.1.1 (0.1.0 with Rocky Linux 10 x86_64 in
+its OS profile; the operations and types are the same). The firewalld versions can be pinned in the same trust file; a
 recipe enables one of them (each plugin id at most once per run). firewalld
 0.1.0 is available from Sinter v1.9.0 (published 2026-11-04), firewalld 0.2.0
 from v1.12.0 (published 2026-11-12) and firewalld 0.3.0 from v1.15.0.
