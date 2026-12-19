@@ -410,7 +410,9 @@ pub(crate) fn keyscan_decision(
 /// admits an unmeasured architecture. The gate works per major version:
 /// another minor of a measured major (for example 10.0 or a later 10.x) is
 /// admitted without its own measurement (MIG-R1 audit C-06, a documented
-/// assumption; formal acceptance measures the RC's minor). Widening the
+/// assumption; formal acceptance measures the RC's minor). An entry with a
+/// dot (Ubuntu `24.04`) admits that release only: 24.10 is another system
+/// (v1.20.0). Widening the
 /// list is a code change
 /// made only with the real-host evidence of that environment (F-06 matrix).
 pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[
@@ -475,15 +477,33 @@ pub(crate) fn measured_env(
                 .to_string(),
         );
     }
+    // An entry with a dot (Ubuntu `24.04`) names that release only.
+    let version_listed = |v: &str| match v.contains('.') {
+        true => {
+            os_version == v
+                || os_version
+                    .strip_prefix(v)
+                    .is_some_and(|r| r.starts_with('.'))
+        }
+        false => v == major,
+    };
     if measured
         .iter()
-        .any(|(i, v, a)| *i == os_id && *v == major && *a == arch)
+        .any(|(i, v, a)| *i == os_id && version_listed(v) && *a == arch)
     {
         Ok(())
     } else {
+        // Where the list names a full version, the refusal shows it too.
+        let shown = match measured
+            .iter()
+            .any(|(i, v, _)| *i == os_id && v.contains('.'))
+        {
+            true => os_version,
+            false => major,
+        };
         Err(format!(
             "{} {} on {} has not been measured for this feature",
-            os_id, major, arch
+            os_id, shown, arch
         ))
     }
 }

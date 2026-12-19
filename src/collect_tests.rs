@@ -2528,6 +2528,25 @@ fn mig_r1_unmeasured_environments_are_refused() {
     }
 }
 
+/// v1.20.0: an entry with a dot admits that release and its point releases,
+/// nothing else of the same major version.
+#[test]
+fn a_full_version_entry_admits_that_release_only() {
+    use super::measured_env;
+    let l: &[(&str, &str, &str)] = &[("ubuntu", "24.04", "x86_64"), ("rocky", "10", "x86_64")];
+    for v in ["24.04", "24.04.5"] {
+        assert!(measured_env(l, "ubuntu", v, "x86_64").is_ok(), "{v}");
+    }
+    for v in ["24", "24.10", "24.0", "24.040", "26.04", "4.04"] {
+        assert!(measured_env(l, "ubuntu", v, "x86_64").is_err(), "{v}");
+    }
+    assert!(measured_env(l, "ubuntu", "24.04", "aarch64").is_err());
+    assert!(measured_env(l, "rocky", "10.9", "x86_64").is_ok());
+    assert!(measured_env(l, "ubuntu", "24.10", "x86_64")
+        .unwrap_err()
+        .starts_with("ubuntu 24.10 on x86_64"));
+}
+
 /// Approved condition 5: the measured-environment wording is derived from
 /// the list; the current lists give the text the refusals showed before, and
 /// a further tuple would appear without a wording change.

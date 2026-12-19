@@ -110,6 +110,13 @@ class Report(Base):
         self.assertEqual(plugin["platforms"]["RHEL 10"], "refused")
         self.assertEqual(sorted(r["flags"]), sorted([collect["feature"], rpm["feature"]]))
 
+    def test_an_entry_with_a_dot_names_one_release(self):
+        row = README.replace("| RHEL 10 |", "| Ubuntu 26.04 LTS | amd64 | apt | Supported |\n| RHEL 10 |")
+        _, f = self.report(readme=row, fence='("ubuntu", "24.04", "x86_64"), ("rocky", "10", "x86_64")')
+        p = f["password_locked / password_aging expiry fence"]["platforms"]
+        self.assertEqual(p, {"Ubuntu 24.04 LTS": "usable", "Ubuntu 26.04 LTS": "refused",
+                             "Rocky Linux 10": "usable", "RHEL 10": "refused"})
+
     def test_aarch64_only_plugin_is_flagged(self):
         _, f = self.report(profiles={"demo-0.1.0.profile.toml": PROFILE.replace("ARCH", '"aarch64"')})
         self.assertEqual(f["plugin demo 0.1.0 (OS profiles)"]["flag"], "no-released-arch")

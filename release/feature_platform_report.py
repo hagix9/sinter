@@ -170,7 +170,8 @@ def build(repo, arch_label):
         def ok(p, tuples=tuples):
             _, os_id, _, ver, _, _ = p
             major = (ver or "").split(".")[0]
-            return any(t == (os_id, major, arch) for t in tuples)
+            # An entry with a dot (Ubuntu 24.04) names that release, another one a major version.
+            return any(t[0] == os_id and t[1] in (major, ver) and t[2] == arch for t in tuples)
         features.append({"feature": label, "source": f"{rel} {const}",
                          "allow_list": ["%s %s %s" % t for t in tuples],
                          "families": fam, "usable": ok,
