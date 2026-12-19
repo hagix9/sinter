@@ -2492,7 +2492,7 @@ fn mig_r1_unmeasured_environments_are_refused() {
     assert!(measured_env(COLLECT_MEASURED, "rocky", "10", "aarch64").is_ok());
     // v1.20.0 NR-12: each x86_64 tuple was measured on its own; both lists
     // are exactly these.
-    const X86: &[(&str, &str)] = &[("rocky", "10"), ("ubuntu", "26.04")];
+    const X86: &[(&str, &str)] = &[("rocky", "10"), ("ubuntu", "26.04"), ("ubuntu", "24.04")];
     let all: Vec<_> = std::iter::once(("rocky", "10", "aarch64"))
         .chain(X86.iter().map(|(i, v)| (*i, *v, "x86_64")))
         .collect();
@@ -2573,11 +2573,11 @@ fn a_full_version_entry_admits_that_release_only() {
 fn measured_env_text_is_derived_from_the_list() {
     assert_eq!(
         measured_env_text(COLLECT_MEASURED),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64"
     );
     assert_eq!(
         measured_env_text(crate::accounts::FENCE_MEASURED_OS),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64"
     );
     assert_eq!(
         measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),
