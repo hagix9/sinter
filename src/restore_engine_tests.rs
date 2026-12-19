@@ -1294,39 +1294,41 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
             AGING
         ),
     );
-    let t = FakeTarget::ubuntu2404()
+    let mut t = FakeTarget::ubuntu2404()
         .with_fake_fs()
         .with_group("app", 990)
         .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
         .with_executable("/usr/bin/chage")
         .with_executable("/usr/sbin/usermod")
         .with_shadow("app", &sha(2));
+    t.arch = "aarch64".into();
     refused(&fx, &r, Mode::Plan, &t, "not measured");
     refused(&fx, &r, Mode::Apply, &t, "not measured");
     // The measured list in the refusal is derived from FENCE_MEASURED_OS;
-    // with the current list the text is unchanged.
+    // collect_tests pins the text of the current list.
     refused(
         &fx,
         &r,
         Mode::Plan,
         &t,
-        "password_locked/password_aging are supported only where the chage and usermod -L forms were measured (Rocky Linux 10 aarch64); this platform is not measured: ubuntu 24 on x86_64 has not been measured for this feature",
+        &format!("password_locked/password_aging are supported only where the chage and usermod -L forms were measured ({}); this platform is not measured: ubuntu 24 on aarch64 has not been measured for this feature", crate::collect::measured_env_text(crate::accounts::FENCE_MEASURED_OS)),
     );
     assert!(calls(&t).is_empty());
-    // MIG-R1 F-36: Rocky 10 on an unmeasured architecture (x86_64).
-    let t = FakeTarget::rocky10()
+    // MIG-R1 F-36: Rocky 10 on an unmeasured architecture.
+    let mut t = FakeTarget::rocky10()
         .with_fake_fs()
         .with_group("app", 990)
         .with_user("app", 990, 990, "/home/app", "/usr/sbin/nologin")
         .with_executable("/usr/bin/chage")
         .with_executable("/usr/sbin/usermod")
         .with_shadow("app", &sha(2));
+    t.arch = "ppc64le".into();
     refused(
         &fx,
         &r,
         Mode::Plan,
         &t,
-        "rocky 10 on x86_64 has not been measured",
+        "rocky 10 on ppc64le has not been measured",
     );
     refused(&fx, &r, Mode::Apply, &t, "not measured");
     assert!(calls(&t).is_empty());

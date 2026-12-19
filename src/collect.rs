@@ -413,7 +413,11 @@ pub(crate) fn keyscan_decision(
 /// assumption; formal acceptance measures the RC's minor). Widening the
 /// list is a code change
 /// made only with the real-host evidence of that environment (F-06 matrix).
-pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
+pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[
+    ("rocky", "10", "aarch64"),
+    // v1.20.0 NR-12, 2026-12-19, Rocky Linux 10.3
+    ("rocky", "10", "x86_64"),
+];
 
 /// The measured environments of `measured` for a message, derived from the
 /// list itself so that adding a tuple needs no wording change (V19-MIG,

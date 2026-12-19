@@ -479,7 +479,11 @@ fn validate_password_fence_literals(
 /// unlocked and resets the last-change day (hence steps 3 and 4), and
 /// `chage -E 1` denies publickey SSH and NOPASSWD sudo at the PAM account
 /// stage.
-pub(crate) const FENCE_MEASURED_OS: &[(&str, &str, &str)] = &[("rocky", "10", "aarch64")];
+pub(crate) const FENCE_MEASURED_OS: &[(&str, &str, &str)] = &[
+    ("rocky", "10", "aarch64"),
+    // v1.20.0 NR-12, 2026-12-19, Rocky Linux 10.3
+    ("rocky", "10", "x86_64"),
+];
 
 /// The fixed refusal of the expiry fence for the connection account, the
 /// `--sudo` invoker, uid 0 or an undeterminable connection account (design

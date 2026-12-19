@@ -2471,8 +2471,20 @@ fn mig_r1_unmeasured_environments_are_refused() {
     use super::{measured_env, COLLECT_MEASURED};
     assert!(measured_env(COLLECT_MEASURED, "rocky", "10.2", "aarch64").is_ok());
     assert!(measured_env(COLLECT_MEASURED, "rocky", "10", "aarch64").is_ok());
+    // v1.20.0 NR-12: each x86_64 tuple was measured on its own; both lists
+    // are exactly these.
+    const X86: &[(&str, &str)] = &[("rocky", "10")];
+    let all: Vec<_> = std::iter::once(("rocky", "10", "aarch64"))
+        .chain(X86.iter().map(|(i, v)| (*i, *v, "x86_64")))
+        .collect();
+    assert_eq!(COLLECT_MEASURED, all);
+    assert_eq!(crate::accounts::FENCE_MEASURED_OS, all);
+    assert!(measured_env(COLLECT_MEASURED, "rocky", "10.3", "x86_64").is_ok());
     for (id, v, a) in [
-        ("rocky", "10.2", "x86_64"),
+        ("rocky", "10.2", "ppc64le"),
+        ("rocky", "8.10", "x86_64"),
+        ("rhel", "10.3", "x86_64"),
+        ("debian", "13", "x86_64"),
         ("rocky", "9.6", "aarch64"),
         ("almalinux", "10.0", "aarch64"),
         ("ubuntu", "24.04", "aarch64"),
@@ -2492,7 +2504,7 @@ fn mig_r1_unmeasured_environments_are_refused() {
     let (_g, r, _d, out) = setup();
     for mode in [SecretsMode::Encrypt, SecretsMode::Preview] {
         let mut t = host();
-        t.arch = "x86_64".to_string();
+        t.arch = "ppc64le".to_string();
         let mut cfg = config(&["/srv/app"], &[], &out, &r);
         cfg.mode = mode;
         if mode == SecretsMode::Preview {
@@ -2523,11 +2535,11 @@ fn mig_r1_unmeasured_environments_are_refused() {
 fn measured_env_text_is_derived_from_the_list() {
     assert_eq!(
         measured_env_text(COLLECT_MEASURED),
-        "Rocky Linux 10 aarch64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64"
     );
     assert_eq!(
         measured_env_text(crate::accounts::FENCE_MEASURED_OS),
-        "Rocky Linux 10 aarch64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64"
     );
     assert_eq!(
         measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),
