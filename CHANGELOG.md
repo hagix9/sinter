@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-19
+
 ### Added
 
 - `mode` of `file`, `directory`, `template`, `ini_file` and `file_merge` may be an expression of the loop item and of variables (`"{{ item.mode ?? '0644' }}"`). It is resolved and checked before connecting and bound to an approval. Through the tunnel only a literal mode is accepted, as before.
@@ -22,6 +24,12 @@ All notable changes to Sinter are documented in this file.
 ### Fixed
 
 - Documentation: fields released in v1.18.0 and v1.19.0 were still marked "not released".
+
+### Known limitations
+
+- The released artifact is x86_64 only. Encrypted collection and the expiry fence are refused on RHEL 9 / 10 and on every other system that is not measured.
+- Red Hat family `package-config` discovery and the package list of `discover` stay refused on every platform: when measured, the `dnf` queries they need changed files on the host.
+- nginx 0.1.0 is still refused on x86_64; use 0.1.1 on Rocky Linux 10 x86_64. No other operating system is in its x86_64 profile.
 
 ## [1.19.0] - 2026-12-16
 
