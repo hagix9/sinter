@@ -39,7 +39,7 @@
 #                         by the controller from static.rust-lang.org; the VM
 #                         checks the binary against it and the published file)
 #   SINTER_LG_COMPARE_ELF optional local ELF compared (informational) by the build record
-#   Sizes:    SINTER_LG_GATE_CPUS (4) SINTER_LG_GATE_MEM_GIB (6) SINTER_LG_GATE_DISK_GIB (40)
+#   Sizes:    SINTER_LG_GATE_CPUS (4) SINTER_LG_GATE_MEM_GIB (6) SINTER_LG_GATE_DISK_GIB (60)
 #             SINTER_LG_BUILD_CPUS (4) SINTER_LG_BUILD_MEM_GIB (4) SINTER_LG_BUILD_DISK_GIB (30)
 #   SINTER_LG_GATE_SWAP_GIB (0)  a swap file of that size on the gate VM before the preparation
 #   SINTER_LG_GATE_STEPS  optional comma-separated gate steps: only those run (verdict PASS-SELECTED; the
@@ -401,6 +401,12 @@ p_guestcheck() { # the same for the new guest, with a unit started the way the s
   return "${PIPESTATUS[0]}"
 }
 
+gate_disk() { # the gate disk and swap, checked before any VM ("Gate disk" in release/local-gate/README.md)
+  GDISK=${SINTER_LG_GATE_DISK_GIB:-60}; SWAPG=${SINTER_LG_GATE_SWAP_GIB:-0}
+  printf '%s %s' "$GDISK" "$SWAPG" | grep -Eq '^[1-9][0-9] ([0-9]|1[0-6])$' && [ "$GDISK" -le 60 ] && [ $(( GDISK - SWAPG )) -ge 53 ]
+}
+GDISK_RULE="SINTER_LG_GATE_DISK_GIB must be at most 60 and at least 53 plus SINTER_LG_GATE_SWAP_GIB"
+
 # ============================================================================
 # main
 # ============================================================================
@@ -413,6 +419,7 @@ gate | build)
   while [ $# -gt 0 ]; do case $1 in --label) LABEL=${2:-}; shift 2 ;; *) die "unknown option $1" ;; esac; done
   [ -z "$LABEL" ] || printf '%s' "$LABEL" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || die "label must be [a-z0-9][a-z0-9-]{0,39}"
   [ "$KIND" = gate ] || printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "version must be X.Y.Z"
+  [ "$KIND" = build ] || gate_disk || die "$GDISK_RULE" 2
   load_settings
   REPO=${SINTER_LG_REPO:-$TOOLS_REPO}
   [ -n "$REPO" ] || die "no repository (set SINTER_LG_REPO)" 2
@@ -480,8 +487,10 @@ if ! done_p source; then phase source; make_source || fail INFRA_FAILURE 3 "sour
 if ! done_p payload; then phase payload; make_payload || fail INFRA_FAILURE 3 "payload"; mark_done payload; fi
 if [ "$(state_get PREFLIGHT_ONLY)" = 1 ]; then finish PREFLIGHT-PASS 0; fi   # no VM was made
 if [ "$KIND" = gate ]; then
-  UPARGS=(gate "$IMG" "$ISHA" "${SINTER_LG_GATE_CPUS:-4}" "${SINTER_LG_GATE_MEM_GIB:-6}" "${SINTER_LG_GATE_DISK_GIB:-40}")
-  SPACE=(21474836480 32212254720 53687091200)   # >= 20 GiB free on a 30-50 GiB root
+  gate_disk || fail INFRA_FAILURE 3 "$GDISK_RULE"
+  UPARGS=(gate "$IMG" "$ISHA" "${SINTER_LG_GATE_CPUS:-4}" "${SINTER_LG_GATE_MEM_GIB:-6}" "$GDISK")
+  # >= 48 GiB free (and the swap file) on a 50-60 GiB root: a whole gate writes 36 GiB and its own tests want 10 GiB left
+  SPACE=($(( (48 + SWAPG) * 1073741824 )) 53687091200 64424509440)
 else
   UPARGS=(build "$IMG" "$ISHA" "${SINTER_LG_BUILD_CPUS:-4}" "${SINTER_LG_BUILD_MEM_GIB:-4}" "${SINTER_LG_BUILD_DISK_GIB:-30}")
   SPACE=(10737418240 21474836480 42949672960)   # >= 10 GiB free on a 20-40 GiB root

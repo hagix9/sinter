@@ -47,7 +47,10 @@ if "@127.0.0.1" not in args[-2]: local(cmd)
 if cmd == "hostname -s": out("lima-inst\n")
 if cmd == "echo $HOME": out("/home/g\n")
 if "MARK-OK" in cmd: out("MARK-OK\n")
-if "SPACE-OK" in cmd: out("SPACE-OK\n")
+if "SPACE-OK" in cmd:   # the controller's own comparison, on the sizes of the scenario (else of a real 60 GiB gate guest, or a 30 GiB builder)
+    size = sc.get("root", "ext4 61285326848 59553325056" if "64424509440" in cmd else "xfs 32212254720 30000000000")
+    cmd = cmd.replace("df -B1 --output=fstype,size,avail,target /", "printf 'h\\n%s %s %s /\\n' " + size)
+    local(cmd.split("; for p in")[0] + "; echo SPACE-OK")
 if "UNPACK-OK" in cmd: out("UNPACK-OK\n")
 if cmd.startswith("umask 077; cat >"): sys.stdin.buffer.read(); out("")
 if "boot_id" in cmd:
@@ -103,7 +106,8 @@ STUB_DRIVER = r'''#!/bin/bash
 set -u
 if [ "$1" = up ]; then
   d="$2/lima-runs/r1"; mkdir -p "$d/key"; echo k > "$d/key/id"; echo h > "$d/known_hosts"
-  printf 'PORT=60022\nGUSER=g\nINST=inst\nFINAL=UP\n' > "$d/state.env"; echo UP > "$d/lima-result"; echo "up" >> "$FAKE_LOG"
+  printf 'PORT=60022\nGUSER=g\nINST=inst\nFINAL=UP\n' > "$d/state.env"; echo UP > "$d/lima-result"
+  printf 'up\nup-disk %s %s\n' "$SINTER_LIMA_DISK_GIB" "$SINTER_LIMA_MIN_FREE_GIB" >> "$FAKE_LOG"
 else echo DOWN > "$2/lima-result"; printf 'vm-deleted\n' >> "$FAKE_LOG"; fi
 '''
 
@@ -395,6 +399,47 @@ class Controller(Base):
         self.assertIn("PREFLIGHT unit-output FAIL", self.rd("guest-preflight.txt"))
         with open(self.log) as f:
             self.assertNotIn("lg-step.sh' start", f.read())
+
+    def test_a_gate_disk_outside_the_limits_is_refused_before_any_vm(self):
+        for disk, swap in (("61", "0"), ("100", "0"), ("52", "0"), ("40", "0"), ("9", "0"), ("060", "0"), ("60G", "0"), ("-60", "0"),
+                           ("60 0", "0"), ("60\n61", "0"), ("$(id)", "0"), ("60", "8"), ("54", "2"), ("60", "17"), ("60", "x")):
+            for mode in (("gate",), ("preflight", "gate")):
+                with self.subTest(disk=disk, swap=swap, mode=mode):
+                    env = {"SINTER_LG_GATE_DISK_GIB": disk, "SINTER_LG_GATE_SWAP_GIB": swap}
+                    self.assertEqual(self.go(*mode, env=env), 2)
+                    self.assertEqual(self.rundir, "")   # no run directory, so no VM, no lock and nothing to clean up
+        with open(self.log) as f:
+            self.assertEqual(f.read(), "")
+        # the build has its own sizes
+        self.assertEqual(self.go("preflight", "build", "1.20.0", env={"SINTER_LG_GATE_DISK_GIB": "61"}), 0)
+
+    def test_the_gate_disk_the_driver_is_asked_for(self):
+        self.collected()
+        for i, (disk, swap, want) in enumerate(((None, None, "60 80"), ("60", "7", "60 80"), ("53", "0", "53 73"))):
+            env = {k: v for k, v in (("SINTER_LG_GATE_DISK_GIB", disk), ("SINTER_LG_GATE_SWAP_GIB", swap)) if v}
+            if os.path.exists(os.path.join(self.groot, "boots")):
+                os.unlink(os.path.join(self.groot, "boots"))
+            self.go("gate", out=f"d{i}", env=env)
+            with open(self.log) as f:
+                self.assertEqual(re.findall(r"^up-disk (.*)$", f.read(), re.M)[-1], want)
+            self.assertIn("SPACE-OK", self.rd("space.txt"))
+
+    def test_the_space_of_the_gate_guest_at_its_limits(self):
+        g = 1024 ** 3
+        low, size = "SPACE-LOW", "SPACE-CONFIG size"
+        for i, (root, swap, want) in enumerate((
+                (f"ext4 {60 * g} {48 * g}", "0", None), (f"xfs {50 * g} {48 * g}", "0", None),
+                (f"ext4 {60 * g + 1} {50 * g}", "0", size), (f"ext4 {50 * g - 1} {49 * g}", "0", size),
+                (f"ext4 {60 * g} {48 * g - 1}", "0", low), (f"ext4 {60 * g} {55 * g - 1}", "7", low),
+                (f"ext4 {60 * g} {55 * g}", "7", None), (f"btrfs {60 * g} {50 * g}", "0", "SPACE-CONFIG"))):
+            with self.subTest(root=root, swap=swap):
+                open(self.log, "w").close()
+                # a later step ends the run where the space check passed
+                self.scenario(root=root, unit="denied")
+                self.assertEqual(self.go("gate", out=f"s{i}", env={"SINTER_LG_GATE_SWAP_GIB": swap}), 3)
+                self.assertIn("REASON=" + ("space check" if want else "guest preflight"), self.rd("state.env"))
+                self.assertIn(want or "SPACE-OK", self.rd("space.txt").splitlines())
+                self.assertEqual(self.vm(), (True, True))   # made, judged, and deleted again
 
     def collected(self, text="log\n"):
         import hashlib
