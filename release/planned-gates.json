@@ -1,51 +1,16 @@
 {
  "schema": "sinter-planned-gates/1",
- "release": "1.19.0",
+ "release": "1.20.0",
  "about": "Gates that a design, the phase plan or an Owner decision says must be done before the RC or before publication (V19-REL-13). Add an entry when such a statement is made, not when the gate ledger is written. release/check_gate_plan.py checks that the release gate ledger has a row for every entry and that the row is closed by the stage named in 'before'. Removing an entry needs the same review as the statement that created it.",
  "gates": [
-  {
-   "id": "PG-1190-01",
-   "title": "measured-environment allow-lists (COLLECT_MEASURED, FENCE_MEASURED_OS, RPM_FORM_MEASURED, first-party plugin OS profiles) compared with the supported-OS table, the measurement evidence, CHANGELOG and the Owner's decisions",
-   "before": "rc",
-   "kind": "feature-report",
-   "runbook": "release/feature_platform_report.py",
-   "sources": ["V19-REL-13", "V19-MIG-01", "V19-PLG-01", "OD-18", "V1190-PLATFORM-AND-HOST-PLAN.md section 4.3 item 8"]
-  },
-  {
-   "id": "PG-1190-02",
-   "title": "RHEL 9/10 acceptance path decided and done (real-host acceptance, or a new time-limited Owner exception; the v1.18.1 exception is not inherited)",
-   "before": "rc",
-   "kind": "record",
-   "sources": ["V19-TST-01", "OD-5", "V1190-PRIORITY-AND-PHASE-PLAN.md series D (TST-01 before the RC)"]
-  },
-  {
-   "id": "PG-1190-03",
-   "title": "acceptance kit mock regression required before the next formal acceptance",
-   "before": "rc",
-   "kind": "record",
-   "sources": ["V19-TST-03", "V1190-PRIORITY-AND-PHASE-PLAN.md series D (TST-03 before the RC)"]
-  },
-  {
-   "id": "PG-1190-04",
-   "title": "every release/verify-local.sh step on Linux (no step left as an exception without an Owner decision)",
-   "before": "rc",
-   "kind": "record",
-   "sources": ["V19-TST-04", "V1190-PRIORITY-AND-PHASE-PLAN.md series D (TST-04 before the RC)"]
-  },
-  {
-   "id": "PG-1190-05",
-   "title": "dependency advisories pass for every lockfile (release/osv-scan.sh), with no exception extended without an Owner decision (RUSTSEC-2026-0374 review 2027-01-24, expiry 2027-01-31)",
-   "before": "publication",
-   "kind": "record",
-   "runbook": "osv-scanner",
-   "sources": ["V19-SEC-01", "V19-SEC-03", "OD-2", "OD-4"]
-  },
-  {
-   "id": "PG-1190-06",
-   "title": "documentation site of D passes the image check against the public image ledger (new placements approved by the Owner first)",
-   "before": "publication",
-   "kind": "record",
-   "sources": ["V19-REL-04", "V19-REL-07", "OD-8"]
-  }
+  {"id": "PG-1200-01", "title": "measured-environment allow-lists (COLLECT_MEASURED, FENCE_MEASURED_OS, RPM_FORM_MEASURED, first-party plugin OS profiles) compared with the supported-OS table, the measurement evidence, CHANGELOG and the Owner's decisions; RHEL stays refused, the RPM forms stay refused", "before": "rc", "kind": "feature-report", "runbook": "release/feature_platform_report.py", "sources": ["V19-REL-13", "NR-12", "NR-13", "NR-14"]},
+  {"id": "PG-1200-02", "title": "acceptance kit and KVM gate kit mock regression passed before the formal gate and acceptance", "before": "rc", "kind": "record", "sources": ["V19-TST-03", "NR-20"]},
+  {"id": "PG-1200-03", "title": "every release/verify-local.sh step on Linux (no step left as an exception without an Owner decision)", "before": "rc", "kind": "record", "sources": ["V19-TST-04"]},
+  {"id": "PG-1200-04", "title": "the Owner decided how AlmaLinux and RHEL get the v1.20.0 recipe features checked (additional run on the frozen artifact, or a documented limitation)", "before": "rc", "kind": "record", "sources": ["Phase 4 RC plan section 5"]},
+  {"id": "PG-1200-05", "title": "eight-OS acceptance of the frozen artifact on real x86_64 systems, RHEL 9/10 included; the v1.18.1 exception and the v1.19.0 results are not inherited", "before": "publication", "kind": "record", "sources": ["RELEASE.md steps 7-9", "Phase 4 section 7"]},
+  {"id": "PG-1200-06", "title": "NR-12 (collection, restore, expiry fence) on six systems and nginx 0.1.1 on Rocky Linux 10 repeated with the frozen artifact", "before": "publication", "kind": "record", "sources": ["NR-12", "NR-13", "Phase 3 report section 11"]},
+  {"id": "PG-1200-07", "title": "dependency advisories pass for every lockfile (release/osv-scan.sh), with no exception extended without an Owner decision (RUSTSEC-2026-0374 review 2027-01-24, expiry 2027-01-31)", "before": "publication", "kind": "record", "runbook": "osv-scanner", "sources": ["V19-SEC-01", "V19-SEC-03", "P1-OD-15"]},
+  {"id": "PG-1200-08", "title": "documentation site of D passes the image check against the public image ledger (new placements approved by the Owner first)", "before": "publication", "kind": "record", "sources": ["V19-REL-04", "V19-REL-07"]},
+  {"id": "PG-1200-09", "title": "the Owner decided the formal connection test (done, or a new time-limited exception; the v1.19.0 exception is not inherited)", "before": "publication", "kind": "record", "sources": ["P1-OD-14"]}
  ]
 }

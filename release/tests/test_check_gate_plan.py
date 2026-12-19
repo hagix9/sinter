@@ -217,7 +217,8 @@ class GatePlan(unittest.TestCase):
             rc = cgp.main(["--repo", REPO, "--print-plan"])
         self.assertEqual(rc, 0)
         self.assertIn("feature-report-sha256:" + self.digest, out.getvalue())
-        self.assertIn("PG-1190-01", out.getvalue())
+        for g in cgp.load_plan(os.path.join(REL, "planned-gates.json"))["gates"]:  # every gate of this release's plan
+            self.assertRegex(out.getvalue(), r"(?m)^%s  before %s " % (g["id"], g["before"]))
 
 
 if __name__ == "__main__":
