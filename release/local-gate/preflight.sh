@@ -16,8 +16,8 @@
 # It changes nothing but files in a new directory below --out, which it
 # removes. Over --ssh it only reads, and starts one `sleep` that ends a few
 # seconds after --timeout. --unit-output
-# starts a systemd unit and writes one file: only for a disposable guest, never
-# for a shared host.
+# starts a systemd unit that writes one file in a new private directory, which
+# is removed: only for a disposable guest, never for a shared host.
 #
 #   --out DIR             output directory of the run (created when missing)
 #   --min-free-gib N      free space wanted at --out (default 5)
@@ -26,7 +26,8 @@
 #   --max-skew S          clock difference allowed, in seconds (default 60)
 #   --remote-dir DIR      with --ssh: directory there that needs --remote-free-gib
 #   --remote-free-gib N   (default 20)
-#   --unit-output DIR     with --ssh: a systemd unit there writes a file in DIR
+#   --unit-output DIR     with --ssh: a systemd unit there writes a file below DIR,
+#                         a directory that only root can change
 #   --need CMD            a command that must be found in PATH (repeat)
 #   --node-dir DIR        unpacked Node.js: DIR/bin/node must run
 #   --refspec SPEC        <40 hex>:refs/heads/<name> or refs/tags/<name> (repeat)
@@ -69,6 +70,12 @@ esac
 um=$(umask)
 if [ $(( 8#$um & 8#0044 )) = 0 ]; then say umask OK "$um"
 else say umask FAIL "$um: files packed for the VM are not readable by its users; use 0022 and make private files in a subshell"; fi
+# the run's key and known_hosts files are below it, and ssh reads the paths in its options: a double quote ends
+# them, %x and ${x} are replaced
+case $OUT in
+  *[[:cntrl:]]* | *'"'* | *%* | *\\* | *'$'*) say out-ssh-option FAIL "the path holds a character that ssh options change (one of \" % \\ \$ or a control character)" ;;
+  *) say out-ssh-option OK "ssh options keep the path" ;;
+esac
 P=""
 if mkdir -p "$OUT" 2> /dev/null && P=$(mktemp -d "$OUT/preflight it's.XXXXXX" 2> /dev/null); then
   say out-writable OK "a directory was made"
@@ -111,6 +118,29 @@ fi
 
 # ---- the connection ----------------------------------------------------------------
 REMOTE="ssh-exit ssh-quoting ssh-end clock remote-selinux remote-space unit-output"
+# --unit-output, run by root on the guest: sh -c '<this>' sh <directory> <seconds>. Root writes, reads and removes
+# only in a directory it makes there itself (0700, a name nobody can predict), so no existing file and no symbolic
+# link of another user is ever followed. The directory given, and each one above it, must belong to root and not be
+# writable by others, or a user could exchange the new directory. The traps and the limit also clean up when the unit
+# hangs or the connection is lost: the remote shell then still ends by itself. Exit: 0 written; 1 not; 3 refused;
+# 4 something is left. No single quote may appear in it.
+# shellcheck disable=SC2016
+UNIT_PROBE='umask 077; d=; u=
+clean() { r=$?; trap - EXIT; [ -z "$u" ] || { systemctl stop "$u"; systemctl reset-failed "$u"; } > /dev/null 2>&1
+  [ -z "$d" ] || { rm -f -- "$d/out"; rmdir -- "$d" || r=4; }; exit $r; }
+trap clean EXIT; trap "exit 1" HUP INT TERM PIPE
+p=$(cd -P -- "$1" && pwd -P) || exit 3
+q=$p
+while :; do
+  set -- "$1" "$2" $(stat -c "%u %a" -- "$q")
+  [ "$#" = 4 ] && [ "$3" = 0 ] && [ $(( 0$4 & 022 )) = 0 ] || exit 3
+  [ "$q" = / ] && break
+  q=$(dirname -- "$q")
+done
+d=$(mktemp -d "$p/preflight-unit.XXXXXXXXXX") || { d=; exit 1; }
+u=preflight-${d##*.}.service
+timeout -k 2 "$2" systemd-run --quiet --wait --collect --unit="$u" -p StandardOutput=append:"$d/out" /bin/echo unit-ok || exit 1
+[ "$(cat -- "$d/out")" = unit-ok ]'
 rsh() { perl -e 'alarm shift; exec @ARGV' "$TMO" ssh ${SSHA[@]+"${SSHA[@]}"} "$DEST" "$1" < /dev/null 2> /dev/null; }
 if [ -z "$DEST" ]; then for i in $REMOTE; do say "$i" SKIP "--ssh"; done
 else
@@ -140,11 +170,13 @@ else
     fi
     if [ -z "$UNITD" ]; then say unit-output SKIP "--unit-output"
     else
-      # the way a run starts its units; 209/STDOUT is what SELinux gives for a file in a home directory
-      f="$UNITD/preflight-unit.$$"
-      rsh "sudo -n systemd-run --quiet --wait --collect -p StandardOutput=append:$f /bin/echo unit-ok; r=\$?; x=\$(sudo -n cat $f 2> /dev/null); sudo -n rm -f $f; [ \$r = 0 ] && [ \"\$x\" = unit-ok ]"; rc=$?
-      if [ "$rc" = 0 ]; then say unit-output OK "a unit can write there (SELinux: $se)"
-      else say unit-output FAIL "a systemd unit cannot write there (SELinux: $se); use a directory below /var or /run, do not change the policy"; fi
+      rsh "sudo -n sh -c '$UNIT_PROBE' sh '$UNITD' $(( TMO > 6 ? TMO - 5 : 1 ))"; rc=$?
+      case $rc in
+        0) say unit-output OK "a unit can write there (SELinux: $se)" ;;
+        3) say unit-output FAIL "not a directory that only root can change, with every directory above it; nothing was written" ;;
+        4) say unit-output FAIL "the private directory or the unit could not be removed: look at preflight-unit.* there" ;;
+        *) say unit-output FAIL "a systemd unit cannot write there (status $rc, SELinux: $se); use a directory below /var or /run, do not change the policy" ;;
+      esac
     fi
   fi
 fi

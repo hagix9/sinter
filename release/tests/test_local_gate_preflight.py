@@ -7,7 +7,9 @@ reproduced and must be named by the check meant for it.
 """
 import json
 import os
+import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -39,7 +41,7 @@ if m == "wait-child" and "echo END" in cmd: cmd += "; wait"
 if cmd == "date +%s" and "skew" in sc: local("echo $(( $(date +%s) + " + str(sc["skew"]) + " ))")
 if "df -Pk" in cmd and "free_kb" in sc: out(str(sc["free_kb"]) + "\n")
 if "getenforce" in cmd: out(sc.get("selinux", "Enforcing") + "\n")
-if "systemd-run --quiet --wait" in cmd: os._exit(1 if sc.get("unit") == "denied" else 0)
+if "systemd-run --quiet --wait" in cmd: local(cmd.replace("'/var/lib/", "'" + os.environ["FAKE_VARLIB"] + "/"))
 if "@127.0.0.1" not in args[-2]: local(cmd)
 # ---- the guest
 if cmd == "hostname -s": out("lima-inst\n")
@@ -68,6 +70,35 @@ if cmd.startswith("test -f '"): os._exit(0 if os.path.exists(f) else 1)
 if cmd.startswith("sha256sum '"): out(hashlib.sha256(open(f, "rb").read()).hexdigest() + "  x\n")
 local(cmd)
 '''
+# what the --unit-output check runs as root on the guest; `stat` says who may change a directory
+FAKE_ROOT = {
+    "sudo": "#!/bin/sh\nshift\nexec \"$@\"\n",
+    "stat": r"""#!/usr/bin/env python3
+import json, os, sys
+sc = json.load(open(os.environ["FAKE_SCENARIO"]))
+print(sc.get("stat", {}).get(os.path.basename(sys.argv[-1]), "0 755"))
+""",
+    "timeout": r"""#!/usr/bin/env python3
+import subprocess, sys
+try: sys.exit(subprocess.run(sys.argv[4:], timeout=int(sys.argv[3])).returncode)
+except subprocess.TimeoutExpired: sys.exit(124)
+""",
+    "systemctl": "#!/bin/sh\necho \"systemctl $*\" >> \"$FAKE_LOG\"\n",
+    "systemd-run": r"""#!/usr/bin/env python3
+import json, os, signal, stat, subprocess, sys, time
+sc = json.load(open(os.environ["FAKE_SCENARIO"])).get("unit", "")
+out = [a for a in sys.argv if a.startswith("StandardOutput=append:")][0].split(":", 1)[1]
+d = os.path.dirname(out)
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write("unit %s %o %s\n" % (d, stat.S_IMODE(os.lstat(d).st_mode), sorted(os.listdir(d))))
+if sc == "denied": sys.exit(1)
+if sc == "hang": time.sleep(60)
+if sc == "lost": time.sleep(0.5)
+if sc == "stopped": os.kill(int(open(os.environ["FAKE_LOG"] + ".shell").read()), signal.SIGTERM); time.sleep(0.2); sys.exit(1)
+with open(out, "a") as f: f.write("other\n" if sc == "wrong" else "unit-ok\n")
+if sc == "extra": open(os.path.join(d, "extra"), "w").close()
+""",
+}
 STUB_DRIVER = r'''#!/bin/bash
 set -u
 if [ "$1" = up ]; then
@@ -93,10 +124,14 @@ class Base(unittest.TestCase):
         self.log = os.path.join(self.t, "ssh.log")
         open(self.log, "w").close()
         self.put(os.path.join(self.bin, "ssh"), FAKE_SSH, 0o755)
+        for name, text in FAKE_ROOT.items():
+            self.put(os.path.join(self.bin, name), text, 0o755)
+        self.relv = os.path.join(self.t, "relv")
+        os.mkdir(self.relv)
         self.scen = os.path.join(self.t, "scenario.json")
         self.scenario()
         self.env = {"PATH": self.bin + ":" + os.environ["PATH"], "HOME": self.t, "TMPDIR": self.tmp,
-                    "FAKE_SCENARIO": self.scen, "FAKE_GUEST": self.groot, "FAKE_LOG": self.log,
+                    "FAKE_SCENARIO": self.scen, "FAKE_GUEST": self.groot, "FAKE_LOG": self.log, "FAKE_VARLIB": self.t,
                     "GIT_CONFIG_NOSYSTEM": "1", "SINTER_LG_CAFFEINATED": "1"}
 
     def put(self, p, text, mode=0o644):
@@ -144,7 +179,7 @@ class Preflight(Base):
                         "--need", "git", "--node-dir", os.path.join(self.t, "node"),
                         "--refspec", "a" * 40 + ":refs/heads/main", "--refspec", "b" * 40 + ":refs/tags/v1.20.0")
         self.assertEqual(set(got.values()), {"OK"}, got)
-        self.assertEqual(len(got), 16)
+        self.assertEqual(len(got), 17)
         self.assertEqual(os.listdir(os.path.join(self.t, "out dir")), [])
 
     def test_the_local_conditions_that_cost_a_run(self):
@@ -163,6 +198,10 @@ class Preflight(Base):
                     "a" * 40 + ":refs/heads/main extra", ""):
             self.assertEqual(self.failed("--refspec", "a" * 40 + ":refs/heads/ok", "--refspec", bad), ["refspec"], bad)
         self.assertEqual(self.failed("--min-free-gib", "999999"), ["out-space"])
+        for good in ("a b", "it's", "(x)", "a;b&c", "é"):
+            self.assertEqual(self.failed(out=os.path.join(self.t, good)), [], good)
+        for bad in ('a"b', "a%h", "a\\b", "${HOME}", "a\nb"):
+            self.assertEqual(self.failed(out=os.path.join(self.t, bad)), ["out-ssh-option"], bad)
 
     def test_the_connection_conditions_that_cost_a_run(self):
         for scen, want in (({"ssh": "lose-status"}, ["ssh-exit"]), ({"ssh": "down"}, ["ssh-exit"]),
@@ -176,7 +215,7 @@ class Preflight(Base):
         self.scenario(free_kb="")
         self.assertEqual(self.failed(*self.SSH, "--remote-dir", "/data", "--remote-free-gib", "0"), ["remote-space"])
         self.scenario(unit="denied")
-        self.assertEqual(self.failed(*self.SSH, "--unit-output", "/home/g/evidence"), ["unit-output"])
+        self.assertEqual(self.failed(*self.SSH, "--unit-output", "/var/lib/relv"), ["unit-output"])
         self.scenario(selinux="?")
         self.assertEqual(self.failed(*self.SSH), ["remote-selinux"])
 
@@ -184,6 +223,94 @@ class Preflight(Base):
         self.run_(*self.SSH, "--remote-dir", "/")
         with open(self.log) as f:
             self.assertNotRegex(f.read(), r"sudo|systemd-run|rm ")
+
+    def unit(self, *args, **scen):
+        """One --unit-output check: its result, its line and what the fakes logged."""
+        self.scenario(**scen)
+        open(self.log, "w").close()
+        r = sh(["/bin/bash", PREFLIGHT, "--out", os.path.join(self.t, "o"), "--min-free-gib", "0", *self.SSH,
+                "--unit-output", "/var/lib/relv", *args], env=self.env, cwd=self.t, timeout=60)
+        line = [x for x in r.stdout.splitlines() if x.startswith("PREFLIGHT unit-output")][0]
+        with open(self.log) as f:
+            return line.split()[2], line, f.read()
+
+    def test_unit_output_stays_in_a_private_directory_it_removes(self):
+        # what another user may have put there under any name of the old form is neither read, changed nor removed
+        victim = os.path.join(self.t, "victim")
+        self.put(victim, "keep\n")
+        for i in range(3):
+            os.symlink(victim, os.path.join(self.relv, f"preflight-unit.{i}"))
+        before = sorted(os.listdir(self.relv))
+        names = set()
+        for _ in range(2):
+            got, line, log = self.unit()
+            self.assertEqual(got, "OK", line)
+            m = re.search(r"^unit (.+) 700 \[\]$", log, re.M)
+            self.assertIsNotNone(m, log)
+            self.assertRegex(m.group(1), "^" + re.escape(self.relv) + r"/preflight-unit\.[A-Za-z0-9]{10}$")
+            names.add(m.group(1))
+            self.assertEqual(sorted(os.listdir(self.relv)), before)
+        self.assertEqual(len(names), 2)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep\n")
+
+    def test_unit_output_leaves_nothing_when_it_fails_hangs_or_is_stopped(self):
+        for mode in ("denied", "wrong", "hang"):
+            with self.subTest(mode=mode):
+                got, line, log = self.unit(unit=mode)
+                self.assertEqual(got, "FAIL", line)
+                self.assertRegex(log, r"systemctl stop preflight-[A-Za-z0-9]{10}\.service")
+                self.assertEqual(os.listdir(self.relv), [])
+        # something it did not make is not removed, and that is said
+        got, line, _ = self.unit(unit="extra")
+        self.assertEqual(got, "FAIL")
+        self.assertIn("could not be removed", line)
+        left = os.listdir(self.relv)
+        self.assertEqual([os.listdir(os.path.join(self.relv, x)) for x in left], [["extra"]])
+
+    def probe(self):
+        with open(PREFLIGHT) as f:
+            return re.search(r"^UNIT_PROBE='([^']*)'$", f.read(), re.M | re.S).group(1)
+
+    def test_unit_output_cleans_up_after_a_signal_and_a_lost_connection(self):
+        for mode, sig in (("stopped", None), ("hang", signal.SIGTERM), ("hang", signal.SIGHUP), ("hang", signal.SIGINT)):
+            with self.subTest(mode=mode, sig=sig):
+                self.scenario(unit=mode)
+                open(self.log, "w").close()
+                p = subprocess.Popen(["/bin/sh", "-c", self.probe(), "sh", self.relv, "2"], env=self.env,
+                                     preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.put(self.log + ".shell", str(p.pid))
+                if sig:
+                    for _ in range(200):
+                        if os.listdir(self.relv):
+                            break
+                        time.sleep(0.02)
+                    p.send_signal(sig)
+                self.assertEqual(p.wait(timeout=20), 1)
+                self.assertEqual(os.listdir(self.relv), [])
+        # the reader is gone (the SSH session was killed): the shell on the guest ends by itself
+        self.scenario(unit="lost")
+        p = subprocess.Popen(["/bin/sh", "-c", self.probe(), "sh", self.relv, "2"], env=self.env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        p.stdout.close(), p.stderr.close()
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertEqual(os.listdir(self.relv), [])
+
+    def test_unit_output_refuses_a_directory_others_can_change(self):
+        link = "/var/lib/ln"
+        os.symlink(self.relv, os.path.join(self.t, "ln"))
+        self.assertEqual(self.unit("--unit-output", link)[0], "OK")   # judged and used by its real path
+        up = os.path.basename(self.t)
+        for what in ({"relv": "1000 755"}, {"relv": "0 777"}, {"relv": "0 775"}, {"relv": "0 1777"}, {up: "1000 700"}, {up: "x"},
+                     {"relv": ""}):
+            with self.subTest(what=what):
+                got, line, log = self.unit("--unit-output", link, stat=what)
+                self.assertEqual(got, "FAIL")
+                self.assertIn("nothing was written", line)
+                self.assertNotRegex(log, r"(?m)^(unit|systemctl) ")
+                self.assertEqual(os.listdir(self.relv), [])
+        self.assertEqual(self.unit("--unit-output", "/var/lib/none")[0], "FAIL")
 
     def test_usage(self):
         for a in (["--out"], ["--nope", "x"], ["--unit-output", "/x"], ["--ssh", "h", "--remote-dir", "/a;b"],
