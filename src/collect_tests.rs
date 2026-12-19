@@ -2498,6 +2498,7 @@ fn mig_r1_unmeasured_environments_are_refused() {
         ("ubuntu", "24.04"),
         ("almalinux", "10"),
         ("rocky", "9"),
+        ("almalinux", "9"),
     ];
     let all: Vec<_> = std::iter::once(("rocky", "10", "aarch64"))
         .chain(X86.iter().map(|(i, v)| (*i, *v, "x86_64")))
@@ -2579,11 +2580,11 @@ fn a_full_version_entry_admits_that_release_only() {
 fn measured_env_text_is_derived_from_the_list() {
     assert_eq!(
         measured_env_text(COLLECT_MEASURED),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64, AlmaLinux 10 x86_64, Rocky Linux 9 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64, AlmaLinux 10 x86_64, Rocky Linux 9 x86_64, AlmaLinux 9 x86_64"
     );
     assert_eq!(
         measured_env_text(crate::accounts::FENCE_MEASURED_OS),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64, AlmaLinux 10 x86_64, Rocky Linux 9 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64, Ubuntu 24.04 x86_64, AlmaLinux 10 x86_64, Rocky Linux 9 x86_64, AlmaLinux 9 x86_64"
     );
     assert_eq!(
         measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),
