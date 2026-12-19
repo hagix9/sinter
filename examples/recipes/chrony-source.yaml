@@ -15,14 +15,25 @@
 # - Replace ntp.example.com first; it is not a time server.
 # - On Ubuntu, installing chrony replaces systemd-timesyncd. Install chrony
 #   yourself first if `plan` refuses that removal.
-# - No `validate`: what chrony reads is the whole configuration, not this
-#   part. Check by hand with `chronyd -p -f <main configuration file>` (chrony
-#   4 and later), and the result with `chronyc sources`.
+# - A wrong value must not stop the running service. On the Debian family
+#   `validate` checks the new file before it is put in place. `file_merge` has
+#   no `validate`, so on the Red Hat family the whole /etc/chrony.conf is
+#   checked after the change and before the restart: on an error the apply
+#   stops (exit 5) and chronyd keeps running with what it read before, but the
+#   faulty block stays in the file until the corrected recipe is applied.
+#   Nothing is rolled back. Do not restart chronyd or the host before that.
+# - That check is a `command`, so `plan` shows it as `?` and `audit` as not
+#   auditable (exit 0 by default, 8 with `--audit-policy strict`).
+# - Look at the result with `chronyc sources`.
 # - The service is restarted once, only when the configuration changed.
 # - `audit` compares the managed part only. It does not see whether the clock
 #   is synchronised.
-# - Not measured by the project on a real host yet: the directories each
-#   release reads, the restart and SELinux. Try it on a disposable host first.
+# - systemd allows five starts of a unit in ten seconds: several changes in a
+#   row, each with its restart, can end in `start-limit-hit`. Wait and apply
+#   again; chrony is stopped until then.
+# - Measured on Ubuntu 24.04 and 26.04 and on Rocky Linux 9 and 10 (x86_64,
+#   SELinux enforcing), not on RHEL or AlmaLinux. Try it on a disposable host
+#   first.
 #
 #   sinter apply examples/recipes/chrony-source.yaml --host <host> --sudo
 version: 1
@@ -55,6 +66,7 @@ resources:
       owner: root
       group: root
       mode: "0644"
+      validate: { program: /usr/sbin/chronyd, args: ["-p", "-f"] }
 
   - id: chrony_source_redhat
     type: file_merge
@@ -68,14 +80,25 @@ resources:
       content: |
         server {{ vars.ntp_server }} iburst
 
+  # Before the service and the restart handler: a failure here stops the run.
+  - id: chrony_check_redhat
+    type: command
+    when: facts.os.family == "redhat"
+    depends_on: [chrony_source_redhat]
+    with:
+      program: /usr/sbin/chronyd
+      args: ["-p", "-f", "/etc/chrony.conf"]
+      changed_when: "false"
+
+  # Named directly, the package lets `plan` run where chrony is not installed yet.
   - id: chrony_service_debian
     type: service
     when: facts.os.family == "debian"
-    depends_on: [chrony_source_debian]
+    depends_on: [chrony_package, chrony_source_debian]
     with: { name: chrony, state: running, enabled: true }
 
   - id: chrony_service_redhat
     type: service
     when: facts.os.family == "redhat"
-    depends_on: [chrony_source_redhat]
+    depends_on: [chrony_package, chrony_check_redhat]
     with: { name: chronyd, state: running, enabled: true }

@@ -10,16 +10,21 @@
 # - `stop` ends the processing of these messages, so they are not written to
 #   /var/log/syslog or /var/log/messages as well. Files are read in name
 #   order: a file that sorts before 30- still sees them.
-# - No `validate`: rsyslog judges the whole configuration, so a check of this
-#   file alone would miss an error that only shows together with the others.
-#   Check by hand with `rsyslogd -N1` after the apply. rsyslog may start with
-#   a faulty file skipped: look at `journalctl -u rsyslog` too.
+# - `validate` checks this file alone before it is put in place: with a syntax
+#   error the apply stops (exit 5), the old file stays and rsyslog is not
+#   restarted. It matters here: rsyslog starts with a faulty file skipped, so
+#   without the check the apply would succeed.
+# - An error that only shows together with the other files is not found. Check
+#   the whole configuration by hand with `rsyslogd -N1` after the apply.
+# - Nothing is rolled back. To go back, apply the corrected (or the earlier)
+#   recipe; rsyslog is then restarted again.
 # - rsyslog is restarted once, only when the file changed.
 # - On Ubuntu rsyslog runs as the user `syslog`, which creates the log file.
 # - Test: `logger -p local5.info hello`, then read /var/log/exampleapp.log.
 # - Removing the file (`state: absent`) keeps the log already written.
-# - Not measured by the project on a real host yet. Try it on a disposable
-#   host first.
+# - Measured on Ubuntu 24.04 and 26.04 and on Rocky Linux 9 and 10 (x86_64,
+#   SELinux enforcing), not on RHEL or AlmaLinux. Try it on a disposable host
+#   first.
 #
 #   sinter apply examples/recipes/rsyslog-dropin.yaml --host <host> --sudo
 version: 1
@@ -47,6 +52,7 @@ resources:
       owner: root
       group: root
       mode: "0644"
+      validate: { program: /usr/sbin/rsyslogd, args: ["-N1", "-f"] }
 
   - id: rsyslog_service
     type: service

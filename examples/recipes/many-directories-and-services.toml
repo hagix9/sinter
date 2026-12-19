@@ -20,7 +20,7 @@ depends_on = ["app_group"]
 loop = [
   { path = "/srv/exampleapp" },
   { path = "/srv/exampleapp/releases" },
-  { path = "/srv/exampleapp/shared", mode = "0775" },
+  { path = "/srv/exampleapp/shared" },
   { path = "/srv/exampleapp/shared/uploads", mode = "0775" },
   { path = "/srv/exampleapp/shared/cache", mode = "0775" },
   { path = "/srv/exampleapp/private", mode = "0750" },

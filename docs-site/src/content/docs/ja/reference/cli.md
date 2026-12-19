@@ -1774,7 +1774,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `resources` | integer | recipe 内のリソース数 |
 | `handlers` | integer | handler 数 |
 | `vars` | integer | var 数 |
-| `warnings` | array of strings | 空でないときだけ出力します（v1.5.1 から）。`template.vars` の中の `{{ … }}` のような、エラーではない指摘です。bundle の文書では、各レシピの項目がそれぞれ `warnings` を持ちます。`--vars-file` ありでは、検査したすべての実行を対象に、同じものは 1 回だけ、レシピごとに最大 50 件です。 |
+| `warnings` | array of strings | 空でないときだけ出力します（v1.5.1 から）。`template.vars` の中の `{{ … }}` のような、エラーではない指摘です。`static_checks_deferred:` で始まる警告（v1.20.0 から）は、レシピが大きく、接続前にすべての値を検査しきれなかったことを示します。残りは `plan` と `apply` が各ホストで検査します。bundle の文書では、各レシピの項目がそれぞれ `warnings` を持ちます。`--vars-file` ありでは、検査したすべての実行を対象に、同じものは 1 回だけ、レシピごとに最大 50 件です。 |
 | `warnings_omitted` | integer | `--vars-file` ありで、あるレシピの警告が 50 件を超えたときだけ出力します。値は `warnings` に載せきれなかった件数です（v1.7.0 以降）。bundle の文書ではレシピの項目ごとです。 |
 | `variables` | object | `--vars-file` ありのときだけ出力します（v1.7.0 以降）。`file`（string。指定されたとおりのパス）と `executions`（integer。検査した (recipe, host) の実行の数。`--limit` があれば残った分）、`--limit` があれば `targeted_executions`（`--limit` 前の数）。 |
 | `limit` | 文字列の配列 | `--limit` ありのときだけ出力します（v1.7.0 以降）: 指定された項目。 |

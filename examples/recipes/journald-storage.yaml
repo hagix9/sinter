@@ -24,9 +24,10 @@
 #   `journalctl --disk-usage`.
 # - No `validate`: the journald documentation names no syntax check for
 #   journald.conf that could run against the staged file.
-# - Restarting systemd-journald is how this example applies the settings; the
-#   effect of the restart and of each limit has not been measured by the
-#   project on a real host yet. Try it on a disposable host first.
+# - Restarting systemd-journald is how this example applies the settings.
+#   The restart and the persistent journal were measured on Ubuntu 24.04 and
+#   26.04 and on Rocky Linux 9 and 10 (x86_64); the effect of each limit was
+#   not. Try it on a disposable host first.
 # - Through MCP or the tunnel, /etc/systemd/** is a high-risk path and needs an
 #   approval; the plain CLI is not affected.
 #

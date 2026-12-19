@@ -105,8 +105,8 @@ home directory itself.
 
 ## Removing supplementary groups
 
-*v1.19.0+; verified only against the scripted fake target, not
-on real hosts.* `groups_absent` names the supplementary groups the user must
+*v1.19.0+; removal, a second run without change and the audit were measured on
+Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 (x86_64).* `groups_absent` names the supplementary groups the user must
 not be a member of:
 
 ```yaml
@@ -300,12 +300,12 @@ options and are not audited.
 Uses `/usr/sbin/useradd`, `usermod`, `userdel`, `chpasswd`, `getent` and (for
 `groups_absent`) `/usr/bin/gpasswd`, with argv only and no shell. The `password_hash` behavior above was accepted on real
 hosts of Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and AlmaLinux 9 / 10 on
-2026-10-04. The `useradd` / `usermod` / `userdel` dimensions of this resource
-were **not** exercised on real hosts and remain proven only against the
-scripted fake target. The same holds for `groups_absent`: the `gpasswd` path,
-its exit status for a non-member, whether it accepts `--`, the update of
-`/etc/gshadow` and its behaviour under lock contention are not verified on a
-real host.
+2026-10-04. Of the `useradd` / `usermod` / `userdel` dimensions, only creating
+a user and adding supplementary groups was measured on real hosts (the systems
+named below); the others remain proven only against the scripted fake target.
+`groups_absent` (removal with `gpasswd`, no change on a second run, drift in
+`audit`) was measured on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 x86_64;
+its behaviour under lock contention was not.
 
 An account name that Sinter resolves to a number (a file's `owner`/`group`, a
 `postgresql_role` OS user, ...) is looked up with `getent` exactly as written.

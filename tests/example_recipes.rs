@@ -7,6 +7,7 @@ mod common;
 
 use common::*;
 use sinter::model::load_model;
+use sinter::value::Value;
 use std::path::Path;
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -119,6 +120,28 @@ fn a_toml_example_is_the_same_recipe_as_its_yaml() {
     assert_eq!(pairs, ["many-directories-and-services"]);
     let m = load_model(&dir.join("recipes/many-directories-and-services.yaml")).unwrap();
     assert_eq!(m.resources.len(), 1 + 8 + 4 + 4);
+    // v1.20.0 Phase 3 (found on a real host): a directory others can write to
+    // is refused as a parent, so no entry may lie below such an entry.
+    let dirs: Vec<(&str, &str)> = m
+        .resources
+        .iter()
+        .filter(|r| r.type_ == "directory")
+        .map(|r| {
+            let text = |k: &str| r.with.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            (text("path"), text("mode"))
+        })
+        .collect();
+    assert_eq!(dirs.len(), 8);
+    for (parent, mode) in &dirs {
+        let open = u32::from_str_radix(mode, 8).map_or(true, |m| m & 0o022 != 0);
+        let below = dirs
+            .iter()
+            .any(|(p, _)| p.starts_with(&format!("{parent}/")));
+        assert!(
+            !(open && below),
+            "{parent} has mode {mode:?} and entries below it"
+        );
+    }
     let unit = m.resources.iter().find(|r| r.id == "app_units[0]").unwrap();
     assert_eq!(unit.depends_on.len(), 8);
 }
@@ -147,6 +170,7 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
         let m = load_model(&dir.join(format!("{name}.yaml")))
             .unwrap_or_else(|e| panic!("{}", e.message));
         let mut seen = Vec::new();
+        let mut checked = 0;
         for r in &m.resources {
             match r.type_.as_str() {
                 "file" | "file_merge" => {
@@ -154,14 +178,25 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
                     if p == "/etc/chrony.conf" {
                         assert_eq!(r.type_, "file_merge");
                         assert_eq!(r.with["merge"].as_str(), Some("block"));
+                    } else {
+                        assert!(matches!(r.with["validate"], Value::Map(_)), "{name}: {p}");
                     }
                     seen.push(p);
                 }
                 "package" | "service" => {}
+                // file_merge has no `validate`: the whole file is checked
+                // before anything restarts chronyd.
+                "command" => {
+                    assert_eq!(r.id, "chrony_check_redhat");
+                    assert_eq!(r.with["program"].as_str(), Some("/usr/sbin/chronyd"));
+                    assert_eq!(r.with["changed_when"].as_str(), Some("false"));
+                    checked += 1;
+                }
                 other => panic!("{name}: {other}"),
             }
         }
         assert_eq!(seen, paths, "{name}");
+        assert_eq!(checked, usize::from(name == "chrony-source"), "{name}");
     }
 }
 

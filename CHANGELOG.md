@@ -8,7 +8,7 @@ All notable changes to Sinter are documented in this file.
 
 - `mode` of `file`, `directory`, `template`, `ini_file` and `file_merge` may be an expression of the loop item and of variables (`"{{ item.mode ?? '0644' }}"`). It is resolved and checked before connecting and bound to an approval. Through the tunnel only a literal mode is accepted, as before.
 - `depends_on` may name a loop: the resource then depends on every instance, also with `allow_skipped`. A loop without items counts as satisfied and is reported in a warning. At most 65,536 dependencies may come from loop ids in one recipe.
-- Official recipes: many directories and services from one list (YAML and TOML), an additional time source for chrony, an rsyslog drop-in and a logrotate rule (existing resource types only; not yet measured on a real host).
+- Official recipes: many directories and services from one list (YAML and TOML), an additional time source for chrony, an rsyslog drop-in and a logrotate rule (existing resource types only; measured on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 x86_64, not on RHEL or AlmaLinux).
 
 ### Changed
 

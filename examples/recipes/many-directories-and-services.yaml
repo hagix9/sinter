@@ -19,6 +19,10 @@
 # - Deleting or reordering items renumbers the instances (`app_dirs[2]`). Add
 #   new items at the end, and depend on the loop rather than on one number.
 # - A directory is removed only when it is empty.
+# - Give group write access only to directories nothing else is managed below
+#   (here `uploads` and `cache`, not `shared`): Sinter refuses to work below a
+#   directory that others can write to, and the apply stops there.
+# - On the first `plan` the group does not exist yet, so most entries show `?`.
 # - Through the tunnel a `mode` must be written out, so this recipe is for the
 #   plain CLI.
 # - The units run `sleep` as a stand-in; replace ExecStart.
@@ -48,7 +52,7 @@ resources:
     loop:
       - { path: /srv/exampleapp }
       - { path: /srv/exampleapp/releases }
-      - { path: /srv/exampleapp/shared, mode: "0775" }
+      - { path: /srv/exampleapp/shared }
       - { path: /srv/exampleapp/shared/uploads, mode: "0775" }
       - { path: /srv/exampleapp/shared/cache, mode: "0775" }
       - { path: /srv/exampleapp/private, mode: "0750" }

@@ -9,19 +9,25 @@
 # Notes:
 # - The path must not be in another rule: logrotate reports a duplicate and
 #   ignores one of them.
+# - `su root adm` is needed on Ubuntu, where the group `syslog` may write to
+#   /var/log: logrotate refuses to rotate in such a directory without it. It
+#   is what Ubuntu's own /etc/logrotate.conf says, and it is written here so
+#   that this file is complete when it is checked alone.
 # - `postrotate` asks rsyslog to open the new file. For a program that writes
 #   its own log, use the signal or command that program documents.
-# - No `validate`: the rule depends on /etc/logrotate.conf (Ubuntu sets `su`
-#   there), so a check of this file alone can fail although the rule is right.
-#   Check by hand with `logrotate --debug /etc/logrotate.conf`, which changes
-#   nothing.
+# - `validate` checks this file alone before it is put in place: with a syntax
+#   error the apply stops (exit 5) and the old file stays. A conflict with
+#   another rule or with /etc/logrotate.conf is not found: check the whole
+#   configuration by hand with `logrotate --debug /etc/logrotate.conf`, which
+#   changes nothing.
 # - logrotate ignores a rule that group or others may write, so `mode` and
 #   `owner` matter.
 # - `rotate 8` deletes the ninth oldest file. Choose the number first: lowering
 #   it later deletes logs at the next rotation.
 # - `audit` compares the rule only, not whether logs are rotated.
-# - Not measured by the project on a real host yet. Try it on a disposable
-#   host first.
+# - Measured on Ubuntu 24.04 and 26.04 and on Rocky Linux 9 and 10 (x86_64,
+#   SELinux enforcing), not on RHEL or AlmaLinux. Try it on a disposable host
+#   first.
 #
 #   sinter apply examples/recipes/logrotate-app.yaml --host <host> --sudo
 version: 1
@@ -39,6 +45,7 @@ resources:
       content: |
         # Managed by Sinter.
         /var/log/exampleapp.log {
+            su root adm
             weekly
             rotate 8
             missingok
@@ -52,3 +59,4 @@ resources:
       owner: root
       group: root
       mode: "0644"
+      validate: { program: /usr/sbin/logrotate, args: ["--debug"] }
