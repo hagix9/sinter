@@ -206,9 +206,11 @@ make_payload() { # VM scripts + source, one tar with PAYLOAD.sha256 (the kit's p
     echo "compare_elf_source=$(basename "$SINTER_LG_COMPARE_ELF")" > "$p/compare-elf.txt"
   fi
   (cd "$p/root" && find . -type f ! -name PAYLOAD.sha256 | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(sha "$f" | cut -d' ' -f1)" "$f"; done > PAYLOAD.sha256) || return 1
+  local own=(--uid 0 --gid 0)   # bsdtar of a macOS controller; GNU tar of a Linux one
+  if tar --version 2> /dev/null | grep -q "GNU tar"; then own=(--owner=0 --group=0 --numeric-owner); fi
   # plain file members only (no "./" directory member: its mode would become the mode of the unpack directory)
   (cd "$p/root" && { echo PAYLOAD.sha256; awk '{print $2}' PAYLOAD.sha256; } > ../members.txt &&
-    COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 -cf ../payload.tar -T ../members.txt) || return 1
+    COPYFILE_DISABLE=1 tar --no-xattrs "${own[@]}" -cf ../payload.tar -T ../members.txt) || return 1
   [ "$(tar tf "$p/payload.tar" | LC_ALL=C sort)" = "$(LC_ALL=C sort "$p/members.txt")" ] || { echo "payload members differ"; return 1; }
   # every member is readable by the VM's users after the unpack
   [ -z "$(find "$p/root" -type f ! -perm -0044)" ] || { echo "payload files are not readable by all (umask)"; return 1; }
