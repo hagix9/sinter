@@ -106,7 +106,7 @@ home directory itself.
 ## Removing supplementary groups
 
 *v1.19.0+; removal, a second run without change and the audit were measured on
-Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 (x86_64).* `groups_absent` names the supplementary groups the user must
+Ubuntu 24.04 / 26.04, Rocky Linux 9 / 10, RHEL 9 / 10 and AlmaLinux 9 / 10 (x86_64).* `groups_absent` names the supplementary groups the user must
 not be a member of:
 
 ```yaml
@@ -304,7 +304,9 @@ hosts of Ubuntu 24.04 / 26.04 and Rocky Linux, RHEL and AlmaLinux 9 / 10 on
 a user and adding supplementary groups was measured on real hosts (the systems
 named below); the others remain proven only against the scripted fake target.
 `groups_absent` (removal with `gpasswd`, no change on a second run, drift in
-`audit`) was measured on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 x86_64;
+`audit`) was measured on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 x86_64
+(development build) and on RHEL and AlmaLinux 9 / 10 x86_64 (v1.20.0 release
+artifact);
 its behaviour under lock contention was not.
 
 An account name that Sinter resolves to a number (a file's `owner`/`group`, a

@@ -3,11 +3,14 @@ title: ini_file
 description: Manage declared keys in named sections of one INI-style file and keep every other byte.
 ---
 
-:::caution[Not yet verified on real hosts]
-`ini_file` (since v1.19.0) is tested against Sinter's scripted target only.
-That an existing file keeps its SELinux label after the replacement, and how
-the program that reads the file parses the result, are not yet measured on
-real hosts. Anything Sinter cannot read with certainty is refused, never
+:::caution[Partly verified on real hosts]
+Setting, removing and adding keys, a second run without change, drift in
+`audit` and the refusal of an ambiguous file were measured on all eight
+supported platforms (x86_64) with a disposable file: on RHEL and AlmaLinux 9 / 10
+with the v1.20.0 release artifact, on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10
+with a v1.20.0 development build. That an existing file keeps its SELinux label
+after the replacement, and how the program that reads the file parses the
+result, are not yet measured on real hosts. Anything Sinter cannot read with certainty is refused, never
 assumed.
 :::
 

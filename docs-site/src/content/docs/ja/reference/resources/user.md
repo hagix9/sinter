@@ -104,8 +104,8 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
 
 ## 補助グループからの削除
 
-*v1.19.0 から。スクリプト化された fake ターゲットでのみ検証しており、
-実機では未検証です。* `groups_absent` には、ユーザーを所属させない補助グループを
+*v1.19.0 から。削除、2 回目の実行で変更がないこと、`audit` は、Ubuntu 24.04 / 26.04、
+Rocky Linux・RHEL・AlmaLinux 9 / 10（x86_64）で実測しました。* `groups_absent` には、ユーザーを所属させない補助グループを
 挙げます。
 
 ```yaml
@@ -284,10 +284,12 @@ plan エラーはそのままです。保留は `plan` だけにあり、`apply`
 `/usr/sbin/useradd`、`usermod`、`userdel`、`chpasswd`、`getent` と（`groups_absent` では）
 `/usr/bin/gpasswd` を argv のみ・シェルなしで使います。上記の `password_hash` の動作は 2026-10-04 に Ubuntu 24.04 / 26.04、
 Rocky Linux・RHEL・AlmaLinux 9 / 10 の実機で受入検証されました。このリソースの
-`useradd` / `usermod` / `userdel` の各次元は実機では検証しておらず、スクリプト
-化された fake ターゲットでのみ立証されています。`groups_absent` も同様で、
-`gpasswd` のパス、所属していないときの終了コード、`--` を受け付けるか、
-`/etc/gshadow` の更新、lock が競合したときの動作は実機で検証していません。
+`useradd` / `usermod` / `userdel` の各次元のうち、実機で実測したのはユーザーの作成と
+補助グループの追加だけで、ほかはスクリプト化された fake ターゲットでのみ立証されています。
+`groups_absent`（`gpasswd` による削除、2 回目の実行で変更なし、`audit` の差分検出）は、
+Ubuntu 24.04 / 26.04 と Rocky Linux 9 / 10（開発版）、RHEL と AlmaLinux の 9 / 10
+（v1.20.0 のリリース成果物）の x86_64 で実測しました。lock が競合したときの動作は
+実測していません。
 
 Sinter が番号に変換するアカウント名（ファイルの `owner` / `group`、
 `postgresql_role` の OS ユーザーなど）は、書いたとおりの名前で `getent` に問い合わせます。

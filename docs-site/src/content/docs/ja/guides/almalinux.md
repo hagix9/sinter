@@ -6,7 +6,7 @@ description: AlmaLinux 9 / 10 x86_64 管理対象ガイド — dnf バックエ�
 AlmaLinux 9 と AlmaLinux 10 の x86_64 はサポートされ、受入検証済みの
 管理対象です。どちらも **dnf** パッケージバックエンドを使います。
 
-**受入基準環境:** AlmaLinux 9.9 x86_64 と AlmaLinux 10.3 x86_64 は v1.19.0 の
+**受入基準環境:** AlmaLinux 9.9 x86_64 と AlmaLinux 10.3 x86_64 は v1.20.0 の
 full リリース受入（各 112 チェック: 通過 111、記録された対象外 1、失敗・スキップ・未実行 0）
 に合格しました。対象外（AlmaLinux 9.9 は `kernel-core` が単一版、AlmaLinux 10.3 は
 DNF module stream なし）は理由と証明行とともに記録され、合格としては数えません。
@@ -15,8 +15,8 @@ DNF module stream なし）は理由と証明行とともに記録され、合�
 AlmaLinux 9/10 は対応するversion lineであり、他の各マイナーリリースを個別に検証した
 意味ではありません。
 
-**v1.17.0〜v1.19.0:** AlmaLinux 9.9 と AlmaLinux 10.3 は v1.17.0、v1.17.1、v1.18.0、
-v1.18.1、v1.19.0 で full のリリース受入を実行しました（v1.19.0 は通過 111・対象外 1）。
+**v1.17.0〜v1.20.0:** AlmaLinux 9.9 と AlmaLinux 10.3 は v1.17.0、v1.17.1、v1.18.0、
+v1.18.1、v1.19.0、v1.20.0 で full のリリース受入を実行しました（v1.19.0 と v1.20.0 は通過 111・対象外 1）。
 これは AlmaLinux の結果で、RHEL の結果ではありません。
 [対応プラットフォーム](/ja/compatibility/platforms/)を参照してください。
 
@@ -77,8 +77,14 @@ dnf のインストールでは、変更を行う `dnf` プロセスがメタデ
 
 ## 制限事項
 
+**journald のレシピの既知の制限**
+
+公式レシピ `journald-storage.yaml` は、AlmaLinux 9 と 10 では `apply` の直後にジャーナルを永続化
+しませんでした。最初の `apply` の後に `sudo journalctl --flush` を実行し、結果を確かめてください。
+[レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)を参照してください。
+
 - 検証済みは x86_64 のみ。aarch64 のサポートは想定しないでください。
-- AlmaLinux 9.9 と 10.3 が v1.19.0 の受入基準環境です。他のマイナーリリースは
+- AlmaLinux 9.9 と 10.3 が v1.20.0 の受入基準環境です。他のマイナーリリースは
   同じインターフェースを共有しますが、個別には検証されていません。
 - ハッシュ化された `known_hosts` エントリはサポートされません
   （すべてのターゲットで同じ）。

@@ -11,15 +11,15 @@ description: Platform, architecture, and package-backend support matrix.
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v1.19.0) |
-| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested (RHEL 10.3 x86_64 in v1.19.0) |
-
-RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.19.0 full-scope release
-acceptance; other RHEL 9/10 minor releases were not individually tested.
+| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v1.20.0) |
+| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested (RHEL 10.3 x86_64 in v1.20.0) |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
 | Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix |
+
+RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.20.0 full-scope release
+acceptance; other RHEL 9/10 minor releases were not individually tested.
 
 Oracle Linux is recognized as a Red Hat-family platform and uses Sinter's
 DNF backend. It is expected to be compatible with the corresponding Red
@@ -27,7 +27,7 @@ Hat-family implementation, but it is not currently part of Sinter's
 real-host acceptance matrix.
 
 **Package removal (`state: absent`, since v1.8.0)** was verified at two
-depths. The v1.19.0 release acceptance removed one package (`sl` on Ubuntu,
+depths. The v1.20.0 release acceptance removed one package (`sl` on Ubuntu,
 `tree` on the Red Hat family) on all eight targets — Ubuntu 24.04/26.04,
 Rocky Linux 9/10, RHEL 9/10 and AlmaLinux 9/10 — and confirmed it with the
 native package tool. The wider cases (dependency refusal, lock contention,
@@ -45,7 +45,7 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.19.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.20.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
@@ -58,9 +58,9 @@ From v1.17.0 the scope follows the change impact: the full scope (every check
 on every supported target) or, when no full-scope trigger applies, a
 representative scope with a compatibility profile on AlmaLinux and RHEL.
 
-The v1.19.0 release passed the Linux x86_64 validation gate and was then
+The v1.20.0 release passed the Linux x86_64 validation gate and was then
 acceptance-tested as its exact release artifact
-(`sinter-v1.19.0-linux-x86_64.tar.gz`) with the **full scope**: 112 checks on
+(`sinter-v1.20.0-linux-x86_64.tar.gz`) with the **full scope**: 112 checks on
 each of all eight supported targets, each on a fresh local x86_64 KVM virtual
 machine (native hardware virtualization, not emulation). The artifact and
 executable SHA-256 were re-verified on every target. Totals: **896 checks,
@@ -69,7 +69,7 @@ applicable is never counted as passed**; each not-applicable check is listed
 in the acceptance manifest with its pinned applicability reason and proof
 line.
 
-| Target | v1.19.0 release acceptance | Not applicable (recorded reasons) |
+| Target | v1.20.0 release acceptance | Not applicable (recorded reasons) |
 |--------|----------------------------|-----------------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 106 of 112 passed | 6 (NetworkManager not installed; not a DNF host for the four PostgreSQL checks and kernel-core multiversion) |
 | Ubuntu 26.04.1 LTS x86_64 | 106 of 112 passed | 6 (same reasons) |
@@ -80,7 +80,7 @@ line.
 | AlmaLinux 9.9 x86_64 | 111 of 112 passed | 1 (single installed `kernel-core` version) |
 | AlmaLinux 10.3 x86_64 | 111 of 112 passed | 1 (no DNF module streams) |
 
-RHEL 9 and RHEL 10 were run in v1.19.0 on RHEL 9.9 and RHEL 10.3 x86_64.
+RHEL 9 and RHEL 10 were run in v1.20.0 on RHEL 9.9 and RHEL 10.3 x86_64.
 This confirms those two targets within the full-scope release acceptance;
 it does not individually verify other RHEL 9/10 minor releases. Earlier
 v1.17.0, v1.17.1, v1.18.0 and v1.18.1 ran six targets on local virtual
@@ -102,28 +102,45 @@ protocols and the built-in Skills, the `timeout_seconds` value of `package`
 (validation only), several installed `kernel-core` versions, and SSH
 observation batching in `plan` and `audit`. The per-target results, the
 checks that were not applicable and why, and the release manifest are in the
-[v1.19.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.19.0)
-and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.19.0/acceptance-manifest.json).
+[v1.20.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.20.0)
+and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.20.0/acceptance-manifest.json).
 
-**Known limitations of v1.19.0:** the released artifact is Linux x86_64 only;
-aarch64 is not released or acceptance-tested and aarch64 hardware was not
-verified. Encrypted collection (`discover --secrets`), the `password_locked`
-/ `password_aging` expiry fence and the nginx 0.1.0 first-party plugin are
-measured only on Rocky Linux 10 aarch64, and the Red Hat family
-`package-config` forms are not measured, so with the released x86_64 binary
-they are refused on every supported platform (offline snapshot inspection
-and `restore-recipe` are separate). Third-party plugins: `observe` is not an
-OS sandbox and relies on trusted publishers and plugins; a valid signature
-shows who published the files, not that they are safe; NFSv4, MDM-managed and
-Windows ACLs are not verified. The ChatGPT / Secure MCP Tunnel path did not
-complete its formal acceptance test and is not verified end to end (HOLD /
-NOT-RUN; not a PASS); treat it as a preview in an isolated, single-owner
-setup. `user.groups_absent`, upper-case account names, the new official
-recipes (kernel-module load denial, systemd timer job, persistent journal
-limit) and `sinter serve`'s upper-case `User=`/`Group=` path are not verified
-on real hosts; `ini_file` and the new `dnf_repository` options are verified
-only against the scripted target. Not verified: a Windows controller build,
-`F_FULLFSYNC` durability on macOS, and aarch64 hardware.
+**Known limitations of v1.20.0:**
+
+- **Platform:** the released artifact is Linux x86_64 only. aarch64 is not
+  released and was not tested for this version, and Hyper-V was
+  not used either.
+- **Official recipe `journald-storage.yaml`:** on AlmaLinux 9 / 10 and RHEL 9 / 10
+  the journal was **not** persistent right after `apply` (that check failed on
+  all four; `apply`, the second run and `audit` passed). Until it is, log
+  messages can be lost in a crash. Run `sudo journalctl --flush` after the
+  first `apply` and check that `/var/log/journal/*/system.journal` exists: a
+  clean `audit` is not proof. The flush was measured on AlmaLinux 10 only. The
+  same can happen on Rocky Linux and Ubuntu. Details: [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
+- **Encrypted collection** (`discover --secrets`) and the `password_locked` /
+  `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
+  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. They are **refused on RHEL 9 / 10**,
+  which is not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
+- **Red Hat family package queries:** `package-config` and the package list of
+  `discover` stay refused on every platform.
+- **nginx plugin 0.1.1** is measured on x86_64 on Rocky Linux 10 only and
+  refuses every other x86_64 system.
+- **New recipe forms and official recipes** were measured with the release
+  artifact on RHEL and AlmaLinux 9 / 10; on Ubuntu and Rocky Linux only with a
+  development build.
+- **ChatGPT through Secure MCP Tunnel** did not complete its formal acceptance
+  test (HOLD / NOT-RUN; not a PASS) and is not verified end to end. Treat it as
+  a preview in an isolated, single-owner setup.
+- **Third-party plugins** rely on trusted publishers: a valid signature shows
+  who published the files, not that they are safe, and `observe` is not an OS
+  sandbox. NFSv4, MDM-managed and Windows ACLs are not verified.
+- **Integrity:** the release files carry no electronic signature. `SHA256SUMS`
+  shows that a file is intact when the checksum itself comes from a trusted
+  place; alone it does not prove who made it. A reproducible build has not been
+  confirmed.
+- **Not run or not verified:** the complete macOS integration tests on this
+  release candidate, a Windows controller build, `F_FULLFSYNC` durability on
+  macOS, and the upper-case `User=`/`Group=` path of `sinter serve`.
 
 The release acceptance does not verify: a real ChatGPT connection or the
 official Secure MCP Tunnel client, Tunnel Apply (`sinter runner`, signed
@@ -138,8 +155,12 @@ firewalld 0.2.0 plugin without applying its rules, and it does not exercise
 directory name, the recipe search below `recipe_paths`, the `inventory.*`
 names) or in v1.10.0 (selectors, inventory detection, the project file,
 several variables files, the backup store, partial runs); see the
-[v1.19.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.19.0).
+[v1.20.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.20.0).
 
+Sinter v1.19.0 passed the same eight-target full-scope
+acceptance with the same counts (877 of 896 checks passed, 0 failed, 19 not applicable;
+[v1.19.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.19.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.19.0/acceptance-manifest.json)).
 Sinter v1.18.1 ran the same 112-check scenario on six targets (656 of 672
 checks passed, 0 failed, 16 not applicable); RHEL 9 and RHEL 10 were not run
 (Owner exception limited to that release). Its ChatGPT connection through

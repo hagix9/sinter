@@ -4,14 +4,14 @@ description: Rocky Linux 9 and 10 x86_64 managed-target guide — dnf backend.
 ---
 
 Rocky Linux 9 x86_64 has been supported since v0.2.0; Rocky Linux 10 x86_64
-since v0.4.0. Both lines are acceptance-tested in v1.19.0 (111 of 112 checks
+since v0.4.0. Both lines are acceptance-tested in v1.20.0 (111 of 112 checks
 passed on each line; the single not-applicable check is the kernel-core
 multiversion check: one installed kernel-core version on 9.9, no DNF module
 streams on 10.3; not applicable is never counted as passed) and use the **dnf**
 package backend.
 
 **Acceptance references:** Rocky Linux 9.9 x86_64 and Rocky Linux 10.3 x86_64
-passed the v1.19.0 full-scope release acceptance (112 checks each: 111 passed,
+passed the v1.20.0 full-scope release acceptance (112 checks each: 111 passed,
 1 recorded not applicable, 0 failed, 0 skipped, 0 not run). Earlier real-host
 checks covered Rocky Linux 9.8 (DNF 4.14.0) and Rocky Linux 10.2 (DNF 4.20.0,
 rpm 4.19) for package install/remove/idempotency, file, service and command
@@ -20,19 +20,19 @@ supported version lines; other minor releases are not individually verified.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.19.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.20.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.19.0 release artifact passed the **full-scope** acceptance
+The Sinter v1.20.0 release artifact passed the **full-scope** acceptance
 (112 checks per target) on all eight supported targets, all x86_64, each on a
 fresh local x86_64 KVM virtual machine (native hardware virtualization, not
 emulation). Rocky Linux 9.9 x86_64 and Rocky Linux 10.3 x86_64 each passed 111
 of 112 checks; the one not-applicable check on each is listed with its reason
 and proof line in the acceptance manifest and is never counted as passed;
 there were 0 failed, 0 skipped and 0 not run checks. RHEL 9.9 and RHEL 10.3
-x86_64 were also run in v1.19.0. Total across all eight targets: 896 checks,
+x86_64 were also run in v1.20.0. Total across all eight targets: 896 checks,
 877 passed, 19 not applicable. See [Supported Platforms](/en/compatibility/platforms/).
 Other and future point releases have not each been independently validated.
 Historical v0.2.1 retains its distro-specific assets; see
@@ -168,6 +168,6 @@ unsupported platforms are capability errors — Sinter does not guess a backend.
 ## Limitations
 
 - Only x86_64 is validated; do not assume aarch64 support.
-- Rocky Linux 9.9 and 10.3 are the v1.19.0 acceptance references — other 9.x and 10.x minors share the same
+- Rocky Linux 9.9 and 10.3 are the v1.20.0 acceptance references — other 9.x and 10.x minors share the same
   interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).

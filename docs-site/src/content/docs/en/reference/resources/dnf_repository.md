@@ -3,10 +3,12 @@ title: dnf_repository
 description: Manage the declared keys of one DNF repository section in a .repo file, without weakening package signature checking.
 ---
 
-:::caution[Not yet verified on real hosts]
-`dnf_repository` is tested against Sinter's scripted target only. How DNF
-reads a file edited this way, and what `/usr/bin/dnf` links to on each
-supported distribution, are not yet measured on real hosts. Anything Sinter
+:::caution[Partly verified on real hosts]
+One repository with the options of v1.19.0 was written, read back by DNF with
+the same values, applied again without change, audited and removed on RHEL and
+AlmaLinux 9 / 10 (v1.20.0 release artifact) and on Rocky Linux 9 / 10 (v1.20.0
+development build), x86_64. `enabled: false` was used: downloading from such a
+repository, and other combinations of options, are not measured. Anything Sinter
 cannot read with certainty is refused, never assumed.
 :::
 
