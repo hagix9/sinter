@@ -293,6 +293,17 @@ paths = ["release/public-images/public-image-ledger.json", "release/planned-gate
 owner = "known"
 note = "release process data: the public subset of the Owner's image ledger (approved placements inside published release archives name their release) and the planned gates of the release they belong to (data, not version points)"
 
+# ---- known: v1.20.0 development files naming a release as data ----
+[[point]]
+id = "H-v1200"
+paths = [
+  "examples/recipes/many-directories-and-services.yaml", "plugins/first-party/catalogs/nginx-0.1.1.catalog.toml",
+  "plugins/first-party/profiles/nginx-0.1.1.profile.toml", "src/model/loop_deps.rs", "src/model/static_values.rs",
+  "src/paths.rs", "src/skips.rs", "tests/engine.rs", "tests/loop_dependencies.rs", "tests/platform.rs", "tests/static_values.rs"
+]
+owner = "known"
+note = "v1.20.0 development sources and examples: the release a rule or a file came with; stable facts, reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
