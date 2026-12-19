@@ -1443,17 +1443,36 @@ fn the_recording_check_refuses() {
     );
     assert_eq!(run(t6, &cfg).result.unwrap_err().kind, ErrorKind::Connect);
     empty_dir(d.path());
-    // Ubuntu 26.04 with --sudo (sudo-rs, unmeasured): refused.
-    let mut t7 = FakeTarget::ubuntu2604()
-        .with_fake_fs()
-        .with_fs_dir("/srv")
-        .with_fs_dir("/srv/app");
-    t7.uid = 1000;
-    let res = run_with(t7, true, &cfg, &allow_list(&r).1, Answers::yes(&r));
-    // MIG-R1 F-03: the unmeasured environment refuses first (no sudo -n -l).
-    let e = res.result.unwrap_err();
-    assert!(e.message.contains("has not been measured"), "{}", e.message);
-    assert!(!res.log.iter().any(|c| c.args.iter().any(|a| a == "-l")));
+    // Ubuntu 26.04 with --sudo: sudo-rs, whose policy was not measured, is
+    // refused by the recording check before any secret read (v1.20.0 NR-12,
+    // case SR-03). Where the environment itself is unmeasured, that refusal
+    // comes first and not even the policy is listed (MIG-R1 F-03).
+    for arch in ["x86_64", "aarch64"] {
+        let mut t7 = FakeTarget::ubuntu2604()
+            .with_fake_fs()
+            .with_fs_dir("/srv")
+            .with_fs_dir("/srv/app")
+            .with_fs_file("/srv/app/c.conf", "CANARY-NOT-REAL");
+        t7.uid = 1000;
+        t7.arch = arch.into();
+        let res = run_with(t7, true, &cfg, &allow_list(&r).1, Answers::yes(&r));
+        let e = res.result.unwrap_err();
+        assert!(e.message.contains("has not been measured"), "{}", e.message);
+        let measured = arch == "x86_64";
+        assert_eq!(e.message.contains("(sudo-rs)"), measured, "{}", e.message);
+        if measured {
+            assert_eq!(e.kind, ErrorKind::Connect);
+        }
+        let listed = res.log.iter().any(|c| c.args.iter().any(|a| a == "-l"));
+        assert_eq!(listed, measured, "{arch}");
+        assert!(
+            !res.log
+                .iter()
+                .any(|c| c.args.iter().any(|a| a.contains("c.conf"))),
+            "{arch}"
+        );
+        empty_dir(d.path());
+    }
 }
 
 #[test]
@@ -2473,7 +2492,7 @@ fn mig_r1_unmeasured_environments_are_refused() {
     assert!(measured_env(COLLECT_MEASURED, "rocky", "10", "aarch64").is_ok());
     // v1.20.0 NR-12: each x86_64 tuple was measured on its own; both lists
     // are exactly these.
-    const X86: &[(&str, &str)] = &[("rocky", "10")];
+    const X86: &[(&str, &str)] = &[("rocky", "10"), ("ubuntu", "26.04")];
     let all: Vec<_> = std::iter::once(("rocky", "10", "aarch64"))
         .chain(X86.iter().map(|(i, v)| (*i, *v, "x86_64")))
         .collect();
@@ -2554,11 +2573,11 @@ fn a_full_version_entry_admits_that_release_only() {
 fn measured_env_text_is_derived_from_the_list() {
     assert_eq!(
         measured_env_text(COLLECT_MEASURED),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64"
     );
     assert_eq!(
         measured_env_text(crate::accounts::FENCE_MEASURED_OS),
-        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64"
+        "Rocky Linux 10 aarch64, Rocky Linux 10 x86_64, Ubuntu 26.04 x86_64"
     );
     assert_eq!(
         measured_env_text(&[("rocky", "10", "aarch64"), ("rocky", "9", "x86_64")]),

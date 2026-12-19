@@ -1311,7 +1311,7 @@ fn unmeasured_os_and_missing_tools_refuse_without_applying_the_hash() {
         &r,
         Mode::Plan,
         &t,
-        &format!("password_locked/password_aging are supported only where the chage and usermod -L forms were measured ({}); this platform is not measured: ubuntu 24 on aarch64 has not been measured for this feature", crate::collect::measured_env_text(crate::accounts::FENCE_MEASURED_OS)),
+        &format!("password_locked/password_aging are supported only where the chage and usermod -L forms were measured ({}); this platform is not measured: ubuntu 24.04 on aarch64 has not been measured for this feature", crate::collect::measured_env_text(crate::accounts::FENCE_MEASURED_OS)),
     );
     assert!(calls(&t).is_empty());
     // MIG-R1 F-36: Rocky 10 on an unmeasured architecture.

@@ -483,6 +483,8 @@ pub(crate) const FENCE_MEASURED_OS: &[(&str, &str, &str)] = &[
     ("rocky", "10", "aarch64"),
     // v1.20.0 NR-12, 2026-12-19, Rocky Linux 10.3
     ("rocky", "10", "x86_64"),
+    // v1.20.0 NR-12, 2026-12-19, Ubuntu 26.04 (sudo-rs: --sudo stays refused)
+    ("ubuntu", "26.04", "x86_64"),
 ];
 
 /// The fixed refusal of the expiry fence for the connection account, the
