@@ -12,8 +12,10 @@ All notable changes to Sinter are documented in this file.
 
 ### Changed
 
-- The values that loop items and variables give are checked when the recipe is loaded. A recipe with a misspelt `state`, a missing item key, an empty `owner` or a value of the wrong type is refused with exit 2 before any host is contacted, and up to 20 problems are listed together. Before, the run failed at that resource. A recipe that could run is not affected; a resource whose `when` is false in every run is not judged.
+- The values that loop items and variables give are checked when the recipe is loaded. A recipe with a misspelt `state`, a missing item key, an empty `owner` or a value of the wrong type is refused with exit 2 before any host is contacted, and up to 20 problems are listed together. Before, the run failed at that resource. A recipe that could run is not affected; a resource whose `when` is false in every run is not judged. A recipe too large for these checks is still accepted; `validate` then warns `static_checks_deferred` with the number of resources that only `plan` and `apply` check.
 - A refusal of `--skip-resource` / `--skip-recipe` shows the first 20 broken dependencies and the number of the others in text; the JSON has all of them.
+
+- The MCP tool `sinter_validate_manifest` returns the load warnings of `sinter validate` as `warnings` (and `warnings_omitted` beyond 50) when there are any; nothing else in its answer changed.
 
 ### Fixed
 

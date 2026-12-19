@@ -4116,10 +4116,6 @@ fn inventory_source(exec: &ExecOpts) -> &'static str {
     }
 }
 
-/// Most warnings of one recipe `validate --vars-file` lists; the rest are
-/// counted (`warnings_omitted`).
-const MAX_VALIDATE_WARNINGS: usize = 50;
-
 /// Static validation. Without `--vars-file` and `--limit` only the recipe (or
 /// bundle) is checked and every target option is accepted and ignored: no
 /// inventory, key or known_hosts file is read. With `--limit` (and no
@@ -4298,9 +4294,13 @@ fn shown_warnings(vars: Option<&VarsReport>, i: usize, u: &RecipeUnit) -> (Vec<S
         None => (u.model.warnings.clone(), 0),
         Some(v) => {
             let all = v.warnings.get(i).cloned().unwrap_or_default();
-            let omitted = all.len().saturating_sub(MAX_VALIDATE_WARNINGS);
+            let omitted = all
+                .len()
+                .saturating_sub(sinter::model::MAX_VALIDATE_WARNINGS);
             (
-                all.into_iter().take(MAX_VALIDATE_WARNINGS).collect(),
+                all.into_iter()
+                    .take(sinter::model::MAX_VALIDATE_WARNINGS)
+                    .collect(),
                 omitted,
             )
         }

@@ -640,17 +640,38 @@ fn tool_validate_manifest(args: &Value) -> Result<Value, ToolError> {
     match load_model(&path) {
         Ok(model) => {
             check_mcp_model_authority(&model)?;
-            Ok(json!({
-            "valid": true,
-            "resources": model.resources.len(),
-            "handlers": model.handlers.len(),
-            "vars": model.vars.len(),
-            }))
+            let mut out = json!({
+                "valid": true,
+                "resources": model.resources.len(),
+                "handlers": model.handlers.len(),
+                "vars": model.vars.len(),
+            });
+            add_warnings(&mut out, &model.warnings);
+            Ok(out)
         }
         Err(e) => Ok(json!({
             "valid": false,
             "diagnostics": [staged_error(e, &stage.canonical).to_json()["error"]],
         })),
+    }
+}
+
+/// The load warnings `sinter validate` shows, in the same form (v1.20.0):
+/// `warnings` only when there are any, at most [`MAX_VALIDATE_WARNINGS`], and
+/// `warnings_omitted` with the number of the others.
+fn add_warnings(doc: &mut Value, warnings: &[String]) {
+    if warnings.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = warnings
+        .iter()
+        .take(crate::model::MAX_VALIDATE_WARNINGS)
+        .map(|w| crate::diff::sanitize_line(w).to_string())
+        .collect();
+    let omitted = warnings.len() - shown.len();
+    doc["warnings"] = json!(shown);
+    if omitted > 0 {
+        doc["warnings_omitted"] = json!(omitted);
     }
 }
 
@@ -1669,6 +1690,78 @@ mod tests {
                 assert!(text.contains(why) && !text.contains(CANARY), "{text}");
             }
         }
+    }
+
+    /// v1.20.0 (I-02, I-04): the load warnings are in the validate answer,
+    /// only when there are any; `valid` and the counts do not change.
+    #[test]
+    fn validate_reports_the_load_warnings() {
+        let plain = format!("{MINI}\n");
+        let out = tool_validate_manifest(&json!({ "manifest": plain })).unwrap();
+        assert_eq!(out["valid"], json!(true), "{out}");
+        assert!(
+            out.get("warnings").is_none() && out.get("warnings_omitted").is_none(),
+            "{out}"
+        );
+
+        let mut m = String::from("version: 1\nresources:\n  - { id: e, type: package, loop: [], with: { name: a, state: present } }\n");
+        for i in 0..52 {
+            m.push_str(&format!("  - {{ id: p{i}, type: package, depends_on: [e], with: {{ name: a, state: present }} }}\n"));
+        }
+        let out = tool_validate_manifest(&json!({ "manifest": m })).unwrap();
+        assert_eq!(
+            (&out["valid"], &out["resources"]),
+            (&json!(true), &json!(52)),
+            "{out}"
+        );
+        assert_eq!(out["warnings"].as_array().unwrap().len(), 50);
+        assert_eq!(out["warnings_omitted"], json!(2));
+        assert!(
+            out["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("names the loop e, which has no items"),
+            "{out}"
+        );
+    }
+
+    /// A correct recipe that needs more evaluation than the static checks
+    /// may spend, but less than a load may, stays valid and says so. Its
+    /// `when` is evaluated by the checks and by no load before v1.20.0.
+    #[test]
+    fn a_large_recipe_stays_valid_and_names_what_was_not_checked() {
+        let mut m = format!(
+            "version: 1\nvars:\n  s: {{ value: CANARY-NOT-REAL, sensitive: true }}\n{}resources:\n",
+            list_var("big", 9_000)
+        );
+        for i in 0..1_200 {
+            m.push_str(&format!(
+                "  - id: r{i}\n    type: service\n    when: \"!(\\\"zz\\\" in vars.big)\"\n    with: {{ name: \"a{i}\", state: \"{{{{ vars.s }}}}\" }}\n"
+            ));
+        }
+        let only_good = m.replace("{{ vars.s }}", "running");
+        let out = tool_validate_manifest(&json!({ "manifest": only_good })).unwrap();
+        assert_eq!(
+            (&out["valid"], &out["resources"]),
+            (&json!(true), &json!(1_200)),
+            "{out}"
+        );
+        let w = out["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 1, "{out}");
+        let w = w[0].as_str().unwrap();
+        assert!(
+            w.starts_with("static_checks_deferred: ") && !w.contains("zz"),
+            "{w}"
+        );
+        // What was checked and is wrong is refused, with the same note and no value.
+        let out = tool_validate_manifest(&json!({ "manifest": m }))
+            .unwrap()
+            .to_string();
+        assert!(
+            out.contains("\"valid\":false") && out.contains("static_checks_deferred"),
+            "{out}"
+        );
+        assert!(!out.contains("CANARY"), "{out}");
     }
 
     #[test]

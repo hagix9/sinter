@@ -19,6 +19,12 @@
 //!
 //! A `when` that itself fails to evaluate stays the resource's error in plan
 //! and apply (OD-W2); it is never read as false. No message holds a value.
+//!
+//! The checks have a work limit of their own. What they do not get to is not
+//! refused for that: the run checks it, as it checks everything else, and
+//! the load says how many resources were left (`static_checks_deferred`), so
+//! that a recipe is never taken for checked when it was not. Only a `mode`
+//! expression must be settled here.
 
 use super::*;
 use std::cell::Cell;
@@ -38,18 +44,32 @@ enum Condition {
 /// The declared variables with their values, and the optional ones without.
 type Known<'a> = (&'a BTreeMap<String, EvalVal>, &'a BTreeSet<String>);
 
-#[derive(Default)]
 pub(super) struct StaticChecks {
     listed: Vec<String>,
     total: usize,
-    /// The work allowed for these checks is used up: the rest is left to the
-    /// run. A recipe is never refused for being large here.
-    exhausted: bool,
-    /// Work left for the whole load.
+    /// Work left for the whole load; `None` once it is used up: the rest is
+    /// left to the run. A recipe is never refused for being large here.
     work: Option<usize>,
+    /// The first resource left to the run for that reason, and how many.
+    deferred: Option<(String, usize)>,
+}
+
+impl Default for StaticChecks {
+    fn default() -> Self {
+        Self::with_work(crate::expressions::MAX_TOTAL_EVAL_WORK)
+    }
 }
 
 impl StaticChecks {
+    fn with_work(work: usize) -> Self {
+        StaticChecks {
+            listed: Vec::new(),
+            total: 0,
+            work: Some(work),
+            deferred: None,
+        }
+    }
+
     /// Check one resource. `Ok`: the settled value of its `mode` expression
     /// (`None` when it has none or the value is not settled). `known` is
     /// `None` for a structure-only check, which judges no variable's value:
@@ -62,20 +82,33 @@ impl StaticChecks {
         // A plugin's own types and the resources a plugin expands into are
         // judged by the plugin rules, and some of the latter run only on
         // some systems.
-        if self.exhausted
-            || r.plugin_origin.is_some()
-            || crate::plugin::run::is_plugin_type(&r.type_)
-        {
-            return unsettled_mode(r);
+        if r.plugin_origin.is_some() || crate::plugin::run::is_plugin_type(&r.type_) {
+            return Ok(None);
         }
-        let (out, left) =
-            crate::expressions::with_own_eval_budget(self.work, || check_one(r, known));
-        self.work = Some(left);
-        if left == 0 {
-            self.exhausted = true;
-            return unsettled_mode(r);
+        if let Some(work) = self.work {
+            let (out, left) =
+                crate::expressions::with_own_eval_budget(work, || check_one(r, known));
+            self.work = left;
+            if left.is_some() {
+                return out;
+            }
         }
-        out
+        unsettled_mode(r)?;
+        self.deferred
+            .get_or_insert_with(|| (crate::diff::sanitize_line(&r.id).to_string(), 0))
+            .1 += 1;
+        Ok(None)
+    }
+
+    /// What was left to the run, for a person and (by its first word) for a
+    /// program. It names one resource and no value.
+    fn note(&self) -> Option<String> {
+        let (first, n) = self.deferred.as_ref()?;
+        Some(format!(
+            "static_checks_deferred: the values of {n} resource(s), the first is {first}, were \
+             not checked before connecting because the recipe needs too much evaluation; plan \
+             and apply check them on each host"
+        ))
     }
 
     pub(super) fn record(&mut self, message: String) {
@@ -88,10 +121,17 @@ impl StaticChecks {
     /// One problem is reported by its own message; several as a numbered list
     /// on one line: an error is printed with its line breaks escaped, so that
     /// text from a recipe cannot look like a line of its own.
-    pub(super) fn finish(self) -> Result<()> {
+    /// `Ok`: the note about what was not checked, if any.
+    pub(super) fn finish(self) -> Result<Option<String>> {
+        let note = self.note();
+        // A refusal must not read as the whole list either.
+        let rest = note
+            .as_deref()
+            .map(|n| format!("; {n}"))
+            .unwrap_or_default();
         match self.total {
-            0 => Ok(()),
-            1 => Err(SinterError::schema(self.listed.concat())),
+            0 => Ok(note),
+            1 => Err(SinterError::schema(self.listed.concat() + &rest)),
             n => {
                 let more = if n > self.listed.len() {
                     format!(", the first {} are listed", self.listed.len())
@@ -99,7 +139,7 @@ impl StaticChecks {
                     String::new()
                 };
                 Err(SinterError::schema(format!(
-                    "{} resources have values that are not accepted{}: {}",
+                    "{} resources have values that are not accepted{}: {}{rest}",
                     n,
                     more,
                     self.listed
@@ -114,9 +154,9 @@ impl StaticChecks {
     }
 }
 
-/// A resource these checks do not judge. A `mode` expression that nothing
-/// checked must not run, so it is refused rather than left open.
-fn unsettled_mode(r: &FrozenResource) -> Result<Option<Value>> {
+/// A `mode` expression that nothing checked must not run, so it is refused
+/// rather than left open.
+fn unsettled_mode(r: &FrozenResource) -> Result<()> {
     if r.mode_is_expression() {
         return Err(SinterError::schema(format!(
             "{}: mode could not be resolved before connecting: the recipe needs too much \
@@ -124,7 +164,7 @@ fn unsettled_mode(r: &FrozenResource) -> Result<Option<Value>> {
             r.id
         )));
     }
-    Ok(None)
+    Ok(())
 }
 
 fn check_one(r: &FrozenResource, known: Option<Known<'_>>) -> Result<Option<Value>> {
@@ -333,5 +373,137 @@ fn accepted(r: &FrozenResource, vals: &BTreeMap<String, EvalVal>, sensitive: boo
             crate::timezone::name_from_values(&plain_values(vals)?, &r.id, sensitive).map(|_| ())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(id: &str, type_: &str, with: &[(&str, &str)]) -> FrozenResource {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nresources:\n  - { id: a, type: file, with: { path: /x, content: c } }\n",
+        )
+        .unwrap();
+        let mut r = load_model(&path).unwrap().resources.remove(0);
+        r.id = id.to_string();
+        r.type_ = type_.to_string();
+        r.with = with
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+            .collect();
+        r
+    }
+
+    /// The work one check of `r` takes.
+    fn cost(r: &FrozenResource) -> usize {
+        let (_, left) = crate::expressions::with_own_eval_budget(1_000_000, || check_one(r, None));
+        1_000_000 - left.unwrap()
+    }
+
+    fn run(work: usize, rs: &[&FrozenResource]) -> Result<Option<String>> {
+        let mut c = StaticChecks::with_work(work);
+        for r in rs {
+            if let Err(e) = c.check(r, None) {
+                c.record(e.message);
+            }
+        }
+        c.finish()
+    }
+
+    #[test]
+    fn the_limit_is_reached_only_by_one_unit_more() {
+        let good = resource(
+            "good",
+            "service",
+            &[("name", "a"), ("state", "{{ \"running\" }}")],
+        );
+        let bad = resource(
+            "bad",
+            "service",
+            &[("name", "a"), ("state", "{{ \"runing\" }}")],
+        );
+        let (g, b) = (cost(&good), cost(&bad));
+        assert!(g >= 1 && b >= 1);
+        // Below and exactly at the limit: everything is checked, nothing is noted.
+        for spare in [1, 0] {
+            assert_eq!(run(g + g + spare, &[&good, &good]).unwrap(), None);
+            let e = run(g + b + spare, &[&good, &bad]).unwrap_err().message;
+            assert!(
+                e.contains("bad") && !e.contains("static_checks_deferred"),
+                "{e}"
+            );
+        }
+        // One unit short: the second one is left to the run, never refused, and that is said.
+        for second in [&good, &bad] {
+            let n = run(g + cost(second) - 1, &[&good, second])
+                .unwrap()
+                .unwrap();
+            assert!(
+                n.starts_with("static_checks_deferred: the values of 1 resource(s)"),
+                "{n}"
+            );
+            assert!(n.contains(&format!("the first is {},", second.id)), "{n}");
+        }
+        // From there on nothing is judged, also what costs nothing.
+        let n = run(g, &[&good, &good, &bad, &good]).unwrap().unwrap();
+        assert!(n.contains("3 resource(s), the first is good"), "{n}");
+    }
+
+    #[test]
+    fn a_refusal_says_what_was_not_checked() {
+        let bad = resource(
+            "bad",
+            "service",
+            &[("name", "a"), ("state", "{{ \"runing\" }}")],
+        );
+        let b = cost(&bad);
+        let e = run(b, &[&bad, &bad]).unwrap_err().message;
+        assert!(
+            e.contains("; static_checks_deferred: the values of 1 resource(s)"),
+            "{e}"
+        );
+        let e = run(2 * b, &[&bad, &bad, &bad]).unwrap_err().message;
+        assert!(e.starts_with("2 resources have values"), "{e}");
+        assert!(
+            e.contains("; static_checks_deferred: the values of 1 resource(s)"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_mode_expression_is_never_deferred() {
+        let m = resource("m", "file", &[("path", "/x"), ("mode", "{{ \"0644\" }}")]);
+        let c = cost(&m);
+        assert_eq!(run(c, &[&m]).unwrap(), None);
+        let e = run(c - 1, &[&m]).unwrap_err().message;
+        assert!(
+            e.contains("mode could not be resolved before connecting"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("0644") && !e.contains("static_checks_deferred"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_note_holds_no_value_and_one_line() {
+        let r = resource(
+            "a\nb",
+            "service",
+            &[
+                ("name", "SECRET-CANARY"),
+                ("state", "{{ \"SECRET-CANARY\" }}"),
+            ],
+        );
+        let n = run(0, &[&r]).unwrap().unwrap();
+        assert!(
+            !n.contains("CANARY") && !n.contains('\n') && !n.contains("{{"),
+            "{n}"
+        );
     }
 }

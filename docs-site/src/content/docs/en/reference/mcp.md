@@ -86,7 +86,7 @@ shell tool. Every tool carries the MCP annotations `readOnlyHint: true`,
 |------|---------|
 | `sinter_get_version` | Crate version and read-only capability statement. |
 | `sinter_classify_platform` | Classify a platform from `/etc/os-release` content (family, package backend) via the real platform model. |
-| `sinter_validate_manifest` | Validate recipe text with the real `load_model` parser; structured diagnostics. |
+| `sinter_validate_manifest` | Validate recipe text with the real `load_model` parser; structured diagnostics, and `warnings` when the recipe has any (as `sinter validate` shows them). |
 | `sinter_inspect_manifest` | Structural recipe summary: resource identities, types, dependencies, sensitivity flags. Values are never returned. |
 | `sinter_plan` | Plan a recipe against a **supplied-facts** target snapshot (`ubuntu2404`, `ubuntu2604`, `rocky9`, `rocky10`) using the in-process scripted target — production planning code, no SSH, no real host, `Mode::Plan` only. |
 | `sinter_list_targets` | List the opaque names of administrator-configured SSH target profiles (names only — never connection details). |

@@ -87,7 +87,7 @@ apply のための要求専用 tool を加えます。[Tunnel Apply](/ja/guides/
 |--------|------|
 | `sinter_get_version` | crateバージョンとread-only capabilityの表明。 |
 | `sinter_classify_platform` | `/etc/os-release`の内容からプラットフォームを分類（family、package backend）。実際のplatform modelを使用。 |
-| `sinter_validate_manifest` | 実際の`load_model`パーサでrecipeテキストを検証。構造化されたdiagnosticsを返す。 |
+| `sinter_validate_manifest` | 実際の`load_model`パーサでrecipeテキストを検証。構造化されたdiagnosticsを返す。レシピに警告があれば`warnings`も返す（`sinter validate`と同じ内容）。 |
 | `sinter_inspect_manifest` | recipeの構造的サマリ: resource identity、type、依存関係、sensitive flag。値は返しません。 |
 | `sinter_plan` | **supplied-facts**なターゲットスナップショット（`ubuntu2404`、`ubuntu2604`、`rocky9`、`rocky10`）に対してrecipeをplan。in-processのscripted targetを使用 — 実際のplanningコードを使いますが、SSHも実ホストも使わず、`Mode::Plan`のみ。 |
 | `sinter_list_targets` | 管理者が設定したSSHターゲットプロファイルのopaqueな名前を一覧（名前のみ — 接続情報は返しません）。 |

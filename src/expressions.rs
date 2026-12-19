@@ -1709,19 +1709,19 @@ fn with_eval_budget_of<R>(limit: usize, f: impl FnOnce() -> R) -> R {
 /// one untouched (v1.20.0): the check of the values known before anything is
 /// contacted never uses up what the load itself may spend, so a recipe that
 /// loaded before still does.
-/// `work` is what is left of it (`None`: a full budget); the rest is returned
-/// with the result, 0 once it was exhausted.
-pub(crate) fn with_own_eval_budget<R>(work: Option<usize>, f: impl FnOnce() -> R) -> (R, usize) {
+/// `work` is the size of it; what is left is returned with the result,
+/// `None` when `f` needed more than that (exactly all of it is enough).
+pub(crate) fn with_own_eval_budget<R>(work: usize, f: impl FnOnce() -> R) -> (R, Option<usize>) {
     struct Restore(Option<usize>);
     impl Drop for Restore {
         fn drop(&mut self) {
             TOTAL_WORK.with(|t| t.set(self.0));
         }
     }
-    let _restore =
-        Restore(TOTAL_WORK.with(|t| t.replace(Some(work.unwrap_or(MAX_TOTAL_EVAL_WORK)))));
+    // One unit more than allowed: it is left exactly when `f` stayed within.
+    let _restore = Restore(TOTAL_WORK.with(|t| t.replace(Some(work.saturating_add(1)))));
     let out = f();
-    (out, remaining_work())
+    (out, remaining_work().checked_sub(1))
 }
 
 /// Charge `n` units to the open budget. Once it is exhausted every later

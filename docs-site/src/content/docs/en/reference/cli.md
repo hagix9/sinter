@@ -2027,7 +2027,7 @@ the whole 1.x series. `sinter mcp` is governed by the
 | `resources` | integer | Number of resources in the recipe. |
 | `handlers` | integer | Number of handlers. |
 | `vars` | integer | Number of vars. |
-| `warnings` | array of strings | Present only when non-empty (since v1.5.1): non-fatal findings such as `{{ … }}` in `template.vars`. In a bundle document each recipe entry carries its own `warnings`. With `--vars-file` they cover every checked execution, each listed once, at most 50 per recipe. |
+| `warnings` | array of strings | Present only when non-empty (since v1.5.1): non-fatal findings such as `{{ … }}` in `template.vars`. A warning that starts with `static_checks_deferred:` (since v1.20.0) means that the recipe is too large for all its values to be checked before connecting: `plan` and `apply` check the rest on each host. In a bundle document each recipe entry carries its own `warnings`. With `--vars-file` they cover every checked execution, each listed once, at most 50 per recipe. |
 | `warnings_omitted` | integer | Present only with `--vars-file` and only when a recipe has more than 50 warnings; the value is the number left out of `warnings` (since v1.7.0). In a bundle document it is per recipe entry. |
 | `variables` | object | Present only with `--vars-file` (since v1.7.0): `file` (string, the path as given) and `executions` (integer, the number of (recipe, host) executions checked; with `--limit`, those it leaves) and, with `--limit`, `targeted_executions` (before `--limit`). |
 | `limit` | array of strings | Present only with `--limit` (since v1.7.0): the items as given. |

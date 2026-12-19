@@ -53,8 +53,8 @@ v1.20.0, on the whole loop (`depends_on: [tool]`), which means every instance:
 
 - `{ id: tool, allow_skipped: true }` applies to every instance. An instance
   listed on its own as well must say the same.
-- A loop without items counts as satisfied; `validate` and `plan` say so in a
-  warning.
+- A loop without items counts as satisfied; `validate` (also over MCP) says so
+  in a warning.
 - A loop that depends on itself, and a cycle through a loop, are refused, also
   when the loop has no items.
 - A loop that depends on a loop makes one dependency per pair of instances. At

@@ -1012,6 +1012,10 @@ struct LoadState {
     controller_files: crate::ctlfile::Registry,
 }
 
+/// Most warnings of one recipe `validate --vars-file` and the MCP validate
+/// tool list; the rest are counted (`warnings_omitted`).
+pub const MAX_VALIDATE_WARNINGS: usize = 50;
+
 pub use loop_deps::{MAX_LOOP_DEPENDENCIES, MAX_LOOP_DEPENDENCY_BYTES};
 
 /// Most total size of the resources one load may expand from loops: each
@@ -4888,7 +4892,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         peer_refs.insert(r.id.clone(), refs);
     }
 
-    static_checks.finish()?;
+    let deferred = static_checks.finish()?;
 
     // Static loop input must be statically known: already guaranteed by IR being
     // literal values (facts/registers cannot form loop input).
@@ -4916,6 +4920,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     // R-3: `template.vars` values are passed to the template as written; a
     // `{{ ... }}` inside one is not evaluated and would be rendered literally.
     let mut warnings = loop_notes;
+    warnings.extend(deferred);
     // DESIGN §63.2: every listed directory is named once per load.
     for d in &state.writable_parents {
         warnings.push(format!(
