@@ -30,8 +30,8 @@ What to know before using the feature (details in the guide
 - Password hashes only for named users; `/etc/shadow` is never collected as
   a file. Sinter never unlocks an account, and the password of root (uid 0),
   of the account Sinter connects as and of the `--sudo` invoker cannot be
-  restored by Sinter. `password_locked` / `password_aging` are applied on
-  Rocky Linux 10 only so far.
+  restored by Sinter. `password_locked` / `password_aging` are applied
+  only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64.
 - `on_conflict: refuse` protects existing data; nothing is deleted and there
   is no recursive `chmod` / `chown`. There is no multi-file transaction:
   re-run `apply` after fixing a failure.
@@ -39,7 +39,6 @@ What to know before using the feature (details in the guide
   and file capabilities are collected but **not restored** (reported per
   entry).
 - Not a backup, not a database-consistent backup, not a point-in-time
-  snapshot. Only Rocky Linux 10 (aarch64) has been measured on a real host
-  so far. Encrypted collection and the expiry fence refuse every OS and
-  architecture that is not measured; the released artifact is x86_64 only, so
-  with the released binary they are refused on every supported platform.
+  snapshot. Measured on real hosts: Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. Encrypted collection and the expiry fence refuse every OS and
+  architecture that is not measured; the released x86_64
+  binaries up to v1.19.0 refuse them on every supported platform.

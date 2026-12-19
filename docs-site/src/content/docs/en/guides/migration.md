@@ -3,7 +3,7 @@ title: Migration and recovery (encrypted collection and restore)
 description: Collect selected files, directories and password hashes from an existing server into one age-encrypted artifact with sinter discover, and restore them onto the same or another server with sinter secrets restore-recipe, plan, apply and audit.
 ---
 
-*New in v1.18.0 (released). On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS; see [Supported platforms](#supported-platforms).* Encrypted
+*New in v1.18.0 (released). The linux-x86_64 binaries up to v1.19.0 refuse encrypted collection and the expiry fence on every supported OS; from v1.20.0 they work on the measured ones; see [Supported platforms](#supported-platforms).* Encrypted
 collection and restore take an existing server under Sinter's management and
 move what it needs — configuration, application secrets, SSH user keys,
 selected password hashes and, for the same server only, its SSH host keys —
@@ -299,6 +299,15 @@ label deliberately before `plan`, and give that key to
 by hand is your own declaration: Sinter checks `source_host` when it is
 present, but a hand-written `file` resource without it is an ordinary file.
 
+When a run replaces the host key with another one, the next connection may
+already see the new key, before anything restarts `sshd`. Ubuntu 24.04
+(OpenSSH 9.6) reads the key file again for each connection; Rocky Linux 10
+(OpenSSH 9.9) keeps the old key until `sshd` restarts. With the old key in
+`known_hosts`, Sinter then stops with exit 3 before it changes anything. Update
+`known_hosts` with the restored key, which you recorded at the source, and run
+again. In a `bundle`, a later recipe for that host opens a new connection and
+can stop for the same reason: put the host keys in the last recipe.
+
 Verified on a real host (Rocky Linux 10.2 aarch64 with SELinux enforcing,
 v1.18.0 development line): collection of an explicitly named host key, and
 same-host recovery to the original path (`plan`, `apply`, `audit` and a
@@ -307,10 +316,15 @@ the key, its mode, owner and SELinux context were unchanged. On that host
 `/etc/ssh` carries `security.sehash` (the digest `restorecon` records);
 the parent-directory check trusts that attribute and the SELinux label by
 exact name only, and still refuses ACLs, `trusted.*` and every other
-`security.*` attribute. **Not verified:** writing a host key whose content
-differs from the one on the host into `/etc/ssh` (the rebuilt-host path is
-covered by unit tests only so far), and any other OS. The machine-id mismatch
+`security.*` attribute. The machine-id mismatch
 refusal was shown on that host with a synthetic machine id.
+
+From v1.20.0 the recovery of a *rebuilt* host was verified too, on 2026-12-19
+on x86_64 (Rocky Linux 9 / 10, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04): the
+recorded host key replaced the different key of the rebuilt machine, with
+content, mode, owner and SELinux context (where SELinux is in use) as recorded;
+a further `apply` with the restored key changed nothing; and a third machine
+was refused. RHEL was not verified.
 
 ## Password hashes
 
@@ -364,8 +378,9 @@ refusal was shown on that host with a synthetic machine id.
   another administrative account, or at the console with `chpasswd -e`,
   `usermod -L` and `chage`.
 - `password_locked` and `password_aging` are applied only on operating
-  systems where the `chage` / `usermod -L` forms were measured — so far
-  **Rocky Linux 10 aarch64**. Elsewhere the user is refused and the hash is not
+  systems where the `chage` / `usermod -L` forms were measured:
+  Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64.
+  Elsewhere the user is refused and the hash is not
   applied either (a restore that dropped the lock or expiry would widen
   login).
 - `/etc/shadow` is never written directly; restore goes through the `user`
@@ -549,16 +564,18 @@ totals, never a single file over 16 MiB.
 
 The supported targets stay those of
 [Supported Platforms](/en/compatibility/platforms/); the controller may also be
-macOS. For this feature, only **Rocky Linux 10 (aarch64, native
-virtualization)** has been measured on a real host so far, on the v1.18.0
-development line. Encrypted collection (`--secrets preview|encrypt`) and the
+macOS. For this feature these were measured on real hosts (native
+virtualization): **Rocky Linux 10 on aarch64** (v1.18.0) and, from v1.20.0,
+**Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64** (2026-12-19).
+Ubuntu is admitted by its full version, the others by the major version. Encrypted collection (`--secrets preview|encrypt`) and the
 expiry fence of `password_locked` / `password_aging` check the target's OS
 id, major version and architecture against the measured list before any of
 their commands runs, and refuse elsewhere (`… has not been measured for this
 feature`); an OS or architecture that cannot be determined is refused the
-same way. Rocky Linux 9, AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04 (where
-`coreutils` and `sudo` are the Rust implementations), Rocky Linux 10 on
-x86_64 and RHEL are therefore refused until they are measured. The
+same way. RHEL on x86_64 and, on aarch64,
+everything except Rocky Linux 10 are therefore refused until they are
+measured. On Ubuntu 26.04 `sudo` is sudo-rs, for which the recording check
+refuses a collection with `--sudo`. The
 user-installed RPM package list is **not verified** and not collected on the
 Red Hat family (`unsupported profile packages`).
 

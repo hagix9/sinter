@@ -899,7 +899,7 @@ How a `user` with `password_locked` or `password_aging` is applied:
   cannot be restored by Sinter; use another administrative account or the
   console.
 - **Measured platforms only.** These two fields are applied only where the
-  `chage` and `usermod -L` forms were measured, so far Rocky Linux 10 aarch64;
+  `chage` and `usermod -L` forms were measured (Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64);
   elsewhere, and when `/usr/bin/chage` (or, for `password_locked: true`,
   `/usr/sbin/usermod`) is missing, `plan` refuses the user and the hash is
   not applied either.

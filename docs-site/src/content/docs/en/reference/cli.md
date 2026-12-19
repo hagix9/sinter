@@ -338,7 +338,7 @@ of user-installed packages is still not collected on the Red Hat family
 
 ### Encrypted collection (*v1.18.0+*)
 
-*Released in v1.18.0. On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)).* With `--secrets encrypt`,
+*Released in v1.18.0. The linux-x86_64 binaries up to v1.19.0 refuse encrypted collection and the expiry fence on every supported OS; from v1.20.0 they work on the measured ones (see [Supported platforms](/en/guides/migration/#supported-platforms)).* With `--secrets encrypt`,
 discover also collects the files, directories and password hashes you name
 into one age-encrypted artifact for migration and recovery. The procedure,
 the safety rules and the restore side are described in

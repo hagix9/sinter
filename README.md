@@ -417,11 +417,11 @@ private keys need `--allow-private-keys`, SSH host keys additionally
 `--allow-host-keys` and are for same-server recovery only; `/etc/shadow` is
 never collected as a file. Local CLI only: not available through MCP,
 WebMCP, `sinter serve` or the tunnel. It is not a backup or a
-point-in-time snapshot; only Rocky Linux 10 (aarch64) is measured on a real
-host so far. Encrypted collection and the `password_locked` / `password_aging`
+point-in-time snapshot; it is measured on real hosts on
+Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. Encrypted collection and the `password_locked` / `password_aging`
 expiry fence refuse every OS and architecture that is not measured, and the
-released artifact is x86_64 only, so with the released binary they are refused
-on every supported platform (`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
+released x86_64 binaries up to v1.19.0 refuse them on every supported platform
+(`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
 guide.
 
 Since v1.19.0: `sinter snapshot verify|explain|render` checks, summarizes and

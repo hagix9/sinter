@@ -384,7 +384,7 @@ keys or full recipients.
 
 ## Encrypted collection artifacts (*v1.18.0+*)
 
-*Released in v1.18.0. On the published linux-x86_64 binary, encrypted collection and the expiry fence are refused on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)).* `sinter discover --secrets
+*Released in v1.18.0. The linux-x86_64 binaries up to v1.19.0 refuse encrypted collection and the expiry fence on every supported OS; from v1.20.0 they work on the measured ones (see [Supported platforms](/en/guides/migration/#supported-platforms)).* `sinter discover --secrets
 encrypt` writes one standard age file (X25519 recipients) whose plaintext is a
 Sinter container (`sinter-collect/1`), plus a plaintext sidecar
 `<file>.age.meta.json` (artifact id, recipients, ciphertext SHA-256; no host,

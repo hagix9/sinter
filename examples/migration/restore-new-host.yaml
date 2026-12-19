@@ -38,7 +38,7 @@ resources:
       # The hash is never written here: only a reference to its age file.
       password_hash: { secret: secrets/user-0.age }
       # Lock state and aging are not secret and are restored as recorded;
-      # Sinter never unlocks an account (applied on Rocky Linux 10 only so far).
+      # Sinter never unlocks an account (measured platforms only; see README.md).
       password_locked: false
       password_aging: { last_change: 20400, min_days: 0, max_days: 99999, warn_days: 7, inactive_days: null, expire_date: null }
   - id: e0

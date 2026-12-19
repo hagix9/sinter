@@ -33,8 +33,8 @@ writes is a **candidate**; no server changes until you run `plan` and
 - **Secrets are not taken in.** Secret-looking files, private keys,
   `/etc/shadow` and the like are listed by path and reason only.
 - Encrypted collection (`discover --secrets encrypt`, MIG-E of v1.18.0) is
-  **refused on the published linux-x86_64 binary on every supported OS**
-  (it was measured on Rocky Linux 10 aarch64 only). This tutorial does not
+  **refused on the linux-x86_64 binary up to v1.19.0 on every supported OS**
+  and works from v1.20.0 on the measured ones (Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04). This tutorial does not
   use it; see [Migration and recovery](/en/guides/migration/).
 - `--profile unit-config` / `package-config`, `--inventory-candidate` and
   `sinter snapshot` are new in v1.19.0; the `dpkg-query` and `systemctl show`
