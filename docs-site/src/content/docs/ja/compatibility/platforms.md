@@ -11,21 +11,21 @@ description: プラットフォーム、アーキテクチャ、パッケージ�
 | Ubuntu 26.04 LTS | amd64 | apt | サポート、受入検証済み |
 | Rocky Linux 9 | x86_64 | dnf | サポート、受入検証済み |
 | Rocky Linux 10 | x86_64 | dnf | サポート、受入検証済み |
-| RHEL 9 | x86_64 | dnf | サポート、受入検証済み（v1.20.0 で RHEL 9.9 x86_64） |
-| RHEL 10 | x86_64 | dnf | サポート、受入検証済み（v1.20.0 で RHEL 10.3 x86_64） |
+| RHEL 9 | x86_64 | dnf | サポート、受入検証済み（v1.21.0 で RHEL 9.9 x86_64） |
+| RHEL 10 | x86_64 | dnf | サポート、受入検証済み（v1.21.0 で RHEL 10.3 x86_64） |
 | AlmaLinux 9 | x86_64 | dnf | サポート、受入検証済み |
 | AlmaLinux 10 | x86_64 | dnf | サポート、受入検証済み |
 | Oracle Linux | x86_64 | dnf | 互換性見込み — 受入検証は未実施 |
 | Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外） |
 
-RHEL 9.9 と RHEL 10.3 の x86_64 は v1.20.0 の full 受入に合格しました。
+RHEL 9.9 と RHEL 10.3 の x86_64 は v1.21.0 の full 受入に合格しました。
 他の RHEL 9/10 のマイナーリリースを個別に検証したものではありません。
 
 Oracle LinuxはRHEL系platformとして認識され、SinterのDNF backendを
 使用します。対応するRHEL系実装と互換性があると見込まれますが、現在
 Sinterの実ホスト受入マトリクスには含まれていません。
 
-**パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.20.0 の
+**パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.21.0 の
 リリース受入では、8 ターゲットすべて — Ubuntu 24.04/26.04、Rocky Linux 9/10、RHEL 9/10、
 AlmaLinux 9/10 — で 1 つのパッケージ（Ubuntu は `sl`、RHEL 系は `tree`）を削除し、
 ネイティブのパッケージツールで確認しました。より広いケース（依存による拒否、ロック競合、
@@ -41,7 +41,7 @@ RHEL系ターゲットでは、標準的に構成されたDNFリポジトリが�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.20.0 では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.21.0 では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
@@ -52,8 +52,8 @@ v1.17.0 からは、変更の影響に応じて範囲を決めます。full の�
 すべてのチェック）か、full が必要な条件に当たらない場合は、AlmaLinux と RHEL を互換
 プロファイルで行う代表受入です。
 
-Sinter v1.20.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
-（`sinter-v1.20.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
+Sinter v1.21.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
+（`sinter-v1.21.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
 8 ターゲットすべてで 112 チェックずつを実行し、各ターゲットは新しいローカルの
 x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化であり、エミュレーションでは
 ありません）で検証しました。成果物と実行ファイルの SHA-256 は全ターゲットで再確認しました。
@@ -61,7 +61,7 @@ x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化で�
 **対象外（not applicable）は合格として数えません。** 各対象外チェックは、固定された
 適用可否表の理由と証明行とともに受入 manifest に記録されています。
 
-| ターゲット | v1.20.0 のリリース受入 | 対象外（記録された理由） |
+| ターゲット | v1.21.0 のリリース受入 | 対象外（記録された理由） |
 |------------|------------------------|--------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 112 中 106 通過 | 6（NetworkManager 未導入、DNF ホストでないための PostgreSQL 4 件と kernel-core 複数版） |
 | Ubuntu 26.04.1 LTS x86_64 | 112 中 106 通過 | 6（同じ理由） |
@@ -72,7 +72,7 @@ x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化で�
 | AlmaLinux 9.9 x86_64 | 112 中 111 通過 | 1（`kernel-core` が単一版） |
 | AlmaLinux 10.3 x86_64 | 112 中 111 通過 | 1（DNF module stream なし） |
 
-RHEL 9 と RHEL 10 は v1.20.0 では RHEL 9.9 と RHEL 10.3 の x86_64 で実行しました。
+RHEL 9 と RHEL 10 は v1.21.0 でも（v1.20.0 と同じく）RHEL 9.9 と RHEL 10.3 の x86_64 で実行しました。
 これは full 受入におけるこの 2 ターゲットの結果を確認するものであり、他の RHEL 9/10 の
 マイナーリリースを個別に検証したものではありません。以前の v1.17.0、v1.17.1、v1.18.0、
 v1.18.1 はローカルの仮想マシンで 6 ターゲットに実行し、RHEL 9 と RHEL 10 は書面の
@@ -90,20 +90,55 @@ firewalld 0.3.0、非活性の `nm_connection` プロファイル、`sinter disc
 プロトコルと組み込みの Skills による stdio 上の `sinter mcp`、`package` の
 `timeout_seconds` の値（検証のみ）、複数版の `kernel-core`、`plan` と `audit` の SSH 観測の
 バッチ化）を加えたものです。ターゲットごとの結果、対象外のチェックとその理由、リリース
-manifest は [v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.20.0)と
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.20.0/acceptance-manifest.json)
+manifest は [v1.21.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.21.0)と
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.0/acceptance-manifest.json)
 にあります。
 
-**v1.20.0 の既知の制限:**
+### v1.21.0 の SSH の性能
 
-- **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 はリリースして
-  おらず、このバージョンでは試験していません。Hyper-V 上の試験も実施していません。
-- **公式レシピ `journald-storage.yaml`:** AlmaLinux 9 / 10 と RHEL 9 / 10 では、`apply` の直後に
-  ジャーナルが**永続化されませんでした**（この試験は 4 つの OS すべてで不合格。`apply`、2 回目の
-  適用、`audit` は合格）。永続化されるまでの間に障害が起きると、ログが失われる可能性があります。
-  最初の `apply` の後に `sudo journalctl --flush` を実行し、`/var/log/journal/*/system.journal` が
-  あることを確かめてください。`audit` の合格だけでは確認になりません。flush による回復を実測したのは
-  AlmaLinux 10 だけです。Rocky Linux と Ubuntu でも同じことが起き得ます。レシピは v1.21.0 から修正済みです。詳細: [レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)。
+v1.21.0 は、小さな SSH のパケットを待たずに送ります（`TCP_NODELAY`）。開発中に記録した通信の
+時刻では、リモートのコマンドの間に約 40 ms の待ちが現れ、その並びは Nagle アルゴリズムとターゲットの
+遅延 ACK の相互作用と整合していました。`TCP_NODELAY` を設定すると、測定環境でこの待ちと実行時間が
+減りました。原因はこの測定からの推定で、すべてのコマンドや環境で証明したものではありません。
+Sinter が送るコマンドの内容、数、順序は変わっていません。
+
+**リリース成果物での実測（x86_64）:** 対応する 8 ターゲットのそれぞれで、同じ新しいローカルの
+KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシピは 3 種類（変更なし、4 件の変更、
+`sudo` を使う変更なし）、ネットワークは 2 条件（遅延の追加なし、ターゲットで往復 20 ms の遅延を追加）
+で、各版 5 回ずつ交互に実行し、時間を測った実行は合計 480 回です。すべての実行が期待どおりの結果で
+終わりました。処理時間の中央値は、48 条件すべてで短くなり、いずれも 30 % 以上短縮しました。
+
+| ターゲット（x86_64） | 遅延の追加なし | 往復 20 ms の遅延を追加 |
+|----------------------|----------------|--------------------------|
+| RHEL、Rocky Linux、AlmaLinux の 9 / 10（6 ターゲット） | 約 55〜67 % 短縮 | 約 41〜47 % 短縮 |
+| Ubuntu 24.04 / 26.04（2 ターゲット） | 約 75〜90 % 短縮 | 約 46〜56 % 短縮 |
+
+これは管理された試験環境での結果で、すべての環境での性能を保証するものではありません。効果は
+ネットワーク、ターゲット、レシピ、リモートのコマンドの数によって変わります。
+[CHANGELOG](https://github.com/hagix9/sinter/blob/main/CHANGELOG.md) の数値（80〜96 %、48〜57 % 短縮）は、
+それより前に開発中に、Enterprise Linux 9 と Ubuntu 24.04 の aarch64 の仮想マシンで測ったもので、
+リリース成果物の値ではありません。
+
+**v1.21.0 の既知の制限:**
+
+- **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 はリリースしておらず、
+  リリース成果物では試験していません。
+- **試験環境:** 8 ターゲットの受入は、ネイティブ x86_64 の KVM 仮想マシンで実施しました。リリース
+  文書の commit に対するリポジトリ全体の検査は、ネイティブ x86_64 の Hyper-V 仮想マシンで 1 回
+  実施しました。Hyper-V での受入は実施していません。どちらも、Windows のコントローラでの Sinter の
+  build や動作を確かめたものではありません。
+- **公式レシピ `journald-storage.yaml`** は、通常の CLI 専用です。MCP とトンネルは拒否し、
+  `sinter approve` では承認できません。完了後に `/var/log/journal` を手で削除すると、次の起動まで
+  `audit` では検出しません。v1.19.0 または v1.20.0 のレシピを適用したホストには、v1.21.0 のレシピを
+  適用してください。詳細: [レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)。
+- **公式レシピ `chrony-source.yaml`** には v1.21.0 が必要です（`validate` つきの `file_merge`）。
+- **`file_merge` の `validate`:** 検査コマンドの出力は表示しません。リソースが管理しない行を
+  引用することがあるためです。トンネル経由では、`file` と同じく `validate` を拒否します。
+- **SELinux:** 新しいファイルやディレクトリは、手作業と同じく、親ディレクトリからカーネルが与える
+  SELinux のタイプになります。`selinux_relabel` は、ポリシーの既定との違いを報告します。
+- **タイムアウトのメッセージ:** リモートのコマンドがタイムアウトに達したときのエラーは、
+  `remote command timed out …` または `SSH operation deadline exceeded` のどちらかです（v1.20.0 も同じ）。
+  どちらも制限時間内に終了コード 6（結果不明）で終わります。文言には依存しないでください。
 - **暗号化収集**（`discover --secrets`）と `password_locked` / `password_aging` の期限フェンスは、
   x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。未測定の
   **RHEL 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
@@ -111,8 +146,9 @@ manifest は [v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases
   プラットフォームでも拒否のままです。
 - **nginx plugin 0.1.1** を x86_64 で実測したのは Rocky Linux 10 だけで、ほかの x86_64 の OS では
   拒否します。
-- **新しい記述方法と公式レシピ**をリリース成果物で実測したのは RHEL と AlmaLinux の 9 / 10 です。
-  Ubuntu と Rocky Linux は開発版でだけ実測しました。
+- **ほかの公式レシピ**（`many-directories-and-services`、`rsyslog-dropin`、`logrotate-app`）は
+  v1.20.0 で実測したもので（RHEL と AlmaLinux の 9 / 10 はリリース成果物、Ubuntu と Rocky Linux は
+  開発版）、v1.21.0 では実測し直していません。
 - **Secure MCP Tunnel 経由の ChatGPT 接続**は、正式な受入試験を完了しておらず（HOLD / NOT-RUN で
   あり、PASS ではありません）、端から端までの動作は未確認です。隔離した、所有者 1 人の環境での
   プレビューとして扱ってください。
@@ -122,8 +158,8 @@ manifest は [v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases
 - **完全性:** リリースのファイルに電子署名はありません。`SHA256SUMS` は、信頼できる場所から得た
   checksum と照合したときに、ファイルが壊れたり変わったりしていないことを示します。作成者が誰かを
   単独で証明するものではありません。再現可能なビルドは確認していません。
-- **未実施・未検証:** このリリース候補での macOS 統合試験の全体、Windows コントローラのビルド、
-  macOS の `F_FULLFSYNC` 耐久性、`sinter serve` の大文字の `User=`/`Group=` 経路。
+- **未実施・未検証:** Windows コントローラのビルド、macOS の `F_FULLFSYNC` 耐久性、
+  `sinter serve` の大文字の `User=`/`Group=` 経路。
 
 リリース受入では、実際の ChatGPT との接続や公式の Secure MCP Tunnel クライアント、
 Tunnel Apply（`sinter runner`、署名つきの承認、FIDO2 のハードウェアキー）、名前付きの
@@ -136,8 +172,10 @@ source のネットワーク）にだけです。firewalld 0.2.0 plugin は inst
 （ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、`inventory.*` の名前）、
 v1.10.0 で追加された機能（selector、inventory の自動検出、project file、複数の variables
 file、backup store、partial run）は実行していません
-（[v1.20.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.20.0)参照）。
+（[v1.21.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.21.0)参照）。
 
+Sinter v1.20.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの
+うち 877 が通過、失敗 0、対象外 19。[v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.20.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.20.0/acceptance-manifest.json)）。
 Sinter v1.19.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの
 うち 877 が通過、失敗 0、対象外 19。[v1.19.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.19.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.19.0/acceptance-manifest.json)）。
 Sinter v1.18.1 は同じ 112 チェックのシナリオを 6 ターゲットで実行しました（672 チェックの

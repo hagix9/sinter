@@ -7,16 +7,16 @@ AlmaLinux 9 and AlmaLinux 10 x86_64 are supported, acceptance-tested managed
 targets. Both use the **dnf** package backend.
 
 **Acceptance references:** AlmaLinux 9.9 x86_64 and AlmaLinux 10.3 x86_64
-passed the v1.20.0 full-scope release acceptance (112 checks each: 111 passed,
+passed the v1.21.0 full-scope release acceptance (112 checks each: 111 passed,
 1 recorded not applicable, 0 failed, 0 skipped, 0 not run). Earlier real-host
 checks covered AlmaLinux 9.8 and AlmaLinux 10.2 for package
 install/remove/idempotency, file, service and command resources over real SSH
 with `sudo -n`. AlmaLinux 9/10 are the supported version lines; other minor
 releases are not individually verified.
 
-**v1.17.0–v1.20.0:** AlmaLinux 9.9 and AlmaLinux 10.3 ran the full-scope
+**v1.17.0–v1.21.0:** AlmaLinux 9.9 and AlmaLinux 10.3 ran the full-scope
 release acceptance (every check) in v1.17.0, v1.17.1, v1.18.0, v1.18.1,
-v1.19.0 and v1.20.0 (111 passed + 1 not applicable in v1.19.0 and v1.20.0). These are AlmaLinux
+v1.19.0, v1.20.0 and v1.21.0 (111 passed + 1 not applicable in v1.19.0, v1.20.0 and v1.21.0). These are AlmaLinux
 results, not RHEL results. See
 [Supported Platforms](/en/compatibility/platforms/).
 
@@ -82,7 +82,10 @@ persistent right after `apply` on AlmaLinux 9 and 10. It is corrected since v1.2
 the new recipe, or run `sudo journalctl --flush`, and check the result; see the
 [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
 
+The corrected recipe of v1.21.0 was measured with the v1.21.0 release artifact on AlmaLinux 9.9 and 10.3
+x86_64, together with the other supported targets: the journal is on disk right after `apply`.
+
 - Only x86_64 is validated; do not assume aarch64 support.
-- AlmaLinux 9.9 and 10.3 are the v1.20.0 acceptance references — other minors share
+- AlmaLinux 9.9 and 10.3 are the v1.21.0 acceptance references — other minors share
   the same interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).

@@ -1,9 +1,9 @@
 ---
 title: Recipe Overview
-description: Recipe examples built from functionality supported by Sinter v1.20.0.
+description: Recipe examples built from functionality supported by Sinter v1.21.0.
 ---
 
-All examples below use only resource types and fields implemented in v1.20.0.
+All examples below use only resource types and fields implemented in v1.21.0.
 The resource types are platform-neutral: Sinter picks `apt` or `dnf` from the
 target. Package and service names are not always the same on Ubuntu and
 RHEL-family targets (for example `apache2` / `httpd`); select such resources
@@ -266,9 +266,13 @@ checks passed except the one below.
 
 **What was measured, v1.21.0:** `chrony-source.yaml` (now with `validate`) and
 `journald-storage.yaml` changed after that, so the v1.20.0 results do not cover their
-v1.21.0 form. That form was measured with a v1.21.0 development build on AlmaLinux 9,
-Rocky Linux 9 / 10 and Ubuntu 24.04, **aarch64 virtual machines only**. Not measured
-yet: x86_64, RHEL 9 / 10, AlmaLinux 10 and Ubuntu 26.04.
+v1.21.0 form. That form was measured with the **v1.21.0 release artifact on all eight
+supported targets** (x86_64, a fresh local KVM virtual machine each): each recipe was
+applied, applied again without change and audited, and its effect was checked. For
+`chrony-source.yaml` a wrong configuration, a missing, hanging or failing check
+program and an error in a line the recipe does not manage were refused before
+publication, and the existing file and the running service stayed as they were. The
+other official recipes were not measured again for v1.21.0.
 
 ### Known limitation: `journald-storage.yaml`
 
@@ -311,10 +315,12 @@ and RHEL 9 / 10, while `apply`, the second run and `audit` passed.
 sudo sh -c 'ls -l /var/log/journal/*/system.journal'
 ```
 
-Each step was made to fail on the virtual machines named above (the directory, its
-attributes, the restart, the flush, a timeout and a lost connection), and the same recipe
-was applied again; with and without an existing `/var/log/journal`, right after the
-`apply` and again after a reboot.
+Each step was made to fail (the directory, its attributes, the restart, the flush, a
+timeout and a lost connection), and the same recipe was applied again; with and without
+an existing `/var/log/journal`, right after the `apply` and again after a reboot: with
+the v1.21.0 release artifact on all eight supported targets (x86_64), and before that
+with a development build on aarch64 virtual machines (AlmaLinux 9, Rocky Linux 9 / 10,
+Ubuntu 24.04).
 
 ## RHEL-family recipes (v1.5.1)
 
@@ -342,5 +348,5 @@ of the 2026-10-17 real-host acceptance.
 :::note[Official recipe collections]
 Curated recipe collections (for example a `linux-baseline` set) are a future
 product improvement and do not exist yet — this page documents only what
-v1.20.0 implements.
+v1.21.0 implements.
 :::

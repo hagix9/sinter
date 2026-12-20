@@ -1,0 +1,526 @@
+{
+  "schema": "sinter-acceptance-manifest/2",
+  "acceptance_scope": "full",
+  "required_targets": [
+    "ubuntu2404",
+    "ubuntu2604",
+    "rocky9",
+    "rocky10",
+    "rhel9",
+    "rhel10",
+    "alma9",
+    "alma10"
+  ],
+  "abi": {
+    "dt_needed": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libcrypto.so.3",
+      "libgcc_s.so.1",
+      "libm.so.6",
+      "libssl.so.3"
+    ],
+    "max_glibc": "GLIBC_2.34",
+    "max_openssl": "OPENSSL_3.0.0"
+  },
+  "candidate": {
+    "version": "1.21.0",
+    "tag": "v1.21.0",
+    "source_commit": "a4f5b4b312686441095da360f870fdb09fbdea34",
+    "artifact": {
+      "filename": "sinter-v1.21.0-linux-x86_64.tar.gz",
+      "sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "size_bytes": 7593637
+    },
+    "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+    "build": {
+      "baseline": "Rocky Linux 9.9 (Blue Onyx) x86_64",
+      "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+      "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "max_glibc": "GLIBC_2.34"
+    }
+  },
+  "harness": {
+    "name": "sinter release acceptance harness (run-target-ssh.sh on native x86_64 KVM guests)",
+    "version": "a4f5b4b312686441095da360f870fdb09fbdea34",
+    "files": [
+      {
+        "path": "harness/PROVENANCE.json",
+        "sha256": "b0745cb3d40d1c9b45f24e4fbf3a6a205482b0d1e19f42906212857e483d8b67"
+      },
+      {
+        "path": "harness/acceptance-target.sh",
+        "sha256": "09987af6bd30c20feb062e3abd307e010714521ecfd42452698324edd22992e2"
+      },
+      {
+        "path": "harness/applicability.json",
+        "sha256": "f7efbc1541a44a0516e875af3fae78ddd543736daf4b3d210bd461843d78d4a2"
+      },
+      {
+        "path": "harness/classify-results.py",
+        "sha256": "4eec404f979a9207d0d09c9f6a8ff7ff117411b114f154be312b7533cc146e19"
+      },
+      {
+        "path": "harness/compat-profiles.json",
+        "sha256": "1b2655db56a4f2f1d5df03298ab4e4c03547dd3712ec9a268a61e4ba10b132af"
+      },
+      {
+        "path": "harness/expected-check-ids.txt",
+        "sha256": "8b7bf55893bf4b6e431fa92a6848711f444bc3bd07c9283e5604613bb0f1bc3f"
+      },
+      {
+        "path": "harness/raw-verdict.py",
+        "sha256": "183f96c914c29da2f0defc7ef2f7dfb0f4bfbe957892d3fa5afb994fd8ded4e3"
+      },
+      {
+        "path": "harness/remote-cleanup.sh",
+        "sha256": "0bb9660703959a3edf91430f52355225578b0355376f75dd05fd9efaef989255"
+      },
+      {
+        "path": "harness/run-acceptance-wrapper.sh",
+        "sha256": "2545c85b87ddfbd4b4c4ad024eb9c7b9ed247369bdf821adeaa65d75041138fc"
+      },
+      {
+        "path": "harness/run-target-ssh.sh",
+        "sha256": "08415824b171a6dad248d3cd3b3a1743ab63e03d6df34715809a6a15812466e6"
+      },
+      {
+        "path": "harness/target-prep.sh",
+        "sha256": "72ba9223e4eed064ce89b14cb230eeea19c6de2f8a194eece2c0033e67945521"
+      }
+    ],
+    "runner": "run-target-ssh.sh <target-label> <out> no (unchanged RC harness; one fresh native x86_64 KVM guest per label from a digest-checked local base image; every label full, no profile; task-local controller invoking the candidate's run-target-ssh.sh per label)",
+    "operator": "release maintainer (agent-run, local x86_64 KVM host)"
+  },
+  "run": {
+    "started_at": "2026-12-20T14:43:22Z",
+    "finished_at": "2026-12-20T17:05:35Z"
+  },
+  "linux_validation": {
+    "os_name": "Ubuntu",
+    "os_version": "24.04",
+    "arch": "x86_64",
+    "source_commit": "a4f5b4b312686441095da360f870fdb09fbdea34",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "started_at": "2026-12-20T14:01:49Z",
+    "finished_at": "2026-12-20T14:36:21Z",
+    "linux_only_suites": [
+      "tests/backup_tree_real.rs",
+      "tests/cli.rs",
+      "tests/commands.rs",
+      "tests/engine.rs",
+      "tests/file_safety.rs",
+      "tests/fs2_script_real.rs",
+      "tests/fsvtree_script_real.rs",
+      "tests/handlers.rs",
+      "tests/limit_lab.rs",
+      "tests/multihost_lab.rs",
+      "tests/package_service.rs",
+      "tests/remediation.rs",
+      "tests/truthfulness.rs"
+    ],
+    "steps": [
+      {
+        "name": "root-fmt",
+        "command": "cargo fmt --check",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "root-clippy",
+        "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "root-test",
+        "command": "env SINTER_TEST_STRICT=1 SINTER_TEST_LOCAL_SSHD=1 cargo test --locked --all-targets --all-features",
+        "result": "PASS",
+        "passed": 5342,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "name": "installer-test",
+        "command": "python3 tests/installer/test_install.py",
+        "result": "PASS",
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "checker-test",
+        "command": "python3 -m unittest discover -s release/tests",
+        "result": "PASS",
+        "passed": 850,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "name": "gateway-fmt",
+        "command": "cargo fmt --manifest-path gateway/Cargo.toml --check",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "gateway-clippy",
+        "command": "cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "gateway-test",
+        "command": "cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features",
+        "result": "PASS",
+        "passed": 202,
+        "failed": 0,
+        "ignored": 0
+      }
+    ],
+    "verdict": "PASS",
+    "log": {
+      "path": "validation/linux-gate.log",
+      "sha256": "6ef67314ad41421ec68cf08851cf525d161a6b9cb7ddade2f2cc1a63d73868d9"
+    }
+  },
+  "targets": [
+    {
+      "label": "ubuntu2404",
+      "os_name": "Ubuntu",
+      "os_version": "24.04",
+      "arch": "x86_64",
+      "image": "ubuntu2404-base.qcow2",
+      "started_at": "2026-12-20T14:44:02Z",
+      "finished_at": "2026-12-20T14:46:51Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 106,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 6
+      },
+      "not_applicable_checks": [
+        {
+          "id": "nm-profile-crud",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v116-pg-plan",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-apply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-reapply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-audit",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "NOT_DNF_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/ubuntu2404.log",
+        "sha256": "6e030c4b38d7424575cf73fdf64535729ac60740168c23b2106e3b7faddf09bd"
+      }
+    },
+    {
+      "label": "ubuntu2604",
+      "os_name": "Ubuntu",
+      "os_version": "26.04",
+      "arch": "x86_64",
+      "image": "ubuntu2604-base.qcow2",
+      "started_at": "2026-12-20T17:00:12Z",
+      "finished_at": "2026-12-20T17:03:32Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 106,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 6
+      },
+      "not_applicable_checks": [
+        {
+          "id": "nm-profile-crud",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v116-pg-plan",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-apply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-reapply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-audit",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "NOT_DNF_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/ubuntu2604.log",
+        "sha256": "e947b8b247a3e23aed2ce2aefd23f5c928d764e6ca9e36246c07836693c04250"
+      }
+    },
+    {
+      "label": "rocky9",
+      "os_name": "Rocky Linux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "rocky9-base.qcow2",
+      "started_at": "2026-12-20T15:29:07Z",
+      "finished_at": "2026-12-20T15:34:27Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 1
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rocky9.log",
+        "sha256": "1505d28564ede59a7cf9c896ce242f82937f7a7ffb28ab2326ce8834f90720ea"
+      }
+    },
+    {
+      "label": "rocky10",
+      "os_name": "Rocky Linux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "rocky10-base.qcow2",
+      "started_at": "2026-12-20T16:14:52Z",
+      "finished_at": "2026-12-20T16:19:41Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 1
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rocky10.log",
+        "sha256": "d4fea8bb86c54ce4e9e261de6ce059b3524244e349a938a5d23712526231ca0c"
+      }
+    },
+    {
+      "label": "rhel9",
+      "os_name": "Red Hat Enterprise Linux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "rhel9.9-base.qcow2",
+      "started_at": "2026-12-20T14:43:22Z",
+      "finished_at": "2026-12-20T14:48:42Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 1
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rhel9.log",
+        "sha256": "e2502c832cface8d5fdc04698d2d696ff9790bbb94989389a96ef9bfc4135d08"
+      }
+    },
+    {
+      "label": "rhel10",
+      "os_name": "Red Hat Enterprise Linux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "rhel10.3-base.qcow2",
+      "started_at": "2026-12-20T15:29:02Z",
+      "finished_at": "2026-12-20T15:34:06Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 110,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 2
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rhel10.log",
+        "sha256": "e4599362b9b41010ee36d66260a5075e9df8557f11837b91a25ec5827f188b57"
+      }
+    },
+    {
+      "label": "alma9",
+      "os_name": "AlmaLinux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "alma9-base.qcow2",
+      "started_at": "2026-12-20T16:13:23Z",
+      "finished_at": "2026-12-20T16:18:43Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 1
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/alma9.log",
+        "sha256": "f97b8f722b3b2b210c83a12450dea3bd3fa9e8b273972d4bddc8a2f8a2cc5da4"
+      }
+    },
+    {
+      "label": "alma10",
+      "os_name": "AlmaLinux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "alma10-base.qcow2",
+      "started_at": "2026-12-20T17:01:01Z",
+      "finished_at": "2026-12-20T17:05:35Z",
+      "artifact_sha256": "2971843e0a2996dfee872d5ea5f3802e9764c81fd479d17452efa97cd92a8cfc",
+      "executable_sha256": "faed39382f62918690b830280a3ff88d455d1f21ba6dd683749dec0275d35a7c",
+      "version_output": "sinter 1.21.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 112,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 1
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/alma10.log",
+        "sha256": "4edb31aa5bdbd4f643d7ec311caf3975709ee3bd33c2d279a08f164c49349154"
+      }
+    }
+  ],
+  "totals": {
+    "targets": 8,
+    "total": 896,
+    "passed": 877,
+    "failed": 0,
+    "skipped": 0,
+    "not_applicable": 19
+  },
+  "verdict": "GO",
+  "evidence_bundle": "sinter-v1.21.0-acceptance-evidence.tar.gz",
+  "sanitization": {
+    "allowed_literals": []
+  }
+}

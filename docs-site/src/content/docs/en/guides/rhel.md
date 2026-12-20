@@ -7,7 +7,7 @@ RHEL 9 and RHEL 10 x86_64 are supported, acceptance-tested managed targets.
 Both use the **dnf** package backend.
 
 **Acceptance references:** RHEL 9.9 x86_64 and RHEL 10.3 x86_64 passed the
-v1.20.0 full-scope release acceptance on the frozen release artifact: RHEL 9.9
+v1.21.0 full-scope release acceptance on the frozen release artifact: RHEL 9.9
 had 111 passed + 1 not applicable (single installed `kernel-core` version) and
 RHEL 10.3 had 110 passed + 2 not applicable (no DNF module streams; single
 installed `kernel-core` version), with 0 failed, 0 skipped and 0 not run on
@@ -95,7 +95,10 @@ persistent right after `apply` on RHEL 9 and 10. It is corrected since v1.21.0: 
 the new recipe, or run `sudo journalctl --flush`, and check the result; see the
 [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
 
+The corrected recipe of v1.21.0 was measured with the v1.21.0 release artifact on RHEL 9.9 and 10.3
+x86_64, together with the other supported targets: the journal is on disk right after `apply`.
+
 - Only x86_64 is validated; do not assume aarch64 support.
-- RHEL 9.9 and 10.3 are the v1.20.0 acceptance references — other RHEL 9/10 minors share the
+- RHEL 9.9 and 10.3 are the v1.21.0 acceptance references — other RHEL 9/10 minors share the
   same interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).
