@@ -79,6 +79,8 @@ def load_points(path):
             raise InputError("point %s: announce must be no or split" % pid)
         if p.get("extract", "none") not in EXTRACTS:
             raise InputError("point %s: extract must be one of %s" % (pid, ", ".join(EXTRACTS)))
+        if p.get("wording", "any") not in ("any", "version-free"):
+            raise InputError("point %s: wording must be any or version-free" % pid)
         if not p.get("paths"):
             raise InputError("point %s: paths missing" % pid)
         ex = p.get("extract", "none")
@@ -499,6 +501,32 @@ def skills_check(tree, fail_roots, report_roots):
     return problems, notes
 
 
+# A version-free document (README) describes the product, not one release. On top
+# of the wording rules of the skills, it has no section about one release.
+RELEASE_SECTION = re.compile(r"(?i)what(?:'|\u2019)?s new\b|\bnew in this release\b|の新機能")
+
+
+def version_free_check(t, tree):
+    """Problems of the points with wording = "version-free": a version outside a
+    stable form (a pinned current release, an artifact name, a release or
+    evidence link, acceptance results) or a section about one release."""
+    problems = []
+    for p in t["points"]:
+        if p.get("wording", "any") != "version-free":
+            continue
+        for path in p["paths"]:
+            text = tree.text(path)
+            for n, tok, form in skill_findings(path, text):
+                if form in ("FLAGGED", "DENY"):
+                    problems.append("%s:%d: %s must not name a release outside a stable form: %s"
+                                    % (path, n, p["id"], tok))
+            for n, line in enumerate(text.split("\n"), 1):
+                m = RELEASE_SECTION.search(line)
+                if m:
+                    problems.append("%s:%d: %s must not describe one release: %s" % (path, n, p["id"], m.group(0)))
+    return problems
+
+
 def skills_stage(t, tree):
     """The wording check of the fail roots, as part of a stage."""
     problems, _ = skills_check(tree, t["skills_fail"], [])
@@ -558,6 +586,8 @@ def main(argv=None):
         if a.stage:
             sp, sn = skills_stage(t, tree)
             problems, notes = problems + sp, notes + sn
+        if a.stage or a.inventory:
+            problems = problems + version_free_check(t, tree)
     except InputError as e:
         print("INPUT ERROR: %s" % e, file=sys.stderr)
         return 2

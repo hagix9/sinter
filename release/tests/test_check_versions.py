@@ -63,8 +63,8 @@ def tree_files(version, docs_version, embedded_version=None):
         ".github/workflows/start.yml": 'run: test "$(sinter --version)" = "sinter %s"\n' % dv,
         "examples/start/README.md": "installs the v%s release into ~/.local/bin\n" % dv,
         "examples/start/README.ja.md": "公開済みの Sinter v%s を入れます\n" % dv,
-        "README.md": "Sinter **v%s** is the current release.\n" % dv,
-        "README.ja.md": "Sinter **v%s** は現在のリリースです。\n" % dv,
+        "README.md": "Sinter. Bundles exist since v1.3.0. See `sinter --version`.\n",
+        "README.ja.md": "Sinter。bundle は v1.3.0 から使えます。\n",
         "release/evidence/v%s/acceptance-manifest.json" % dv: "{}\n",
         "release/version-points.toml": POINTS_TEXT,
         "src/lib.rs": "// code\n",
@@ -308,12 +308,16 @@ class Stages(unittest.TestCase):
         # published only with D, so a mention is listed for the step-3 review, not failed
         f, _ = self.rc_fixture()
         f.write({"docs-site/src/content/docs/en/index.md": "In v1.18.0 the tool also does y.\n",
-                 "README.md": "Sinter **v1.17.0** is the current release. v1.18.0 adds x.\n"})
+                 "examples/start/README.md": "installs the v1.17.0 release into ~/.local/bin\nv1.18.0 adds x.\n"})
+        table = POINTS_TEXT.replace('paths = ["examples/start/README.md"]\nowner = "docs"\n',
+                                    'paths = ["examples/start/README.md"]\nowner = "docs"\nannounce = "split"\n')
+        self.assertNotEqual(table, POINTS_TEXT)
+        f.write({"release/version-points.toml": table})
         f.commit("prose")
         rc, out = f.check("--stage", "rc", "--version", self.NEW)
         self.assertEqual(rc, 0, out)
         self.assertIn("review: docs-site/src/content/docs/en/index.md:1 names 1.18.0", out)
-        self.assertIn("review: README.md:1 names 1.18.0", out)
+        self.assertIn("review: examples/start/README.md:2 names 1.18.0", out)
 
     def test_rc_stage_refuses_a_partly_moved_docs_point(self):
         f, _ = self.rc_fixture()
@@ -392,10 +396,80 @@ class Stages(unittest.TestCase):
     def test_docs_stage_refuses_a_dirty_tree(self):
         f, rc_commit = self.rc_fixture()
         self.docs_commit(f)
-        f.write({"README.md": "Sinter **v1.18.0** is the current release. edited\n"})
+        f.write({"README.md": "Sinter. edited\n"})
         rc, out = f.check("--stage", "docs", "--version", self.NEW, "--rc", rc_commit)
         self.assertEqual(rc, 1)
         self.assertIn("uncommitted", out)
+
+
+class VersionFreeReadme(unittest.TestCase):
+    """README.md / README.ja.md describe the product, not one release (v1.21.0)."""
+
+    def findings(self, name, text):
+        class T:
+            def text(self, path):
+                return text if path == name else ""
+        return cv.version_free_check(cv.load_points(POINTS), T())
+
+    def test_the_real_readmes_name_no_current_release(self):
+        self.assertEqual(cv.version_free_check(cv.load_points(POINTS), cv.Tree(REPO)), [])
+
+    def test_the_real_readmes_point_to_the_version_sources(self):
+        for name in ("README.md", "README.ja.md"):
+            text = cv.Tree(REPO).text(name)
+            for want in ("sinter --version", "https://github.com/hagix9/sinter/releases", "CHANGELOG.md",
+                         "acceptance-manifest.json", "acceptance-evidence.tar.gz"):
+                self.assertIn(want, text, name)
+
+    def test_pinned_release_wording_is_found(self):
+        # negative controls: every form the READMEs carried up to v1.20.0
+        cases = [
+            ("README.md", "Sinter **v9.9.9** is the current release, published as one"),
+            ("README.md", "`sinter-v9.9.9-linux-x86_64.tar.gz` artifact"),
+            ("README.md", "Try Sinter v9.9.9 in a disposable Ubuntu container"),
+            ("README.md", "## What's new in v9.9.9"),
+            ("README.md", "## What\u2019s new"),
+            ("README.md", "| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v9.9.9) |"),
+            ("README.md", "[evidence](https://github.com/hagix9/sinter/releases/tag/v9.9.9)"),
+            ("README.md", "[manifest](release/evidence/v9.9.9/acceptance-manifest.json)"),
+            ("README.md", "Sinter 1.99.0 passed the acceptance"),
+            ("README.md", "This is the current release."),
+            ("README.ja.md", "Sinter **v9.9.9** は現在のリリースです。"),
+            ("README.ja.md", "## v9.9.9 の新機能"),
+            ("README.ja.md", "## 新しい版の新機能"),
+            ("README.ja.md", "コンテナで Sinter v9.9.9 を試せます。"),
+            ("README.ja.md", "Sinter v9.9.9 は full の受入検証を通過しました。"),
+        ]
+        for name, line in cases:
+            with self.subTest(line=line):
+                self.assertTrue(self.findings(name, "intro\n" + line + "\n"), line)
+
+    def test_stable_facts_are_allowed(self):
+        for name, line in [("README.md", "Since v1.17.0, `sinter mcp` answers both."),
+                           ("README.md", "`backup` (since v1.1.0), x (v1.16.0+)"),
+                           ("README.ja.md", "v1.19.0 から: `sinter snapshot`"),
+                           ("README.ja.md", "（v1.15.0 から。未検証）")]:
+            with self.subTest(line=line):
+                self.assertEqual(self.findings(name, line + "\n"), [])
+
+    def test_inventory_and_both_stages_enforce_it(self):
+        f = Fixture(self)
+        f.write(tree_files("1.18.0", "1.17.0"))
+        f.write({"README.md": "Sinter **v1.17.0** is the current release.\n"})
+        rc_commit = f.commit("rc")
+        for argv in (["--inventory"], ["--stage", "rc", "--version", "1.18.0"],
+                     ["--stage", "docs", "--version", "1.18.0", "--rc", rc_commit]):
+            rc, out = f.check(*argv)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("README.md:1: V4 must not name a release", out)
+
+    def test_an_unknown_wording_value_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.toml")
+            with open(p, "w", encoding="utf-8") as out:
+                out.write(POINTS_TEXT.replace('\nwording = "version-free"', '\nwording = "x"', 1))
+            with self.assertRaises(cv.InputError):
+                cv.load_points(p)
 
 
 class Inventory(unittest.TestCase):

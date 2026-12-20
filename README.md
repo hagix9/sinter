@@ -10,7 +10,7 @@
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/hagix9/sinter?quickstart=1)
 
-Try Sinter v1.20.0 in a disposable Ubuntu container in your browser — nothing to
+Try Sinter in a disposable Ubuntu container in your browser — nothing to
 install locally, no SSH, no servers. See the [start guide](examples/start/README.md).
 
 Sinter is a lightweight, agentless configuration-management tool inspired by Itamae.
@@ -84,9 +84,8 @@ inventory (hosts, flat groups, explicit per-recipe `targets`) — see
 
 ## Install
 
-Sinter **v1.20.0** is the current release, published as one
-`sinter-v1.20.0-linux-x86_64.tar.gz` artifact covering every supported Linux
-x86_64 platform line: Ubuntu 24.04 / 26.04 LTS, Rocky Linux 9 / 10,
+Each release is published as one Linux x86_64 tarball that covers every
+supported platform line: Ubuntu 24.04 / 26.04 LTS, Rocky Linux 9 / 10,
 RHEL 9 / 10, and AlmaLinux 9 / 10.
 
 ```sh
@@ -94,16 +93,17 @@ curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 $HOME/.local/bin/sinter --version
 ```
 
-Acceptance-tested point releases (v1.20.0 release artifact, full scope):
-Ubuntu 24.04.5, Ubuntu 26.04.1, Rocky Linux 9.9, Rocky Linux 10.3, RHEL 9.9,
-RHEL 10.3, AlmaLinux 9.9 and AlmaLinux 10.3, all x86_64. The release
-acceptance ran 112 checks on each of all eight targets: 896 checks in total,
-877 passed, 19 not applicable, 0 failed, 0 skipped and 0 not run. Not
-applicable is never counted as passed; each not-applicable check is recorded
-in the acceptance manifest with its reason and proof line. RHEL 9.9 and
-RHEL 10.3 x86_64 were accepted in this release; other RHEL 9/10 minor
-releases were not individually tested. Other point releases have not each
-been independently accepted. See [Supported platforms](#supported-platforms).
+Which version is which:
+
+- The version you have installed: `sinter --version`.
+- The newest version, its release notes and its files:
+  [Releases](https://github.com/hagix9/sinter/releases).
+- What changed in each version: [`CHANGELOG.md`](CHANGELOG.md).
+- The systems a release was accepted on, with every check and its result: the
+  acceptance manifest and evidence attached to that release.
+
+This file describes the product, not one release, so it names no current
+version.
 
 The installer selects the latest stable official GitHub release, verifies
 SHA256SUMS before extraction, and installs without sudo into `$HOME/.local/bin`.
@@ -111,49 +111,22 @@ If needed, add that directory to PATH yourself; shell profiles are not edited.
 For inspect-before-run and manual downloads, see
 [Installation](https://sinter.fulltrust.co.jp/en/getting-started/installation/).
 
-## What's new in v1.20.0
+## Known limitations
 
-See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
+Limits of a single release, and what was not run for it, are in its
+[release notes](https://github.com/hagix9/sinter/releases).
 
-- **Shorter recipes:** `mode` may be an expression of the loop item and of
-  variables (`"{{ item.mode ?? '0644' }}"`), and `depends_on` may name a whole
-  loop. Common values are written once, exceptions only where they differ, in
-  YAML and in TOML.
-- **Earlier errors:** the values that items and variables give are checked when
-  the recipe is loaded. A misspelt `state`, a missing key or a wrong `mode` is
-  refused with exit 2 before any host is contacted, with up to 20 problems in
-  one list.
-- **Encrypted collection on x86_64:** `discover --secrets` and the
-  `password_locked` / `password_aging` expiry fence work on Rocky Linux 9 / 10,
-  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 (measured on 2026-12-19).
-- **Official recipes:** many directories and services from one list, an
-  additional chrony time source, an rsyslog drop-in and a logrotate rule.
-- **nginx plugin 0.1.1** adds Rocky Linux 10 x86_64; 0.1.0 is unchanged.
-
-### Known limitations
-
-- **Platform:** the released artifact is Linux x86_64 only. aarch64 is not
-  released and was not tested for this version, and Hyper-V was
-  not used either.
-- **Official recipe `journald-storage.yaml`:** on AlmaLinux 9 / 10 and RHEL 9 / 10
-  the journal was **not** persistent right after `apply` (that check failed on
-  all four; `apply`, the second run and `audit` passed). Until it is, log
-  messages can be lost in a crash. Run `sudo journalctl --flush` after the
-  first `apply` and check that `/var/log/journal/*/system.journal` exists: a
-  clean `audit` is not proof. The flush was measured on AlmaLinux 10 only. The
-  same can happen on Rocky Linux and Ubuntu. Details: [recipe overview](https://sinter.fulltrust.co.jp/en/recipes/overview/#known-limitation-journald-storageyaml).
+- **Platform:** the released artifact is Linux x86_64 only. aarch64 binaries
+  are not released.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
   `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
   AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. They are **refused on RHEL 9 / 10**,
   which is not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
 - **Red Hat family package queries:** `package-config` and the package list of
-  `discover` stay refused on every platform.
-- **nginx plugin 0.1.1** is measured on x86_64 on Rocky Linux 10 only and
+  `discover` are refused on every platform.
+- **nginx plugin:** 0.1.1 is measured on x86_64 on Rocky Linux 10 only and
   refuses every other x86_64 system.
-- **New recipe forms and official recipes** were measured with the release
-  artifact on RHEL and AlmaLinux 9 / 10; on Ubuntu and Rocky Linux only with a
-  development build.
-- **ChatGPT through Secure MCP Tunnel** did not complete its formal acceptance
+- **ChatGPT through Secure MCP Tunnel** has not completed its formal acceptance
   test (HOLD / NOT-RUN; not a PASS) and is not verified end to end. Treat it as
   a preview in an isolated, single-owner setup.
 - **Third-party plugins** rely on trusted publishers: a valid signature shows
@@ -163,9 +136,6 @@ See [`CHANGELOG.md`](CHANGELOG.md) for the complete list.
   shows that a file is intact when the checksum itself comes from a trusted
   place; alone it does not prove who made it. A reproducible build has not been
   confirmed.
-- **Not run or not verified:** the complete macOS integration tests on this
-  release candidate, a Windows controller build, `F_FULLFSYNC` durability on
-  macOS, and the upper-case `User=`/`Group=` path of `sinter serve`.
 
 ## Build
 
@@ -220,7 +190,7 @@ design record: [ADR 0001](docs/adr/0001-progress-output.md).
 
 ### Multiple hosts, bundles and backups
 
-Available from Sinter v1.1.0. Existing single-host recipes and `--host`
+Available since v1.1.0. Existing single-host recipes and `--host`
 command lines work unchanged.
 
 ```yaml
@@ -346,8 +316,8 @@ sinter apply nginx.yaml --inventory hosts.yaml
   install` keeps to format 1). The plain CLI supports all of them; approved
   execution, MCP and the tunnel refuse some (probes, resource results,
   registers, templates, plugins, volatile facts) before anything on a host is changed. See
-  [where each v1.18.0 feature can be used](docs-site/src/content/docs/en/reference/recipe-format.md#where-each-v1180-feature-can-be-used).
-  Not in v1.18.0: a PostgreSQL cluster resource, Samba, Squid, MariaDB and
+  [where each of these features can be used](docs-site/src/content/docs/en/reference/recipe-format.md#where-each-v1180-feature-can-be-used).
+  Not included: a PostgreSQL cluster resource, Samba, Squid, MariaDB and
   Caddy plugins, and AWS or KVM providers.
 - `apply` stops at the first execution that exits non-zero (for any reason)
   and reports the rest `not_run`; `plan`/`audit` visit every selected host;
@@ -379,7 +349,7 @@ either format produce equivalent typed values, resource identities, ordering,
 desired state, ChangeSets, and execution behavior.
 
 Top-level fields: `version`, `vars`, `include`, `resources`, `handlers`,
-`targets` and `backup` (v1.1.0), and `env`.
+`targets` and `backup` (since v1.1.0), and `env`.
 
 Resource types: `file`, `directory`, `template`, `link`, `command`,
 `package`, `service`. Handlers are delayed `restart`/`reload` service actions.
@@ -387,12 +357,12 @@ Since v1.2.0 Sinter also has two local
 account types, `group` and `user`: order by declaration and `depends_on`, local database only,
 no renumbering, additive supplementary groups (removal only of the groups named in
 `groups_absent`, since v1.19.0), `absent` without `-r`/`-f`.
-v1.5.1 adds `postgresql_role`, and `systemd_timer` manages a systemd timer
+Since v1.5.1 there is `postgresql_role`, and `systemd_timer` manages a systemd timer
 unit and its enablement (since v1.15.0). `nm_connection` declares a
 NetworkManager Ethernet profile, protected by connection-risk control and a
 NetworkManager checkpoint (since v1.15.0; activation, deactivation and the
-checkpoint rollback are not verified on a real host). v1.16.0 adds `file_merge`,
-`dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`,
+checkpoint rollback are not verified on a real host). Since v1.16.0
+there are `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`,
 `timezone`, `locale` and `kernel_module`, and bundles may nest. Since v1.17.0
 `package` takes `timeout_seconds` (the time limit of the package command, 1 to
 3600 seconds, default 300) and accepts several installed versions of one RPM
@@ -421,8 +391,7 @@ WebMCP, `sinter serve` or the tunnel. It is not a backup or a
 point-in-time snapshot; it is measured on real hosts on
 Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. Encrypted collection and the `password_locked` / `password_aging`
 expiry fence refuse every OS and architecture that is not measured, and the
-released x86_64 binaries up to v1.19.0 refuse them on every supported platform
-(`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
+released x86_64 binaries can use them since v1.20.0 (`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
 guide.
 
 Since v1.19.0: `sinter snapshot verify|explain|render` checks, summarizes and
@@ -515,8 +484,8 @@ Managed targets:
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v1.20.0) |
-| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested (RHEL 10.3 x86_64 in v1.20.0) |
+| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested |
+| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
@@ -543,10 +512,8 @@ reported only if its commit came before that read). Removals are not recorded in
 `/var/log/apt/history.log`. Locking is exact for apt (dpkg's locks) and covers dnf,
 dnf-automatic and yum on dnf targets, but **not** PackageKit, `microdnf` or a
 hand-run `rpm`. Exercised on real hosts, including dependency refusal, lock
-contention and failures: Ubuntu 24.04, Rocky Linux 9.8 and 10.2. The v1.20.0
-release acceptance removed one package on all eight targets (Ubuntu 24.04/26.04,
-Rocky Linux 9/10, RHEL 9/10 and AlmaLinux 9/10) and confirmed it with the native
-package tool. **Not** verified: Oracle Linux, Rocky Linux 8. On dnf targets a removal takes seconds to a couple of minutes on small
+contention and failures: Ubuntu 24.04, Rocky Linux 9.8 and 10.2. The release acceptance also removes a
+package on every target it runs on and confirms it with the native package tool. **Not** verified: Oracle Linux, Rocky Linux 8. On dnf targets a removal takes seconds to a couple of minutes on small
 VMs. Details, failure modes and the dpkg `deinstall ok installed` caveat:
 [package reference](docs-site/src/content/docs/en/reference/resources/package.md).
 
@@ -559,134 +526,33 @@ the change impact ([release runbook](RELEASE.md)): the full scope (every check
 on every supported target) or, when no full-scope trigger applies, a
 representative scope with a compatibility profile on AlmaLinux and RHEL.
 
-The v1.20.0 release passed the Linux x86_64 validation gate and was then
-acceptance-tested as its exact release artifact
-(`sinter-v1.20.0-linux-x86_64.tar.gz`) with the **full scope**: 112 checks on
-each of all eight supported targets, each on a fresh local x86_64 KVM virtual
-machine (native hardware virtualization, not emulation). The artifact and
-executable SHA-256 were re-verified on every target. Totals: **896 checks,
-877 passed, 19 not applicable, 0 failed, 0 skipped and 0 not run. Not
-applicable is never counted as passed**; each not-applicable check is recorded
-in the acceptance manifest with its pinned reason and proof line.
+How a release is accepted:
 
-| Target | Checks passed / total | Not applicable | Verdict |
-|--------|-----------------------|----------------|---------|
-| Ubuntu 24.04.5 LTS x86_64 | 106 / 112 | 6 | PASS |
-| Ubuntu 26.04.1 LTS x86_64 | 106 / 112 | 6 | PASS |
-| Rocky Linux 9.9 x86_64 | 111 / 112 | 1 | PASS |
-| Rocky Linux 10.3 x86_64 | 111 / 112 | 1 | PASS |
-| RHEL 9.9 x86_64 | 111 / 112 | 1 | PASS |
-| RHEL 10.3 x86_64 | 110 / 112 | 2 | PASS |
-| AlmaLinux 9.9 x86_64 | 111 / 112 | 1 | PASS |
-| AlmaLinux 10.3 x86_64 | 111 / 112 | 1 | PASS |
+1. The Linux x86_64 validation gate runs on the exact commit of the release.
+2. The release tarball is built once and frozen by its SHA-256.
+3. Every target in scope runs the release acceptance scenario on a fresh x86_64
+   virtual machine with that tarball. The SHA-256 of the tarball and of the
+   extracted binary are verified again on each target.
+4. Every check is recorded as passed, failed, skipped, not run or not
+   applicable. Not applicable is never counted as passed; each such check is
+   recorded with its reason and proof line.
 
-The 19 not-applicable checks are the recorded applicability-table entries
-(single installed `kernel-core` version on EL9; no DNF module streams on
-EL10; NetworkManager not installed and not a DNF host for the PostgreSQL
-checks on Ubuntu). RHEL results are limited to RHEL 9.9 and RHEL 10.3 x86_64;
-other RHEL 9/10 minor releases were not individually tested.
+Where to find the results of a release:
 
-On every target the tarball and extracted binary were verified byte-identical
-(SHA-256) and ran the 112-check release acceptance scenario: the scenario of
-v1.16.0 (artifact identity, platform detection, SSH command execution,
-`package` install and remove with independent native verification and
-idempotency, package progress output, `file`, `service`, `command` guards, a
-pre-mutation failure, secret redaction, `audit` including the strict and
-default audit policies, the plugin commands, `recipe_vars`, `systemd_timer`,
-the connection-risk refusal and an approved apply, firewalld 0.3.0 on
-disposable objects, an inactive `nm_connection` profile, `sinter discover`, the
-v1.16.0 resource and bundle checks) plus the v1.17.0 checks: `sinter mcp` over
-stdio with the `2025-03-26` and `2026-07-28` protocols and the built-in Skills,
-the `timeout_seconds` value of `package` (validation only), several installed
-`kernel-core` versions, and SSH observation batching in `plan` and `audit`.
-The per-target results, with the checks that were not applicable and why, are
-in the [v1.20.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.20.0)
-and its [manifest](release/evidence/v1.20.0/acceptance-manifest.json).
+- [Releases](https://github.com/hagix9/sinter/releases): the release notes
+  (scope, results, known limits) and the files
+  `sinter-v<version>-acceptance-manifest.json` and
+  `sinter-v<version>-acceptance-evidence.tar.gz`;
+- [`release/evidence/`](release/evidence): the manifests in this repository.
 
-The release acceptance does not verify: a real ChatGPT connection or the
-official Secure MCP Tunnel client, Tunnel Apply (`sinter runner`, signed
-approvals, FIDO2 hardware keys), named multi-tunnel profiles, Skills import,
-a package command that runs longer than 300 seconds, or any aarch64 hardware
-(the released artifact is x86_64 only). It applies firewalld 0.3.0 only to
-disposable objects (a zone, a dummy interface, a source network) over a
-declared loopback management path; it installs, verifies and removes the
-firewalld 0.2.0 plugin without applying its rules, and it does not exercise
-`nm_connection` activation, deactivation or the NetworkManager checkpoint,
-`sinter serve` (new in v1.14.0) or the features new in v1.11.0 (bundles by directory name, the recipe search below
-`recipe_paths`, the `inventory.*` names) or in v1.10.0 (selectors, inventory
-detection, the project file, several variables files, the backup store, partial
-runs); see the
-[v1.20.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.20.0).
-The v1.20.0 limits are listed in [What's new in v1.20.0](#whats-new-in-v1200)
-and [Supported platforms](#supported-platforms).
+An acceptance result holds for the point releases of the operating systems that
+its manifest names. Other point releases of the same platform line are supported
+but not each tested.
 
-Historical results: v1.19.0 passed the same eight-target full-scope
-acceptance with the same counts (877 of 896 checks passed, 0 failed, 19 not applicable;
-[v1.19.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.19.0) and its
-[manifest](release/evidence/v1.19.0/acceptance-manifest.json)).
-v1.18.1 ran the same 112-check scenario on six targets
-(656 of 672 checks passed, 0 failed, 16 not applicable); RHEL 9 and RHEL 10
-were not run (Owner exception limited to that release), and its ChatGPT
-connection through Secure MCP Tunnel did not complete its formal acceptance
-test. v1.18.0 and v1.17.1 (a security fix release for Tunnel Apply) passed it
-with the same counts. The v1.18.0 release evidence has a known limitation of
-its own: its Linux x86_64 validation gate ran on an earlier release-candidate
-commit with identical product inputs (source, dependencies and Rust tests), so
-its published manifest fails the release checker on the gate commit (recorded
-as a scoped Owner exception).
-Sinter v1.18.0 passed the same six-target full-scope acceptance (656 of 672 checks, 0 failed, 16 not applicable;
-[v1.18.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.18.0) and its
-[manifest](release/evidence/v1.18.0/acceptance-manifest.json)).
-Sinter v1.17.1 passed the same six-target full-scope acceptance (656 of 672 checks, 0 failed, 16 not applicable;
-[v1.17.1 evidence](https://github.com/hagix9/sinter/releases/tag/v1.17.1) and its
-[manifest](release/evidence/v1.17.1/acceptance-manifest.json)).
-Sinter v1.17.0 passed the same six-target full-scope acceptance (656 of 672 checks, 0 failed, 16 not applicable;
-[v1.17.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.17.0) and its
-[manifest](release/evidence/v1.17.0/acceptance-manifest.json)).
-Sinter v1.16.0 passed the earlier eight-host acceptance (827 of 840 checks, 0 failed, 13 not applicable;
-[v1.16.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.16.0) and its
-[manifest](release/evidence/v1.16.0/acceptance-manifest.json)).
-Sinter v1.15.0 passed the earlier eight-host acceptance (606 of 608 checks, 0 failed, 2 not applicable;
-[v1.15.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.15.0) and its
-[manifest](release/evidence/v1.15.0/acceptance-manifest.json)).
-Sinter v1.14.1 passed the earlier eight-host acceptance (480 checks, 0 failed;
-[v1.14.1 evidence](https://github.com/hagix9/sinter/releases/tag/v1.14.1) and its
-[manifest](release/evidence/v1.14.1/acceptance-manifest.json)).
-Sinter v1.14.0 passed the earlier eight-host acceptance (480 checks, 0 failed;
-[v1.14.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.14.0) and its
-[manifest](release/evidence/v1.14.0/acceptance-manifest.json)).
-Sinter v1.13.0 passed the earlier eight-host acceptance (480 checks, 0 failed;
-[v1.13.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.13.0) and its
-[manifest](release/evidence/v1.13.0/acceptance-manifest.json)).
-Sinter v1.12.0 passed the earlier eight-host acceptance (480 checks, 0 failed;
-[v1.12.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.12.0) and its
-[manifest](release/evidence/v1.12.0/acceptance-manifest.json)).
-Sinter v1.11.0 passed the earlier eight-host acceptance (312 checks, 0 failed;
-[v1.11.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.11.0) and its
-[manifest](release/evidence/v1.11.0/acceptance-manifest.json)).
-Sinter v1.10.0 passed the earlier eight-host acceptance (312 checks, 0 failed;
-[v1.10.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.10.0) and its
-[manifest](release/evidence/v1.10.0/acceptance-manifest.json)).
-Sinter v1.9.0 passed the earlier eight-host acceptance (312 checks, 0 failed;
-[v1.9.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.9.0) and its
-[manifest](release/evidence/v1.9.0/acceptance-manifest.json)).
-Sinter v1.8.0 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.8.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.8.0)).
-Sinter v1.7.0 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.7.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.7.0)).
-Sinter v1.5.2 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.5.2 evidence](https://github.com/hagix9/sinter/releases/tag/v1.5.2)).
-Sinter v1.5.1 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.5.1 evidence](https://github.com/hagix9/sinter/releases/tag/v1.5.1)).
-Sinter v1.5.0 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.5.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.5.0)).
-Sinter v1.4.0 passed the earlier eight-host acceptance (264 checks, 0 failed;
-[v1.4.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.4.0)).
-Sinter v1.2.0 passed the earlier eight-host acceptance (1240 checks, 0 failed;
-[v1.2.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.2.0)).
-Sinter v1.1.3, v1.1.2, v1.1.1, v1.1.0 and v1.0.0 each passed the earlier eight-host acceptance (408/408), and v0.5.1
-and v0.4.1 each passed the earlier one (344/344); those records and earlier VM and release evidence remain
-historical.
+The release acceptance does not cover: a real ChatGPT connection or the
+official Secure MCP Tunnel client, Tunnel Apply with FIDO2 hardware keys, the
+activation, deactivation and checkpoint rollback of `nm_connection`, or any
+aarch64 hardware. The release notes and the manifest list exactly what was run.
 
 All managed targets require systemd, an OpenSSH server, `/bin/sh`, the `attr`
 package (`/usr/bin/getfattr`, used to inspect extended attributes and POSIX

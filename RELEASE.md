@@ -49,7 +49,7 @@ STOP column, and every later output is discarded.
 | Step | Allowed changes | Output | GO condition | STOP / return to |
 |------|-----------------|--------|--------------|------------------|
 | 1 | None (select commit) | `SOURCE_CANDIDATE` | Clean tree, reviewed, pushed | — |
-| 2 | Version fields, `Cargo.lock`, `CHANGELOG.md`, README platform/version text only | `RC_COMMIT`, `TIER_ASSESSMENT.md` | Diff `SOURCE_CANDIDATE..RC_COMMIT` touches release metadata only; tier reviewed and approved by the Owner | Unexpected diff → redo 2; tier not approved → hold |
+| 2 | Version fields, `Cargo.lock`, `CHANGELOG.md`, README platform text only (no version: the READMEs are version-free) | `RC_COMMIT`, `TIER_ASSESSMENT.md` | Diff `SOURCE_CANDIDATE..RC_COMMIT` touches release metadata only; tier reviewed and approved by the Owner | Unexpected diff → redo 2; tier not approved → hold |
 | 3 | None | Source validation report | All §3 checks pass | Any failure → 1 (remediation) or 2 |
 | 4 | None | Linux gate log + recorded results | Every step PASS on the Ubuntu 24.04 x86_64 gate host (strict mode) | Any FAIL → 1; **no build, no acceptance** |
 | 5 | Nothing in repo | Built executable | Baseline, ABI and provenance checks pass | Failure → 5, or 1 if source is wrong |
@@ -131,7 +131,11 @@ changes **only**:
 - `Cargo.lock` regenerated consistently (`cargo check`)
 - `CHANGELOG.md` new version entry (follow existing section conventions;
   keep claims inside implemented + accepted scope)
-- `README.md` / `README.ja.md` supported-platform and version statements
+- `README.md` / `README.ja.md` supported-platform statements, when the platforms
+  change. The READMEs describe the product and name no current release, no
+  "What's new" and no acceptance result (from v1.21.0; `check_versions.py`
+  refuses them): those belong to `CHANGELOG.md`, the release notes and the
+  acceptance evidence
 - Other strictly necessary release metadata
 
 Forbidden: production logic, tests (unless a metadata check truly requires
