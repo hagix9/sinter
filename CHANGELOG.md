@@ -10,6 +10,7 @@ All notable changes to Sinter are documented in this file.
 
 ### Changed
 
+- Runs over SSH are faster: small packets are sent at once (`TCP_NODELAY`), where each remote command used to wait about 40 ms for the target's delayed acknowledgement. Measured as medians on aarch64 virtual machines against Enterprise Linux 9 and Ubuntu 24.04: 80–96 % shorter at under 1 ms of round-trip time, 48–57 % shorter with 20 ms added. The commands, their order and their number are the same.
 - Official recipe `chrony-source.yaml`: on the Red Hat family the new `/etc/chrony.conf` is checked with `chronyd -p -f` before it is published, instead of by a separate command after it was already in place. The recipe now needs v1.21.0.
 - Official recipe `journald-storage.yaml` has `command` handlers now and is therefore refused through the MCP tunnel; the plain CLI is not affected.
 - The READMEs name no release, no "What's new" and no acceptance result of one version any more; they say how to find the version, the releases, the changelog and the acceptance evidence. `release/check_versions.py` refuses a pinned current version there.

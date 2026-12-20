@@ -2103,6 +2103,18 @@ fn setup_remaining(deadline: Instant) -> Result<Duration> {
         .ok_or_else(|| SinterError::connect("SSH setup budget exceeded before operation completed"))
 }
 
+/// Send small packets at once (TCP_NODELAY), as OpenSSH does for a session.
+///
+/// Each remote command is a few small SSH messages in a row. Without this the
+/// second one waits for the acknowledgement of the first, which the target
+/// may hold back for about 40 ms. Only the timing of packets changes: a
+/// system that refuses the option still gives a correct connection, so a
+/// refusal is not an error.
+fn send_without_delay(tcp: std::net::TcpStream) -> std::net::TcpStream {
+    let _ = tcp.set_nodelay(true);
+    tcp
+}
+
 /// Connect to host:port with a finite remaining setup budget. Supports IPv4
 /// literals, IPv6 literals, `localhost`, and DNS hostnames. Multiple resolved
 /// addresses share ONE budget; the budget is not reset per address.
@@ -2117,6 +2129,7 @@ fn connect_tcp_bounded(
     if let Ok(sock) = addr.parse::<std::net::SocketAddr>() {
         let remaining = setup_remaining(setup_deadline)?;
         return std::net::TcpStream::connect_timeout(&sock, remaining)
+            .map(send_without_delay)
             .map_err(|e| SinterError::connect(format!("cannot connect to {}: {}", addr, e)));
     }
     // Hostname path: resolve then try each address under the same budget.
@@ -2134,7 +2147,7 @@ fn connect_tcp_bounded(
     for sock in addrs {
         let remaining = setup_remaining(setup_deadline)?;
         match std::net::TcpStream::connect_timeout(&sock, remaining) {
-            Ok(tcp) => return Ok(tcp),
+            Ok(tcp) => return Ok(send_without_delay(tcp)),
             Err(e) => last_err = Some(e),
         }
     }
@@ -7999,5 +8012,31 @@ mod ssh_stdout_race_tests {
         ssh_seam::before_stderr_pass(true, 0);
         assert!(t.elapsed() < Duration::from_millis(50));
         assert!(ssh_seam::events().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod send_without_delay_tests {
+    use super::*;
+
+    /// Both ways to connect (an address literal, a name that is resolved) give
+    /// a socket that sends small packets at once.
+    #[test]
+    fn every_ssh_connection_sends_without_delay() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(
+            !std::net::TcpStream::connect(("127.0.0.1", port))
+                .unwrap()
+                .nodelay()
+                .unwrap(),
+            "the system default is off, so the check below means something"
+        );
+        for host in ["127.0.0.1", "localhost"] {
+            let until = Instant::now() + Duration::from_secs(10);
+            let tcp = connect_tcp_bounded(host, port, until)
+                .unwrap_or_else(|e| panic!("{host}: {}", e.message));
+            assert!(tcp.nodelay().unwrap(), "{host}");
+        }
     }
 }
