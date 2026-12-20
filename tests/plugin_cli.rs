@@ -1666,6 +1666,14 @@ fn tg13_open_pty() -> Tg13Pty {
         )
     };
     assert_eq!(r, 0, "openpty");
+    // No other child of this test binary may keep the terminal open.
+    for fd in [m, s] {
+        // SAFETY: the descriptor was just opened.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
     // SAFETY: both descriptors were just opened and are owned here.
     unsafe {
         Tg13Pty {
@@ -1681,23 +1689,46 @@ fn tg13_open_pty() -> Tg13Pty {
 struct Tg13Proc {
     child: std::process::Child,
     master: std::fs::File,
-    screen: std::sync::Arc<std::sync::Mutex<String>>,
-    stdout: std::sync::Arc<std::sync::Mutex<String>>,
+    screen: Tg13Drain,
+    stdout: Tg13Drain,
     label: String,
 }
 
 const TG13_PROMPT: &str =
     "Type yes to approve this catalog, attest its observe operations and install";
 
-fn tg13_drain<R: std::io::Read + Send + 'static>(
-    mut r: R,
-) -> std::sync::Arc<std::sync::Mutex<String>> {
+/// What a thread reads from a pipe or a terminal until its end.
+struct Tg13Drain {
+    buf: std::sync::Arc<std::sync::Mutex<String>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Tg13Drain {
+    /// What was read so far. More may follow, also after the process ended.
+    fn so_far(&self) -> String {
+        self.buf.lock().unwrap().clone()
+    }
+
+    /// Everything: waits until the reader reached the end. `Err` (with what
+    /// was read) when it did not within `limit`.
+    fn all(&self, limit: std::time::Duration) -> Result<String, String> {
+        match self.done.recv_timeout(limit) {
+            Ok(()) => Ok(self.so_far()),
+            Err(_) => Err(self.so_far()),
+        }
+    }
+}
+
+fn tg13_drain<R: std::io::Read + Send + 'static>(mut r: R) -> Tg13Drain {
     let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let b = buf.clone();
+    let (tx, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut chunk = [0u8; 4096];
         loop {
             match r.read(&mut chunk) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                // A terminal whose last user ended reads as EIO on Linux.
                 Ok(0) | Err(_) => break,
                 Ok(n) => b
                     .lock()
@@ -1705,8 +1736,46 @@ fn tg13_drain<R: std::io::Read + Send + 'static>(
                     .push_str(&String::from_utf8_lossy(&chunk[..n])),
             }
         }
+        let _ = tx.send(());
     });
-    buf
+    Tg13Drain { buf, done }
+}
+
+/// The reader of a process's output can be behind the process: its last lines
+/// are there only after the reader ended. `all` waits for that and no longer
+/// than its limit.
+#[test]
+fn g_r10_tg13ab_output_is_read_to_its_end() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    struct Late(mpsc::Receiver<&'static [u8]>);
+    impl std::io::Read for Late {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let Ok(b) = self.0.recv() else { return Ok(0) };
+            out[..b.len()].copy_from_slice(b);
+            Ok(b.len())
+        }
+    }
+    let (tx, rx) = mpsc::channel::<&'static [u8]>();
+    let d = tg13_drain(Late(rx));
+    tx.send(b"plan\n").unwrap();
+    while d.so_far().is_empty() {
+        std::thread::yield_now();
+    }
+    // The state in which the test failed before: the process has written its
+    // reason and ended, the reader has not delivered it.
+    assert_eq!(d.so_far(), "plan\n");
+    // No end within the limit is an error, not a short answer.
+    assert_eq!(d.all(Duration::from_millis(50)), Err("plan\n".to_string()));
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        tx.send(TG13_STALE.as_bytes()).unwrap();
+    });
+    assert_eq!(
+        d.all(Duration::from_secs(60)),
+        Ok(format!("plan\n{}", TG13_STALE))
+    );
+    late.join().unwrap();
 }
 
 fn tg13_start(home: &Path, pkg: &Path, csha: &str, label: &str) -> Tg13Proc {
@@ -1747,7 +1816,7 @@ fn tg13_start(home: &Path, pkg: &Path, csha: &str, label: &str) -> Tg13Proc {
 
 impl Tg13Proc {
     fn screen(&self) -> String {
-        self.screen.lock().unwrap().clone()
+        self.screen.so_far()
     }
 
     /// Bounded wait for the prompt; the process must still be running there.
@@ -1797,27 +1866,23 @@ impl Tg13Proc {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        // The stdout pipe closes at the exit; give its reader a bounded moment.
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let out = loop {
-            let s = self.stdout.lock().unwrap().clone();
-            if serde_json::from_str::<serde_json::Value>(&s).is_ok()
-                || std::time::Instant::now() >= end
-            {
-                break s;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        // Both close at the exit. Judge only after their readers saw the end.
+        let limit = std::time::Duration::from_secs(30);
+        let [out, screen] = [("stdout", &self.stdout), ("terminal", &self.screen)].map(|(n, d)| {
+            d.all(limit).unwrap_or_else(|s| {
+                panic!(
+                    "{}: {} not read to its end within {:?}: {}",
+                    self.label, n, limit, s
+                )
+            })
+        });
         let j = serde_json::from_str(&out).unwrap_or_else(|e| {
             panic!(
                 "{}: no JSON report ({}): {:?} / {}",
-                self.label,
-                e,
-                out,
-                self.screen()
+                self.label, e, out, screen
             )
         });
-        (st.code().unwrap_or(-1), j, self.screen())
+        (st.code().unwrap_or(-1), j, screen)
     }
 }
 
