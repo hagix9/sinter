@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-20
+
 ### Added
 
 - `file_merge` takes `validate`, the pre-publication check `file` and `template` already have: a command that reads the whole staged file, run in apply only when the content changes. Anything but exit 0 leaves the file (content, inode, owner, group, mode) as it was and notifies no handler; a timeout is indeterminate. Unlike `file`, the command's output is never shown, because it may quote lines the resource does not manage. Refused through the tunnel, as for `file`. Recipes without `validate` behave as before.
@@ -19,6 +21,13 @@ All notable changes to Sinter are documented in this file.
 
 - Official recipe `journald-storage.yaml`: on a host without `/var/log/journal` the journal stayed in `/run` after the apply, until a flush or a reboot. journald writes to disk only after a flush request, and a restart does not count as one. The recipe now creates the directory, applies the distribution's `systemd-tmpfiles` rules to it, restarts `systemd-journald`, flushes and checks that the messages of the restarted journald can be read from disk (older messages do not count). After a failed or interrupted step the same recipe, applied again, runs the steps again; until they are done `plan` shows them and `audit` reports drift. A finished host is not changed and journald is not restarted. Applying it repairs a host where the old recipe ran.
 - Built-in skill `sinter-plugin-development`: it still said that a plugin you write yourself cannot be used. Signed third-party packages can be installed since v1.19.0.
+
+### Known limitations
+
+- The released artifact is x86_64 only. Encrypted collection and the expiry fence are refused on RHEL 9 / 10 and on every other system that is not measured.
+- `journald-storage.yaml` is for the plain CLI only. If `/var/log/journal` is deleted by hand after a finished run, `audit` does not report it before the next boot.
+- A new file or directory gets the SELinux type the kernel gives it from its parent directory, as with manual work; `selinux_relabel` reports a difference from the policy default.
+- Third-party plugins: format 1 only, installed from a local file (no URL, GitHub or registry). A signature shows who published a package, not that it is safe, and plugin operations run without an OS sandbox.
 
 ## [1.20.0] - 2026-12-19
 
