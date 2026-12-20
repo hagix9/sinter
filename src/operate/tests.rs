@@ -3454,6 +3454,42 @@ fn f1_r2_file_merge_validate_is_refused() {
     assert_eq!(super::policy::class_of(&model.resources[0]), "high");
 }
 
+/// P1-R02 (v1.21.0): the official journald recipe needs commands, so it is a
+/// recipe of the plain CLI. Every one of its commands is refused by the
+/// policy, its probes on every approval path, and MCP takes neither, with or
+/// without `probe_paths`; nothing about the recipe's name or path changes it.
+#[test]
+fn the_journald_recipe_is_refused_through_the_tunnel() {
+    let e = env();
+    let dir = e.base.join("cli-journald");
+    std::fs::create_dir(&dir).unwrap();
+    let text = include_str!("../../examples/recipes/journald-storage.yaml");
+    let model = cli_model(&dir, "journald-storage.yaml", text);
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let r = super::policy::refusals(&model, "web01", tp);
+    let commands: Vec<_> = model
+        .resources
+        .iter()
+        .filter(|r| r.type_ == "command")
+        .collect();
+    assert_eq!(commands.len(), 6);
+    for c in commands {
+        assert!(
+            r.iter().any(|x| x.starts_with(&format!("{}: ", c.id))
+                && x.contains("command resources are never run through the tunnel")),
+            "{}: {:?}",
+            c.id,
+            r
+        );
+    }
+    assert!(crate::probes::approval_refusal(&model).is_some());
+    let all = ["/**".to_string()];
+    for paths in [None, Some(&[][..]), Some(&all[..])] {
+        assert!(!crate::probes::mcp_refusals(&model, paths).is_empty());
+    }
+}
+
 /// R2: the same with `template`. Through MCP a template is refused already
 /// by the `source:` boundary; the policy itself refuses its `validate` too
 /// (checked on the model the CLI loads), so a later relaxation of `source`

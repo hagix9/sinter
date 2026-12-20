@@ -31,8 +31,11 @@
 # - systemd allows five starts of a unit in ten seconds: several changes in a
 #   row, each with its restart, can end in `start-limit-hit`. Wait and apply
 #   again; chrony is stopped until then.
-# - Measured on Ubuntu 24.04 and 26.04 and on Rocky Linux 9 and 10 (x86_64,
-#   SELinux enforcing), not on RHEL or AlmaLinux. Try it on a disposable host
+# - This form, with `validate`, was measured with a v1.21.0 development build
+#   on AlmaLinux 9, Rocky Linux 9 and 10 (SELinux enforcing) and Ubuntu 24.04,
+#   aarch64 virtual machines only. Not measured yet: x86_64, RHEL, AlmaLinux 10
+#   and Ubuntu 26.04. The x86_64 results of the release before are those of the
+#   form without `validate` on the Red Hat family. Try it on a disposable host
 #   first.
 #
 #   sinter apply examples/recipes/chrony-source.yaml --host <host> --sudo

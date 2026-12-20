@@ -6,7 +6,10 @@
 mod common;
 
 use common::*;
+use sinter::engine::{AggregateStatus, Mode};
+use sinter::executor::{FakeTarget, FsEventAction};
 use sinter::model::load_model;
+use sinter::result::{Change, Execution};
 use sinter::value::Value;
 use std::path::Path;
 
@@ -190,51 +193,266 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
     }
 }
 
+const JOURNALD_DIR: &str = "/etc/systemd/journald.conf.d";
+const JOURNALD_APPLIED: &str = "/etc/systemd/journald.conf.d/60-sinter-storage.applied";
+const JOURNALD_FLUSHED: &str = "/run/systemd/journal/flushed";
+const JOURNALD_STEPS: [&str; 5] = [
+    "journal_dir",
+    "journal_dir_attributes",
+    "journald_restart",
+    "journal_flush",
+    "journal_on_disk",
+];
+
+fn journald_recipe(label: &str) -> std::path::PathBuf {
+    let dir = trusted_root(label);
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes"),
+        &dir,
+    );
+    dir.join("journald-storage.yaml")
+}
+
+/// The content the recipe gives a managed file (`flushed` is there).
+fn journald_content(recipe: &Path, id: &str) -> String {
+    let m = load_model(recipe).unwrap_or_else(|e| panic!("{}", e.message));
+    if id == "journald_storage" {
+        return match &m.vars["journald_conf"].value {
+            Value::Str(s) => s.clone(),
+            other => panic!("{other:?}"),
+        };
+    }
+    let r = m.resources.iter().find(|r| r.id == id).unwrap();
+    r.with["content"]
+        .as_str()
+        .unwrap()
+        .replace("{{ probes.flushed.kind }}", "file")
+}
+
+/// A scripted host. `journalctl --flush` makes the flag journald makes; the
+/// program `missing` is not there, so the step that needs it fails.
+fn journald_host(missing: &str) -> FakeTarget {
+    let mut t = FakeTarget::rocky10()
+        .as_root()
+        .with_fake_fs()
+        .with_fs_event(
+            "journalctl",
+            "--flush",
+            0,
+            vec![FsEventAction::PutFile {
+                path: JOURNALD_FLUSHED.into(),
+                data: Vec::new(),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+            }],
+        );
+    for d in [
+        "/etc",
+        "/etc/systemd",
+        "/var",
+        "/var/log",
+        "/run",
+        "/run/systemd",
+        "/run/systemd/journal",
+    ] {
+        t.fs.as_mut().unwrap().mkdir_node(d, 0o755, 0, 0);
+    }
+    for p in ["/usr/bin/systemd-tmpfiles", "/usr/bin/journalctl"] {
+        if p != missing {
+            t = t.with_executable(p);
+        }
+    }
+    if missing != "systemd-journald" {
+        t = t.with_service("systemd-journald.service", ("loaded", "active", "static"));
+    }
+    t
+}
+
+/// The host after the files `(path, content)` were put on it.
+fn journald_host_with(files: &[(&str, &str)]) -> FakeTarget {
+    let mut t = journald_host("");
+    let fs = t.fs.as_mut().unwrap();
+    fs.mkdir_node(JOURNALD_DIR, 0o755, 0, 0);
+    for (p, c) in files {
+        fs.put_file(p, c.as_bytes(), 0o644, 0, 0);
+    }
+    t
+}
+
+fn journald_audit(recipe: &Path, fake: FakeTarget) -> sinter::audit::AuditReport {
+    let opts = sinter::engine::RunOptions {
+        mode: Mode::Plan,
+        sudo: true,
+        target: sinter::engine::TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(fake),
+    };
+    let engine = sinter::engine::Engine::new(load_model(recipe).unwrap(), opts).unwrap();
+    sinter::audit::run_audit(engine).unwrap()
+}
+
 /// A restart of systemd-journald alone leaves the journal in /run on a host
-/// that had no /var/log/journal at boot (v1.20.0 acceptance, four systems).
-/// The recipe must create the directory, then restart, then flush.
+/// that had no /var/log/journal at boot (measured for v1.20.0), so the recipe
+/// makes the directory, restarts, flushes and checks, in this order.
 #[test]
-fn the_journald_recipe_creates_the_directory_restarts_and_flushes_in_this_order() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes");
-    let dir = trusted_root("example-journald");
-    copy_dir(&root, &dir);
-    let m =
-        load_model(&dir.join("journald-storage.yaml")).unwrap_or_else(|e| panic!("{}", e.message));
-    // Handlers run in declaration order, whatever the order of `notify`.
+fn the_journald_recipe_runs_its_steps_in_this_order() {
+    let m = load_model(&journald_recipe("example-journald"))
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(
+        m.handlers.is_empty(),
+        "a handler that failed is not run again by the next apply"
+    );
     let steps: Vec<String> = m
-        .handlers
+        .resources
         .iter()
-        .map(|h| match &h.command {
-            Some(c) => format!("{} {}", c.program, c.args.join(" ")),
-            None => format!("{} {}", h.action_label(), h.service),
+        .filter(|r| r.type_ == "command")
+        .map(|r| {
+            let args: Vec<&str> = r.with["args"]
+                .as_list()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            format!("{} {}", r.with["program"].as_str().unwrap(), args.join(" "))
         })
         .collect();
     assert_eq!(
-        steps,
+        steps[..5],
         [
+            "/usr/bin/rm -f -- /etc/systemd/journald.conf.d/60-sinter-storage.applied",
             "/usr/bin/mkdir -p /var/log/journal",
             "/usr/bin/systemd-tmpfiles --create --prefix=/var/log/journal",
-            "restart systemd-journald",
+            "/usr/bin/systemctl restart -- systemd-journald.service",
             "/usr/bin/journalctl --flush",
         ]
     );
-    let ids: Vec<&String> = m.handlers.iter().map(|h| &h.id).collect();
-    let dropin = m
-        .resources
+    assert!(steps[5].starts_with("/usr/bin/journalctl --directory=/var/log/journal --boot "));
+    assert_eq!(steps.len(), 6);
+    // Nothing but the applied mark is ever removed, and no log is.
+    assert!(!steps
         .iter()
-        .find(|r| r.id == "journald_storage")
-        .unwrap();
-    assert_eq!(dropin.notify.iter().collect::<Vec<_>>(), ids);
+        .any(|s| s.contains("vacuum") || s.contains("rotate")));
+    assert_eq!(m.resources.last().unwrap().id, "journald_applied");
     // Below /var/log nothing is a managed path: Ubuntu's /var/log is writable
     // by the group syslog, and Sinter refuses such a parent.
-    for r in &m.resources {
+    for r in m.resources.iter().filter(|r| r.type_ != "command") {
         let p = r.with["path"].as_str().unwrap();
-        assert!(p.starts_with("/etc/systemd/journald.conf.d"), "{p}");
+        assert!(p.starts_with(JOURNALD_DIR), "{p}");
+        // journald reads *.conf: the mark must not be one.
+        assert_eq!(p.ends_with(".conf"), r.id == "journald_storage");
     }
-    assert!(dropin.with["content"]
-        .as_str()
-        .unwrap()
-        .contains("\nStorage=persistent\n"));
+    let conf = journald_content(&journald_recipe("example-journald-c"), "journald_storage");
+    assert!(conf.contains("\nStorage=persistent\n"), "{conf}");
+}
+
+/// P1-R01: whichever step fails, the run fails, the mark is not written, and
+/// every later step, the mark included, is left for the next apply.
+#[test]
+fn a_failed_journald_step_is_never_marked_as_applied() {
+    let recipe = journald_recipe("example-journald-fail");
+    for (missing, failed) in [
+        ("/usr/bin/systemd-tmpfiles", "journal_dir_attributes"),
+        ("systemd-journald", "journald_restart"),
+        ("/usr/bin/journalctl", "journal_flush"),
+    ] {
+        let r = run_recipe_fake(&recipe, Mode::Apply, true, journald_host(missing));
+        assert_eq!(find(&r, failed).execution, Execution::Failed, "{missing}");
+        assert_ne!(r.status, AggregateStatus::Success, "{missing}");
+        let at = JOURNALD_STEPS.iter().position(|s| *s == failed).unwrap();
+        for later in JOURNALD_STEPS[at + 1..].iter().chain(&["journald_applied"]) {
+            assert_eq!(
+                find(&r, later).execution,
+                Execution::NotRun,
+                "{missing}: {later}"
+            );
+        }
+        assert!(
+            !r.commands
+                .iter()
+                .any(|c| c.args.iter().any(|a| a == JOURNALD_APPLIED)
+                    && is_mutation_command(&c.program, &c.args)),
+            "{missing}"
+        );
+    }
+}
+
+/// P1-R01: the same recipe applied again runs every step from each state a
+/// stopped run can leave, and from the state of the recipe of v1.20.0.
+#[test]
+fn the_journald_recipe_runs_the_open_steps_again() {
+    let recipe = journald_recipe("example-journald-again");
+    let conf = journald_content(&recipe, "journald_storage");
+    let mark = journald_content(&recipe, "journald_applied");
+    let dropin = "/etc/systemd/journald.conf.d/60-sinter-storage.conf";
+    let old = format!("# the v1.20.0 recipe\n{conf}");
+    for (what, host) in [
+        ("a new host", journald_host("")),
+        (
+            "stopped after the drop-in",
+            journald_host_with(&[(dropin, &conf)]),
+        ),
+        (
+            "stopped after the flush",
+            journald_host_with(&[(dropin, &conf), (JOURNALD_FLUSHED, "")]),
+        ),
+        (
+            "the old recipe, flushed at boot",
+            journald_host_with(&[(dropin, &old), (JOURNALD_FLUSHED, "")]),
+        ),
+        (
+            "marked, but not flushed since the boot",
+            journald_host_with(&[(dropin, &conf), (JOURNALD_APPLIED, &mark)]),
+        ),
+        (
+            "marked, but the drop-in was changed",
+            journald_host_with(&[
+                (dropin, &old),
+                (JOURNALD_APPLIED, &mark),
+                (JOURNALD_FLUSHED, ""),
+            ]),
+        ),
+    ] {
+        let a = journald_audit(&recipe, host.clone());
+        assert!(a.summary.drifted > 0, "{what}: {:?}", a.summary);
+        let p = run_recipe_fake(&recipe, Mode::Plan, true, host.clone());
+        assert_eq!(mutation_command_count(&p), 0, "{what}");
+        assert!(
+            p.resources.iter().any(|r| r.change == Change::Changed),
+            "{what}: the plan must not say that nothing is to do"
+        );
+        let r = run_recipe_fake(&recipe, Mode::Apply, true, host);
+        assert_success(&r);
+        for s in JOURNALD_STEPS {
+            assert_eq!(find(&r, s).execution, Execution::Succeeded, "{what}: {s}");
+        }
+    }
+}
+
+/// On a finished host nothing runs: no step, no restart, no change.
+#[test]
+fn the_journald_recipe_leaves_a_finished_host_alone() {
+    let recipe = journald_recipe("example-journald-done");
+    let conf = journald_content(&recipe, "journald_storage");
+    let mark = journald_content(&recipe, "journald_applied");
+    let host = journald_host_with(&[
+        ("/etc/systemd/journald.conf.d/60-sinter-storage.conf", &conf),
+        (JOURNALD_APPLIED, &mark),
+        (JOURNALD_FLUSHED, ""),
+    ]);
+    let a = journald_audit(&recipe, host.clone());
+    assert_eq!(a.summary.compliant, 3, "{:?}", a.summary);
+    assert_eq!(a.summary.not_applicable, 6, "{:?}", a.summary);
+    for mode in [Mode::Plan, Mode::Apply] {
+        let r = run_recipe_fake(&recipe, mode, true, host.clone());
+        assert_success(&r);
+        assert_eq!(mutation_command_count(&r), 0);
+        assert!(r.resources.iter().all(|x| x.change == Change::None));
+        assert!(!r.commands.iter().any(|c| {
+            c.program == "/usr/bin/journalctl" || c.args.iter().any(|a| a == "restart")
+        }));
+    }
 }
 
 /// The new v1.5.1 recipes use the features they document.

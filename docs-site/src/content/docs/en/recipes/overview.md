@@ -258,12 +258,17 @@ before you use it.
 | `kernel-module-deny.yaml` | Denies loading a kernel module | v1.19.0 |
 | `systemd-timer.yaml` | A periodic job as a service and a timer | v1.19.0 |
 
-**What was measured (x86_64):** on RHEL 9 / 10 and AlmaLinux 9 / 10 with the v1.20.0
-release artifact; on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 with a v1.20.0
+**What was measured, v1.20.0 (x86_64):** on RHEL 9 / 10 and AlmaLinux 9 / 10 with the
+v1.20.0 release artifact; on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 with a v1.20.0
 development build, not with the release artifact. Each recipe was applied,
 applied again without change and audited, and its effect was checked. All
-checks passed except the one below. The `chrony-source.yaml` and
-`journald-storage.yaml` of v1.21.0 differ from the ones measured there.
+checks passed except the one below.
+
+**What was measured, v1.21.0:** `chrony-source.yaml` (now with `validate`) and
+`journald-storage.yaml` changed after that, so the v1.20.0 results do not cover their
+v1.21.0 form. That form was measured with a v1.21.0 development build on AlmaLinux 9,
+Rocky Linux 9 / 10 and Ubuntu 24.04, **aarch64 virtual machines only**. Not measured
+yet: x86_64, RHEL 9 / 10, AlmaLinux 10 and Ubuntu 26.04.
 
 ### Known limitation: `journald-storage.yaml`
 
@@ -280,24 +285,35 @@ and RHEL 9 / 10, while `apply`, the second run and `audit` passed.
   old recipe failed in the same way on Rocky Linux 9 / 10 and Ubuntu 24.04.
 - **Correction:** the recipe of v1.21.0 creates the directory, lets
   `systemd-tmpfiles` set the owner, mode, ACL and label the distribution defines,
-  restarts `systemd-journald` and then runs `journalctl --flush`. Messages from
-  before the `apply` are on disk right after it, without a reboot.
-- **A host where the old recipe ran:** apply the new one. The drop-in differs by its
-  first line, so the handlers run. Without it, run `sudo journalctl --flush`; with
-  `Storage=persistent` in place, a reboot also makes the journal persistent.
-- **`audit` is not proof:** it compares the drop-in file. A clean `audit` does not
-  show that the journal is on disk. This command must list at least one
+  restarts `systemd-journald`, runs `journalctl --flush` and checks that the journal
+  can be read from `/var/log/journal`. Messages from before the `apply` are on disk
+  right after it, without a reboot.
+- **When a step fails:** the `apply` fails (exit 5; exit 6 after a timeout or a lost
+  connection). Remove the cause and apply the same recipe again: it starts over with
+  the first step, deletes no log, and ends in the same state. The recipe writes
+  `/etc/systemd/journald.conf.d/60-sinter-storage.applied` only after the last step.
+  Until then `plan` shows the open steps and `audit` reports drift (exit 7). On a
+  finished host an `apply` changes nothing and does not restart journald.
+- **A host where the old recipe ran:** apply the new one; it runs the steps. Without
+  it, run `sudo journalctl --flush`; with `Storage=persistent` in place, a reboot also
+  makes the journal persistent.
+- **Plain CLI only:** the steps are commands, and the recipe reads the state of the host
+  with [probes](/en/reference/recipe-format/#probes-v1180). MCP and the MCP tunnel
+  refuse it, and `sinter approve` cannot approve it. This restriction is intended.
+- **What `audit` sees:** the drop-in, the `.applied` file and whether journald has
+  flushed since the last boot. It does not look into `/var/log/journal`: if that
+  directory was deleted by hand, `audit` does not report it before the next
+  boot. This command must list at least one
   `system.journal` file (`journalctl --disk-usage` also counts the journal in `/run`):
 
 ```sh
 sudo sh -c 'ls -l /var/log/journal/*/system.journal'
 ```
 
-The corrected recipe was measured with a v1.21.0 development build on AlmaLinux 9,
-Rocky Linux 9 / 10 (SELinux enforcing) and Ubuntu 24.04, all aarch64 virtual
-machines, with and without an existing `/var/log/journal`, right after the `apply`
-and again after a reboot. RHEL, AlmaLinux 10, Ubuntu 26.04 and x86_64 are not
-measured yet.
+Each step was made to fail on the virtual machines named above (the directory, its
+attributes, the restart, the flush, a timeout and a lost connection), and the same recipe
+was applied again; with and without an existing `/var/log/journal`, right after the
+`apply` and again after a reboot.
 
 ## RHEL-family recipes (v1.5.1)
 

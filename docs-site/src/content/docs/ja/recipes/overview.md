@@ -258,11 +258,15 @@ enabled = "{{ item.enabled ?? true }}"
 | `kernel-module-deny.yaml` | カーネルモジュールの読み込み拒否 | v1.19.0 |
 | `systemd-timer.yaml` | サービスとタイマーによる定期ジョブ | v1.19.0 |
 
-**実測した範囲（x86_64）:** RHEL 9 / 10 と AlmaLinux 9 / 10 は v1.20.0 のリリース成果物、
+**実測した範囲、v1.20.0（x86_64）:** RHEL 9 / 10 と AlmaLinux 9 / 10 は v1.20.0 のリリース成果物、
 Ubuntu 24.04 / 26.04 と Rocky Linux 9 / 10 は v1.20.0 の開発版です（リリース成果物では実測して
 いません）。各レシピの適用、2 回目の適用で変更がないこと、`audit`、設定の効果を確かめました。
-次の 1 項目を除いて、すべて合格しました。v1.21.0 の `chrony-source.yaml` と
-`journald-storage.yaml` は、このとき実測したものから変わっています。
+次の 1 項目を除いて、すべて合格しました。
+
+**実測した範囲、v1.21.0:** `chrony-source.yaml`（`validate` を追加）と `journald-storage.yaml` は、
+その後に変わりました。v1.20.0 の結果は、v1.21.0 の形には当てはまりません。v1.21.0 の形は、v1.21.0 の
+開発版で、AlmaLinux 9、Rocky Linux 9 / 10、Ubuntu 24.04 の **aarch64 の仮想マシンだけ**で実測しました。
+x86_64、RHEL 9 / 10、AlmaLinux 10、Ubuntu 26.04 は、まだ実測していません。
 
 ### 既知の制限: `journald-storage.yaml`
 
@@ -278,24 +282,33 @@ Ubuntu 24.04 / 26.04 と Rocky Linux 9 / 10 は v1.20.0 の開発版です（リ
   このディレクトリの有無で、ディストリビューションではありません。ディレクトリが無ければ、以前の
   レシピは Rocky Linux 9 / 10 と Ubuntu 24.04 でも同じように失敗しました。
 - **修正:** v1.21.0 のレシピは、ディレクトリを作り、ディストリビューションが定める所有者、mode、
-  ACL、ラベルを `systemd-tmpfiles` で設定し、`systemd-journald` を再起動してから
-  `journalctl --flush` を実行します。`apply` より前のログも、OS を再起動せずに、直後からディスクに
-  あります。
-- **以前のレシピを適用したホスト:** 新しいレシピを適用してください。drop-in の 1 行目が違うので、
-  handler が実行されます。新しいレシピを使わない場合は `sudo journalctl --flush` を実行します。
-  `Storage=persistent` が配置済みなら、OS の再起動でも永続化されます。
-- **`audit` だけでは確認できません:** `audit` が比べるのは drop-in ファイルです。合格しても、ログが
-  ディスクにあるとは限りません。次のコマンドで `system.journal` が 1 つ以上表示されれば、永続化
-  されています（`journalctl --disk-usage` は `/run` のジャーナルも数えます）。
+  ACL、ラベルを `systemd-tmpfiles` で設定し、`systemd-journald` を再起動し、`journalctl --flush` を
+  実行してから、`/var/log/journal` のジャーナルを読めることを確かめます。`apply` より前のログも、
+  OS を再起動せずに、直後からディスクにあります。
+- **途中の手順が失敗したとき:** `apply` は失敗で終わります（終了コード 5。timeout や接続断では 6）。
+  原因を取り除いて、同じレシピをもう一度適用してください。最初の手順からやり直し、ログは消さず、
+  同じ状態になります。レシピは、最後の手順の後にだけ
+  `/etc/systemd/journald.conf.d/60-sinter-storage.applied` を書きます。それまでは、`plan` が残りの
+  手順を示し、`audit` が drift（終了コード 7）を報告します。完了済みのホストでは、`apply` は何も変えず、
+  journald も再起動しません。
+- **以前のレシピを適用したホスト:** 新しいレシピを適用してください。残りの手順が実行されます。
+  新しいレシピを使わない場合は `sudo journalctl --flush` を実行します。`Storage=persistent` が
+  配置済みなら、OS の再起動でも永続化されます。
+- **CLI 専用:** 手順はコマンドで、ホストの状態は
+  [probes](/ja/reference/recipe-format/#probes-v1180) で読みます。MCP と MCP トンネルはこのレシピを
+  拒否し、`sinter approve` でも承認できません。これは意図した制限です。
+- **`audit` が見るもの:** drop-in、`.applied` ファイル、前回の起動後に journald が flush したかどうかです。
+  `/var/log/journal` の中は見ません。このディレクトリを手で消した場合、次の起動までは報告しません。
+  次のコマンドで `system.journal` が 1 つ以上表示されれば、永続化されています
+  （`journalctl --disk-usage` は `/run` のジャーナルも数えます）。
 
 ```sh
 sudo sh -c 'ls -l /var/log/journal/*/system.journal'
 ```
 
-修正後のレシピは、v1.21.0 の開発版で、AlmaLinux 9、Rocky Linux 9 / 10（SELinux は enforcing）、
-Ubuntu 24.04 の仮想マシン（すべて aarch64）で実測しました。`/var/log/journal` がある場合と無い
-場合の両方について、`apply` の直後と OS の再起動後に確かめています。RHEL、AlmaLinux 10、
-Ubuntu 26.04、x86_64 は、まだ実測していません。
+上に挙げた仮想マシンで、各手順（ディレクトリの作成、属性の設定、再起動、flush、timeout、接続断）を
+わざと失敗させ、同じレシピをもう一度適用して確かめました。`/var/log/journal` がある場合と無い場合の
+両方について、`apply` の直後と OS の再起動後も確かめています。
 
 ## RHEL 系のレシピ（v1.5.1）
 

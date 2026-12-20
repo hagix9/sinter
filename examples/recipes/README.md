@@ -21,7 +21,7 @@ Platform-neutral recipes (v1.19.0; Ubuntu 24.04 / 26.04 and the RHEL family
 |------|-----------------|
 | `kernel-module-deny.yaml` | Strict prevention of loading one kernel module: an `/etc/modprobe.d` file with `install <module> /bin/false` and `blacklist <module>`. `kernel_module` with `state: blacklisted` writes only the `blacklist` line, which does not stop an explicit `modprobe`, a dependency load or an already loaded module; the comment lists what neither does (unloading, `insmod`, the initramfs) |
 | `systemd-timer.yaml` | A periodic job: a oneshot `.service` written by `file` and a `systemd_timer` (daily `OnCalendar`, `Persistent`, randomized delay) that is enabled and started |
-| `journald-storage.yaml` | A persistent journal with disk usage limits: a drop-in in `/etc/systemd/journald.conf.d` (`directory` + `file`) and handlers that create `/var/log/journal`, restart `systemd-journald` and flush, so that the journal is on disk right after the apply (v1.21.0+). `audit` compares the drop-in only, not the merged values, the usage or whether the journal is on disk |
+| `journald-storage.yaml` | A persistent journal with disk usage limits: a drop-in in `/etc/systemd/journald.conf.d` (`directory` + `file`) and steps that create `/var/log/journal`, restart `systemd-journald`, flush and check, so that the journal is on disk right after the apply (v1.21.0+). After a failed step, apply it again: the steps start over, and `audit` reports drift until they are done. Plain CLI only (commands and probes). `audit` does not compare the merged values or the usage |
 
 Platform-neutral recipes since v1.20.0 (existing resource types only; not yet
 measured on a real host, each file says what is open):
