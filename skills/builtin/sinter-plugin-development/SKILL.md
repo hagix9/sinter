@@ -1,6 +1,6 @@
 ---
 name: sinter-plugin-development
-description: "Sinter Resource Plugins as implemented and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions (file format 1 and the first-party-only format 2), trust.toml with attested validators, the plugin root, Core-fixed verification rules, the first-party plugins (firewalld 0.1.0 / 0.2.0 / 0.3.0, nginx 0.1.0, apache 0.2.0), OS profiles, partial mutate permission, the sinter plugin list / verify / install / remove / describe commands, how plugin resources run, and what is not available (third-party catalogs and plugins, Samba / MariaDB / Squid / Caddy plugins, MCP and tunnel use). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
+description: "Sinter Resource Plugins as implemented and as planned. Covers the data-only plugin contract (DESIGN §38): capability catalogs, plugin definitions (file format 1 and the first-party-only format 2), trust.toml with attested validators, the plugin root, Core-fixed verification rules, the first-party plugins (firewalld 0.1.0 / 0.2.0 / 0.3.0, nginx 0.1.0, apache 0.2.0), OS profiles, partial mutate permission, signed third-party packages (v1.19.0+), the sinter plugin commands, how plugin resources run, and what is not available (Samba / MariaDB / Squid / Caddy plugins, MCP and tunnel use). Use when someone wants to use, review or write a plugin, or asks whether Sinter can be extended for a product."
 license: Apache-2.0 OR MIT
 ---
 
@@ -13,24 +13,49 @@ Japanese: [references/ja.md](references/ja.md).
 Plugins are **data only** (v1.9.0+): no code from a plugin runs in Sinter.
 Every program a plugin can run comes from a capability catalog of fixed
 programs, argv templates with checked operands and closed exit-code maps.
-**Only reviewed first-party catalogs and plugins compiled into Sinter are
-accepted**; a third-party catalog is refused even when pinned. The
-first-party plugins are `firewalld` (file format 1) and, from v1.18.0,
-`nginx` 0.1.0 and `apache` 0.2.0 (file format 2). A catalog or plugin you
-write yourself therefore cannot be used with Sinter. Plugin file format 2 is
+Two sources are accepted: **reviewed first-party** catalogs and plugins
+compiled into Sinter, pinned in `trust.toml`, and, from v1.19.0, **signed
+third-party packages** you install from a local file (next section). A
+third-party catalog pinned in `trust.toml` is refused. The first-party
+plugins are `firewalld` (file format 1) and, from v1.18.0,
+`nginx` 0.1.0 and `apache` 0.2.0 (file format 2). Plugin file format 2 is
 implemented for first-party plugins only (v1.18.0+): OS profiles, more field
 kinds, expansion into built-in resources, and config types that publish a
-Sinter-owned configuration file through a validated pipeline. Third-party
-plugins, `sinter plugin test`, a typed SQL channel and the generic config
+Sinter-owned configuration file through a validated pipeline. Downloading a
+plugin (URL, GitHub), a public registry, `sinter plugin test`, a typed SQL channel and the generic config
 editors (`config.ini`, `config.directive`, `config.block`) are **not
 available**.
+
+## Third-party plugins (v1.19.0+)
+
+Anyone can write, sign and distribute a plugin without a change to Sinter.
+A package is a directory, `.tar` or `.tar.gz` with a manifest
+(`sinter-plugin.toml`), one catalog and one plugin file (format 1 only), and an
+SSH signature (`ssh-keygen -Y sign -n sinter-plugin@v1`, Ed25519 or ECDSA).
+
+```sh
+sinter plugin describe ./PKG.tar.gz                              # review it
+sinter plugin publisher add NAME KEY.pub --fingerprint SHA256:...  # trust the publisher
+sinter plugin install ./PKG.tar.gz                               # approves audit only
+sinter plugin permit ID@VERSION --allow-mutate OP                # allow a change
+```
+
+`update`, `unpermit`, `publisher revoke` / `rotate` and `remove` complete the
+set; the records are in `third-party.toml`, separate from `trust.toml`. The
+same Core-fixed rules apply; a third-party catalog has no `validator`
+operations and cannot use an id of a first-party plugin. A valid signature
+shows who published the files, not that they are safe. `--unsigned` with
+`--dev-plugins` is for development with disposable targets; it is not an OS
+sandbox. MCP and the tunnel offer no plugin. Author guide and sample in the
+Sinter repository: `docs/design/v1.19.0/third-party-plugin-guide.en.md`,
+`examples/third-party-plugin/`.
 
 ## Layers
 
 | Layer | What it is | Who controls it |
 |---|---|---|
 | Core | Engine, verification rules, two execution channels, mutation permit, results | Sinter release |
-| Capability catalog | Operations: program, argv template, slots, timeout, exit map, class `observe` / `mutate` | Reviewed first-party, compiled-in registry |
+| Capability catalog | Operations: program, argv template, slots, timeout, exit map, class `observe` / `mutate` | Reviewed first-party (compiled-in registry), or the publisher of a third-party package |
 | Plugin definition | Types `<plugin>.<name>`: fields, prechecks, facets naming catalog operations | Data |
 | `trust.toml` | Pins by SHA-256; attested observe and allowed mutate operations | Controller owner |
 | Recipe | `plugins: [{ id, version }]` and the plugin types | Recipe author |
@@ -180,10 +205,11 @@ not implemented in this Sinter:
 - Plugins for Samba, MariaDB, Squid and Caddy, and the generic Core editors
   (`config.ini`, `config.directive`, `config.block`).
 - A typed SQL channel.
-- Third-party plugins (a third-party trust flow), separately distributed
-  plugins and `sinter plugin test`.
+- A public plugin registry, downloading plugins, file format 2 for third-party
+  plugins, and `sinter plugin test`.
 - Exposing plugin types through MCP or the tunnel.
 
 Do not describe any of these as usable. If a product is not covered by a
 built-in type or by the firewalld, nginx or apache plugin (on its supported
-targets), say Sinter does not support it yet.
+targets), say Sinter does not support it yet, and that a third-party plugin
+is possible within the rules above.
