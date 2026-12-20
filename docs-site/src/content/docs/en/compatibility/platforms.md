@@ -116,7 +116,7 @@ and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v
   messages can be lost in a crash. Run `sudo journalctl --flush` after the
   first `apply` and check that `/var/log/journal/*/system.journal` exists: a
   clean `audit` is not proof. The flush was measured on AlmaLinux 10 only. The
-  same can happen on Rocky Linux and Ubuntu. Details: [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
+  same can happen on Rocky Linux and Ubuntu. The recipe is corrected since v1.21.0. Details: [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
   `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
   AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. They are **refused on RHEL 9 / 10**,

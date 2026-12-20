@@ -190,6 +190,53 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
     }
 }
 
+/// A restart of systemd-journald alone leaves the journal in /run on a host
+/// that had no /var/log/journal at boot (v1.20.0 acceptance, four systems).
+/// The recipe must create the directory, then restart, then flush.
+#[test]
+fn the_journald_recipe_creates_the_directory_restarts_and_flushes_in_this_order() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/recipes");
+    let dir = trusted_root("example-journald");
+    copy_dir(&root, &dir);
+    let m =
+        load_model(&dir.join("journald-storage.yaml")).unwrap_or_else(|e| panic!("{}", e.message));
+    // Handlers run in declaration order, whatever the order of `notify`.
+    let steps: Vec<String> = m
+        .handlers
+        .iter()
+        .map(|h| match &h.command {
+            Some(c) => format!("{} {}", c.program, c.args.join(" ")),
+            None => format!("{} {}", h.action_label(), h.service),
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "/usr/bin/mkdir -p /var/log/journal",
+            "/usr/bin/systemd-tmpfiles --create --prefix=/var/log/journal",
+            "restart systemd-journald",
+            "/usr/bin/journalctl --flush",
+        ]
+    );
+    let ids: Vec<&String> = m.handlers.iter().map(|h| &h.id).collect();
+    let dropin = m
+        .resources
+        .iter()
+        .find(|r| r.id == "journald_storage")
+        .unwrap();
+    assert_eq!(dropin.notify.iter().collect::<Vec<_>>(), ids);
+    // Below /var/log nothing is a managed path: Ubuntu's /var/log is writable
+    // by the group syslog, and Sinter refuses such a parent.
+    for r in &m.resources {
+        let p = r.with["path"].as_str().unwrap();
+        assert!(p.starts_with("/etc/systemd/journald.conf.d"), "{p}");
+    }
+    assert!(dropin.with["content"]
+        .as_str()
+        .unwrap()
+        .contains("\nStorage=persistent\n"));
+}
+
 /// The new v1.5.1 recipes use the features they document.
 #[test]
 fn the_v151_recipes_use_the_features_they_document() {

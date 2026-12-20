@@ -11,7 +11,12 @@ All notable changes to Sinter are documented in this file.
 ### Changed
 
 - Official recipe `chrony-source.yaml`: on the Red Hat family the new `/etc/chrony.conf` is checked with `chronyd -p -f` before it is published, instead of by a separate command after it was already in place. The recipe now needs v1.21.0.
+- Official recipe `journald-storage.yaml` has `command` handlers now and is therefore refused through the MCP tunnel; the plain CLI is not affected.
 - The READMEs name no release, no "What's new" and no acceptance result of one version any more; they say how to find the version, the releases, the changelog and the acceptance evidence. `release/check_versions.py` refuses a pinned current version there.
+
+### Fixed
+
+- Official recipe `journald-storage.yaml`: on a host without `/var/log/journal` the journal stayed in `/run` after the apply, until a flush or a reboot. journald writes to disk only after a flush request, and a restart does not count as one. The recipe now creates the directory, applies the distribution's `systemd-tmpfiles` rules to it, restarts `systemd-journald` and flushes. Applying it repairs a host where the old recipe ran.
 
 ## [1.20.0] - 2026-12-19
 

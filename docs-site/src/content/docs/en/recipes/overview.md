@@ -254,7 +254,7 @@ before you use it.
 | `chrony-source.yaml` | An additional time source for chrony, checked before it is published | v1.21.0 |
 | `rsyslog-dropin.yaml` | An rsyslog rule in a drop-in, checked with `rsyslogd -N1` | v1.20.0 |
 | `logrotate-app.yaml` | A logrotate rule for one application log | v1.20.0 |
-| `journald-storage.yaml` | A persistent journal with size limits — **see the known limitation below** | v1.19.0 |
+| `journald-storage.yaml` | A persistent journal with size limits — **corrected in v1.21.0, see below** | v1.19.0 |
 | `kernel-module-deny.yaml` | Denies loading a kernel module | v1.19.0 |
 | `systemd-timer.yaml` | A periodic job as a service and a timer | v1.19.0 |
 
@@ -262,49 +262,42 @@ before you use it.
 release artifact; on Ubuntu 24.04 / 26.04 and Rocky Linux 9 / 10 with a v1.20.0
 development build, not with the release artifact. Each recipe was applied,
 applied again without change and audited, and its effect was checked. All
-checks passed except the one below.
+checks passed except the one below. The `chrony-source.yaml` and
+`journald-storage.yaml` of v1.21.0 differ from the ones measured there.
 
 ### Known limitation: `journald-storage.yaml`
 
-On **AlmaLinux 9 / 10 and RHEL 9 / 10** this recipe did **not** make the journal
-persistent right after `apply`: the check that a journal file exists under
-`/var/log/journal` **failed** on all four systems in the v1.20.0 acceptance.
-`apply`, the drop-in file, the handler (a restart of `systemd-journald`), the
-second run without change and `audit` passed.
+**Corrected since v1.21.0.** The recipe of v1.19.0 and v1.20.0 did not always make
+the journal persistent right after `apply`. In the v1.20.0 acceptance the check
+that a journal file exists under `/var/log/journal` **failed** on AlmaLinux 9 / 10
+and RHEL 9 / 10, while `apply`, the second run and `audit` passed.
 
-- **Cause:** when `/var/log/journal` does not exist yet, restarting
-  `systemd-journald` alone may not start persistent storage. The journal then
-  stays in `/run/log/journal`, which is lost at a reboot or a crash.
-- **Effect:** if the host fails before the journal becomes persistent, the log
-  messages of that time may be lost.
-- **Other systems:** the same can happen on Rocky Linux and Ubuntu when no
-  persistent journal exists yet. The recipe passed there, but whether the
-  directory existed before was not recorded.
-- **`audit` is not proof:** it compares the drop-in file and the service. A
-  clean `audit` does not show that the journal is on disk.
-
-After the first `apply`, run this on the managed host:
-
-```sh
-sudo journalctl --flush
-```
-
-Then check that the journal really is on disk. The command must list at least
-one `system.journal` file:
+- **Cause:** `systemd-journald` writes to `/var/log/journal` only after a flush
+  request, which a host normally gets once, at boot. When `/var/log/journal` did not
+  exist then, the flush did nothing, and a restart of `systemd-journald` with
+  `Storage=persistent` still writes to `/run/log/journal`, which is lost at a reboot
+  or a crash. It depends on that directory, not on the distribution: without it the
+  old recipe failed in the same way on Rocky Linux 9 / 10 and Ubuntu 24.04.
+- **Correction:** the recipe of v1.21.0 creates the directory, lets
+  `systemd-tmpfiles` set the owner, mode, ACL and label the distribution defines,
+  restarts `systemd-journald` and then runs `journalctl --flush`. Messages from
+  before the `apply` are on disk right after it, without a reboot.
+- **A host where the old recipe ran:** apply the new one. The drop-in differs by its
+  first line, so the handlers run. Without it, run `sudo journalctl --flush`; with
+  `Storage=persistent` in place, a reboot also makes the journal persistent.
+- **`audit` is not proof:** it compares the drop-in file. A clean `audit` does not
+  show that the journal is on disk. This command must list at least one
+  `system.journal` file (`journalctl --disk-usage` also counts the journal in `/run`):
 
 ```sh
 sudo sh -c 'ls -l /var/log/journal/*/system.journal'
 ```
 
-`journalctl --disk-usage` is not enough: it also counts the journal in `/run`.
-
-| Way to recover | Measured on | Not measured on |
-|----------------|-------------|-----------------|
-| `journalctl --flush` | AlmaLinux 10 | AlmaLinux 9, RHEL 9, RHEL 10, Rocky Linux, Ubuntu |
-| Reboot of the host | RHEL 10 | AlmaLinux 9, AlmaLinux 10, RHEL 9, Rocky Linux, Ubuntu |
-
-The recipe itself is unchanged in v1.20.0; a corrected recipe is a candidate for
-a later version.
+The corrected recipe was measured with a v1.21.0 development build on AlmaLinux 9,
+Rocky Linux 9 / 10 (SELinux enforcing) and Ubuntu 24.04, all aarch64 virtual
+machines, with and without an existing `/var/log/journal`, right after the `apply`
+and again after a reboot. RHEL, AlmaLinux 10, Ubuntu 26.04 and x86_64 are not
+measured yet.
 
 ## RHEL-family recipes (v1.5.1)
 

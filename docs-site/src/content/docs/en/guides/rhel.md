@@ -88,11 +88,11 @@ backend.
 
 ## Limitations
 
-**Known limitation of the journald recipe**
+**The journald recipe up to v1.20.0**
 
-The official recipe `journald-storage.yaml` did not make the journal persistent
-right after `apply` on RHEL 9 and 10. Run `sudo journalctl --flush` after the first
-`apply` and check the result; see the
+Up to v1.20.0 the official recipe `journald-storage.yaml` did not make the journal
+persistent right after `apply` on RHEL 9 and 10. It is corrected since v1.21.0: apply
+the new recipe, or run `sudo journalctl --flush`, and check the result; see the
 [recipe overview](/en/recipes/overview/#known-limitation-journald-storageyaml).
 
 - Only x86_64 is validated; do not assume aarch64 support.

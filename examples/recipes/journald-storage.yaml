@@ -1,15 +1,29 @@
 # Persistent journal with disk usage limits, on Ubuntu 24.04 / 26.04 and
 # Rocky Linux, RHEL and AlmaLinux 9 / 10, with existing resource types only
-# (`directory`, `file` and a service handler; there is no journald type).
+# (`directory`, `file`, service and command handlers; there is no journald type).
 #
 # The settings go into a drop-in under /etc/systemd/journald.conf.d instead of
 # editing the vendor's /etc/systemd/journald.conf. `Storage=persistent` keeps
-# the journal across reboots (journald creates /var/log/journal itself);
-# `SystemMaxUse`, `SystemKeepFree` and `MaxRetentionSec` bound the disk usage.
-# The file notifies the handler, so systemd-journald is restarted once, after
-# the traversal, only when the drop-in actually changed; a second apply
-# reports no change and restarts nothing. A journald drop-in never requires
+# the journal across reboots; `SystemMaxUse`, `SystemKeepFree` and
+# `MaxRetentionSec` bound the disk usage. A journald drop-in never requires
 # `systemctl daemon-reload`.
+#
+# The drop-in alone is not enough. journald writes to /var/log/journal only
+# after it was told to flush, normally once at boot. On a host that had no
+# /var/log/journal at boot (AlmaLinux and RHEL images ship without it), that
+# flush did nothing, and a restart of systemd-journald with the new settings
+# still writes to /run, which is lost at a reboot. So the drop-in notifies
+# four handlers, which run once each, in this order, only when it changed:
+#   1. `mkdir -p /var/log/journal`; an existing directory stays as it is,
+#   2. `systemd-tmpfiles --create --prefix=/var/log/journal` gives it the owner,
+#      mode, ACL and SELinux label the distribution defines (the same rules run
+#      at every boot; a local override in /etc/tmpfiles.d wins),
+#   3. systemd-journald is restarted to read the settings,
+#   4. `journalctl --flush` moves what is in /run, the messages from before the
+#      apply included, to /var/log/journal and keeps writing there.
+# No reboot is needed. A second apply changes nothing and runs no handler.
+# On a host where the v1.20.0 recipe ran, the drop-in differs by its first
+# line, so an apply of this one repairs the host.
 #
 # Notes:
 # - Lowering a limit deletes the oldest journal files on the next rotation or
@@ -19,17 +33,23 @@
 #   setting, the LAST file wins. A drop-in with a higher number (or another
 #   package's drop-in sorting after this one) overrides these values. `audit`
 #   compares this file only: it does not see the merged values or the actual
-#   usage. Check them by hand with
+#   usage, nor whether the journal is on disk. Check them by hand with
 #   `systemd-analyze cat-config systemd/journald.conf` and
-#   `journalctl --disk-usage`.
+#   `ls -l /var/log/journal/*/system.journal` (`journalctl --disk-usage` also
+#   counts the journal in /run).
 # - No `validate`: the journald documentation names no syntax check for
 #   journald.conf that could run against the staged file.
-# - Restarting systemd-journald is how this example applies the settings.
-#   The restart and the persistent journal were measured on Ubuntu 24.04 and
-#   26.04 and on Rocky Linux 9 and 10 (x86_64); the effect of each limit was
-#   not. Try it on a disposable host first.
-# - Through MCP or the tunnel, /etc/systemd/** is a high-risk path and needs an
-#   approval; the plain CLI is not affected.
+# - If an apply stops between the drop-in and the last handler, the next apply
+#   sees no change and runs no handler. Then run the four steps by hand, in the
+#   order shown (the third is `systemctl restart systemd-journald`).
+# - Why /var/log/journal is no `directory` resource: on Ubuntu the group syslog
+#   can write to /var/log, and Sinter refuses to manage a path below such a
+#   directory. journald itself uses it all the same.
+# - Measured with a v1.21.0 development build on AlmaLinux 9, Rocky Linux 9
+#   and 10 (SELinux enforcing) and Ubuntu 24.04, aarch64 virtual machines, not
+#   on RHEL. Try it on a disposable host first.
+# - Through MCP and the tunnel this recipe is refused, because it has
+#   `command` handlers; use the plain CLI.
 #
 #   sinter apply examples/recipes/journald-storage.yaml --host <host> --sudo
 #   sinter apply examples/recipes/journald-storage.yaml --host <host> --sudo   # no change
@@ -37,9 +57,28 @@
 version: 1
 
 handlers:
+  - id: create_journal_dir
+    type: command
+    with:
+      program: /usr/bin/mkdir
+      args: ["-p", "/var/log/journal"]
+      timeout_seconds: 30
+  - id: journal_dir_attributes
+    type: command
+    with:
+      program: /usr/bin/systemd-tmpfiles
+      args: ["--create", "--prefix=/var/log/journal"]
+      timeout_seconds: 60
   - id: restart_journald
     service: systemd-journald
     action: restart
+  # As systemd-journal-flush.service does at boot, with the same time limit.
+  - id: flush_journal
+    type: command
+    with:
+      program: /usr/bin/journalctl
+      args: ["--flush"]
+      timeout_seconds: 90
 
 resources:
   # Not every distribution ships this directory.
@@ -54,10 +93,11 @@ resources:
   - id: journald_storage
     type: file
     depends_on: [journald_dropin_dir]
-    notify: [restart_journald]
+    notify: [create_journal_dir, journal_dir_attributes, restart_journald, flush_journal]
     with:
       path: /etc/systemd/journald.conf.d/60-sinter-storage.conf
       content: |
+        # Managed by Sinter (journald-storage.yaml).
         [Journal]
         Storage=persistent
         SystemMaxUse=1G

@@ -103,7 +103,7 @@ manifest は [v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases
   適用、`audit` は合格）。永続化されるまでの間に障害が起きると、ログが失われる可能性があります。
   最初の `apply` の後に `sudo journalctl --flush` を実行し、`/var/log/journal/*/system.journal` が
   あることを確かめてください。`audit` の合格だけでは確認になりません。flush による回復を実測したのは
-  AlmaLinux 10 だけです。Rocky Linux と Ubuntu でも同じことが起き得ます。詳細: [レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)。
+  AlmaLinux 10 だけです。Rocky Linux と Ubuntu でも同じことが起き得ます。レシピは v1.21.0 から修正済みです。詳細: [レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)。
 - **暗号化収集**（`discover --secrets`）と `password_locked` / `password_aging` の期限フェンスは、
   x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。未測定の
   **RHEL 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。

@@ -77,10 +77,11 @@ dnf のインストールでは、変更を行う `dnf` プロセスがメタデ
 
 ## 制限事項
 
-**journald のレシピの既知の制限**
+**v1.20.0 までの journald のレシピ**
 
-公式レシピ `journald-storage.yaml` は、AlmaLinux 9 と 10 では `apply` の直後にジャーナルを永続化
-しませんでした。最初の `apply` の後に `sudo journalctl --flush` を実行し、結果を確かめてください。
+v1.20.0 までの公式レシピ `journald-storage.yaml` は、AlmaLinux 9 と 10 では `apply` の直後に
+ジャーナルを永続化しませんでした。v1.21.0 から修正済みです。新しいレシピを適用するか、
+`sudo journalctl --flush` を実行し、結果を確かめてください。
 [レシピ概要](/ja/recipes/overview/#既知の制限-journald-storageyaml)を参照してください。
 
 - 検証済みは x86_64 のみ。aarch64 のサポートは想定しないでください。

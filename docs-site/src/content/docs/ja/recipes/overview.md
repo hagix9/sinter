@@ -254,54 +254,48 @@ enabled = "{{ item.enabled ?? true }}"
 | `chrony-source.yaml` | chrony の時刻源の追加（公開前に検査） | v1.21.0 |
 | `rsyslog-dropin.yaml` | drop-in による rsyslog の規則。`rsyslogd -N1` で検査 | v1.20.0 |
 | `logrotate-app.yaml` | アプリケーションのログ 1 つの logrotate の規則 | v1.20.0 |
-| `journald-storage.yaml` | 容量の上限を付けた永続ジャーナル — **下の既知の制限を参照** | v1.19.0 |
+| `journald-storage.yaml` | 容量の上限を付けた永続ジャーナル — **v1.21.0 で修正、下を参照** | v1.19.0 |
 | `kernel-module-deny.yaml` | カーネルモジュールの読み込み拒否 | v1.19.0 |
 | `systemd-timer.yaml` | サービスとタイマーによる定期ジョブ | v1.19.0 |
 
 **実測した範囲（x86_64）:** RHEL 9 / 10 と AlmaLinux 9 / 10 は v1.20.0 のリリース成果物、
 Ubuntu 24.04 / 26.04 と Rocky Linux 9 / 10 は v1.20.0 の開発版です（リリース成果物では実測して
 いません）。各レシピの適用、2 回目の適用で変更がないこと、`audit`、設定の効果を確かめました。
-次の 1 項目を除いて、すべて合格しました。
+次の 1 項目を除いて、すべて合格しました。v1.21.0 の `chrony-source.yaml` と
+`journald-storage.yaml` は、このとき実測したものから変わっています。
 
 ### 既知の制限: `journald-storage.yaml`
 
-**AlmaLinux 9 / 10 と RHEL 9 / 10** では、このレシピを `apply` した直後にジャーナルが
-永続化されませんでした。v1.20.0 の受入では、`/var/log/journal` の下にジャーナルのファイルが
-あることを確かめる試験が、この 4 つの OS すべてで**不合格**でした。`apply`、drop-in ファイルの
-配置、handler（`systemd-journald` の再起動）、2 回目の適用で変更がないこと、`audit` は
-合格しています。
+**v1.21.0 から修正済みです。** v1.19.0 と v1.20.0 のレシピでは、`apply` の直後にジャーナルが
+永続化されないことがありました。v1.20.0 の受入では、`/var/log/journal` の下にジャーナルの
+ファイルがあることを確かめる試験が、AlmaLinux 9 / 10 と RHEL 9 / 10 で**不合格**でした。
+`apply`、2 回目の適用、`audit` は合格しています。
 
-- **原因:** `/var/log/journal` がまだない初期状態では、`systemd-journald` を再起動するだけでは
-  永続化が始まらない場合があります。その間、ジャーナルは `/run/log/journal` に残り、再起動や
-  異常終了で失われます。
-- **影響:** 永続化される前にホストに障害が起きると、その間のログが失われる可能性があります。
-- **ほかの OS:** Rocky Linux と Ubuntu でも、永続ジャーナルがまだない初期状態では同じことが
-  起き得ます。これらの OS では試験に合格しましたが、適用前にディレクトリがあったかどうかは
-  記録していません。
-- **`audit` だけでは確認できません:** `audit` が比べるのは drop-in ファイルとサービスです。
-  `audit` に合格しても、ログが実際にディスクに保存されているとは限りません。
-
-最初の `apply` の後に、管理対象ホストで次を実行してください。
-
-```sh
-sudo journalctl --flush
-```
-
-続けて、ジャーナルが実際にディスクにあることを確かめます。次のコマンドで `system.journal` が
-1 つ以上表示されれば、永続化されています。
+- **原因:** `systemd-journald` が `/var/log/journal` に書き始めるのは、flush の要求を受けた後
+  だけです。この要求は、通常は起動時に 1 回だけ届きます。そのとき `/var/log/journal` が無いと
+  flush は何もせず、その後 `Storage=persistent` で `systemd-journald` を再起動しても、書き込み先は
+  `/run/log/journal` のままです。`/run` の内容は、再起動や異常終了で失われます。決めているのは
+  このディレクトリの有無で、ディストリビューションではありません。ディレクトリが無ければ、以前の
+  レシピは Rocky Linux 9 / 10 と Ubuntu 24.04 でも同じように失敗しました。
+- **修正:** v1.21.0 のレシピは、ディレクトリを作り、ディストリビューションが定める所有者、mode、
+  ACL、ラベルを `systemd-tmpfiles` で設定し、`systemd-journald` を再起動してから
+  `journalctl --flush` を実行します。`apply` より前のログも、OS を再起動せずに、直後からディスクに
+  あります。
+- **以前のレシピを適用したホスト:** 新しいレシピを適用してください。drop-in の 1 行目が違うので、
+  handler が実行されます。新しいレシピを使わない場合は `sudo journalctl --flush` を実行します。
+  `Storage=persistent` が配置済みなら、OS の再起動でも永続化されます。
+- **`audit` だけでは確認できません:** `audit` が比べるのは drop-in ファイルです。合格しても、ログが
+  ディスクにあるとは限りません。次のコマンドで `system.journal` が 1 つ以上表示されれば、永続化
+  されています（`journalctl --disk-usage` は `/run` のジャーナルも数えます）。
 
 ```sh
 sudo sh -c 'ls -l /var/log/journal/*/system.journal'
 ```
 
-`journalctl --disk-usage` だけでは確認になりません。`/run` にあるジャーナルも数えるためです。
-
-| 回復の方法 | 実測した OS | 実測していない OS |
-|------------|-------------|-------------------|
-| `journalctl --flush` | AlmaLinux 10 | AlmaLinux 9、RHEL 9、RHEL 10、Rocky Linux、Ubuntu |
-| OS の再起動 | RHEL 10 | AlmaLinux 9、AlmaLinux 10、RHEL 9、Rocky Linux、Ubuntu |
-
-レシピ自体は v1.20.0 では変更していません。修正版は今後のバージョンの候補です。
+修正後のレシピは、v1.21.0 の開発版で、AlmaLinux 9、Rocky Linux 9 / 10（SELinux は enforcing）、
+Ubuntu 24.04 の仮想マシン（すべて aarch64）で実測しました。`/var/log/journal` がある場合と無い
+場合の両方について、`apply` の直後と OS の再起動後に確かめています。RHEL、AlmaLinux 10、
+Ubuntu 26.04、x86_64 は、まだ実測していません。
 
 ## RHEL 系のレシピ（v1.5.1）
 
