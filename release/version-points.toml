@@ -307,6 +307,19 @@ paths = [
 owner = "known"
 note = "v1.20.0 development sources and examples: the release a rule or a file came with; stable facts, reviewed at step 3"
 
+# ---- known: v1.21.0 development files naming a release as data ----
+[[point]]
+id = "H-v1210"
+paths = ["examples/recipes/chrony-source.yaml", "examples/recipes/journald-storage.yaml", "tests/file_merge.rs"]
+owner = "known"
+note = "v1.21.0 examples and tests: the release a field or a correction came with; stable facts, reviewed at step 3"
+
+[[point]]
+id = "H-v1210-vendor"
+paths = ["vendor/libssh2-sys/libssh2/RELEASE-NOTES"]
+owner = "known"
+note = "upstream release notes of the vendored libssh2: they name zizmor 1.21.0 (a tool of that project), not a Sinter release; the file is not edited"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
