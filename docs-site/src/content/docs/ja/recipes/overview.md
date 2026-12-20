@@ -295,7 +295,7 @@ x86_64、RHEL 9 / 10、AlmaLinux 10、Ubuntu 26.04 は、まだ実測してい�
   新しいレシピを使わない場合は `sudo journalctl --flush` を実行します。`Storage=persistent` が
   配置済みなら、OS の再起動でも永続化されます。
 - **CLI 専用:** 手順はコマンドで、ホストの状態は
-  [probes](/ja/reference/recipe-format/#probes-v1180) で読みます。MCP と MCP トンネルはこのレシピを
+  [probes](/ja/reference/recipe-format/#probesv1180-から) で読みます。MCP と MCP トンネルはこのレシピを
   拒否し、`sinter approve` でも承認できません。これは意図した制限です。
 - **`audit` が見るもの:** drop-in、`.applied` ファイル、前回の起動後に journald が flush したかどうかです。
   `/var/log/journal` の中は見ません。このディレクトリを手で消した場合、次の起動までは報告しません。
