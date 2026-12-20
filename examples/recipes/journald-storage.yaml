@@ -22,8 +22,8 @@
 #   4. `journalctl --flush` moves what is in /run, the messages from before the
 #      apply included, to /var/log/journal and keeps writing there.
 # No reboot is needed. A second apply changes nothing and runs no handler.
-# On a host where the v1.20.0 recipe ran, the drop-in differs by its first
-# line, so an apply of this one repairs the host.
+# On a host where an earlier form of this recipe ran, the drop-in differs by
+# its first line, so an apply of this one repairs the host.
 #
 # Notes:
 # - Lowering a limit deletes the oldest journal files on the next rotation or
