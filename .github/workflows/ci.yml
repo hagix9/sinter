@@ -58,7 +58,7 @@ jobs:
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy
 
       # Every check of this job, with the same commands as a local run.
-      - run: release/verify-local.sh --tee --only env,fmt,clippy,test-build,unit-tests,installer,versions,third-party,gateway-fmt,gateway-clippy,build,public-tree,examples-selftest,examples,openstack-secrets,tutorial-tests,tutorial-commands
+      - run: release/verify-local.sh --tee --only env,fmt,clippy,test-build,unit-tests,installer,versions,fetch,third-party,gateway-fmt,gateway-clippy,build,public-tree,examples-selftest,examples,openstack-secrets,tutorial-tests,tutorial-commands
 
   release-tests:
     name: release unittest shard ${{ matrix.shard }}/4

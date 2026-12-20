@@ -424,6 +424,25 @@ class Controller(Base):
                 self.assertEqual(re.findall(r"^up-disk (.*)$", f.read(), re.M)[-1], want)
             self.assertIn("SPACE-OK", self.rd("space.txt"))
 
+    def test_the_free_space_wanted_here_is_the_same_in_both_preflights(self):
+        # 3 GiB free on this machine; the guest has its own answer. The setting used to reach the first run only.
+        real = shutil.which("df")
+        self.put(os.path.join(self.bin, "df"), f"""#!/bin/sh
+if [ "$1" = -Pk ]; then kb=3145728; [ "$2" != / ] || kb=104857600; printf 'h\\nd 1 1 %s 1%% /\\n' "$kb"; else exec {real} "$@"; fi
+""", 0o755)
+        self.collected()
+        for free, want in (("3", "PREFLIGHT out-space OK 3 GiB free"), ("4", None)):
+            with self.subTest(free=free):
+                open(self.log, "w").close()
+                self.scenario(unit="denied")   # ends the run after the guest preflight
+                self.assertEqual(self.go("gate", out="f" + free, env={"SINTER_LG_MIN_FREE_GIB": free}), 3)
+                self.assertEqual(self.vm(), (bool(want), bool(want)))
+                if want:
+                    self.assertIn(want, self.rd("preflight.txt"))
+                    self.assertIn(want, self.rd("guest-preflight.txt"))
+                else:
+                    self.assertIn("PREFLIGHT out-space FAIL less than 4 GiB free", self.rd("preflight.txt"))
+
     def test_the_space_of_the_gate_guest_at_its_limits(self):
         g = 1024 ** 3
         low, size = "SPACE-LOW", "SPACE-CONFIG size"
@@ -496,7 +515,71 @@ class Controller(Base):
         self.assertEqual(self.vm(), (True, True))
 
 
+class HostPrepareApt(unittest.TestCase):
+    """The package installation of vm/gate-host-prepare.sh, run with a fake apt-get."""
+
+    def run_(self, fail, what="update"):
+        with open(os.path.join(LG, "vm", "gate-host-prepare.sh"), encoding="utf-8") as f:
+            text = f.read()
+        part = text[text.index("relv_quiesce_packages\n") + len("relv_quiesce_packages\n"):text.index("\nid \"$GATE_USER\"")]
+        with tempfile.TemporaryDirectory() as t:
+            for n, body in (("sleep", 'echo "sleep $1" >> "$LOG"\n'),
+                            ("apt-get", 'echo "apt-get $*" >> "$LOG"\ncase " $* " in *" $WHAT "*) ;; *) exit 0 ;; esac\n'
+                                        '[ "$(grep -c "^apt-get.* $WHAT " "$LOG")" -gt "$FAIL" ] || exit 100\n')):
+                with open(os.path.join(t, n), "w") as f:
+                    f.write("#!/bin/sh\n" + body)
+                os.chmod(os.path.join(t, n), 0o755)
+            env = {"PATH": t + ":/usr/bin:/bin", "LOG": os.path.join(t, "log"), "FAIL": str(fail), "WHAT": what}
+            r = sh(["/bin/bash", "-c", "set -euo pipefail\n. \"$1\"\n" + part + "\necho DONE", "x",
+                    os.path.join(LG, "vm", "relv-host-lib.sh")], env=env)
+            with open(env["LOG"]) as f:
+                return r, f.read().splitlines()
+
+    def test_a_busy_lock_is_waited_for_and_never_removed(self):
+        r, log = self.run_(3)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "DONE"), r.stdout + r.stderr)
+        self.assertEqual([x for x in log if x.startswith("sleep")], ["sleep 15"] * 3)
+        apt = [x for x in log if x.startswith("apt-get")]
+        self.assertEqual(len(apt), 5)
+        for x in apt:
+            self.assertTrue(x.startswith("apt-get -o DPkg::Lock::Timeout=300 "), x)
+
+    def test_a_failure_that_stays_is_still_a_failure(self):
+        r, log = self.run_(99)
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+        self.assertIn("STOP apt-get update failed 10 times", r.stdout)
+        self.assertEqual(len([x for x in log if " install " in x]), 0)
+        # the installation itself is not repeated
+        r, log = self.run_(1, "install")
+        self.assertEqual(r.returncode, 100)
+        self.assertEqual(len([x for x in log if " install " in x]), 1)
+        self.assertNotIn("DONE", r.stdout)
+
+
 class VerifyLocal(unittest.TestCase):
+    def test_the_crates_are_fetched_before_the_offline_licence_check(self):
+        # a machine without any crate: the offline check can only pass after the fetch
+        repo = os.path.dirname(REL)
+        for mode, want, steps in (("ok", 0, ["PASS fetch", "PASS third-party"]), ("no-network", 1, ["FAIL fetch"])):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as t:
+                b = os.path.join(t, "bin")
+                os.mkdir(b)
+                for c, body in (("cargo", 'echo "$*" >> "$T/calls"\n[ "$MODE" = ok ] || exit 101\n: > "$T/fetched"\n'),
+                                ("python3", '[ -e "$T/fetched" ]\n')):
+                    with open(os.path.join(b, c), "w") as f:
+                        f.write("#!/bin/sh\n" + body)
+                    os.chmod(os.path.join(b, c), 0o755)
+                env = {"PATH": b + ":" + os.environ["PATH"], "HOME": t, "T": t, "MODE": mode, "VERIFY_LOG_DIR": os.path.join(t, "log")}
+                r = sh(["release/verify-local.sh", "--only", "third-party,fetch"], cwd=repo, env=env)
+                self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                d = os.path.join(t, "log", os.listdir(os.path.join(t, "log"))[0])
+                with open(os.path.join(d, "SUMMARY.txt")) as f:
+                    got = [x.rsplit(" ", 1)[0] for x in f.read().splitlines() if x.startswith(("PASS ", "FAIL "))]
+                self.assertEqual(got, steps)
+                with open(os.path.join(t, "calls")) as f:
+                    calls = f.read().splitlines()
+                self.assertEqual(calls, ["fetch --locked", "fetch --locked --manifest-path gateway/Cargo.toml"][:2 if mode == "ok" else 1])
+
     def test_a_missing_command_stops_before_the_first_step(self):
         repo = os.path.dirname(REL)
         with tempfile.TemporaryDirectory() as t:
@@ -516,7 +599,8 @@ class VerifyLocal(unittest.TestCase):
         names = sh(["release/verify-local.sh", "--list"], cwd=repo).stdout.split()
         ran = [s["name"] for s in json.loads(sh(["release/verify-local.sh", "--print-steps-json"], cwd=repo).stdout)]
         self.assertEqual(names, ran)
-        self.assertEqual(len(names), 21)
+        self.assertEqual(len(names), 22)
+        self.assertEqual(names.index("third-party"), names.index("fetch") + 1)   # third-party reads the crates offline
         first = names.index("clippy")
         for n in ("fmt", "versions", "third-party", "public-tree"):
             self.assertLess(names.index(n), first)

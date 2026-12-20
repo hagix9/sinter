@@ -142,7 +142,9 @@ quoting, end of the session, clock, SELinux state, free space and whether a
 systemd unit may write its output. Each was a cause of a lost v1.19.0 run.
 A check that was not asked for is printed as `SKIP`, never as `OK`. After the
 payload is unpacked the controller runs it against the new guest, with a unit
-started there; `--unit-output` is for disposable guests only.
+started there; `--unit-output` is for disposable guests only. Both runs want
+`SINTER_LG_MIN_FREE_GIB` (5) free on this machine at the output directory; the
+space on the VM has its own limits ("Gate disk" below).
 
 When a step after the build fails, the binary and the build evidence are
 fetched to `quarantine/` (not a release artifact) before the VM is deleted. If

@@ -55,7 +55,9 @@ cd "$(git rev-parse --show-toplevel)"
 
 # Order: checks that take seconds and stop a release (versions, third-party licences, ignored and tracked
 # files) before the long ones, so that a small mistake is not found after an hour (v1.20.0, E4).
-STEPS=(env fmt gateway-fmt versions third-party public-tree clippy test-build build examples-selftest
+# `fetch` downloads the locked dependencies: `third-party` reads them offline and would fail on a machine
+# that has none yet (v1.21.0). It changes no Cargo.lock (--locked).
+STEPS=(env fmt gateway-fmt versions fetch third-party public-tree clippy test-build build examples-selftest
        examples unit-tests installer openstack-secrets tutorial-tests tutorial-commands gateway-clippy
        gateway-tests release-tests release-coverage advisories)
 
@@ -159,6 +161,9 @@ step_commands() {
     versions)
       echo "python3 release/check_versions.py --skills"
       echo "python3 release/check_versions.py --inventory" ;;
+    fetch_locked)
+      echo "cargo fetch --locked"
+      echo "cargo fetch --locked --manifest-path gateway/Cargo.toml" ;;
     advisories)
       echo "release/osv-scan.sh <osv-scanner>   (osv-scanner 2.6.0, OSV_SCANNER or PATH; lockfiles: release/osv-scan.sh --list)" ;;
   esac
@@ -271,6 +276,12 @@ versions() {
   python3 release/check_versions.py --inventory || return 1
 }
 
+# The crates of both lock files, for the steps that work offline.
+fetch_locked() {
+  cargo fetch --locked || return 1
+  cargo fetch --locked --manifest-path gateway/Cargo.toml || return 1
+}
+
 # Rust tests that do not change the host (unit tests against the scripted
 # target and the MCP and PTY integration tests). The root integration suite
 # that changes the host stays in the release gate (RELEASE.md step 4).
@@ -312,6 +323,7 @@ run_step env bash -c 'uname -sm; (cat /etc/os-release 2>/dev/null || sw_vers); r
 run_step fmt cargo fmt --check
 run_step gateway-fmt cargo fmt --manifest-path gateway/Cargo.toml --check
 run_step versions versions
+run_step fetch fetch_locked
 run_step third-party python3 release/third-party/gen_third_party.py --check
 run_step public-tree .github/scripts/check-public-tree.sh
 run_step clippy cargo clippy --locked --all-targets --all-features -- -D warnings

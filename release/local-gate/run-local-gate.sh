@@ -396,7 +396,7 @@ p_preflight() { # launch conditions of this shell and of the VM host connection 
 p_guestcheck() { # the same for the new guest, with a unit started the way the steps are
   local a x=()
   for a in "${GSSH_OPTS[@]}"; do x+=(--ssh-arg "$a"); done
-  bash "$HERE/preflight.sh" --out "$RUN" --ssh "$GUSER@127.0.0.1" "${x[@]}" --timeout $(( 60 * FACTOR )) \
+  bash "$HERE/preflight.sh" --out "$RUN" --min-free-gib "${SINTER_LG_MIN_FREE_GIB:-5}" --ssh "$GUSER@127.0.0.1" "${x[@]}" --timeout $(( 60 * FACTOR )) \
     --remote-dir / --remote-free-gib 10 --unit-output /var/lib/relv | tee "$RUN/guest-preflight.txt"
   return "${PIPESTATUS[0]}"
 }

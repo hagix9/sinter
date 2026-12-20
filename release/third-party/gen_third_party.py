@@ -119,7 +119,8 @@ def cargo_metadata(repo, target):
     r = subprocess.run(cmd, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0:
         sys.stderr.write(r.stderr.decode("utf-8", "replace")[-2000:])
-        raise LicenseError("cargo metadata --locked --offline failed (rc %d)" % r.returncode)
+        raise LicenseError("cargo metadata --locked --offline failed (rc %d); if the crates are not on this "
+                           "machine yet, run `cargo fetch --locked` first" % r.returncode)
     return json.loads(r.stdout)
 
 

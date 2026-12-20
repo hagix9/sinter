@@ -37,8 +37,16 @@ relv_hex64 "${RELV_RUSTUP_INIT_SHA256:-}" || relv_die 64 "RELV_RUSTUP_INIT_SHA25
 timeout 900 cloud-init status --wait > /dev/null 2>&1 || true
 relv_quiesce_packages
 
-apt-get update -q
-apt-get install -y -q build-essential pkg-config libssl-dev python3 git attr acl \
+# Another apt run can still start between the quiet window and these commands. Wait for its lock (never remove it);
+# a lock or a mirror that stays unusable ends the preparation. DPkg::Lock::Timeout does not cover the package
+# lists, so the update is tried again.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  apt-get -o DPkg::Lock::Timeout=300 update -q && break
+  [ "$i" -lt 10 ] || relv_die 5 "apt-get update failed 10 times (see the messages above)"
+  relv_log "apt-get update failed (try $i of 10)"
+  sleep 15
+done
+apt-get -o DPkg::Lock::Timeout=300 install -y -q build-essential pkg-config libssl-dev python3 git attr acl \
   openssh-server openssh-client curl ca-certificates
 
 id "$GATE_USER" > /dev/null 2>&1 || useradd -m -s /bin/bash "$GATE_USER"
