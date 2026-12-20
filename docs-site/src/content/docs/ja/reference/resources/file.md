@@ -178,6 +178,12 @@ staging ファイルのパスを置きたい場所に `{{ staged }}`（中括弧
 - 安全でない親パスや予期しないシンボリックリンク → 変更前に失敗。
 - Sinter が保持できない非対応のセキュリティメタデータ（ACL/xattr/
   SELinux コンテキスト）は、暗黙の喪失ではなく拒否となります。
+- **新しく**作るファイルやディレクトリ（`directory`、`template`、`file_merge` が作るものも
+  含む）の SELinux ラベルは、その場所でカーネルが付けるものです。通常は親ディレクトリの type で、
+  手作業で作った場合と同じです。**既にある**ものは、ラベルを保ちます。Sinter は `restorecon` を
+  実行しないので、ポリシーがそのパスに専用の type を定めている場合は、違うことがあります。
+  Enterprise Linux 10 では、`/etc/systemd/journald.conf.d` は `etc_t` になり、ポリシーの既定は
+  `systemd_conf_t` です。この違いは [`selinux_relabel`](#パラメータ) で報告できます。
 - diff 出力は内容の変更を表示しますが、リソースまたは内容が
   sensitive の場合は `redacted` と表示されます。
 - 鍵が使えない `content: { secret: … }` は、変更前に失敗します

@@ -183,6 +183,13 @@ mutation.
 - Unsafe parent paths or unexpected symlinks → failure before mutation.
 - Unsupported security metadata (ACL/xattr/SELinux context) that Sinter cannot
   preserve causes a refusal rather than silent loss.
+- A **new** file or directory (also one made by `directory`, `template` or
+  `file_merge`) gets the SELinux label the kernel gives it there, normally the
+  type of its parent directory, as when you make it by hand. An **existing** one
+  keeps its label. Sinter runs no `restorecon`, so where the policy has a type of
+  its own for the path the two can differ: on Enterprise Linux 10,
+  `/etc/systemd/journald.conf.d` gets `etc_t` and the policy names
+  `systemd_conf_t`. [`selinux_relabel`](#parameters) reports such a difference.
 - Diff output shows content changes unless the resource or content is
   sensitive — then it shows `redacted`.
 - A `content: { secret: … }` whose key is unavailable fails before any change

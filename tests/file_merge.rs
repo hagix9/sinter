@@ -2390,6 +2390,39 @@ fn a_metadata_only_change_runs_no_check() {
     assert_eq!(node(&r, CONF).0 & 0o7777, 0o600);
 }
 
+/// P1-R1 (v1.21.0): the path checks come first. A symlink at the path and a
+/// parent others can write to are refused as without `validate`, and the
+/// command never runs.
+#[test]
+fn validate_runs_only_after_the_path_was_accepted() {
+    let real = "/etc/app/real.conf";
+    let link = || {
+        let mut t = with_unit(with_file(fake(), real, UNMANAGED, 0o644));
+        t.fs.as_mut().unwrap().put_symlink(CONF, real, 0, 0);
+        t
+    };
+    let open_parent = || {
+        let mut t = with_unit(with_file(fake(), CONF, UNMANAGED, 0o644));
+        t.fs.as_mut().unwrap().mkdir_node("/etc/app", 0o777, 0, 0);
+        t
+    };
+    for (what, t, path) in [
+        ("a symlink", link(), real),
+        ("a parent others can write to", open_parent(), CONF),
+    ] {
+        let r = apply(
+            &validated(""),
+            t.with_observations("chronyd", checker(Completion::Exited(0), "")),
+        );
+        assert_eq!(r.status, AggregateStatus::ApplyFailed, "{what}");
+        assert_eq!(res(&r, "m").change, Change::None, "{what}");
+        assert!(checks(&r).is_empty(), "{what}: the check ran");
+        assert!(mutations(&r.commands).is_empty(), "{what}");
+        assert_eq!(content(&r, path), UNMANAGED, "{what}");
+        assert!(!restarted(&r), "{what}");
+    }
+}
+
 #[test]
 fn a_bad_validate_map_is_refused_when_the_recipe_is_loaded() {
     for (v, needle) in [
