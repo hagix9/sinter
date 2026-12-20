@@ -17,7 +17,7 @@ All notable changes to Sinter are documented in this file.
 
 ### Fixed
 
-- Official recipe `journald-storage.yaml`: on a host without `/var/log/journal` the journal stayed in `/run` after the apply, until a flush or a reboot. journald writes to disk only after a flush request, and a restart does not count as one. The recipe now creates the directory, applies the distribution's `systemd-tmpfiles` rules to it, restarts `systemd-journald`, flushes and checks that the journal can be read from disk. After a failed or interrupted step the same recipe, applied again, runs the steps again; until they are done `plan` shows them and `audit` reports drift. A finished host is not changed and journald is not restarted. Applying it repairs a host where the old recipe ran.
+- Official recipe `journald-storage.yaml`: on a host without `/var/log/journal` the journal stayed in `/run` after the apply, until a flush or a reboot. journald writes to disk only after a flush request, and a restart does not count as one. The recipe now creates the directory, applies the distribution's `systemd-tmpfiles` rules to it, restarts `systemd-journald`, flushes and checks that the messages of the restarted journald can be read from disk (older messages do not count). After a failed or interrupted step the same recipe, applied again, runs the steps again; until they are done `plan` shows them and `audit` reports drift. A finished host is not changed and journald is not restarted. Applying it repairs a host where the old recipe ran.
 - Built-in skill `sinter-plugin-development`: it still said that a plugin you write yourself cannot be used. Signed third-party packages can be installed since v1.19.0.
 
 ## [1.20.0] - 2026-12-19

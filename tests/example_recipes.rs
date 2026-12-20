@@ -196,10 +196,11 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
 const JOURNALD_DIR: &str = "/etc/systemd/journald.conf.d";
 const JOURNALD_APPLIED: &str = "/etc/systemd/journald.conf.d/60-sinter-storage.applied";
 const JOURNALD_FLUSHED: &str = "/run/systemd/journal/flushed";
-const JOURNALD_STEPS: [&str; 5] = [
+const JOURNALD_STEPS: [&str; 6] = [
     "journal_dir",
     "journal_dir_attributes",
     "journald_restart",
+    "journald_run",
     "journal_flush",
     "journal_on_disk",
 ];
@@ -319,17 +320,23 @@ fn the_journald_recipe_runs_its_steps_in_this_order() {
         })
         .collect();
     assert_eq!(
-        steps[..5],
+        steps[..6],
         [
             "/usr/bin/rm -f -- /etc/systemd/journald.conf.d/60-sinter-storage.applied",
             "/usr/bin/mkdir -p /var/log/journal",
             "/usr/bin/systemd-tmpfiles --create --prefix=/var/log/journal",
             "/usr/bin/systemctl restart -- systemd-journald.service",
+            "/usr/bin/systemctl show --property=InvocationID --value -- systemd-journald.service",
             "/usr/bin/journalctl --flush",
         ]
     );
-    assert!(steps[5].starts_with("/usr/bin/journalctl --directory=/var/log/journal --boot "));
-    assert_eq!(steps.len(), 6);
+    assert_eq!(
+        steps[6],
+        "/usr/bin/journalctl --directory=/var/log/journal --boot --quiet --lines=1 --grep=. \
+         MESSAGE_ID=f77379a8490b408bbe5f6940505a777b \
+         _SYSTEMD_INVOCATION_ID={{ trim(registers.journald_run.stdout) }}"
+    );
+    assert_eq!(steps.len(), 7);
     // Nothing but the applied mark is ever removed, and no log is.
     assert!(!steps
         .iter()
@@ -376,6 +383,40 @@ fn a_failed_journald_step_is_never_marked_as_applied() {
             "{missing}"
         );
     }
+}
+
+/// R1-F02: only a message of the journald that this run restarted proves that
+/// the journal is on disk. An older start message must not: it is there on a
+/// host with a persistent journal, also when the new journald writes to /run
+/// (that case fails on real hosts as it must: audit evidence of v1.21.0).
+#[test]
+fn only_the_restarted_journald_proves_that_the_journal_is_on_disk() {
+    let recipe = journald_recipe("example-journald-run");
+    let conf = journald_content(&recipe, "journald_storage");
+    let mark = journald_content(&recipe, "journald_applied");
+    let dropin = "/etc/systemd/journald.conf.d/60-sinter-storage.conf";
+    let old = conf.replace("1G", "900M");
+    assert_ne!(old, conf);
+    let host = journald_host_with(&[
+        (dropin, &old),
+        (JOURNALD_APPLIED, &mark),
+        (JOURNALD_FLUSHED, ""),
+    ]);
+    let found = run_recipe_fake(&recipe, Mode::Apply, true, host);
+    assert_success(&found);
+    let checks: Vec<_> = found
+        .commands
+        .iter()
+        .filter(|c| c.args.iter().any(|a| a == "--directory=/var/log/journal"))
+        .collect();
+    assert_eq!(checks.len(), 1);
+    // The scripted systemctl answers every `show` with its unit properties;
+    // whatever it answers is what the check looks for.
+    let want = checks[0].args.last().unwrap().clone();
+    assert!(
+        want.starts_with("_SYSTEMD_INVOCATION_ID=LoadState=loaded"),
+        "{want}"
+    );
 }
 
 /// P1-R01: the same recipe applied again runs every step from each state a
@@ -443,7 +484,7 @@ fn the_journald_recipe_leaves_a_finished_host_alone() {
     ]);
     let a = journald_audit(&recipe, host.clone());
     assert_eq!(a.summary.compliant, 3, "{:?}", a.summary);
-    assert_eq!(a.summary.not_applicable, 6, "{:?}", a.summary);
+    assert_eq!(a.summary.not_applicable, 7, "{:?}", a.summary);
     for mode in [Mode::Plan, Mode::Apply] {
         let r = run_recipe_fake(&recipe, mode, true, host.clone());
         assert_success(&r);

@@ -3473,7 +3473,7 @@ fn the_journald_recipe_is_refused_through_the_tunnel() {
         .iter()
         .filter(|r| r.type_ == "command")
         .collect();
-    assert_eq!(commands.len(), 6);
+    assert_eq!(commands.len(), 7);
     for c in commands {
         assert!(
             r.iter().any(|x| x.starts_with(&format!("{}: ", c.id))

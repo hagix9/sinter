@@ -19,7 +19,8 @@
 #   4. `journalctl --flush` moves what is in /run, the messages from before the
 #      apply included, to /var/log/journal and keeps writing there,
 #   5. the start message of that restart must be readable from /var/log/journal,
-#      otherwise the apply fails (exit 5),
+#      otherwise the apply fails (exit 5). It is found by the InvocationID of the
+#      running journald, so an older start message never counts,
 #   6. only then the file 60-sinter-storage.applied is written.
 #
 # The steps run when they are needed, not when the drop-in changed: while that
@@ -92,8 +93,8 @@ probes:
     path: /run/systemd/journal/flushed
     refresh: on_use
 
-# No `depends_on`: resources run in the order of this file and the first one
-# that fails stops the run.
+# Resources run in the order of this file and the first one that fails stops the
+# run; `depends_on` is there only because a register is read.
 resources:
   # Not every distribution ships this directory.
   - id: journald_dropin_dir
@@ -146,6 +147,18 @@ resources:
       args: ["restart", "--", "systemd-journald.service"]
       timeout_seconds: 90
 
+  # The id systemd gave to the journald that runs now. journald writes it into
+  # its own messages.
+  - id: journald_run
+    type: command
+    when: probes.applied.kind != "file" || probes.flushed.kind != "file"
+    with:
+      program: /usr/bin/systemctl
+      args: ["show", "--property=InvocationID", "--value", "--", "systemd-journald.service"]
+      register: journald_run
+      changed_when: "false"
+      timeout_seconds: 30
+
   # As systemd-journal-flush.service does at boot, with the same time limit.
   - id: journal_flush
     type: command
@@ -158,10 +171,11 @@ resources:
   # f77379a8... is journald's own "journal started" message. No match: exit 1.
   - id: journal_on_disk
     type: command
+    depends_on: [journald_run]
     when: probes.applied.kind != "file" || probes.flushed.kind != "file"
     with:
       program: /usr/bin/journalctl
-      args: ["--directory=/var/log/journal", "--boot", "--since=-10min", "--quiet", "--lines=1", "--grep=.", "MESSAGE_ID=f77379a8490b408bbe5f6940505a777b"]
+      args: ["--directory=/var/log/journal", "--boot", "--quiet", "--lines=1", "--grep=.", "MESSAGE_ID=f77379a8490b408bbe5f6940505a777b", "_SYSTEMD_INVOCATION_ID={{ trim(registers.journald_run.stdout) }}"]
       changed_when: "false"
       timeout_seconds: 60
 

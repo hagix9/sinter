@@ -285,8 +285,9 @@ and RHEL 9 / 10, while `apply`, the second run and `audit` passed.
   old recipe failed in the same way on Rocky Linux 9 / 10 and Ubuntu 24.04.
 - **Correction:** the recipe of v1.21.0 creates the directory, lets
   `systemd-tmpfiles` set the owner, mode, ACL and label the distribution defines,
-  restarts `systemd-journald`, runs `journalctl --flush` and checks that the journal
-  can be read from `/var/log/journal`. Messages from before the `apply` are on disk
+  restarts `systemd-journald`, runs `journalctl --flush` and checks that the start
+  message of the restarted journald can be read from `/var/log/journal`; an older
+  message does not count. Messages from before the `apply` are on disk
   right after it, without a reboot.
 - **When a step fails:** the `apply` fails (exit 5; exit 6 after a timeout or a lost
   connection). Remove the cause and apply the same recipe again: it starts over with
