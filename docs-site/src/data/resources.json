@@ -230,7 +230,8 @@
         { "name": "comment_prefix", "required": false, "type": "string", "default": "#", "description": "merge: block: how a marker line starts: #, ;, // or --." },
         { "name": "key", "required": false, "type": "string", "default": null, "description": "merge: key_value (required there): 1-128 characters of [A-Za-z0-9_.-], compared case-sensitively." },
         { "name": "value", "required": false, "type": "string", "default": null, "description": "merge: key_value, required with present: one line, may be empty, no leading or trailing space or tab. Quote numbers and booleans." },
-        { "name": "separator", "required": false, "type": "string", "default": "=", "description": "merge: key_value: what Sinter writes between key and value: =, \" = \", :, \": \" or a single space." }
+        { "name": "separator", "required": false, "type": "string", "default": "=", "description": "merge: key_value: what Sinter writes between key and value: =, \" = \", :, \": \" or a single space." },
+        { "name": "validate", "required": false, "type": "map", "default": null, "description": "Since v1.21.0. Command that checks the whole new file (staged) before publication, as file.validate: program (absolute path), args (list; {{ staged }} places the staged path, otherwise it is appended last), timeout_seconds (1–86400, default 300). Publishes only on exit 0; runs in apply only, when the content changes; its output is never shown. Refused through the tunnel." }
       ],
       "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
       "example": "resources:\n  - id: hosts-block\n    type: file_merge\n    with:\n      path: /etc/hosts\n      merge: block\n      marker: app-hosts\n      content: |\n        192.0.2.10 app01.example.invalid\n        192.0.2.11 app02.example.invalid"

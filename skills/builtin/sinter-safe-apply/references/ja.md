@@ -153,8 +153,8 @@ plan は `command` を実行しないので、実行される command が何を�
 3 か所で、どこにも接続する前に拒否されます。署名済みの承認があっても拒否は
 解除されません。トンネル経由で拒否されるもの:
 
-- `command` resource と、`file` / `template` の `validate`（対象ホストでプログラム
-  を実行するため）
+- `command` resource と、`file` / `template` / `file_merge` の `validate`（対象
+  ホストでプログラムを実行するため）
 - `package`、`dnf_module`、レシピの `env`（root のパッケージマネージャに届くため）
 - `file`、`template`、`directory` の setuid / setgid のモード
 - `user` の特権グループと許可されていないログインシェル、危険な一部の `sysctl`

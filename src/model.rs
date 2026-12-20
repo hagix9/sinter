@@ -1391,7 +1391,7 @@ fn lower_staged_placeholders(s: &str) -> (String, usize) {
     (out, n)
 }
 
-/// COM-07: lower the `{{ staged }}` placeholders of a `file`/`template`
+/// COM-07: lower the `{{ staged }}` placeholders of a `file`/`template`/`file_merge`
 /// `validate.args` list to the internal marker, so the argument that carries
 /// the staged path is fixed at load time and every later interpolation scan
 /// sees only ordinary expressions. A NUL already present in an argument is
@@ -1403,7 +1403,7 @@ fn lower_validate_placeholders(
     with: &BTreeMap<String, Value>,
     ctx: &str,
 ) -> Result<BTreeMap<String, Value>> {
-    if type_ != "file" && type_ != "template" {
+    if !matches!(type_, "file" | "template" | "file_merge") {
         return Ok(with.clone());
     }
     let Some(Value::Map(spec)) = with.get("validate") else {
@@ -5699,10 +5699,10 @@ fn validate_env_map(value: &Value, ctx: &str) -> Result<()> {
     }
 }
 
-/// Allowed keys of a `file`/`template` `validate` map.
+/// Allowed keys of a `file`/`template`/`file_merge` `validate` map.
 const VALIDATE_FIELDS: &[&str] = &["program", "args", "timeout_seconds"];
 
-/// Validate the optional `validate` map of a `file`/`template` resource. It
+/// Validate the optional `validate` map of a `file`/`template`/`file_merge` resource. It
 /// names a command run against the *staged* file before it is published
 /// (DESIGN §24.6). The shape is checked here; the command itself is only
 /// resolved and run at apply time.

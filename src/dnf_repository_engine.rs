@@ -141,6 +141,7 @@ impl Engine {
             &meta,
             Some(new_content.into_bytes()),
             sensitive,
+            None,
         )?;
         // What is shown is the declared keys only (old and new value of each
         // that differs, `state` for a section that is created or removed):

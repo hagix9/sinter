@@ -251,7 +251,7 @@ before you use it.
 | File | What it sets up | Version |
 |------|-----------------|---------|
 | `many-directories-and-services.yaml` / `.toml` | Many directories, unit files and services from lists, with common values and exceptions | v1.20.0 |
-| `chrony-source.yaml` | An additional time source for chrony | v1.20.0 |
+| `chrony-source.yaml` | An additional time source for chrony, checked before it is published | v1.21.0 |
 | `rsyslog-dropin.yaml` | An rsyslog rule in a drop-in, checked with `rsyslogd -N1` | v1.20.0 |
 | `logrotate-app.yaml` | A logrotate rule for one application log | v1.20.0 |
 | `journald-storage.yaml` | A persistent journal with size limits — **see the known limitation below** | v1.19.0 |

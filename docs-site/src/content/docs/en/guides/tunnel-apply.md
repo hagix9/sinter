@@ -24,8 +24,9 @@ that let a published recipe run code as root on the target, or leave a way
 to root for local accounts or the kernel, once you sign it. v1.17.1 refuses
 them (findings F-1 and A-1, re-checks S-1 to S-5):
 
-- the `validate` block of a `file` or `template` resource (F-1): it names
-  any program, which the runner runs with the write identity (with sudo);
+- the `validate` block of a `file` or `template` resource (F-1; also of
+  `file_merge`, which has it since v1.21.0): it names any program, which the
+  runner runs with the write identity (with sudo);
 - a non-empty `env` of a `package`, `dnf_module` or `command` resource, and
   the recipe-wide `env:` that is merged into it (A-1): names such as
   `LD_PRELOAD`, `PYTHONPATH` or `APT_CONFIG` reach the package manager the

@@ -28,6 +28,10 @@ pub(crate) fn evaluated_spec(
 ) -> Result<MergeSpec> {
     let mut plain: BTreeMap<String, Value> = BTreeMap::new();
     for (k, v) in vals {
+        // Not a part of the edit: only a publication reads it (`ev_validate`).
+        if k == "validate" {
+            continue;
+        }
         match &v.val {
             Some(x) => {
                 plain.insert(k.clone(), x.clone());
@@ -73,6 +77,9 @@ impl Engine {
             self.fs.set_redact(true);
         }
         let spec = evaluated_spec(res, &vals)?;
+        // A sensitive `validate` is already part of `sensitive`.
+        let validate = crate::resources::ev_validate(&vals, "validate", res.with.get("validate"))?
+            .map(|(spec, _)| spec.without_output());
         let (stat, current) = self.partial_observe(res, &path)?;
 
         if current.is_none() && spec.state == MergeState::Present && !spec.create {
@@ -117,6 +124,7 @@ impl Engine {
             &vals,
             outcome.new_content,
             sensitive,
+            validate.as_ref(),
         )?;
         if let (Some((line, count)), Some(diff)) = (removed_lines, r.diff.as_mut()) {
             if matches!(diff.body, DiffBody::Text { .. }) {

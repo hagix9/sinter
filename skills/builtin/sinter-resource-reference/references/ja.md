@@ -60,7 +60,7 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `postgresql_role` | v1.5.1 | ローカル PostgreSQL サーバのロール | `name`、`state`、ロール属性、`connection_limit`、`password_verifier`、`os_user`、`psql`、`port`、`database` | RHEL 系 | 可（シークレットは不可） |
 | `systemd_timer` | v1.15.0 | タイマーユニットファイル、有効化、実行状態 | `name`、`unit`、`on_calendar`、`on_boot_sec`、`persistent`、`state`、`enabled` | 全 | 不可 |
 | `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 可（v1.17.0 以降、読み取りのみ） |
-| `file_merge` | v1.16.0 | 既存テキストファイルの一部 | `path`、`merge`（`line` / `block` / `key_value`）、`line` / `marker` + `content` / `key` + `value`、`state`、`create` | 全 | 不可 |
+| `file_merge` | v1.16.0 | 既存テキストファイルの一部 | `path`、`merge`（`line` / `block` / `key_value`）、`line` / `marker` + `content` / `key` + `value`、`state`、`create`、`validate`（v1.21.0+） | 全 | 不可 |
 | `ini_file` | v1.19.0 | INI 形式のファイル 1 つの名前付きセクションの宣言したキー | `path`、`settings`（`section`、`key`、`value` / `state: absent`）、`create`、`create_sections` | 全 | 不可 |
 | `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state`。`excludepkgs`、`includepkgs`、`priority`、`cost`、`proxy` などのオプション（v1.19.0 以降） | DNF 4: RHEL 系 9 / 10 | 可（v1.17.0 以降、読み取りのみ） |
 | `dnf_module` | v1.16.0 | DNF 4 モジュールストリームの状態 | `name`、`stream`、`state`（`enabled`、`disabled`、`reset`） | DNF 4: RHEL 系 9 | 可（v1.17.0 以降、読み取りのみ） |

@@ -1835,9 +1835,9 @@ There is no non-atomic fallback.
 Atomic visibility is required.
 Full power-loss crash durability is not guaranteed unless separately documented.
 
-24.6 Pre-publication validation (file, template)
+24.6 Pre-publication validation (file, template; file_merge since v1.21.0)
 
-A file or template resource may declare an optional validate block:
+A file, template or (v1.21.0) file_merge resource may declare an optional validate block:
 
 program: required absolute path of the checking program
 args: optional list of strings
@@ -1848,6 +1848,8 @@ Apply runs `<program> <args...> <staged payload path>` as the operation's own id
 Exit 0 permits publication; the ordinary publication then proceeds unchanged. A non-zero exit, a signal, or a transport failure before completion refuses the content: the staged object is discarded and nothing is published (failed, change none). A timeout or lost response is unresolved: nothing is published and no cleanup runs that could destroy evidence (indeterminate, change none — the publication was provably not dispatched).
 
 The command is a validator, not an apply step: Sinter never carries its stdout/stderr into the result for a sensitive resource, and the production path is never named in a sensitive resource's reason. No tool-specific adapter exists; the recipe names the program and its arguments. Without validate, behavior is unchanged.
+
+file_merge (v1.21.0) uses the same declaration rules, the same placeholder lowering and the same step of the shared publication path; there is no second implementation. The staged file is the whole result, the unmanaged bytes included, so an error that was there before also refuses the change. One thing differs: the output of the command is never carried into a result, sensitive or not, because a checker may quote a line this resource does not manage; the reason names the exit code and says that the output is withheld. As for file, the command does not run when no content is published: plan, audit, a compliant resource and a metadata-only change.
 
 Because the recipe names any absolute program and any arguments, a validate block is command-equivalent: it runs a program of the recipe's choice on the target with the operation's identity (with `sudo` when the run uses it). Through the tunnel (ADR 0005, `sinter mcp --profile operate`) it is therefore refused like a `command` resource (ADR 0003 §5.3; finding F-1, fixed in v1.17.1, P0): the operate policy refuses every resource whose `with` contains the key `validate`, whatever its value (also `null`, also built from variables), on the key's presence before and independent of any evaluation, with the reason "`<id>: validate runs a program on the target and is refused through the tunnel like a command resource (ADR 0003 §5.3)`". The refusal runs wherever the policy runs: the request tool (`sinter_request_apply`, before any host is contacted and before a request is stored), the approver CLI (before anything is shown as signable) and the runner (after the claim and before any contact, also for a validly signed approval made before the fix; the run ends `refused` with nothing contacted or changed). As defence in depth, the operate class of such a resource is high. No policy setting re-enables it. The terminal (`sinter apply`, `plan`, `audit`) is unchanged, and a read-only plan, also through MCP, never runs the validator (it runs only at publication). A fixed validator defined by Core for a first-party program profile (plugin-platform §13.1 item 4) is a different form and needs its own Owner decision before it is accepted through the tunnel; a validator the recipe names stays refused.
 
@@ -4127,6 +4129,7 @@ The edit itself is a pure function (`src/filemerge.rs`, `apply_edit(current, spe
 | `key` | `key_value`: required, static | `[A-Za-z0-9_.-]{1,128}`, case-sensitive |
 | `value` | `key_value`: required when present | One line (no `\r`, `\n`, NUL), may be empty; no leading or trailing space or tab; with the space separator not starting with `=` or `:` |
 | `separator` | `key_value`: optional, static | `=` (default), ` = `, `:`, `: `, one space |
+| `validate` | every merge: optional (v1.21.0) | The validate block of §24.6, run against the whole staged result; its output is never shown |
 
 Static fields may use `vars.*` and `item` but not facts, registers or sensitive values (§4.9). `line`, `content` and `value` may use any expression; they are checked when the recipe is loaded if literal and again once evaluated. A field of another merge is exit 2. Unknown fields, wrong types and bad literal values are exit 2 at load. No diagnostic of these checks echoes a value.
 
@@ -4172,7 +4175,7 @@ The resource is sensitive when `sensitive: true` is set, when a field references
 
 - No existing type, field, exit code or JSON key changes. `file_merge` is added to the built-in type list. Command statistics and progress label it `other`. `sinter discover` is not extended. It is not a connection-risk type (§43): removing the key the connection itself uses is not detected.
 - MCP: every manifest tool refuses a manifest with a `file_merge` resource; the MCP boundary does not widen in this release.
-- Limits: no regex or pattern matching; no sections; no structured merge of YAML, JSON or TOML; LF and UTF-8 only; 256 KiB; new parts go to the end of the file (no positioned insertion); comments are never edited or uncommented; no `validate` command; the file is not removed when its last managed part is removed. `key_value` is not safe for order-sensitive files, for files that include other files, or for formats with legitimately repeated keys (for example `sshd_config` with `Match` blocks: an indented setting is refused, a `Match` block written without indentation is not recognised), or for formats with case-insensitive keys (a differently cased key line is refused, not treated as the same setting); the documentation says so.
+- Limits: no regex or pattern matching; no sections; no structured merge of YAML, JSON or TOML; LF and UTF-8 only; 256 KiB; new parts go to the end of the file (no positioned insertion); comments are never edited or uncommented; no `validate` command up to v1.20.0 (§24.6 since v1.21.0); the file is not removed when its last managed part is removed. `key_value` is not safe for order-sensitive files, for files that include other files, or for formats with legitimately repeated keys (for example `sshd_config` with `Match` blocks: an indented setting is refused, a `Match` block written without indentation is not recognised), or for formats with case-insensitive keys (a differently cased key line is refused, not treated as the same setting); the documentation says so.
 - Code: `src/filemerge.rs` (fields, pure edit), `src/filemerge_engine.rs` (plan, apply, audit), `src/model/file_merge.rs` (load-time checks and conflicts). No new `TargetFs` method; the fake target gained one test event (an in-place rewrite that keeps the inode).
 - NOT VERIFIED on a real host: nothing of `file_merge` has run against a real target. It issues only the commands of the `file` resource (`stat`, `cat`, `sha256sum`, the staging script, `chown`/`chmod`, and `setpriv` under FS-3), which were accepted for `file`; a real-host run editing a real `authorized_keys` (as root in a user's home, and as the user), `/etc/hosts` and a flat configuration file on each supported OS is the open acceptance item.
 

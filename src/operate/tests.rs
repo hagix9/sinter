@@ -3433,6 +3433,27 @@ fn f1_r1_request_with_file_validate_is_refused_before_contact() {
     assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
 }
 
+/// v1.21.0: `file_merge` takes `validate` too, and the policy refuses it and
+/// classes it high like the other two.
+#[test]
+fn f1_r2_file_merge_validate_is_refused() {
+    let e = env();
+    let dir = e.base.join("cli-merge");
+    std::fs::create_dir(&dir).unwrap();
+    let text = "version: 1\nresources:\n  - id: m\n    type: file_merge\n    with:\n      path: /etc/app/app.conf\n      merge: line\n      line: x\n      validate:\n        program: /bin/sh\n        args: [\"-c\", \"f1-synthetic-validate-marker\", \"{{ staged }}\"]\n";
+    let model = cli_model(&dir, "m.yaml", text);
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter()
+            .any(|x| x.starts_with("m: ") && x.contains("validate runs a program")),
+        "{:?}",
+        r
+    );
+    assert_eq!(super::policy::class_of(&model.resources[0]), "high");
+}
+
 /// R2: the same with `template`. Through MCP a template is refused already
 /// by the `source:` boundary; the policy itself refuses its `validate` too
 /// (checked on the model the CLI loads), so a later relaxation of `source`

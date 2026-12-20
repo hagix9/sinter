@@ -122,6 +122,7 @@ impl Engine {
             &vals,
             decision.new_content.map(String::into_bytes),
             sensitive,
+            None,
         )?;
         r.sensitive = r.sensitive || sensitive;
         // What is shown is the managed keys only (old and new value of each

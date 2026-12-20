@@ -41,6 +41,7 @@ Common to every `merge`:
 | `owner` | no | string | — | Owner name. Unset keeps an existing file's owner. |
 | `group` | no | string | — | Group name. Unset keeps an existing file's group. |
 | `mode` | no | string | — | Quoted four-digit octal, e.g. `"0600"`. Unset keeps an existing file's mode. From v1.20.0 also an expression of `item` and variables ([shared conventions](/en/reference/resources/#shared-conventions)). |
+| `validate` | no | map | — | Command that checks the whole new file before it is published (`program`, `args`, `timeout_seconds`). See [Check before publication](#check-before-publication-validate). v1.21.0+ |
 
 `merge: line`:
 
@@ -170,6 +171,68 @@ whose key differs from the declared key only in letter case.
   a secret.
 - A change notifies handlers like any other resource.
 - Not available through MCP.
+
+### Check before publication (`validate`)
+
+Since v1.21.0 `file_merge` takes the `validate` map of
+[`file`](/en/reference/resources/file/#pre-publication-validation-validate),
+with the same fields, the same rules and the same placeholder
+(`{{ staged }}`). The command reads the **staged** file: the whole file as it
+will be, the lines Sinter does not manage included.
+
+```yaml
+version: 1
+resources:
+  - id: time-source
+    type: file_merge
+    with:
+      path: /etc/chrony.conf
+      merge: block
+      marker: time-source
+      content: |
+        server ntp.example.invalid iburst
+      validate:
+        program: /usr/sbin/chronyd
+        args: ["-p", "-f"]
+        timeout_seconds: 30
+```
+
+```toml
+version = 1
+
+[[resources]]
+id = "time-source"
+type = "file_merge"
+
+[resources.with]
+path = "/etc/chrony.conf"
+merge = "block"
+marker = "time-source"
+content = """
+server ntp.example.invalid iburst
+"""
+
+[resources.with.validate]
+program = "/usr/sbin/chronyd"
+args = ["-p", "-f"]
+timeout_seconds = 30
+```
+
+- Only exit 0 publishes. After any other exit, a signal or a command that
+  cannot run, the resource fails and the file keeps its content, inode, owner,
+  group and mode. A timeout or a lost response is reported as indeterminate,
+  with the file unchanged too. No handler is notified.
+- It runs in apply only, and only when the content has to change (also for
+  `state: absent`). Plan, audit, an apply without a change and a change of
+  `owner`, `group` or `mode` alone do not run it.
+- A refusal names the exit code, **never the command's output**, unlike
+  `file`: a checker may quote a line of the file that this resource does not
+  manage, and that line may be a secret. To see the message, run the checker by
+  hand on a copy of the file.
+- An error that was in the file before also refuses the change: the whole file
+  is checked.
+- Not possible directly in a directory listed in `allow_writable_parents`, and
+  refused through the tunnel, exactly as for `file`.
 
 ### Paths that are refused
 
@@ -434,7 +497,6 @@ For such files, manage a whole drop-in file with
 - UTF-8 text with LF line endings only; at most 256 KiB.
 - No insertion at a chosen position: new parts go to the end of the file.
 - Comments and commented-out settings are never changed or uncommented.
-- No `validate` command before publication (unlike `file`).
 - The file is not removed when its last managed part is removed; an empty
   file stays.
 - Verified against Sinter's scripted test target. The behavior on a real

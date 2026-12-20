@@ -4,6 +4,15 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `file_merge` takes `validate`, the pre-publication check `file` and `template` already have: a command that reads the whole staged file, run in apply only when the content changes. Anything but exit 0 leaves the file (content, inode, owner, group, mode) as it was and notifies no handler; a timeout is indeterminate. Unlike `file`, the command's output is never shown, because it may quote lines the resource does not manage. Refused through the tunnel, as for `file`. Recipes without `validate` behave as before.
+
+### Changed
+
+- Official recipe `chrony-source.yaml`: on the Red Hat family the new `/etc/chrony.conf` is checked with `chronyd -p -f` before it is published, instead of by a separate command after it was already in place. The recipe now needs v1.21.0.
+- The READMEs name no release, no "What's new" and no acceptance result of one version any more; they say how to find the version, the releases, the changelog and the acceptance evidence. `release/check_versions.py` refuses a pinned current version there.
+
 ## [1.20.0] - 2026-12-19
 
 ### Added

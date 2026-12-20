@@ -170,7 +170,6 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
         let m = load_model(&dir.join(format!("{name}.yaml")))
             .unwrap_or_else(|e| panic!("{}", e.message));
         let mut seen = Vec::new();
-        let mut checked = 0;
         for r in &m.resources {
             match r.type_.as_str() {
                 "file" | "file_merge" => {
@@ -178,25 +177,16 @@ fn the_v1200_service_recipes_manage_only_their_own_part() {
                     if p == "/etc/chrony.conf" {
                         assert_eq!(r.type_, "file_merge");
                         assert_eq!(r.with["merge"].as_str(), Some("block"));
-                    } else {
-                        assert!(matches!(r.with["validate"], Value::Map(_)), "{name}: {p}");
                     }
+                    // Every file is checked before it is published.
+                    assert!(matches!(r.with["validate"], Value::Map(_)), "{name}: {p}");
                     seen.push(p);
                 }
                 "package" | "service" => {}
-                // file_merge has no `validate`: the whole file is checked
-                // before anything restarts chronyd.
-                "command" => {
-                    assert_eq!(r.id, "chrony_check_redhat");
-                    assert_eq!(r.with["program"].as_str(), Some("/usr/sbin/chronyd"));
-                    assert_eq!(r.with["changed_when"].as_str(), Some("false"));
-                    checked += 1;
-                }
                 other => panic!("{name}: {other}"),
             }
         }
         assert_eq!(seen, paths, "{name}");
-        assert_eq!(checked, usize::from(name == "chrony-source"), "{name}");
     }
 }
 

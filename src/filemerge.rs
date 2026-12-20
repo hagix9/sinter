@@ -33,6 +33,7 @@ pub const FIELDS: &[&str] = &[
     "key",
     "value",
     "separator",
+    "validate",
 ];
 
 /// Fields that must be known when the recipe is loaded (besides `path`).

@@ -24,7 +24,8 @@ Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しま
 ローカルのアカウントやカーネルに root への道を残したりできます。v1.17.1 は
 これらを拒否します（指摘 F-1 と A-1、再確認 S-1〜S-5）。
 
-- `file` と `template` リソースの `validate` ブロック（F-1）：任意のプログラム
+- `file` と `template` リソースの `validate` ブロック（F-1。v1.21.0 から `validate`
+  を持つ `file_merge` も同じ）：任意のプログラム
   を指定でき、runner がそれを書き込み用の identity（sudo あり）で実行します。
 - `package`、`dnf_module`、`command` リソースの空でない `env`、およびそこに
   合流するレシピ全体の `env:`（A-1）：`LD_PRELOAD`、`PYTHONPATH`、

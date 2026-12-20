@@ -218,9 +218,9 @@ pub(crate) fn ev_env(
     Ok((out, v.sensitive))
 }
 
-/// A resolved `validate` block of a `file`/`template` resource: a command run
-/// against the *staged* file before it is published (DESIGN §24.6).
-struct ValidateSpec {
+/// A resolved `validate` block of a `file`/`template`/`file_merge` resource: a
+/// command run against the *staged* file before it is published (DESIGN §24.6).
+pub(crate) struct ValidateSpec {
     program: String,
     /// Evaluated arguments. An argument may carry
     /// [`crate::model::STAGED_PLACEHOLDER_MARK`] where the recipe wrote
@@ -228,9 +228,19 @@ struct ValidateSpec {
     /// at run time.
     args: Vec<String>,
     timeout_secs: u64,
+    /// Whether a refusal may quote what the command wrote. A partial edit
+    /// (`file_merge`) says no: the staged file also holds lines the recipe
+    /// does not manage, and a checker may quote any of them.
+    show_output: bool,
 }
 
 impl ValidateSpec {
+    /// The same check, with the command's output kept out of every message.
+    pub(crate) fn without_output(mut self) -> Self {
+        self.show_output = false;
+        self
+    }
+
     /// Whether the recipe placed the staged path itself (`{{ staged }}`).
     fn places_staged(&self) -> bool {
         self.args
@@ -259,7 +269,7 @@ impl ValidateSpec {
 /// is absent or null (no pre-publication validation). The returned `bool` is
 /// the field's sensitivity, so a validation command derived from a secret is
 /// redacted.
-fn ev_validate(
+pub(crate) fn ev_validate(
     m: &BTreeMap<String, EvalVal>,
     key: &str,
     raw: Option<&Value>,
@@ -355,6 +365,7 @@ fn ev_validate(
             program,
             args,
             timeout_secs,
+            show_output: true,
         },
         v.sensitive,
     )))
@@ -740,6 +751,9 @@ impl Engine {
     /// bytes; otherwise the file changed since it was read and nothing is
     /// written. This is a comparison of content, so it also catches a
     /// change that left size, inode and timestamps as they were.
+    ///
+    /// `validate` (`file_merge` only) is the `file` resource's own
+    /// pre-publication check: it sees the whole staged result.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn partial_publish(
         &mut self,
@@ -750,6 +764,7 @@ impl Engine {
         vals: &BTreeMap<String, EvalVal>,
         new_content: Option<Vec<u8>>,
         sensitive: bool,
+        validate: Option<&ValidateSpec>,
     ) -> Result<ResourceResult> {
         if new_content.is_none() && stat.kind == ObjKind::Absent {
             return Ok(unchanged_result(res, "path is absent"));
@@ -772,7 +787,7 @@ impl Engine {
             sensitive,
             meta,
             &input,
-            None,
+            validate,
             read_sha.as_deref(),
         )
     }
@@ -2249,7 +2264,7 @@ impl Engine {
         }
     }
 
-    /// Run a `file`/`template` resource's pre-publication validation command
+    /// Run a `file`/`template`/`file_merge` resource's pre-publication validation command
     /// against the staged payload file and classify its result (DESIGN §24.6).
     ///
     /// The command is argv-only (no shell): `program` `args…` with the staged
@@ -2296,6 +2311,12 @@ impl Engine {
                 if sensitive {
                     Ok(ValidateOutcome::Rejected(format!(
                         "the validation command exited {}",
+                        c
+                    )))
+                } else if !spec.show_output {
+                    Ok(ValidateOutcome::Rejected(format!(
+                        "the validation command exited {}; its output is not shown, because it \
+                         may quote lines of the file this resource does not manage",
                         c
                     )))
                 } else {

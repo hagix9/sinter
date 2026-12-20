@@ -1755,8 +1755,8 @@ fn the_documented_recipes_load_and_yaml_and_toml_say_the_same() {
             .filter(|b| b.starts_with("version: 1\n"))
             .collect();
         let toml = fenced(&text, "toml");
-        assert_eq!(yaml.len(), 3, "{locale}: complete YAML recipes");
-        assert_eq!(toml.len(), 3, "{locale}: TOML twins");
+        assert_eq!(yaml.len(), 4, "{locale}: complete YAML recipes");
+        assert_eq!(toml.len(), 4, "{locale}: TOML twins");
         for (y, t) in yaml.iter().zip(&toml) {
             let d = tempfile::tempdir().unwrap();
             let yp = d.path().join("r.yaml");
@@ -1786,7 +1786,7 @@ fn the_documented_recipes_do_what_the_page_says() {
     let text = std::fs::read_to_string(&page).unwrap();
     let hosts = fenced(&text, "yaml")
         .into_iter()
-        .find(|b| b.starts_with("version: 1\n") && b.contains("merge: block"))
+        .find(|b| b.contains("merge: block") && b.contains(&format!("path: {HOSTS}")))
         .unwrap();
     let r = apply(
         &hosts,
@@ -2148,4 +2148,271 @@ fn a_line_matches_an_equal_line_inside_a_managed_block() {
         content(&r, CONF),
         "# BEGIN SINTER MANAGED BLOCK b\n# END SINTER MANAGED BLOCK b\n"
     );
+}
+
+// ---------------------------------------------------------------------------
+// validate (v1.21.0): the check of `file`, on the whole staged result
+// ---------------------------------------------------------------------------
+
+const UNMANAGED: &str = "pool 192.0.2.1 iburst\n# local note\n";
+
+fn validated(extra: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: m\n    type: file_merge\n    notify: [restart-app]\n{extra}    with:\n      path: {CONF}\n      merge: block\n      marker: src\n      content: \"server a.example.invalid\\n\"\n      validate:\n        program: /usr/sbin/chronyd\n        args: [\"-p\", \"-f\"]\nhandlers:\n  - id: restart-app\n    service: app.service\n    action: restart\n"
+    )
+}
+
+fn with_block() -> String {
+    format!("{UNMANAGED}# BEGIN SINTER MANAGED BLOCK src\nserver a.example.invalid\n# END SINTER MANAGED BLOCK src\n")
+}
+
+fn with_unit(t: FakeTarget) -> FakeTarget {
+    t.with_loaded_unit(
+        "app.service",
+        "[Service]\nExecStart=/usr/bin/true\n",
+        ("loaded", "active", "enabled"),
+    )
+}
+
+fn checker(completion: Completion, stderr: &str) -> Vec<Output> {
+    vec![Output {
+        completion,
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+    }]
+}
+
+fn checks(r: &RunReport) -> Vec<Vec<String>> {
+    r.commands
+        .iter()
+        .filter(|c| c.program == "/usr/sbin/chronyd")
+        .map(|c| c.args.clone())
+        .collect()
+}
+
+fn restarted(r: &RunReport) -> bool {
+    r.commands
+        .iter()
+        .any(|c| c.program.ends_with("systemctl") && c.args.iter().any(|a| a == "restart"))
+}
+
+#[test]
+fn validate_accepts_then_publishes_and_the_second_apply_runs_no_check() {
+    let t = with_unit(with_file(fake(), CONF, UNMANAGED, 0o640))
+        .with_observations("chronyd", checker(Completion::Exited(0), ""));
+    let r = apply(&validated(""), t);
+    assert_changed(&r, "m");
+    assert_eq!(content(&r, CONF), with_block());
+    assert_eq!(node(&r, CONF).0 & 0o7777, 0o640, "the mode is kept");
+    let runs = checks(&r);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(&runs[0][..2], ["-p", "-f"]);
+    assert!(
+        runs[0][2].contains(".sinter-stage.") && runs[0][2].ends_with("/payload"),
+        "{:?}",
+        runs
+    );
+    assert!(restarted(&r));
+
+    // No queued answer: a check would fail the run.
+    let r = apply(
+        &validated(""),
+        with_unit(with_file(fake(), CONF, &with_block(), 0o640)),
+    );
+    assert_unchanged(&r, "m");
+    assert!(checks(&r).is_empty());
+    assert!(!restarted(&r));
+}
+
+#[test]
+fn a_refused_failed_or_unresolved_validate_changes_nothing_and_runs_no_handler() {
+    let before = {
+        let r = plan(
+            &validated(""),
+            with_unit(with_file(fake(), CONF, UNMANAGED, 0o640)),
+        );
+        node(&r, CONF)
+    };
+    for (what, completion, execution) in [
+        ("exit 1", Completion::Exited(1), Execution::Failed),
+        ("not found", Completion::Exited(127), Execution::Failed),
+        ("signal", Completion::Signaled(9), Execution::Failed),
+        (
+            "timeout",
+            Completion::Indeterminate {
+                started: true,
+                reason: "timeout of 300s elapsed after dispatch".into(),
+            },
+            Execution::Indeterminate,
+        ),
+    ] {
+        let t = with_unit(with_file(fake(), CONF, UNMANAGED, 0o640))
+            .with_observations("chronyd", checker(completion, ""));
+        let r = apply(&validated(""), t);
+        assert_ne!(r.status, AggregateStatus::Success, "{what}");
+        let x = res(&r, "m");
+        assert_eq!(x.execution, execution, "{what}: {:?}", x.reason);
+        assert_eq!(x.change, Change::None, "{what}");
+        assert_eq!(x.verification, Verification::NotPerformed, "{what}");
+        assert_eq!(content(&r, CONF), UNMANAGED, "{what}");
+        assert_eq!(node(&r, CONF), before, "{what}: mode, owner, group, inode");
+        assert!(!restarted(&r), "{what}: the handler ran");
+    }
+}
+
+#[test]
+fn plan_and_audit_never_run_the_validate_command() {
+    let t = || with_unit(with_file(fake(), CONF, UNMANAGED, 0o644));
+    let r = plan(&validated(""), t());
+    assert_eq!(res(&r, "m").change, Change::Changed);
+    assert!(checks(&r).is_empty());
+    assert_eq!(mutations(&r.commands), Vec::<String>::new());
+    let a = audit_one(&validated(""), t());
+    assert_eq!(a.status, AuditResourceStatus::Drift);
+    // Audit does not need the value of a check it never runs.
+    let late = format!(
+        "version: 1\nresources:\n  - id: p\n    type: command\n    with: {{ program: /usr/bin/true, register: out }}\n  - id: m\n    type: file_merge\n    depends_on: [p]\n    with:\n      path: {CONF}\n      merge: line\n      line: x\n      validate: {{ program: /usr/bin/true, args: [\"{{{{ registers.out.stdout }}}}\"] }}\n"
+    );
+    let rep = audit(&late, with_file(fake(), CONF, "x\n", 0o644));
+    let m = rep.resources.iter().find(|r| r.id == "m").unwrap();
+    assert_eq!(m.status, AuditResourceStatus::Compliant, "{:?}", m);
+}
+
+#[test]
+fn the_output_of_the_validate_command_is_never_shown() {
+    // The staged file also holds lines this resource does not manage, and a
+    // checker may quote them: not shown even when nothing is sensitive.
+    let before = format!("password {SECRET}\n");
+    for extra in ["", "    sensitive: true\n"] {
+        let t = with_unit(with_file(fake(), CONF, &before, 0o600)).with_observations(
+            "chronyd",
+            checker(
+                Completion::Exited(1),
+                &format!("bad line: password {SECRET}"),
+            ),
+        );
+        let text = shown(Mode::Apply, &validated(extra), t);
+        assert!(!text.contains(SECRET), "{extra:?}:\n{text}");
+        assert_eq!(
+            text.contains("exited 1"),
+            extra.is_empty(),
+            "{extra:?}:\n{text}"
+        );
+        assert!(text.contains("apply_failed"), "{extra:?}:\n{text}");
+    }
+}
+
+#[test]
+fn a_sensitive_validate_argument_redacts_the_resource() {
+    let yaml = format!(
+        "version: 1\nvars:\n  token:\n    value: {SECRET}\n    sensitive: true\nresources:\n  - id: m\n    type: file_merge\n    with:\n      path: {CONF}\n      merge: line\n      line: x\n      validate: {{ program: /usr/sbin/chronyd, args: [\"{{{{ vars.token }}}}\", \"{{{{ staged }}}}\"] }}\n"
+    );
+    let t = || with_file(fake(), CONF, "a\n", 0o644);
+    for (mode, code) in [(Mode::Plan, 0), (Mode::Apply, 0), (Mode::Apply, 1)] {
+        let t = t().with_observations("chronyd", checker(Completion::Exited(code), SECRET));
+        let text = shown(mode, &yaml, t);
+        assert!(!text.contains(SECRET), "{mode:?} {code}:\n{text}");
+    }
+    let r = apply(
+        &yaml,
+        t().with_observations("chronyd", checker(Completion::Exited(0), "")),
+    );
+    assert_changed(&r, "m");
+    assert!(!format!("{:?}", r.commands).contains(SECRET));
+}
+
+#[test]
+fn a_concurrent_change_is_not_overwritten_when_the_check_accepts() {
+    let other = format!("{UNMANAGED}other writer\n");
+    let t = with_unit(with_file(fake(), CONF, UNMANAGED, 0o644))
+        .with_observations("chronyd", checker(Completion::Exited(0), ""))
+        .with_fs_event(
+            "sh",
+            "stage",
+            0,
+            vec![FsEventAction::PutFile {
+                path: CONF.to_string(),
+                data: other.clone().into_bytes(),
+                mode: 0o644,
+                uid: 0,
+                gid: 0,
+            }],
+        );
+    let r = apply(&validated(""), t);
+    assert_eq!(r.status, AggregateStatus::ApplyFailed);
+    assert_eq!(res(&r, "m").change, Change::None);
+    assert_eq!(checks(&r).len(), 1, "the check accepted the staged file");
+    assert_eq!(content(&r, CONF), other);
+    assert!(!restarted(&r));
+}
+
+#[test]
+fn validate_also_guards_create_and_the_removal_of_a_part() {
+    let create = |code| {
+        let yaml = merge(&format!(
+            "      path: {CONF}\n      merge: line\n      line: x\n      create: true\n      validate: {{ program: /usr/sbin/chronyd, args: [\"--file={{{{ staged }}}}\"] }}\n"
+        ));
+        apply(
+            &yaml,
+            fake().with_observations("chronyd", checker(Completion::Exited(code), "")),
+        )
+    };
+    let r = create(1);
+    assert_eq!(r.status, AggregateStatus::ApplyFailed);
+    assert!(r.fake_fs.as_ref().unwrap().file_bytes(CONF).is_none());
+    let r = create(0);
+    assert_changed(&r, "m");
+    assert_eq!(content(&r, CONF), "x\n");
+    let args = &checks(&r)[0];
+    assert_eq!(args.len(), 1, "the placeholder replaces the last argument");
+    assert!(args[0].starts_with("--file=/") && args[0].ends_with("/payload"));
+
+    let removal = merge(&format!(
+        "      path: {CONF}\n      merge: line\n      line: x\n      state: absent\n      validate: {{ program: /usr/sbin/chronyd }}\n"
+    ));
+    let t = with_file(fake(), CONF, "a\nx\n", 0o644)
+        .with_observations("chronyd", checker(Completion::Exited(1), ""));
+    let r = apply(&removal, t);
+    assert_eq!(r.status, AggregateStatus::ApplyFailed);
+    assert_eq!(content(&r, CONF), "a\nx\n");
+}
+
+#[test]
+fn a_metadata_only_change_runs_no_check() {
+    let yaml = merge(&format!(
+        "      path: {CONF}\n      merge: line\n      line: x\n      mode: \"0600\"\n      validate: {{ program: /usr/sbin/chronyd }}\n"
+    ));
+    let r = apply(&yaml, with_file(fake(), CONF, "x\n", 0o644));
+    assert_changed(&r, "m");
+    assert!(checks(&r).is_empty());
+    assert_eq!(node(&r, CONF).0 & 0o7777, 0o600);
+}
+
+#[test]
+fn a_bad_validate_map_is_refused_when_the_recipe_is_loaded() {
+    for (v, needle) in [
+        ("5", "validate"),
+        ("{ args: [\"-t\"] }", "program"),
+        ("{ program: chronyd }", "absolute"),
+        ("{ program: \"\" }", "empty"),
+        ("{ program: /bin/x, args: \"-t\" }", "list"),
+        ("{ program: /bin/x, timeout_seconds: 0 }", "timeout_seconds"),
+        (
+            "{ program: /bin/x, timeout_seconds: 86401 }",
+            "timeout_seconds",
+        ),
+        ("{ program: /bin/x, slow: true }", "no field"),
+        ("{ program: \"/bin/{{ staged }}\" }", "staged"),
+    ] {
+        let e = load_err(&line_recipe(CONF, "x", &format!("      validate: {v}\n")));
+        assert!(e.contains(needle), "{v}: {e}");
+    }
+    // Null is "not set", as for every optional field.
+    let r = apply(
+        &line_recipe(CONF, "x", "      validate: null\n"),
+        with_file(fake(), CONF, "a\n", 0o644),
+    );
+    assert_changed(&r, "m");
 }

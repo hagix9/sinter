@@ -251,7 +251,7 @@ enabled = "{{ item.enabled ?? true }}"
 | ファイル | 内容 | バージョン |
 |----------|------|------------|
 | `many-directories-and-services.yaml` / `.toml` | 多数のディレクトリ、unit ファイル、サービスを、共通の値と例外を使ってリストで指定 | v1.20.0 |
-| `chrony-source.yaml` | chrony の時刻源の追加 | v1.20.0 |
+| `chrony-source.yaml` | chrony の時刻源の追加（公開前に検査） | v1.21.0 |
 | `rsyslog-dropin.yaml` | drop-in による rsyslog の規則。`rsyslogd -N1` で検査 | v1.20.0 |
 | `logrotate-app.yaml` | アプリケーションのログ 1 つの logrotate の規則 | v1.20.0 |
 | `journald-storage.yaml` | 容量の上限を付けた永続ジャーナル — **下の既知の制限を参照** | v1.19.0 |

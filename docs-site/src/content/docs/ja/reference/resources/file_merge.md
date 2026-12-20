@@ -34,6 +34,7 @@ description: 既存のテキストファイルのうち、宣言した一部分�
 | `owner` | いいえ | string | — | 所有者名。指定しなければ既存のファイルの所有者のまま。 |
 | `group` | いいえ | string | — | グループ名。指定しなければ既存のファイルのグループのまま。 |
 | `mode` | いいえ | string | — | 引用符で囲んだ 4 桁の 8 進数（例 `"0600"`）。指定しなければ既存のファイルの mode のまま。 v1.20.0 からは `item` と変数の式も可（[共通の規則](/ja/reference/resources/#共通の規約)）。 |
+| `validate` | いいえ | map | — | 公開の前に、新しいファイル全体を検査するコマンド（`program`、`args`、`timeout_seconds`）。[公開前の検査](#公開前の検査validate)を参照。v1.21.0+ |
 
 `merge: line`:
 
@@ -111,6 +112,62 @@ Sinter はブロックを次の形で書きます。
 - sensitive でないリソースでは、plan と audit は `key_value` の設定の古い値と新しい値を表示します。どちらかが秘密でありうるときは `sensitive: true` を指定してください。
 - 変更は、他のリソースと同じように handler に通知されます。
 - MCP では使えません。
+
+### 公開前の検査（`validate`）
+
+v1.21.0 から、`file_merge` でも [`file`](/ja/reference/resources/file/#公開前の検証validate) と同じ
+`validate` を使えます。フィールド、規則、プレースホルダー（`{{ staged }}`）も同じです。コマンドが読むのは
+**staging ファイル**、つまり Sinter が管理しない行も含む、変更後のファイル全体です。
+
+```yaml
+version: 1
+resources:
+  - id: time-source
+    type: file_merge
+    with:
+      path: /etc/chrony.conf
+      merge: block
+      marker: time-source
+      content: |
+        server ntp.example.invalid iburst
+      validate:
+        program: /usr/sbin/chronyd
+        args: ["-p", "-f"]
+        timeout_seconds: 30
+```
+
+```toml
+version = 1
+
+[[resources]]
+id = "time-source"
+type = "file_merge"
+
+[resources.with]
+path = "/etc/chrony.conf"
+merge = "block"
+marker = "time-source"
+content = """
+server ntp.example.invalid iburst
+"""
+
+[resources.with.validate]
+program = "/usr/sbin/chronyd"
+args = ["-p", "-f"]
+timeout_seconds = 30
+```
+
+- 公開するのは終了コード 0 のときだけです。それ以外の終了コード、シグナル、コマンドを実行できない場合は
+  リソースが失敗し、ファイルの内容、inode、所有者、グループ、mode は変わりません。タイムアウトや応答の
+  消失は indeterminate として報告し、この場合もファイルは変わりません。handler には通知しません。
+- 実行するのは apply で、内容を変える必要があるときだけです（`state: absent` も同じ）。plan、audit、
+  変更のない apply、`owner`・`group`・`mode` だけの変更では実行しません。
+- 拒否の理由には終了コードだけを示し、`file` と違って**コマンドの出力は表示しません**。検査ツールは、この
+  リソースが管理しない行を引用することがあり、その行が秘密かもしれないためです。メッセージを見るには、
+  ファイルのコピーに対して検査コマンドを手で実行してください。
+- ファイル全体を検査するので、以前からファイルにあった誤りでも変更を拒否します。
+- `allow_writable_parents` に書いたディレクトリの直下では使えず、トンネル経由では拒否します。どちらも
+  `file` と同じです。
 
 ### 拒否するパス
 
@@ -314,7 +371,6 @@ action = "restart"
 - 改行が LF の UTF-8 テキストだけ。最大 256 KiB。
 - 位置を選んで挿入することはできません。新しい部分はファイルの末尾に置きます。
 - コメントや、コメントアウトされた設定は、変更もコメント解除もしません。
-- 公開前の `validate` コマンドはありません（`file` とは違います）。
 - 管理する最後の部分を削除しても、ファイルは削除しません。空のファイルが残ります。
 - Sinter のスクリプト化されたテスト用ターゲットで検証しています。実ホストでの動作（実際の `authorized_keys` のステージと置き換え、`setpriv` による所有アカウントとしての実行、実際の ACL と拡張属性の応答）は `file` と同じコードを使いますが、`file_merge` 自体としては実ホストで測定していません。
 

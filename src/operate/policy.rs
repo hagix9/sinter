@@ -579,7 +579,7 @@ const BUILTIN: &[&str] = &[
     "postgresql_role",
 ];
 
-/// The `with` key of a `file`/`template` pre-publication check (DESIGN
+/// The `with` key of a `file`/`template`/`file_merge` pre-publication check (DESIGN
 /// §24.6). Its program and arguments are free, so it is command-equivalent
 /// and refused through the tunnel (finding F-1). The test is on the key's
 /// presence in the declaration, whatever its value (also `null`, also built

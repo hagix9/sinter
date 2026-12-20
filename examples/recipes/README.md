@@ -29,7 +29,7 @@ measured on a real host, each file says what is open):
 | File | What it sets up |
 |------|-----------------|
 | `many-directories-and-services.yaml`, `many-directories-and-services.toml` | Many directories, unit files and services from one list each, with the common values written once and single exceptions. The two files are the same recipe |
-| `chrony-source.yaml` | One additional time source: a file in `/etc/chrony/sources.d` on the Debian family, a marked block in `/etc/chrony.conf` on the Red Hat family. Existing sources stay |
+| `chrony-source.yaml` | One additional time source: a file in `/etc/chrony/sources.d` on the Debian family, a marked block in `/etc/chrony.conf` on the Red Hat family, checked with `chronyd -p` before it is published (v1.21.0+). Existing sources stay |
 | `rsyslog-dropin.yaml` | The messages of one facility in a log file of their own: a file in `/etc/rsyslog.d` with a restart handler |
 | `logrotate-app.yaml` | A rule in `/etc/logrotate.d` for that log |
 

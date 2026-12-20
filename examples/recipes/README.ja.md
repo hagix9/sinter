@@ -30,7 +30,7 @@ v1.20.0 からのプラットフォーム共通レシピ（既存のリソース
 | ファイル | 設定するもの |
 |----------|--------------|
 | `many-directories-and-services.yaml`、`many-directories-and-services.toml` | 多数のディレクトリ、ユニットファイル、サービスを、それぞれ 1 つの一覧から作る。共通の値は 1 度だけ書き、例外だけを個別に指定する。2 つのファイルは同じレシピ |
-| `chrony-source.yaml` | 時刻の参照先を 1 つ追加する。Debian 系は `/etc/chrony/sources.d` のファイル、Red Hat 系は `/etc/chrony.conf` の目印付きブロック。既存の参照先は残る |
+| `chrony-source.yaml` | 時刻の参照先を 1 つ追加する。Debian 系は `/etc/chrony/sources.d` のファイル、Red Hat 系は `/etc/chrony.conf` の目印付きブロック（公開前に `chronyd -p` で検査、v1.21.0+）。既存の参照先は残る |
 | `rsyslog-dropin.yaml` | 1 つの facility のメッセージを専用のログに書く。`/etc/rsyslog.d` のファイルと再起動ハンドラ |
 | `logrotate-app.yaml` | そのログを回転させる `/etc/logrotate.d` の規則 |
 

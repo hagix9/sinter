@@ -179,7 +179,8 @@
         "comment_prefix": "merge: block のとき、マーカー行の先頭。#、;、//、-- のいずれか。",
         "key": "merge: key_value のとき必須。[A-Za-z0-9_.-] の 1〜128 文字。大文字と小文字を区別する。",
         "value": "merge: key_value で present のとき必須。1 行。空でもよい。前後に空白やタブを付けない。数値や真偽値は引用符で囲む。",
-        "separator": "merge: key_value のとき、Sinter が key と value の間に書く文字列。=、\" = \"、:、\": \"、空白 1 つのいずれか。"
+        "separator": "merge: key_value のとき、Sinter が key と value の間に書く文字列。=、\" = \"、:、\": \"、空白 1 つのいずれか。",
+        "validate": "v1.21.0 から。公開の前に、staging に置いた新しいファイル全体を検査するコマンド。file.validate と同じ形で、program（絶対パス）、args（リスト。{{ staged }} の位置に staging のパスが入り、無ければ末尾に付く）、timeout_seconds（1〜86400、既定 300）。終了コード 0 のときだけ公開する。内容を変える apply でだけ実行し、出力は表示しない。トンネル経由では拒否する。"
       }
     },
     "ini_file": {

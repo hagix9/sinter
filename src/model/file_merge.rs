@@ -94,7 +94,14 @@ pub(super) fn check_shape(d: &Declaration, sensitive_var_names: &BTreeSet<String
                 .is_some_and(|v| value_references_sensitive_var(v, sensitive_var_names)),
     )?;
     check_owner_group(&d.with, ctx)?;
+    check_validate(&d.with, ctx)?;
     MergeSpec::check(&d.with, ctx, true).map(|_| ())
+}
+
+/// The optional `validate` map, by the rules of `file` (DESIGN §24.6).
+fn check_validate(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+    with.get("validate")
+        .map_or(Ok(()), |v| super::validate_validate_spec(v, ctx))
 }
 
 fn check_owner_group(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
@@ -141,7 +148,8 @@ pub(super) fn freeze_fields(
                 }
             })?;
         }
-        check_owner_group(&r.with, ctx)
+        check_owner_group(&r.with, ctx)?;
+        check_validate(&r.with, ctx)
     })?;
     fr.path = staged_field(stage, tol, "path", || {
         let path = static_string(&r.with, "path", scope, ctx, true, field_sensitive("path"))?;

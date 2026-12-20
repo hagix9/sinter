@@ -169,8 +169,8 @@ A request through the tunnel is refused at the request, again when the Owner
 prepares the approval and again by the runner, before any connection, and a
 signed approval does not lift the refusal. Refused through the tunnel:
 
-- `command` resources and any `validate` on `file` or `template` (it runs a
-  program on the target);
+- `command` resources and any `validate` on `file`, `template` or
+  `file_merge` (it runs a program on the target);
 - `env` on `package`, `dnf_module` or a recipe (it reaches the root package
   manager);
 - setuid / setgid modes on `file`, `template` or `directory`;
