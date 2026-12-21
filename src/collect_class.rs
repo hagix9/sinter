@@ -2592,4 +2592,47 @@ mod public_material_tests {
         .replace('\n', "\r\n");
         assert!(is_public_key_material(chain.as_bytes()));
     }
+
+    /// v1.21.1 R1 (P1-F03): nesting deeper than the analysis follows is not
+    /// public (safe side), even with no key in it; the same certificate with
+    /// shallow nesting in the same place is public (control).
+    #[test]
+    fn nesting_beyond_the_analysis_limit_is_not_public() {
+        let alg = seq(&[tlv(0x06, &[0x2b, 0x65, 0x70])]);
+        let sig = tlv(0x03, &[0, 1, 2, 3]);
+        let cn = seq(&[tlv(
+            0x31,
+            &seq(&[
+                tlv(0x06, &[0x55, 0x04, 0x03]),
+                tlv(0x0c, b"sinter-synthetic-test"),
+            ]),
+        )]);
+        let nested = |n: usize| {
+            let mut v = tlv(0x0c, b"x");
+            for _ in 0..n {
+                v = seq(&[v]);
+            }
+            v
+        };
+        let cert_with = |n: usize| {
+            let ext = seq(&[seq(&[tlv(0x06, &[0x55, 0x1d, 0x0e]), nested(n)])]);
+            let tbs = seq(&[
+                tlv(0xa0, &tlv(0x02, &[2])),
+                tlv(0x02, &[9]),
+                alg.clone(),
+                cn.clone(),
+                seq(&[tlv(0x17, b"260101000000Z"), tlv(0x17, b"360101000000Z")]),
+                cn.clone(),
+                spki(9),
+                tlv(0xa3, &ext),
+            ]);
+            seq(&[tbs, alg.clone(), sig.clone()])
+        };
+        let shallow = cert_with(2);
+        assert!(is_public_key_material(pem("CERTIFICATE", &shallow).as_bytes()));
+        assert!(public_der_material(&shallow));
+        let deep = cert_with(NESTED_MAX_DEPTH + 4);
+        assert!(!is_public_key_material(pem("CERTIFICATE", &deep).as_bytes()));
+        assert!(!public_der_material(&deep));
+    }
 }
