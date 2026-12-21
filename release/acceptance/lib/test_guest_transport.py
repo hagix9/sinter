@@ -233,7 +233,7 @@ class GuestTransport(unittest.TestCase):
         os.chmod(stub, 0o755)
 
     def test_a_client_without_knownhostscommand_gets_the_rest_of_the_contract(self):
-        # v1.21.1 R1: the run is not refused for an option the client does not have; the rest is forced
+        # The run is not refused for an option the client does not have; the rest is forced
         self.old_client()
         self.pin("lima-snvm ssh-ed25519 " + KEY_A)
         p = self.run_bash('gt_setup "lima:snvm" "%s" 120 || exit $?; printf "%%s\\n" "${GT_SSH[@]}"' % self.kh)

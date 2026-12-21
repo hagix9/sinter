@@ -7,7 +7,7 @@
 # reason.
 #
 # The former RUSTSEC-2026-0374 exception (basic-toml 0.1.10, unmaintained,
-# ignoreUntil 2027-01-31) was removed in v1.21.1: basic-toml was reached only
+# ignoreUntil 2027-01-31) was removed when basic-toml left the build: basic-toml was reached only
 # at build time through age 0.13.0 -> i18n-embed-fl / i18n-embed-impl
 # (proc-macro) -> i18n-config 0.4.8, and i18n-config is now patched
 # (vendor/i18n-config, [patch.crates-io] in Cargo.toml) to use the toml 0.8

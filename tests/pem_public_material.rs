@@ -1,4 +1,4 @@
-//! v1.21.1 G2-PEM: public certificates and public keys are ordinary
+//! G2-PEM: public certificates and public keys are ordinary
 //! configuration; private keys stay protected.
 //!
 //! Every certificate and key here is synthetic: DER built by this file with
@@ -402,8 +402,8 @@ fn backup_of_pem_with_secret_or_unknown_content_is_refused() {
     }
 }
 
-/// v1.21.1: a `*.pub` backup path is decided by its content too. Before
-/// v1.21.1 the `.pub` name alone let any content through; an SSH public key
+/// A `*.pub` backup path is decided by its content too. Before this, the
+/// `.pub` name alone let any content through; an SSH public key
 /// still passes, a private key saved under a `.pub` name is refused by plan
 /// and by apply before a store is made.
 #[test]
