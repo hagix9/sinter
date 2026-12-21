@@ -1360,8 +1360,9 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
         }
         if r.sensitive || r.derived_sensitive || r.secret.is_some() {
             out.push(format!(
-                "{}: sensitive resources and secret references are refused through the tunnel (ADR 0005 §11 M-2)",
-                id
+                "{}: sensitive resources and secret references are refused through the tunnel (ADR 0005 §11 M-2) (caused by: {})",
+                id,
+                sensitive_causes(model, r).join(", ")
             ));
             continue;
         }
@@ -1464,6 +1465,115 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
     out
 }
 
+/// At most this many attribute paths are named in one refusal; the rest are counted.
+const MAX_CAUSES: usize = 20;
+
+/// v1.21.1 R1: why a resource counts as sensitive, as attribute paths only
+/// (`content`, `env.DB_PASSWORD`, `items[2].value`): never a value, a secret
+/// reference or a variable name. Names written by the user are shown through
+/// [`crate::diff::sanitize_line`]. The judgement itself is unchanged (the
+/// resource is refused whatever this finds); when no single attribute can be
+/// named, the reason is still given in general terms.
+pub(crate) fn sensitive_causes(model: &Model, r: &FrozenResource) -> Vec<String> {
+    let names: BTreeSet<String> = model
+        .vars
+        .values()
+        .filter(|v| v.sensitive)
+        .map(|v| v.name.clone())
+        .collect();
+    let mut secret_paths = Vec::new();
+    let mut var_paths = Vec::new();
+    for (k, v) in &r.with {
+        cause_paths(
+            v,
+            &attr_seg(k, true),
+            &names,
+            &mut secret_paths,
+            &mut var_paths,
+        );
+    }
+    if r.secret.is_some() && !secret_paths.iter().any(|p| p == "content") {
+        secret_paths.insert(0, "content".to_string());
+    }
+    let mut out = Vec::new();
+    if r.sensitive {
+        out.push("sensitive: true is declared".to_string());
+    }
+    for p in &secret_paths {
+        out.push(format!("{p} is a secret reference"));
+    }
+    for p in &var_paths {
+        out.push(format!("{p} reads a sensitive variable"));
+    }
+    if let Some(w) = &r.when {
+        if crate::model::value_may_be_sensitive(&Value::Str(w.clone()), &names) {
+            out.push("when reads a sensitive variable".to_string());
+        }
+    }
+    if out.is_empty() {
+        // derived_sensitive from a place this walk does not name (a template body)
+        out.push(if r.controller_source.is_some() {
+            "the template body (source) reads a sensitive variable".to_string()
+        } else {
+            "a value of this resource is derived from a sensitive variable".to_string()
+        });
+    }
+    if out.len() > MAX_CAUSES {
+        let more = out.len() - MAX_CAUSES;
+        out.truncate(MAX_CAUSES);
+        out.push(format!("and {more} more"));
+    }
+    out
+}
+
+/// One path segment: a plain key as is, any other key quoted and sanitized.
+fn attr_seg(k: &str, first: bool) -> String {
+    let plain = !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    match (plain, first) {
+        (true, true) => k.to_string(),
+        (true, false) => format!(".{k}"),
+        (false, _) => format!("[{:?}]", crate::diff::sanitize_line(k)),
+    }
+}
+
+fn cause_paths(
+    v: &Value,
+    path: &str,
+    names: &BTreeSet<String>,
+    secret: &mut Vec<String>,
+    var: &mut Vec<String>,
+) {
+    match v {
+        Value::Map(m) if m.len() == 1 && matches!(m.get("secret"), Some(Value::Str(_))) => {
+            secret.push(path.to_string())
+        }
+        Value::Map(m) => {
+            for (k, x) in m {
+                cause_paths(
+                    x,
+                    &format!("{path}{}", attr_seg(k, false)),
+                    names,
+                    secret,
+                    var,
+                );
+            }
+        }
+        Value::List(items) => {
+            for (i, x) in items.iter().enumerate() {
+                cause_paths(x, &format!("{path}[{i}]"), names, secret, var);
+            }
+        }
+        Value::Str(_) => {
+            if crate::model::value_references_sensitive_var(v, names) {
+                var.push(path.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Refusals of a read-only plan (§11 M-4): an unknown or failed plan of a
 /// resource cannot be approved through the tunnel.
 pub fn plan_refusals(report: &crate::engine::RunReport) -> Vec<String> {
@@ -1493,6 +1603,18 @@ pub fn plan_refusals(report: &crate::engine::RunReport) -> Vec<String> {
 
 #[cfg(test)]
 mod glob_tests {
+    /// v1.21.1 R1: a key written by the user is shown escaped, never raw.
+    #[test]
+    fn r1_attribute_segments_are_escaped() {
+        assert_eq!(super::attr_seg("content", true), "content");
+        assert_eq!(super::attr_seg("DB_PASSWORD", false), ".DB_PASSWORD");
+        let s = super::attr_seg("A\u{1b}[2JB", false);
+        assert!(!s.contains('\u{1b}'), "{s:?}");
+        assert!(s.starts_with("[\"") && s.contains("x1b"), "{s}");
+        let s = super::attr_seg("a.b c", true);
+        assert!(s.starts_with('['), "{s}");
+    }
+
     use super::glob_match;
 
     #[test]

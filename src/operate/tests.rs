@@ -7914,3 +7914,101 @@ fn c1_operate_discover_and_tools_list_are_stale_and_private() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// v1.21.1 R1 (Owner instruction, item 5): a refusal for sensitivity names the
+// attribute paths that cause it, never a value, a secret reference or a
+// variable name; the refusal itself and its exit are unchanged.
+// ---------------------------------------------------------------------------
+
+const R1_CANARY: &str = "r1-synthetic-canary-value";
+
+fn r1_refusal(r: &[String], id: &str) -> String {
+    let hits: Vec<&String> = r
+        .iter()
+        .filter(|x| x.starts_with(&format!("{id}: ")) && x.contains("sensitive resources"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{:?}", r);
+    hits[0].clone()
+}
+
+fn r1_no_secret(m: &str) {
+    for s in [R1_CANARY, "secrets/pw.age", "db_pw", "tok_x", "vars."] {
+        assert!(!m.contains(s), "{s} shown: {m}");
+    }
+}
+
+#[test]
+fn r1_sensitive_refusal_names_the_attribute_paths_only() {
+    let e = env();
+    let dir = e.base.join("cli-r1-causes");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir(dir.join("secrets")).unwrap();
+    let id = crate::secrets::generate_identity();
+    let ct = crate::secrets::encrypt_to_recipients(b"synthetic", &[id.recipient]).unwrap();
+    std::fs::write(dir.join("secrets/pw.age"), ct).unwrap();
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let head = format!(
+        "version: 1\nvars:\n  db_pw: {{ value: {R1_CANARY}, sensitive: true }}\n  tok_x: {{ value: {R1_CANARY}2, sensitive: true }}\n  plain: {{ value: ok }}\nresources:\n"
+    );
+    // single: a secret reference in content
+    let m = cli_model(&dir, "a.yaml", &format!("{head}  - id: a\n    type: file\n    with:\n      path: /etc/app/a.conf\n      content: {{ secret: secrets/pw.age }}\n"));
+    let s = r1_refusal(&super::policy::refusals(&m, "web01", tp), "a");
+    assert!(
+        s.contains("(caused by: content is a secret reference)"),
+        "{s}"
+    );
+    r1_no_secret(&s);
+    // single: sensitive: true
+    let m = cli_model(&dir, "b.yaml", &format!("{head}  - id: b\n    type: file\n    sensitive: true\n    with: {{ path: /etc/app/b.conf, content: x }}\n"));
+    let s = r1_refusal(&super::policy::refusals(&m, "web01", tp), "b");
+    assert!(
+        s.contains("(caused by: sensitive: true is declared)"),
+        "{s}"
+    );
+    // multiple and nested: env entries and a list item, but not the plain one
+    let m = cli_model(&dir, "c.yaml", &format!("{head}  - id: c\n    type: package\n    with:\n      name: app\n      state: present\n      env:\n        DB_PASSWORD: \"{{{{ vars.db_pw }}}}\"\n        PLAIN: \"{{{{ vars.plain }}}}\"\n        TOKEN: \"x-{{{{ vars.tok_x }}}}\"\n"));
+    let s = r1_refusal(&super::policy::refusals(&m, "web01", tp), "c");
+    assert!(
+        s.contains("env.DB_PASSWORD reads a sensitive variable"),
+        "{s}"
+    );
+    assert!(s.contains("env.TOKEN reads a sensitive variable"), "{s}");
+    assert!(!s.contains("PLAIN"), "{s}");
+    r1_no_secret(&s);
+    // when
+    let m = cli_model(&dir, "w.yaml", &format!("{head}  - id: w\n    type: file\n    when: \"vars.db_pw == 'x'\"\n    with: {{ path: /etc/app/w.conf, content: x }}\n"));
+    let s = r1_refusal(&super::policy::refusals(&m, "web01", tp), "w");
+    assert!(s.contains("when reads a sensitive variable"), "{s}");
+    r1_no_secret(&s);
+}
+
+/// The MCP request tool carries the same text as the policy (one source),
+/// with the refusal and no request stored as before.
+#[test]
+fn r1_sensitive_refusal_reaches_mcp_unchanged_and_without_values() {
+    let recipe = format!(
+        "version: 1\nvars:\n  db_pw: {{ value: {R1_CANARY}, sensitive: true }}\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"pw={{{{ vars.db_pw }}}}\\n\"\n"
+    );
+    let e = env_with(true, "", &recipe);
+    let (st, contacts) = e.mcp_counting();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("app-conf: sensitive resources and secret references are refused"),
+        "{msg}"
+    );
+    assert!(
+        msg.contains("(caused by: content reads a sensitive variable)"),
+        "{msg}"
+    );
+    r1_no_secret(&v.to_string());
+    assert_eq!(e.requests_stored(), 0, "no request stored");
+    assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+}

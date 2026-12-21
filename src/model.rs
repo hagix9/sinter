@@ -2580,7 +2580,7 @@ fn require_static_identifier_string(s: &str, key: &str, ctx: &str, sensitive: bo
 /// (`vars.<name>`). The textual fallback covers interpolations that fail to
 /// parse — their token contents still name a sensitive source and must not
 /// be echoed into diagnostics.
-fn value_may_be_sensitive(v: &Value, sensitive_vars: &BTreeSet<String>) -> bool {
+pub(crate) fn value_may_be_sensitive(v: &Value, sensitive_vars: &BTreeSet<String>) -> bool {
     match v {
         Value::Str(s) => {
             sensitive_vars
@@ -2598,7 +2598,7 @@ fn value_may_be_sensitive(v: &Value, sensitive_vars: &BTreeSet<String>) -> bool 
     }
 }
 
-fn value_references_sensitive_var(v: &Value, sensitive_vars: &BTreeSet<String>) -> bool {
+pub(crate) fn value_references_sensitive_var(v: &Value, sensitive_vars: &BTreeSet<String>) -> bool {
     match v {
         Value::Str(s) => {
             for tok in extract_interpolation_exprs(s) {
