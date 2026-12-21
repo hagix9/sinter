@@ -17,7 +17,7 @@
 The package is extracted unchanged except for the changes below and this
 file. Removed: `Cargo.lock` (a lockfile of the package alone, ignored for a
 dependency, and it named basic-toml) and `.gitignore` (it would hide files of
-this directory from Sinter's repository). `Cargo.toml.orig` is kept as
+this directory from Sinter's repository). `README.md` (the upstream README: it carries four external badge images, which Sinter's public-image check would publish as new external image references, and no build needs it; `Cargo.toml` still names it in `readme`, which Cargo reads only when packaging). `Cargo.toml.orig` is kept as
 published (it still names basic-toml; Cargo does not read it).
 
 ## Why
