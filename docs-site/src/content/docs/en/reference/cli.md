@@ -289,7 +289,9 @@ candidate is not applied anywhere. Review it, then run `validate`, `plan` and
     metadata only.
 - Secrets fail closed: file content is taken in only when a heuristic
   positively classifies it as not secret. Always excluded: shadow/gshadow,
-  SSH keys, `*.key`, `*.pem`, `*.p12`, files not readable by others, private
+  SSH keys, `*.key`, `*.p12`, a `*.pem` file unless all it holds is public
+  certificates or public keys (from v1.21.1; before, every `*.pem`), files
+  not readable by others, private
   key blocks, credential assignments (`password = …`, `token: …`, …), long
   high-entropy tokens, crypt hashes, URLs with a password, template syntax
   (`{{`), control and Unicode format characters, invalid UTF-8, and a file whose

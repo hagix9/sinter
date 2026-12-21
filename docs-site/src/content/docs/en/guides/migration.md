@@ -145,11 +145,13 @@ sinter discover web1 --sudo \
   or written`. It cannot be combined with `--secrets-output`, `--snapshot`
   or `--procedure`.
 - Excluded and failed entries are listed on stderr by path and reason,
-  followed by one summary line counting the exclusions by reason. Known
-  limitation: the path rule classifies `*.pem` as a private key, so a
-  directory of public CA certificates (for example under `/etc/pki`) lists
-  them as `permission_missing`; use `--exclude-secret` or
-  `--allow-private-keys`.
+  followed by one summary line counting the exclusions by reason. From
+  v1.21.1 a `*.pem` or `*.der` file that holds only public certificates,
+  CRLs or public keys is collected as plain, so a directory of public CA
+  certificates (for example under `/etc/pki`) needs no permission; before,
+  the name rule listed them as `permission_missing`. A private key under
+  such a name still needs `--allow-private-keys`. `--secrets preview` reads
+  no content and still shows such files by their name.
 - The run writes the artifact `FILE.age` (mode 0600, never over an existing
   file) and its plaintext sidecar `FILE.age.meta.json` (artifact id, format,
   version, time, recipients, ciphertext SHA-256 and size; **no host, path,
@@ -196,8 +198,8 @@ automatic retry.
   `known_hosts`, `*.pub`, certificates) and the whole `.ssh` directory are
   collected with the same options. Public files need no permission; private
   keys need `--allow-private-keys` (classification fails closed: any file
-  below `.ssh` or `.gnupg` that is not a known public name, `id_*`, `*.key`,
-  `*.pem` and similar, and content that looks like a private key anywhere;
+  below `.ssh` or `.gnupg` that is not a known public name, `id_*`, `*.key`
+  and similar, and content that looks like a private key anywhere;
   see [Key detection and its boundary](#key-detection-and-its-boundary)).
 - Files inside another account's home are read **as that account**, so a
   user cannot make Sinter read something that user could not read already.
@@ -589,6 +591,14 @@ source path, the mapped target path and the content):
   `*.jks`, `*.jceks`, `*.ks`, `*.keystore`, `*.bks`, `*.bcfks`, `*.uber`,
   `*.pvk`, `*.ppk`, `*.keytab`, and the base names `keystore`, `key3.db`,
   `key4.db`, `secring.gpg`, `secring.skr`.
+- **`*.pem` and `*.der`, from v1.21.1:** unless the file is below `.ssh`,
+  `.gnupg` or a directory named `private`, or named `id_*` or like an SSH
+  host key, its content decides. It is plain only when it holds nothing but
+  public certificates (one or a chain), CRLs or public keys: PEM text with
+  LF or CRLF line ends, or one whole DER certificate, CRL or public key with
+  its full structure and no private key inside it at any depth. Anything
+  else, also an unknown or corrupt block, stays a private key. Certificates
+  are not checked for trust, expiry or signature.
 - **By content:** any armoured private key (`-----BEGIN … PRIVATE KEY-----`
   of every type, OpenSSH, PGP, the ssh.com `---- BEGIN SSH2 ENCRYPTED PRIVATE
   KEY ----`, any case, without an END line or with CRLF), PuTTY key files, age

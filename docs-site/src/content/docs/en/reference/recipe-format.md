@@ -139,10 +139,19 @@ secret:
 - the host's own secrets, with or without a resource: the shadow files and
   the SSH host private keys (so `/`, `/etc` and `/etc/ssh` are refused;
   `/etc/ssh/sshd_config` is not), and a path named like a secret
-  (`ssh_host_*`, `id_*`, a file in a `.ssh` directory, `*.key`, `*.pem`,
-  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`), except public keys (`*.pub`,
-  `authorized_keys`, `known_hosts`), a `.ssh` directory itself, and a path
+  (`ssh_host_*`, `id_*`, a file in a `.ssh` directory, `*.key`,
+  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`), except public keys
+  (`*.pub`, `authorized_keys`, `known_hosts`), a `.ssh` directory itself, and a path
   in a directory named `private` (such as `/etc/pki/tls/private`).
+- From v1.21.1 a path named `*.pem` or `*.pub` (and not refused by a rule
+  above) is decided by its content: plan and apply read the file on the
+  target before anything is copied, and it is backed up only when it holds
+  nothing but public certificates (one or a chain), CRLs, public keys or SSH
+  public keys, with LF or CRLF line ends. A private key, a certificate
+  together with its key, a corrupt or unknown block, a file that cannot be
+  read or that is not a regular file is refused. Before v1.21.1 every
+  `*.pem` was refused and every `*.pub` passed by its name. Sinter does not
+  check a certificate's trust, expiry or signature.
 
 `state: absent`, `when`, `--skip-resource` and `--skip-recipe` do not lift
 the refusal (an earlier apply may have written the secret). In a bundle, a
@@ -168,7 +177,7 @@ classify the files below a declared directory. It can miss:
   Sinter.
 
 The name rule can both refuse a public file named like a key (for example a
-CA bundle `*.pem`) and miss a secret under another name (for example a PostgreSQL `.pgpass`). Do not work around
+certificate saved as `*.key`) and miss a secret under another name (for example a PostgreSQL `.pgpass`). Do not work around
 a refusal by declaring a wider directory: the directory is copied whole, and
 any secret in it is copied in plaintext. Before declaring a backup path, make
 sure it holds no secret; keep secrets in an encrypted backup of your own.

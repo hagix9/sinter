@@ -126,9 +126,11 @@ sinter discover web1 --sudo \
   `preview: content checks run at collection; nothing was read or written` を出します。
   `--secrets-output`、`--snapshot`、`--procedure` とは併用できません。
 - 除外・失敗したエントリは stderr にパスと理由で一覧にし、最後に理由ごとの件数を
-  1 行にまとめます。既知の制限: パスの規則は `*.pem` を秘密鍵とみなすため、公開 CA 証明書の
-  ディレクトリ（`/etc/pki` の下など）は `permission_missing` として一覧に出ます。
-  `--exclude-secret` か `--allow-private-keys` を使ってください。
+  1 行にまとめます。v1.21.1 から、公開証明書・CRL・公開鍵だけを含む `*.pem` と `*.der`
+  のファイルは通常のファイルとして収集するため、公開 CA 証明書のディレクトリ（`/etc/pki`
+  の下など）に許可は要りません。それより前は、名前の規則で `permission_missing` として
+  一覧に出ていました。同じ名前の秘密鍵には、引き続き `--allow-private-keys` が必要です。
+  `--secrets preview` は内容を読まないため、こうしたファイルを名前で判定して表示します。
 - 実行すると成果物 `FILE.age`（モード 0600、既存ファイルには書かない）と平文の
   sidecar `FILE.age.meta.json`（成果物 ID、形式、版、時刻、recipient、暗号文の SHA-256
   とサイズ。**ホスト、パス、ユーザー名、平文の digest は含まない**）を書き、**暗号文の
@@ -169,7 +171,7 @@ sinter discover web1 --sudo \
 - 個別のファイル（`id_ed25519`、`authorized_keys`、`config`、`known_hosts`、`*.pub`、
   証明書）も `.ssh` ディレクトリ全体も、同じオプションで収集します。公開ファイルに許可は
   不要で、秘密鍵には `--allow-private-keys` が必要です（判定は安全側に倒します:
-  `.ssh` や `.gnupg` の下で既知の公開ファイル名でないもの、`id_*`、`*.key`、`*.pem`
+  `.ssh` や `.gnupg` の下で既知の公開ファイル名でないもの、`id_*`、`*.key`
   など、および場所を問わず秘密鍵らしい内容。[鍵の検出とその限界](#鍵の検出とその限界)
   を参照）。
 - 他のアカウントのホームにあるファイルは **そのアカウントとして** 読みます。利用者が、
@@ -515,6 +517,13 @@ Ubuntu 26.04 の `sudo` は sudo-rs なので、`--sudo` を付けた収集は�
   `*.pem`、`*.p8`、`*.pk8`、`*.der`、`*.p12`、`*.pfx`、`*.pkcs12`、`*.jks`、`*.jceks`、
   `*.ks`、`*.keystore`、`*.bks`、`*.bcfks`、`*.uber`、`*.pvk`、`*.ppk`、`*.keytab`、
   ベース名 `keystore`、`key3.db`、`key4.db`、`secring.gpg`、`secring.skr`。
+- **`*.pem` と `*.der`（v1.21.1 から）:** `.ssh`、`.gnupg`、`private` という名前の
+  ディレクトリの下にあるもの、`id_*` や SSH ホスト鍵の名前のものを除き、内容で判定
+  します。公開証明書（1 つまたはチェーン）、CRL、公開鍵だけを含む場合にだけ通常の
+  ファイルです。PEM のテキスト（改行は LF でも CRLF でも可）か、完全な構造をもち、
+  どの深さにも秘密鍵を含まない DER の証明書・CRL・公開鍵 1 つが対象です。それ以外は、
+  未知のブロックや壊れたブロックも含めて秘密鍵として扱います。証明書の信頼性、
+  有効期限、署名は検証しません。
 - **内容で判定:** あらゆる種類の armour 形式の秘密鍵（`-----BEGIN … PRIVATE KEY-----`、
   OpenSSH、PGP、ssh.com の `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----`。大文字小文字、
   END 行の有無、CRLF を問わない）、PuTTY の鍵ファイル、age と age-plugin の identity、

@@ -4,6 +4,13 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Public certificates and public keys are ordinary configuration again. Since v1.18.0 a backup path named `*.pem` was refused as a possible secret whatever it held (a regression), and plain `discover` and snapshots (since v1.15.0), encrypted collection, `restore-recipe` and the Debian / RPM conffile comparison left `.pem` files out by their name. Now the content decides for `*.pem` and `*.der` names (and for `*.pub` in a backup): a file that holds only X.509 certificates (one or a chain), CRLs, public keys or SSH public keys, with LF or CRLF line ends, is managed, backed up, discovered and collected like any other file. A private key, an encrypted private key, a certificate together with its key, a certificate request, a corrupt or unknown block, and anything that cannot be read are still refused or left out, as before. The name still wins where it says secret: a `.pem` or `.der` file under `private/`, `.ssh/` or `.gnupg/` or named like `id_*` or an SSH host key, and every `*.key`, `*.p12` or `*.pfx`, is treated as a secret whatever it holds. A binary DER file is accepted only with the full structure of a certificate, CRL or public key and with no private key inside it at any depth. Sinter does not check trust, expiry or signatures of a certificate.
+- A backup path named `*.pub` passed by its name alone; it is now checked by its content like `*.pem`, so a private key saved under a `.pub` name is refused.
+- The unmaintained `basic-toml` crate (RUSTSEC-2026-0374) is gone from the build. The `i18n-config` crate that `age` uses at build time is patched to read its configuration with the `toml` crate already in the dependency tree (`vendor/i18n-config`); `age` and the encryption are unchanged, and artifacts written by earlier versions decrypt as before. The advisory exception for it is removed.
+- Changelog of v1.21.0: the faster SSH runs are now described from what was measured instead of as a fixed 40 ms wait of every remote command (see that entry).
+
 ## [1.21.0] - 2026-12-20
 
 ### Added
@@ -12,7 +19,7 @@ All notable changes to Sinter are documented in this file.
 
 ### Changed
 
-- Runs over SSH are faster: small packets are sent at once (`TCP_NODELAY`), where each remote command used to wait about 40 ms for the target's delayed acknowledgement. Measured as medians on aarch64 virtual machines against Enterprise Linux 9 and Ubuntu 24.04: 80–96 % shorter at under 1 ms of round-trip time, 48–57 % shorter with 20 ms added. The commands, their order and their number are the same.
+- Runs over SSH are faster: small packets are sent at once (`TCP_NODELAY`). The network measurements showed waits consistent with Nagle's algorithm meeting the target's delayed acknowledgement; with `TCP_NODELAY` the waits and the run times went down in the measured environments (wording corrected in v1.21.1; the release measurements are in the v1.21.0 release notes). Measured during development as medians on aarch64 virtual machines against Enterprise Linux 9 and Ubuntu 24.04: 80–96 % shorter at under 1 ms of round-trip time, 48–57 % shorter with 20 ms added. The commands, their order and their number are the same.
 - Official recipe `chrony-source.yaml`: on the Red Hat family the new `/etc/chrony.conf` is checked with `chronyd -p -f` before it is published, instead of by a separate command after it was already in place. The recipe now needs v1.21.0.
 - Official recipe `journald-storage.yaml` uses `command` resources and `probes` now and is therefore for the plain CLI only: MCP and the tunnel refuse it, and it cannot be approved with `sinter approve`.
 - The READMEs name no release, no "What's new" and no acceptance result of one version any more; they say how to find the version, the releases, the changelog and the acceptance evidence. `release/check_versions.py` refuses a pinned current version there.
