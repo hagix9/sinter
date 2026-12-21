@@ -2,13 +2,17 @@
 # gateway/Cargo.lock, which has its own osv-scanner.toml.
 # Used by .github/workflows/advisories.yml.
 #
-# RUSTSEC-2026-0374 (basic-toml is unmaintained) is excepted for the root
-# lockfile only. basic-toml has no patched version and is reachable only at
-# build time: age 0.13.0 -> i18n-embed-fl / i18n-embed-impl (proc-macro) ->
-# i18n-config 0.4.8 -> basic-toml. It is not linked into the sinter binary and
-# Sinter does not parse TOML with it (recipes use toml 0.8). ignoreUntil is
-# exclusive: the scan fails from that date on, and the exception must then be
-# reviewed and renewed or removed.
+# No advisory is excepted. A new exception needs an IgnoredVulns table-array
+# entry with id, ignoreUntil (exclusive: the scan fails from that date on) and
+# reason.
+#
+# The former RUSTSEC-2026-0374 exception (basic-toml 0.1.10, unmaintained,
+# ignoreUntil 2027-01-31) was removed in v1.22.0: basic-toml was reached only
+# at build time through age 0.13.0 -> i18n-embed-fl / i18n-embed-impl
+# (proc-macro) -> i18n-config 0.4.8, and i18n-config is now patched
+# (vendor/i18n-config, [patch.crates-io] in Cargo.toml) to use the toml 0.8
+# already in this lockfile. No released i18n-config without basic-toml
+# existed when it was removed (latest 0.4.8).
 #
 # The former RUSTSEC-2026-0387 (crypto-bigint < 0.7.6) and RUSTSEC-2026-0620
 # (curve25519-dalek AVX-512 backend) exceptions were removed on 2026-12-02:
@@ -20,8 +24,3 @@
 # 2026-11-13: the advisory now affects only block-buffer >= 0.11.0, < 0.12.1
 # (GHSA/OSV updated 2026-10-30), and this lockfile has only block-buffer 0.10.4
 # (not affected) and 0.12.1 (fixed).
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0374"
-ignoreUntil = 2027-01-31
-reason = "basic-toml 0.1.10 is unmaintained (RustSec INFO, no patched version). It is reachable only at build time: age 0.13.0 -> i18n-embed-fl/i18n-embed-impl (proc-macro) -> i18n-config 0.4.8 -> basic-toml; it is not linked into the sinter binary and Sinter does not parse TOML with it (recipes use toml 0.8). age is pinned at =0.13.0 (latest, re-evaluated 2026-12-02 after the age update) and i18n-config 0.4.8 (latest) still requires basic-toml; cargo-i18n master has switched to toml but has not published i18n-config > 0.4.8. Re-evaluate when i18n-config > 0.4.8 is published, when age updates, a new advisory appears, at the 2027-01-24 review, or when this exception expires."

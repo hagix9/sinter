@@ -65,5 +65,12 @@ opt-level = 3
 # a signal Sinter cannot read never looks like a successful exit, and built
 # only from the bundled sources (A-D1, Owner #83 and #84). See
 # vendor/libssh2-sys/SINTER-PATCH.md.
+#
+# i18n-config 0.4.8 from crates.io (checksum 3e06b90c...), used only at build
+# time by age's i18n procedural macros, with its basic-toml dependency
+# (RUSTSEC-2026-0374, unmaintained) replaced by the toml 0.8 already in this
+# tree; age itself is not changed. Drop it when a released i18n-config without
+# basic-toml can be used. See vendor/i18n-config/SINTER-PATCH.md.
 [patch.crates-io]
 libssh2-sys = { path = "vendor/libssh2-sys" }
+i18n-config = { path = "vendor/i18n-config" }

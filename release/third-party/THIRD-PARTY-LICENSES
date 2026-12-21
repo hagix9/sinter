@@ -9,7 +9,7 @@ release/third-party/gen_third_party.py from Cargo.lock and the sources it
 pins; do not edit it by hand (release/third-party/README.md).
 
 Inputs:
-  Cargo.lock sha256 5eadaf346f53d465063a05cd05601f428400907f628113498a2669f7fdc831df (without the sinter version line)
+  Cargo.lock sha256 6e73213658ac9051004b741a177199408c56eee33ed043571055f90d2074394f (without the sinter version line)
   policy.json sha256 ac192e94e5f5e7b609085308c48a2c0959929469470e3632ff1433d868c0da41
   Rust toolchain 1.98.1 (release/local-gate/vm/builder-prepare.sh)
 
