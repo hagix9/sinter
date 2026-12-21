@@ -372,11 +372,21 @@ impl Xattrs {
     /// later restorecon skip a relabel); a replaced object simply has none,
     /// and restorecon recomputes it.
     ///
+    /// `security.restorecon_last` (exact name only; v1.21.1 R1) is the same
+    /// digest under the name libselinux used before 3.0, as `restorecon -R`
+    /// of EL 8 (libselinux 2.9) writes it, for example on `/` after an
+    /// autorelabel. It is judged exactly like `security.sehash`: accepted,
+    /// never carried over.
+    ///
     /// Every other `security.*`/`trusted.*` attribute and all POSIX/NFSv4
     /// ACL attributes remain disqualifying because they cannot be safely
     /// preserved through replacement. `user.*` attributes are preserved.
     pub fn unsafe_attr(&self) -> Option<String> {
-        self.unsafe_attr_except(&["security.selinux", "security.sehash"])
+        self.unsafe_attr_except(&[
+            "security.selinux",
+            "security.sehash",
+            "security.restorecon_last",
+        ])
     }
 
     fn unsafe_attr_except(&self, accepted: &[&str]) -> Option<String> {
@@ -8091,6 +8101,81 @@ mod tests {
         let x = Xattrs {
             attrs: [
                 ("security.sehash".to_string(), "0sAAAA".to_string()),
+                ("security.selinux".to_string(), "0sYQ==".to_string()),
+            ]
+            .into(),
+            inspected: true,
+        };
+        assert_eq!(x.unsafe_attr(), None);
+        assert_eq!(
+            x.preserved_attrs()
+                .map(|(k, _)| k.as_str())
+                .collect::<Vec<_>>(),
+            ["security.selinux"]
+        );
+    }
+
+    /// v1.21.1 R1: `security.restorecon_last` (the digest of `restorecon -R`
+    /// on EL 8, libselinux 2.9) is judged exactly like `security.sehash`;
+    /// exact name only, and it is never carried over.
+    #[test]
+    fn restorecon_last_is_judged_like_sehash() {
+        let n = 3;
+        let dirs = pc_dirs(n);
+        let good = pc_good_stat(&dirs);
+        let fs_with = |stat: &str, attrs: &str| {
+            let body = format!("# file: /d1\n{attrs}\n");
+            pc_fs(pc_getfattr_override(
+                pc_stat_override(pc_target(n), pc_out(0, stat.as_bytes(), "")),
+                pc_out(0, body.as_bytes(), ""),
+            ))
+        };
+        for attrs in [
+            "security.restorecon_last=0sAAAA\n",
+            "security.restorecon_last=0sAAAA\nsecurity.selinux=0sYQ==\nuser.note=0sYQ==\n",
+            "security.restorecon_last=0sAAAA\nsecurity.sehash=0sAAAA\n",
+        ] {
+            fs_with(&good, attrs)
+                .check_trusted_parents(&pc_path(n))
+                .unwrap_or_else(|e| panic!("{attrs}: must pass: {}", e.message));
+        }
+        // Exact name only; the value is never shown.
+        for name in [
+            "security.restorecon_last2",
+            "security.restorecon_las",
+            "security.RESTORECON_LAST",
+            "trusted.restorecon_last",
+            "security.capability",
+        ] {
+            let e = fs_with(
+                &good,
+                &format!("security.restorecon_last=0sQUJD\n{name}=0sU0VDUkVU\n"),
+            )
+            .check_trusted_parents(&pc_path(n))
+            .expect_err(&format!("{name}: refused"));
+            assert!(
+                e.message.contains("extended access metadata"),
+                "{}",
+                e.message
+            );
+            assert!(
+                !e.message.contains("U0VDUkVU") && !e.message.contains("QUJD"),
+                "{}",
+                e.message
+            );
+        }
+        // The mode rule is unchanged.
+        let bad: String = dirs
+            .iter()
+            .map(|d| pc_rec("directory", if d == "/d1" { "777" } else { "755" }, "0", d))
+            .collect();
+        fs_with(&bad, "security.restorecon_last=0sAAAA\n")
+            .check_trusted_parents(&pc_path(n))
+            .expect_err("a world-writable ancestor is refused");
+        // Not carried over to a replacement object; a file carrying it may be replaced.
+        let x = Xattrs {
+            attrs: [
+                ("security.restorecon_last".to_string(), "0sAAAA".to_string()),
                 ("security.selinux".to_string(), "0sYQ==".to_string()),
             ]
             .into(),
