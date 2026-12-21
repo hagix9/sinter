@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.21.1] - 2026-12-21
+
 ### Changed
 
 - Encrypted collection (`discover --secrets`) and the expiry fence of `password_locked` / `password_aging` work on Rocky Linux 8 and AlmaLinux 8 (x86_64) as SSH targets, measured on 8.10 with SELinux enforcing: collection, decryption, the restore recipe, restore, a second apply that changes nothing, owner, group, mode and labels, public certificates collected and private keys protected, abnormal termination, and lock and aging of synthetic accounts. Before, both were refused there as not measured. RHEL 8 is not measured and stays refused, and the released controller still needs glibc 2.34. EL 8 cannot make `$y$` (yescrypt) hashes, so that case was not run there.
@@ -12,11 +14,18 @@ All notable changes to Sinter are documented in this file.
 ### Fixed
 
 - On EL 8, a file below a directory on which `restorecon -R -D` had run was refused by `plan`, `apply` and `audit` ("carries extended access metadata"): libselinux 2.9 records its digest as `security.restorecon_last`, the older name of `security.sehash`. That exact name is now accepted like `security.sehash` (it grants no access and is not carried to a replaced file); ACLs, `trusted.*` and every other `security.*` attribute are still refused.
-
 - Public certificates and public keys are ordinary configuration again. Since v1.18.0 a backup path named `*.pem` was refused as a possible secret whatever it held (a regression), and plain `discover` and snapshots (since v1.15.0), encrypted collection, `restore-recipe` and the Debian / RPM conffile comparison left `.pem` files out by their name. Now the content decides for `*.pem` and `*.der` names (and for `*.pub` in a backup): a file that holds only X.509 certificates (one or a chain), CRLs, public keys or SSH public keys, with LF or CRLF line ends, is managed, backed up, discovered and collected like any other file. A private key, an encrypted private key, a certificate together with its key, a certificate request, a corrupt or unknown block, and anything that cannot be read are still refused or left out, as before. The name still wins where it says secret: a `.pem` or `.der` file under `private/`, `.ssh/` or `.gnupg/` or named like `id_*` or an SSH host key, and every `*.key`, `*.p12` or `*.pfx`, is treated as a secret whatever it holds. A binary DER file is accepted only with the full structure of a certificate, CRL or public key and with no private key inside it at any depth. Sinter does not check trust, expiry or signatures of a certificate.
 - A backup path named `*.pub` passed by its name alone; it is now checked by its content like `*.pem`, so a private key saved under a `.pub` name is refused.
 - The unmaintained `basic-toml` crate (RUSTSEC-2026-0374) is gone from the build. The `i18n-config` crate that `age` uses at build time is patched to read its configuration with the `toml` crate already in the dependency tree (`vendor/i18n-config`); `age` and the encryption are unchanged, and artifacts written by earlier versions decrypt as before. The advisory exception for it is removed.
 - Changelog of v1.21.0: the faster SSH runs are now described from what was measured instead of as a fixed 40 ms wait of every remote command (see that entry).
+
+### Known limitations
+
+- The released artifact is x86_64 only. Encrypted collection and the expiry fence are refused on RHEL 8 / 9 / 10 and on every other system that is not measured. Rocky Linux 8 and AlmaLinux 8 are SSH targets only: the released controller needs glibc 2.34.
+- On EL 8, `password_aging` / `password_locked` with a `$y$` (yescrypt) hash were not measured: EL 8 cannot make such hashes.
+- `journald-storage.yaml` is for the plain CLI only. If `/var/log/journal` is deleted by hand after a finished run, `audit` does not report it before the next boot.
+- A new file or directory gets the SELinux type the kernel gives it from its parent directory, as with manual work; `selinux_relabel` reports a difference from the policy default.
+- Third-party plugins: format 1 only, installed from a local file (no URL, GitHub or registry). A signature shows who published a package, not that it is safe, and plugin operations run without an OS sandbox.
 
 ## [1.21.0] - 2026-12-20
 
