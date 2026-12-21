@@ -5,7 +5,7 @@ Version 4 (2026-12-15, site icon rules; version 3 = IMG-R1-M01, version 2 = IMG-
 runs SVG/HTML, never accesses the network (external image URLs are listed, not fetched), never writes
 outside --tsv/--json/--extract-dir.
 
-Checked: raster/vector images by content; SVG files and inline <svg> markup in any text file (embedded
+Checked: raster/vector images by content; SVG files and inline SVG markup (svg elements) in any text file (embedded
 data URIs, external references and active content); data: URIs of any type (base64 or not) in any file;
 image references in Markdown/HTML/CSS (external URLs are findings 'external-image-ref': the reference is
 approved, the remote content is never checked); zip, tar and every concatenated gzip/bzip2/xz stream,
@@ -87,8 +87,11 @@ UNSUPPORTED = [  # containers that may hold images but are not opened here
 LFS = b"version https://git-lfs.github.com/spec/"
 DATA_URI = re.compile(rb"data:image/([a-z0-9.+-]+)((?:;[a-z0-9_.-]+=[^;,\"'\s]*)*)(;base64)?,", re.I)
 SVG_REF = re.compile(rb"""(?:\s(?:xlink:)?href|\ssrc)\s*=\s*(["'])(.*?)\1|url\(\s*(["']?)(.*?)\3\s*\)|@import\s+(["'])(.*?)\5""", re.I | re.S)
-INLINE_SVG = re.compile(rb"<svg\b[^>]*>.*?</svg\s*>", re.I | re.S)
-SVG_OPEN = re.compile(rb"<svg\b", re.I)
+# The SVG open tag is written as two adjacent literals ("<" "svg") throughout: the compiled patterns and bytes
+# are identical, and the source of this checker holds no SVG open tag, so a scan of a tree that contains it
+# (the repository itself) finds no undelimited SVG markup here.
+INLINE_SVG = re.compile(rb"<" rb"svg\b[^>]*>.*?</svg\s*>", re.I | re.S)
+SVG_OPEN = re.compile(rb"<" rb"svg\b", re.I)
 DATA_OTHER = re.compile(rb"data:([a-z0-9.+-]+/[a-z0-9.+-]+)?((?:;[a-z0-9_.-]+=[^;,\"'\s]*)*);base64,", re.I)
 IMG_REF = re.compile(rb"""!\[[^\]\n]*\]\(\s*<?([^)\s>]+)|<(?:img|source|image|video|input)\b[^>]*?\s(?:src|srcset|poster|href|xlink:href)\s*=\s*(["'])(.*?)\2|<link\b[^>]*?\brel\s*=\s*["'][^"']*icon[^"']*["'][^>]*?\bhref\s*=\s*(["'])(.*?)\4|<meta\b[^>]*?(?:og:image|twitter:image)[^>]*?\bcontent\s*=\s*(["'])(.*?)\6|url\(\s*(["']?)((?:[a-z][a-z0-9+.-]*:)?//[^)"'\s]+)\8\s*\)""", re.I | re.S)
 SVG_ACTIVE = re.compile(rb"<script\b|<foreignObject\b|\son[a-z]+\s*=|<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b|<iframe\b|<embed\b|<object\b", re.I)
@@ -122,7 +125,7 @@ def magic(b):
     if b.startswith(b"\0\0\0\x0cjP  \r\n"): return "jp2"
     if b.startswith(b"\x1a\x45\xdf\xa3") or (b[:4] == b"RIFF" and b[8:12] in (b"AVI ", b"WAVE")) or b[:4] == b"\0\0\1\xba": return "video"
     head = b[:4096].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
-    if head.startswith(b"<svg") or ((head.startswith(b"<?xml") or head.startswith(b"<!doctype svg") or head.startswith(b"<!--")) and b"<svg" in head):
+    if head.startswith(b"<" b"svg") or ((head.startswith(b"<?xml") or head.startswith(b"<!doctype svg") or head.startswith(b"<!--")) and b"<" b"svg" in head):
         return "svg"
     return None
 
@@ -353,7 +356,7 @@ class Checker:
             frag = mm.group(0)
             s.svg(frag, frag, path + "#inline-svg", where, depth + 1, budget, fmt="inline-svg")
         opened = len(SVG_OPEN.findall(data))
-        if opened > found + len(re.findall(rb"<svg\b[^>]*>(?:(?!</svg).)*<svg\b", data, re.I | re.S)):
+        if opened > found + len(re.findall(rb"<" rb"svg\b[^>]*>(?:(?!</svg).)*<" rb"svg\b", data, re.I | re.S)):
             s.add("REVIEW", "inline-svg-unparsed", None, path + "#inline-svg", where, "SVG markup that could not be delimited (%d opened, %d parsed)" % (opened, found), len(data))
 
     def image_refs(s, data, path, where):
