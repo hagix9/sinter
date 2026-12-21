@@ -52,17 +52,22 @@ def split_const(text, name):
         raise ValueError(f"{name}: expected one definition, found {len(found)}")
     m = found[0]
     body = m.group(2)
-    tuples = TUPLE_RE.findall(body)
-    rest = TUPLE_RE.sub("", body)
+    # Whole-line `//` comments inside the list (v1.20.0 dated the measured
+    # entries with them) are kept apart: they hold no tuple and must stay
+    # unchanged (check_pair compares them).
+    comments = re.findall(r"^[ \t]*//[^\n]*$", body, re.M)
+    code = re.sub(r"^[ \t]*//[^\n]*$", "", body, flags=re.M)
+    tuples = TUPLE_RE.findall(code)
+    rest = TUPLE_RE.sub("", code)
     if re.sub(r"[\s,]", "", rest):
         raise ValueError(f"{name}: list holds something other than string tuples")
-    return text[:m.start()] + m.group(1), tuples, m.group(3) + text[m.end():]
+    return text[:m.start()] + m.group(1), tuples, m.group(3) + text[m.end():], comments
 
 
 def check_pair(rel, name, old, new, tup, errs):
     try:
-        ob, ot, oa = split_const(old, name)
-        nb, nt, na = split_const(new, name)
+        ob, ot, oa, oc = split_const(old, name)
+        nb, nt, na, nc = split_const(new, name)
     except ValueError as e:
         errs.append(f"{rel}: {e}")
         return
@@ -73,6 +78,8 @@ def check_pair(rel, name, old, new, tup, errs):
         errs.append(f"{rel}: {name} must be the old list plus {tup} at the end; old {ot}, new {nt}")
     if ob != nb or oa != na:
         errs.append(f"{rel}: text outside the {name} list changed")
+    if oc != nc:
+        errs.append(f"{rel}: a comment inside the {name} list changed")
 
 
 def walk(d):

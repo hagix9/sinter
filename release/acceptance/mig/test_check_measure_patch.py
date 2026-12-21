@@ -93,6 +93,24 @@ class Trees(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("already measured", out)
 
+    def test_comment_lines_inside_the_list(self):
+        # v1.21.1 R1: the lists carry `//` lines that date each entry (v1.20.0).
+        cmt = '&[\n    ("rocky", "10", "aarch64"),\n    // v1.20.0 NR-12, Rocky Linux 9.9\n    ("rocky", "9", "x86_64"),\n]'
+        for root in (self.o, self.n):
+            self.w(root, "src/collect.rs", COL.replace('&[("rocky", "10", "aarch64")]', cmt))
+            self.w(root, "src/accounts.rs", ACC.replace('&[("rocky", "10", "aarch64")]', cmt))
+        add = cmt.replace("\n]", '\n    ("rocky", "8", "x86_64"),\n]')
+        self.w(self.n, "src/collect.rs", COL.replace('&[("rocky", "10", "aarch64")]', add))
+        self.w(self.n, "src/accounts.rs", ACC.replace('&[("rocky", "10", "aarch64")]', add))
+        self.assertEqual(run("trees", self.o, self.n, "rocky", "8", "x86_64")[0], 0)
+        # A changed comment, or a tuple hidden after `//` on a code line, is refused.
+        self.w(self.n, "src/collect.rs", COL.replace('&[("rocky", "10", "aarch64")]', add.replace("9.9", "9.8")))
+        rc, out = run("trees", self.o, self.n, "rocky", "8", "x86_64")
+        self.assertEqual(rc, 1)
+        self.assertIn("comment", out)
+        self.w(self.n, "src/collect.rs", COL.replace('&[("rocky", "10", "aarch64")]', add.replace('("rocky", "8", "x86_64"),', '("rocky", "8", "x86_64"), ("ubuntu", "22.04", "x86_64"), // x')))
+        self.assertEqual(run("trees", self.o, self.n, "rocky", "8", "x86_64")[0], 1)
+
 
 class Git(unittest.TestCase):
     def setUp(self):
