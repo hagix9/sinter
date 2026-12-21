@@ -11,14 +11,14 @@ description: Platform, architecture, and package-backend support matrix.
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v1.21.0) |
-| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested (RHEL 10.3 x86_64 in v1.21.0) |
+| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested (RHEL 9.9 x86_64 in v1.21.1) |
+| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested (RHEL 10.3 x86_64 in v1.21.1) |
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
 | Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8) |
 
-RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.21.0 full-scope release
+RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.21.1 full-scope release
 acceptance; other RHEL 9/10 minor releases were not individually tested.
 
 Oracle Linux is recognized as a Red Hat-family platform and uses Sinter's
@@ -27,7 +27,7 @@ Hat-family implementation, but it is not currently part of Sinter's
 real-host acceptance matrix.
 
 **Package removal (`state: absent`, since v1.8.0)** was verified at two
-depths. The v1.21.0 release acceptance removed one package (`sl` on Ubuntu,
+depths. The v1.21.1 release acceptance removed one package (`sl` on Ubuntu,
 `tree` on the Red Hat family) on all eight targets — Ubuntu 24.04/26.04,
 Rocky Linux 9/10, RHEL 9/10 and AlmaLinux 9/10 — and confirmed it with the
 native package tool. The wider cases (dependency refusal, lock contention,
@@ -45,7 +45,7 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.21.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.21.1 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
@@ -58,9 +58,9 @@ From v1.17.0 the scope follows the change impact: the full scope (every check
 on every supported target) or, when no full-scope trigger applies, a
 representative scope with a compatibility profile on AlmaLinux and RHEL.
 
-The v1.21.0 release passed the Linux x86_64 validation gate and was then
+The v1.21.1 release passed the Linux x86_64 validation gate and was then
 acceptance-tested as its exact release artifact
-(`sinter-v1.21.0-linux-x86_64.tar.gz`) with the **full scope**: 112 checks on
+(`sinter-v1.21.1-linux-x86_64.tar.gz`) with the **full scope**: 112 checks on
 each of all eight supported targets, each on a fresh local x86_64 KVM virtual
 machine (native hardware virtualization, not emulation). The artifact and
 executable SHA-256 were re-verified on every target. Totals: **896 checks,
@@ -69,7 +69,7 @@ applicable is never counted as passed**; each not-applicable check is listed
 in the acceptance manifest with its pinned applicability reason and proof
 line.
 
-| Target | v1.21.0 release acceptance | Not applicable (recorded reasons) |
+| Target | v1.21.1 release acceptance | Not applicable (recorded reasons) |
 |--------|----------------------------|-----------------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 106 of 112 passed | 6 (NetworkManager not installed; not a DNF host for the four PostgreSQL checks and kernel-core multiversion) |
 | Ubuntu 26.04.1 LTS x86_64 | 106 of 112 passed | 6 (same reasons) |
@@ -80,7 +80,7 @@ line.
 | AlmaLinux 9.9 x86_64 | 111 of 112 passed | 1 (single installed `kernel-core` version) |
 | AlmaLinux 10.3 x86_64 | 111 of 112 passed | 1 (no DNF module streams) |
 
-RHEL 9 and RHEL 10 were run in v1.21.0 (as in v1.20.0) on RHEL 9.9 and RHEL 10.3 x86_64.
+RHEL 9 and RHEL 10 were run in v1.21.1 (as in v1.20.0 and v1.21.0) on RHEL 9.9 and RHEL 10.3 x86_64.
 This confirms those two targets within the full-scope release acceptance;
 it does not individually verify other RHEL 9/10 minor releases. Earlier
 v1.17.0, v1.17.1, v1.18.0 and v1.18.1 ran six targets on local virtual
@@ -102,8 +102,8 @@ protocols and the built-in Skills, the `timeout_seconds` value of `package`
 (validation only), several installed `kernel-core` versions, and SSH
 observation batching in `plan` and `audit`. The per-target results, the
 checks that were not applicable and why, and the release manifest are in the
-[v1.21.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.21.0)
-and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.0/acceptance-manifest.json).
+[v1.21.1 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.21.1)
+and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.1/acceptance-manifest.json).
 
 ### SSH performance in v1.21.0
 
@@ -134,7 +134,7 @@ of remote commands. The figures in the
 48–57 % shorter) were measured earlier, during development, on aarch64 virtual
 machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artifact.
 
-**Known limitations of v1.21.0:**
+**Known limitations of v1.21.1:**
 
 - **Platform:** the released artifact is Linux x86_64 only. aarch64 is not
   released and was not tested with the release artifact.
@@ -170,9 +170,12 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **Other official recipes** (`many-directories-and-services`, `rsyslog-dropin`,
   `logrotate-app`) were measured for v1.20.0 (with the release artifact on RHEL and
   AlmaLinux 9 / 10, with a development build on Ubuntu and Rocky Linux), not again
-  for v1.21.0.
+  for v1.21.0 or v1.21.1.
+- **Certificates and public keys:** from v1.21.1 Sinter decides from the content whether
+  a `*.pem` or `*.der` file is public (certificates, chains, CRLs, public keys) or secret.
+  It does not check trust, expiry or signatures.
 - **ChatGPT through Secure MCP Tunnel** did not complete its formal acceptance
-  test (HOLD / NOT-RUN; not a PASS) and is not verified end to end. Treat it as
+  test (HOLD / NOT-RUN; not a PASS; for v1.21.1 under an exception for that version only) and is not verified end to end. Treat it as
   a preview in an isolated, single-owner setup.
 - **Third-party plugins** rely on trusted publishers: a valid signature shows
   who published the files, not that they are safe, and `observe` is not an OS
@@ -197,8 +200,12 @@ firewalld 0.2.0 plugin without applying its rules, and it does not exercise
 directory name, the recipe search below `recipe_paths`, the `inventory.*`
 names) or in v1.10.0 (selectors, inventory detection, the project file,
 several variables files, the backup store, partial runs); see the
-[v1.21.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.21.0).
+[v1.21.1 release notes](https://github.com/hagix9/sinter/releases/tag/v1.21.1).
 
+Sinter v1.21.0 passed the same eight-target full-scope
+acceptance with the same counts (877 of 896 checks passed, 0 failed, 19 not applicable;
+[v1.21.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.21.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.0/acceptance-manifest.json)).
 Sinter v1.20.0 passed the same eight-target full-scope
 acceptance with the same counts (877 of 896 checks passed, 0 failed, 19 not applicable;
 [v1.20.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.20.0) and its

@@ -11,21 +11,21 @@ description: プラットフォーム、アーキテクチャ、パッケージ�
 | Ubuntu 26.04 LTS | amd64 | apt | サポート、受入検証済み |
 | Rocky Linux 9 | x86_64 | dnf | サポート、受入検証済み |
 | Rocky Linux 10 | x86_64 | dnf | サポート、受入検証済み |
-| RHEL 9 | x86_64 | dnf | サポート、受入検証済み（v1.21.0 で RHEL 9.9 x86_64） |
-| RHEL 10 | x86_64 | dnf | サポート、受入検証済み（v1.21.0 で RHEL 10.3 x86_64） |
+| RHEL 9 | x86_64 | dnf | サポート、受入検証済み（v1.21.1 で RHEL 9.9 x86_64） |
+| RHEL 10 | x86_64 | dnf | サポート、受入検証済み（v1.21.1 で RHEL 10.3 x86_64） |
 | AlmaLinux 9 | x86_64 | dnf | サポート、受入検証済み |
 | AlmaLinux 10 | x86_64 | dnf | サポート、受入検証済み |
 | Oracle Linux | x86_64 | dnf | 互換性見込み — 受入検証は未実施 |
 | Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定） |
 
-RHEL 9.9 と RHEL 10.3 の x86_64 は v1.21.0 の full 受入に合格しました。
+RHEL 9.9 と RHEL 10.3 の x86_64 は v1.21.1 の full 受入に合格しました。
 他の RHEL 9/10 のマイナーリリースを個別に検証したものではありません。
 
 Oracle LinuxはRHEL系platformとして認識され、SinterのDNF backendを
 使用します。対応するRHEL系実装と互換性があると見込まれますが、現在
 Sinterの実ホスト受入マトリクスには含まれていません。
 
-**パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.21.0 の
+**パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.21.1 の
 リリース受入では、8 ターゲットすべて — Ubuntu 24.04/26.04、Rocky Linux 9/10、RHEL 9/10、
 AlmaLinux 9/10 — で 1 つのパッケージ（Ubuntu は `sl`、RHEL 系は `tree`）を削除し、
 ネイティブのパッケージツールで確認しました。より広いケース（依存による拒否、ロック競合、
@@ -41,7 +41,7 @@ RHEL系ターゲットでは、標準的に構成されたDNFリポジトリが�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.21.0 では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.21.1 では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
@@ -52,8 +52,8 @@ v1.17.0 からは、変更の影響に応じて範囲を決めます。full の�
 すべてのチェック）か、full が必要な条件に当たらない場合は、AlmaLinux と RHEL を互換
 プロファイルで行う代表受入です。
 
-Sinter v1.21.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
-（`sinter-v1.21.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
+Sinter v1.21.1 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
+（`sinter-v1.21.1-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
 8 ターゲットすべてで 112 チェックずつを実行し、各ターゲットは新しいローカルの
 x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化であり、エミュレーションでは
 ありません）で検証しました。成果物と実行ファイルの SHA-256 は全ターゲットで再確認しました。
@@ -61,7 +61,7 @@ x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化で�
 **対象外（not applicable）は合格として数えません。** 各対象外チェックは、固定された
 適用可否表の理由と証明行とともに受入 manifest に記録されています。
 
-| ターゲット | v1.21.0 のリリース受入 | 対象外（記録された理由） |
+| ターゲット | v1.21.1 のリリース受入 | 対象外（記録された理由） |
 |------------|------------------------|--------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 112 中 106 通過 | 6（NetworkManager 未導入、DNF ホストでないための PostgreSQL 4 件と kernel-core 複数版） |
 | Ubuntu 26.04.1 LTS x86_64 | 112 中 106 通過 | 6（同じ理由） |
@@ -72,7 +72,7 @@ x86_64 KVM 仮想マシン（ハードウェアによる native の仮想化で�
 | AlmaLinux 9.9 x86_64 | 112 中 111 通過 | 1（`kernel-core` が単一版） |
 | AlmaLinux 10.3 x86_64 | 112 中 111 通過 | 1（DNF module stream なし） |
 
-RHEL 9 と RHEL 10 は v1.21.0 でも（v1.20.0 と同じく）RHEL 9.9 と RHEL 10.3 の x86_64 で実行しました。
+RHEL 9 と RHEL 10 は v1.21.1 でも（v1.20.0、v1.21.0 と同じく）RHEL 9.9 と RHEL 10.3 の x86_64 で実行しました。
 これは full 受入におけるこの 2 ターゲットの結果を確認するものであり、他の RHEL 9/10 の
 マイナーリリースを個別に検証したものではありません。以前の v1.17.0、v1.17.1、v1.18.0、
 v1.18.1 はローカルの仮想マシンで 6 ターゲットに実行し、RHEL 9 と RHEL 10 は書面の
@@ -90,8 +90,8 @@ firewalld 0.3.0、非活性の `nm_connection` プロファイル、`sinter disc
 プロトコルと組み込みの Skills による stdio 上の `sinter mcp`、`package` の
 `timeout_seconds` の値（検証のみ）、複数版の `kernel-core`、`plan` と `audit` の SSH 観測の
 バッチ化）を加えたものです。ターゲットごとの結果、対象外のチェックとその理由、リリース
-manifest は [v1.21.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.21.0)と
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.0/acceptance-manifest.json)
+manifest は [v1.21.1 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.21.1)と
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.1/acceptance-manifest.json)
 にあります。
 
 ### v1.21.0 の SSH の性能
@@ -119,7 +119,7 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 それより前に開発中に、Enterprise Linux 9 と Ubuntu 24.04 の aarch64 の仮想マシンで測ったもので、
 リリース成果物の値ではありません。
 
-**v1.21.0 の既知の制限:**
+**v1.21.1 の既知の制限:**
 
 - **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 はリリースしておらず、
   リリース成果物では試験していません。
@@ -149,9 +149,11 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
   拒否します。
 - **ほかの公式レシピ**（`many-directories-and-services`、`rsyslog-dropin`、`logrotate-app`）は
   v1.20.0 で実測したもので（RHEL と AlmaLinux の 9 / 10 はリリース成果物、Ubuntu と Rocky Linux は
-  開発版）、v1.21.0 では実測し直していません。
+  開発版）、v1.21.0 と v1.21.1 では実測し直していません。
+- **証明書と公開鍵:** v1.21.1 から、`*.pem`・`*.der` のファイルが公開情報（証明書、チェーン、CRL、
+  公開鍵）か秘密かを内容で判定します。証明書の信頼・期限・署名は検査しません。
 - **Secure MCP Tunnel 経由の ChatGPT 接続**は、正式な受入試験を完了しておらず（HOLD / NOT-RUN で
-  あり、PASS ではありません）、端から端までの動作は未確認です。隔離した、所有者 1 人の環境での
+  あり、PASS ではありません。v1.21.1 ではこの版に限った例外です）、端から端までの動作は未確認です。隔離した、所有者 1 人の環境での
   プレビューとして扱ってください。
 - **第三者の plugin** は、信頼した公開者に依存します。有効な署名が示すのは公開者だけで、安全性では
   ありません。`observe` は OS サンドボックスではありません。NFSv4、MDM 管理、Windows の ACL は
@@ -173,8 +175,10 @@ source のネットワーク）にだけです。firewalld 0.2.0 plugin は inst
 （ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、`inventory.*` の名前）、
 v1.10.0 で追加された機能（selector、inventory の自動検出、project file、複数の variables
 file、backup store、partial run）は実行していません
-（[v1.21.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.21.0)参照）。
+（[v1.21.1 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.21.1)参照）。
 
+Sinter v1.21.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの
+うち 877 が通過、失敗 0、対象外 19。[v1.21.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.21.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.0/acceptance-manifest.json)）。
 Sinter v1.20.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの
 うち 877 が通過、失敗 0、対象外 19。[v1.20.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.20.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.20.0/acceptance-manifest.json)）。
 Sinter v1.19.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの
