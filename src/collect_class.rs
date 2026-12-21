@@ -2629,10 +2629,14 @@ mod public_material_tests {
             seq(&[tbs, alg.clone(), sig.clone()])
         };
         let shallow = cert_with(2);
-        assert!(is_public_key_material(pem("CERTIFICATE", &shallow).as_bytes()));
+        assert!(is_public_key_material(
+            pem("CERTIFICATE", &shallow).as_bytes()
+        ));
         assert!(public_der_material(&shallow));
         let deep = cert_with(NESTED_MAX_DEPTH + 4);
-        assert!(!is_public_key_material(pem("CERTIFICATE", &deep).as_bytes()));
+        assert!(!is_public_key_material(
+            pem("CERTIFICATE", &deep).as_bytes()
+        ));
         assert!(!public_der_material(&deep));
     }
 }
