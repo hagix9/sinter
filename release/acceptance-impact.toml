@@ -366,3 +366,9 @@ areas = ["core", "pkg-dnf", "pkg-apt", "service"]
 [[path]]
 globs = ["Cargo.lock"]
 areas = ["deps"]
+
+[[path]]
+# vendored crates patched through [patch.crates-io] (v1.21.1: i18n-config without
+# basic-toml); a build dependency like Cargo.lock, so the same area
+globs = ["vendor/**"]
+areas = ["deps"]
