@@ -16,7 +16,7 @@ description: プラットフォーム、アーキテクチャ、パッケージ�
 | AlmaLinux 9 | x86_64 | dnf | サポート、受入検証済み |
 | AlmaLinux 10 | x86_64 | dnf | サポート、受入検証済み |
 | Oracle Linux | x86_64 | dnf | 互換性見込み — 受入検証は未実施 |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外） |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定） |
 
 RHEL 9.9 と RHEL 10.3 の x86_64 は v1.21.0 の full 受入に合格しました。
 他の RHEL 9/10 のマイナーリリースを個別に検証したものではありません。
@@ -140,8 +140,9 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
   `remote command timed out …` または `SSH operation deadline exceeded` のどちらかです（v1.20.0 も同じ）。
   どちらも制限時間内に終了コード 6（結果不明）で終わります。文言には依存しないでください。
 - **暗号化収集**（`discover --secrets`）と `password_locked` / `password_aging` の期限フェンスは、
-  x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。未測定の
-  **RHEL 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
+  x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。v1.21.1 からは
+  SSH の接続先として Rocky Linux 8 と AlmaLinux 8 でも使えます（8.10 で実測）。未測定の
+  **RHEL 8 / 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
 - **Red Hat 系のパッケージの照会:** `package-config` と `discover` のパッケージ一覧は、どの
   プラットフォームでも拒否のままです。
 - **nginx plugin 0.1.1** を x86_64 で実測したのは Rocky Linux 10 だけで、ほかの x86_64 の OS では

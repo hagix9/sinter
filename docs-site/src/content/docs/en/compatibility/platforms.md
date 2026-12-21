@@ -16,7 +16,7 @@ description: Platform, architecture, and package-backend support matrix.
 | AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8) |
 
 RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.21.0 full-scope release
 acceptance; other RHEL 9/10 minor releases were not individually tested.
@@ -160,7 +160,8 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   not depend on the wording.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
   `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
-  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. They are **refused on RHEL 9 / 10**,
+  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04, and from v1.21.1 on Rocky Linux 8 and
+  AlmaLinux 8 as SSH targets (8.10 measured). They are **refused on RHEL 8 / 9 / 10**,
   which is not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
 - **Red Hat family package queries:** `package-config` and the package list of
   `discover` stay refused on every platform.

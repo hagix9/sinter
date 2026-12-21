@@ -271,8 +271,9 @@ Rocky Linux 10（OpenSSH 9.9）は `sshd` を再起動するまで古い鍵を�
 明示したホスト鍵の収集と、元のパスへの同じホストの復旧（`plan`、`apply`、`audit`、
 2 回目の `apply`。記録された指紋と一致する machine id を使用）。鍵、モード、所有者、
 SELinux のコンテキストは変わりませんでした。このホストの `/etc/ssh` には
-`security.sehash`（`restorecon` が記録する digest）が付いています。親ディレクトリの
-検査はこの属性と SELinux のラベルを名前の完全一致に限って信頼し、ACL、`trusted.*`、
+`security.sehash`（`restorecon` が記録する digest）が付いています。EL 8 の `restorecon -R -D`
+は同じ digest を `security.restorecon_last` として記録し、v1.21.1 からは同じ扱いです。親ディレクトリの
+検査はこれらの属性と SELinux のラベルを名前の完全一致に限って信頼し、ACL、`trusted.*`、
 その他の `security.*` 属性は引き続き拒否します。machine id 不一致に
 よる拒否は、このホストで合成した machine id を使って確認しました。
 
@@ -328,7 +329,7 @@ Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04）。再構築し�
   接続して復元するか、コンソールで `chpasswd -e`、`usermod -L`、`chage` を使って設定して
   ください。
 - `password_locked` と `password_aging` を適用するのは、`chage` / `usermod -L` の形を
-  実測した OS だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04）。それ以外ではそのユーザーを
+  実測した OS だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外））。それ以外ではそのユーザーを
   拒否し、ハッシュも適用しません（ロックや失効を落とした復元はログインできる範囲を
   広げてしまうためです）。
 - `/etc/shadow` を直接書き換えることはありません。復元は `user` リソースと OS の
@@ -498,7 +499,8 @@ apply でも 2 回目以降でも、ファイルがすでに存在するかど�
 対応するターゲットは [対応プラットフォーム](/ja/compatibility/platforms/) のとおりで、
 コントローラは macOS も使えます。この機能を実機（ネイティブ仮想化）で実測したのは、
 **Rocky Linux 10（aarch64）**（v1.18.0）と、v1.20.0 からの **x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04**
-（2026-12-19）です。Ubuntu は完全なバージョンで、ほかはメジャーバージョンで照合します。暗号化収集
+（2026-12-19）、v1.21.1 からの **x86_64 の Rocky Linux 8.10 と AlmaLinux 8.10**（Hyper-V、SELinux enforcing、2026-12-21。
+SSH の接続先として。公開版のコントローラは glibc 2.34 が必要で、RHEL 8 は未測定）です。Ubuntu は完全なバージョンで、ほかはメジャーバージョンで照合します。暗号化収集
 （`--secrets preview|encrypt`）と、`password_locked` / `password_aging` の期限フェンスは、
 どのコマンドを実行するよりも前に、ターゲットの OS ID、メジャーバージョン、アーキテクチャを
 実測済みの一覧と照合し、それ以外では拒否します（`… has not been measured for this

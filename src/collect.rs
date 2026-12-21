@@ -429,6 +429,10 @@ pub(crate) const COLLECT_MEASURED: &[(&str, &str, &str)] = &[
     ("rocky", "9", "x86_64"),
     // v1.20.0 NR-12, 2026-12-19, AlmaLinux 9.9 ($y$ hashes stay refused on EL 9)
     ("almalinux", "9", "x86_64"),
+    // v1.21.1 R1, 2026-12-21, Rocky Linux 8.10 (Hyper-V); RHEL 8 is not measured and stays refused
+    ("rocky", "8", "x86_64"),
+    // v1.21.1 R1, 2026-12-21, AlmaLinux 8.10 (Hyper-V)
+    ("almalinux", "8", "x86_64"),
 ];
 
 /// The measured environments of `measured` for a message, derived from the

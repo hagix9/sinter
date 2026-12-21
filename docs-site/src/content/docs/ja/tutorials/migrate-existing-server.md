@@ -33,7 +33,7 @@ discover は読み取り専用の接続で動き、plan も apply も実行し�
   除外され、パスと理由だけが表示されます。これらは別の方法で移してください。
 - 秘密情報を暗号化して収集する機能（`discover --secrets encrypt`、v1.18.0 の MIG-E）は、
   **v1.19.0 までの linux-x86_64 版では、どの対応 OS でも拒否されます**。v1.20.0 からは
-  実機で測定した OS（Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04）で使えます。このチュートリアルでは使いません。詳しくは
+  実機で測定した OS（Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04。v1.21.1 からは SSH の接続先として Rocky Linux 8 と AlmaLinux 8 も）で使えます。このチュートリアルでは使いません。詳しくは
   [移行と復旧](/ja/guides/migration/) を参照してください。
 - `--profile unit-config` と `package-config`、`--inventory-candidate`、
   `sinter snapshot` は v1.19.0 からの機能です。`dpkg-query` と `systemctl show` の応答は、

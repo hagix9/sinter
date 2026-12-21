@@ -315,9 +315,10 @@ v1.18.0 development line): collection of an explicitly named host key, and
 same-host recovery to the original path (`plan`, `apply`, `audit` and a
 second `apply`, with the recorded fingerprint and a matching machine id);
 the key, its mode, owner and SELinux context were unchanged. On that host
-`/etc/ssh` carries `security.sehash` (the digest `restorecon` records);
-the parent-directory check trusts that attribute and the SELinux label by
-exact name only, and still refuses ACLs, `trusted.*` and every other
+`/etc/ssh` carries `security.sehash` (the digest `restorecon` records;
+`restorecon -R -D` of EL 8 records it as `security.restorecon_last`, trusted
+the same way from v1.21.1); the parent-directory check trusts these attributes
+and the SELinux label by exact name only, and still refuses ACLs, `trusted.*` and every other
 `security.*` attribute. The machine-id mismatch
 refusal was shown on that host with a synthetic machine id.
 
@@ -381,7 +382,7 @@ was refused. RHEL was not verified.
   `usermod -L` and `chage`.
 - `password_locked` and `password_aging` are applied only on operating
   systems where the `chage` / `usermod -L` forms were measured:
-  Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64.
+  Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8).
   Elsewhere the user is refused and the hash is not
   applied either (a restore that dropped the lock or expiry would widen
   login).
@@ -568,7 +569,7 @@ The supported targets stay those of
 [Supported Platforms](/en/compatibility/platforms/); the controller may also be
 macOS. For this feature these were measured on real hosts (native
 virtualization): **Rocky Linux 10 on aarch64** (v1.18.0) and, from v1.20.0,
-**Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64** (2026-12-19).
+**Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64** (2026-12-19), and from v1.21.1 **Rocky Linux 8.10 and AlmaLinux 8.10 on x86_64** (Hyper-V, SELinux enforcing, 2026-12-21; as SSH targets: the released controller needs glibc 2.34, and RHEL 8 is not measured).
 Ubuntu is admitted by its full version, the others by the major version. Encrypted collection (`--secrets preview|encrypt`) and the
 expiry fence of `password_locked` / `password_aging` check the target's OS
 id, major version and architecture against the measured list before any of

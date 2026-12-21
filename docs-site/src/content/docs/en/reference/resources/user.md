@@ -56,7 +56,7 @@ never changed and never audited.
 | `system` | no | boolean | `false` | Create a system user (`useradd --system`). Create-time only; never audited or changed later. |
 | `password_hash` | no | `{ secret: <path> }` | unmanaged | The password **hash** (not the password), kept as an encrypted secret. See [Password hash](#password-hash). |
 | `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+.* Requires `password_hash`. `true`: the account ends locked; Sinter never unlocks an account. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
-| `password_aging` | no | map | unmanaged | *v1.18.0+.* Requires `password_hash`. Shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `password_aging` | no | map | unmanaged | *v1.18.0+.* Requires `password_hash`. Shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8). See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
 
 Unknown fields are schema errors. There are no plaintext password, SSH key, `move_home`, `remove_home`, `force` or `non_unique` fields:
 those are not part of this resource.

@@ -425,6 +425,13 @@ not complete; the operate policy is the reference. The
 compares the plain CLI, local approvals, MCP and the tunnel feature by
 feature.
 
+From v1.21.1 a refusal of a sensitive resource names its causes as attribute
+paths, for example `(caused by: content is a secret reference, env.DB_PASSWORD
+reads a sensitive variable)`. It never shows a value, a secret reference or the
+name of a sensitive variable; a key with unusual characters is shown quoted and
+escaped. The refusal and its exit code are unchanged, and the request tool, the
+approver and the runner give the same text.
+
 Not implemented: approving on another machine (`sinter approve --export`,
 `--review`, `--import`), several recipes in one request (request a bundle
 recipe by recipe), `--continue-from`, `sinter runs kill`, signed ledger

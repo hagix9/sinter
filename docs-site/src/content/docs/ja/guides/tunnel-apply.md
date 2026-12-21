@@ -413,6 +413,12 @@ plan に `when` のエラーがある依頼（plan の後、依頼を保存す�
 承認、MCP、tunnel の機能ごとの違いは [レシピの形式](/ja/reference/recipe-format/#v1180-の機能を使える場所) の
 「v1.18.0 の機能を使える場所」にまとめています。
 
+v1.21.1 からは、機微なリソースを拒否したときに、原因を属性のパスで示します。たとえば
+`(caused by: content is a secret reference, env.DB_PASSWORD reads a sensitive variable)` です。
+値、秘密の参照、sensitive な変数の名前は表示しません。通常と違う文字を含むキーは、引用符で囲み
+エスケープして表示します。拒否そのものと終了コードは変わらず、依頼ツール、承認者、runner は
+同じ文言を返します。
+
 実装していないもの: 別のマシンでの承認（`sinter approve --export`、`--review`、
 `--import`）、1 つの依頼での複数レシピ（bundle はレシピごとに依頼）、
 `--continue-from`、`sinter runs kill`、署名付きの ledger チェックポイント。理由と
