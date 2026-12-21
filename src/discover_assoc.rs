@@ -24,8 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value as J};
 
 use super::{
-    exit_of, ok_text, secret_name, sha256, valid_include_path, valid_package_name, CollectorRun,
-    Discovery, MAX_FILE,
+    content_decides_name, exit_of, ok_text, secret_name, sha256, valid_include_path,
+    valid_package_name, CollectorRun, Discovery, MAX_FILE,
 };
 use crate::engine::Engine;
 use crate::executor::Completion;
@@ -641,7 +641,9 @@ impl Engine {
         md5: &str,
     ) -> Compared {
         let un = |s: &str| Compared::Unconfirmed(format!("{}: not compared", s));
-        if secret_name(path) {
+        // v1.21.1 G2-PEM: a `.pem` / `*.pub` name is read and compared only
+        // when its whole content is public certificates or public keys.
+        if secret_name(path) && !content_decides_name(path) {
             return un("secret-bearing name");
         }
         if cache.compared.len() >= MAX_CONFFILES {
@@ -695,6 +697,11 @@ impl Engine {
         });
         if !same_file || bytes.len() as u64 != st1.size {
             return un("changed while it was read");
+        }
+        if secret_name(path) && !crate::collect_class::is_public_key_material(&bytes) {
+            return un(
+                "secret-bearing name (its content is not only public certificates or public keys)",
+            );
         }
         if super::md5::md5_hex(&bytes) == md5 {
             Compared::Same

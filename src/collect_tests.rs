@@ -3131,3 +3131,88 @@ fn f_b2_1_forbidden_objects_replaced_around_the_split_check_are_refused() {
     assert!(a.data.contains_key(p));
     assert!(a.data.contains_key("/etc/ssh/ssh_host_ed25519_key"));
 }
+
+/// v1.21.1 G2-PEM: in encrypted collection a `.pem` / `.der` name is decided
+/// by its content. A public certificate (PEM, CRLF PEM, binary DER) is plain
+/// without `--allow-private-keys`; a private key, a certificate with its key,
+/// an empty or unknown content keeps the private-key class and is excluded;
+/// a `private` directory keeps the name rule. No key body reaches an output.
+#[test]
+fn pem_and_der_names_are_classed_by_content() {
+    use crate::collect_class::pem_fixtures::{cert, pem};
+    let (g, r, _d, out) = setup();
+    let c = pem("CERTIFICATE", &cert(1));
+    let key = "-----BEGIN PRIVATE KEY-----\nsinter-synthetic-test\n-----END PRIVATE KEY-----\n";
+    let mut t = host()
+        .with_fs_dir("/etc/pki")
+        .with_fs_dir("/etc/pki/certs")
+        .with_fs_dir("/etc/pki/private");
+    {
+        let fs = t.fs.as_mut().unwrap();
+        fs.put_file("/etc/pki/certs/site.pem", c.as_bytes(), 0o644, 0, 0);
+        fs.put_file(
+            "/etc/pki/certs/crlf.pem",
+            c.replace('\n', "\r\n").as_bytes(),
+            0o644,
+            0,
+            0,
+        );
+        fs.put_file("/etc/pki/certs/site.der", &cert(2), 0o644, 0, 0);
+        fs.put_file("/etc/pki/certs/key.pem", key.as_bytes(), 0o600, 0, 0);
+        fs.put_file(
+            "/etc/pki/certs/mixed.pem",
+            format!("{c}{key}").as_bytes(),
+            0o600,
+            0,
+            0,
+        );
+        fs.put_file("/etc/pki/certs/empty.pem", b"", 0o644, 0, 0);
+        fs.put_file(
+            "/etc/pki/certs/junk.der",
+            b"\x30\x03\x02\x01\x00",
+            0o644,
+            0,
+            0,
+        );
+        fs.put_file("/etc/pki/private/ca.pem", c.as_bytes(), 0o644, 0, 0);
+    }
+    let cfg = config(&["/etc/pki"], &[], &out, &r);
+    let res = run(t.clone(), &cfg);
+    no_leak(&res);
+    let o = res.result.unwrap();
+    assert_eq!(o.exit, 0, "{:?}", o.notes);
+    let a = open(&out, &g);
+    for p in [
+        "/etc/pki/certs/site.pem",
+        "/etc/pki/certs/crlf.pem",
+        "/etc/pki/certs/site.der",
+    ] {
+        assert!(a.data.contains_key(p), "{p} not collected");
+        let e = a.entries.iter().find(|e| e.path == p).unwrap();
+        assert_eq!(e.class, Class::Plain, "{p}");
+    }
+    for p in [
+        "/etc/pki/certs/key.pem",
+        "/etc/pki/certs/mixed.pem",
+        "/etc/pki/certs/empty.pem",
+        "/etc/pki/certs/junk.der",
+        "/etc/pki/private/ca.pem",
+    ] {
+        assert_eq!(reason_of(&a, p), Some(Reason::PermissionMissing), "{p}");
+        assert!(!a.data.contains_key(p), "{p} collected");
+    }
+    // An explicit private `.pem` root is no longer refused before contact; it
+    // is excluded after the read and the selection fails (exit 4).
+    let out2 = out.with_file_name("web01-pem-key.age");
+    let res = run(
+        t.clone(),
+        &config(&["/etc/pki/certs/key.pem"], &[], &out2, &r),
+    );
+    no_leak(&res);
+    assert_eq!(res.result.unwrap().exit, 4);
+    // An explicit public `.pem` root is collected without the permission.
+    let out3 = out.with_file_name("web01-pem-cert.age");
+    let res = run(t, &config(&["/etc/pki/certs/site.pem"], &[], &out3, &r));
+    assert_eq!(res.result.unwrap().exit, 0);
+    assert!(open(&out3, &g).data.contains_key("/etc/pki/certs/site.pem"));
+}

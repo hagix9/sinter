@@ -2101,3 +2101,51 @@ fn c20_a_staging_directory_that_cannot_be_removed_is_reported() {
     assert!(!err_msg(&r2).contains("could not be removed"));
     assert!(staging_left(&fx).is_empty());
 }
+
+/// v1.21.1 G2-PEM: at restore-recipe a `.pem` / `.der` file is classed by
+/// its content. A public certificate recorded as plain is restored without
+/// the private-key permission; a private key, mixed or unknown content under
+/// the same name labelled plain is refused (content and name together).
+#[test]
+fn pem_names_are_classed_by_content_at_restore() {
+    use crate::collect_class::pem_fixtures::{cert, pem};
+    let fx = fx();
+    let h = header(&fx, &["/etc/pki"]);
+    let c = pem("CERTIFICATE", &cert(1));
+    let key = "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n".to_string();
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("/etc/pki/site.pem", c.as_bytes().to_vec()),
+        ("/etc/pki/site.der", cert(2)),
+        ("/etc/pki/key.pem", key.as_bytes().to_vec()),
+        ("/etc/pki/mixed.pem", format!("{c}{key}").into_bytes()),
+        ("/etc/pki/junk.pem", b"not a certificate\n".to_vec()),
+    ];
+    let (a, sha) = artifact(&fx, "p.age", &h, |w| {
+        w.entry(&entry(0, "/etc/pki", Kind::Dir, None)).unwrap();
+        for (i, (p, b)) in files.iter().enumerate() {
+            w.entry(&entry(i as u64 + 1, p, Kind::File, Some(b.len() as u64)))
+                .unwrap();
+            w.data(b).unwrap();
+        }
+    });
+    let r = run(&fx, &args(&fx, &a, Some(&sha)));
+    assert_eq!(exit(&r), 0, "{}", err_msg(&r));
+    let y = recipe(&fx);
+    assert!(y.contains("/etc/pki/site.pem"), "{y}");
+    assert!(y.contains("/etc/pki/site.der"), "{y}");
+    for p in [
+        "/etc/pki/key.pem",
+        "/etc/pki/mixed.pem",
+        "/etc/pki/junk.pem",
+    ] {
+        assert!(!y.contains(p), "{p} in the recipe");
+    }
+    let rep = report(&fx);
+    let refused: Vec<&str> = rep["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["refused"].as_str())
+        .collect();
+    assert_eq!(refused, ["not_permitted_at_collection"; 3], "{rep}");
+}

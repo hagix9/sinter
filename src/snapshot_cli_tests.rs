@@ -1314,7 +1314,7 @@ fn diff_refuses_one_path_as_two_kinds() {
     );
 }
 
-/// v1.22.0 G2-PEM: a file at a `.pem` or `*.pub` name is accepted when its
+/// v1.21.1 G2-PEM: a file at a `.pem` or `*.pub` name is accepted when its
 /// content is only public certificates or keys (as discover takes it in),
 /// and refused otherwise, like any other secret-bearing name.
 #[test]

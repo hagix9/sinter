@@ -396,7 +396,7 @@ fn system_secret(b: &str) -> Option<&'static str> {
         );
     }
     let public = base.ends_with(".pub") || base == "authorized_keys" || base == "known_hosts";
-    // v1.22.0 G2-PEM: a declared `.pem` file itself is not refused by its
+    // v1.21.1 G2-PEM: a declared `.pem` file itself is not refused by its
     // name: plan and apply read it on the target and refuse it unless it is
     // only public certificates or public keys ([`check_backup_contents`]).
     // Its ancestors keep the name rule.
@@ -415,17 +415,17 @@ fn system_secret(b: &str) -> Option<&'static str> {
     None
 }
 
-/// A declared backup path whose secrecy its content decides (v1.22.0
+/// A declared backup path whose secrecy its content decides (v1.21.1
 /// G2-PEM): a `.pem` name (any case), which may hold a certificate or a
 /// private key. The declaration check does not refuse it by that name
 /// (the `.ssh` and `private` directory rules and the other names still
 /// apply); plan and apply read it first ([`check_backup_contents`]).
 pub(crate) fn content_checked(path: &str) -> bool {
-    path.rsplit('/')
-        .next()
-        .unwrap_or(path)
-        .to_ascii_lowercase()
-        .ends_with(".pem")
+    let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    // v1.21.1 G2-PEM: a `*.pub` name is checked by its content as well; the
+    // name alone never makes a file public (a private key saved as `.pub`
+    // is refused).
+    base.ends_with(".pem") || base.ends_with(".pub")
 }
 
 /// The content check of every [`content_checked`] backup path, read-only,
@@ -455,8 +455,9 @@ pub(crate) fn check_backup_contents(fs: &mut TargetFs, paths: &[String]) -> Resu
                 return Err(SinterError::schema(refusal(
                     p,
                     &format!(
-                        "is a .pem file whose content could not be checked ({}); only a .pem file \
-                         that holds nothing but public certificates or public keys is backed up",
+                        "is a .pem or .pub file whose content could not be checked ({}); only such \
+                         a file that holds nothing but public certificates or public keys is \
+                         backed up",
                         e.message
                     ),
                 )))
@@ -486,14 +487,15 @@ fn backup_content_verdict(fs: &mut TargetFs, path: &str) -> Result<Option<&'stat
                 Ok(None)
             } else {
                 Ok(Some(
-                    "is a .pem file that holds more than public certificates or public keys \
+                    "is a .pem or .pub file that holds more than public certificates or public keys \
                      (a private key, a certificate with its key, or content Sinter cannot \
                      classify as public)",
                 ))
             }
         }
         _ => Ok(Some(
-            "is a .pem name that is not a regular file, so its content cannot be checked",
+            "is a .pem or .pub name that is not a regular file, so its content cannot be \
+             checked",
         )),
     }
 }

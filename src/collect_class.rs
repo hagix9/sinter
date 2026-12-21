@@ -210,6 +210,53 @@ pub fn private_key_path(path: &str) -> bool {
 /// path rule of collection and of restore-recipe (MIG-R1 CA-1/CA-2): restore
 /// applies it to the recorded source path and to the mapped target path.
 pub fn path_class(path: &str) -> Class {
+    path_class_inner(path)
+}
+
+/// Extensions that name a private key only by convention and also name
+/// public certificates and keys (v1.21.1 G2-PEM): `.pem` (text) and `.der`
+/// (binary). A file whose path is a private key only because of one of them
+/// is classed by its content ([`class_from_facts`]).
+const CONTENT_DECIDED_EXTENSIONS: &[&str] = &[".pem", ".der"];
+
+/// Whether `path` is a private key path ([`private_key_path`]) only because
+/// of a [`CONTENT_DECIDED_EXTENSIONS`] extension: not below `.ssh` or
+/// `.gnupg`, not `id_*`, not a key store base name, not a host identity
+/// path, and no `private` directory component (the conventional place of
+/// TLS private keys stays a private key path whatever the content).
+pub fn content_decided_key_path(path: &str) -> bool {
+    let base = basename(path);
+    let lower = base.to_ascii_lowercase();
+    if host_identity_path(path)
+        || !CONTENT_DECIDED_EXTENSIONS
+            .iter()
+            .any(|e| lower.ends_with(e))
+        || base.starts_with("id_")
+        || KEY_BASENAMES.contains(&lower.as_str())
+    {
+        return false;
+    }
+    let comps: Vec<&str> = path.split('/').collect();
+    !comps
+        .iter()
+        .take(comps.len().saturating_sub(1))
+        .any(|c| *c == ".ssh" || *c == ".gnupg" || c.eq_ignore_ascii_case("private"))
+}
+
+/// The path class of a regular file whose content will be read before it
+/// is kept (collection, restore-recipe): [`path_class`], except that a
+/// [`content_decided_key_path`] starts as `Plain` and gets its class from
+/// its content ([`class_from_facts`]): a private key, or anything that is
+/// not only public certificates or public keys, is still a private key.
+pub fn path_class_before_content(path: &str) -> Class {
+    if content_decided_key_path(path) {
+        Class::Plain
+    } else {
+        path_class(path)
+    }
+}
+
+fn path_class_inner(path: &str) -> Class {
     if host_identity_path(path) {
         Class::HostIdentity
     } else if private_key_path(path) {
@@ -614,7 +661,7 @@ fn take_string<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
 }
 
 // ---------------------------------------------------------------------------
-// Public key material (v1.22.0 G2-PEM)
+// Public key material (v1.21.1 G2-PEM)
 // ---------------------------------------------------------------------------
 
 /// PEM labels whose blocks carry only public material: X.509 certificates
@@ -687,40 +734,231 @@ fn der_seq_children(b: &[u8]) -> Option<(Vec<DerElement<'_>>, &[u8])> {
     Some((kids, rest))
 }
 
-/// `SEQUENCE { SEQUENCE, SEQUENCE, BIT STRING }`: the outer shape of a
-/// signed X.509 object (certificate, CRL).
-fn signed_shape(kids: &[DerElement<'_>]) -> bool {
-    matches!(kids, [(0x30, _), (0x30, _), (0x03, _)])
+/// `AlgorithmIdentifier`: `SEQUENCE { OID, [parameters] }`.
+fn algorithm_identifier(v: &[u8]) -> bool {
+    matches!(der_tlv(v), Some((0x06, oid, _)) if !oid.is_empty())
 }
 
-/// The DER of one PEM block has the outer shape of its public label, and the
-/// content rules see no private key in it.
+/// A non-empty `BIT STRING` with a valid unused-bits octet.
+fn bit_string(v: &[u8]) -> bool {
+    matches!(v, [u, _, ..] if *u < 8)
+}
+
+/// `Time`: UTCTime or GeneralizedTime.
+fn time_tag(t: u8) -> bool {
+    matches!(t, 0x17 | 0x18)
+}
+
+/// `SubjectPublicKeyInfo`: `SEQUENCE { AlgorithmIdentifier, BIT STRING }`
+/// (the children of the SEQUENCE).
+fn spki_shape(kids: &[DerElement<'_>]) -> bool {
+    matches!(kids, [(0x30, alg), (0x03, bits)] if algorithm_identifier(alg) && bit_string(bits))
+}
+
+/// `TBSCertificate` (RFC 5280 §4.1): `[0] version` (optional), serial
+/// INTEGER, signature AlgorithmIdentifier, issuer Name, validity
+/// `SEQUENCE { Time, Time }`, subject Name, SubjectPublicKeyInfo, then only
+/// `[1]`, `[2]`, `[3]` in this order.
+fn tbs_certificate(v: &[u8]) -> bool {
+    let Some((kids, [])) = der_seq_children(v) else {
+        return false;
+    };
+    let mut k: &[DerElement<'_>] = &kids;
+    if let [(0xa0, _), r @ ..] = k {
+        k = r;
+    }
+    let [(0x02, serial), (0x30, alg), (0x30, _issuer), (0x30, validity), (0x30, _subject), (0x30, spki), ext @ ..] =
+        k
+    else {
+        return false;
+    };
+    let validity_ok = {
+        let mut r: &[u8] = validity;
+        let a = der_tlv(r)
+            .filter(|(t, _, _)| time_tag(*t))
+            .map(|(_, _, x)| x);
+        r = a.unwrap_or(&[0xff]);
+        a.is_some() && matches!(der_tlv(r), Some((t, _, [])) if time_tag(t))
+    };
+    let spki_ok = {
+        let mut body = Vec::new();
+        let mut r: &[u8] = spki;
+        let mut ok = true;
+        while !r.is_empty() {
+            match der_tlv(r) {
+                Some((t, val, rest)) => {
+                    body.push((t, val));
+                    r = rest;
+                }
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok && spki_shape(&body)
+    };
+    let mut last = 0u8;
+    let ext_ok = ext.iter().all(|(t, _)| {
+        let ok = matches!(*t, 0xa1..=0xa3) && *t > last;
+        last = *t;
+        ok
+    });
+    !serial.is_empty() && algorithm_identifier(alg) && validity_ok && spki_ok && ext_ok
+}
+
+/// `TBSCertList` (RFC 5280 §5.1): version INTEGER (optional), signature
+/// AlgorithmIdentifier, issuer Name, thisUpdate Time, nextUpdate Time
+/// (optional), revokedCertificates SEQUENCE (optional), `[0]` extensions
+/// (optional), in this order.
+fn tbs_cert_list(v: &[u8]) -> bool {
+    let Some((kids, [])) = der_seq_children(v) else {
+        return false;
+    };
+    let mut k: &[DerElement<'_>] = &kids;
+    if let [(0x02, _), r @ ..] = k {
+        k = r;
+    }
+    let [(0x30, alg), (0x30, _issuer), (t, _), rest @ ..] = k else {
+        return false;
+    };
+    if !algorithm_identifier(alg) || !time_tag(*t) {
+        return false;
+    }
+    let mut rest = rest;
+    if let [(t, _), r @ ..] = rest {
+        if time_tag(*t) {
+            rest = r;
+        }
+    }
+    if let [(0x30, _), r @ ..] = rest {
+        rest = r;
+    }
+    if let [(0xa0, _), r @ ..] = rest {
+        rest = r;
+    }
+    rest.is_empty()
+}
+
+/// A signed X.509 object: `SEQUENCE { tbs, AlgorithmIdentifier, BIT STRING }`
+/// whose `tbs` satisfies `tbs_ok`.
+fn signed_object(kids: &[DerElement<'_>], tbs_ok: fn(&[u8]) -> bool) -> bool {
+    match kids {
+        [(0x30, tbs), (0x30, alg), (0x03, sig)] => {
+            algorithm_identifier(alg) && bit_string(sig) && tbs_ok(&rewrap(0x30, tbs))
+        }
+        _ => false,
+    }
+}
+
+/// The DER encoding of one element (tag, definite length, value).
+fn rewrap(tag: u8, v: &[u8]) -> Vec<u8> {
+    let mut o = vec![tag];
+    let n = v.len();
+    if n < 0x80 {
+        o.push(n as u8);
+    } else {
+        let bytes = n.to_be_bytes();
+        let skip = bytes.iter().take_while(|b| **b == 0).count();
+        o.push(0x80 | (bytes.len() - skip) as u8);
+        o.extend_from_slice(&bytes[skip..]);
+    }
+    o.extend_from_slice(v);
+    o
+}
+
+/// The deepest nesting [`nested_secret`] follows.
+const NESTED_MAX_DEPTH: usize = 16;
+
+/// Whether any element of the DER sequence of elements `b`, at any depth,
+/// is or holds private key material: an element that the DER private key
+/// or PKCS#12 rules match, or an OCTET STRING / BIT STRING whose value the
+/// content rules ([`private_key_content`]) match or that is itself such a
+/// DER. A certificate cannot carry a key in an extension or in an odd field
+/// and still count as public. Undecodable nesting is not followed (the
+/// caller has already required a strict outer structure).
+fn nested_secret(b: &[u8], depth: usize) -> bool {
+    if depth > NESTED_MAX_DEPTH {
+        return true;
+    }
+    let mut r = b;
+    while !r.is_empty() {
+        let Some((tag, v, rest)) = der_tlv(r) else {
+            return false;
+        };
+        let elem = &r[..r.len() - rest.len()];
+        // A TBSCertList (`INTEGER 1, AlgorithmIdentifier, Name …`) starts
+        // like PKCS#8 (`INTEGER 0|1, AlgorithmIdentifier, OCTET STRING …`);
+        // an element that is a valid TBS structure is not a key.
+        let tbs = tag == 0x30 && (tbs_cert_list(elem) || tbs_certificate(elem));
+        if (der_private_key(elem) && !tbs) || pkcs12_pfx(elem) {
+            return true;
+        }
+        let inner: Option<&[u8]> = match tag {
+            0x04 => Some(v),
+            0x03 => v.get(1..),
+            _ if tag & 0x20 != 0 => {
+                if nested_secret(v, depth + 1) {
+                    return true;
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(inner) = inner {
+            if private_key_content(inner)
+                || (der_tlv(inner).is_some() && nested_secret(inner, depth + 1))
+            {
+                return true;
+            }
+        }
+        r = rest;
+    }
+    false
+}
+
+/// The DER of one PEM block (or a whole binary DER file) has the structure
+/// of its public label, and no element of it, at any depth, is or holds a
+/// private key ([`nested_secret`]). Checked: X.509 certificate (TBSCertificate
+/// fields in order, a SubjectPublicKeyInfo), CRL (TBSCertList fields in
+/// order), OpenSSL trusted certificate (a certificate and one trust
+/// SEQUENCE), SubjectPublicKeyInfo, PKCS#1 RSAPublicKey. Validity, the
+/// signature and the trust of a certificate are not judged: public is not
+/// trusted.
 fn public_der_shape(label: &str, der: &[u8]) -> bool {
-    if der_private_key(der) || pkcs12_pfx(der) {
+    if der_private_key(der) || pkcs12_pfx(der) || nested_secret(der, 0) {
         return false;
     }
     let Some((kids, rest)) = der_seq_children(der) else {
         return false;
     };
     match label {
-        "CERTIFICATE" | "X509 CRL" => rest.is_empty() && signed_shape(&kids),
+        "CERTIFICATE" => rest.is_empty() && signed_object(&kids, tbs_certificate),
+        "X509 CRL" => rest.is_empty() && signed_object(&kids, tbs_cert_list),
         // The certificate, then optionally OpenSSL's trust settings (one
         // SEQUENCE) and nothing else.
         "TRUSTED CERTIFICATE" => {
-            signed_shape(&kids)
+            signed_object(&kids, tbs_certificate)
                 && (rest.is_empty()
                     || matches!(der_tlv(rest), Some((0x30, _, tail)) if tail.is_empty()))
         }
-        // SubjectPublicKeyInfo: { AlgorithmIdentifier { OID … }, BIT STRING }.
-        "PUBLIC KEY" => {
-            rest.is_empty()
-                && matches!(&kids[..], [(0x30, alg), (0x03, _)]
-                    if matches!(der_tlv(alg), Some((0x06, _, _))))
-        }
+        "PUBLIC KEY" => rest.is_empty() && spki_shape(&kids),
         // RSAPublicKey: { modulus INTEGER, publicExponent INTEGER }.
-        "RSA PUBLIC KEY" => rest.is_empty() && matches!(&kids[..], [(0x02, _), (0x02, _)]),
+        "RSA PUBLIC KEY" => {
+            rest.is_empty()
+                && matches!(&kids[..], [(0x02, n), (0x02, e)] if !n.is_empty() && !e.is_empty())
+        }
         _ => false,
     }
+}
+
+/// A whole binary file that is one DER X.509 certificate, CRL or
+/// SubjectPublicKeyInfo ([`public_der_shape`]), as a `.der` or `.cer` file
+/// holds it. Nothing before or after it.
+pub fn public_der_material(b: &[u8]) -> bool {
+    ["CERTIFICATE", "X509 CRL", "PUBLIC KEY"]
+        .iter()
+        .any(|l| public_der_shape(l, b))
 }
 
 /// One OpenSSH public key line, `type base64 [comment]`: a listed type whose
@@ -743,7 +981,7 @@ fn ssh_public_line(line: &str) -> Option<&str> {
     (named == kind.as_bytes() && !r.is_empty()).then_some(comment)
 }
 
-/// Public key material (v1.22.0 G2-PEM): the whole buffer is public
+/// Public key material (v1.21.1 G2-PEM): the whole buffer is public
 /// certificates or public keys and nothing that could hold a secret.
 /// Returns the free text it holds (comment lines and SSH key comments, one
 /// per line) for a caller that screens free text, or `None`.
@@ -863,6 +1101,10 @@ pub fn content_class(path: &str, b: &[u8], host_key: Option<&str>) -> Class {
 pub struct ContentFacts {
     pub private_key: bool,
     pub source_host_key: bool,
+    /// The whole content is public certificates or public keys (PEM text,
+    /// [`public_key_material`], or one binary DER, [`public_der_material`]),
+    /// and the private key rules see nothing (v1.21.1 G2-PEM).
+    pub public_material: bool,
 }
 
 /// The facts of [`content_class`] for `b`.
@@ -870,9 +1112,11 @@ pub fn content_facts(b: &[u8], host_key: Option<&str>) -> ContentFacts {
     let private_key = private_key_content(b);
     let source_host_key = private_key
         && matches!((host_key, openssh_public_fingerprint(b)), (Some(hk), Some(fp)) if hk == fp);
+    let public_material = !private_key && (is_public_key_material(b) || public_der_material(b));
     ContentFacts {
         private_key,
         source_host_key,
+        public_material,
     }
 }
 
@@ -888,6 +1132,12 @@ pub fn class_from_facts(path: &str, facts: ContentFacts) -> Class {
             return Class::HostIdentity;
         }
         return Class::PrivateKey;
+    }
+    // v1.21.1 G2-PEM: a `.pem` / `.der` name is a private key path by
+    // convention only; a content that is only public certificates or public
+    // keys makes it an ordinary file. Anything else keeps the path class.
+    if by_path == Class::PrivateKey && facts.public_material && content_decided_key_path(path) {
+        return Class::Plain;
     }
     by_path
 }
@@ -1852,7 +2102,7 @@ adm:!:root:root,daemon\nsecret:$6$s$h:alice:bob\nlocked:!!::\n";
     }
 }
 
-/// Synthetic certificates and keys for the G2-PEM tests (v1.22.0): DER with
+/// Synthetic certificates and keys for the G2-PEM tests (v1.21.1): DER with
 /// the outer shape of each public object and filler bytes inside. No real
 /// key, signature or name; never a private key.
 #[cfg(test)]
@@ -1992,7 +2242,7 @@ pub(crate) mod pem_fixtures {
     }
 }
 
-/// v1.22.0 G2-PEM: the public key material classifier.
+/// v1.21.1 G2-PEM: the public key material classifier.
 #[cfg(test)]
 mod public_material_tests {
     use super::pem_fixtures::*;
@@ -2199,16 +2449,147 @@ mod public_material_tests {
         }
     }
 
-    /// The content rule decides, not the name: the classifier is not given
-    /// one, and `.pem` stays a private-key name for encrypted collection.
+    /// v1.21.1 G2-PEM: `.pem` stays a private-key path by name, but a
+    /// regular file's class is decided by its content: public material under
+    /// a `.pem` / `.der` name is an ordinary file; a private key, garbage, or
+    /// a key directory (`.ssh`, `private`, `id_*`) keeps the key class.
     #[test]
-    fn collection_path_class_is_unchanged() {
-        assert_eq!(path_class("/etc/pki/tls/certs/site.pem"), Class::PrivateKey);
+    fn content_decides_pem_and_der_names() {
         let c = pem("CERTIFICATE", &cert(1));
+        let crlf = c.replace('\n', "\r\n");
+        assert_eq!(path_class("/etc/pki/tls/certs/site.pem"), Class::PrivateKey);
         assert_eq!(
-            content_class("/srv/site.crt", c.as_bytes(), None),
+            path_class_before_content("/etc/pki/tls/certs/site.pem"),
             Class::Plain
         );
+        for (path, body, want) in [
+            (
+                "/etc/pki/tls/certs/site.pem",
+                c.as_bytes().to_vec(),
+                Class::Plain,
+            ),
+            (
+                "/etc/pki/tls/certs/site.pem",
+                crlf.as_bytes().to_vec(),
+                Class::Plain,
+            ),
+            ("/srv/site.crt", c.as_bytes().to_vec(), Class::Plain),
+            ("/srv/CA.PEM", c.as_bytes().to_vec(), Class::Plain),
+            ("/srv/site.der", cert(1), Class::Plain),
+            ("/srv/key.der", spki(3), Class::Plain),
+            (
+                "/srv/site.pem",
+                b"not a certificate\n".to_vec(),
+                Class::PrivateKey,
+            ),
+            ("/srv/site.pem", Vec::new(), Class::PrivateKey),
+            (
+                "/srv/site.der",
+                vec![0x30, 0x03, 0x02, 0x01, 0x00],
+                Class::PrivateKey,
+            ),
+            (
+                "/etc/pki/tls/private/site.pem",
+                c.as_bytes().to_vec(),
+                Class::PrivateKey,
+            ),
+            (
+                "/home/u/.ssh/site.pem",
+                c.as_bytes().to_vec(),
+                Class::PrivateKey,
+            ),
+            ("/srv/id_site.pem", c.as_bytes().to_vec(), Class::PrivateKey),
+            ("/srv/site.key", c.as_bytes().to_vec(), Class::PrivateKey),
+            ("/srv/site.p12", c.as_bytes().to_vec(), Class::PrivateKey),
+        ] {
+            assert_eq!(content_class(path, &body, None), want, "{path}");
+        }
+        let mut p8 = vec![
+            0x30, 0x20, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70,
+        ];
+        p8.extend_from_slice(&[0x04, 0x17, 0x04, 0x15]);
+        p8.extend_from_slice(&[0x42; 21]);
+        for path in ["/srv/site.pem", "/srv/site.der", "/srv/site.crt"] {
+            assert_eq!(content_class(path, &p8, None), Class::PrivateKey, "{path}");
+        }
+        let mixed = format!(
+            "{c}-----BEGIN PRIVATE KEY-----\nsinter-synthetic-test\n-----END PRIVATE KEY-----\n"
+        );
+        assert_eq!(
+            content_class("/srv/site.pem", mixed.as_bytes(), None),
+            Class::PrivateKey
+        );
         assert!(!private_key_content(c.as_bytes()));
+    }
+
+    /// v1.21.1 G2-PEM (DER validity): the outer `SEQUENCE { SEQUENCE,
+    /// SEQUENCE, BIT STRING }` alone is not a certificate, and no element of
+    /// a certificate, at any depth, may be or hold a private key.
+    #[test]
+    fn der_structure_is_checked_and_nested_keys_are_found() {
+        let alg = seq(&[tlv(0x06, &[0x2b, 0x65, 0x70])]);
+        let sig = tlv(0x03, &[0, 1, 2, 3]);
+        // Outer shape only: an empty TBS, a TBS of junk, fields out of order.
+        for tbs in [
+            seq(&[]),
+            seq(&[tlv(0x04, &[0x41; 40])]),
+            seq(&[tlv(0x02, &[1]), alg.clone()]),
+        ] {
+            let der = seq(&[tbs, alg.clone(), sig.clone()]);
+            assert!(!is_public_key_material(pem("CERTIFICATE", &der).as_bytes()));
+            assert!(!public_der_material(&der));
+        }
+        // A PKCS#8 key hidden in an extension value (OCTET STRING) and as
+        // a constructed element inside the subject Name.
+        let mut p8 = vec![
+            0x30, 0x20, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70,
+        ];
+        p8.extend_from_slice(&[0x04, 0x17, 0x04, 0x15]);
+        p8.extend_from_slice(&[0x42; 21]);
+        let name = |extra: Vec<u8>| {
+            let atv = seq(&[
+                tlv(0x06, &[0x55, 0x04, 0x03]),
+                tlv(0x0c, b"sinter-synthetic-test"),
+            ]);
+            seq(&[tlv(0x31, &[atv, extra].concat())])
+        };
+        let tbs = |subject: Vec<u8>, ext: Option<Vec<u8>>| {
+            let mut f = vec![
+                tlv(0xa0, &tlv(0x02, &[2])),
+                tlv(0x02, &[9]),
+                alg.clone(),
+                name(Vec::new()),
+                seq(&[tlv(0x17, b"260101000000Z"), tlv(0x17, b"360101000000Z")]),
+                subject,
+                spki(9),
+            ];
+            if let Some(e) = ext {
+                f.push(tlv(0xa3, &e));
+            }
+            seq(&f)
+        };
+        let ext = seq(&[seq(&[tlv(0x06, &[0x55, 0x1d, 0x0e]), tlv(0x04, &p8)])]);
+        for t in [
+            tbs(name(Vec::new()), Some(ext)),
+            tbs(name(p8.clone()), None),
+        ] {
+            let der = seq(&[t, alg.clone(), sig.clone()]);
+            assert!(!is_public_key_material(pem("CERTIFICATE", &der).as_bytes()));
+            assert!(!public_der_material(&der));
+        }
+        // The same certificate without the key is public (control).
+        let ok = seq(&[tbs(name(Vec::new()), None), alg.clone(), sig.clone()]);
+        assert!(is_public_key_material(pem("CERTIFICATE", &ok).as_bytes()));
+        assert!(public_der_material(&ok));
+        // Bytes after a binary DER certificate are not public.
+        assert!(!public_der_material(&[ok.clone(), vec![0]].concat()));
+        // A PEM CRLF chain is public.
+        let chain = format!(
+            "{}{}",
+            pem("CERTIFICATE", &cert(1)),
+            pem("CERTIFICATE", &cert(2))
+        )
+        .replace('\n', "\r\n");
+        assert!(is_public_key_material(chain.as_bytes()));
     }
 }

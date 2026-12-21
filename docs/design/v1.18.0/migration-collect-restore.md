@@ -340,6 +340,23 @@ permission is **excluded** with its class and the option that would include
 it (exit stays 0, §12.3). A content match that needs a missing permission on
 an explicitly named file is a failure of that selection (exit 4).
 
+v1.21.1 (G2-PEM): the `.pem` and `.der` extensions name a private key only by
+convention; certificates and public keys use them too. In `--secrets encrypt`
+and at restore-recipe, a regular file whose path is a private key **only**
+because of one of these extensions (not below `.ssh`, `.gnupg` or a
+`private` component, not `id_*`, not a key store name, not host identity) is
+classed by its content when it is read (`collect_class::class_from_facts`):
+`plain` when the whole content is public certificates or public keys
+(PEM, `collect_class::public_key_material`, or one binary DER certificate,
+CRL or SubjectPublicKeyInfo, `public_der_material`, structure checked and no
+private key at any depth), otherwise `private_key` as before (a private key,
+a certificate together with a key, an empty, unknown or corrupt content).
+`--secrets preview` reads no content and keeps the name's class. An explicit
+`.pem` / `.der` root is therefore not refused before contact; if it holds
+anything but public material it is excluded after the read and the selection
+fails (exit 4). An artifact written by an earlier version keeps its recorded
+class (the stricter class wins at restore).
+
 ### 6.3 Who can run it
 
 - Local CLI only. `sinter discover` is not an MCP tool

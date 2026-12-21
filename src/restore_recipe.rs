@@ -1135,7 +1135,15 @@ impl Ctx<'_> {
         let (target, mapped) = self.paths.apply(&e.path);
         // MIG-R1 CA-2: the strictest of the recorded class and the path
         // classes of the source and of the mapped target.
-        let class = stricter(stricter(e.class, path_class(&e.path)), path_class(&target));
+        // v1.21.1 G2-PEM: a regular file's `.pem` / `.der` name is decided
+        // by its content (the content rule below raises the class of
+        // anything that is not only public certificates or public keys).
+        let pc: fn(&str) -> Class = if e.kind == crate::collect_format::Kind::File {
+            crate::collect_class::path_class_before_content
+        } else {
+            path_class
+        };
+        let class = stricter(stricter(e.class, pc(&e.path)), pc(&target));
         let owner_src = if self.args.owner_by_id {
             Some(e.uid.to_string())
         } else {

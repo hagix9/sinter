@@ -27,7 +27,10 @@
 use std::collections::BTreeMap;
 
 use super::assoc::{Association, MAX_CONFFILES, MAX_CONFFILE_PACKAGES};
-use super::{exit_of, secret_name, sha256, valid_include_path, valid_package_name, CollectorRun};
+use super::{
+    content_decides_name, exit_of, secret_name, sha256, valid_include_path, valid_package_name,
+    CollectorRun,
+};
 use super::{rpm_form_measured, Discovery};
 use crate::engine::Engine;
 use crate::executor::{Completion, Output};
@@ -464,7 +467,11 @@ impl Engine {
         verified: &Verified,
     ) -> (&'static str, Option<String>) {
         let un = |s: &str| ("unconfirmed", Some(format!("{}: not compared", s)));
-        if secret_name(path) {
+        // v1.21.1 G2-PEM: a `.pem` / `*.pub` name is compared like any file:
+        // `rpm -V` compares it on the host and Sinter reads no content here;
+        // its content is taken in only through the content rule of
+        // `collect_file` (a private key there is not taken in).
+        if secret_name(path) && !content_decides_name(path) {
             return un("secret-bearing name");
         }
         if compared >= MAX_CONFFILES {

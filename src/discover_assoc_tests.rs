@@ -838,3 +838,49 @@ fn inventory_candidate_with_generic_label_and_bad_address() {
     assert_eq!(e.kind, crate::error::ErrorKind::Plan);
     assert_eq!(std::fs::read_dir(dir2.path()).unwrap().count(), 0);
 }
+
+/// v1.21.1 G2-PEM: a `.pem` conffile is compared when its whole content is
+/// public certificates or public keys, and stays unconfirmed (not compared,
+/// never emitted) when it holds a private key or anything else.
+#[test]
+fn pem_conffiles_are_compared_only_when_public() {
+    use crate::collect_class::pem_fixtures::{cert, pem};
+    let public = pem("CERTIFICATE", &cert(1));
+    let private =
+        format!("{public}-----BEGIN PRIVATE KEY-----\n{CANARY}\n-----END PRIVATE KEY-----\n");
+    let mut t = host();
+    if let Some(fs) = t.fs.as_mut() {
+        fs.put_file("/etc/nginx/ssl/ca.pem", public.as_bytes(), 0o644, 0, 0);
+        fs.put_file("/etc/nginx/ssl/site.pem", private.as_bytes(), 0o644, 0, 0);
+    }
+    script_dpkg(
+        &mut t,
+        vec![
+            out(0, "", ""),
+            out(
+                0,
+                &format!(
+                    " /etc/nginx/ssl/ca.pem {}\n /etc/nginx/ssl/site.pem {}\n",
+                    md5(public.as_bytes()),
+                    md5(b"other")
+                ),
+                "",
+            ),
+        ],
+    );
+    let c = cfg(&[Profile::Packages, Profile::PackageConfig], &[]);
+    let (d, log) = collect(t, &c);
+    read_only(&log);
+    let a = assoc(&d, "conffile", "/etc/nginx/ssl/ca.pem");
+    assert_eq!(a.state, "package_default", "{:?}", a.reason);
+    let a = assoc(&d, "conffile", "/etc/nginx/ssl/site.pem");
+    assert_eq!(a.state, "unconfirmed");
+    assert!(a.reason.as_deref().unwrap().contains("secret-bearing name"));
+    assert!(a.source_key.is_none());
+    let text = format!(
+        "{}{}",
+        render_yaml(&d, &c),
+        serde_json::to_string(&provenance(&d, &c)).unwrap()
+    );
+    assert!(!text.contains(CANARY), "private content reached an output");
+}

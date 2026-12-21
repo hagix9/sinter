@@ -1,4 +1,4 @@
-//! v1.22.0 G2-PEM: public certificates and public keys are ordinary
+//! v1.21.1 G2-PEM: public certificates and public keys are ordinary
 //! configuration; private keys stay protected.
 //!
 //! Every certificate and key here is synthetic: DER built by this file with

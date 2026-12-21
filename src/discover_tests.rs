@@ -607,7 +607,7 @@ fn secret_names_are_excluded_without_reading() {
             unsupported(&d, p).reason.contains("secret-bearing name"),
             "{p}"
         );
-        // v1.22.0 G2-PEM: a `.pem` or `*.pub` name is read, since only its
+        // v1.21.1 G2-PEM: a `.pem` or `*.pub` name is read, since only its
         // content can tell a certificate or public key from a private key;
         // content that is not public material stays excluded and unshown.
         // Every other secret-bearing name is still never read.
@@ -629,7 +629,7 @@ fn secret_names_are_excluded_without_reading() {
     }
 }
 
-/// v1.22.0 G2-PEM: the shared classifier decides by content. Public
+/// v1.21.1 G2-PEM: the shared classifier decides by content. Public
 /// certificates and keys are taken in under a `.pem`, `.crt` or `*.pub`
 /// name; under a name that is a key whatever it holds they are not read.
 #[test]

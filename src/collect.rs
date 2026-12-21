@@ -808,11 +808,18 @@ pub fn validate(cfg: &CollectConfig, allow: &AllowList) -> Result<Validated> {
                 show(r)
             )));
         }
-        if let Some(need) = root_permission(cfg, cc::path_class(r)) {
+        // A `.pem` / `.der` root is decided by its content when it is read
+        // (v1.21.1 G2-PEM): a private key there is then excluded and fails.
+        let root_class = if cfg.mode == SecretsMode::Encrypt {
+            cc::path_class_before_content(r)
+        } else {
+            cc::path_class(r)
+        };
+        if let Some(need) = root_permission(cfg, root_class) {
             return Err(usage(format!(
                 "--include-secret {}: class {} needs {}",
                 show(r),
-                cc::path_class(r).as_str(),
+                root_class.as_str(),
                 need
             )));
         }
@@ -2024,7 +2031,14 @@ impl Engine {
         as_: ReadAs,
         explicit: bool,
     ) -> Result<bool> {
-        let mut class = cc::path_class(path);
+        // v1.21.1 G2-PEM: a regular file's `.pem` / `.der` name is decided
+        // by its content when it is read (`class_from_facts`).
+        // Preview reads no content, so it keeps the name's class there.
+        let mut class = if rec.y == 'f' && cfg.mode == SecretsMode::Encrypt {
+            cc::path_class_before_content(path)
+        } else {
+            cc::path_class(path)
+        };
         if rec.y == 'f' && plan.host_keys.contains(&(rec.dev, rec.ino)) {
             class = Class::HostIdentity;
         }

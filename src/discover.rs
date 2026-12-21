@@ -263,7 +263,7 @@ pub fn secret_name(path: &str) -> bool {
 }
 
 /// A secret-bearing name ([`secret_name`]) whose secrecy depends only on
-/// what the file holds (v1.22.0 G2-PEM): a `.pem` file (a certificate or a
+/// what the file holds (v1.21.1 G2-PEM): a `.pem` file (a certificate or a
 /// private key) and a `*.pub` file (an SSH public key, also below `.ssh` or
 /// named `id_*` or `ssh_host_*`). Such a file is read and taken in only when
 /// its whole content is public key material
@@ -285,7 +285,7 @@ pub fn secret_by_name(path: &str, b: &[u8]) -> bool {
 /// Why a file's content is not taken in, or `None`. Every uncertain case is
 /// a reason (fail closed).
 ///
-/// Public certificates and public keys (v1.22.0 G2-PEM): a content that is
+/// Public certificates and public keys (v1.21.1 G2-PEM): a content that is
 /// entirely public key material
 /// ([`crate::collect_class::public_key_material`]: allow-listed PEM blocks
 /// with a valid DER body, OpenSSH public key lines, blank and `#` comment
