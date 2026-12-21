@@ -52,8 +52,8 @@ def split_const(text, name):
         raise ValueError(f"{name}: expected one definition, found {len(found)}")
     m = found[0]
     body = m.group(2)
-    # Whole-line `//` comments inside the list (v1.20.0 dated the measured
-    # entries with them) are kept apart: they hold no tuple and must stay
+    # Whole-line `//` comments inside the list (the measured entries carry
+    # dated comments) are kept apart: they hold no tuple and must stay
     # unchanged (check_pair compares them).
     comments = re.findall(r"^[ \t]*//[^\n]*$", body, re.M)
     code = re.sub(r"^[ \t]*//[^\n]*$", "", body, flags=re.M)
