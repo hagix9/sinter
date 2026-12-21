@@ -1565,10 +1565,8 @@ fn cause_paths(
                 cause_paths(x, &format!("{path}[{i}]"), names, secret, var);
             }
         }
-        Value::Str(_) => {
-            if crate::model::value_references_sensitive_var(v, names) {
-                var.push(path.to_string());
-            }
+        Value::Str(_) if crate::model::value_references_sensitive_var(v, names) => {
+            var.push(path.to_string());
         }
         _ => {}
     }
