@@ -223,6 +223,43 @@ class GuestTransport(unittest.TestCase):
                 args += ["-o", o]
         return args + [host]
 
+    def old_client(self):
+        # an OpenSSH client without KnownHostsCommand (8.0 of EL 8): refuses the option name, as 8.0 does
+        real = shutil.which("ssh")
+        stub = os.path.join(self.bin, "ssh")
+        self.write(stub, '#!/bin/sh\nfor a in "$@"; do case $a in KnownHostsCommand=*) '
+                   'echo "command-line line 0: Bad configuration option: knownhostscommand" >&2; exit 255;; esac; done\n'
+                   'exec "%s" "$@"\n' % real)
+        os.chmod(stub, 0o755)
+
+    def test_a_client_without_knownhostscommand_gets_the_rest_of_the_contract(self):
+        # v1.21.1 R1: the run is not refused for an option the client does not have; the rest is forced
+        self.old_client()
+        self.pin("lima-snvm ssh-ed25519 " + KEY_A)
+        p = self.run_bash('gt_setup "lima:snvm" "%s" 120 || exit $?; printf "%%s\\n" "${GT_SSH[@]}"' % self.kh)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("KnownHostsCommand=none", p.stdout)
+        for need in ("StrictHostKeyChecking=yes", "GlobalKnownHostsFile=/dev/null", "HostKeyAlias=lima-snvm",
+                     "UpdateHostKeys=no", "ControlMaster=no"):
+            self.assertIn(need, p.stdout)
+        p, opts = self.resolved("lima:snvm")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assert_contract(opts, "lima-snvm")
+
+    def test_a_client_without_knownhostscommand_still_refuses_one_set_in_a_config(self):
+        # the effective check is unchanged: a KnownHostsCommand that shows through refuses the run
+        self.old_client()
+        self.pin("snguest ssh-ed25519 " + KEY_A)
+        p, _ = self.resolved("ssh:snguest", GT_SSH_CONFIG=self.alias_cfg)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("KnownHostsCommand is set", p.stderr)
+
+    def test_a_client_with_knownhostscommand_gets_the_override(self):
+        self.pin("lima-snvm ssh-ed25519 " + KEY_A)
+        p = self.run_bash('gt_setup "lima:snvm" "%s" 120 || exit $?; printf "%%s\\n" "${GT_SSH[@]}"' % self.kh)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("KnownHostsCommand=none", p.stdout.splitlines())
+
     def test_the_full_option_set_passes(self):
         self.assertEqual(self.check(self.full(os.path.join(self.lima, "ssh.config"))).returncode, 0)
 

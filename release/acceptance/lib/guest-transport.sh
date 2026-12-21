@@ -92,8 +92,13 @@ gt_setup() {
   esac
   gt_check_pinned "$kh" "$GT_ALIAS" || return 2
   GT_HOST=$GT_ALIAS
+  # KnownHostsCommand came with OpenSSH 8.5. A client that refuses the option name (OpenSSH 8.0 of EL 8)
+  # has no such key source, so the override is left out for it only; the effective options are still
+  # read back below and a KnownHostsCommand other than none still refuses the run (v1.21.1 R1).
+  GT_KHC=(-o KnownHostsCommand=none)
+  ssh -G -F /dev/null -o KnownHostsCommand=none gt-probe > /dev/null 2>&1 || GT_KHC=()
   GT_SSH=(${GT_BASE[@]+"${GT_BASE[@]}"} -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=\"$kh\""
-    -o GlobalKnownHostsFile=/dev/null -o KnownHostsCommand=none -o "HostKeyAlias=$GT_ALIAS"
+    -o GlobalKnownHostsFile=/dev/null ${GT_KHC[@]+"${GT_KHC[@]}"} -o "HostKeyAlias=$GT_ALIAS"
     -o UpdateHostKeys=no -o CheckHostIP=no -o VerifyHostKeyDNS=no
     -o ControlMaster=no -o ControlPath=none -o ControlPersist=no)
   gt_check_effective "$GT_ALIAS" "$kh" "${GT_SSH[@]}" "$GT_HOST" || return 2
