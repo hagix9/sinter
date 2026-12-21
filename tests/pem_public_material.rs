@@ -402,6 +402,44 @@ fn backup_of_pem_with_secret_or_unknown_content_is_refused() {
     }
 }
 
+/// v1.21.1: a `*.pub` backup path is decided by its content too. Before
+/// v1.21.1 the `.pub` name alone let any content through; an SSH public key
+/// still passes, a private key saved under a `.pub` name is refused by plan
+/// and by apply before a store is made.
+#[test]
+fn backup_of_pub_names_is_decided_by_content() {
+    let d = tempfile::tempdir().unwrap();
+    let path = "/etc/pki/tls/certs/user-ca.pub";
+    let p = file_recipe(d.path(), "pub.yaml", path, &ssh_public_line(), Some(path));
+    let a = run(&p, Mode::Apply, target_with(path, &ssh_public_line()))
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(
+        a.status,
+        AggregateStatus::Success,
+        "{:?}",
+        a.resources
+            .iter()
+            .map(|r| r.reason.clone())
+            .collect::<Vec<_>>()
+    );
+    for (name, existing) in [
+        ("pem-private", PRIVATE.to_string()),
+        (
+            "openssh-private",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
+                .to_string(),
+        ),
+        ("text", "not a public key\n".to_string()),
+    ] {
+        let e = expect_refused(run(&p, Mode::Plan, target_with(path, &existing)), name);
+        assert!(e.message.contains("backup_covers_secret"), "{name}: {}", e.message);
+        let e = expect_refused(run(&p, Mode::Apply, target_with(path, &existing)), name);
+        assert!(e.message.contains("backup_covers_secret"), "{name}: {}", e.message);
+        let report = e.backup.as_ref().expect("backup report");
+        assert!(report.directories.is_empty(), "{name}: a store was made");
+    }
+}
+
 /// Names that are secret whatever they hold are still refused when the
 /// recipe is loaded (no change to that rule).
 #[test]
