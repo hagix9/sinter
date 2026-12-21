@@ -630,13 +630,13 @@ fn check_resource(r: &IrResource, at: &str) -> PResult<String> {
             }
             let c = match r.type_.as_str() {
                 "file" => {
-                    if discover::secret_name(p) {
+                    let content = str_of(w, "content");
+                    if discover::secret_by_name(p, content.as_bytes()) {
                         return Err(bad(
                             &wat("path"),
                             "a secret-bearing name; discover never takes in its content",
                         ));
                     }
-                    let content = str_of(w, "content");
                     if content.len() > discover::MAX_FILE {
                         return Err(bad(&wat("content"), "larger than 64 KiB"));
                     }

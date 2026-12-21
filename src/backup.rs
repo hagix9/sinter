@@ -396,18 +396,106 @@ fn system_secret(b: &str) -> Option<&'static str> {
         );
     }
     let public = base.ends_with(".pub") || base == "authorized_keys" || base == "known_hosts";
+    // v1.22.0 G2-PEM: a declared `.pem` file itself is not refused by its
+    // name: plan and apply read it on the target and refuse it unless it is
+    // only public certificates or public keys ([`check_backup_contents`]).
+    // Its ancestors keep the name rule.
+    let deferred = content_checked(b);
     let secret_ancestor = std::iter::successors(Some(b), |p| {
         p.rfind('/').filter(|&i| i > 0).map(|i| &p[..i])
     })
     .any(|p| {
         let pb = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
         let pub_p = pb.ends_with(".pub") || pb == "authorized_keys" || pb == "known_hosts";
-        !pub_p && crate::discover::secret_name(p) && !p.ends_with("/.ssh")
+        !(deferred && p == b) && !pub_p && crate::discover::secret_name(p) && !p.ends_with("/.ssh")
     });
     if !public && secret_ancestor {
         return Some("is a file Sinter classifies as a secret by its name");
     }
     None
+}
+
+/// A declared backup path whose secrecy its content decides (v1.22.0
+/// G2-PEM): a `.pem` name (any case), which may hold a certificate or a
+/// private key. The declaration check does not refuse it by that name
+/// (the `.ssh` and `private` directory rules and the other names still
+/// apply); plan and apply read it first ([`check_backup_contents`]).
+pub(crate) fn content_checked(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase()
+        .ends_with(".pem")
+}
+
+/// The content check of every [`content_checked`] backup path, read-only,
+/// before any store is made or anything is copied (plan and apply run the
+/// same check). The path gets the parent walk of a backup; an absent path
+/// (also below a directory that does not exist yet) passes, since nothing is
+/// copied for it. A regular file passes only when its whole content is
+/// public key material ([`crate::collect_class::public_key_material`]:
+/// certificates, CRLs, public keys, SSH public keys); a private key, a
+/// certificate together with a private key, anything unknown, unreadable or
+/// not a regular file is refused with `backup_covers_secret`. The message
+/// never shows the content.
+///
+/// The content is read once here and copied by `cp -a` afterwards: between
+/// the two only a principal the parent walk trusts can replace the file.
+pub(crate) fn check_backup_contents(fs: &mut TargetFs, paths: &[String]) -> Result<()> {
+    for p in paths.iter().filter(|p| content_checked(p)) {
+        let verdict = backup_content_verdict(fs, p);
+        if fs.tree_identity().is_some() {
+            fs.leave_tree();
+        }
+        match verdict {
+            Ok(None) => {}
+            Ok(Some(what)) => return Err(SinterError::schema(refusal(p, what))),
+            Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
+            Err(e) => {
+                return Err(SinterError::schema(refusal(
+                    p,
+                    &format!(
+                        "is a .pem file whose content could not be checked ({}); only a .pem file \
+                         that holds nothing but public certificates or public keys is backed up",
+                        e.message
+                    ),
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `None` when the path passes the content check, or why it does not.
+fn backup_content_verdict(fs: &mut TargetFs, path: &str) -> Result<Option<&'static str>> {
+    fs.set_writable_use(crate::targetfs::WritableUse::Refuse("a backup"));
+    if let Err(e) = fs.check_trusted_parents(path) {
+        if e.kind != crate::error::ErrorKind::Indeterminate
+            && fs.absent_below_trusted_ancestors(path)
+        {
+            return Ok(None);
+        }
+        return Err(e);
+    }
+    let st = fs.inspect(path)?;
+    match st.kind {
+        ObjKind::Absent => Ok(None),
+        ObjKind::File => {
+            let bytes = zeroize::Zeroizing::new(fs.read_file(path)?);
+            if crate::collect_class::is_public_key_material(&bytes) {
+                Ok(None)
+            } else {
+                Ok(Some(
+                    "is a .pem file that holds more than public certificates or public keys \
+                     (a private key, a certificate with its key, or content Sinter cannot \
+                     classify as public)",
+                ))
+            }
+        }
+        _ => Ok(Some(
+            "is a .pem name that is not a regular file, so its content cannot be checked",
+        )),
+    }
 }
 
 /// [`secret_backup_conflict`] as a refusal.
@@ -481,6 +569,8 @@ pub(crate) fn check_planned_stores(
             check_overlap(p, a)?;
         }
     }
+    // In the order apply checks: the content of `.pem` paths before any store.
+    check_backup_contents(fs, paths)?;
     for root in &roots {
         if *root != default || named == Some(*root) || stores.values().any(|d| d == root) {
             check_named_store(fs, root, paths)?;
@@ -633,6 +723,7 @@ pub(crate) fn perform(
         failed: None,
     };
     check_declared_overlap(paths).map_err(|e| fail(&before_store, e))?;
+    check_backup_contents(fs, paths).map_err(|e| fail(&before_store, e))?;
     let roots = stores_of(paths, stores, fallback);
     for (i, a) in roots.iter().enumerate() {
         for b in &roots[i + 1..] {

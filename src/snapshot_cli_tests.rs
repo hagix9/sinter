@@ -1313,3 +1313,52 @@ fn diff_refuses_one_path_as_two_kinds() {
         e.message
     );
 }
+
+/// v1.22.0 G2-PEM: a file at a `.pem` or `*.pub` name is accepted when its
+/// content is only public certificates or keys (as discover takes it in),
+/// and refused otherwise, like any other secret-bearing name.
+#[test]
+fn pem_files_are_accepted_by_content() {
+    let cert = crate::collect_class::pem_fixtures::all_public()[0]
+        .1
+        .clone();
+    let ssh = crate::collect_class::pem_fixtures::ssh_line();
+    let with_file = |path: &str, content: &str| {
+        let mut d = discovery();
+        d.resources[4].with.insert("path".into(), st(path));
+        d.resources[4].with.insert("content".into(), st(content));
+        d.resources[4].source_key = format!("file:{path}");
+        d.resources[4].collector = format!("files.read:{path}");
+        d.collectors[5].id = format!("files.read:{path}");
+        discover::snapshot(&d, &cfg(), &facts(), &[])
+    };
+    for (path, content) in [
+        ("/etc/pki/tls/certs/site.pem", cert.as_str()),
+        ("/etc/pki/tls/certs/site.crt", cert.as_str()),
+        ("/root/.ssh/id_ed25519.pub", ssh.as_str()),
+    ] {
+        let v = with_file(path, content);
+        assert!(parse(&bytes_of(&v)).is_ok(), "{path}");
+    }
+    for (path, content) in [
+        ("/etc/pki/tls/certs/site.pem", "plain text\n"),
+        (
+            "/etc/pki/tls/certs/site.pem",
+            "-----BEGIN PRIVATE KEY-----\nsinter-synthetic-test\n-----END PRIVATE KEY-----\n",
+        ),
+        ("/etc/pki/tls/certs/site.key", cert.as_str()),
+        ("/root/.ssh/id_ed25519", ssh.as_str()),
+    ] {
+        let v = with_file(path, content);
+        let e = err_of(&v);
+        assert!(
+            format!("{e:?}").contains("secret-bearing name")
+                || format!("{e:?}").contains("re-classified"),
+            "{path}: {e:?}"
+        );
+        assert!(
+            !format!("{e:?}").contains("sinter-synthetic-test"),
+            "{path}"
+        );
+    }
+}

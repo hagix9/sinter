@@ -607,11 +607,69 @@ fn secret_names_are_excluded_without_reading() {
             unsupported(&d, p).reason.contains("secret-bearing name"),
             "{p}"
         );
-        assert!(
-            !log.iter().any(|c| c.program.ends_with("dd")),
-            "{p} was read"
+        // v1.22.0 G2-PEM: a `.pem` or `*.pub` name is read, since only its
+        // content can tell a certificate or public key from a private key;
+        // content that is not public material stays excluded and unshown.
+        // Every other secret-bearing name is still never read.
+        if content_decides_name(p) {
+            assert!(
+                matches!(
+                    p,
+                    "/etc/ssl/certs/site.pem" | "/etc/ssh/ssh_host_ed25519_key.pub"
+                ),
+                "{p}"
+            );
+            assert!(!format!("{d:?}").contains(CANARY), "{p}: canary shown");
+        } else {
+            assert!(
+                !log.iter().any(|c| c.program.ends_with("dd")),
+                "{p} was read"
+            );
+        }
+    }
+}
+
+/// v1.22.0 G2-PEM: the shared classifier decides by content. Public
+/// certificates and keys are taken in under a `.pem`, `.crt` or `*.pub`
+/// name; under a name that is a key whatever it holds they are not read.
+#[test]
+fn public_certificates_and_keys_are_taken_in() {
+    let fx = crate::collect_class::pem_fixtures::all_public();
+    for (path, content) in [
+        ("/etc/ssl/certs/site.pem", fx[0].1.clone()),
+        ("/etc/ssl/certs/site.crt", fx[0].1.clone()),
+        ("/etc/ssl/certs/chain.pem", fx[1].1.clone()),
+        ("/etc/ssl/certs/verify.pem", fx[2].1.clone()),
+        (
+            "/root/.ssh/id_ed25519.pub",
+            crate::collect_class::pem_fixtures::ssh_line(),
+        ),
+    ] {
+        let mut t = host();
+        let fs = t.fs.as_mut().unwrap();
+        for dir in ["/root", "/root/.ssh", "/etc/ssl", "/etc/ssl/certs"] {
+            fs.mkdir_node(dir, 0o755, 0, 0);
+        }
+        fs.put_file(path, content.as_bytes(), 0o644, 0, 0);
+        let (d, log) = collect(t, &cfg(&[Profile::Files], &[path]));
+        read_only(&log);
+        assert_eq!(d.resources.len(), 1, "{path}: {:?}", d.unsupported);
+        assert_eq!(
+            d.resources[0].with.get("content"),
+            Some(&Value::Str(content.clone())),
+            "{path}"
         );
     }
+    // A comment line next to the certificate is screened like any text.
+    let with_secret_comment = format!("# password = {CANARY}\n{}", fx[0].1);
+    let d = one_file(with_secret_comment.as_bytes(), 0o644);
+    assert!(d.resources.is_empty(), "{:?}", d.resources);
+    assert!(!format!("{d:?}").contains(CANARY));
+    let d = one_file(
+        format!("# Issuer: synthetic test CA\n{}", fx[0].1).as_bytes(),
+        0o644,
+    );
+    assert_eq!(d.resources.len(), 1, "{:?}", d.unsupported);
 }
 
 #[test]

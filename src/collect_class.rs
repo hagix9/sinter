@@ -613,6 +613,234 @@ fn take_string<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(s)
 }
 
+// ---------------------------------------------------------------------------
+// Public key material (v1.22.0 G2-PEM)
+// ---------------------------------------------------------------------------
+
+/// PEM labels whose blocks carry only public material: X.509 certificates
+/// (also OpenSSL's `TRUSTED CERTIFICATE` with its trust settings), CRLs,
+/// SubjectPublicKeyInfo and PKCS#1 RSA public keys. Not listed, so never
+/// public: every private key label, encrypted or not, `CERTIFICATE REQUEST`
+/// (a CSR may carry a PKCS#9 `challengePassword` in clear), `PKCS7`/`CMS`
+/// (may hold enveloped data), parameters and any unknown label.
+pub const PUBLIC_PEM_LABELS: &[&str] = &[
+    "CERTIFICATE",
+    "TRUSTED CERTIFICATE",
+    "X509 CRL",
+    "PUBLIC KEY",
+    "RSA PUBLIC KEY",
+];
+
+/// OpenSSH public key and certificate types a public key line may name.
+const SSH_PUBLIC_TYPES: &[&str] = &[
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ssh-dss",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-ed25519-cert-v01@openssh.com",
+    "ssh-rsa-cert-v01@openssh.com",
+    "ssh-dss-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+    "sk-ssh-ed25519-cert-v01@openssh.com",
+    "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+];
+
+/// Strict base64 (RFC 4648 alphabet, `=` padding only at the end, a length
+/// that is a multiple of four, no blanks). `None` for anything else.
+fn b64_strict(s: &[u8]) -> Option<Vec<u8>> {
+    if s.is_empty() || !s.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = s.iter().rev().take_while(|c| **c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(s.len());
+    for &c in &s[..s.len() - pad] {
+        vals.push(b64_value(c)?);
+    }
+    // A trailing partial group gives its whole bytes: what the padding
+    // stands for.
+    Some(b64_bytes(&vals, 0).to_vec())
+}
+
+/// One DER element: its tag and value.
+type DerElement<'a> = (u8, &'a [u8]);
+
+/// The children of the DER SEQUENCE `b` starts with, and the bytes after it.
+fn der_seq_children(b: &[u8]) -> Option<(Vec<DerElement<'_>>, &[u8])> {
+    let (0x30, mut body, rest) = der_tlv(b)? else {
+        return None;
+    };
+    let mut kids = Vec::new();
+    while !body.is_empty() {
+        let (t, v, r) = der_tlv(body)?;
+        kids.push((t, v));
+        body = r;
+    }
+    Some((kids, rest))
+}
+
+/// `SEQUENCE { SEQUENCE, SEQUENCE, BIT STRING }`: the outer shape of a
+/// signed X.509 object (certificate, CRL).
+fn signed_shape(kids: &[DerElement<'_>]) -> bool {
+    matches!(kids, [(0x30, _), (0x30, _), (0x03, _)])
+}
+
+/// The DER of one PEM block has the outer shape of its public label, and the
+/// content rules see no private key in it.
+fn public_der_shape(label: &str, der: &[u8]) -> bool {
+    if der_private_key(der) || pkcs12_pfx(der) {
+        return false;
+    }
+    let Some((kids, rest)) = der_seq_children(der) else {
+        return false;
+    };
+    match label {
+        "CERTIFICATE" | "X509 CRL" => rest.is_empty() && signed_shape(&kids),
+        // The certificate, then optionally OpenSSL's trust settings (one
+        // SEQUENCE) and nothing else.
+        "TRUSTED CERTIFICATE" => {
+            signed_shape(&kids)
+                && (rest.is_empty()
+                    || matches!(der_tlv(rest), Some((0x30, _, tail)) if tail.is_empty()))
+        }
+        // SubjectPublicKeyInfo: { AlgorithmIdentifier { OID … }, BIT STRING }.
+        "PUBLIC KEY" => {
+            rest.is_empty()
+                && matches!(&kids[..], [(0x30, alg), (0x03, _)]
+                    if matches!(der_tlv(alg), Some((0x06, _, _))))
+        }
+        // RSAPublicKey: { modulus INTEGER, publicExponent INTEGER }.
+        "RSA PUBLIC KEY" => rest.is_empty() && matches!(&kids[..], [(0x02, _), (0x02, _)]),
+        _ => false,
+    }
+}
+
+/// One OpenSSH public key line, `type base64 [comment]`: a listed type whose
+/// decoded blob starts with the same type string. Returns the comment.
+fn ssh_public_line(line: &str) -> Option<&str> {
+    let line = line.trim_matches([' ', '\t']);
+    let mut it = line.splitn(2, [' ', '\t']);
+    let kind = it.next()?;
+    if !SSH_PUBLIC_TYPES.contains(&kind) {
+        return None;
+    }
+    let rest = it.next()?.trim_start_matches([' ', '\t']);
+    let (blob, comment) = match rest.find([' ', '\t']) {
+        Some(i) => (&rest[..i], rest[i..].trim_matches([' ', '\t'])),
+        None => (rest, ""),
+    };
+    let raw = b64_strict(blob.as_bytes())?;
+    let mut r: &[u8] = &raw;
+    let named = take_string(&mut r)?;
+    (named == kind.as_bytes() && !r.is_empty()).then_some(comment)
+}
+
+/// Public key material (v1.22.0 G2-PEM): the whole buffer is public
+/// certificates or public keys and nothing that could hold a secret.
+/// Returns the free text it holds (comment lines and SSH key comments, one
+/// per line) for a caller that screens free text, or `None`.
+///
+/// Accepted, line by line (LF or CRLF line ends): blank lines; comment lines
+/// (`#` first, after optional blanks) outside PEM blocks; PEM blocks whose
+/// label is in [`PUBLIC_PEM_LABELS`], with `-----BEGIN L-----` and the
+/// matching `-----END L-----` on lines of their own, a body of strict base64
+/// lines only (no RFC 1421 headers, no blank line) that decodes to DER with
+/// the outer shape of that label; OpenSSH public key lines
+/// (`type base64 [comment]`, a listed type, a blob naming the same type).
+/// At least one block or key line. Everything else (any other text, a
+/// non-ASCII or control byte, an unknown or private label, an unterminated
+/// or corrupt block, a body that decodes to a private key) gives `None`,
+/// and so does any buffer the private key content rules
+/// ([`private_key_content`]) match: a certificate mixed with a private key
+/// is not public. The extension or the file name is never consulted.
+pub fn public_key_material(b: &[u8]) -> Option<String> {
+    if b.is_empty()
+        || !b
+            .iter()
+            .all(|c| matches!(*c, b'\n' | b'\r' | b'\t') || (0x20..0x7f).contains(c))
+        || private_key_content(b)
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(b).ok()?;
+    let mut free = String::new();
+    let mut items = 0usize;
+    let mut block: Option<(&str, String)> = None;
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    for raw in body.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if line.contains('\r') {
+            return None;
+        }
+        match block.as_mut() {
+            Some((label, acc)) => {
+                let t = line.trim_end_matches([' ', '\t']);
+                if let Some(l) = t
+                    .strip_prefix("-----END ")
+                    .and_then(|r| r.strip_suffix("-----"))
+                {
+                    if l != *label {
+                        return None;
+                    }
+                    let der = b64_strict(acc.as_bytes())?;
+                    if !public_der_shape(label, &der) {
+                        return None;
+                    }
+                    items += 1;
+                    block = None;
+                } else if !t.is_empty()
+                    && t.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+                {
+                    acc.push_str(t);
+                } else {
+                    return None;
+                }
+            }
+            None => {
+                let t = line.trim_matches([' ', '\t']);
+                if t.is_empty() {
+                    continue;
+                }
+                if t.starts_with('#') {
+                    free.push_str(t);
+                    free.push('\n');
+                    continue;
+                }
+                if let Some(l) = line
+                    .trim_end_matches([' ', '\t'])
+                    .strip_prefix("-----BEGIN ")
+                    .and_then(|r| r.strip_suffix("-----"))
+                {
+                    let label = PUBLIC_PEM_LABELS.iter().copied().find(|p| *p == l)?;
+                    block = Some((label, String::new()));
+                    continue;
+                }
+                let comment = ssh_public_line(t)?;
+                if !comment.is_empty() {
+                    free.push_str(comment);
+                    free.push('\n');
+                }
+                items += 1;
+            }
+        }
+    }
+    (block.is_none() && items > 0).then_some(free)
+}
+
+/// [`public_key_material`] as a yes/no.
+pub fn is_public_key_material(b: &[u8]) -> bool {
+    public_key_material(b).is_some()
+}
+
 /// The class of a read entry (MIG-R1 CA-1/CA-2/F-07; one function for
 /// collection and for restore-recipe, which applies it to the recorded
 /// source path and to the mapped target path): the path class, raised by
@@ -1621,5 +1849,366 @@ adm:!:root:root,daemon\nsecret:$6$s$h:alice:bob\nlocked:!!::\n";
         assert_eq!(relative_to("/a/b/c", "/a/b"), Some("c"));
         assert_eq!(relative_to("/a/b", "/a/b"), Some(""));
         assert_eq!(relative_to("/a/bc", "/a/b"), None);
+    }
+}
+
+/// Synthetic certificates and keys for the G2-PEM tests (v1.22.0): DER with
+/// the outer shape of each public object and filler bytes inside. No real
+/// key, signature or name; never a private key.
+#[cfg(test)]
+pub(crate) mod pem_fixtures {
+    pub fn tlv(tag: u8, v: &[u8]) -> Vec<u8> {
+        let mut o = vec![tag];
+        let n = v.len();
+        if n < 0x80 {
+            o.push(n as u8);
+        } else if n < 0x100 {
+            o.extend_from_slice(&[0x81, n as u8]);
+        } else {
+            o.extend_from_slice(&[0x82, (n >> 8) as u8, n as u8]);
+        }
+        o.extend_from_slice(v);
+        o
+    }
+
+    pub fn seq(parts: &[Vec<u8>]) -> Vec<u8> {
+        tlv(0x30, &parts.concat())
+    }
+
+    fn oid() -> Vec<u8> {
+        tlv(0x06, &[0x2b, 0x65, 0x70])
+    }
+
+    fn name(cn: &str) -> Vec<u8> {
+        let atv = seq(&[tlv(0x06, &[0x55, 0x04, 0x03]), tlv(0x0c, cn.as_bytes())]);
+        seq(&[tlv(0x31, &atv)])
+    }
+
+    pub fn spki(fill: u8) -> Vec<u8> {
+        let mut bits = vec![0u8];
+        bits.extend_from_slice(&[fill; 32]);
+        seq(&[seq(&[oid()]), tlv(0x03, &bits)])
+    }
+
+    fn signed(tbs: Vec<u8>) -> Vec<u8> {
+        let mut sig = vec![0u8];
+        sig.extend_from_slice(&[0x5a; 64]);
+        seq(&[tbs, seq(&[oid()]), tlv(0x03, &sig)])
+    }
+
+    pub fn cert(serial: u8) -> Vec<u8> {
+        signed(seq(&[
+            tlv(0xa0, &tlv(0x02, &[2])),
+            tlv(0x02, &[serial]),
+            seq(&[oid()]),
+            name("sinter-synthetic-test-ca"),
+            seq(&[tlv(0x17, b"260101000000Z"), tlv(0x17, b"360101000000Z")]),
+            name("sinter-synthetic-test-server"),
+            spki(serial),
+        ]))
+    }
+
+    pub fn crl() -> Vec<u8> {
+        signed(seq(&[
+            tlv(0x02, &[1]),
+            seq(&[oid()]),
+            name("sinter-synthetic-test-ca"),
+            tlv(0x17, b"260101000000Z"),
+        ]))
+    }
+
+    pub fn rsa_public() -> Vec<u8> {
+        let mut n = vec![0u8];
+        n.extend_from_slice(&[0xc3; 128]);
+        seq(&[tlv(0x02, &n), tlv(0x02, &[1, 0, 1])])
+    }
+
+    pub fn b64(data: &[u8]) -> String {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |a, (i, x)| a | ((*x as u32) << (16 - 8 * i)));
+            for i in 0..4 {
+                if i <= c.len() {
+                    s.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    s.push('=');
+                }
+            }
+        }
+        s
+    }
+
+    pub fn pem(label: &str, der: &[u8]) -> String {
+        let body = b64(der);
+        let mut s = format!("-----BEGIN {label}-----\n");
+        for chunk in body.as_bytes().chunks(64) {
+            s.push_str(std::str::from_utf8(chunk).unwrap());
+            s.push('\n');
+        }
+        s.push_str(&format!("-----END {label}-----\n"));
+        s
+    }
+
+    pub fn ssh_blob(kind: &str) -> Vec<u8> {
+        let mut blob = Vec::new();
+        for part in [kind.as_bytes(), &[0x11; 32]] {
+            blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            blob.extend_from_slice(part);
+        }
+        blob
+    }
+
+    pub fn ssh_line() -> String {
+        format!(
+            "ssh-ed25519 {} sinter-synthetic-test\n",
+            b64(&ssh_blob("ssh-ed25519"))
+        )
+    }
+
+    /// Named public samples: certificate, chain, SPKI public key, PKCS#1 RSA
+    /// public key, OpenSSL trusted certificate, CRL.
+    pub fn all_public() -> Vec<(&'static str, String)> {
+        let mut trusted = cert(4);
+        trusted.extend_from_slice(&seq(&[seq(&[tlv(0x06, &[0x2b, 0x06, 0x01])])]));
+        vec![
+            ("cert", pem("CERTIFICATE", &cert(1))),
+            (
+                "chain",
+                format!(
+                    "{}{}",
+                    pem("CERTIFICATE", &cert(1)),
+                    pem("CERTIFICATE", &cert(2))
+                ),
+            ),
+            ("spki", pem("PUBLIC KEY", &spki(7))),
+            ("rsa-public", pem("RSA PUBLIC KEY", &rsa_public())),
+            ("trusted", pem("TRUSTED CERTIFICATE", &trusted)),
+            ("crl", pem("X509 CRL", &crl())),
+        ]
+    }
+}
+
+/// v1.22.0 G2-PEM: the public key material classifier.
+#[cfg(test)]
+mod public_material_tests {
+    use super::pem_fixtures::*;
+    use super::*;
+
+    const PRIVATE_LABELS: &[&str] = &[
+        "PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "DSA PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+    ];
+
+    fn garbage_block(label: &str) -> String {
+        format!("-----BEGIN {label}-----\nsinter-synthetic-test\n-----END {label}-----\n")
+    }
+
+    #[test]
+    fn public_samples_are_public() {
+        for (name, s) in all_public() {
+            assert_eq!(
+                public_key_material(s.as_bytes()),
+                Some(String::new()),
+                "{name}"
+            );
+        }
+        // SSH public keys and SSH certificates, one or several lines.
+        assert_eq!(
+            public_key_material(ssh_line().as_bytes()).as_deref(),
+            Some("sinter-synthetic-test\n")
+        );
+        let k = "ssh-ed25519-cert-v01@openssh.com";
+        let line = format!("{k} {}\n", b64(&ssh_blob(k)));
+        assert!(is_public_key_material(line.as_bytes()));
+        let two = format!(
+            "{}{}",
+            ssh_line(),
+            ssh_line().replace(" sinter-synthetic-test", "")
+        );
+        assert!(is_public_key_material(two.as_bytes()));
+    }
+
+    #[test]
+    fn comments_blank_lines_and_crlf_outside_blocks() {
+        let c = pem("CERTIFICATE", &cert(1));
+        let s = format!("# Issuer: synthetic\n\n{c}\n  # second\n{c}");
+        assert_eq!(
+            public_key_material(s.as_bytes()).as_deref(),
+            Some("# Issuer: synthetic\n# second\n")
+        );
+        assert!(is_public_key_material(c.replace('\n', "\r\n").as_bytes()));
+        // No final line end, trailing blanks after the armour.
+        assert!(is_public_key_material(c.trim_end().as_bytes()));
+        assert!(is_public_key_material(
+            c.replace("CERTIFICATE-----\n", "CERTIFICATE-----  \n")
+                .as_bytes()
+        ));
+    }
+
+    #[test]
+    fn private_keys_are_never_public() {
+        for l in PRIVATE_LABELS {
+            assert!(!is_public_key_material(garbage_block(l).as_bytes()), "{l}");
+            let mixed = format!("{}{}", pem("CERTIFICATE", &cert(1)), garbage_block(l));
+            assert!(!is_public_key_material(mixed.as_bytes()), "cert + {l}");
+            let first = format!("{}{}", garbage_block(l), pem("CERTIFICATE", &cert(1)));
+            assert!(!is_public_key_material(first.as_bytes()), "{l} + cert");
+        }
+        for s in [
+            "PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n",
+            "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nAAAA\n---- END SSH2 ENCRYPTED PRIVATE KEY ----\n",
+            // A private key hidden in a comment line is still a private key.
+            "# -----BEGIN PRIVATE KEY-----\n",
+        ] {
+            let with_cert = format!("{}{}", pem("CERTIFICATE", &cert(1)), s);
+            assert!(!is_public_key_material(with_cert.as_bytes()), "{s}");
+        }
+        // A PKCS#8 private key DER under a public label.
+        let p8 = seq(&[
+            tlv(0x02, &[0]),
+            seq(&[tlv(0x06, &[0x2b, 0x65, 0x70])]),
+            tlv(0x04, &[0x22; 34]),
+        ]);
+        for l in ["PUBLIC KEY", "CERTIFICATE", "RSA PUBLIC KEY", "X509 CRL"] {
+            assert!(!is_public_key_material(pem(l, &p8).as_bytes()), "{l}");
+        }
+        // A PKCS#1 RSA private key DER under RSA PUBLIC KEY.
+        let mut n = vec![0u8];
+        n.extend_from_slice(&[0xc3; 128]);
+        let rsa_priv = seq(&[tlv(0x02, &[0]), tlv(0x02, &n), tlv(0x02, &[1, 0, 1])]);
+        assert!(!is_public_key_material(
+            pem("RSA PUBLIC KEY", &rsa_priv).as_bytes()
+        ));
+    }
+
+    #[test]
+    fn other_labels_and_binary_stores_are_not_public() {
+        for l in [
+            "CERTIFICATE REQUEST",
+            "NEW CERTIFICATE REQUEST",
+            "PKCS7",
+            "CMS",
+            "DH PARAMETERS",
+            "SINTER TEST",
+            "certificate",
+        ] {
+            assert!(!is_public_key_material(pem(l, &cert(1)).as_bytes()), "{l}");
+        }
+        // PKCS#12 and JKS bytes, NUL, non-ASCII, empty, comments only.
+        let pfx = seq(&[
+            tlv(0x02, &[3]),
+            seq(&[tlv(
+                0x06,
+                &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01],
+            )]),
+        ]);
+        for b in [
+            pfx,
+            vec![0xfe, 0xed, 0xfe, 0xed, 0, 0, 0, 2],
+            cert(1),
+            b"\0".to_vec(),
+            "# \u{e9}\n".as_bytes().to_vec(),
+            Vec::new(),
+            b"# only a comment\n\n".to_vec(),
+        ] {
+            assert!(!is_public_key_material(&b), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn corrupt_or_ambiguous_pem_is_not_public() {
+        let c = pem("CERTIFICATE", &cert(1));
+        let lines: Vec<&str> = c.lines().collect();
+        let body_line = lines[1];
+        let cases: Vec<(&str, String)> = vec![
+            ("no END", lines[..lines.len() - 1].join("\n")),
+            (
+                "END label differs",
+                c.replace("-----END CERTIFICATE-----", "-----END PUBLIC KEY-----"),
+            ),
+            (
+                "bad base64 char",
+                c.replacen(body_line, &body_line.replacen('A', "*", 1), 1),
+            ),
+            (
+                "cut body",
+                format!("{}\n{}\n{}\n", lines[0], lines[1], lines[lines.len() - 1]),
+            ),
+            (
+                "empty body",
+                "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n".into(),
+            ),
+            (
+                "blank line in block",
+                c.replacen(body_line, &format!("{body_line}\n"), 1),
+            ),
+            (
+                "RFC 1421 header",
+                c.replacen(
+                    "-----\n",
+                    "-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n",
+                    1,
+                ),
+            ),
+            ("text outside", format!("subject=CN = synthetic\n{c}")),
+            ("leading blank before armour", format!(" {c}")),
+            (
+                "nested BEGIN",
+                c.replacen(body_line, "-----BEGIN CERTIFICATE-----", 1),
+            ),
+            ("bare CR", c.replacen('\n', "\r", 1)),
+            (
+                "tab inside body",
+                c.replacen(body_line, &format!("\t{body_line}"), 1),
+            ),
+            (
+                "trailing DER",
+                pem("CERTIFICATE", &[cert(1), vec![0x05, 0x00]].concat()),
+            ),
+            (
+                "bad padding",
+                "-----BEGIN PUBLIC KEY-----\nMA===\n-----END PUBLIC KEY-----\n".into(),
+            ),
+        ];
+        for (name, s) in cases {
+            assert!(!is_public_key_material(s.as_bytes()), "{name}");
+        }
+    }
+
+    #[test]
+    fn ssh_lines_must_be_well_formed() {
+        let good = b64(&ssh_blob("ssh-ed25519"));
+        for s in [
+            format!("ssh-ed25519 {}", b64(&ssh_blob("ssh-rsa"))),
+            format!("ssh-foo {}", b64(&ssh_blob("ssh-foo"))),
+            "ssh-ed25519 \n".to_string(),
+            format!("ssh-ed25519 {}*", good),
+            format!("from=\"x\" ssh-ed25519 {good}"),
+            format!("ssh-ed25519 {}", b64(b"\0\0\0\x0bssh-ed25519")),
+            format!("ssh-ed25519 {good}\nnot a key\n"),
+        ] {
+            assert!(!is_public_key_material(s.as_bytes()), "{s}");
+        }
+    }
+
+    /// The content rule decides, not the name: the classifier is not given
+    /// one, and `.pem` stays a private-key name for encrypted collection.
+    #[test]
+    fn collection_path_class_is_unchanged() {
+        assert_eq!(path_class("/etc/pki/tls/certs/site.pem"), Class::PrivateKey);
+        let c = pem("CERTIFICATE", &cert(1));
+        assert_eq!(
+            content_class("/srv/site.crt", c.as_bytes(), None),
+            Class::Plain
+        );
+        assert!(!private_key_content(c.as_bytes()));
     }
 }

@@ -262,8 +262,36 @@ pub fn secret_name(path: &str) -> bool {
             .any(|e| lower.ends_with(e))
 }
 
+/// A secret-bearing name ([`secret_name`]) whose secrecy depends only on
+/// what the file holds (v1.22.0 G2-PEM): a `.pem` file (a certificate or a
+/// private key) and a `*.pub` file (an SSH public key, also below `.ssh` or
+/// named `id_*` or `ssh_host_*`). Such a file is read and taken in only when
+/// its whole content is public key material
+/// ([`crate::collect_class::public_key_material`]); never on its name alone.
+pub fn content_decides_name(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    secret_name(path) && (base.ends_with(".pem") || base.ends_with(".pub"))
+}
+
+/// Whether a file at `path` holding `b` is excluded by its name: a
+/// secret-bearing name, unless the name is one whose content decides
+/// ([`content_decides_name`]) and the content is only public certificates or
+/// public keys.
+pub fn secret_by_name(path: &str, b: &[u8]) -> bool {
+    secret_name(path)
+        && !(content_decides_name(path) && crate::collect_class::is_public_key_material(b))
+}
+
 /// Why a file's content is not taken in, or `None`. Every uncertain case is
 /// a reason (fail closed).
+///
+/// Public certificates and public keys (v1.22.0 G2-PEM): a content that is
+/// entirely public key material
+/// ([`crate::collect_class::public_key_material`]: allow-listed PEM blocks
+/// with a valid DER body, OpenSSH public key lines, blank and `#` comment
+/// lines) is taken in, after its free text (the comments) has passed the
+/// same rules as any text. Anything else with a PEM armour or `PRIVATE KEY`
+/// stays excluded.
 pub fn classify_content(b: &[u8]) -> std::result::Result<String, &'static str> {
     let text = std::str::from_utf8(b).map_err(|_| "undecodable content")?;
     if text.starts_with('\u{feff}') || text.contains('\u{fffd}') {
@@ -286,6 +314,10 @@ pub fn classify_content(b: &[u8]) -> std::result::Result<String, &'static str> {
     }
     if has_template(text) {
         return Err("template syntax");
+    }
+    if let Some(free) = crate::collect_class::public_key_material(b) {
+        classify_content(free.as_bytes())?;
+        return Ok(text.to_string());
     }
     if text.contains("-----BEGIN") || text.contains("PRIVATE KEY") {
         return Err("private key or certificate block");
@@ -1038,7 +1070,8 @@ impl Engine {
         st1: &Stat,
         mut with: BTreeMap<String, Value>,
     ) {
-        if secret_name(path) {
+        // A `.pem` or `*.pub` name is read: its content decides (G2-PEM).
+        if secret_name(path) && !content_decides_name(path) {
             d.unsupported("file", path, "excluded: secret-bearing name");
             return;
         }
@@ -1089,6 +1122,15 @@ impl Engine {
         };
         if !same || bytes.len() as u64 != st1.size || bytes.len() > MAX_FILE {
             d.unsupported("file", path, "changed while it was read");
+            return;
+        }
+        if secret_by_name(path, &bytes) {
+            d.unsupported(
+                "file",
+                path,
+                "excluded: secret-bearing name (its content is not only public certificates or \
+                 public keys)",
+            );
             return;
         }
         match classify_content(&bytes) {
