@@ -148,7 +148,7 @@ Counts (number of RPMs, number of changed resources) are reference values; they 
 
 | Item | Value |
 |---|---|
-| Version used by this tutorial | commit `e31be93ca1ed9e0293367205e0aacf0413850122` of the Sinter repository (Sinter v1.22.0 development source; the OpenStack recipes as published in `c5fe8aa`, plus the fix to the secret generator in `b058d66`, and the v1.22.0 changes: the allowance declaration and the note for `compute.yaml`) |
+| Version used by this tutorial | commit `34725f20a346820959dddcbd6d83293a61be60f3` of the Sinter repository (Sinter v1.22.0 development source; the OpenStack recipes as published in `c5fe8aa`, plus the fix to the secret generator in `b058d66`, and the v1.22.0 changes: the allowance declaration and the note for `compute.yaml`) |
 | Sinter in the real-host acceptance | `3643945` (`main` after v1.5.1) |
 | Recipe in the real-host acceptance | `0558b7b`, before publication |
 | Difference in the recipes | Three places, all covered by tests and **not run on a real host**: (1) how the Keystone key steps handle their output (`files/ensure.sh`); the first apply is expected to report 2 more changed resources than the acceptance did. (2) `tools/gen-secrets.sh` no longer writes empty or partial secrets (it runs on the builder; what is applied to the AIO node does not change). (3) The three repository files declare `accept_risk: [package-trust]`, and `plan` / `apply` pass `--accept-risk package-trust`; the content written to the AIO node does not change |

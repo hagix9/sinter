@@ -148,7 +148,7 @@ OpenStack の API と Horizon への接続は、インターネットから受�
 
 | 項目 | 値 |
 |---|---|
-| チュートリアルが使う版 | Sinter リポジトリの commit `e31be93ca1ed9e0293367205e0aacf0413850122`（Sinter v1.22.0 の開発中のソース。OpenStack レシピの公開 commit `c5fe8aa` に、`b058d66` の秘密生成スクリプトの修正と、v1.22.0 の変更（許可の宣言と `compute.yaml` への注記）を加えたもの） |
+| チュートリアルが使う版 | Sinter リポジトリの commit `34725f20a346820959dddcbd6d83293a61be60f3`（Sinter v1.22.0 の開発中のソース。OpenStack レシピの公開 commit `c5fe8aa` に、`b058d66` の秘密生成スクリプトの修正と、v1.22.0 の変更（許可の宣言と `compute.yaml` への注記）を加えたもの） |
 | 実機受入で使った Sinter | `3643945`（v1.5.1 の後の main） |
 | 実機受入で使ったレシピ | 公開前の `0558b7b` |
 | レシピの違い | 3 か所あり、いずれもテストで確認していますが、**実機では実行していません**。(1) Keystone の鍵を作るステップの出力の扱い（`files/ensure.sh`）。初回 apply の changed の数が受入時より 2 件多くなる見込みです。(2) 秘密を生成する `tools/gen-secrets.sh` が、空や不完全な秘密を書かないようにしました（ビルダーで動くもので、AIO サーバーへの適用内容は変わりません）。(3) 3 つのリポジトリのファイルが `accept_risk: [package-trust]` を宣言し、`plan` / `apply` に `--accept-risk package-trust` を付けます。AIO サーバーに書く内容は変わりません |

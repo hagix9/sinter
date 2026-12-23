@@ -84,12 +84,12 @@ The recipes are part of the Sinter repository. Check out the commit this tutoria
 sudo dnf -y install git tar tmux attr openssl
 git clone https://github.com/hagix9/sinter.git ~/sinter
 cd ~/sinter
-git checkout --detach e31be93ca1ed9e0293367205e0aacf0413850122
+git checkout --detach 34725f20a346820959dddcbd6d83293a61be60f3
 git log -1 --format='%H %s'
 ```
 
 ```text title="Success (last line)"
-e31be93ca1ed9e0293367205e0aacf0413850122 examples(openstack): compute.yaml and README name --accept-risk package-trust for every recipe that includes repos.yaml
+34725f20a346820959dddcbd6d83293a61be60f3 feat: Sinter v1.22.0
 ```
 
 This commit is the Sinter v1.22.0 development source: the recipes declare the allowance `accept_risk: [package-trust]` (step 4) and Sinter has the option `--accept-risk`.
