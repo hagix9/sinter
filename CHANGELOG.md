@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-24
+
 Recipes that use `allow_weaker` or `allow_writable_parents` must be changed (see Removed); others keep working.
 
 ### Added
@@ -64,6 +66,20 @@ Recipes that use `allow_weaker` or `allow_writable_parents` must be changed (see
 
 - The load-time refusal of `file_merge` on `/etc/yum.conf`, `/etc/yum.repos.d`, `/etc/distro.repos.d`, `/etc/dnf`, `/etc/yum`, `/etc/rpm` and `/etc/pki/rpm-gpg`, and of `ini_file` on those trees and on `/etc/NetworkManager` and `/usr/lib/NetworkManager`. Ordinary settings there (`install_weak_deps`, `max_parallel_downloads`, `automatic.conf`, plugin switches, `NetworkManager.conf`) are ordinary partial edits; only a change that weakens package trust needs the allowance. `dnf_repository`, `dnf_module` and `nm_connection` stay the recommended types.
 - `crypto_policy` `allow_weaker` and the top-level `allow_writable_parents`, with no compatibility form. Migration: replace `with.allow_weaker: true` by `accept_risk: [crypto-policy-weaker]` on the resource; replace `allow_writable_parents: [dir, …]` by `accept_risk: [writable-parent]` on each resource that publishes a whole file directly in such a directory; run `sinter plan` and `sinter apply` with the matching `--accept-risk`. A recipe that still uses an old form fails to load with a message that names the new form (for `allow_weaker`: "allow_weaker was replaced in v1.22.0: declare accept_risk: [crypto-policy-weaker] on this resource and run with --accept-risk crypto-policy-weaker"). Recipes that use neither are unaffected. Before/after examples: recipe format reference, "Migrating to accept_risk".
+
+### Known limitations
+
+- The released artifact is x86_64 only. EL 8 is an SSH target only: the released controller needs glibc 2.34. Rocky Linux 8 and AlmaLinux 8 are verified as SSH targets; RHEL 8 is not verified.
+- Plugin format 2 (external HTTPS APIs) cannot run in this release; it can be checked, signed, installed and removed, and may change until the first release that can run it.
+- Third-party plugins are installed from a local file (no URL, GitHub or registry). A signature shows who published a package, not that it is safe, and plugin operations run without an OS sandbox.
+- `package-trust` judges the content that Sinter writes. It is not a guarantee about the packages of the whole system: removing a configuration file, commands and changes made outside Sinter are not judged.
+- DNF 5, version pins in package names (`NAME-VERSION`) and APT foreign architectures are not supported.
+- Tunnel Apply host lock: one machine written under two names with a different pinned host key for each is not seen as one host. Use one name per machine or pin the same key (see the Tunnel apply guide).
+- Hosts of one run are applied one after the other. There is no built-in parallel, batch or canary mode; the guide on applying in stages shows the way with separate runs.
+- Encrypted collection is refused on RHEL 8 / 9 / 10, the expiry fence on RHEL 8, and both on every other system that is not measured.
+- `journald-storage.yaml` is for the plain CLI only. If `/var/log/journal` is deleted by hand after a finished run, `audit` does not report it before the next boot.
+- A new file or directory gets the SELinux type the kernel gives it from its parent directory, as with manual work; `selinux_relabel` reports a difference from the policy default.
+- The connection of ChatGPT through Secure MCP Tunnel has not completed its formal acceptance test (HOLD / NOT-RUN).
 
 ## [1.21.1] - 2026-12-21
 
